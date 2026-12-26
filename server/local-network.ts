@@ -33,6 +33,7 @@ import {
   type LocalHostPolicy,
   type LocalNetworkSettings,
 } from '../shared/utils/localNetwork.js';
+import { readQaVideoTicket } from './qa-run-video-ticket.js';
 
 export function localNetworkSettingsPath(dataDir: string): string {
   return path.join(dataDir, LOCAL_NETWORK_SETTINGS_FILE);
@@ -205,6 +206,12 @@ function isMutatingMethod(method: string): boolean {
   return m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS';
 }
 
+/** A request the gate admitted as a paired device. */
+export interface PairedRequest {
+  /** Hash of the pairing token it came with: the key for that device's tickets. */
+  localPairingHash?: string;
+}
+
 export type LocalGateVerdict =
   | {
       ok: true;
@@ -323,6 +330,14 @@ export function createLocalNetworkGate(deps: LocalNetworkGateDeps) {
       const viaCookie = matches.some((c) => c.fromCookie);
       return { ok: true, paired: true, ...(viaCookie ? {} : { pairedToken: matches[0].token }) };
     }
+    // A video element cannot send the token; its URL has a ticket for one QA run.
+    if (!opts.isUpgrade && settings.pairingTokenHash) {
+      const query = Object.fromEntries(new URL(req.url || '/', 'http://localhost').searchParams);
+      const { method, pathname } = opts;
+      if (readQaVideoTicket(settings.pairingTokenHash, { method, path: pathname, query })) {
+        return { ok: true };
+      }
+    }
     return {
       ok: false,
       status: 401,
@@ -344,6 +359,9 @@ export function createLocalNetworkGate(deps: LocalNetworkGateDeps) {
       if (verdict.ok) {
         // A WebView or image loader sends headers on the first request only;
         // the cookie carries pairing to the page's own sub-requests.
+        if (verdict.paired) {
+          (req as PairedRequest).localPairingHash = deps.settings().pairingTokenHash ?? undefined;
+        }
         if (verdict.pairedToken) {
           res.append('Set-Cookie', pairingCookie(verdict.pairedToken, req.secure));
         }

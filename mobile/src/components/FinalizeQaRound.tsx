@@ -18,47 +18,24 @@ import {
   finalizeQaAttemptHeading,
   finalizeQaAttemptsOf,
   finalizeQaRoundView,
+  finalizeQaVideoCases,
   parseFinalizeQaRoundMetadata,
   showsLiveFinalizeQa,
   type FinalizeQaAttemptWire,
   type FinalizeQaCaseView,
   type FinalizeQaProgress,
-  type FinalizeQaTone,
 } from '@shared/utils/finalizeQaProgress';
+import { qaRunVideoTries } from '@shared/utils/qaRunVideo';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
 import AppIcon from './AppIcon';
 import { RawLogTail } from './FinalizeChecksCard';
 import FinalizeQaBrowserView from './FinalizeQaBrowserView';
+import { useQaRunVideos, type QaRunVideos } from './QaRunVideo';
 import { QaScreenshotGallery } from './QaRunResults';
+import { QA_TONE_COLOR, QaToneIcon } from './QaTone';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
-
-export const QA_TONE_COLOR: Record<FinalizeQaTone, string> = {
-  ok: colors.emerald300,
-  bad: '#fca5a5',
-  warn: '#fcd34d',
-  active: colors.indigo300,
-  idle: colors.gray400,
-};
-const TONE_ICON = {
-  ok: 'checkmark-circle',
-  bad: 'close-circle',
-  warn: 'alert-circle',
-  idle: 'time-outline',
-} as const;
-
-export function QaToneIcon({ tone }: { tone: FinalizeQaTone }) {
-  return (
-    <View style={styles.icon}>
-      {tone === 'active' ? (
-        <ActivityIndicator size="small" color={QA_TONE_COLOR.active} style={styles.spinner} />
-      ) : (
-        <AppIcon name={TONE_ICON[tone]} size={14} color={QA_TONE_COLOR[tone]} />
-      )}
-    </View>
-  );
-}
 
 /**
  * The QA round of the running Finalize run, in the chat. `messages` holds the
@@ -66,11 +43,13 @@ export function QaToneIcon({ tone }: { tone: FinalizeQaTone }) {
  */
 export function FinalizeQaLiveBlock({
   sessionId,
+  projectId = null,
   progress,
   run,
   messages,
 }: {
   sessionId: string;
+  projectId?: string | null;
   progress: FinalizeQaProgress | null;
   run: { id?: string; status?: string | null; phase?: string | null } | null;
   messages: Array<{ metadata?: unknown }>;
@@ -86,7 +65,7 @@ export function FinalizeQaLiveBlock({
   if (recorded || !showsLiveFinalizeQa(progress, run)) return null;
   return (
     <View style={styles.liveFrame} testID="finalize-qa-live-block">
-      <FinalizeQaRound progress={progress} sessionId={sessionId} />
+      <FinalizeQaRound progress={progress} sessionId={sessionId} projectId={projectId} />
     </View>
   );
 }
@@ -94,12 +73,23 @@ export function FinalizeQaLiveBlock({
 export default function FinalizeQaRound({
   progress,
   sessionId,
+  projectId = null,
 }: {
   progress: FinalizeQaProgress;
   /** The session being finalized. Without it there is no evidence to open. */
   sessionId: string | null;
+  /** Without it there are no videos to open. */
+  projectId?: string | null;
 }) {
   const view = useMemo(() => finalizeQaRoundView(progress), [progress]);
+  const tries = qaRunVideoTries(progress.outcome?.qaRunId ? progress.outcome : progress);
+  const videos = useQaRunVideos({
+    projectId,
+    // While it runs, "Watch live" is what there is to see.
+    tries: progress.active || view.quiet ? [] : tries,
+    title: view.title,
+    casesOf: (runId) => finalizeQaVideoCases(view.cases, runId, tries.length > 1),
+  });
   const [logOpen, setLogOpen] = useState(false);
   const [watching, setWatching] = useState(false);
   const { logEnvironmentId } = view;
@@ -124,6 +114,7 @@ export default function FinalizeQaRound({
         >
           {view.headline}
         </Text>
+        {videos.controls}
       </View>
       {canWatch ? (
         <LinkButton
@@ -178,7 +169,13 @@ export default function FinalizeQaRound({
       {view.cases.length > 0 ? (
         <View style={styles.cases} testID="finalize-qa-cases">
           {view.cases.map((c, i) => (
-            <CaseRow key={c.caseId} qaCase={c} sessionId={sessionId} first={i === 0} />
+            <CaseRow
+              key={c.caseId}
+              qaCase={c}
+              sessionId={sessionId}
+              first={i === 0}
+              videos={videos}
+            />
           ))}
         </View>
       ) : null}
@@ -188,6 +185,7 @@ export default function FinalizeQaRound({
           {view.consequence}
         </Text>
       ) : null}
+      {videos.dialog}
     </View>
   );
 }
@@ -247,10 +245,12 @@ function CaseRow({
   qaCase,
   sessionId,
   first,
+  videos,
 }: {
   qaCase: FinalizeQaCaseView;
   sessionId: string | null;
   first: boolean;
+  videos: QaRunVideos;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -273,6 +273,7 @@ function CaseRow({
           color={colors.gray500}
         />
       </TouchableOpacity>
+      {videos.caseLinks(qaCase.caseId, qaCase.title)}
       {open ? (
         <View style={styles.caseBody} testID="finalize-qa-case-body">
           <Field label={FINALIZE_QA_TEXT.steps} text={qaCase.steps} />
@@ -398,8 +399,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   quiet: { fontSize: 12, color: colors.gray500, textAlign: 'center' },
-  icon: { width: 16, height: 17, alignItems: 'center', justifyContent: 'center' },
-  spinner: { transform: [{ scale: 0.7 }] },
   header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6 },
   title: { fontSize: 13, fontWeight: '600', color: colors.gray200, flexShrink: 1 },
   headline: { fontSize: 12, flexShrink: 1 },

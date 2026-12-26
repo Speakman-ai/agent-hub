@@ -32,6 +32,7 @@ import type {
   QaEnvironmentWire,
   QaProjectSettingsWire,
 } from '@shared/utils/qaEnvironments';
+import type { QaRunVideo } from '@shared/utils/qaRunVideo';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
 import type { QaSetupLink, QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
@@ -1003,6 +1004,10 @@ export const api = {
   revertDeploySettings: (projectId: string) =>
     fetchJSON(`/projects/${projectId}/deploy/settings`, { method: 'DELETE' }),
   // QA Validation (mirrors client/src/utils/api.ts)
+  getQaRunVideo: (projectId: string, runId: string): Promise<QaRunVideo> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/qa/runs/${encodeURIComponent(runId)}/video`,
+    ),
   getFinalizeQaSetup: (projectId: string): Promise<FinalizeQaSetupWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/finalize/qa-setup`),
   getQaReadiness: (projectId: string): Promise<QaReadinessState> =>

@@ -21,6 +21,7 @@ import { QA_SETUP_LINK_TEXT } from '@shared/utils/qaSetup';
 import { colors } from '../../theme/colors';
 import AppIcon from '../AppIcon';
 import { QaScreenshotGallery } from '../QaRunResults';
+import { QaRunVideoButton } from '../QaRunVideo';
 
 const STEP_ICON: Record<QaStepState, [string, string]> = {
   done: ['checkmark-circle', colors.emerald400],
@@ -209,6 +210,13 @@ function CheckDetails({ check }: { check: QaReadinessCheck }) {
               check.branch ? `${check.branch} at` : 'commit'
             } ${check.headSha.slice(0, 7)}`}
           </Text>
+          {check.qaRunId ? (
+            <QaRunVideoButton
+              projectId={check.projectId}
+              runId={check.qaRunId}
+              title="readiness check"
+            />
+          ) : null}
           {check.checks.map((c) => (
             <View key={c.id}>
               <Text style={styles.text}>

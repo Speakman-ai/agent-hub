@@ -6,6 +6,10 @@ process.env.NODE_ENV = 'development';
 const React = (await import('react')).default;
 const { default: TestRenderer, act } = await import('react-test-renderer');
 
+vi.mock('../QaRunVideo', () => ({
+  useQaRunVideos: () => ({ controls: null, caseLinks: () => null, dialog: null }),
+  QaRunVideoButton: () => null,
+}));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Alert: { alert: vi.fn() },

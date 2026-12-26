@@ -5,6 +5,9 @@
  * through the access checks as that user.
  *
  * Signed with a key of its own, so it can never pass for a login token.
+ *
+ * A device paired with a desktop app has no login. Its ticket names no user and
+ * is signed with the pairing token's hash, so a new pairing token ends it.
  */
 import { signJwt, verifyJwt, type JwtPayload } from './jwt.js';
 
@@ -22,6 +25,14 @@ export function mintQaVideoTicket(
   return signJwt(user.username, keyOf(jwtSecret), {
     expiresInSec: QA_VIDEO_TICKET_TTL_MS / 1000,
     claims: { uid: user.id, credentialVersion: user.credentialVersion, runId },
+  });
+}
+
+/** For a paired device: passes the pairing gate for one run's files, like the pairing token does. */
+export function mintPairedQaVideoTicket(pairingTokenHash: string, runId: string): string {
+  return signJwt('paired-device', keyOf(pairingTokenHash), {
+    expiresInSec: QA_VIDEO_TICKET_TTL_MS / 1000,
+    claims: { runId },
   });
 }
 

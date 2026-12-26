@@ -3,7 +3,6 @@
  * cases, and the player. What it does is in `shared/utils/qaRunVideo*.ts`.
  */
 import {
-  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -16,22 +15,29 @@ import { createPortal } from 'react-dom';
 import { Download, Loader2, Pause, Play, PlayCircle, X } from 'lucide-react';
 import {
   formatQaVideoTime,
-  isQaRunVideoEvent,
   parseQaRunVideoPrefs,
   QA_RUN_VIDEO_PREFS_KEY,
   QA_RUN_VIDEO_SPEEDS,
   QA_RUN_VIDEO_TEXT as TEXT,
+  QA_VIDEO_SEEK_STEP_MS,
+  QA_VIDEO_SKIPPED_NOTE_MS,
+  QA_VIDEO_TYPE,
   qaRunVideoFileName,
+  qaRunVideoScreen,
   qaRunVideoStatus,
+  qaRunVideoTriesOfCase,
+  qaRunVideoTryText,
   qaRunVideoUrlsExpired,
   qaVideoCaseAt,
   qaVideoCaseStart,
   qaVideoSkippedText,
   type QaRunVideo,
   type QaRunVideoCaseItem,
+  type QaRunVideoEntry,
   type QaRunVideoPrefs,
   type QaRunVideoTry,
 } from '@shared/utils/qaRunVideo';
+import { useQaRunVideoEntries, type QaRunVideoSource } from '@shared/hooks/useQaRunVideoEntries';
 import {
   createQaVideoPlayer,
   type QaVideoPlayer,
@@ -43,78 +49,22 @@ import { formatInjectedBytes } from '../utils/formatBytes';
 import { workbenchOverlay } from './codeview/workbenchOverlay';
 import { QA_TONE_TEXT, QaToneIcon } from './QaTone';
 
-const SEEK_STEP_MS = 5_000;
-const SKIPPED_NOTE_MS = 2_000;
-/** The recorder writes VP8. */
-const VIDEO_TYPE = 'video/webm; codecs="vp8"';
-
 const smallButton =
   'inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-slate-100';
 
-/** `missing`: there is no such run for this person. `failed`: it could not be read. */
-type Entry = { video: QaRunVideo } | { problem: 'missing' | 'failed' };
-type Entries = Record<string, Entry>;
-
-/** What is known of the videos of these runs, kept up to date once `enabled`. */
-function useVideoEntries(projectId: string | null, runIds: string[], enabled: boolean) {
-  const [entries, setEntries] = useState<Entries>({});
-  const latest = useRef<Record<string, number>>({});
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const reload = useCallback(
-    async (runId: string): Promise<QaRunVideo> => {
-      const request = (latest.current[runId] ?? 0) + 1;
-      latest.current[runId] = request;
-      const store = (entry: (before: Entry | undefined) => Entry) => {
-        if (!mounted.current || latest.current[runId] !== request) return;
-        setEntries((all) => ({ ...all, [runId]: entry(all[runId]) }));
-      };
-      try {
-        const video = await api.getQaRunVideo(projectId!, runId);
-        store(() => ({ video }));
-        return video;
-      } catch (err) {
-        const missing = (err as { status?: number } | null)?.status === 404;
-        // A failed refresh does not take away what is there.
-        store((before) =>
-          before && 'video' in before && !missing
-            ? before
-            : { problem: missing ? 'missing' : 'failed' },
-        );
-        throw err;
-      }
-    },
-    [projectId],
-  );
-
-  const key = runIds.join(' ');
-  useEffect(() => {
-    if (!projectId || !enabled || !key) return undefined;
-    const ids = key.split(' ');
-    const read = (runId: string) => void reload(runId).catch(() => {});
-    const onUpdate = (e: Event) => {
-      const { detail } = e as CustomEvent;
-      if (isQaRunVideoEvent(detail) && ids.includes(detail.runId)) read(detail.runId);
-    };
-    // Events sent while the socket was down are lost.
-    const onReconnect = () => ids.forEach(read);
-    ids.forEach(read);
+const source: QaRunVideoSource = {
+  read: (projectId, runId) => api.getQaRunVideo(projectId, runId),
+  subscribe: (onEvent, onMissed) => {
+    const onUpdate = (e: Event) => onEvent((e as CustomEvent).detail);
     window.addEventListener('qa_update', onUpdate);
-    window.addEventListener('agenthub:ws_reconnected', onReconnect);
+    // Events sent while the socket was down are lost.
+    window.addEventListener('agenthub:ws_reconnected', onMissed);
     return () => {
       window.removeEventListener('qa_update', onUpdate);
-      window.removeEventListener('agenthub:ws_reconnected', onReconnect);
+      window.removeEventListener('agenthub:ws_reconnected', onMissed);
     };
-  }, [projectId, enabled, key, reload]);
-
-  return { entries, reload };
-}
+  },
+};
 
 /** True once the element has been near the screen. */
 function useSeen(): [(el: HTMLElement | null) => void, boolean] {
@@ -168,18 +118,20 @@ export function useQaRunVideos({
 }): QaRunVideos {
   const [ref, seen] = useSeen();
   const [open, setOpen] = useState(openAt);
-  const { entries, reload } = useVideoEntries(
+  const { entries, reload } = useQaRunVideoEntries(
+    source,
     projectId,
     tries.map((t) => t.runId),
     seen || open !== null,
   );
 
-  const controls = tries.flatMap(({ runId, label }) => {
+  const controls = tries.flatMap((shown) => {
+    const { runId } = shown;
     const entry = entries[runId];
     if (!entry || !('video' in entry)) return [];
     const status = qaRunVideoStatus(entry.video, finished);
     if (!status) return [];
-    const name = label ? `, ${label.toLowerCase()}` : '';
+    const text = qaRunVideoTryText(status.text, shown);
     if (status.kind === 'watch') {
       return [
         <button
@@ -190,8 +142,7 @@ export function useQaRunVideos({
           data-testid="qa-video-watch"
         >
           <PlayCircle size={12} aria-hidden />
-          {status.text}
-          {name}
+          {text}
         </button>,
       ];
     }
@@ -206,8 +157,7 @@ export function useQaRunVideos({
           <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden />
         ) : null}
         <span className="min-w-0 break-words">
-          {status.text}
-          {name}
+          {text}
           {status.detail ? `. ${status.detail}` : ''}
         </span>
       </span>,
@@ -215,10 +165,7 @@ export function useQaRunVideos({
   });
 
   const caseLinks = (caseId: string, caseTitle: string) => {
-    const links = tries.filter(({ runId }) => {
-      const entry = entries[runId];
-      return entry && 'video' in entry && qaVideoCaseStart(entry.video, caseId) !== null;
-    });
+    const links = qaRunVideoTriesOfCase(tries, entries, caseId);
     if (links.length === 0) return null;
     return (
       <span className="flex shrink-0 gap-2 px-3 pb-1 text-xs sm:pb-0">
@@ -227,7 +174,7 @@ export function useQaRunVideos({
             key={runId}
             type="button"
             onClick={() => setOpen({ runId, caseId })}
-            aria-label={`${TEXT.watch}${label ? `, ${label.toLowerCase()}` : ''}: ${caseTitle}`}
+            aria-label={`${qaRunVideoTryText(TEXT.watch, { label })}: ${caseTitle}`}
             className="inline-flex items-center gap-1 whitespace-nowrap text-slate-400 underline-offset-2 hover:text-slate-200 hover:underline"
             data-testid="qa-video-case-link"
           >
@@ -301,7 +248,7 @@ function QaRunVideoDialog({
 }: {
   title: string;
   tries: QaRunVideoTry[];
-  entries: Entries;
+  entries: Record<string, QaRunVideoEntry>;
   casesOf: (runId: string) => QaRunVideoCaseItem[];
   finished: boolean;
   at: { runId: string; caseId: string | null };
@@ -328,7 +275,7 @@ function QaRunVideoDialog({
     e.stopPropagation();
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const target = e.target as HTMLElement;
-    const step = { ArrowLeft: -SEEK_STEP_MS, ArrowRight: SEEK_STEP_MS }[e.key];
+    const step = { ArrowLeft: -QA_VIDEO_SEEK_STEP_MS, ArrowRight: QA_VIDEO_SEEK_STEP_MS }[e.key];
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
@@ -349,15 +296,13 @@ function QaRunVideoDialog({
     }
   };
 
-  const entry = entries[at.runId];
-  const video = entry && 'video' in entry ? entry.video : null;
-  const status = video ? qaRunVideoStatus(video, finished) : null;
+  const shown = qaRunVideoScreen(entries[at.runId], finished);
   let body: ReactNode;
-  if (video?.state === 'ready') {
+  if (shown.kind === 'play') {
     body = (
       <Player
         key={at.runId}
-        video={video}
+        video={shown.video}
         cases={casesOf(at.runId)}
         startCaseId={at.caseId}
         controller={player}
@@ -365,32 +310,25 @@ function QaRunVideoDialog({
         reload={reload}
       />
     );
-  } else if (!entry || status?.kind === 'busy') {
-    body = (
-      <Message>
-        <Loader2 size={14} className="mr-2 inline animate-spin" aria-hidden />
-        {status?.text ?? TEXT.loading}
-      </Message>
-    );
-  } else if ('problem' in entry && entry.problem === 'failed') {
-    body = (
-      <Message>
-        {TEXT.loadFailed}{' '}
-        <button
-          type="button"
-          className={smallButton}
-          onClick={() => void reload(at.runId).catch(() => {})}
-        >
-          {TEXT.retry}
-        </button>
-      </Message>
-    );
   } else {
     body = (
       <Message>
-        {video
-          ? [status?.text ?? TEXT.none, status?.detail].filter(Boolean).join('. ')
-          : TEXT.unavailable}
+        {shown.kind === 'busy' ? (
+          <Loader2 size={14} className="mr-2 inline animate-spin" aria-hidden />
+        ) : null}
+        {shown.text}
+        {shown.kind === 'failed' ? (
+          <>
+            {' '}
+            <button
+              type="button"
+              className={smallButton}
+              onClick={() => void reload(at.runId).catch(() => {})}
+            >
+              {TEXT.retry}
+            </button>
+          </>
+        ) : null}
       </Message>
     );
   }
@@ -509,7 +447,7 @@ function Player({
   const [state, setState] = useState<QaVideoPlayerState | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
   const playable = useMemo(
-    () => document.createElement('video').canPlayType(VIDEO_TYPE) !== '',
+    () => document.createElement('video').canPlayType(QA_VIDEO_TYPE) !== '',
     [],
   );
   const firstPrefs = useRef(prefs);
@@ -544,7 +482,7 @@ function Player({
   useEffect(() => {
     if (!skip) return undefined;
     setSkipped(qaVideoSkippedText(skip.ms));
-    const timer = setTimeout(() => setSkipped(null), SKIPPED_NOTE_MS);
+    const timer = setTimeout(() => setSkipped(null), QA_VIDEO_SKIPPED_NOTE_MS);
     return () => clearTimeout(timer);
   }, [skip]);
 

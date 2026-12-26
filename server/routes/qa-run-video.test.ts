@@ -7,6 +7,7 @@ import supertest from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authMiddleware } from '../auth.js';
 import { getDb, getStmts } from '../db.js';
+import { createLocalNetworkGate, hashPairingToken } from '../local-network.js';
 import { createRunningQaRun, openVideoTestDb, PROJECT } from '../qa-run-video.testkit.js';
 import { finishQaRun } from '../qa-status.js';
 import { QaRunVideoSchema } from './qa-run-video.openapi.js';
@@ -44,7 +45,11 @@ const login = (user: string) => ({
 });
 const config = openVideoTestDb();
 const bytes = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 251));
+const TOKEN = 'ahpair_phone';
+const network = { networkAccess: true, pairingTokenHash: hashPairingToken(TOKEN) };
 let request: ReturnType<typeof supertest>;
+/** A desktop app reached over the network. */
+let desktop: ReturnType<typeof supertest>;
 let run: ReturnType<typeof createRunningQaRun>;
 
 const videoUrl = (runId = run.runId, project = PROJECT) =>
@@ -78,15 +83,18 @@ function storeVideo(kind?: string) {
 }
 
 beforeAll(() => {
-  const app = express();
-  app.use(authMiddleware);
-  app.use(
-    createQaRunVideoRoutes({
-      findProject: (id: string) => (['proj', 'other'].includes(id) ? ({ id } as Project) : null),
-      config,
-    } as unknown as RouteDeps),
-  );
-  request = supertest(app);
+  const routes = createQaRunVideoRoutes({
+    findProject: (id: string) => (['proj', 'other'].includes(id) ? ({ id } as Project) : null),
+    config,
+  } as unknown as RouteDeps);
+  request = supertest(express().use(authMiddleware, routes));
+  const gate = createLocalNetworkGate({
+    settings: () => ({ ...network, pairingTokenCreatedAt: null, upgradeNoticePending: false }),
+    identity: () => ({ localAddresses: ['192.168.1.20'], localHostnames: [] }),
+    extraOrigins: () => [],
+    serverPort: () => 3051,
+  });
+  desktop = supertest(express().use(gate.middleware(), authMiddleware, routes));
 });
 
 beforeEach(() => {
@@ -154,6 +162,29 @@ describe('GET /qa/runs/:runId/video', () => {
       expect(res.body).toMatchObject({ state: 'ready', urlsExpireAt: null });
       expect((await request.get(res.body.parts[0].url)).status).toBe(200);
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('plays on a phone paired with a desktop app, until the pairing token changes', async () => {
+    getDb().prepare('UPDATE sessions SET owner_user_id = NULL WHERE id = ?').run(run.sessionId);
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    const host = { Host: '192.168.1.20:3051' };
+    try {
+      expect((await desktop.get(videoUrl()).set(host)).status).toBe(401);
+      const res = await desktop.get(videoUrl()).set({ ...host, 'x-agent-hub-pairing': TOKEN });
+      expect(res.body.urlsExpireAt).toBeGreaterThan(Date.now());
+      const [url, ticket] = res.body.parts[0].url.split('?') as [string, string];
+      expect(ticket).not.toContain(TOKEN);
+      const status = async (target: string) => (await desktop.get(target).set(host)).status;
+      expect(await status(`${url}?${ticket}`)).toBe(200);
+      expect(await status(url)).toBe(401);
+      expect(await status(`${videoUrl()}?${ticket}`)).toBe(401);
+      expect(await status(`${videoUrl('another')}/parts/0?${ticket}`)).toBe(401);
+      network.pairingTokenHash = hashPairingToken('ahpair_new');
+      expect(await status(`${url}?${ticket}`)).toBe(401);
+    } finally {
+      network.pairingTokenHash = hashPairingToken(TOKEN);
       vi.unstubAllEnvs();
     }
   });

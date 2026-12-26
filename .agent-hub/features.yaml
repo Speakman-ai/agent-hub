@@ -463,9 +463,16 @@ features:
       - The files can be downloaded; several parts are listed separately
       - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>` opens the plan with the player on that run, after signing in'
       - Someone who may not see the run's session gets a message instead of the video
+      - On mobile the same button, case links and player are in the Finalize QA round and summary, on the QA screen's runs and under "What the last check saw" in the QA settings; a tap on the picture plays and pauses
+      - The mobile player fills the screen and is the only place where a phone turns to landscape; turning goes on playing at the same place, and leaving the app pauses it
+      - When a phone cannot play the video, the mobile player says so; each file can be downloaded, which opens the system's share sheet
       - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs within a minute, in the session "Keep card order after a drag" and the QA plan "Cards keep their order"
     paths:
       - client/src/components/QaRunVideo.tsx
+      - mobile/src/components/QaRunVideo*.tsx
+      - mobile/src/utils/qaVideo*.ts
+      - mobile/src/utils/screenOrientation.ts
+      - shared/hooks/useQaRunVideoEntries.ts
       - shared/utils/qaRunVideo*.ts
       - server/qa-run-video*.ts
       - server/routes/qa-run-video*.ts

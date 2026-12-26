@@ -291,7 +291,11 @@ export default function SessionChangesScreen({ navigation, route }: any) {
       />
       {finalize.qaProgress ? (
         <View style={styles.qaCard} testID="changes-finalize-qa">
-          <FinalizeQaRound progress={finalize.qaProgress} sessionId={sessionId} />
+          <FinalizeQaRound
+            progress={finalize.qaProgress}
+            sessionId={sessionId}
+            projectId={projectId}
+          />
         </View>
       ) : null}
       <ReviewerThreadsCard

@@ -36,6 +36,7 @@ import {
 import { formatDateTime, parseDate } from '../utils/time';
 import Checkbox from './Checkbox';
 import { LinkChips, type LinkProps } from './QaLinkChips';
+import { QA_VERDICT_TONE } from '@shared/utils/qaRunVideo';
 import { useQaRunVideos } from './QaRunVideo';
 import QaRunResults, { orderRunResults } from './QaRunResults';
 import QaFeatureMapPicker from './QaFeatureMapPicker';
@@ -1067,8 +1068,6 @@ function RunHistory({
   );
 }
 
-const VERDICT_TONE = { pass: 'ok', fail: 'bad', needs_change: 'bad', blocked: 'warn' } as const;
-
 function RunRow({
   run: r,
   projectId,
@@ -1102,7 +1101,7 @@ function RunRow({
         caseId: result.caseId,
         title: qaCase?.title ?? `Deleted case ${result.caseId}`,
         result: VERDICT_LABELS[result.verdict],
-        tone: VERDICT_TONE[result.verdict],
+        tone: QA_VERDICT_TONE[result.verdict],
       })),
   });
   return (

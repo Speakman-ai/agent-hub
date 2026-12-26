@@ -573,6 +573,8 @@ export interface QaUpdateEvent {
   planId: string | null;
   sessionId?: string | null;
   action?: string | null;
+  type: 'qa_update';
+  runId: string | null;
 }
 
 /**
@@ -590,7 +592,13 @@ export function createQaUpdateHub() {
     },
     emit(
       data:
-        | { projectId?: unknown; planId?: unknown; sessionId?: unknown; action?: unknown }
+        | {
+            projectId?: unknown;
+            planId?: unknown;
+            sessionId?: unknown;
+            action?: unknown;
+            runId?: unknown;
+          }
         | null
         | undefined,
     ) {
@@ -599,6 +607,8 @@ export function createQaUpdateHub() {
         planId: typeof data?.planId === 'string' ? data.planId : null,
         sessionId: typeof data?.sessionId === 'string' ? data.sessionId : null,
         action: typeof data?.action === 'string' ? data.action : null,
+        type: 'qa_update',
+        runId: typeof data?.runId === 'string' ? data.runId : null,
       };
       for (const listener of [...listeners]) listener(event);
     },

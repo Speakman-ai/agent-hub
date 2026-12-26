@@ -19,7 +19,9 @@ import FinalizeChecksCard from './FinalizeChecksCard';
 import { isQaSetupSkip } from '@shared/utils/qaNextStep';
 import StuckReviewActions from './StuckReviewActions';
 import FinalizeQaSetupLink from './FinalizeQaSetupLink';
-import FinalizeQaRound, { QA_TONE_COLOR, QaToneIcon } from './FinalizeQaRound';
+import FinalizeQaRound from './FinalizeQaRound';
+import { useQaRunVideos } from './QaRunVideo';
+import { QA_TONE_COLOR, QaToneIcon } from './QaTone';
 import RepeatedFindingSuggestions from './RepeatedFindingSuggestions';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
@@ -46,10 +48,13 @@ import {
   finalizeRanOnLabel,
 } from '@shared/utils/finalizeTimeline';
 import {
+  finalizeQaVideoCases,
   isFinalizeQaNoteCoveredByRound,
   parseFinalizeQaRoundMetadata,
   parseFinalizeQaSummary,
+  type FinalizeQaSummary,
 } from '@shared/utils/finalizeQaProgress';
+import { qaRunVideoTries } from '@shared/utils/qaRunVideo';
 import { parseTurnChangeSummaryMetadata } from '@shared/utils/turnChangeSummary';
 import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
 import { describeFinalizeFailureReason } from '@shared/utils/finalizeFailureReason';
@@ -483,7 +488,11 @@ export function FinalizeQaRoundBlock({ message, projectId = null, onOpenSession 
   }
   return (
     <Card tone="slate" testID="finalize-qa-round-block" createdAt={message.created_at}>
-      <FinalizeQaRound progress={progress} sessionId={message.session_id ?? null} />
+      <FinalizeQaRound
+        progress={progress}
+        sessionId={message.session_id ?? null}
+        projectId={projectId}
+      />
     </Card>
   );
 }
@@ -663,7 +672,24 @@ function FollowUpCardLink({ card }: { card: { id: string; projectId: string; tit
   );
 }
 
-export function FinalizeRunSummaryBlock({ message }: any) {
+/** The videos behind the QA result, in the summary's QA section. */
+function SummaryQaVideos({ qa, projectId }: { qa: FinalizeQaSummary; projectId: string | null }) {
+  const tries = qaRunVideoTries(qa);
+  const videos = useQaRunVideos({
+    projectId,
+    tries,
+    title: 'Finalize summary',
+    casesOf: (runId) => finalizeQaVideoCases(qa.cases, runId, tries.length > 1),
+  });
+  return (
+    <>
+      {videos.controls}
+      {videos.dialog}
+    </>
+  );
+}
+
+export function FinalizeRunSummaryBlock({ message, projectId = null }: any) {
   const meta = useMemo(() => parseFinalizeRunSummaryMetadata(message.metadata), [message.metadata]);
   if (!meta) return null;
   const roundsWithFindings = meta.reviewRounds.filter((r: any) => r.findings.length > 0);
@@ -832,6 +858,7 @@ export function FinalizeRunSummaryBlock({ message }: any) {
               {qa.reason ?? qa.headline}
             </Text>
           ) : null}
+          <SummaryQaVideos qa={qa} projectId={projectId} />
           {qa.cases.map((c) => (
             <View key={c.number} style={styles.listRow} testID="finalize-summary-qa-case">
               <QaToneIcon tone={c.tone} />
@@ -988,7 +1015,7 @@ export function renderTimelineSystemMessage(
     case 'finalize_ready_to_push':
       return <FinalizeReadyToPushBlock message={message} hosted={hosted} />;
     case 'finalize_run_summary':
-      return <FinalizeRunSummaryBlock message={message} />;
+      return <FinalizeRunSummaryBlock message={message} projectId={projectId} />;
     case 'finalize_run_terminal':
       return (
         <FinalizeTerminalBlock message={message} hosted={hosted} onOpenPrDetail={onOpenPrDetail} />

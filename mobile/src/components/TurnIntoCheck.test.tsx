@@ -10,6 +10,10 @@ function nativeHost(name: string) {
 }
 
 const alert = vi.fn();
+vi.mock('./QaRunVideo', () => ({
+  useQaRunVideos: () => ({ controls: null, caseLinks: () => null, dialog: null }),
+  QaRunVideoButton: () => null,
+}));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock('react-native', () => ({
   ActivityIndicator: nativeHost('ActivityIndicator'),

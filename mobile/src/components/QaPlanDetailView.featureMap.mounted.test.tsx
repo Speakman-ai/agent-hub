@@ -4,6 +4,10 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('./QaRunVideo', () => ({
+  useQaRunVideos: () => ({ controls: null, caseLinks: () => null, dialog: null }),
+  QaRunVideoButton: () => null,
+}));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Alert: { alert: vi.fn() },

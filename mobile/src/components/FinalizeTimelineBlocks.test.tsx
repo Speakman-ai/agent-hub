@@ -9,6 +9,10 @@ function nativeHost(name: string) {
   return ({ children, ...props }: any) => React.createElement(name, props, children);
 }
 
+vi.mock('./QaRunVideo', () => ({
+  useQaRunVideos: () => ({ controls: null, caseLinks: () => null, dialog: null }),
+  QaRunVideoButton: () => null,
+}));
 vi.mock('react-native', () => ({
   ActivityIndicator: nativeHost('ActivityIndicator'),
   Linking: { openURL: vi.fn(() => Promise.resolve()) },

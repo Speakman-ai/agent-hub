@@ -1,3 +1,4 @@
+import { isQaRunVideoEvent } from '@shared/utils/qaRunVideo';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: (_t, k) => String(k) }) }));
@@ -245,6 +246,14 @@ describe('createQaUpdateHub', () => {
     off();
     hub.emit({ projectId: 'p1', planId: 'c' });
     expect(seen).toHaveLength(3);
+  });
+
+  it('keeps what a video event is about', () => {
+    const hub = createQaUpdateHub();
+    const seen: unknown[] = [];
+    hub.subscribe((e) => seen.push(e));
+    hub.emit({ projectId: 'p1', planId: 'a', action: 'video_updated', runId: 'r1' });
+    expect(isQaRunVideoEvent(seen[0], 'r1')).toBe(true);
   });
 });
 

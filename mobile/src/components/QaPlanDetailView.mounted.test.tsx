@@ -18,6 +18,10 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('./SessionArtifactViewerModal', () => ({ default: () => null }));
+const useQaRunVideos = vi.hoisted(() =>
+  vi.fn((_opts: any): any => ({ controls: null, caseLinks: () => null, dialog: null })),
+);
+vi.mock('./QaRunVideo', () => ({ useQaRunVideos }));
 
 const qaListeners = new Set<(e: any) => void>();
 vi.mock('../context/AppContext', () => ({
@@ -492,6 +496,64 @@ describe('QaPlanDetailView delete plan', () => {
     });
     await flush();
     expect(deleteQaPlan).toHaveBeenCalledWith('p1', 'plan-1');
+    tree.unmount();
+    runs = [];
+  });
+});
+
+describe('QaPlanDetailView videos', () => {
+  it('offers the video of every run that started, and links its cases', async () => {
+    const result = {
+      id: 'x',
+      caseId: 'c1',
+      caseVersion: 1,
+      verdict: 'fail',
+      actual: '',
+      notes: '',
+    };
+    runs = Array.from({ length: 12 }, (_, i) => ({
+      id: `r${i}`,
+      iteration: 12 - i,
+      scope: 'full',
+      status: 'failed',
+      startedAt: i === 1 ? null : '2026-01-01 00:00:00',
+      sessionId: null,
+      sessionAgentId: null,
+      results: [{ ...result, screenshots: [] }],
+    }));
+    useQaRunVideos.mockClear();
+    useQaRunVideos.mockImplementation((opts) => ({
+      controls: React.createElement('Controls', { run: opts.title }),
+      caseLinks: (caseId: string) => React.createElement('Link', { caseId }),
+      dialog: React.createElement('Dialog'),
+    }));
+    let tree: any;
+    await act(async () => {
+      tree = TestRenderer.create(<QaPlanDetailView projectId="p1" planId="plan-1" />);
+    });
+    await flush();
+    expect(tree.root.findAllByType('Controls')).toHaveLength(12);
+    expect(tree.root.findAllByType('Dialog')).toHaveLength(12);
+    // Only the newest run is open.
+    expect(tree.root.findAllByType('Link').map((l: any) => l.props.caseId)).toEqual(['c1']);
+    const optsOf = (title: string) =>
+      useQaRunVideos.mock.calls.map(([o]) => o).findLast((o) => o.title === title);
+    expect(optsOf('Run 12')).toMatchObject({
+      projectId: 'p1',
+      tries: [{ runId: 'r0', label: null }],
+      finished: true,
+      enabled: true,
+    });
+    expect(optsOf('Run 12').casesOf('r0')).toEqual([
+      expect.objectContaining({ caseId: 'c1', tone: 'bad' }),
+    ]);
+    expect(optsOf('Run 11').tries).toEqual([]);
+    // An old run is not looked up before it is opened.
+    expect(optsOf('Run 1').enabled).toBe(false);
+    await act(async () => {
+      tree.root.findAllByProps({ testID: 'qa-run-toggle' }).at(-1).props.onPress();
+    });
+    expect(optsOf('Run 1').enabled).toBe(true);
     tree.unmount();
     runs = [];
   });

@@ -671,6 +671,7 @@ export default function ChatScreen({
         return activeSessionId ? (
           <FinalizeQaLiveBlock
             sessionId={activeSessionId}
+            projectId={activeProject?.id ?? null}
             progress={finalize.qaProgress}
             run={finalize.run}
             messages={messages}

@@ -11,7 +11,12 @@ import { sendStoredObject } from '../artifacts/send-stored-object.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { getAuthRecord } from '../auth-store.js';
 import { currentDbHandle, type DbHandle } from '../db.js';
-import { mintQaVideoTicket, QA_VIDEO_TICKET_TTL_MS } from '../qa-run-video-ticket.js';
+import type { PairedRequest } from '../local-network.js';
+import {
+  mintPairedQaVideoTicket,
+  mintQaVideoTicket,
+  QA_VIDEO_TICKET_TTL_MS,
+} from '../qa-run-video-ticket.js';
 import { listVideoParts, readVideoRow, viewQaRunVideo } from '../qa-run-video-store.js';
 import { userCanReadSession, userOwnsSession } from '../session-ownership.js';
 import type { QaRunRow, RouteDeps } from '../types.js';
@@ -60,8 +65,12 @@ export default function createQaRunVideoRoutes(
   const ticketFor = (req: Request, runId: string): string | null => {
     const { authUserId: userId, authLocalOrgBypass } = req as AuthenticatedRequest;
     // A desktop app admits everyone to everything. A ticket would narrow that
-    // to one user, who does not own sessions that have no owner.
-    if (authLocalOrgBypass) return null;
+    // to one user, who does not own sessions that have no owner. Only a paired
+    // device needs one, to get past the pairing check.
+    if (authLocalOrgBypass) {
+      const { localPairingHash } = req as PairedRequest;
+      return localPairingHash ? mintPairedQaVideoTicket(localPairingHash, runId) : null;
+    }
     const secret = getAuthRecord()?.jwtSecret;
     const user = secret && userId ? getUserById(userId) : null;
     if (!secret || !user) return null;

@@ -67,6 +67,7 @@ import DrawerContent from './src/components/DrawerContent';
 import SetupWizard from './src/components/SetupWizard';
 import LoginScreen from './src/components/LoginScreen';
 import { colors } from './src/theme/colors';
+import { keepPhoneInPortrait } from './src/utils/screenOrientation';
 const Stack = createNativeStackNavigator();
 const DRAWER_WIDTH = 280;
 function inviteTokenFromUrl(url: any) {
@@ -92,6 +93,7 @@ const DarkTheme = {
   },
 };
 function AppContent() {
+  useEffect(keepPhoneInPortrait, []);
   const sidebarOpenRef = useRef(false);
   const [sidebarVisible, setSidebarVisible] = useState(false);
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;

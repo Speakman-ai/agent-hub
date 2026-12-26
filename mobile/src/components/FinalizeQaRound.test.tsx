@@ -43,6 +43,9 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../utils/api', () => ({ api }));
 
+const videos = vi.hoisted(() => ({ use: vi.fn() }));
+vi.mock('./QaRunVideo', () => ({ useQaRunVideos: videos.use }));
+
 const { default: FinalizeQaRound, FinalizeQaLiveBlock } = await import('./FinalizeQaRound');
 
 const LONG_TITLE = 'Move a card with a very long name between two columns '.repeat(4).trim();
@@ -143,6 +146,7 @@ const press = (r: ReactTestRenderer, id: string, index = 0) =>
 beforeEach(() => {
   api.getFinalizeQaRound.mockReset();
   api.getFinalizeQaEnvironmentLog.mockReset();
+  videos.use.mockReset().mockReturnValue({ controls: null, caseLinks: () => null, dialog: null });
 });
 
 describe('FinalizeQaRound states', () => {
@@ -223,6 +227,39 @@ describe('FinalizeQaRound states', () => {
       (n) => (n.type as any) === 'Text' && n.children.join('').includes(LONG_TITLE),
     )[0]!;
     expect(title.props.numberOfLines).toBeUndefined();
+  });
+});
+
+describe('the videos of a round', () => {
+  it('offers both tries in the result line and on each case, once the round is over', () => {
+    videos.use.mockReturnValue({
+      controls: <span>controls</span>,
+      caseLinks: (id: string, title: string) => <span>{`link ${id} ${title}`}</span>,
+      dialog: <span>dialog</span>,
+    });
+    const r = render(
+      <FinalizeQaRound
+        progress={finished('failed', 'failed', { qaRunId: 'q1', recheckQaRunId: 'q2' })}
+        sessionId="session-1"
+        projectId="proj"
+      />,
+    );
+    const opts = videos.use.mock.lastCall![0];
+    expect(opts).toMatchObject({
+      projectId: 'proj',
+      tries: [
+        { runId: 'q1', label: 'First try' },
+        { runId: 'q2', label: 'Second try' },
+      ],
+    });
+    expect(opts.casesOf('q2')).toMatchObject([{ caseId: 'c1', result: 'Failed', tone: 'bad' }]);
+    const shown = r.root.findAll((n) => n.type === 'span').map((n) => n.children.join(''));
+    expect(shown).toEqual(['controls', `link c1 ${LONG_TITLE}`, 'dialog']);
+  });
+
+  it('has none while it runs', () => {
+    show(live());
+    expect(videos.use.mock.lastCall![0].tries).toEqual([]);
   });
 });
 

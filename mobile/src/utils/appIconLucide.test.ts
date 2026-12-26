@@ -35,6 +35,8 @@ vi.mock('lucide-react-native', () => {
     MinusCircle: stub,
     Network: stub,
     Paperclip: stub,
+    Pause: stub,
+    Play: stub,
     PlayCircle: stub,
     Redo2: stub,
     ScanEye: stub,

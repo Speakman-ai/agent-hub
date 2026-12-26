@@ -190,6 +190,13 @@ export function formatQaVideoTime(ms: number): string {
 
 // --- What a person set, kept per person on their device ------------------------
 
+/** How far one step on the timeline goes. */
+export const QA_VIDEO_SEEK_STEP_MS = 5_000;
+/** How long it says that a pause was skipped. */
+export const QA_VIDEO_SKIPPED_NOTE_MS = 2_000;
+/** The recorder writes VP8. */
+export const QA_VIDEO_TYPE = 'video/webm; codecs="vp8"';
+
 export const QA_RUN_VIDEO_SPEEDS = [1, 2, 4] as const;
 export type QaRunVideoSpeed = (typeof QA_RUN_VIDEO_SPEEDS)[number];
 
@@ -235,6 +242,14 @@ export function qaRunVideoTries(
     { runId: second, label: QA_RUN_VIDEO_TEXT.secondTry },
   ];
 }
+
+/** How a QA verdict looks beside the player. */
+export const QA_VERDICT_TONE = {
+  pass: 'ok',
+  fail: 'bad',
+  needs_change: 'bad',
+  blocked: 'warn',
+} as const;
 
 /** A case beside the player. Its result is QA's, not something the video says. */
 export interface QaRunVideoCaseItem {
@@ -283,6 +298,51 @@ export function qaRunVideoStatus(
         : null;
   }
 }
+
+/**
+ * What is known of a run's video. `missing`: there is no such run for this
+ * person. `failed`: it could not be read.
+ */
+export type QaRunVideoEntry = { video: QaRunVideo } | { problem: 'missing' | 'failed' };
+
+/** What an open player shows. */
+export type QaRunVideoScreen =
+  | { kind: 'play'; video: QaRunVideo }
+  | { kind: 'busy' | 'failed' | 'message'; text: string };
+
+export function qaRunVideoScreen(
+  entry: QaRunVideoEntry | undefined,
+  finished: boolean,
+): QaRunVideoScreen {
+  if (!entry) return { kind: 'busy', text: QA_RUN_VIDEO_TEXT.loading };
+  if ('problem' in entry) {
+    return entry.problem === 'failed'
+      ? { kind: 'failed', text: QA_RUN_VIDEO_TEXT.loadFailed }
+      : { kind: 'message', text: QA_RUN_VIDEO_TEXT.unavailable };
+  }
+  const { video } = entry;
+  if (video.state === 'ready') return { kind: 'play', video };
+  const status = qaRunVideoStatus(video, finished);
+  if (status?.kind === 'busy') return { kind: 'busy', text: status.text };
+  const text = [status?.text ?? QA_RUN_VIDEO_TEXT.none, status?.detail].filter(Boolean).join('. ');
+  return { kind: 'message', text };
+}
+
+/** The tries whose video shows this case. */
+export function qaRunVideoTriesOfCase(
+  tries: readonly QaRunVideoTry[],
+  entries: Readonly<Record<string, QaRunVideoEntry>>,
+  caseId: string,
+): QaRunVideoTry[] {
+  return tries.filter(({ runId }) => {
+    const entry = entries[runId];
+    return !!entry && 'video' in entry && qaVideoCaseStart(entry.video, caseId) !== null;
+  });
+}
+
+/** `Watch video, second try`: a text with the try it is about, when there are two. */
+export const qaRunVideoTryText = (text: string, { label }: Pick<QaRunVideoTry, 'label'>): string =>
+  label ? `${text}, ${label.toLowerCase()}` : text;
 
 /** Whether the part URLs stop working within the next minute. */
 export function qaRunVideoUrlsExpired(
@@ -337,6 +397,8 @@ export const QA_RUN_VIDEO_TEXT = {
   loadFailed: 'The video could not be loaded.',
   retry: 'Try again',
   unsupported: 'This browser cannot play WebM video. Download it and open it in another player.',
+  unsupportedDevice:
+    'This device cannot play WebM video. Download it and open it in another player.',
   cases: 'Cases',
   notRecorded: 'Not in the video',
   skipPauses: 'Skip pauses',

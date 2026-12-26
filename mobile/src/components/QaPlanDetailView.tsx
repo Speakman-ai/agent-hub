@@ -22,6 +22,7 @@ import {
   isRunActive,
   caseVerdictLabel,
   moveCaseIds,
+  orderRunResults,
   parseMaxIterations,
   planDetailsPatch,
   qaEventMatches,
@@ -31,6 +32,7 @@ import {
   runDuration,
   RUN_STATUS_COLORS,
   VERDICT_COLORS,
+  VERDICT_LABELS,
   type QaCase,
   type QaCaseDraft,
   type QaAutoRerunTrigger,
@@ -42,6 +44,8 @@ import {
   type QaVerdict,
 } from '../utils/qa';
 import QaRunResults from './QaRunResults';
+import { useQaRunVideos } from './QaRunVideo';
+import { QA_VERDICT_TONE } from '@shared/utils/qaRunVideo';
 import FeatureMapPicker from './FeatureMapPicker';
 import { QA_FINALIZE_TARGET_LABEL, qaPlanManagedReason } from '@shared/utils/qaPlanKind';
 import { featureToQaCase, type FeatureEntry } from '@shared/utils/featureMap';
@@ -345,8 +349,13 @@ function CaseRow({
   );
 }
 
+/** Runs whose video is looked up before the run is opened; one plan can have many. */
+const NEWEST_RUNS = 10;
+
 function RunRow({
   run,
+  projectId,
+  newest,
   cases,
   expanded,
   onToggle,
@@ -356,6 +365,8 @@ function RunRow({
   onOverride,
 }: {
   run: QaRun;
+  projectId: string;
+  newest: boolean;
   cases: QaCase[];
   expanded: boolean;
   onToggle: () => void;
@@ -367,6 +378,20 @@ function RunRow({
 }) {
   const duration = runDuration(run);
   const resultCount = run.results?.length ?? 0;
+  const videos = useQaRunVideos({
+    projectId,
+    tries: run.startedAt ? [{ runId: run.id, label: null }] : [],
+    title: `Run ${run.iteration}`,
+    finished: run.status !== 'queued' && run.status !== 'running',
+    enabled: newest || expanded,
+    casesOf: () =>
+      orderRunResults(run.results ?? [], cases).map(({ result, qaCase }) => ({
+        caseId: result.caseId,
+        title: qaCase?.title ?? `Deleted case ${result.caseId}`,
+        result: VERDICT_LABELS[result.verdict],
+        tone: QA_VERDICT_TONE[result.verdict],
+      })),
+  });
   return (
     <View style={styles.runRow} testID={`qa-run-row-${run.id}`}>
       <TouchableOpacity onPress={onToggle} style={styles.runHead} testID="qa-run-toggle">
@@ -394,10 +419,12 @@ function RunRow({
           </TouchableOpacity>
         ) : null}
       </View>
+      {videos.controls ? <View style={styles.runVideo}>{videos.controls}</View> : null}
       {expanded ? (
         <QaRunResults
           run={run}
           cases={cases}
+          videoLinks={videos.caseLinks}
           onOpenCard={onOpenCard}
           onTroubleshoot={onTroubleshoot ? (caseId) => onTroubleshoot(run.id, caseId) : undefined}
           onOverride={
@@ -405,6 +432,7 @@ function RunRow({
           }
         />
       ) : null}
+      {videos.dialog}
     </View>
   );
 }
@@ -1137,6 +1165,8 @@ export default function QaPlanDetailView({
               <RunRow
                 key={r.id}
                 run={r}
+                projectId={projectId}
+                newest={i < NEWEST_RUNS}
                 cases={detail.cases}
                 expanded={expanded}
                 onToggle={() => setToggledRuns((cur) => ({ ...cur, [r.id]: !expanded }))}
@@ -1270,6 +1300,7 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     paddingTop: 2,
   },
+  runVideo: { paddingHorizontal: 12, paddingBottom: 8 },
   linkChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   linkChip: {
     borderWidth: 1,

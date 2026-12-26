@@ -123,12 +123,15 @@ export const TROUBLESHOOT_VERDICTS: ReadonlySet<string> = new Set([
 export default function QaRunResults({
   run,
   cases,
+  videoLinks,
   onOpenCard,
   onTroubleshoot,
   onOverride,
 }: {
   run: Pick<QaRun, 'id' | 'sessionId' | 'results'> & Partial<Pick<QaRun, 'status'>>;
   cases: Pick<QaCase, 'id' | 'title' | 'expected' | 'version'>[];
+  /** Links to where the video shows this case. */
+  videoLinks?: (caseId: string, title: string) => React.ReactNode;
   onOpenCard?: (cardId: string) => void;
   /** Opens a dev session seeded with this result; rejects with the error to show. */
   onTroubleshoot?: (caseId: string) => Promise<void>;
@@ -224,6 +227,7 @@ export default function QaRunResults({
                 </TouchableOpacity>
               ) : null}
             </View>
+            {videoLinks?.(result.caseId, qaCase?.title ?? `Deleted case ${result.caseId}`)}
             {canOverride ? (
               <View style={styles.overrideRow}>
                 <TouchableOpacity

@@ -3,8 +3,10 @@ import {
   formatQaVideoTime,
   locateQaVideoTime,
   parseQaRunVideoPrefs,
+  QA_RUN_VIDEO_TEXT,
   qaRunVideoFileName,
   qaRunVideoPath,
+  qaRunVideoScreen,
   qaRunVideoStatus,
   qaRunVideoTries,
   qaRunVideoUrlsExpired,
@@ -180,4 +182,24 @@ it('asks for new links a little before the old ones end', () => {
   expect(qaRunVideoUrlsExpired({ urlsExpireAt: null }, 0)).toBe(false);
   expect(qaRunVideoUrlsExpired({ urlsExpireAt: 100_000 }, 0)).toBe(false);
   expect(qaRunVideoUrlsExpired({ urlsExpireAt: 100_000 }, 50_000)).toBe(true);
+});
+
+describe('what an open player shows', () => {
+  const video = (over: object) => ({ video: { state: 'ready', reason: null, ...over } }) as any;
+
+  it.each([
+    [undefined, { kind: 'busy', text: 'Loading the video' }],
+    [{ problem: 'failed' }, { kind: 'failed', text: 'The video could not be loaded.' }],
+    [{ problem: 'missing' }, { kind: 'message', text: QA_RUN_VIDEO_TEXT.unavailable }],
+    [video({ state: 'saving' }), { kind: 'busy', text: 'Saving video' }],
+    [video({ state: 'none' }), { kind: 'message', text: 'No video' }],
+    [video({ state: 'none', reason: 'Why.' }), { kind: 'message', text: 'No video. Why.' }],
+  ] as const)('entry %#', (entry, shown) => {
+    expect(qaRunVideoScreen(entry as any, true)).toEqual(shown);
+  });
+
+  it('is the video once it is ready', () => {
+    const entry = video({});
+    expect(qaRunVideoScreen(entry, true)).toEqual({ kind: 'play', video: entry.video });
+  });
 });
