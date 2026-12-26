@@ -17,7 +17,10 @@ import { classifyWorktreeFailure } from './worktree-failure-cause.js';
 //     from the per-turn `[auto-commit] skipping (not a worktree)` lines so it
 //     can be grepped at the moment of failure rather than retroactively).
 //  2. Flip `sessions.use_worktree → 0` so subsequent turns don't keep retrying
-//     worktree creation.
+//     worktree creation. Skipped, along with 4 and 5, when the session still has
+//     a usable worktree or the host was merely exhausted: the flag is never set
+//     back, so clearing it there would cost the session its worktree and
+//     Finalize for good. Step 3 then posts a softer note instead.
 //  3. Insert a `role='system'` message into the affected session explaining
 //     what happened and what to do next. Broadcast it so the chat panel
 //     renders it live.
@@ -51,41 +54,35 @@ export function buildWorktreeFailureMessage(errorMessage: string): string {
   ].join('\n');
 }
 
+/** Note for a failure the session survives: it stays on its worktree and the next turn retries. */
+export function buildWorktreeRetryMessage(errorMessage: string): string {
+  const { reason, prevention } = classifyWorktreeFailure(errorMessage);
+  return [
+    '**Worktree setup hit an error. The worktree stays enabled for this session.**',
+    '',
+    `Error: ${errorMessage}`,
+    '',
+    `Likely cause: ${reason}`,
+    `How to prevent it: ${prevention}`,
+    '',
+    'Agent Hub tries again on the next turn. Earlier commits and edits are untouched, and Finalize still works.',
+  ].join('\n');
+}
+
 export interface WorktreeFailureDeps {
   stmts: Stmts;
   broadcast: BroadcastFn;
 }
 
-/**
- * Run the worktree-failure-side effects for a single session: clear the
- * worktree flag, post a system message, comment on the linked card, and
- * broadcast a `worktree_failed` event. Every step is wrapped in its own
- * try/catch so a single failure cannot suppress the rest.
- */
-export function handleWorktreeFailure(
-  deps: WorktreeFailureDeps,
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function postSystemMessage(
+  { stmts, broadcast }: WorktreeFailureDeps,
   sessionId: string,
-  errorMessage: string,
+  body: string,
 ): void {
-  const { stmts, broadcast } = deps;
-
-  // 1. Distinct, greppable log line at the moment of failure.
-  console.warn(`[worktree-failed] session=${sessionId} reason=${errorMessage}`);
-
-  // 2. Stop subsequent turns from retrying (and masking the failure).
-  try {
-    stmts.updateSessionWorktree.run(0, sessionId);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn(
-      `[worktree-failed] failed to clear use_worktree for session ${sessionId}: ${message}`,
-    );
-  }
-
-  const body = buildWorktreeFailureMessage(errorMessage);
-
-  // 3. System message into the session so the agent (next turn's history) and
-  //    the chat UI both see the failure.
   try {
     const msgId = uuidv4();
     stmts.addMessage.run(
@@ -111,14 +108,72 @@ export function handleWorktreeFailure(
       try {
         broadcast({ type: 'message', sessionId, message: inserted });
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(`[worktree-failed] message broadcast failed for ${sessionId}: ${message}`);
+        console.warn(
+          `[worktree-failed] message broadcast failed for ${sessionId}: ${errText(err)}`,
+        );
       }
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn(`[worktree-failed] system message insert failed for ${sessionId}: ${message}`);
+    console.warn(
+      `[worktree-failed] system message insert failed for ${sessionId}: ${errText(err)}`,
+    );
   }
+}
+
+/** Setup runs every turn and on every session open, so the same note is posted once. */
+function alreadyPosted(stmts: Stmts, sessionId: string, body: string): boolean {
+  try {
+    const messages = stmts.getMessages.all(sessionId) as MessageRow[];
+    return messages.some((m) => m.role === 'system' && m.content === body);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Run the worktree-failure-side effects for a single session: clear the
+ * worktree flag, post a system message, comment on the linked card, and
+ * broadcast a `worktree_failed` event. Every step is wrapped in its own
+ * try/catch so a single failure cannot suppress the rest.
+ *
+ * With `keptWorktree` (the session goes on in its existing worktree) or a
+ * transient error, only the log line and a softer note happen.
+ */
+export function handleWorktreeFailure(
+  deps: WorktreeFailureDeps,
+  sessionId: string,
+  errorMessage: string,
+  keptWorktree?: string,
+): void {
+  const { stmts, broadcast } = deps;
+
+  // 1. Distinct, greppable log line at the moment of failure.
+  console.warn(`[worktree-failed] session=${sessionId} reason=${errorMessage}`);
+
+  if (keptWorktree || classifyWorktreeFailure(errorMessage).transient) {
+    console.warn(
+      `[worktree-failed] session=${sessionId} keeps its worktree${keptWorktree ? ` ${keptWorktree}` : ''}; retrying on the next turn`,
+    );
+    const note = buildWorktreeRetryMessage(errorMessage);
+    if (!alreadyPosted(stmts, sessionId, note)) postSystemMessage(deps, sessionId, note);
+    return;
+  }
+
+  // 2. Stop subsequent turns from retrying (and masking the failure).
+  try {
+    stmts.updateSessionWorktree.run(0, sessionId);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[worktree-failed] failed to clear use_worktree for session ${sessionId}: ${message}`,
+    );
+  }
+
+  const body = buildWorktreeFailureMessage(errorMessage);
+
+  // 3. System message into the session so the agent (next turn's history) and
+  //    the chat UI both see the failure.
+  postSystemMessage(deps, sessionId, body);
 
   // 4. Card comment when the session is linked to a kanban card.
   try {

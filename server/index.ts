@@ -1140,10 +1140,11 @@ async function ensureWorktree(
       // clears `use_worktree`, posts a `role='system'` message into the session
       // (so the agent's next-turn history + the chat UI both see it), comments
       // on the linked kanban card when one exists, and broadcasts both a
-      // `message` and `worktree_failed` event. See `server/worktree-failure.ts`
+      // `message` and `worktree_failed` event. A session that still has a usable
+      // worktree keeps it and gets a softer note. See `server/worktree-failure.ts`
       // for the contract and `worktree-failure.test.ts` for the assertions.
-      (sid: string, errorMessage: string) => {
-        handleWorktreeFailure({ stmts: stmts!, broadcast }, sid, errorMessage);
+      (sid: string, errorMessage: string, keptWorktree?: string) => {
+        handleWorktreeFailure({ stmts: stmts!, broadcast }, sid, errorMessage, keptWorktree);
       },
       prBaseBranch ?? null,
       repoUrl ?? null,

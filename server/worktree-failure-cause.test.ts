@@ -66,4 +66,26 @@ describe('classifyWorktreeFailure', () => {
   it('handles an empty error string without throwing', () => {
     expect(classifyWorktreeFailure('').cause).toBe('unknown');
   });
+
+  it.each([
+    'spawn /usr/local/bin/claude EAGAIN',
+    'EMFILE: too many open files, open /x/.git/HEAD',
+    'ENFILE: file table overflow, scandir /x',
+    'fatal: unable to create threaded lstat: Resource temporarily unavailable',
+    'sh: 1: Cannot fork',
+    'error: RPC failed; fatal: early EOF; error: cannot fork() for fetch-pack',
+  ])('classifies host exhaustion as transient: %s', (message) => {
+    const d = classifyWorktreeFailure(message);
+    expect(d.cause).toBe('host-exhausted');
+    expect(d.transient).toBe(true);
+  });
+
+  it.each([
+    'EACCES: permission denied, rmdir /srv/project/data',
+    '/srv/project is not a git repo',
+    'fatal: unable to access: getaddrinfo EAI_AGAIN github.com',
+    'some totally unexpected git explosion',
+  ])('does not call other failures transient: %s', (message) => {
+    expect(classifyWorktreeFailure(message).transient).toBe(false);
+  });
 });

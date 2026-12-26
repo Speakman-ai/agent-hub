@@ -41,6 +41,7 @@ describe('handleWorktreeFailure', () => {
           metadata: null,
         })),
       },
+      getMessages: { all: vi.fn().mockReturnValue([]) },
       getKanbanCardBySession: { get: vi.fn().mockReturnValue(undefined) },
       createKanbanCardComment: { run: vi.fn() },
       getKanbanBoardById: { get: vi.fn().mockReturnValue(undefined) },
@@ -199,5 +200,31 @@ describe('handleWorktreeFailure', () => {
     expect(stmts.createKanbanCardComment.run).toHaveBeenCalled();
     const types = broadcast.mock.calls.map((c) => (c[0] as { type: string }).type);
     expect(types).not.toContain('kanban_update');
+  });
+
+  it.each([
+    ['kept worktree', 'EACCES: permission denied, rmdir /srv/project/data', '/ws/session-1'],
+    ['exhausted host', 'spawn git EAGAIN', undefined],
+  ])('leaves use_worktree alone and posts a softer note: %s', (_label, error, kept) => {
+    const stmts = makeStmts({
+      getKanbanCardBySession: { get: vi.fn().mockReturnValue({ id: 'c', board_id: 'b' }) },
+    } as unknown as Partial<Stmts>);
+    const broadcast = vi.fn();
+
+    handleWorktreeFailure({ stmts, broadcast }, 'sess-1', error, kept);
+
+    expect(stmts.updateSessionWorktree.run).not.toHaveBeenCalled();
+    expect(stmts.createKanbanCardComment.run).not.toHaveBeenCalled();
+    const body = (stmts.addMessage.run as ReturnType<typeof vi.fn>).mock.calls[0][3] as string;
+    expect(body).toContain('worktree stays enabled');
+    expect(body).toContain(error);
+    // Clients turn the worktree off in their own state on `worktree_failed`.
+    expect(broadcast.mock.calls.map((c) => c[0].type)).toEqual(['message']);
+
+    (stmts.getMessages.all as ReturnType<typeof vi.fn>).mockReturnValue([
+      { role: 'system', content: body },
+    ]);
+    handleWorktreeFailure({ stmts, broadcast }, 'sess-1', error, kept);
+    expect(stmts.addMessage.run).toHaveBeenCalledTimes(1);
   });
 });

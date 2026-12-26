@@ -47,6 +47,7 @@ import {
 import { CURSOR_HUB_SESSION_RULE_GLOB } from './spawn-prompt-payload.js';
 import { isExhaustionCode, isExhaustionOutput } from './transient-local-error.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
+import { classifyWorktreeFailure } from './worktree-failure-cause.js';
 
 /**
  * Root for all per-session / per-process git clones the workspace manager
@@ -596,7 +597,7 @@ async function runGit(args: string[], opts: RunGitOptions = {}): Promise<string>
  */
 export class HostExhaustedError extends Error {
   constructor(detail: string) {
-    super(`The host is out of processes or memory, try again shortly: ${detail}`);
+    super(`The host is out of processes or memory, try again shortly: ${redactGitSecrets(detail)}`);
     this.name = 'HostExhaustedError';
   }
 }
@@ -641,7 +642,15 @@ function hostExhausted(): boolean {
   return hostExhaustionScope.getStore()?.exhausted === true;
 }
 
-/** `detail` reaches the chat, so secrets must already be redacted from it. */
+/**
+ * Strips credentials git echoes back, whoever they belong to: auth headers and
+ * URL userinfo. A checkout's origin can carry a token no caller knows about.
+ */
+function redactGitSecrets(text: string): string {
+  return redactAuthHeader(text).replace(/(https?:\/\/)[^/\s]+@/gi, '$1***@');
+}
+
+/** `detail` reaches the chat. A token known only to the caller must already be out of it. */
 function throwIfHostExhausted(detail: string): void {
   if (hostExhausted()) throw new HostExhaustedError(detail);
 }
@@ -659,10 +668,10 @@ async function runProvisioning<T>(provision: () => Promise<T>): Promise<T> {
     try {
       result = await provision();
     } catch (err: unknown) {
+      // In-process filesystem calls hit the limits without passing a git runner.
+      noteHostExhaustion(err);
       if (err instanceof HostExhaustedError || !hostExhausted()) throw err;
-      throw new HostExhaustedError(
-        redactAuthHeader(err instanceof Error ? err.message : String(err)),
-      );
+      throw new HostExhaustedError(err instanceof Error ? err.message : String(err));
     }
     throwIfHostExhausted('workspace setup was interrupted');
     return result;
@@ -734,23 +743,22 @@ async function getRemoteUrl(cwd: string): Promise<string | null> {
  * the old GitHub origin — without this, their pushes (auto-git "Create
  * PR", session commits) keep landing on GitHub. Called on every worktree
  * ensure/reuse for hosted projects; cheap no-op when origin already
- * matches. Best-effort: a failure here surfaces on the next push instead.
+ * matches. Best-effort: never throws, returns the redacted error or null.
  */
 export async function ensureOriginPointsAtHostedRepo(
   dir: string,
   hostedBarePath: string,
-): Promise<void> {
+): Promise<string | null> {
   try {
     const current = await getRemoteUrl(dir);
-    if (current === hostedBarePath) return;
+    if (current === hostedBarePath) return null;
     await runGit(['remote', current ? 'set-url' : 'add', 'origin', hostedBarePath], { cwd: dir });
     console.log(`[Workspace] origin → hosted repo for ${dir} (was ${current ?? '(none)'})`);
+    return null;
   } catch (err: unknown) {
-    console.warn(
-      `[Workspace] origin heal failed for ${dir}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
+    const message = redactGitSecrets(err instanceof Error ? err.message : String(err));
+    console.warn(`[Workspace] origin heal failed for ${dir}: ${message}`);
+    return message;
   }
 }
 
@@ -1743,7 +1751,7 @@ async function ensureFeatureBaseBranchOnOrigin(
   } catch (err: unknown) {
     // Lost the race (or a protected-branch hook rejected the create). If the
     // branch now exists, adopt it; otherwise re-throw so the caller surfaces
-    // the failure via onFailure exactly as the old missing-base path did.
+    // the failure via `fail` exactly as the old missing-base path did.
     if (await originHasBranch(cloneDir, authArgs, baseBranch)) return 'adopted-after-race';
     throw err instanceof Error ? err : new Error(String(err));
   }
@@ -3416,7 +3424,7 @@ export async function ensureProjectRepoCloned(
     // Shape-based redaction catches base64-encoded `x-access-token:<TOKEN>`
     // values inside `-c http.<host>.extraheader=Authorization: basic …`
     // argv echoes, which the value-based passes above cannot reach.
-    const safe = redactAuthHeader(safeTwice);
+    const safe = redactGitSecrets(safeTwice);
     throw new Error(
       `Auto-clone failed for project ${options.projectId ?? '<unknown>'} (${repoUrl}): ${safe}`,
     );
@@ -3522,7 +3530,7 @@ export async function updateProjectCloneToOrigin(
     branch = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: projectCwd });
   } catch (err: unknown) {
     const raw = err instanceof Error ? err.message : String(err);
-    return { status: 'error', reason: redactAuthHeader(raw) };
+    return { status: 'error', reason: redactGitSecrets(raw) };
   }
   // A detached HEAD has no branch to track; don't fabricate a reset target.
   if (!branch || branch === 'HEAD') {
@@ -3560,7 +3568,7 @@ export async function updateProjectCloneToOrigin(
     return { status: 'updated', branch, beforeSha: before, afterSha: after };
   } catch (err: unknown) {
     const raw = err instanceof Error ? err.message : String(err);
-    return { status: 'error', reason: redactAuthHeader(raw), branch };
+    return { status: 'error', reason: redactGitSecrets(raw), branch };
   }
 }
 
@@ -3625,7 +3633,7 @@ async function getOrCreateProcessWorktreeUnlocked(
       }
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : String(err);
-      const message = redactAuthHeader(redactToken(raw, userToken));
+      const message = redactGitSecrets(redactToken(raw, userToken));
       throwIfHostExhausted(message);
       if (!userToken && isGitAuthCloneFailure(message)) {
         console.info(
@@ -3796,7 +3804,7 @@ async function getOrCreateProcessWorktreeUnlocked(
   } catch (err: unknown) {
     const raw = err instanceof Error ? err.message : String(err);
     const normalized = normalizeGitCloneAuthError(raw, authArgs.length > 0);
-    const message = redactAuthHeader(redactToken(normalized, userToken));
+    const message = redactGitSecrets(redactToken(normalized, userToken));
     if (!userToken && isGitAuthCloneFailure(message)) {
       console.info(
         `[Workspace] Skipping process clone "${safeName}": no GitHub credential (${message.split('\n')[0]})`,
@@ -3813,7 +3821,12 @@ async function getOrCreateProcessWorktreeUnlocked(
 }
 
 type PersistFn = (workspacePath: string, branchName: string, sessionId: string) => void;
-type OnFailureFn = (sessionId: string, errorMessage: string) => void;
+type OnFailureFn = (
+  sessionId: string,
+  errorMessage: string,
+  /** Set when the session goes on in this existing worktree instead of the shared checkout. */
+  keptWorktree?: string,
+) => void;
 
 /**
  * Structured info reported when a reused session worktree's `pr_base_branch`
@@ -4038,8 +4051,13 @@ interface RefreshSessionCloneRemotesOpts {
  * `origin/<default>` and, when configured, `origin/<pr_base_branch>` without
  * resetting the checked-out feature branch (in-progress work must survive).
  * Logs when the sync branch tip moves so operators can audit freshness.
+ *
+ * The clone stays usable when this fails, so it returns the first error
+ * (redacted, null when all went well) for the caller to report.
  */
-async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts): Promise<void> {
+async function refreshSessionCloneRemotes(
+  opts: RefreshSessionCloneRemotesOpts,
+): Promise<string | null> {
   const {
     cloneDir,
     projectCwd,
@@ -4061,6 +4079,14 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
     /* first fetch — no remote-tracking ref yet */
   }
 
+  let failure: string | null = null;
+  const noteFailure = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    const message = redactGitSecrets(redactToken(raw, userToken));
+    failure ??= message;
+    return message;
+  };
+
   let fetchSucceeded = false;
   try {
     await fetchWithRetry([...authArgs, 'fetch', 'origin', '--quiet'], {
@@ -4069,8 +4095,7 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
     });
     fetchSucceeded = true;
   } catch (err: unknown) {
-    const raw = err instanceof Error ? err.message : String(err);
-    const message = redactAuthHeader(redactToken(raw, userToken));
+    const message = noteFailure(err);
     console.warn(`[Workspace] Fetch failed for session "${safeName}", reusing as-is:`, message);
   }
 
@@ -4092,8 +4117,7 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
       );
     }
   } catch (err: unknown) {
-    const raw = err instanceof Error ? err.message : String(err);
-    const message = redactAuthHeader(redactToken(raw, userToken));
+    const message = noteFailure(err);
     console.warn(
       `[Workspace] Could not refresh origin/${syncBranch} for session "${safeName}":`,
       message,
@@ -4113,7 +4137,7 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
       const defaultBranch = await getDefaultBranch(projectCwd);
       await deepenBaseForMergeBase(cloneDir, authArgs, trimmedBase, defaultBranch);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = noteFailure(err);
       console.warn(
         `[Workspace] deepen-on-reuse for origin/${trimmedBase} (session "${safeName}") failed:`,
         message,
@@ -4136,13 +4160,15 @@ async function refreshSessionCloneRemotes(opts: RefreshSessionCloneRemotesOpts):
         }
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = noteFailure(err);
       console.warn(
         `[Workspace] Drift detection failed for session "${safeName}", continuing:`,
         message,
       );
     }
   }
+  throwIfHostExhausted(`refresh of ${cloneDir} was interrupted`);
+  return failure;
 }
 
 /** Outcome of {@link positionCloneOnExistingBranch}. */
@@ -4199,7 +4225,7 @@ async function positionCloneOnExistingBranch(opts: {
   } catch (err: unknown) {
     const raw = err instanceof Error ? err.message : String(err);
     const normalized = normalizeGitCloneAuthError(raw, authArgs.length > 0);
-    return { kind: 'error', message: redactAuthHeader(redactToken(normalized, userToken)) };
+    return { kind: 'error', message: redactGitSecrets(redactToken(normalized, userToken)) };
   }
   if (!headRefExists) return { kind: 'missing' };
   try {
@@ -4226,7 +4252,7 @@ async function positionCloneOnExistingBranch(opts: {
   } catch (err: unknown) {
     const raw = err instanceof Error ? err.message : String(err);
     const normalized = normalizeGitCloneAuthError(raw, authArgs.length > 0);
-    return { kind: 'error', message: redactAuthHeader(redactToken(normalized, userToken)) };
+    return { kind: 'error', message: redactGitSecrets(redactToken(normalized, userToken)) };
   }
 }
 
@@ -4253,7 +4279,7 @@ export async function switchSessionWorkspaceBranch(
   } catch (err: unknown) {
     return {
       kind: 'error',
-      message: redactAuthHeader(err instanceof Error ? err.message : String(err)),
+      message: redactGitSecrets(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -4337,12 +4363,74 @@ async function switchSessionWorkspaceBranchUnchecked(
  * (chat, autonomous, reviewer, webhook, resume) funnels through here, and more
  * than one of them can fire for a single session at once; without the lock the
  * second call would fetch into the clone the first is still creating.
+ *
+ * Also the one place that ends a failed call. The body throws, or records a
+ * problem it can work around, and this redacts, reports and picks the outcome:
+ *  - the session has a usable worktree: keep it, whatever went wrong;
+ *  - the host was exhausted: only this call fails;
+ *  - otherwise the session moves to the shared checkout, for good.
  */
 export function ensureSessionWorkspace(
   ...args: Parameters<typeof ensureSessionWorkspaceUnlocked>
 ): Promise<string> {
-  return withKeyedLock(`session:${args[0].id}`, () =>
-    runProvisioning(() => ensureSessionWorkspaceUnlocked(...args)),
+  const [session, projectCwd, agentId, persistFn] = args;
+  const report = (message: string, keptWorktree?: string): void => {
+    const safe = redactGitSecrets(message);
+    if (keptWorktree) args[5]?.(session.id, safe, keptWorktree);
+    else args[5]?.(session.id, safe);
+  };
+  return withKeyedLock(`session:${session.id}`, async () => {
+    // Looked up before provisioning: a clone this call makes is not yet the session's.
+    const ownDir = sessionWorkspaceDir(projectCwd, session.id);
+    const discovered = cloneLooksComplete(ownDir) ? ownDir : null;
+    const problems: string[] = [];
+    const inner = [...args] as typeof args;
+    inner[5] = (_id, message) => {
+      problems.push(message);
+    };
+    try {
+      const dir = await runProvisioning(() => ensureSessionWorkspaceUnlocked(...inner));
+      for (const problem of problems) report(problem, dir);
+      return dir;
+    } catch (err: unknown) {
+      const message = redactGitSecrets(err instanceof Error ? err.message : String(err));
+      const recorded = session.worktree_path;
+      const existing = recorded && cloneLooksComplete(recorded) ? recorded : discovered;
+      if (existing) {
+        // Only a named setup failure leaves the worktree fit to work in.
+        if (err instanceof WorkspaceSetupError) {
+          if (existing !== recorded) {
+            persistFn(existing, sessionBranchName(session, agentId), session.id);
+          }
+          for (const problem of [...problems, message]) report(problem, existing);
+          return existing;
+        }
+        report(message, existing);
+        throw redactedError(err, message);
+      }
+      report(message);
+      if (classifyWorktreeFailure(message).transient) throw redactedError(err, message);
+      return projectCwd;
+    }
+  });
+}
+
+/** Provisioning stopped for a stated reason. {@link ensureSessionWorkspace} picks the fallback. */
+class WorkspaceSetupError extends Error {
+  override readonly name = 'WorkspaceSetupError';
+}
+
+function redactedError(err: unknown, message: string): unknown {
+  return err instanceof Error && err.message === message ? err : new Error(message);
+}
+
+function sessionWorkspaceDir(projectCwd: string, sessionId: string): string {
+  return path.join(WORKSPACES_ROOT, projectSlug(projectCwd), `session-${sessionId.slice(0, 8)}`);
+}
+
+function sessionBranchName(session: SessionRow, agentId: string): string {
+  return (
+    session.worktree_branch?.trim() || `agent-hub/${agentId}/session-${session.id.slice(0, 8)}`
   );
 }
 
@@ -4399,11 +4487,9 @@ async function ensureSessionWorkspaceUnlocked(
     return projectCwd;
   }
 
-  // Reporting a failure moves the session into the shared checkout for good.
-  // When the host was exhausted, only this call may fail.
-  const onFailure: OnFailureFn = (sessionId, message) => {
+  const fail = (message: string): never => {
     throwIfHostExhausted(message);
-    reportFailure?.(sessionId, message);
+    throw new WorkspaceSetupError(message);
   };
 
   // Per-session GitHub token resolution. Pulled once at the top (before
@@ -4427,9 +4513,9 @@ async function ensureSessionWorkspaceUnlocked(
 
   // Self-heal: when a `repoUrl` is set and `projectCwd` is missing or not a
   // git repo, auto-clone the project before continuing. Errors here are
-  // surfaced via `onFailure` (the same channel used by other worktree
-  // failures) so downstream behaviour — falling back to the project cwd
-  // — is unchanged when auto-clone fails. The session owner's PAT is
+  // surfaced via `fail` (the same channel used by other worktree
+  // failures), so a session that already has its worktree keeps it and any
+  // other falls back to the project cwd. The session owner's PAT is
   // threaded through as a fallback so private-repo first-time clones
   // succeed for self-hosters without the GitHub App installed.
   if (hostedBarePath || repoUrl) {
@@ -4448,8 +4534,7 @@ async function ensureSessionWorkspaceUnlocked(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Workspace] ${message}`);
-      onFailure(session.id, message);
-      return projectCwd;
+      return fail(message);
     }
 
     // Session-start refresh: force the project clone current with its remote
@@ -4474,8 +4559,7 @@ async function ensureSessionWorkspaceUnlocked(
   if (!(await isGitRepo(projectCwd))) {
     const message = `${projectCwd} is not a git repo`;
     console.warn(`[Workspace] Workspace requested but ${message} — falling back`);
-    onFailure(session.id, message);
-    return projectCwd;
+    return fail(message);
   }
 
   const shortId = session.id.slice(0, 8);
@@ -4498,9 +4582,13 @@ async function ensureSessionWorkspaceUnlocked(
     if (hostedBarePath) {
       // Worktrees created before the project enabled Agent Hub hosting
       // still push to GitHub — repoint them at the hosted bare repo.
-      await ensureOriginPointsAtHostedRepo(session.worktree_path, hostedBarePath);
+      const originError = await ensureOriginPointsAtHostedRepo(
+        session.worktree_path,
+        hostedBarePath,
+      );
+      if (originError) reportFailure?.(session.id, originError, session.worktree_path);
     }
-    await refreshSessionCloneRemotes({
+    const refreshError = await refreshSessionCloneRemotes({
       cloneDir: session.worktree_path,
       projectCwd,
       sessionId: session.id,
@@ -4510,24 +4598,24 @@ async function ensureSessionWorkspaceUnlocked(
       prBaseBranch,
       onBaseBranchAdvanced,
     });
+    if (refreshError) reportFailure?.(session.id, refreshError, session.worktree_path);
     try {
       await setupDependencies(projectCwd, session.worktree_path, installCommand ?? null, {
         ...sessionWorkspaceDependencyInstallOpts(),
       });
     } catch (err: unknown) {
       if (!(err instanceof SessionDependencyInstallError)) throw err;
-      onFailure(session.id, err.message);
-      return projectCwd;
+      return fail(err.message);
     }
     return session.worktree_path;
   }
 
   const wsDir = ensureWorkspaceDir(projectCwd);
   const cloneDir = path.join(wsDir, safeName);
-  const branchName = session.worktree_branch?.trim() || `agent-hub/${agentId}/${safeName}`;
+  const branchName = sessionBranchName(session, agentId);
 
   if (cloneLooksComplete(cloneDir)) {
-    await refreshSessionCloneRemotes({
+    const refreshError = await refreshSessionCloneRemotes({
       cloneDir,
       projectCwd,
       sessionId: session.id,
@@ -4546,11 +4634,11 @@ async function ensureSessionWorkspaceUnlocked(
       });
     } catch (err: unknown) {
       if (!(err instanceof SessionDependencyInstallError)) throw err;
-      onFailure(session.id, err.message);
-      return projectCwd;
+      return fail(err.message);
     }
     throwIfHostExhausted(`setup of ${cloneDir} was interrupted`);
     persistFn(cloneDir, branchName, session.id);
+    if (refreshError) reportFailure?.(session.id, refreshError, cloneDir);
     return cloneDir;
   }
 
@@ -4691,8 +4779,7 @@ async function ensureSessionWorkspaceUnlocked(
           if (requireExactBranch) {
             const message = `Chosen branch '${requestedExistingBranch}' no longer exists on origin`;
             console.error(`[Workspace] ${message} (${cloneDir}); not falling back to a new branch`);
-            onFailure(session.id, message);
-            return projectCwd;
+            return fail(message);
           }
           // Reachable origin without the ref: fork PR (head lives on the fork) or
           // a deleted head branch. Fall back to the default session branch; the
@@ -4708,8 +4795,7 @@ async function ensureSessionWorkspaceUnlocked(
             `[Workspace] Failed to position session on existing branch '${requestedExistingBranch}' (${cloneDir}); not falling back to a new branch:`,
             positioned.message,
           );
-          onFailure(session.id, positioned.message);
-          return projectCwd;
+          return fail(positioned.message);
         }
       }
     }
@@ -4765,13 +4851,12 @@ async function ensureSessionWorkspaceUnlocked(
       } catch (err: unknown) {
         const raw = err instanceof Error ? err.message : String(err);
         const normalized = normalizeGitCloneAuthError(raw, authArgs.length > 0);
-        const message = redactAuthHeader(redactToken(normalized, userToken));
+        const message = redactGitSecrets(redactToken(normalized, userToken));
         console.error(
           `[Workspace] Failed to position session clone on origin/${syncBranch}:`,
           message,
         );
-        onFailure(session.id, message);
-        return projectCwd;
+        return fail(message);
       }
 
       await runGit(['checkout', '-b', branchName], { cwd: cloneDir });
@@ -4809,8 +4894,7 @@ async function ensureSessionWorkspaceUnlocked(
       // reruns the install, on the branch chosen above.
       if (hostExhausted()) persistFn(cloneDir, effectiveBranch, session.id);
       if (!(err instanceof SessionDependencyInstallError)) throw err;
-      onFailure(session.id, err.message);
-      return projectCwd;
+      return fail(err.message);
     }
     persistFn(cloneDir, effectiveBranch, session.id);
     console.log(
@@ -4822,22 +4906,22 @@ async function ensureSessionWorkspaceUnlocked(
     const normalized = normalizeGitCloneAuthError(raw, authArgs.length > 0);
     // Triple-pass redaction: strip the user token and any installation token
     // that was embedded in the project repo's remote.origin.url so neither
-    // secret reaches the WebSocket log or the onFailure callback. The final
-    // `redactAuthHeader` pass also catches the base64-encoded
+    // secret reaches the WebSocket log or the failure callback. The final
+    // `redactGitSecrets` pass also catches the base64-encoded
     // `x-access-token:<TOKEN>` form that surfaces in `-c http.<host>
     // .extraheader=Authorization: basic …` argv echoes — that shape contains
     // none of the raw token's characters, so value-based redaction can't
     // reach it on its own.
     const once = redactToken(normalized, userToken);
     const twice = redactToken(once, embeddedToken);
-    const message = redactAuthHeader(twice);
+    const message = redactGitSecrets(twice);
     // A clone left on the default branch would be adopted as finished by the
     // next call. This call created it, so it holds no one's work.
+    noteHostExhaustion(err);
     if (hostExhausted() && unfinishedClone) cleanupPartialClone(cloneDir);
-    if (err instanceof HostExhaustedError) throw err;
+    if (err instanceof HostExhaustedError || err instanceof WorkspaceSetupError) throw err;
     console.error(`[Workspace] Failed to create session clone:`, message);
-    onFailure(session.id, message);
-    return projectCwd;
+    return fail(message);
   }
 }
 

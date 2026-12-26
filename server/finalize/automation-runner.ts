@@ -3,6 +3,8 @@
  * auto-push when a run reaches ready_to_push.
  */
 import { isLocalLinkedSession } from '../desktop-runner/local-linked-session.js';
+import { isLocalBundledServer } from '../local-mode.js';
+import { isRunnerSessionRow } from '../project-link-transfer.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -57,6 +59,7 @@ import {
   shouldEnableAutoMergeForAutomation,
   type FinalizeAutomationLevel,
 } from './automation.js';
+import { noteFinalizeSkippedWithoutWorktree } from './no-worktree-notice.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
 import {
   AUTO_MERGE_BLOCKED_EVENT,
@@ -575,6 +578,27 @@ async function loadSessionContext(sessionId: string): Promise<{
   return { session, project: lookup.project, card };
 }
 
+/** This computer's copy of a Hub session: the Hub, not this server, starts its Finalize. */
+function isRunnerCopy(sessionId: string): boolean {
+  return isLocalBundledServer() && isRunnerSessionRow(sessionId);
+}
+
+function noteSkipWithoutWorktree(session: SessionRow): void {
+  if (!routeDeps) return;
+  if (!shouldAutoStartFinalize(resolveSessionFinalizeAutomation(session))) return;
+  const project = routeDeps.findAgent(session.agent_id)?.project;
+  if (!project || sessionBlocksFinalize(project, session)) return;
+  if (isLocalLinkedSession(project, session)) return;
+  console.warn(
+    `[finalize-automation] Skipping auto-start session=${session.id}: use_worktree is 0.`,
+  );
+  try {
+    noteFinalizeSkippedWithoutWorktree(routeDeps, session);
+  } catch (err) {
+    console.warn(`[finalize-automation] could not note the skipped auto-start: ${errText(err)}`);
+  }
+}
+
 /**
  * At end of turn / changes_ready: start Finalize when the session's automation
  * level is review, push, or merge. This is driven by the level alone and fires
@@ -597,6 +621,10 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   // there, through the same flow as the owner's press.
   if (row && isDesktopRunSession(row)) {
     await maybeAutoStartDesktopFinalize(row);
+    return;
+  }
+  if (row && Number(row.use_worktree) === 0 && !isRunnerCopy(sessionId)) {
+    noteSkipWithoutWorktree(row);
     return;
   }
   const ctx = await loadSessionContext(sessionId);

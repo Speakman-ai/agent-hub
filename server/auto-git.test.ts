@@ -668,6 +668,30 @@ describe('autoCommitAndPR — ad-hoc session with existing PR (no auto-push)', (
     expect(autoPrEvents).toHaveLength(0);
   });
 
+  it.each([
+    [0, true, 1],
+    [0, false, 0],
+    [1, true, 0],
+  ])(
+    'in the shared checkout, use_worktree=%i and auto-start=%s hands the skip to automation %i time(s)',
+    async (useWorktree, allowFinalizeAutoStart, calls) => {
+      (maybeAutoStartFinalizeForSession as unknown as Mock).mockClear();
+      initAutoGit({
+        stmts: { getSession: { get: () => ({ use_worktree: useWorktree }) } } as never,
+        broadcast: vi.fn(),
+        getConfig: vi.fn(() => ({}) as never),
+        DEFAULT_SKILLS_DIR: '/tmp/skills',
+      });
+      const project = { id: 'test', cwd: '/repo', githubRepo: 'test/repo' } as never;
+      const agent = { name: 'test-agent', role: 'dev' } as never;
+      await autoCommitAndPR('sess-shared', 'agent-1', project, agent, '/repo', '', {
+        allowFinalizeAutoStart,
+      });
+      expect(maybeAutoStartFinalizeForSession).toHaveBeenCalledTimes(calls);
+      (maybeAutoStartFinalizeForSession as unknown as Mock).mockClear();
+    },
+  );
+
   it('does not auto-start Finalize when called for a non-terminal ReAct checkpoint', async () => {
     const existsSyncMock = existsSync as unknown as ReturnType<typeof vi.fn>;
     existsSyncMock.mockImplementation((filePath: string) =>

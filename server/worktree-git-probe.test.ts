@@ -12,11 +12,14 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import os from 'os';
 import path from 'path';
-import type { SessionRow } from './types.js';
+import type { MessageRow, SessionRow, Stmts } from './types.js';
+import { classifyWorktreeFailure } from './worktree-failure-cause.js';
+import { handleWorktreeFailure } from './worktree-failure.js';
 import type { BaseBranchAdvancedInfo } from './worktree.js';
 
 vi.mock('./config.js', () => ({
@@ -78,6 +81,12 @@ const DUBIOUS_OWNER = 'echo "fatal: detected dubious ownership in repository" >&
 function expectCheckoutIntact(): void {
   expect(existsSync(path.join(checkout, '.git', 'HEAD'))).toBe(true);
   expect(readFileSync(path.join(checkout, 'uncommitted.txt'), 'utf8')).toBe('work\n');
+}
+
+/** One report, of a kind that never disables the worktree. */
+function expectOnlyTransientReport(onFailure: ReturnType<typeof vi.fn>): void {
+  expect(onFailure).toHaveBeenCalledOnce();
+  expect(classifyWorktreeFailure(onFailure.mock.calls[0][1]).transient).toBe(true);
 }
 
 beforeEach(() => {
@@ -166,7 +175,7 @@ describe('sessions while the host cannot run git', () => {
     breakGit(OUT_OF_PROCESSES);
     const onFailure = vi.fn();
     await expect(ensure(onFailure, hosted ? bare : null)).rejects.toThrow(HostExhaustedError);
-    expect(onFailure).not.toHaveBeenCalled();
+    expectOnlyTransientReport(onFailure);
     expectCheckoutIntact();
   });
 
@@ -197,7 +206,7 @@ describe('sessions while the host cannot run git', () => {
 describe('host exhaustion after a successful probe', () => {
   let session: SessionRow;
   let persist: ReturnType<typeof vi.fn<(dir: string, branch: string, id: string) => void>>;
-  let onFailure: ReturnType<typeof vi.fn<(id: string, message: string) => void>>;
+  let onFailure: ReturnType<typeof vi.fn<(id: string, message: string, kept?: string) => void>>;
   let run = 0;
 
   beforeEach(() => {
@@ -238,7 +247,7 @@ describe('host exhaustion after a successful probe', () => {
       execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: dir }).toString().trim(),
     ).toBe(bare);
     expect(persist).toHaveBeenCalledOnce();
-    expect(onFailure).not.toHaveBeenCalled();
+    expectOnlyTransientReport(onFailure);
   }
 
   it.each([
@@ -251,7 +260,7 @@ describe('host exhaustion after a successful probe', () => {
   ])('fails only this call, and a retry starts clean: %s', async (_label, pattern, hosted) => {
     breakGit(cannotFork(pattern));
     await expect(ensure({ hosted })).rejects.toThrow(HostExhaustedError);
-    expect(onFailure).not.toHaveBeenCalled();
+    expectOnlyTransientReport(onFailure);
     expect(persist).not.toHaveBeenCalled();
     await expectRetryWorks({ hosted });
   });
@@ -261,7 +270,7 @@ describe('host exhaustion after a successful probe', () => {
     session.worktree_checkout_branch = 'feature';
     breakGit(cannotFork('*" ls-remote "*'));
     await expect(ensure()).rejects.toThrow(HostExhaustedError);
-    expect(onFailure).not.toHaveBeenCalled();
+    expectOnlyTransientReport(onFailure);
 
     process.env.PATH = originalPath;
     expect(branchOf(await ensure())).toBe('feature');
@@ -274,7 +283,25 @@ describe('host exhaustion after a successful probe', () => {
     rmSync(checkout, { recursive: true });
     breakGit(cannotFork('*" clone "*'));
     await expect(ensure({ hosted, repoUrl: REPO_URL })).rejects.toThrow(HostExhaustedError);
-    expect(onFailure).not.toHaveBeenCalled();
+    expectOnlyTransientReport(onFailure);
+  });
+
+  it('reports a workspace directory that cannot be created', async () => {
+    // A dangling link where the project's workspace folder goes.
+    const blocked = path.join(WORKSPACES_ROOT, 'blocked');
+    mkdirSync(WORKSPACES_ROOT, { recursive: true });
+    const project = path.join(tmp, 'blocked');
+    execFileSync('git', ['clone', '--quiet', bare, project]);
+    symlinkSync(path.join(tmp, 'missing', 'target'), blocked);
+    try {
+      const dir = await ensureSessionWorkspace(session, project, 'agent', persist, null, onFailure);
+      expect(dir).toBe(project);
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith(session.id, expect.stringMatching(/mkdir/));
+      expect(classifyWorktreeFailure(onFailure.mock.calls[0][1]).transient).toBe(false);
+      expect(persist).not.toHaveBeenCalled();
+    } finally {
+      rmSync(blocked, { force: true });
+    }
   });
 
   it('still reports a clone that failed for its own reasons', async () => {
@@ -316,7 +343,7 @@ PATH="${originalPath}" exec git "$@"`,
 describe('host exhaustion while reusing a workspace', () => {
   const IDENTITY = ['-c', 'user.name=T', '-c', 'user.email=t@example.com'];
   let session: SessionRow;
-  let onFailure: ReturnType<typeof vi.fn<(id: string, message: string) => void>>;
+  let onFailure: ReturnType<typeof vi.fn<(id: string, message: string, kept?: string) => void>>;
   let persist: ReturnType<typeof vi.fn<(dir: string, branch: string, id: string) => void>>;
   let advanced: ReturnType<typeof vi.fn<(info: BaseBranchAdvancedInfo) => void>>;
   let run = 0;
@@ -373,7 +400,7 @@ describe('host exhaustion while reusing a workspace', () => {
 
       breakGit(cannotFork(pattern));
       await expect(ensure()).rejects.toThrow(HostExhaustedError);
-      expect(onFailure).not.toHaveBeenCalled();
+      expectOnlyTransientReport(onFailure);
       expect(persist).not.toHaveBeenCalled();
 
       process.env.PATH = originalPath;
@@ -383,15 +410,116 @@ describe('host exhaustion while reusing a workspace', () => {
     });
   });
 
-  it('still reuses a workspace when the fetch fails for another reason', async () => {
+  it.each([
+    ['cannot fork', () => cannotFork('*" fetch "*')],
+    ['EAGAIN', () => 'echo "spawn git EAGAIN" >&2; exit 1'],
+  ])('keeps use_worktree on and notes an exhausted host once: %s', async (_label, git) => {
     const dir = await ensure();
     session.worktree_path = dir;
-    breakGit(
-      `case " $* " in *" fetch "*) echo "fatal: Authentication failed" >&2; exit 128;; esac
-PATH="${originalPath}" exec git "$@"`,
+    const messages: MessageRow[] = [];
+    const disable = vi.fn();
+    const stmts = {
+      updateSessionWorktree: { run: disable },
+      getMessages: { all: () => messages },
+      addMessage: {
+        run: (id: string, _sid: string, role: string, content: string) =>
+          messages.push({ id, role, content } as MessageRow),
+      },
+      touchSession: { run: vi.fn() },
+      getMessageById: { get: (id: string) => messages.find((m) => m.id === id) },
+    } as unknown as Stmts;
+    onFailure.mockImplementation((id, message, kept) =>
+      handleWorktreeFailure({ stmts, broadcast: vi.fn() }, id, message, kept),
     );
-    expect(await ensure()).toBe(dir);
+
+    breakGit(git());
+    await expect(ensure()).rejects.toThrow(HostExhaustedError);
+    await expect(ensure()).rejects.toThrow(HostExhaustedError);
+    expect(onFailure).toHaveBeenLastCalledWith(session.id, expect.any(String), dir);
+    expect(disable).not.toHaveBeenCalled();
+    expect(messages).toHaveLength(1);
+    expect(messages[0].role).toBe('system');
+    expect(messages[0].content).toContain('worktree stays enabled');
   });
+
+  it('never puts a credential from the origin URL into the report', async () => {
+    const dir = await ensure();
+    session.worktree_path = dir;
+    const url = 'https://x-access-token:ghs_someoneElses@github.com/owner/repo.git/';
+    const failFetch = (stderr: string) =>
+      breakGit(`case " $* " in *" fetch "*) echo "${stderr}" >&2; exit 128;; esac
+PATH="${originalPath}" exec git "$@"`);
+
+    failFetch(`fatal: unable to access '${url}': The requested URL returned error: 403`);
+    expect(await ensure()).toBe(dir);
+    expect(onFailure).toHaveBeenCalledOnce();
+    expect(onFailure.mock.calls[0][1]).toContain('https://***@github.com/owner/repo.git');
+    expect(onFailure.mock.calls[0][1]).not.toContain('ghs_someoneElses');
+
+    failFetch(`fatal: unable to access '${url}': cannot fork()`);
+    const err = (await ensure().catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(HostExhaustedError);
+    expect(`${err.message} ${onFailure.mock.calls[1][1]}`).not.toContain('ghs_someoneElses');
+  });
+
+  it('adopts a finished clone the row does not name yet instead of giving it up', async () => {
+    const dir = await ensure();
+    persist.mockClear();
+    breakGit(`[ "$PWD" = "${checkout}" ] && { ${DUBIOUS_OWNER}; }
+PATH="${originalPath}" exec git "$@"`);
+    expect(await ensure()).toBe(dir);
+    expect(persist).toHaveBeenCalledExactlyOnceWith(
+      dir,
+      `agent-hub/agent/session-${session.id.slice(0, 8)}`,
+      session.id,
+    );
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(session.id, expect.any(String), dir);
+  });
+
+  it('stays in its worktree when the project checkout cannot be used', async () => {
+    const dir = await ensure();
+    session.worktree_path = dir;
+    breakGit(`[ "$PWD" = "${checkout}" ] && { ${DUBIOUS_OWNER}; }
+PATH="${originalPath}" exec git "$@"`);
+    expect(await ensure()).toBe(dir);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(
+      session.id,
+      expect.stringContaining('dubious ownership'),
+      dir,
+    );
+  });
+
+  it('gives up on a recorded worktree that is no longer a repository', async () => {
+    const dir = await ensure();
+    session.worktree_path = dir;
+    rmSync(path.join(dir, '.git'), { recursive: true });
+    breakGit(DUBIOUS_OWNER);
+    expect(await ensure()).toBe(checkout);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(session.id, expect.any(String));
+  });
+
+  it.each(['persisted', 'discovered'])(
+    'reuses a workspace when the fetch fails for another reason, and says so: %s',
+    async (kind) => {
+      const dir = await ensure();
+      if (kind === 'persisted') session.worktree_path = dir;
+      breakGit(
+        `case " $* " in *" fetch "*) echo "fatal: Authentication failed" >&2; exit 128;; esac
+PATH="${originalPath}" exec git "$@"`,
+      );
+      expect(await ensure()).toBe(dir);
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith(
+        session.id,
+        expect.stringContaining('Authentication failed'),
+        dir,
+      );
+
+      process.env.PATH = originalPath;
+      onFailure.mockClear();
+      expect(await ensure()).toBe(dir);
+      expect(onFailure).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['*" fetch origin --quiet "*', '*" reset --hard "*', '*" symbolic-ref "*'])(
     'fails a reused process workspace without deleting it: %s',
@@ -428,7 +556,7 @@ esac
 PATH="${originalPath}" exec git "$@"`);
     await expect(ensure('epic')).rejects.toThrow(HostExhaustedError);
     expect(advanced).not.toHaveBeenCalled();
-    expect(onFailure).not.toHaveBeenCalled();
+    expectOnlyTransientReport(onFailure);
     expect(existsSync(path.join(dir, '.git', 'rebase-merge'))).toBe(true);
 
     process.env.PATH = originalPath;
@@ -460,7 +588,7 @@ PATH="${originalPath}" exec git "$@"`);
       breakGit(cannotFork('*" cherry-pick "*|*" checkout --force "*'));
       await expect(ensure('epic')).rejects.toThrow(HostExhaustedError);
       expect(git(dir, 'rev-parse', `refs/heads/${branch}`)).toBe(tip);
-      expect(onFailure).not.toHaveBeenCalled();
+      expectOnlyTransientReport(onFailure);
       expect(advanced).not.toHaveBeenCalled();
 
       process.env.PATH = originalPath;

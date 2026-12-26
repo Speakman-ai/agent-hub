@@ -1307,6 +1307,13 @@ export async function autoCommitAndPR(
 
     if (effectiveCwd === project.cwd) {
       console.log(`[auto-commit] Session ${sessionId} — skipping (not a worktree)`);
+      // Automation cannot run here either; it tells the session so.
+      const row = d.stmts.getSession?.get?.(sessionId) as SessionRow | undefined;
+      if (allowFinalizeAutoStart && row && Number(row.use_worktree) === 0) {
+        const { maybeAutoStartFinalizeForSession } =
+          await import('./finalize/automation-runner.js');
+        await maybeAutoStartFinalizeForSession(sessionId);
+      }
       return;
     }
 
