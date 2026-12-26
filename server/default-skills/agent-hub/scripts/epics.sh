@@ -6,6 +6,11 @@
 #   create <json>               POST a new epic
 #   link   <cardId> <epicId>    attach a card to an epic (PUT cards/:id with epic_id)
 #   unlink <cardId>             detach a card (sets epic_id to null)
+#   hold <epicId> card|phase <id> <question>
+#                               manager only: stop offering a card or phase
+#                               until a person answers in the manager chat
+#   holds   <epicId>            list open holds
+#   release <epicId> <holdId>   drop a hold without waiting for an answer
 
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,6 +45,24 @@ case "$cmd" in
     hub_api PUT "/api/projects/$PROJECT_ID/board/cards/$card" \
       -d '{"epic_id":null}'
     ;;
+  hold)
+    epic="${1:-}"; kind="${2:-}"; id="${3:-}"; question="${4:-}"
+    [[ -n "$epic" && -n "$id" && -n "$question" && ("$kind" == card || "$kind" == phase) ]] \
+      || usage_die "usage: epics.sh hold <epicId> card|phase <id> <question>"
+    body="$(python3 -c 'import json, sys; print(json.dumps({sys.argv[1] + "Id": sys.argv[2], "question": sys.argv[3]}))' \
+      "$kind" "$id" "$question")"
+    hub_api POST "/api/projects/$PROJECT_ID/board/epics/$epic/holds" -d "$body"
+    ;;
+  holds)
+    epic="${1:-}"
+    [[ -n "$epic" ]] || usage_die "usage: epics.sh holds <epicId>"
+    hub_api GET "/api/projects/$PROJECT_ID/board/epics/$epic/holds"
+    ;;
+  release)
+    epic="${1:-}"; hold="${2:-}"
+    [[ -n "$epic" && -n "$hold" ]] || usage_die "usage: epics.sh release <epicId> <holdId>"
+    hub_api DELETE "/api/projects/$PROJECT_ID/board/epics/$epic/holds/$hold"
+    ;;
   help|-h|--help|'')
     cat <<EOF
 usage: epics.sh <subcommand> [args]
@@ -47,6 +70,11 @@ usage: epics.sh <subcommand> [args]
   create <json>
   link   <cardId> <epicId>
   unlink <cardId>
+  hold    <epicId> card|phase <id> <question>
+          (epic manager only) stop offering the card or phase until a person
+          answers in this chat
+  holds   <epicId>
+  release <epicId> <holdId>
 EOF
     ;;
   *)

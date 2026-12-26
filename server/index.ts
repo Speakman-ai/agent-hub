@@ -332,6 +332,7 @@ import createDefaultBranchSyncRoutes from './routes/default-branch-sync.js';
 import { startDefaultBranchSyncer } from './default-branch-sync.js';
 import createFinalizeDisputeRulingRoutes from './routes/finalize-dispute-ruling.js';
 import createEpicManagerMessageRoutes from './routes/epic-manager-message.js';
+import createEpicManagerHoldRoutes from './routes/epic-manager-holds.js';
 import { drainedQueueChatMessage, type DrainedQueueRow } from './queued-turn-kind.js';
 import createFinalizeFindingReplyRoutes from './routes/finalize-finding-replies.js';
 import createOnDemandReviewRoutes from './routes/on-demand-review.js';
@@ -3323,6 +3324,7 @@ app.use(createLocalBranchMergeRoutes(routeDeps));
 app.use(createDefaultBranchSyncRoutes(routeDeps));
 app.use(createFinalizeDisputeRulingRoutes(routeDeps));
 app.use(createEpicManagerMessageRoutes(routeDeps));
+app.use(createEpicManagerHoldRoutes(routeDeps));
 app.use(createFinalizeFindingReplyRoutes());
 // Desktop app only: checks that an engine CLI starts before a machine turn,
 // review or local on-demand review uses it.

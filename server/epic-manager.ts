@@ -27,6 +27,12 @@
  * is built from the board when the machine reconnects, so the manager acts
  * on the current state instead of a pile of stale turns. The offer clock
  * stands still meanwhile, so a closed laptop does not stall cards.
+ *
+ * While the manager waits on a person's decision (its ask picker is
+ * unanswered, or it recorded a hold), the cards that decision is about are not
+ * offered. For a picker those are the cards it was offered and did not
+ * forward. Only a person's message ends the wait: a server wake in between
+ * does not answer the question.
  */
 import { epicManagerActingFor } from './desktop-runner/turn-policy.js';
 import type { Database } from 'better-sqlite3';
@@ -60,6 +66,12 @@ import {
   EPIC_MANAGER_STALLED_EVENT,
   hasHoldLabel,
 } from './epic-manager-events.js';
+import {
+  EpicManagerHoldStore,
+  type EpicManagerHoldRow,
+  type HoldTarget,
+} from './epic-manager-holds.js';
+import { isAwaitingUserReply } from '../shared/utils/userInputRequest.js';
 import { SESSION_NEEDS_INPUT_EVENT, computeSessionNeedsInput } from './session-needs-input.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 import { formatEpicSpecDecisionsForContext, loadChosenSpecItemsForEpic } from './epic-spec.js';
@@ -189,6 +201,8 @@ interface WakeTimer {
   waitingForTurn: boolean;
   /** A wake is being delivered; its rows are deleted only once it lands. */
   inFlight: boolean;
+  /** Cards listed as ready in the wake being delivered. */
+  carrying: Set<string>;
   /** Consecutive failed deliveries, for the bounded retry. */
   failures: number;
 }
@@ -281,9 +295,11 @@ export class EpicManager implements EpicManagerPort {
   private readonly debounceMs: number;
   private readonly kickoffDelayMs: number;
   private readonly offerTtlMs: number;
+  private readonly holds: EpicManagerHoldStore;
 
   constructor(private readonly deps: EpicManagerDeps) {
     this.now = deps.now ?? Date.now;
+    this.holds = new EpicManagerHoldStore(deps.db);
     this.debounceMs = deps.debounceMs ?? EPIC_MANAGER_WAKE_DEBOUNCE_MS;
     this.kickoffDelayMs = deps.kickoffDelayMs ?? EPIC_MANAGER_KICKOFF_DELAY_MS;
     this.offerTtlMs = deps.offerTtlMs ?? EPIC_MANAGER_OFFER_TTL_MS;
@@ -342,10 +358,16 @@ export class EpicManager implements EpicManagerPort {
    * readiness rules a worker start uses before letting it hold a slot.
    */
   liveOffers(epicId: string): string[] {
-    const rows = this.deps.db
+    return this.offersMade(epicId)
+      .filter((row) => this.offerIsLive(row))
+      .map((row) => row.card_id);
+  }
+
+  /** Offers neither used nor withdrawn, lapsed ones included. */
+  private offersMade(epicId: string): OfferRow[] {
+    return this.deps.db
       .prepare('SELECT * FROM epic_manager_offers WHERE epic_id = ? AND offered_at IS NOT NULL')
       .all(epicId) as OfferRow[];
-    return rows.filter((row) => this.offerIsLive(row)).map((row) => row.card_id);
   }
 
   /**
@@ -354,6 +376,7 @@ export class EpicManager implements EpicManagerPort {
    */
   noteWorkerStarted(cardId: string, epicId: string): void {
     this.noteActivity(epicId);
+    this.holds.deleteForCard(cardId);
     this.deps.db
       .prepare(
         `INSERT INTO epic_manager_offers (card_id, epic_id, offered_at, offer_count, attempts)
@@ -370,6 +393,133 @@ export class EpicManager implements EpicManagerPort {
 
   withdrawOffer(cardId: string): void {
     withdrawEpicManagerOffer(this.deps.db, cardId);
+  }
+
+  // Decisions the manager waits on a person for
+
+  isAwaitingDecision(cardId: string): boolean {
+    return this.holds.covers(cardId);
+  }
+
+  /** The epic's open holds; empty without a live manager. */
+  openHolds(epicId: string): EpicManagerHoldRow[] {
+    const manager = this.currentManager(epicId);
+    return manager ? this.holds.open(epicId, manager.id) : [];
+  }
+
+  /** The manager holds a card or a phase until a person decides. Null without a live manager. */
+  hold(epicId: string, target: HoldTarget, question: string): EpicManagerHoldRow | null {
+    const manager = this.currentManager(epicId);
+    if (!manager) return null;
+    const row = this.holds.put({
+      epicId,
+      sessionId: manager.id,
+      ...target,
+      question,
+      now: this.now(),
+    });
+    this.withdrawHeldOffers(epicId);
+    this.reevaluate(epicId);
+    return row;
+  }
+
+  releaseHold(epicId: string, holdId: string): boolean {
+    const released = this.holds.delete(holdId, epicId);
+    if (released) this.reevaluate(epicId);
+    return released;
+  }
+
+  /** A person's message starts a turn in this session. */
+  notePersonMessage(sessionId: string): void {
+    this.holds.markAnswered(sessionId, this.now());
+  }
+
+  /** Withdrawn, so a held card's offer neither counts as unused nor keeps a slot. */
+  private withdrawHeldOffers(epicId: string): void {
+    for (const { card_id } of this.offersMade(epicId)) {
+      if (this.isAwaitingDecision(card_id)) this.withdrawOffer(card_id);
+    }
+  }
+
+  private reevaluate(epicId: string): void {
+    const epic = this.deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
+    const projectId = epic ? this.projectIdForEpic(epic) : null;
+    if (projectId) this.deps.requestReevaluation?.(projectId);
+  }
+
+  /**
+   * The manager's turn ended. If it asked, what it waited on before is still
+   * open, except cards it forwarded in this turn. While its question is open,
+   * the cards it was offered and did not forward wait for the answer.
+   */
+  private settleHolds(epic: KanbanEpicRow, managerId: string): void {
+    const manager = this.managerFor(epic);
+    if (!manager || manager.id !== managerId) return;
+    const answered = this.holds.answered(epic.id, manager.id);
+    const latest = this.deps.stmts.getMessagesPageLatest.all(manager.id, 25) as MessageRow[];
+    const asked = isAwaitingUserReply(latest.slice().reverse(), {
+      ignoreKinds: ['forward', 'credential'],
+    });
+    if (!asked) {
+      // The person answered: offer the cards again now, not at the next tick.
+      if (answered.length) this.reevaluate(epic.id);
+      if (!this.holds.open(epic.id, manager.id).some((h) => !h.card_id && !h.phase_id)) return;
+    } else {
+      for (const row of answered) {
+        if (this.forwardedUnderHold(manager.id, row)) this.holds.delete(row.id, epic.id);
+        else this.holds.reopen(row.id);
+      }
+      this.holds.put({ epicId: epic.id, sessionId: manager.id, now: this.now() });
+    }
+    const awaitingStart = this.cardsAwaitingAutoStart(manager);
+    const carrying = this.wakes.get(epic.id)?.carrying;
+    for (const offer of this.offersMade(epic.id)) {
+      const cardId = offer.card_id;
+      // A queued offer is not one the manager passed over: it has not seen it.
+      if (offer.delivered_at == null && !carrying?.has(cardId)) continue;
+      if (awaitingStart.has(cardId)) continue;
+      if (this.cardsForwardedSince(manager.id, offer.offered_at!).has(cardId)) continue;
+      this.holds.put({ epicId: epic.id, sessionId: manager.id, cardId, now: this.now() });
+    }
+    this.withdrawHeldOffers(epic.id);
+  }
+
+  /** Whether the manager forwarded a card the hold covers after the person spoke. */
+  private forwardedUnderHold(managerId: string, row: EpicManagerHoldRow): boolean {
+    if (!row.card_id && !row.phase_id) return false;
+    for (const cardId of this.cardsForwardedSince(managerId, row.answered_at!)) {
+      if (cardId === row.card_id) return true;
+      const card = this.deps.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
+      if (row.phase_id && card?.phase_id === row.phase_id) return true;
+    }
+    return false;
+  }
+
+  /** Cards named by the session's forward blocks since `sinceMs`, started or not. */
+  private cardsForwardedSince(sessionId: string, sinceMs: number): Set<string> {
+    // Message times have whole seconds, so round down to include the same second.
+    const rows = this.deps.db
+      .prepare(
+        `SELECT se.payload AS payload
+           FROM session_events se
+           JOIN messages m ON m.id = se.parent_id
+          WHERE se.parent_kind = 'message'
+            AND se.event_type = 'session_forward'
+            AND m.session_id = ?
+            AND m.role = 'assistant'
+            AND m.created_at >= datetime(?, 'unixepoch')`,
+      )
+      .all(sessionId, Math.floor(sinceMs / 1000)) as Array<{ payload: string }>;
+    const cardIds = new Set<string>();
+    for (const row of rows) {
+      try {
+        const { cardId } = JSON.parse(row.payload) as { cardId?: unknown };
+        if (typeof cardId === 'string' && cardId) cardIds.add(cardId);
+      } catch {
+        // A clamped payload names no card.
+      }
+    }
+    return cardIds;
   }
 
   // Manager session
@@ -490,6 +640,8 @@ export class EpicManager implements EpicManagerPort {
          offer_count = excluded.offer_count`,
     );
     for (const offer of ready) {
+      // The tick filters these; one held while it was working is caught here.
+      if (this.isAwaitingDecision(offer.card.id)) continue;
       const prior = this.offer(offer.card.id);
       const unused = (prior?.offer_count ?? 0) + (this.offerLapsed(prior) ? 1 : 0);
       if (unused >= EPIC_MANAGER_MAX_UNUSED_OFFERS) {
@@ -636,7 +788,8 @@ export class EpicManager implements EpicManagerPort {
     if (!manager) return false;
     if (this.liveOffers(epic.id).length > 0) return false;
     const managerWaits = this.needsInput(manager.id) !== null;
-    let anyWaits = managerWaits;
+    // A hold outlives a server wake, which ends the picker's own needs-input.
+    let anyWaits = managerWaits || this.holds.open(epic.id, manager.id).length > 0;
     const columns = this.deps.stmts.getKanbanColumns.all(epic.board_id) as KanbanColumnRow[];
     const columnName = new Map(columns.map((c) => [c.id, c.name.trim().toLowerCase()]));
     const cards = this.deps.stmts.getKanbanCardsByEpic.all(epic.id) as KanbanCardRow[];
@@ -679,6 +832,8 @@ export class EpicManager implements EpicManagerPort {
     const epic = this.deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
     const manager = epic ? this.linkedSession(epic) : null;
     if (manager) this.deps.cancelAutoStarts(manager.id);
+    // Running the epic again is a person's go-ahead, so nothing stays held.
+    this.holds.deleteForEpic(epicId);
     this.deps.db
       .prepare(
         'UPDATE epic_manager_offers SET offered_at = NULL, delivered_at = NULL WHERE epic_id = ?',
@@ -905,6 +1060,8 @@ export class EpicManager implements EpicManagerPort {
   private onManagerTurnEnded(sessionId: string): void {
     const epic = this.epicForManager(sessionId);
     if (!epic) return;
+    // Before the flush, so a wake that waited for this turn leaves held cards out.
+    this.settleHolds(epic, sessionId);
     if (this.wakes.get(epic.id)?.waitingForTurn) this.schedule(epic.id, 0);
   }
 
@@ -956,7 +1113,13 @@ export class EpicManager implements EpicManagerPort {
   private wakeFor(epicId: string): WakeTimer {
     let wake = this.wakes.get(epicId);
     if (!wake) {
-      wake = { timer: null, waitingForTurn: false, inFlight: false, failures: 0 };
+      wake = {
+        timer: null,
+        waitingForTurn: false,
+        inFlight: false,
+        carrying: new Set(),
+        failures: 0,
+      };
       this.wakes.set(epicId, wake);
     }
     return wake;
@@ -1094,11 +1257,15 @@ export class EpicManager implements EpicManagerPort {
       !this.hasMessages(manager.id),
       inactivity,
     );
+    // These cards are being put to the manager afresh; an earlier answer is spent.
+    if (ready.size) this.holds.deleteAnswered(epicId);
     wake.inFlight = true;
+    wake.carrying = new Set(ready.keys());
     const delivered = () => {
       this.noteActivity(epicId);
       this.markDelivered(consumed);
       wake.inFlight = false;
+      wake.carrying.clear();
       wake.failures = 0;
       this.deleteQueuedThrough(epicId, maxId);
       // Items queued while this wake was out go in the next one.
@@ -1107,6 +1274,7 @@ export class EpicManager implements EpicManagerPort {
     };
     const failed = (err: unknown) => {
       wake.inFlight = false;
+      wake.carrying.clear();
       wake.failures += 1;
       console.error(
         `[epic-manager] wake for epic "${epic.name}" failed (attempt ${wake.failures}):`,

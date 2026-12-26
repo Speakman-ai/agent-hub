@@ -62,6 +62,7 @@ const manager: EpicManagerPort = {
   withdrawOffer: () => {},
   isOffered: () => false,
   isHeld: () => false,
+  isAwaitingDecision: () => false,
   isAtRetryCap: () => false,
   noteWorkerStarted: () => {},
   handOver: () => false,

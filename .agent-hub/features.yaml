@@ -391,6 +391,7 @@ features:
       - When a card in the epic merges, other idle worker sessions on the same base get a "Rebased this session" note, or a wake-up turn on conflict
       - When an Epic mode session finishes planning it shows an "Epic ready to start" card; clicking "Start epic" turns the Planning toggle off and the card switches to "Epic running" with the first phase running
       - In the sessions sidebar an Epic mode session has a target icon titled "Epic mode" next to its name; running epics are not listed as separate sidebar rows
+      - When a running epic's manager asks a question in its chat, the tickets it was offered but did not start are not offered again until you answer or send a message there; other tickets keep starting
     paths:
       - client/src/components/EpicView.tsx
       - client/src/components/StartEpicCard.tsx
@@ -398,6 +399,7 @@ features:
       - client/src/components/epic-scope/**
       - server/epic-*.ts
       - server/routes/epic-run-target*.ts
+      - server/routes/epic-manager-holds.ts
       - server/desktop-runner/epic-run-target*.ts
 
   - id: project-wiki

@@ -3637,6 +3637,24 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_finalize_dispute_rulings_session
       ON finalize_dispute_rulings(session_id, id);
   `);
+  // Decisions an epic manager waits on a person for, and the cards or phases
+  // it holds meanwhile (server/epic-manager-holds.ts).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS epic_manager_holds (
+      id TEXT PRIMARY KEY,
+      epic_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      card_id TEXT,
+      phase_id TEXT,
+      question TEXT,
+      created_at INTEGER NOT NULL,
+      answered_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_epic_manager_holds_epic
+      ON epic_manager_holds(epic_id, session_id);
+    CREATE INDEX IF NOT EXISTS idx_epic_manager_holds_session
+      ON epic_manager_holds(session_id);
+  `);
   // The column each epic card was in at the manager's last look, so the
   // Done / Cancelled / requeued diff survives a restart.
   db.exec(`

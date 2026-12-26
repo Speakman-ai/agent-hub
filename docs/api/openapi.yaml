@@ -7871,6 +7871,59 @@ components:
             - true
       required:
         - ok
+    CreateEpicHoldRequest:
+      type: object
+      properties:
+        cardId:
+          type: string
+          minLength: 1
+        phaseId:
+          type: string
+          minLength: 1
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: What the person has to decide.
+      required:
+        - question
+      additionalProperties: false
+      description: Hold one card, or every card of one phase.
+    EpicHold:
+      type: object
+      properties:
+        id:
+          type: string
+        epicId:
+          type: string
+        cardId:
+          type: string
+          nullable: true
+        phaseId:
+          type: string
+          nullable: true
+        question:
+          type: string
+          nullable: true
+          description: Null when the hold comes from the manager's unanswered ask picker.
+        createdAt:
+          type: number
+          description: Epoch milliseconds.
+      required:
+        - id
+        - epicId
+        - cardId
+        - phaseId
+        - question
+        - createdAt
+      description: Something the epic's manager waits on a person to decide. With neither cardId nor phaseId it is the manager's open ask picker itself.
+    EpicHoldError:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
     EpicManagerMessageRequest:
       type: object
       properties:
@@ -43058,6 +43111,137 @@ paths:
                   - error
                   - previewStatus
                   - message
+  /api/projects/{projectId}/board/epics/{epicId}/holds:
+    get:
+      tags:
+        - Board
+      summary: List what an epic's manager waits on a person to decide
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: epicId
+          in: path
+      responses:
+        "200":
+          description: Open holds, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/EpicHold"
+        "404":
+          description: Epic not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
+    post:
+      tags:
+        - Board
+      summary: Hold a card or phase until a person decides
+      description: The server stops offering the held cards to the epic manager as ready to start, and does not count the skipped offers against them. The hold ends when a person sends a message (or answers a picker) in the manager session, when a worker starts on the held card, when the epic is paused, or with DELETE. It does not refuse a start. The caller must name the epic's manager session in `X-Agent-Hub-Session-Id` and own it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: epicId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEpicHoldRequest"
+      responses:
+        "201":
+          description: Hold recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHold"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
+        "403":
+          description: The caller is not the epic's manager session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
+        "404":
+          description: Epic, card or phase not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
+        "409":
+          description: The epic has no live manager.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
+  /api/projects/{projectId}/board/epics/{epicId}/holds/{holdId}:
+    delete:
+      tags:
+        - Board
+      summary: Release a hold
+      description: Held cards are offered again on the next readiness check. Allowed for a person, and for the epic's manager session; other agent sessions are refused.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: epicId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: holdId
+          in: path
+      responses:
+        "200":
+          description: Released.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+        "403":
+          description: The calling session is not the epic's manager.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
+        "404":
+          description: Epic or hold not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EpicHoldError"
   /api/sessions/{sessionId}/epic-manager-message:
     post:
       tags:
