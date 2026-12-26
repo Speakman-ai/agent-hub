@@ -82,6 +82,7 @@ import {
 import { abortFinalizeRunInProcess } from '../finalize/run-abort-registry.js';
 import { cancelSessionChatRun } from '../session-chat-cancel.js';
 import { runFinalizePush, runSessionPushToGithub } from '../finalize/push-run.js';
+import { pushReadyRunAsPerson } from '../finalize/automation-runner.js';
 import { notePersonPushWaiting } from '../finalize/pr-merge-intent.js';
 import { evaluateFinalizeShipGate, type FinalizeShipGateAction } from '../finalize/ship-gate.js';
 import { resolveSessionPrUrl } from '../session-title-pr.js';
@@ -830,17 +831,21 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
         });
       }
       const force = forceRequested && forceAllowed;
-      const outcome = await runFinalizePush({ deps, project, run, card, session, force });
+      const outcome = force
+        ? await runFinalizePush({ deps, project, run, card, session, force })
+        : (await pushReadyRunAsPerson({ deps, project, run, card, session })).outcome;
       if (!outcome.ok) {
         return res.status(outcome.httpStatus).json({
           error: outcome.error,
           message: outcome.message,
         });
       }
-      notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
-        finalizeRun: true,
-        gatesSkipped: force,
-      });
+      if (force) {
+        notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
+          finalizeRun: true,
+          gatesSkipped: true,
+        });
+      }
       return res.json({ ok: true, pr_url: outcome.prUrl, status: 'pushed' });
     },
   );
@@ -964,17 +969,13 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
 
       if (run) {
         if (run.status === 'ready_to_push') {
-          const outcome = await runFinalizePush({ deps, project, run, card, session });
+          const { outcome } = await pushReadyRunAsPerson({ deps, project, run, card, session });
           if (!outcome.ok) {
             return res.status(outcome.httpStatus).json({
               error: outcome.error,
               message: outcome.message,
             });
           }
-          notePersonPushWaiting({ stmts, broadcast: deps.broadcast }, session.id, outcome.prUrl, {
-            finalizeRun: true,
-            gatesSkipped: false,
-          });
           return res.json({ ok: true, pr_url: outcome.prUrl, status: 'pushed' });
         }
         if (force) {

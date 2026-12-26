@@ -16,13 +16,14 @@
  */
 import { randomUUID } from 'crypto';
 import type { BroadcastFn, FinalizeRunRow, MessageRow, SessionRow, Stmts } from '../types.js';
+import { parseLocalShipUrl } from '../../shared/utils/localShipRef.js';
 import { parseFinalizeAutomation, type FinalizeAutomationLevel } from './automation.js';
 
 type IntentStmts = Pick<Stmts, 'listPushedFinalizeRunsByPrUrl' | 'getSession'>;
 
 /**
- * Record the level a run pushed under, whether automation made the push, and
- * its push order. Call before the
+ * Record the level a run pushed under, whether automation made the push (or a
+ * person's Push stood in for it), and its push order. Call before the
  * post-push lock resets the level. Best-effort: {@link readPrMergeIntent}
  * refuses an automated merge for a PR with an unstamped push among several,
  * so a missing stamp only drops a merge and must not fail a push that landed.
@@ -90,19 +91,19 @@ export function headPushRefusal(
   projectId: string,
   headSha: string | undefined,
 ): string | null {
-  if (!headSha) return "can't tell which commit is landing; merge it by hand";
+  if (!headSha) return "can't tell which commit is landing";
   const runs = stmts.listFinalizeRunsByPushedHeadSha.all(projectId, headSha) as Array<{
     session_id: string;
   }>;
   const owners = new Set(runs.map((r) => r.session_id));
   if (owners.size === 0) {
-    return `no Finalize push of ${headSha.slice(0, 12)} is on record; merge it by hand`;
+    return `no Finalize push of ${headSha.slice(0, 12)} is on record`;
   }
   for (const id of owners) {
     const s = stmts.getSession.get(id) as SessionRow | undefined;
-    if (!s) return `session ${id.slice(0, 8)} that pushed this commit is gone; merge it by hand`;
+    if (!s) return `session ${id.slice(0, 8)} that pushed this commit is gone`;
     if (s.last_turn_error) {
-      return "the session's last turn ended in an error; merge it by hand or after a clean turn";
+      return "the session's last turn ended in an error";
     }
   }
   return null;
@@ -123,7 +124,30 @@ export type PrWaitReason =
   | { kind: 'checks_pending' }
   | { kind: 'blocked'; detail: string };
 
-export function prAwaitingMergeText(reason: PrWaitReason): string {
+const TURN_ON_AUTO_MERGE = 'turn on auto-merge on the PR page to have it merge by itself.';
+
+/**
+ * How a person gives a PR that nothing merges automatically its merge back,
+ * including what has to be true first. Null while automation still merges it.
+ */
+function autoMergeRecovery(reason: PrWaitReason): string | null {
+  switch (reason.kind) {
+    case 'manual_merge':
+    case 'person_push':
+      return `Or ${TURN_ON_AUTO_MERGE}`;
+    case 'turn_error':
+      return `Check that the work is complete first, then merge it or ${TURN_ON_AUTO_MERGE}`;
+    case 'blocked':
+      return (
+        'If a conflict, a failed check, a missing review or a held QA result is in the way, fix ' +
+        `that first. Then merge it or ${TURN_ON_AUTO_MERGE}`
+      );
+    case 'checks_pending':
+      return null;
+  }
+}
+
+function waitText(reason: PrWaitReason): string {
   switch (reason.kind) {
     case 'manual_merge':
       return 'Pushed. Merge is manual for this session, so the PR waits for someone to merge it.';
@@ -132,13 +156,19 @@ export function prAwaitingMergeText(reason: PrWaitReason): string {
     case 'turn_error':
       return (
         "Pushed. The session's last turn ended in an error, so automation won't merge it. " +
-        'The PR waits for someone to merge it, or for a clean turn and another push.'
+        'The PR waits for someone to merge it.'
       );
     case 'checks_pending':
       return "Pushed. Auto-merge is waiting for the PR's checks to pass, then it merges.";
     case 'blocked':
       return `Pushed. Auto-merge didn't go through (${reason.detail}), so the PR waits for someone to merge it.`;
   }
+}
+
+export function prAwaitingMergeText(reason: PrWaitReason, prUrl: string): string {
+  // A branch shipped to a local repo has no PR page to turn auto-merge on.
+  const recovery = parseLocalShipUrl(prUrl) ? null : autoMergeRecovery(reason);
+  return recovery ? `${waitText(reason)} ${recovery}` : waitText(reason);
 }
 
 /**
@@ -152,7 +182,7 @@ export function writePrAwaitingMergeTimeline(
   },
   args: { sessionIds: Array<string | null | undefined>; prUrl: string; reason: PrWaitReason },
 ): void {
-  const content = prAwaitingMergeText(args.reason);
+  const content = prAwaitingMergeText(args.reason, args.prUrl);
   const metadata = JSON.stringify({
     kind: 'pr_awaiting_merge',
     reason: args.reason.kind,
@@ -192,7 +222,8 @@ export function writePrAwaitingMergeTimeline(
 }
 
 /**
- * A person pushed. Only one kind of hand push is followed by an automated
+ * A person made a push that automation would not have made (that one goes
+ * through `pushReadyRunAsPerson`). Only one kind is followed by an automated
  * merge: a Finalize push that skipped its gates ("push anyway") to a PR with
  * Auto Merge intent. PR CI runs on that head and the checks-passed retry
  * merges it. A validated head runs no PR CI, and a push with no Finalize run

@@ -222,7 +222,8 @@ describe('MergeIntentPreserved: auto-resolve keeps the merge intent of an Auto M
     expect(runFinalizePush).toHaveBeenCalledTimes(1);
     expect(merge).not.toHaveBeenCalled();
     const note =
-      'Pushed. Merge is manual for this session, so the PR waits for someone to merge it.';
+      'Pushed. Merge is manual for this session, so the PR waits for someone to merge it. ' +
+      'Or turn on auto-merge on the PR page to have it merge by itself.';
     expect(systemNotes(resolve)).toEqual([note]);
     expect(systemNotes(origin)).toEqual([note]);
   });

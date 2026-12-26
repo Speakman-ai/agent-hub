@@ -8,6 +8,7 @@ import {
 } from '../session-worktree-lock.js';
 import { resolveNativePrAuthorUserId } from '../native-pr/author-user.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
+import { PrePushHookError } from './pre-push-hook.js';
 import type { FinalizeRunRow, KanbanCardRow, Project, SessionRow } from '../types.js';
 
 vi.mock('./worktree-changes.js', () => ({
@@ -101,6 +102,57 @@ function lastTerminalMetadata(addMessage: { run: { mock: { calls: unknown[][] } 
   }
   return null;
 }
+
+describe('runFinalizePush push step failures', () => {
+  const eagain = () =>
+    new Error('git push failed', {
+      cause: Object.assign(new Error('spawn git EAGAIN'), { code: 'EAGAIN' }),
+    });
+
+  async function pushFailingWith(err: Error, force = false) {
+    const { deps } = makeDeps();
+    const giveBack = { run: vi.fn(() => ({ changes: 1 })) };
+    const outcome = await runFinalizePush({
+      deps: {
+        ...deps,
+        stmts: { ...deps.stmts, returnFinalizeRunToReadyToPush: giveBack },
+      } as never,
+      project,
+      run: baseRun(),
+      card,
+      session,
+      force,
+      resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
+      pushAndCreatePr: vi.fn().mockRejectedValue(err),
+    });
+    return { outcome, giveBack, fail: deps.stmts.failFinalizeRun };
+  }
+
+  it('parks the run again when this machine failed', async () => {
+    const { outcome, giveBack, fail } = await pushFailingWith(eagain());
+    expect(outcome).toMatchObject({ ok: false, error: 'push_transient_failure', transient: true });
+    expect(giveBack.run).toHaveBeenCalledWith('run-1');
+    expect(fail.run).not.toHaveBeenCalled();
+  });
+
+  it('ends the run on a permanent failure', async () => {
+    const { outcome, giveBack, fail } = await pushFailingWith(new Error('rejected (stale info)'));
+    expect(outcome).toMatchObject({ ok: false, error: 'github_push_5xx' });
+    expect(giveBack.run).not.toHaveBeenCalled();
+    expect(fail.run).toHaveBeenCalledWith('infra_error', 'github_push_5xx', 'run-1');
+  });
+
+  it('never parks a push that skipped the gates as passed', async () => {
+    const { giveBack, fail } = await pushFailingWith(eagain(), true);
+    expect(giveBack.run).not.toHaveBeenCalled();
+    expect(fail.run).toHaveBeenCalled();
+  });
+
+  it('treats a pre-push hook refusal as permanent whatever it printed', async () => {
+    const { giveBack } = await pushFailingWith(new PrePushHookError('Cannot fork', null));
+    expect(giveBack.run).not.toHaveBeenCalled();
+  });
+});
 
 describe('runFinalizePush native-PR attribution gating', () => {
   it('does not resolve native-PR attribution for a GitHub-backed project (passes authorUserId=null)', async () => {

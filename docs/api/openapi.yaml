@@ -31701,7 +31701,7 @@ paths:
       tags:
         - Finalize
       summary: Push to GitHub after checks pass
-      description: Runs git push + gh pr create for a `ready_to_push` finalize run. Requires an explicit operator click — Finalize itself does not push.
+      description: Runs git push + gh pr create for a `ready_to_push` finalize run. Requires an explicit operator click — Finalize itself does not push. In a session at Push or Auto Merge the click stands in for the automatic push, so an Auto Merge PR is then merged automatically, after this responds and through the same gates.
       parameters:
         - schema:
             type: string
@@ -31739,6 +31739,12 @@ paths:
                 $ref: "#/components/schemas/FinalizeErrorResponse"
         "502":
           description: GitHub push or PR creation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeErrorResponse"
+        "503":
+          description: The push failed because the Hub host was briefly out of resources or a git lock was busy (`push_transient_failure`). The run is still `ready_to_push`.
           content:
             application/json:
               schema:
@@ -31822,6 +31828,12 @@ paths:
                 $ref: "#/components/schemas/FinalizeErrorResponse"
         "502":
           description: GitHub push or PR creation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeErrorResponse"
+        "503":
+          description: The push failed because the Hub host was briefly out of resources or a git lock was busy (`push_transient_failure`). The run is still `ready_to_push`.
           content:
             application/json:
               schema:

@@ -118,7 +118,11 @@ export async function getSessionCommittableChanges(
     return { ok: false, error: 'base_unresolved', message: baseUnresolvedMessage(base) };
   }
   const explicitBase = base.kind === 'explicit';
-  const probe = opts.probe ?? makeNetDiffProbe(explicitBase ? base.baseBranch : null);
+  const probe =
+    opts.probe ??
+    makeNetDiffProbe(explicitBase ? base.baseBranch : null, {
+      throwOnTransient: opts.requirePushableHead,
+    });
   const net = await probe(io);
   // The ship gate must PROVE a net diff, so an undeterminable probe blocks here
   // whatever the base kind. `isPublishableVerdict` lets `null` through against a

@@ -32,6 +32,17 @@ function fakeGit(existing: Set<string>, diffCode: (ref: string) => number): GitR
   });
 }
 
+describe('makeNetDiffProbe when git cannot run', () => {
+  const exhausted: GitRunner = async () => ({ stdout: '', stderr: 'Cannot fork', code: 128 });
+
+  it('reports undeterminable by default and throws for the ship gate', async () => {
+    await expect(makeNetDiffProbe('main', { runGit: exhausted })(io)).resolves.toBeNull();
+    await expect(
+      makeNetDiffProbe('main', { runGit: exhausted, throwOnTransient: true })(io),
+    ).rejects.toThrow(/Cannot fork/);
+  });
+});
+
 describe('hasPublishableChanges', () => {
   const clean = { hasUncommitted: false, hasUnpushed: false };
   const unpushed = { hasUncommitted: false, hasUnpushed: true };

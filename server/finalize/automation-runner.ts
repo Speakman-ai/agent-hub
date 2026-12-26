@@ -27,7 +27,15 @@ import { tryAutoMergeArmedNativePr } from '../native-pr/auto-merge-armed.js';
 import { handleGithubCardOnMerge } from '../github-card-on-merge.js';
 import { ensureKanbanCardForSession } from './ensure-kanban-card.js';
 import { isFinalizeRunPushInProgress, runFinalizePush } from './push-run.js';
-import { acquirePushLock, onPushLockReleased, type PushLockStmts } from './push-lock.js';
+import type { FinalizePushOutcome } from './push-run.js';
+import {
+  acquirePushLock,
+  onPushLockReleased,
+  PUSH_LOCK_BUSY_ERROR,
+  PUSH_LOCK_BUSY_MESSAGE,
+  type PushLockStmts,
+} from './push-lock.js';
+import { isTransientLocalError } from '../transient-local-error.js';
 import {
   RESTART_ON_REFUSALS,
   countParkedRestarts,
@@ -47,11 +55,13 @@ import {
   shouldAutoPushAfterReady,
   shouldAutoStartFinalize,
   shouldEnableAutoMergeForAutomation,
+  type FinalizeAutomationLevel,
 } from './automation.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
 import {
   AUTO_MERGE_BLOCKED_EVENT,
   headPushRefusal,
+  notePersonPushWaiting,
   readPrMergeIntent,
   writePrAwaitingMergeTimeline,
   type PrMergeIntent,
@@ -397,7 +407,7 @@ async function recoverOneDroppedMerge(
 
   const runs = deps.stmts.listPushedFinalizeRunsByPrUrl.all(prUrl) as FinalizeRunRow[];
   const last = runs[runs.length - 1];
-  // A person's push of a validated head waits for a person (the push said so).
+  // Any other push waits for a person (the push said so).
   if (last?.pushed_by_automation !== 1) {
     return { kind: 'skipped', reason: 'the last push was not made by automation' };
   }
@@ -715,7 +725,8 @@ async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void>
  * What an auto-push attempt did:
  * - `pushed`: the push went through (and any auto-merge ran).
  * - `push_failed`: the push ran and failed; `stillParked` says whether the
- *   run is back at ready_to_push (e.g. a busy landing slot) or finished.
+ *   run is back at ready_to_push (e.g. a busy landing slot) or finished, and
+ *   `transient` that this machine failed rather than the push.
  * - `deferred`: a transient gate (landing lock, turn error, context, run not
  *   parked right now); nothing was pushed and a later pass may succeed.
  * - `blocked`: a standing gate that only a human can clear (automation
@@ -725,7 +736,7 @@ export type AutoPushReadyOutcome =
   | { kind: 'pushed' }
   /** The push was refused as stale; `runId` is the new Finalize run that replaces it. */
   | { kind: 'restarted'; runId: string }
-  | { kind: 'push_failed'; error: string; stillParked: boolean }
+  | { kind: 'push_failed'; error: string; stillParked: boolean; transient?: boolean }
   | { kind: 'deferred'; reason: string }
   | { kind: 'blocked'; reason: string };
 
@@ -762,6 +773,13 @@ function retryParkedPushAtTurnEnd(sessionId: string): boolean {
   return true;
 }
 
+/**
+ * Waits between attempts of a push that failed only because this machine was
+ * out of processes, memory or file handles, or a git lock was busy. An outage
+ * that outlasts them is left to the parked-run sweep.
+ */
+export const TRANSIENT_PUSH_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 45_000];
+
 /** Runs with an automatic push attempt in progress, so two triggers don't race. */
 const autoPushInFlight = new Set<string>();
 
@@ -792,11 +810,15 @@ function installLockListener(): void {
  * moved, leaves a result that can never push. Instead of leaving it parked,
  * start a new Finalize run for the session (rebase, review, checks) at the
  * same level, up to {@link resolveMaxParkedRestarts} times per session.
+ *
+ * A push that failed on a transient local error is tried again after each of
+ * {@link TRANSIENT_PUSH_RETRY_DELAYS_MS}. The sweep passes no delays: it has
+ * other runs to look at and its own spacing.
  */
-export async function autoPushReadyFinalizeRun(args: {
-  sessionId: string;
-  runId: string;
-}): Promise<AutoPushReadyOutcome> {
+export async function autoPushReadyFinalizeRun(
+  args: { sessionId: string; runId: string },
+  retryDelaysMs: readonly number[] = TRANSIENT_PUSH_RETRY_DELAYS_MS,
+): Promise<AutoPushReadyOutcome> {
   if (autoPushInFlight.has(args.runId)) {
     return { kind: 'deferred', reason: 'an automatic push of this run is already running' };
   }
@@ -805,7 +827,17 @@ export async function autoPushReadyFinalizeRun(args: {
   // must not push it again or start a second replacement meanwhile.
   autoPushInFlight.add(args.runId);
   try {
-    const outcome = await attemptAutoPush(args);
+    let outcome = await attemptAutoPush(args);
+    for (const delayMs of retryDelaysMs) {
+      if (outcome.kind !== 'push_failed' || !outcome.transient || !outcome.stillParked) break;
+      console.warn(
+        `[finalize-automation] Auto-push of run=${args.runId} hit a transient local failure; ` +
+          `trying again in ${Math.round(delayMs / 1000)}s`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      // Every gate is read again: a person may have pushed or changed the level.
+      outcome = await attemptAutoPush(args);
+    }
     if (
       outcome.kind === 'push_failed' &&
       outcome.stillParked &&
@@ -1027,7 +1059,12 @@ async function attemptAutoPush(args: {
         automated: true,
       });
     } catch (err) {
-      return { kind: 'push_failed', error: errText(err), stillParked: runIsParked(run.id) };
+      return {
+        kind: 'push_failed',
+        error: errText(err),
+        stillParked: runIsParked(run.id),
+        transient: isTransientLocalError(err),
+      };
     }
     if (!outcome.ok) {
       console.warn(
@@ -1035,54 +1072,166 @@ async function attemptAutoPush(args: {
       );
       return {
         kind: 'push_failed',
-        error: outcome.error ?? outcome.message ?? 'push failed',
+        // The code alone would hide what the machine ran out of.
+        error: (outcome.transient && outcome.message) || outcome.error || 'push failed',
         stillParked: runIsParked(run.id),
+        transient: outcome.transient === true,
       };
     }
     if (!outcome.prUrl) return { kind: 'pushed' };
-    const prUrl = outcome.prUrl;
-    // A resolve session pushing to a PR an Auto Merge session opened carries
-    // that PR's merge intent, so the PR doesn't wait on a human.
-    const intent = safeReadPrMergeIntent(prUrl);
-    const notify = (reason: PrWaitReason): void =>
-      writePrAwaitingMergeTimeline(
-        { stmts: routeDeps!.stmts, broadcast: routeDeps!.broadcast },
-        { sessionIds: [args.sessionId, intent?.originSessionId], prUrl, reason },
-      );
-    if (!shouldEnableAutoMergeForAutomation(level) && !intent?.merge) {
-      notify({ kind: 'manual_merge' });
-      return { kind: 'pushed' };
-    }
-    // A turn can error while the push runs; the gate above read the session
-    // before it. Re-read so the merge never follows an errored turn. The PR
-    // stays open for a person or a later checks-passed retry to merge.
-    const fresh = routeDeps.stmts.getSession.get(args.sessionId) as SessionRow | undefined;
-    if (fresh && sessionTurnErrorBlocksAutomation(fresh, args.sessionId, 'auto-merge')) {
-      notify({ kind: 'turn_error' });
-      return { kind: 'pushed' };
-    }
-    // Awaited, not fire-and-forget: the merge must complete inside the lock
-    // hold. `autoMergeFinalizedPr` swallows its own failures.
-    const merge = await autoMergeFinalizedPr(
-      prUrl,
-      ctx.project,
-      true,
-      ctx.session.worktree_path!,
-      ctx.session.name,
-    );
-    if (merge.kind === 'checks_pending') notify({ kind: 'checks_pending' });
-    else if (merge.kind === 'blocked') {
-      notify({ kind: 'blocked', detail: merge.detail });
-      reportAutoMergeBlocked(
-        ctx.project.id,
-        [args.sessionId, intent?.originSessionId],
-        prUrl,
-        merge.detail,
-      );
-    }
+    await mergePushedPr({
+      project: ctx.project,
+      session: ctx.session,
+      level,
+      prUrl: outcome.prUrl,
+      noMergeReason: { kind: 'manual_merge' },
+    });
     return { kind: 'pushed' };
   } finally {
     lock.handle.release();
+  }
+}
+
+/**
+ * The merge step after a push that automation made, or that a person's Push
+ * made in its place: merge the PR when the session (or the PR it pushed to) is
+ * at Auto Merge, or say on the timeline why the PR stays open. Call it holding
+ * the landing lock. `session` is the row from before the push: the post-push
+ * lock resets the level.
+ */
+async function mergePushedPr(args: {
+  project: Project;
+  session: SessionRow;
+  level: FinalizeAutomationLevel;
+  prUrl: string;
+  noMergeReason: PrWaitReason;
+}): Promise<void> {
+  if (!routeDeps) return;
+  const { project, session, level, prUrl } = args;
+  // A resolve session pushing to a PR an Auto Merge session opened carries
+  // that PR's merge intent, so the PR doesn't wait on a human.
+  const intent = safeReadPrMergeIntent(prUrl);
+  const notify = (reason: PrWaitReason): void =>
+    writePrAwaitingMergeTimeline(
+      { stmts: routeDeps!.stmts, broadcast: routeDeps!.broadcast },
+      { sessionIds: [session.id, intent?.originSessionId], prUrl, reason },
+    );
+  if (!shouldEnableAutoMergeForAutomation(level) && !intent?.merge) {
+    notify(args.noMergeReason);
+    return;
+  }
+  // A turn can error while the push runs; the gate above read the session
+  // before it. Re-read so the merge never follows an errored turn. The PR
+  // stays open for a person or a later checks-passed retry to merge.
+  const fresh = routeDeps.stmts.getSession.get(session.id) as SessionRow | undefined;
+  if (fresh && sessionTurnErrorBlocksAutomation(fresh, session.id, 'auto-merge')) {
+    notify({ kind: 'turn_error' });
+    return;
+  }
+  // Awaited, not fire-and-forget: the merge must complete inside the lock
+  // hold. `autoMergeFinalizedPr` swallows its own failures.
+  const merge = await autoMergeFinalizedPr(
+    prUrl,
+    project,
+    true,
+    session.worktree_path!,
+    session.name,
+  );
+  if (merge.kind === 'checks_pending') notify({ kind: 'checks_pending' });
+  else if (merge.kind === 'blocked') {
+    notify({ kind: 'blocked', detail: merge.detail });
+    reportAutoMergeBlocked(project.id, [session.id, intent?.originSessionId], prUrl, merge.detail);
+  }
+}
+
+/**
+ * A person pressed Push on a passed run (gates kept, never "push anyway").
+ *
+ * When the session's level pushes by itself, the person did what automation
+ * would have done, so what follows is the same too: the landing lock is held
+ * across push and merge, and the merge passes the same gates (turn error,
+ * required QA, branch protection). A run behind the flake gate is the
+ * exception: the click accepts the push, not an unattended merge.
+ *
+ * Returns once the push is done. `merge` settles when the merge step is, which
+ * on GitHub can take as long as its checks.
+ */
+export async function pushReadyRunAsPerson(args: {
+  deps: RouteDeps;
+  project: Project;
+  run: FinalizeRunRow;
+  card: KanbanCardRow;
+  session: SessionRow;
+}): Promise<{ outcome: FinalizePushOutcome; merge: Promise<void> }> {
+  const { deps, project, run, card, session } = args;
+  const done = Promise.resolve();
+  const level = resolveSessionFinalizeAutomation(session);
+  const standsIn =
+    routeDeps !== null &&
+    !!session.worktree_path &&
+    shouldAutoPushAfterReady(level) &&
+    !flakeGateBlocksAutoPush(run);
+  if (!standsIn) {
+    const outcome = await runFinalizePush({ deps, project, run, card, session });
+    if (outcome.ok) {
+      notePersonPushWaiting(deps, session.id, outcome.prUrl, {
+        finalizeRun: true,
+        gatesSkipped: false,
+      });
+    }
+    return { outcome, merge: done };
+  }
+
+  const lock = await acquirePushLock({
+    stmts: deps.stmts as PushLockStmts,
+    projectId: project.id,
+    baseBranch: await resolveFinalizeBaseBranchForCard({
+      card,
+      session,
+      worktreePath: session.worktree_path!,
+      getEpic: (epicId) => deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined,
+    }),
+    holderRunId: run.id,
+  });
+  if (!lock.ok) {
+    return {
+      outcome: {
+        ok: false,
+        httpStatus: 409,
+        error: PUSH_LOCK_BUSY_ERROR,
+        message: PUSH_LOCK_BUSY_MESSAGE,
+      },
+      merge: done,
+    };
+  }
+  let merging = false;
+  try {
+    const outcome = await runFinalizePush({
+      deps,
+      project,
+      run,
+      card,
+      session,
+      standsInForAutomation: true,
+    });
+    if (!outcome.ok || !outcome.prUrl) return { outcome, merge: done };
+    merging = true;
+    const merge = mergePushedPr({
+      project,
+      session,
+      level,
+      prUrl: outcome.prUrl,
+      noMergeReason: { kind: 'person_push' },
+    })
+      .catch((err: unknown) => {
+        console.warn(
+          `[finalize-automation] merge after a person's push of run=${run.id} failed: ${errText(err)}`,
+        );
+      })
+      .finally(() => lock.handle.release());
+    return { outcome, merge };
+  } finally {
+    if (!merging) lock.handle.release();
   }
 }
 
@@ -1090,6 +1239,8 @@ async function attemptAutoPush(args: {
 const SWEEP_MIN_PARKED_MS = 2 * 60_000;
 const SWEEP_BACKOFF_BASE_MS = 60_000;
 const SWEEP_BACKOFF_MAX_MS = 30 * 60_000;
+/** A machine that recovered should not leave a push waiting for long. */
+const SWEEP_BACKOFF_TRANSIENT_MAX_MS = 4 * 60_000;
 
 export type ParkedSweepOutcome = AutoPushReadyOutcome | { kind: 'skipped'; reason: string };
 
@@ -1102,7 +1253,10 @@ export interface ParkedSweepResult {
 }
 
 /** Per-run retry spacing for runs whose automatic push keeps failing. */
-const sweepBackoff = new Map<string, { failures: number; nextAt: number; reason: string }>();
+const sweepBackoff = new Map<
+  string,
+  { failures: number; nextAt: number; reason: string; transient: boolean }
+>();
 let sweepRunning = false;
 
 export function __resetParkedRunStateForTests(): void {
@@ -1190,17 +1344,22 @@ export async function sweepParkedFinalizeRuns(
 
       let outcome: ParkedSweepOutcome;
       const backoff = sweepBackoff.get(row.id);
+      let transient = backoff?.transient ?? false;
       if (backoff && now < backoff.nextAt) {
         outcome = { kind: 'deferred', reason: backoff.reason };
       } else {
-        outcome = await autoPushReadyFinalizeRun({ sessionId, runId: row.id });
+        outcome = await autoPushReadyFinalizeRun({ sessionId, runId: row.id }, []);
+        transient = outcome.kind === 'push_failed' && outcome.transient === true;
         const reason = outcomeReason(outcome);
         if (reason === null) {
           sweepBackoff.delete(row.id);
         } else {
           const failures = (backoff?.failures ?? 0) + 1;
-          const wait = Math.min(SWEEP_BACKOFF_BASE_MS * 2 ** (failures - 1), SWEEP_BACKOFF_MAX_MS);
-          sweepBackoff.set(row.id, { failures, nextAt: now + wait, reason });
+          const wait = Math.min(
+            SWEEP_BACKOFF_BASE_MS * 2 ** (failures - 1),
+            transient ? SWEEP_BACKOFF_TRANSIENT_MAX_MS : SWEEP_BACKOFF_MAX_MS,
+          );
+          sweepBackoff.set(row.id, { failures, nextAt: now + wait, reason, transient });
           console.log(
             `[finalize-automation] parked-run sweep: run=${row.id} session=${sessionId} ` +
               `not pushed (${reason}); next try in ${Math.round(wait / 1000)}s`,
@@ -1211,7 +1370,7 @@ export async function sweepParkedFinalizeRuns(
       const reason = outcomeReason(outcome);
       let noticed = false;
       if (reason !== null && now - parkedAt >= resolveParkedNoticeMs() && runIsParked(row.id)) {
-        noticed = await noteParkedRun(row, sessionId, reason, now - parkedAt);
+        noticed = await noteParkedRun(row, sessionId, reason, now - parkedAt, transient);
       }
       results.push({ runId: row.id, sessionId, outcome, noticed });
     }
@@ -1230,6 +1389,7 @@ async function noteParkedRun(
   sessionId: string,
   reason: string,
   parkedMs: number,
+  retrying: boolean,
 ): Promise<boolean> {
   if (!routeDeps) return false;
   const deps = routeDeps;
@@ -1237,7 +1397,13 @@ async function noteParkedRun(
     if (parkedNoticePosted(deps.stmts, sessionId, run.id)) return false;
     writeParkedNoticeTimeline(
       { stmts: deps.stmts, broadcast: deps.broadcast },
-      { sessionId, runId: run.id, reason, parkedMinutes: Math.floor(parkedMs / 60_000) },
+      {
+        sessionId,
+        runId: run.id,
+        reason,
+        parkedMinutes: Math.floor(parkedMs / 60_000),
+        retrying,
+      },
     );
   } catch (err) {
     console.warn(`[finalize-automation] could not post the parked notice: ${errText(err)}`);

@@ -33,6 +33,8 @@ import { writeFinalizeRunPrUrl } from './provenance.js';
 import type { CardLifecycle } from './card-lifecycle.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { createPushAndCreatePr } from './push-and-create-pr.js';
+import { PrePushHookError } from './pre-push-hook.js';
+import { isTransientLocalError } from '../transient-local-error.js';
 import { getSessionCommittableChanges } from './worktree-changes.js';
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
 import { resolveDefaultBranchIn } from '../git-default-branch.js';
@@ -98,7 +100,7 @@ async function ensurePushSourcePath(args: {
   deps: Pick<RouteDeps, 'stmts'>;
   run: FinalizeRunRow;
   session: SessionRow;
-}): Promise<{ ok: true; path: string } | { ok: false; message: string }> {
+}): Promise<{ ok: true; path: string } | { ok: false; message: string; transient?: boolean }> {
   const { deps, run, session } = args;
   const recorded = runSourcePath(run, session);
   if (recorded && (await pathExists(recorded))) {
@@ -126,6 +128,7 @@ async function ensurePushSourcePath(args: {
     return {
       ok: false,
       message: `Could not restore the finalize source checkout: ${msg}`,
+      transient: isTransientLocalError(err),
     };
   }
 }
@@ -135,6 +138,8 @@ export type FinalizePushRefusal = {
   httpStatus: number;
   error: string;
   message: string;
+  /** This machine failed, not the push; the same push can succeed shortly. */
+  transient?: boolean;
 };
 
 export type FinalizePushOutcome = { ok: true; prUrl: string | null } | FinalizePushRefusal;
@@ -224,6 +229,7 @@ async function resolvePushSource(args: {
       httpStatus: 400,
       error: 'no_head_sha',
       message: `Could not resolve the tip of '${branch}': ${msg}`,
+      transient: isTransientLocalError(err),
     };
   }
 }
@@ -449,6 +455,12 @@ export interface RunFinalizePushArgs {
   force?: boolean;
   /** Finalize automation is pushing, not a person. Recorded on the pushed run. */
   automated?: boolean;
+  /**
+   * A person pushes a passed run that automation would have pushed itself, and
+   * the caller runs the same merge step after it. Recorded like an automated
+   * push, so a restart does not lose that merge.
+   */
+  standsInForAutomation?: boolean;
   /** Test seam: git runner for the base-drift check. */
   inspectBaseDriftGit?: GitRunner;
   /**
@@ -464,6 +476,14 @@ export interface RunFinalizePushArgs {
   };
 }
 
+function returnToReadyToPush(stmts: RouteDeps['stmts'], runId: string): boolean {
+  try {
+    return stmts.returnFinalizeRunToReadyToPush.run(runId).changes === 1;
+  } catch {
+    return false;
+  }
+}
+
 async function executePush(args: {
   deps: RouteDeps;
   project: Project;
@@ -476,6 +496,7 @@ async function executePush(args: {
   /** True when the push skipped the review + checks gate (force / push anyway). */
   bypassedGates: boolean;
   automated?: boolean;
+  standsInForAutomation?: boolean;
   /**
    * True when the base moved onto ground this branch touches and the push
    * went ahead anyway (forced pushes only). Surfaced in the timeline so the
@@ -558,9 +579,30 @@ async function executePush(args: {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    // A hook that ran and refused the push is the project's answer, whatever it printed.
+    const transient = !(err instanceof PrePushHookError) && isTransientLocalError(err);
     console.error(
-      `[finalize-push] github_push_5xx run=${run.id} branch=${pushBranch} project=${project.id}: ${msg}`,
+      `[finalize-push] github_push_5xx run=${run.id} branch=${pushBranch} project=${project.id}` +
+        `${transient ? ' (transient)' : ''}: ${msg}`,
     );
+    // The validated result is still good: park the run again so it can be
+    // pushed, by automation or a person, without a new Finalize run.
+    if (transient && !bypassedGates && returnToReadyToPush(stmts, run.id)) {
+      broadcast({
+        type: 'finalize_run_phase_changed',
+        run_id: run.id,
+        session_id: session.id,
+        phase: null,
+        status: 'ready_to_push',
+      });
+      return {
+        ok: false,
+        httpStatus: 503,
+        error: 'push_transient_failure',
+        message: `Push failed: ${msg}`,
+        transient: true,
+      };
+    }
     try {
       stmts.failFinalizeRun.run('infra_error', 'github_push_5xx', run.id);
     } catch {
@@ -615,7 +657,12 @@ async function executePush(args: {
   try {
     writeFinalizeRunPrUrl({ stmts: stmts as Stmts }, { runId: run.id, prUrl: pushResult.prUrl });
     stmts.markFinalizeRunPushed.run(run.id);
-    stampPushedAutomationLevel(stmts as Stmts, run.id, session, args.automated === true);
+    stampPushedAutomationLevel(
+      stmts as Stmts,
+      run.id,
+      session,
+      args.automated === true || args.standsInForAutomation === true,
+    );
     lockSessionAfterFinalizePush(stmts as Stmts, session.id);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -874,6 +921,7 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
       httpStatus: 400,
       error: 'no_worktree',
       message: ensured.message,
+      transient: ensured.transient,
     };
   }
   const sourcePath = ensured.path;
@@ -1061,7 +1109,7 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
               deps.stmts as Stmts,
               run.id,
               session,
-              args.automated === true,
+              args.automated === true || args.standsInForAutomation === true,
             );
             lockSessionAfterFinalizePush(deps.stmts as Stmts, session.id);
           } catch (err) {
@@ -1137,6 +1185,7 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
       // (force=false) cleared it. This drives the timeline warning.
       bypassedGates: force,
       automated: args.automated,
+      standsInForAutomation: args.standsInForAutomation,
       baseDrifted,
       pushAndCreatePr: args.pushAndCreatePr,
       lifecycle: args.cardLifecycle,

@@ -45,6 +45,7 @@ import {
   type RebaseOntoBaseOptions,
 } from './pre-push-rebase.js';
 import { CURSOR_HUB_SESSION_RULE_GLOB } from './spawn-prompt-payload.js';
+import { isExhaustionCode, isExhaustionOutput } from './transient-local-error.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 
 /**
@@ -607,10 +608,6 @@ export class HostExhaustedError extends Error {
  */
 const hostExhaustionScope = new AsyncLocalStorage<{ exhausted: boolean }>();
 
-const EXHAUSTION_CODES = new Set(['EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE']);
-const EXHAUSTION_OUTPUT =
-  /(?:cannot|can't|unable to) fork|fork: retry|resource temporarily unavailable|cannot allocate memory|out of memory|\bspawn\b.*\b(?:EAGAIN|ENOMEM|EMFILE|ENFILE)\b/i;
-
 /**
  * Our own timeouts (`killed`) do not count: a clone or install that is simply
  * too slow would time out again on every retry.
@@ -623,9 +620,9 @@ function isHostExhaustion(err: unknown): boolean {
     stderr?: string | Buffer;
     message?: string;
   } | null;
-  if (EXHAUSTION_CODES.has(String(e?.code))) return true;
+  if (isExhaustionCode(e?.code)) return true;
   if (e?.signal && !e.killed) return true;
-  return EXHAUSTION_OUTPUT.test(String(e?.stderr || e?.message || ''));
+  return isExhaustionOutput(String(e?.stderr || e?.message || ''));
 }
 
 /** Record `err` for the current provisioning call when it is host exhaustion. */
