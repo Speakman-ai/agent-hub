@@ -20,6 +20,13 @@
  *   2. Otherwise probe the resolved docker socket path: if it exists and is a
  *      unix socket, features are enabled; if it's missing, they're disabled.
  *
+ * A Hub loaded with the preview fixture never uses docker, whatever the override
+ * says: it is a throwaway next to a real one.
+ *
+ * `resolveDockerSweeps` is narrower: may this Hub clean up after others in the
+ * background? A Hub started inside a session, or as a preview, may not. It
+ * shares the daemon with the Hub that runs the session.
+ *
  * NOTE: the process-based legacy preview reaper does NOT depend on docker and is
  * intentionally left running regardless of this gate.
  */
@@ -90,6 +97,7 @@ export function resolveDockerSocketPath(env: NodeJS.ProcessEnv = process.env): s
 /**
  * Decide whether the Hub's docker-dependent reapers should run.
  *
+ * - A preview-fixture Hub never does.
  * - Explicit `AGENT_HUB_DISABLE_DOCKER_FEATURES` wins over the probe.
  * - A non-unix `DOCKER_HOST` (tcp/ssh) can't be filesystem-probed, so we
  *   assume the daemon is reachable and leave the reapers enabled.
@@ -98,6 +106,10 @@ export function resolveDockerSocketPath(env: NodeJS.ProcessEnv = process.env): s
 export function resolveDockerAvailability(deps: DockerAvailabilityDeps = {}): DockerAvailability {
   const env = deps.env ?? process.env;
   const socketExists = deps.socketExists ?? defaultSocketExists;
+
+  if (env.AGENT_HUB_PREVIEW_FIXTURE === '1') {
+    return { enabled: false, reason: 'this Hub runs the preview fixture' };
+  }
 
   const override = env[DISABLE_DOCKER_FEATURES_ENV];
   if (meansTrue(override)) {
@@ -120,4 +132,23 @@ export function resolveDockerAvailability(deps: DockerAvailabilityDeps = {}): Do
       `docker socket ${socketPath} not found — finalize + compose-preview reapers disabled ` +
       `(set ${DISABLE_DOCKER_FEATURES_ENV}=0 to force on)`,
   };
+}
+
+/** Why this Hub runs beside the one that owns the docker host, or null when it does not. */
+export function secondaryHubReason(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const session = env.AGENT_HUB_SESSION_ID?.trim();
+  if (session) return `this Hub was started inside session ${session}`;
+  if (env.AGENT_HUB_PREVIEW_FIXTURE === '1') return 'this Hub runs the preview fixture';
+  if (env.AGENT_HUB_PREVIEW === '1') return 'this Hub is a preview';
+  return null;
+}
+
+/** Decide whether this Hub sweeps the docker host for leftovers. */
+export function resolveDockerSweeps(deps: DockerAvailabilityDeps = {}): DockerAvailability {
+  const docker = resolveDockerAvailability(deps);
+  if (!docker.enabled) return docker;
+  const secondary = secondaryHubReason(deps.env);
+  return secondary ? { enabled: false, reason: secondary } : docker;
 }

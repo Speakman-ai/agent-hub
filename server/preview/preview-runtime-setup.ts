@@ -66,6 +66,8 @@ export interface CreatePreviewRuntimesDeps {
    * session archive/delete. Null on docker-less hosts and in tests.
    */
   runDocker?: DockerRunFn | null;
+  /** Whether this Hub owns a session's Docker resources and processes. */
+  ownsSession?: (sessionId: string) => boolean;
 }
 
 export interface CreatePreviewRuntimesResult {
@@ -108,6 +110,7 @@ export function createPreviewRuntimes(
     ...(deps.resolveSharedEnv ? { resolveSharedEnv: deps.resolveSharedEnv } : {}),
     ...(deps.onSessionActivity ? { onSessionActivity: deps.onSessionActivity } : {}),
     runDocker: deps.runDocker ?? null,
+    ...(deps.ownsSession ? { ownsSession: deps.ownsSession } : {}),
   });
 
   const portMin = deps.devServerConfig?.portRange?.min ?? DEFAULT_PREVIEW_PORT_RANGE.min;

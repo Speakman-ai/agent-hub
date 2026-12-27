@@ -30,6 +30,7 @@ import {
   migratePrEnvironmentsCleanupColumns,
   migratePrEnvironmentsUsageColumns,
 } from './preview/pr-environments-schema.js';
+import { SESSION_DOCKER_OWNERS_SCHEMA } from './preview/session-docker-ownership.js';
 import { PR_ENVIRONMENT_SHARE_SCHEMA } from './preview/pr-environment-share.js';
 import { PR_ENVIRONMENT_COMMENTS_SCHEMA } from './preview/pr-environment-comment.js';
 import { BACKGROUND_SHELLS_SCHEMA } from './background-shells/background-shell-schema.js';
@@ -4932,6 +4933,7 @@ function initDb(dataDir: string): void {
   // so re-running on a freshly-migrated DB is a no-op.
   db.exec(WORKTREE_PREVIEWS_SCHEMA);
   db.exec(WORKTREE_PREVIEW_GROUPS_SCHEMA);
+  db.exec(SESSION_DOCKER_OWNERS_SCHEMA);
   db.exec(MIGRATE_LEGACY_PREVIEWS_SQL);
   ensureDevServerPreviewColumns(db);
   // Rebuilds the process table on databases predating dial_scope, so it must

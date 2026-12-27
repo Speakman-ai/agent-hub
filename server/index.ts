@@ -128,16 +128,9 @@ import { resolveUploadsDir } from './uploads-dir.js';
 import { migrateLegacyUploads } from './uploads-migration.js';
 import { createObjectUploadFallback, createUploadStore } from './upload-store.js';
 import { runDockerCommand } from './preview/docker-run.js';
-import {
-  makeSessionLivenessCheck,
-  sweepOrphanedComposeStacks,
-  sweepSessionLabelledResources,
-} from './preview/compose-stack-reaper.js';
-import {
-  createUnusedVolumeReaper,
-  makePreviewSessionUsageLookup,
-  readDockerDiskUsedPercent,
-} from './preview/unused-volume-reaper.js';
+import { createDockerLeftoverSweep } from './preview/docker-leftover-sweep.js';
+import { createSessionDockerOwnership } from './preview/session-docker-ownership.js';
+import { readDockerDiskUsedPercent } from './preview/unused-volume-reaper.js';
 import { SessionEnvManager, type SessionEnvEnsureOpts } from './session-env/session-env-manager.js';
 import { allocateEphemeralHostPort } from './session-env/ephemeral-host-port.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from './session-env/worktree-io.js';
@@ -730,7 +723,11 @@ import {
 } from './preview/environment-cleanup-alerts.js';
 import { ENVIRONMENT_REAPER_CRON, createEnvironmentReaper } from './preview/environment-reaper.js';
 import { createLocalEnvironmentRunner } from './preview/pr-environment-runner.js';
-import { runFinalizeReaper, FINALIZE_REAPER_CRON } from './finalize/finalize-reaper.js';
+import {
+  lookupFinalizeRunState,
+  runFinalizeReaper,
+  FINALIZE_REAPER_CRON,
+} from './finalize/finalize-reaper.js';
 import {
   reapFinalizeSourceCheckouts,
   selectRetainedFinalizeSourceIds,
@@ -779,7 +776,7 @@ import {
   INFRA_HEALTH_RECOVERY_CRON,
 } from './infra/health-event-recovery.js';
 import { wrapCronTick, defaultTickOptions, estimateIntervalSeconds } from './cron-tick.js';
-import { resolveDockerAvailability } from './docker-availability.js';
+import { resolveDockerAvailability, resolveDockerSweeps } from './docker-availability.js';
 import cron from 'node-cron';
 
 import {
@@ -2113,6 +2110,12 @@ const previewComposeRunDocker =
   resolveDockerAvailability().enabled
     ? runDockerCommand
     : null;
+// Another Hub on this docker host may own a session this database knows (a copy)
+// or does not (a fresh one).
+const sessionDockerOwnership = createSessionDockerOwnership({
+  orgs: openOrgDatabases,
+  hubId: hubInstanceId,
+});
 // Env overrides for the preview reaper's page-cache backstop. Both parse to a
 // non-negative integer or undefined (fall back to the runtime defaults: 1800s
 // idle TTL, 3 concurrent stacks). AGENT_HUB_PREVIEW_MAX_LIVE_STACKS=0 disables
@@ -2127,6 +2130,7 @@ const { devServerRuntime } = createPreviewRuntimes({
   db: getDb(),
   getProject: (id) => findProject(id) ?? null,
   runDocker: previewComposeRunDocker,
+  ownsSession: sessionDockerOwnership.owns,
   onSessionActivity: (sessionId) => {
     sessionEnvManager.get(sessionId)?.touch();
   },
@@ -2630,12 +2634,12 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // The dev server runs as a managed host process and never touches
   // docker, so this reaper must run on every host including docker-less
   // ones (e.g. a preview of agent-hub itself). The finalize reapers below
-  // shell out to `docker` and stay gated on `resolveDockerAvailability()`
+  // shell out to `docker` and stay gated on `resolveDockerSweeps()`
   // so a docker-less Hub doesn't throw once a minute forever. See
   // server/docker-availability.ts.
-  const dockerAvailability = resolveDockerAvailability();
-  if (!dockerAvailability.enabled) {
-    console.warn(`[reapers] ${dockerAvailability.reason}; skipping finalize reapers`);
+  const dockerSweeps = resolveDockerSweeps();
+  if (!dockerSweeps.enabled) {
+    console.warn(`[reapers] ${dockerSweeps.reason}; skipping the docker sweeps`);
   }
 
   cron.schedule(
@@ -2660,21 +2664,13 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // never touched. Docker-gated: a docker-less Hub never runs Finalize jobs, so
   // there is nothing to reap and the daemon probe would only spam.
   // See server/finalize/finalize-reaper.ts.
-  if (dockerAvailability.enabled) {
+  if (dockerSweeps.enabled) {
     cron.schedule(
       FINALIZE_REAPER_CRON,
       () => {
         void runFinalizeReaper({
-          activeRunIds: () =>
-            new Set(
-              (
-                getDb()
-                  .prepare('SELECT id FROM finalize_runs WHERE ended_at IS NULL')
-                  .all() as Array<{
-                  id: string;
-                }>
-              ).map((r) => r.id),
-            ),
+          hubId: hubInstanceId,
+          runState: (runId) => lookupFinalizeRunState(runId, openOrgDatabases()),
         }).catch((err) => {
           console.warn('[finalize-reaper] tick failed:', (err as Error).message);
         });
@@ -2682,48 +2678,21 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
       { name: 'finalize-reaper' },
     );
 
-    // Compose stacks previews left on the daemon for sessions that are now
-    // archived or purged — containers squatting pool ports, networks, and
+    // Compose stacks, `agent-hub.session=<id>` resources and preview volumes of
+    // sessions that ended: containers squatting pool ports, networks, and
     // per-session database volumes that fill the root disk. Per-session
-    // teardown handles the live path; this sweep is the GC-parity backstop
-    // for archives that ran while the Hub was down or whose teardown failed.
-    // Only Hub-shaped `session-<id8>` projects are ever touched, and a live
-    // session's stack is skipped even when its preview is stopped.
-    // See server/preview/compose-stack-reaper.ts.
-    // The same sweep removes plain `docker run` resources an agent labelled
-    // `agent-hub.session=<id>` (a per-session test database) once that
-    // session ends; sessions rarely reach their own cleanup.
-    // A first sweep over a large backlog can outlast the one-minute tick.
-    let composeSweepRunning = false;
-    const sweepComposeStacks = async () => {
-      if (composeSweepRunning) return;
-      composeSweepRunning = true;
-      try {
-        await sweepDockerLeftovers();
-      } finally {
-        composeSweepRunning = false;
-      }
-    };
-    const reapUnusedPreviewVolumes = createUnusedVolumeReaper({
+    // teardown handles the live path; this is the backstop for archives that
+    // ran while the Hub was down or whose teardown failed. Only sessions this
+    // Hub owns are touched. See server/preview/docker-leftover-sweep.ts.
+    const sweepDockerLeftovers = createDockerLeftoverSweep({
       run: runDockerCommand,
-      getUsage: makePreviewSessionUsageLookup(getDb()),
+      ownership: sessionDockerOwnership,
+      orgs: openOrgDatabases,
       getStartCount: (composeProject) => devServerRuntime.getPreviewStartCount(composeProject),
       diskUsedPercent: () => readDockerDiskUsedPercent(runDockerCommand),
     });
-    const sweepDockerLeftovers = async () => {
-      const isSessionLive = makeSessionLivenessCheck(getDb());
-      await sweepOrphanedComposeStacks({ run: runDockerCommand, isSessionLive }).catch((err) => {
-        console.warn('[compose-reaper] sweep failed:', (err as Error).message);
-      });
-      await sweepSessionLabelledResources({ run: runDockerCommand, isSessionLive }).catch((err) => {
-        console.warn('[session-label-reaper] sweep failed:', (err as Error).message);
-      });
-      await reapUnusedPreviewVolumes().catch((err) => {
-        console.warn('[preview-volume-reaper] sweep failed:', (err as Error).message);
-      });
-    };
-    void sweepComposeStacks();
-    cron.schedule(FINALIZE_REAPER_CRON, () => void sweepComposeStacks(), {
+    void sweepDockerLeftovers();
+    cron.schedule(FINALIZE_REAPER_CRON, () => void sweepDockerLeftovers(), {
       name: 'compose-stack-reaper',
     });
   }

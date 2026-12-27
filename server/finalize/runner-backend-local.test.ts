@@ -65,12 +65,19 @@ describe('createLocalRunnerBackend', () => {
     await git(src, 'commit', '-m', 'init');
 
     const sourceRoot = path.join(root, 'finalize-source');
-    const backend = createLocalRunnerBackend({ sourceRoot });
+    const backend = createLocalRunnerBackend({ hubId: () => 'hub-a', sourceRoot });
     const lease = await backend.acquire(spec(src));
 
     expect(startJobContainer).toHaveBeenCalledTimes(1);
     const mounted = vi.mocked(startJobContainer).mock.calls[0]![0].worktreePath;
     expect(mounted).not.toBe(src);
+    expect(vi.mocked(startJobContainer).mock.calls[0]![0]).toMatchObject({
+      labels: { 'agent-hub.finalize.hub': 'hub-a' },
+      graphVolumeLabels: {
+        'agent-hub.finalize.hub': 'hub-a',
+        'agent-hub.finalize.run_id': 'run-1',
+      },
+    });
     expect(mounted).toContain('run-1.job.frontend-default');
     expect(await readFile(path.join(mounted, 'README.md'), 'utf8')).toBe('shared\n');
 
@@ -85,6 +92,7 @@ describe('createLocalRunnerBackend', () => {
   it('reports how long the per-job clone and container start took', async () => {
     let clock = 0;
     const backend = createLocalRunnerBackend({
+      hubId: () => 'hub-a',
       sourceRoot: await tmpDir('startup'),
       now: () => clock,
       materialize: async () => {
@@ -107,7 +115,7 @@ describe('createLocalRunnerBackend', () => {
     const sourceRoot = path.join(root, 'finalize-source');
     vi.mocked(startJobContainer).mockRejectedValueOnce(new Error('docker run failed'));
 
-    const backend = createLocalRunnerBackend({ sourceRoot });
+    const backend = createLocalRunnerBackend({ hubId: () => 'hub-a', sourceRoot });
     await expect(backend.acquire(spec(src))).rejects.toThrow('docker run failed');
 
     const leftover = jobWorktreePath(sourceRoot, 'run-1', 'frontend', '');

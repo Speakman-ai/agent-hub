@@ -21,8 +21,10 @@
  *   - **group stop / rollback** → containers + networks (frees the port;
  *     keeps the named volumes so a restart reuses e.g. a restored database).
  *   - **session archive / delete** → containers + networks + volumes.
- *   - **boot + periodic sweep** → every `session-<id8>` stack whose session is
- *     archived or no longer exists, volumes included.
+ *   - **boot + periodic sweep** → every `session-<id8>` stack of a session this
+ *     Hub owns that is archived or deleted, volumes included. A session it does
+ *     not know may belong to another Hub on the same daemon, so its stack stays
+ *     (`session-docker-ownership.ts`).
  *
  * Volumes of a stopped preview whose session is still open are handled by
  * `unused-volume-reaper.ts`.
@@ -35,8 +37,8 @@
  * Every docker call is best-effort and injectable; nothing here throws.
  */
 
-import type { Database } from 'better-sqlite3';
 import type { DockerRunFn } from './docker-run.js';
+import type { SessionDockerStateFn } from './session-docker-ownership.js';
 
 /** Label compose stamps on every container / network / volume it creates. */
 export const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
@@ -215,11 +217,10 @@ export async function reapComposeStack(
 export interface SweepOrphanedComposeStacksOpts {
   run: DockerRunFn;
   /**
-   * True when a session whose id starts with `prefix` is still live (not
-   * archived / soft-deleted). A live session's stack is never touched, even
-   * when its preview group is stopped — it may restart and reuse the volumes.
+   * Only `ended` allows a removal. A live session's stack is never touched, even
+   * when its preview group is stopped: it may restart and reuse the volumes.
    */
-  isSessionLive: (prefix: string) => boolean;
+  sessionState: SessionDockerStateFn;
   log?: (msg: string) => void;
   warn?: (msg: string) => void;
 }
@@ -228,18 +229,25 @@ export interface SweepOrphanedComposeStacksResult {
   reaped: ComposeStackReapResult[];
   /** Hub-shaped projects left alone because their session is still live. */
   skippedLive: number;
+  /** Projects whose session is not known to be this Hub's. */
+  keptForeign: string[];
   errors: string[];
 }
 
 /**
  * Find every Hub-shaped compose project the daemon still holds anything
  * for — containers, networks, or volumes, since a partially torn-down stack
- * can leave any one of them alone — and reap the ones whose session is gone.
+ * can leave any one of them alone — and reap the ones whose session has ended.
  */
 export async function sweepOrphanedComposeStacks(
   opts: SweepOrphanedComposeStacksOpts,
 ): Promise<SweepOrphanedComposeStacksResult> {
-  const result: SweepOrphanedComposeStacksResult = { reaped: [], skippedLive: 0, errors: [] };
+  const result: SweepOrphanedComposeStacksResult = {
+    reaped: [],
+    skippedLive: 0,
+    keptForeign: [],
+    errors: [],
+  };
   const log = opts.log ?? console.log;
   const warn = opts.warn ?? console.warn;
   const anyLabel = `label=${COMPOSE_PROJECT_LABEL}`;
@@ -297,8 +305,10 @@ export async function sweepOrphanedComposeStacks(
   for (const projectName of [...projects].sort()) {
     const prefix = hubComposeProjectSessionPrefix(projectName);
     if (prefix === null) continue;
-    if (opts.isSessionLive(prefix)) {
-      result.skippedLive += 1;
+    const state = opts.sessionState(prefix);
+    if (state !== 'ended') {
+      if (state === 'live') result.skippedLive += 1;
+      if (state === 'foreign') result.keptForeign.push(projectName);
       continue;
     }
     const reaped = await reapComposeStack({
@@ -322,21 +332,6 @@ export async function sweepOrphanedComposeStacks(
 }
 
 /**
- * `isSessionLive` backed by the `sessions` table: live means a row with that
- * id prefix exists and is not soft-deleted (archive == `deleted_at` set). A
- * prefix with no row at all (hard-purged session) is not live. Conservative on
- * prefix collisions: any live match keeps the stack.
- */
-export function makeSessionLivenessCheck(db: Database): (prefix: string) => boolean {
-  const stmt = db.prepare(`SELECT 1 FROM sessions WHERE id LIKE ? AND deleted_at IS NULL LIMIT 1`);
-  return (prefix) => {
-    // Only hex ids and prefixes reach here (HUB_COMPOSE_PROJECT_RE,
-    // sessionLabelValue), so `%` / `_` wildcards cannot reach the LIKE pattern.
-    return stmt.get(`${prefix}%`) !== undefined;
-  };
-}
-
-/**
  * Label agents put on docker resources they create outside compose (a
  * `docker run` test database, a scratch network) so the Hub can remove them
  * once the session ends. Value: the session id (`$AGENT_HUB_SESSION_ID`) or its
@@ -351,7 +346,7 @@ const SESSION_LABEL_VALUE_RE =
 /**
  * The session id or id prefix in an `agent-hub.session` label value, or null
  * when the value is not one (and the resource is never reaped). Only hex and
- * dashes pass, so the value is safe in the liveness check's LIKE pattern.
+ * dashes pass, so the value is safe in the owner lookup's LIKE pattern.
  */
 export function sessionLabelValue(value: string): string | null {
   // Exact match only: trimming or case-folding would let a malformed value
@@ -365,14 +360,16 @@ export interface SweepSessionLabelledResourcesResult {
   volumesRemoved: number;
   /** Labelled resources left alone because their session is still live. */
   skippedLive: number;
+  /** Resources whose session is not known to be this Hub's. */
+  keptForeign: string[];
   errors: string[];
 }
 
 /**
  * Remove every container, network and volume labelled `agent-hub.session=<id>`
- * whose session is archived or gone. `isSessionLive` receives the full id or
- * the 8-hex prefix, whichever the label holds; a prefix match on any live
- * session keeps the resource.
+ * whose session has ended. `sessionState` receives the full id or the 8-hex
+ * prefix, whichever the label holds; a prefix match on any live session keeps
+ * the resource.
  */
 export async function sweepSessionLabelledResources(
   opts: SweepOrphanedComposeStacksOpts,
@@ -382,6 +379,7 @@ export async function sweepSessionLabelledResources(
     networksRemoved: 0,
     volumesRemoved: 0,
     skippedLive: 0,
+    keptForeign: [],
     errors: [],
   };
   const log = opts.log ?? console.log;
@@ -441,8 +439,10 @@ export async function sweepSessionLabelledResources(
       if (session === null) continue;
       // Checked right before each removal, never cached: a session can be
       // restored (deleted_at cleared) while an earlier docker call is pending.
-      if (opts.isSessionLive(session)) {
-        result.skippedLive += 1;
+      const state = opts.sessionState(session);
+      if (state !== 'ended') {
+        if (state === 'live') result.skippedLive += 1;
+        if (state === 'foreign') result.keptForeign.push(`${kind} ${id} (session ${session})`);
         continue;
       }
       const removed = await opts.run(rm(id));

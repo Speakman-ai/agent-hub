@@ -18,6 +18,8 @@ import {
   stopJobContainer,
 } from './job-container.js';
 import { jobWorktreePath, materializeJobWorktree } from './job-worktree.js';
+import { FINALIZE_HUB_LABEL, FINALIZE_RUN_ID_LABEL } from './finalize-reaper.js';
+import { hubInstanceId } from '../hub-instance-id.js';
 import { finalizeSourceRoot } from './session-source.js';
 import type { JobClaimSpec, RunnerBackend, RunnerLease } from './runner-backend.js';
 import { timePhase, type JobStartupTimings } from './job-startup.js';
@@ -28,6 +30,7 @@ export interface LocalRunnerBackendOpts {
   materialize?: typeof materializeJobWorktree;
   startContainer?: typeof startJobContainer;
   now?: () => number;
+  hubId?: () => string;
 }
 
 export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): RunnerBackend {
@@ -35,6 +38,7 @@ export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): Run
   const materialize = opts.materialize ?? materializeJobWorktree;
   const startContainer = opts.startContainer ?? startJobContainer;
   const now = opts.now ?? Date.now;
+  const hubId = opts.hubId ?? hubInstanceId;
   return {
     kind: 'local',
     // Native (non-container) jobs run directly on THIS Hub host, so the Hub's
@@ -50,6 +54,7 @@ export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): Run
         spec.matrixKey,
       );
       const timings: JobStartupTimings = {};
+      const hubLabel = { [FINALIZE_HUB_LABEL]: hubId() };
       await timePhase(timings, 'worktree', () => materialize(spec.worktreePath, jobWt), now);
       try {
         await timePhase(
@@ -62,7 +67,8 @@ export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): Run
               worktreePath: jobWt,
               composeProjectName: spec.composeProjectName,
               env: spec.env,
-              labels: spec.labels,
+              labels: { ...spec.labels, ...hubLabel },
+              graphVolumeLabels: { ...hubLabel, [FINALIZE_RUN_ID_LABEL]: spec.runId },
               visibility: spec.visibility,
               resourceProfile: spec.resourceProfile,
               baseEnvOnly: spec.minimalEnv,

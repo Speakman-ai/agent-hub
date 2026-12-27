@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DockerRunFn, DockerRunResult } from './docker-run.js';
 import {
+  NETWORK_ROW_FORMAT,
   parseDockerCreatedAt,
   previewNetworkReclaimEnabled,
   reclaimIdleDockerNetworks,
@@ -37,6 +38,10 @@ function fakeDocker(opts: {
   return { run, calls };
 }
 
+/** A line of `docker network ls` in NETWORK_ROW_FORMAT. */
+const row = (id: string, name: string, createdAt: string, composeProject = '', session = '') =>
+  JSON.stringify({ id, name, createdAt, composeProject, session }) + '\n';
+
 const quiet = { log: () => {}, warn: () => {} };
 
 describe('parseDockerCreatedAt', () => {
@@ -63,14 +68,18 @@ describe('previewNetworkReclaimEnabled', () => {
       expect(previewNetworkReclaimEnabled({ AGENT_HUB_PREVIEW_NETWORK_RECLAIM: off })).toBe(false);
     }
   });
+
+  it('is off in a Hub started inside a session', () => {
+    expect(previewNetworkReclaimEnabled({ AGENT_HUB_SESSION_ID: 'abc' })).toBe(false);
+  });
 });
 
 describe('reclaimIdleDockerNetworks', () => {
   it('removes old dangling networks no container references', async () => {
     const docker = fakeDocker({
       listed:
-        'aaa\tst-canc-net\t2026-09-05 03:40:53.2 +0000 UTC\n' +
-        'bbb\tp315-net\t2026-09-07 08:15:44.6 +0000 UTC\n',
+        row('aaa', 'st-canc-net', '2026-09-05 03:40:53.2 +0000 UTC') +
+        row('bbb', 'p315-net', '2026-09-07 08:15:44.6 +0000 UTC'),
     });
 
     const result = await reclaimIdleDockerNetworks({ run: docker.run, now: () => NOW, ...quiet });
@@ -83,7 +92,7 @@ describe('reclaimIdleDockerNetworks', () => {
       '--filter',
       'dangling=true',
       '--format',
-      '{{.ID}}\t{{.Name}}\t{{.CreatedAt}}',
+      NETWORK_ROW_FORMAT,
     ]);
     expect(docker.calls).toContainEqual(['docker', 'network', 'rm', 'aaa']);
   });
@@ -91,7 +100,7 @@ describe('reclaimIdleDockerNetworks', () => {
   // Docker 29 lists networks with attached containers under dangling=true.
   it('keeps a "dangling" network that still has containers, running or stopped', async () => {
     const docker = fakeDocker({
-      listed: 'ccc\tbackend_default\t2026-07-15 05:59:25.4 +0000 UTC\n',
+      listed: row('ccc', 'backend_default', '2026-07-15 05:59:25.4 +0000 UTC'),
       members: { ccc: 'c1\nc2\n' },
     });
 
@@ -105,7 +114,7 @@ describe('reclaimIdleDockerNetworks', () => {
     // `docker create --network st-new-net` leaves the endpoint NetworkID
     // empty, so only the name filter finds the container.
     const docker = fakeDocker({
-      listed: 'ggg\tst-new-net\t2026-09-05 03:40:53 +0000 UTC\n',
+      listed: row('ggg', 'st-new-net', '2026-09-05 03:40:53 +0000 UTC'),
       members: { 'st-new-net': 'c9\n' },
     });
 
@@ -119,7 +128,9 @@ describe('reclaimIdleDockerNetworks', () => {
 
   it('keeps networks younger than the grace window and unparseable ages', async () => {
     const docker = fakeDocker({
-      listed: 'ddd\tfresh-net\t2026-11-04 17:30:00.0 +0000 UTC\n' + 'eee\todd-net\tsometime\n',
+      listed:
+        row('ddd', 'fresh-net', '2026-11-04 17:30:00.0 +0000 UTC') +
+        row('eee', 'odd-net', 'sometime'),
     });
 
     const result = await reclaimIdleDockerNetworks({ run: docker.run, now: () => NOW, ...quiet });
@@ -128,8 +139,45 @@ describe('reclaimIdleDockerNetworks', () => {
     expect(docker.calls).toHaveLength(1);
   });
 
+  it("keeps networks that name another Hub's session", async () => {
+    const old = '2026-09-05 03:40:53 +0000 UTC';
+    const docker = fakeDocker({
+      listed:
+        row('aaa', 'session-24eef516_default', old, 'session-24eef516') +
+        row('bbb', 'theirs', old, '', '24eef516') +
+        row('ccc', 'session-0a1b2c3d_default', old, 'session-0a1b2c3d') +
+        row('ddd', 'unlabelled', old) +
+        row('eee', 'both', old, 'session-0a1b2c3d', '24eef516'),
+    });
+    const result = await reclaimIdleDockerNetworks({
+      run: docker.run,
+      now: () => NOW,
+      ownsSession: (id) => id === '0a1b2c3d',
+      ...quiet,
+    });
+    expect(result.removed).toEqual(['session-0a1b2c3d_default', 'unlabelled']);
+  });
+
+  it('sees the session label behind delimiters in another label', async () => {
+    const old = '2026-09-05 03:40:53 +0000 UTC';
+    const docker = fakeDocker({
+      listed:
+        row('aaa', 'tab', old, 'unrelated\tproject', '24eef516') +
+        row('bbb', 'newline', old, 'unrelated\nproject', '24eef516') +
+        `ccc\traw\t${old}\tunrelated\tproject\t24eef516\n`,
+    });
+    const result = await reclaimIdleDockerNetworks({
+      run: docker.run,
+      now: () => NOW,
+      ownsSession: () => false,
+      ...quiet,
+    });
+    expect(result.removed).toEqual([]);
+    expect(docker.calls).toHaveLength(1);
+  });
+
   it('never touches predefined networks', async () => {
-    const docker = fakeDocker({ listed: 'fff\tbridge\t2026-01-01 00:00:00 +0000 UTC\n' });
+    const docker = fakeDocker({ listed: row('fff', 'bridge', '2026-01-01 00:00:00 +0000 UTC') });
 
     const result = await reclaimIdleDockerNetworks({ run: docker.run, now: () => NOW, ...quiet });
 
@@ -139,8 +187,8 @@ describe('reclaimIdleDockerNetworks', () => {
   it('records rm failures and keeps going', async () => {
     const docker = fakeDocker({
       listed:
-        'aaa\tbusy-net\t2026-09-05 03:40:53 +0000 UTC\n' +
-        'bbb\tidle-net\t2026-09-05 03:40:53 +0000 UTC\n',
+        row('aaa', 'busy-net', '2026-09-05 03:40:53 +0000 UTC') +
+        row('bbb', 'idle-net', '2026-09-05 03:40:53 +0000 UTC'),
       rmFails: { aaa: 'error: network busy-net has active endpoints' },
     });
 

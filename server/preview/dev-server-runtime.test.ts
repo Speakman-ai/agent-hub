@@ -6,7 +6,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../types.js';
 import type {
   SessionEnv,
@@ -275,6 +275,7 @@ function makeHarness(
     resolveSharedEnv?: ResolveSharedSessionEnvFn;
     /** Fake `docker` runner for the Hub-owned compose stack reaper. */
     runDocker?: DockerRunFn;
+    ownsSession?: (sessionId: string) => boolean;
     /** Stands in for AGENT_HUB_PREVIEW_HEALTH_HOST on a dockerized Hub. */
     healthUrlBase?: (port: number) => string;
     /** Concurrency cap for the reaper's LRU eviction pass. */
@@ -309,6 +310,7 @@ function makeHarness(
     ...(opts.kill ? { kill: opts.kill } : {}),
     ...(opts.resolveSharedEnv ? { resolveSharedEnv: opts.resolveSharedEnv } : {}),
     ...(opts.runDocker ? { runDocker: opts.runDocker } : {}),
+    ...(opts.ownsSession ? { ownsSession: opts.ownsSession } : {}),
     loadProjectEnv,
     getProject: opts.getProject,
     notifyLog: opts.notifyLog,
@@ -928,6 +930,10 @@ describe('DevServerRuntime lifecycle', () => {
       'failed to create network session-abc_default: Error response from daemon: could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network\n';
     const OLD = '2026-09-05 03:40:53.209207056 +0000 UTC';
 
+    // These tests also run inside a session, where reclaiming is off.
+    beforeEach(() => void vi.stubEnv('AGENT_HUB_SESSION_ID', ''));
+    afterEach(() => void vi.unstubAllEnvs());
+
     function makePoolDocker(idle: string[]) {
       const calls: string[][] = [];
       const run: DockerRunFn = async (argv): Promise<DockerRunResult> => {
@@ -935,7 +941,17 @@ describe('DevServerRuntime lifecycle', () => {
         if (argv[1] === 'network' && argv[2] === 'ls' && argv.includes('dangling=true')) {
           return {
             ok: true,
-            stdout: idle.map((n) => `id-${n}\t${n}\t${OLD}\n`).join(''),
+            stdout: idle
+              .map((n) =>
+                JSON.stringify({
+                  id: `id-${n}`,
+                  name: n,
+                  createdAt: OLD,
+                  composeProject: '',
+                  session: '',
+                }),
+              )
+              .join('\n'),
             stderr: '',
           };
         }
@@ -2072,6 +2088,24 @@ describe('DevServerRuntime Hub-owned compose stack reaping', () => {
     ]);
     // Only the start was spawned in the env — reaping needs no stopCommand.
     expect(shared.spawnCalls.map((c) => c.command)).toEqual(['docker compose up']);
+  });
+
+  it("only drops the row of another Hub's preview, found in a copied database", async () => {
+    const docker = makeRunDocker();
+    const kill = vi.fn();
+    const h = makeHarness({ runDocker: docker.run, kill, ownsSession: () => false });
+    const started = await h.runtime.start(SESSION_ID, makeProject(), '/worktree');
+    h.db
+      .prepare(`UPDATE worktree_preview_processes SET pid = 4242 WHERE group_id = ?`)
+      .run(started.devServerId);
+    (h.runtime as unknown as { active: Map<string, unknown> }).active.clear();
+
+    await h.runtime.stop(started.devServerId);
+    await h.runtime.purgeSessionComposeStack(SESSION_ID);
+
+    expect(docker.calls).toEqual([]);
+    expect(kill).not.toHaveBeenCalled();
+    expect(h.runtime.getById(started.devServerId)).toBeNull();
   });
 
   it('reaps the stack for a restart-orphaned row even when no session env is live', async () => {

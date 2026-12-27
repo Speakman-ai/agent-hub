@@ -41,6 +41,7 @@ import {
 } from './finalize/qa-environment-setup.js';
 import { createQaEnvironmentStore } from './finalize/qa-environment-store.js';
 import { openOrgDatabases } from './org-databases.js';
+import { createSessionDockerOwnership } from './preview/session-docker-ownership.js';
 import { saveDeploySettings } from './deploy/deploy-settings-store.js';
 import { hubInstanceId } from './hub-instance-id.js';
 import { getOrgsDb, initOrgsDb, setActiveOrgId, setOrgsDbPathForTests } from './orgs.js';
@@ -114,6 +115,37 @@ it('opens the other orgs without switching, and one broken database hides no oth
     ]);
   }
   expect(console.error).toHaveBeenCalledTimes(1);
+});
+
+it('knows which sessions of any org are its own to clean up after, and a copy does not', () => {
+  const id = (n: number) => `${n}4eef516-1111-2222-3333-444455556666`;
+  const add = (db: ReturnType<typeof getDb>, session: string, deleted: string | null) => {
+    db.pragma('foreign_keys = OFF');
+    db.prepare("INSERT INTO sessions (id, agent_id, name, deleted_at) VALUES (?, 'a', 'n', ?)").run(
+      session,
+      deleted,
+    );
+  };
+  const b = openDbHandle(path.join(dirs.root, 'b'));
+  add(getDb(), id(1), '2026-01-01');
+  add(b.db, id(2), null);
+  add(b.db, id(3), '2026-01-01');
+  const states = (
+    o = createSessionDockerOwnership({ hubId: hubInstanceId, orgs: openOrgDatabases }),
+  ) => {
+    o.claimSessions();
+    return [1, 2, 3, 4].map((n) => o.stateOf(id(n)));
+  };
+  expect(states()).toEqual(['ended', 'live', 'ended', 'foreign']);
+  b.db.prepare('DELETE FROM sessions WHERE id = ?').run(id(3));
+  expect(states()[2]).toBe('ended');
+
+  // The same data under another orgs.db file is another Hub.
+  getOrgsDb().pragma('wal_checkpoint(TRUNCATE)');
+  copyFileSync(path.join(dirs.root, 'orgs.db'), path.join(dirs.root, 'orgs-copy.db'));
+  setOrgsDbPathForTests(path.join(dirs.root, 'orgs-copy.db'));
+  initOrgsDb();
+  expect(states()).toEqual(['foreign', 'live', 'foreign', 'foreign']);
 });
 
 it('reconciles an org that has not been active since the restart', async () => {

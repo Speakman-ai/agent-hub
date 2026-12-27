@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveDockerAvailability,
   resolveDockerSocketPath,
+  resolveDockerSweeps,
   DEFAULT_DOCKER_SOCKET,
   DISABLE_DOCKER_FEATURES_ENV,
 } from './docker-availability.js';
@@ -85,5 +86,27 @@ describe('resolveDockerAvailability', () => {
         }).enabled,
       ).toBe(true);
     }
+  });
+});
+
+describe('a Hub beside the one that owns the docker host', () => {
+  const at = (env: NodeJS.ProcessEnv) => ({ env, socketExists: present });
+
+  it('never uses docker with the preview fixture, even when forced on', () => {
+    const env = { AGENT_HUB_PREVIEW_FIXTURE: '1', [DISABLE_DOCKER_FEATURES_ENV]: '0' };
+    expect(resolveDockerAvailability(at(env)).enabled).toBe(false);
+    expect(resolveDockerSweeps(at(env)).enabled).toBe(false);
+  });
+
+  it('does not sweep when started inside a session or as a preview, but keeps docker', () => {
+    for (const env of [{ AGENT_HUB_SESSION_ID: '24eef516' }, { AGENT_HUB_PREVIEW: '1' }]) {
+      expect(resolveDockerAvailability(at(env)).enabled).toBe(true);
+      expect(resolveDockerSweeps(at(env)).enabled).toBe(false);
+    }
+  });
+
+  it('sweeps otherwise, as long as docker is there', () => {
+    expect(resolveDockerSweeps(at({})).enabled).toBe(true);
+    expect(resolveDockerSweeps({ env: {}, socketExists: absent }).enabled).toBe(false);
   });
 });

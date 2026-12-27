@@ -3,13 +3,11 @@
  * touches a daemon.
  */
 
-import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import type { DockerRunResult } from './docker-run.js';
 import {
   composeProjectNameForSession,
   hubComposeProjectSessionPrefix,
-  makeSessionLivenessCheck,
   reapComposeStack,
   sessionLabelValue,
   sweepOrphanedComposeStacks,
@@ -206,7 +204,7 @@ describe('sweepOrphanedComposeStacks', () => {
     const logs: string[] = [];
     const result = await sweepOrphanedComposeStacks({
       run,
-      isSessionLive: (prefix) => prefix === '7fb56e7f',
+      sessionState: (prefix) => (prefix === '7fb56e7f' ? 'live' : 'ended'),
       log: (m) => logs.push(m),
     });
     expect(result.skippedLive).toBe(1);
@@ -241,31 +239,12 @@ describe('sweepOrphanedComposeStacks', () => {
     });
     const result = await sweepOrphanedComposeStacks({
       run,
-      isSessionLive: () => false,
+      sessionState: () => 'ended',
       log: () => {},
       warn: (m) => warnings.push(m),
     });
     expect(result.errors).toEqual(['list containers failed: daemon unreachable']);
     expect(result.reaped.map((r) => r.projectName)).toEqual(['session-dfcb608c']);
-  });
-});
-
-describe('makeSessionLivenessCheck', () => {
-  it('treats soft-deleted (archived) and missing sessions as not live', () => {
-    const db = new Database(':memory:');
-    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, deleted_at TEXT)`);
-    db.prepare(`INSERT INTO sessions VALUES (?, ?)`).run(
-      '7fb56e7f-79c4-422b-9991-081b99bae9a0',
-      null,
-    );
-    db.prepare(`INSERT INTO sessions VALUES (?, ?)`).run(
-      'dfcb608c-d8ba-479f-8d60-5b9bc6f34c86',
-      '2026-09-02 21:05:59',
-    );
-    const isLive = makeSessionLivenessCheck(db);
-    expect(isLive('7fb56e7f')).toBe(true);
-    expect(isLive('dfcb608c')).toBe(false);
-    expect(isLive('0e9fb5c2')).toBe(false);
   });
 });
 
@@ -290,9 +269,9 @@ describe('sweepSessionLabelledResources', () => {
     const asked: string[] = [];
     const result = await sweepSessionLabelledResources({
       run,
-      isSessionLive: (id) => {
+      sessionState: (id) => {
         asked.push(id);
-        return id.startsWith('feedbeef');
+        return id.startsWith('feedbeef') ? 'live' : 'ended';
       },
       log: () => {},
       warn: () => {},
@@ -324,7 +303,7 @@ describe('sweepSessionLabelledResources', () => {
     });
     const result = await sweepSessionLabelledResources({
       run,
-      isSessionLive: () => restored,
+      sessionState: () => (restored ? 'live' : 'ended'),
       log: () => {},
       warn: () => {},
     });
@@ -342,7 +321,7 @@ describe('sweepSessionLabelledResources', () => {
     });
     const result = await sweepSessionLabelledResources({
       run,
-      isSessionLive: () => false,
+      sessionState: () => 'ended',
       log: () => {},
       warn: () => {},
     });
@@ -364,7 +343,7 @@ describe('sweepSessionLabelledResources', () => {
     });
     const result = await sweepSessionLabelledResources({
       run,
-      isSessionLive: () => false,
+      sessionState: () => 'ended',
       log: () => {},
       warn: () => {},
     });
@@ -391,16 +370,5 @@ describe('sweepSessionLabelledResources', () => {
     ]) {
       expect(sessionLabelValue(bad)).toBeNull();
     }
-  });
-
-  it('treats a full session id like its prefix in the sessions table check', () => {
-    const db = new Database(':memory:');
-    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, deleted_at TEXT)');
-    db.prepare('INSERT INTO sessions (id, deleted_at) VALUES (?, NULL)').run(LIVE);
-    db.prepare("INSERT INTO sessions (id, deleted_at) VALUES (?, '2026-01-01')").run(DEAD);
-    const isLive = makeSessionLivenessCheck(db);
-    expect(isLive(LIVE)).toBe(true);
-    expect(isLive(DEAD)).toBe(false);
-    expect(isLive('0a1b2c3d-9999-2222-3333-444455556666')).toBe(false);
   });
 });

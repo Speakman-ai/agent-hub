@@ -55,7 +55,7 @@ clean or errored, a person pushes the branch or Update branch moves the PR head,
 for any head in any order and fires the checks-passed hook, and a person arms auto-merge.
 
 The container reaper (`finalize-reaper.ts`) adds no step of its own: it only removes containers
-of runs that are no longer active, so its effect on a live run is an infra failure, which
+of its own runs that are no longer active, so its effect on a live run is an infra failure, which
 `RunInfra` covers.
 
 ## Invariants

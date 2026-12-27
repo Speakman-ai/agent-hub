@@ -16,6 +16,7 @@ import { createLocalRunnerBackend } from './runner-backend-local.js';
 import { createFinalizeRunSignal } from './run-abort-registry.js';
 import type { SpawnedStep, SpawnStepFn, StepRunnerDeps } from './step-runner.js';
 
+vi.mock('../hub-instance-id.js', () => ({ hubInstanceId: () => 'hub-a' }));
 vi.mock('./job-container.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./job-container.js')>();
   let execRuns: ((run: string) => void) | undefined;

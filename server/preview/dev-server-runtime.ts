@@ -261,6 +261,12 @@ export interface DevServerRuntimeDeps {
    * tests: teardown then relies on the project's `stopCommand` alone.
    */
   runDocker?: DockerRunFn | null;
+  /**
+   * Whether this Hub owns a session's Docker resources and processes. In a
+   * database copied from another Hub on this machine the rows describe that
+   * Hub's previews, which must keep running. Omitted: every session is ours.
+   */
+  ownsSession?: (sessionId: string) => boolean;
   notifyLog?: DevServerNotifyLogFn;
   notifyStatus?: DevServerNotifyStatusFn;
   /**
@@ -519,6 +525,7 @@ export class DevServerRuntime {
   private readonly killFn: (pid: number, signal: NodeJS.Signals | 0) => void;
   private readonly isPortFree: IsPortFreeFn;
   private readonly runDocker: DockerRunFn | null;
+  private readonly ownsSession: (sessionId: string) => boolean;
   private readonly notifyLog: DevServerNotifyLogFn | null;
   private readonly notifyStatus: DevServerNotifyStatusFn | null;
 
@@ -565,6 +572,7 @@ export class DevServerRuntime {
     this.killFn = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
     this.isPortFree = deps.isPortFree ?? isHostPortFree;
     this.runDocker = deps.runDocker ?? null;
+    this.ownsSession = deps.ownsSession ?? (() => true);
     this.notifyLog = deps.notifyLog ?? null;
     this.notifyStatus = deps.notifyStatus ?? null;
     this.onSessionActivity = deps.onSessionActivity ?? null;
@@ -681,6 +689,15 @@ export class DevServerRuntime {
     // teardown) is not misread as a crash by the exit handler.
     if (entry) entry.stopping = true;
 
+    if (!entry && !this.ownsSession(row.sessionId)) {
+      this.logger.warn(
+        `[dev-server ${devServerId}] dropping the record only: the preview of session ` +
+          `${row.sessionId} belongs to another Hub`,
+      );
+      this.db.prepare(`DELETE FROM worktree_preview_groups WHERE id = ?`).run(devServerId);
+      return;
+    }
+
     // Run the project's teardown command (e.g. `docker compose down`) while the
     // env is still live. The tracked process may not own the resources the
     // start created — compose containers are children of the Docker daemon, so
@@ -736,6 +753,10 @@ export class DevServerRuntime {
   ): Promise<ComposeStackReapResult | null> {
     if (!this.runDocker) return null;
     const tag = groupId ? `[dev-server ${groupId}]` : `[dev-server session ${sessionId}]`;
+    if (!this.ownsSession(sessionId)) {
+      this.logger.warn(`${tag} keeping its compose stack: another Hub owns the session`);
+      return null;
+    }
     try {
       return await reapComposeStack({
         run: this.runDocker,
@@ -785,6 +806,7 @@ export class DevServerRuntime {
     try {
       const { removed } = await reclaimIdleDockerNetworks({
         run: this.runDocker,
+        ownsSession: this.ownsSession,
         log: (m) => this.logger.log(`${tag} ${m}`),
         warn: (m) => this.logger.warn(`${tag} ${m}`),
       });

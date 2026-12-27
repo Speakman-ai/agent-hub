@@ -1,105 +1,141 @@
+import Database from 'better-sqlite3';
 import { describe, it, expect, vi } from 'vitest';
+import type { DbHandle } from '../db.js';
+import type { OrgDatabase } from '../org-databases.js';
 import {
+  lookupFinalizeRunState,
   runFinalizeReaper,
-  type FinalizeReaperDocker,
   type FinalizeContainerInfo,
+  type FinalizeReaperDocker,
+  type FinalizeRunState,
+  type FinalizeVolumeInfo,
 } from './finalize-reaper.js';
 
 const NOW = 1_700_000_000_000;
-const silent = { log: () => {}, warn: () => {} };
+const OLD = NOW - 5 * 60_000;
 
-function makeDocker(over: Partial<FinalizeReaperDocker> = {}): FinalizeReaperDocker {
-  return {
-    listFinalizeContainers: vi.fn(async () => [] as FinalizeContainerInfo[]),
-    listFinalizeGraphVolumes: vi.fn(async () => [] as string[]),
-    removeContainer: vi.fn(async () => {}),
-    removeVolume: vi.fn(async () => {}),
+function reap(
+  over: Partial<FinalizeReaperDocker>,
+  states: Record<string, FinalizeRunState>,
+  removed: string[] = [],
+) {
+  const docker: FinalizeReaperDocker = {
+    listFinalizeContainers: async () => [],
+    listFinalizeGraphVolumes: async () => [],
+    removeContainer: vi.fn(async (name) => void removed.push(name)),
+    removeVolume: vi.fn(async (name) => void removed.push(name)),
     ...over,
   };
+  return runFinalizeReaper({
+    hubId: () => 'mine',
+    runState: (id) => states[id] ?? 'unknown',
+    docker,
+    now: () => NOW,
+    logger: { log: () => {}, warn: () => {} },
+  });
 }
 
+const container = (
+  name: string,
+  runId: string,
+  hub: string | null = 'mine',
+  createdAtMs = OLD,
+): FinalizeContainerInfo => ({ name, runId, hub, createdAtMs });
+
 describe('finalize-reaper', () => {
-  it('reaps a container whose run is terminal/absent and past the grace window', async () => {
-    const docker = makeDocker({
-      listFinalizeContainers: vi.fn(async () => [
-        { name: 'finalize-old-e2e-core', runId: 'old', createdAtMs: NOW - 5 * 60_000 },
-      ]),
-    });
-    const res = await runFinalizeReaper({
-      activeRunIds: () => new Set(['live']),
-      docker,
-      now: () => NOW,
-      logger: silent,
-    });
-    expect(docker.removeContainer).toHaveBeenCalledWith('finalize-old-e2e-core');
-    expect(res.containersReaped).toEqual(['finalize-old-e2e-core']);
-    expect(res.skipped).toBe(0);
+  it('reaps its own containers once the run ended or its record was deleted', async () => {
+    const res = await reap(
+      {
+        listFinalizeContainers: async () => [
+          container('ended', 'a'),
+          container('deleted', 'gone'),
+          container('active', 'b'),
+          container('unreadable', 'c'),
+          container('young', 'a', 'mine', NOW - 10_000),
+        ],
+      },
+      { a: 'ended', b: 'active', c: 'unreadable' },
+    );
+    expect(res.containersReaped).toEqual(['ended', 'deleted']);
+    expect(res.skipped).toBe(3);
   });
 
-  it('never touches a container belonging to an active run', async () => {
-    const docker = makeDocker({
-      listFinalizeContainers: vi.fn(async () => [
-        { name: 'finalize-live-e2e-core', runId: 'live', createdAtMs: NOW - 10 * 60_000 },
-      ]),
-    });
-    const res = await runFinalizeReaper({
-      activeRunIds: () => new Set(['live']),
-      docker,
-      now: () => NOW,
-      logger: silent,
-    });
-    expect(docker.removeContainer).not.toHaveBeenCalled();
-    expect(res.skipped).toBe(1);
+  it("never touches another Hub's jobs, whatever this database says", async () => {
+    const list = [container('stamped', 'gone', 'other'), container('copied', 'a', 'other')];
+    const removed: string[] = [];
+    await reap(
+      { listFinalizeContainers: async () => list, listFinalizeGraphVolumes: async () => list },
+      { a: 'ended' },
+      removed,
+    );
+    expect(removed).toEqual([]);
   });
 
-  it('skips a young container within the grace window even if its run is gone', async () => {
-    const docker = makeDocker({
-      listFinalizeContainers: vi.fn(async () => [
-        { name: 'finalize-new-backend', runId: 'gone', createdAtMs: NOW - 10_000 },
-      ]),
+  it('reaps unstamped resources only when their run is on record as ended', async () => {
+    const volume = (name: string, runId: string | null): FinalizeVolumeInfo => ({
+      name,
+      runId,
+      hub: null,
     });
-    const res = await runFinalizeReaper({
-      activeRunIds: () => new Set(),
-      docker,
-      now: () => NOW,
-      logger: silent,
-    });
-    expect(docker.removeContainer).not.toHaveBeenCalled();
-    expect(res.skipped).toBe(1);
+    const res = await reap(
+      {
+        listFinalizeContainers: async () => [
+          container('known', 'a', null),
+          container('foreign', 'gone', null),
+        ],
+        listFinalizeGraphVolumes: async () => [
+          volume('known-graph', 'a'),
+          volume('foreign-graph', 'gone'),
+          volume('nameless-graph', null),
+        ],
+      },
+      { a: 'ended' },
+    );
+    expect(res.containersReaped).toEqual(['known']);
+    expect(res.volumesReaped).toEqual(['known-graph']);
   });
 
-  it('sweeps orphaned graph volumes but leaves in-use ones (active run)', async () => {
-    const docker = makeDocker({
-      listFinalizeGraphVolumes: vi.fn(async () => ['finalize-a-graph', 'finalize-live-graph']),
-      removeVolume: vi.fn(async (name: string) => {
-        if (name === 'finalize-live-graph') throw new Error('volume is in use');
-      }),
-    });
-    const res = await runFinalizeReaper({
-      activeRunIds: () => new Set(['live']),
-      docker,
-      now: () => NOW,
-      logger: silent,
-    });
-    expect(res.volumesReaped).toEqual(['finalize-a-graph']);
+  it('continues past a failed removal', async () => {
+    const res = await reap(
+      {
+        listFinalizeContainers: async () => [container('x', 'a'), container('y', 'a')],
+        removeContainer: async (name) => {
+          if (name === 'x') throw new Error('boom');
+        },
+      },
+      { a: 'ended' },
+    );
+    expect(res.containersReaped).toEqual(['y']);
+  });
+});
+
+describe('lookupFinalizeRunState', () => {
+  const org = (orgId: string, sql = ''): OrgDatabase => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE finalize_runs (id TEXT, ended_at TEXT);
+      CREATE TABLE deployments (id TEXT, status TEXT); ${sql}`);
+    return { orgId, handle: { db } as unknown as DbHandle, error: null };
+  };
+
+  it('looks in every organization, at runs and local deployments', () => {
+    const orgs = [
+      org('a', "INSERT INTO finalize_runs VALUES ('done', '2026-01-01')"),
+      org(
+        'b',
+        `INSERT INTO finalize_runs VALUES ('busy', NULL);
+         INSERT INTO deployments VALUES ('dep', 'running'), ('dep-done', 'success')`,
+      ),
+    ];
+    const states = ['done', 'busy', 'dep', 'dep-done', 'nope'].map((id) =>
+      lookupFinalizeRunState(id, orgs),
+    );
+    expect(states).toEqual(['ended', 'active', 'active', 'ended', 'unknown']);
   });
 
-  it('continues the sweep when an individual container removal throws', async () => {
-    const docker = makeDocker({
-      listFinalizeContainers: vi.fn(async () => [
-        { name: 'finalize-x-backend', runId: 'gone', createdAtMs: NOW - 5 * 60_000 },
-      ]),
-      removeContainer: vi.fn(async () => {
-        throw new Error('boom');
-      }),
-    });
-    const res = await runFinalizeReaper({
-      activeRunIds: () => new Set(),
-      docker,
-      now: () => NOW,
-      logger: silent,
-    });
-    // Failure is swallowed (best-effort): not counted, no throw.
-    expect(res.containersReaped).toEqual([]);
+  it('says so when a database cannot be read', () => {
+    const broken: OrgDatabase = { orgId: 'b', handle: null, error: 'malformed' };
+    expect(lookupFinalizeRunState('x', [org('a'), broken])).toBe('unreadable');
+    const noFile: OrgDatabase = { orgId: 'c', handle: null, error: null };
+    expect(lookupFinalizeRunState('x', [org('a'), noFile])).toBe('unknown');
   });
 });

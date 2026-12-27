@@ -15,15 +15,24 @@
  *   - it is not a predefined network (bridge / host / none),
  *   - it is older than `minAgeMs`, so a network another session just created
  *     and is about to attach to is left alone,
+ *   - it does not name a session of another Hub on the same daemon,
  *   - no container references it by id or name, running, stopped, or created
  *     but never started (`dangling` alone is not enough: some daemon versions
  *     list networks with stopped members).
  * `docker network rm` also refuses a network with active endpoints, which
  * covers a container attaching between the check and the removal.
  *
- * Set `AGENT_HUB_PREVIEW_NETWORK_RECLAIM=0` to turn it off.
+ * Set `AGENT_HUB_PREVIEW_NETWORK_RECLAIM=0` to turn it off. It is always off in a
+ * Hub that does not sweep Docker (`resolveDockerSweeps`).
  */
 
+import { secondaryHubReason } from '../docker-availability.js';
+import {
+  COMPOSE_PROJECT_LABEL,
+  SESSION_LABEL,
+  hubComposeProjectSessionPrefix,
+  sessionLabelValue,
+} from './compose-stack-reaper.js';
 import type { DockerRunFn } from './docker-run.js';
 
 /** Networks younger than this are never reclaimed. */
@@ -31,8 +40,32 @@ export const DEFAULT_NETWORK_RECLAIM_MIN_AGE_MS = 60 * 60 * 1000;
 
 const PREDEFINED_NETWORKS = new Set(['bridge', 'host', 'none']);
 
+/**
+ * One JSON object per network. Label values are free text, so they go through
+ * Go's `json`: a tab or newline in one cannot hide or forge another field.
+ */
+export const NETWORK_ROW_FORMAT =
+  '{"id":{{json .ID}},"name":{{json .Name}},"createdAt":{{json .CreatedAt}},' +
+  `"composeProject":{{json (.Label "${COMPOSE_PROJECT_LABEL}")}},` +
+  `"session":{{json (.Label "${SESSION_LABEL}")}}}`;
+
+type NetworkRow = Record<'id' | 'name' | 'createdAt' | 'composeProject' | 'session', string>;
+
+/** Null for a line that is not a complete row; such a network is never removed. */
+function parseNetworkRow(line: string): NetworkRow | null {
+  try {
+    const row = JSON.parse(line) as NetworkRow | null;
+    const fields = [row?.id, row?.name, row?.createdAt, row?.composeProject, row?.session];
+    return fields.every((field) => typeof field === 'string') ? row : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ReclaimIdleDockerNetworksOpts {
   run: DockerRunFn;
+  /** Whether this Hub owns the session a network names. Omitted: not checked. */
+  ownsSession?: (sessionId: string) => boolean;
   minAgeMs?: number;
   now?: () => number;
   log?: (msg: string) => void;
@@ -47,6 +80,7 @@ export interface ReclaimIdleDockerNetworksResult {
 export function previewNetworkReclaimEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
+  if (secondaryHubReason(env)) return false;
   const raw = env.AGENT_HUB_PREVIEW_NETWORK_RECLAIM?.trim().toLowerCase();
   return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no');
 }
@@ -82,7 +116,7 @@ export async function reclaimIdleDockerNetworks(
     '--filter',
     'dangling=true',
     '--format',
-    '{{.ID}}\t{{.Name}}\t{{.CreatedAt}}',
+    NETWORK_ROW_FORMAT,
   ]);
   if (!listed.ok) {
     result.errors.push(`list networks failed: ${listed.stderr.trim()}`);
@@ -91,10 +125,19 @@ export async function reclaimIdleDockerNetworks(
   }
 
   for (const line of listed.stdout.split('\n')) {
-    const [id, name, createdAt] = line.trim().split('\t');
+    const row = parseNetworkRow(line);
+    if (!row) continue;
+    const { id, name, createdAt } = row;
     if (!id || !name || PREDEFINED_NETWORKS.has(name)) continue;
-    const created = parseDockerCreatedAt(createdAt ?? '');
+    const created = parseDockerCreatedAt(createdAt);
     if (created === null || now - created < minAgeMs) continue;
+
+    const { ownsSession } = opts;
+    const sessions = [
+      hubComposeProjectSessionPrefix(row.composeProject),
+      sessionLabelValue(row.session),
+    ].filter((session) => session !== null);
+    if (ownsSession && !sessions.every((session) => ownsSession(session))) continue;
 
     // Check the name as well as the id: a created-but-never-started container
     // holds the network by name only (its endpoint NetworkID is still empty),
