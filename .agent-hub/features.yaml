@@ -662,10 +662,12 @@ features:
     steps:
       - Ask the agent in a session to open a web page
       - Open "Session actions", then "Agent browser"
+      - Ask the agent to right-click something in the running preview, then press Escape
       - Ask the agent to reproduce a UI bug with a Playwright script
     proof:
       - The "Agent browser" pane streams the page the agent is on
       - The badge shows web, preview or script for the surface being driven
+      - The app's own context menu opens on the right-click and closes on Escape
       - While the agent's script runs, the pane opens on its own and follows the page the script uses
     paths:
       - client/src/components/SessionBrowserPane.tsx
@@ -1827,7 +1829,7 @@ features:
     name: Local preview for desktop-run sessions
     aliases: [local preview, desktop preview, localhost preview, preview runs on, detected port]
     description: >-
-      A desktop-run session's app runs on its owner's machine, so its preview does too. While the session is open (pane open, a turn running, its terminal open, or a dev server running) the desktop app finds the TCP ports that processes in the linked folder listen on (macOS lsof, Linux /proc, Windows netstat) and the preview pane shows http://localhost:<port>, with a port picker when there are several. On macOS and Linux, Start preview runs the project's prEnv.devServer command in the linked folder on that machine as a background shell labelled "preview" (plain env only, no secrets) and streams its output to the boot log; Stop ends it. On Windows, Start preview says it is not available yet and points to running the dev server in the session terminal, which detection picks up. The Hub never boots a preview for these sessions on its own host. The agent's preview tool (screenshot, navigate, click, type, select, scroll, wait, read_page, extract, logs, state, start) runs in a hidden Electron window pinned to that localhost origin. The Agent browser pane streams that window from the machine with a preview badge, owner only; the human can click and type in it, but not while an agent preview step runs, and its URL bar stays on the localhost origin. verify and verify_status work too: the machine reads the feature map and diff in the linked folder, and the screenshot and result are stored as evidence on the Hub. Anywhere but the desktop app on that machine (other machines, plain browsers, mobile), the pane reads "Preview runs on <machine>".
+      A desktop-run session's app runs on its owner's machine, so its preview does too. While the session is open (pane open, a turn running, its terminal open, or a dev server running) the desktop app finds the TCP ports that processes in the linked folder listen on (macOS lsof, Linux /proc, Windows netstat) and the preview pane shows http://localhost:<port>, with a port picker when there are several. On macOS and Linux, Start preview runs the project's prEnv.devServer command in the linked folder on that machine as a background shell labelled "preview" (plain env only, no secrets) and streams its output to the boot log; Stop ends it. On Windows, Start preview says it is not available yet and points to running the dev server in the session terminal, which detection picks up. The Hub never boots a preview for these sessions on its own host. The agent's preview tool (screenshot, navigate, click with any mouse button, type, press, select, scroll, wait, read_page, extract, logs, state, start) runs in a hidden Electron window pinned to that localhost origin. The Agent browser pane streams that window from the machine with a preview badge, owner only; the human can click and type in it, but not while an agent preview step runs, and its URL bar stays on the localhost origin. verify and verify_status work too: the machine reads the feature map and diff in the linked folder, and the screenshot and result are stored as evidence on the Hub. Anywhere but the desktop app on that machine (other machines, plain browsers, mobile), the pane reads "Preview runs on <machine>".
     route: /#/chat
     steps:
       - Open a desktop-run session (see New local session from a remote Hub) in the desktop app on its machine

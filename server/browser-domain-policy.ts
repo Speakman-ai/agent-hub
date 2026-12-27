@@ -32,7 +32,15 @@ export const BROWSER_DOMAIN_POLICIES = ['allow', 'ask', 'block'] as const;
 export type BrowserDomainPolicy = (typeof BROWSER_DOMAIN_POLICIES)[number];
 
 /** Ops that change something on the page and so pass through the gate. */
-export const GATED_BROWSER_OPS = ['click', 'type', 'select'] as const;
+export const GATED_BROWSER_OPS = ['click', 'type', 'press', 'select'] as const;
+/**
+ * Actions whose require rules also cover another op. A key press can activate
+ * a button or enter text, so it must not get around a rule on click or type.
+ */
+const REQUIRE_RULES_ALSO_FROM: Readonly<Record<string, readonly string[]>> = {
+  press: ['click', 'type'],
+};
+
 export type GatedBrowserOp = (typeof GATED_BROWSER_OPS)[number];
 
 export interface BrowserDomainPolicyEntry {
@@ -140,11 +148,12 @@ export function decideBrowserDomainGate(input: {
 }): BrowserGateDecision {
   const entry = resolveBrowserDomainPolicy(input.profileId, input.host);
   if (entry?.policy === 'block') return { decision: 'block', policyDomain: entry.domain };
-  const rule = findApprovalRule({
-    profileId: input.profileId,
-    domain: input.host,
-    action: input.action,
-  });
+  const lookup = (action: string) =>
+    findApprovalRule({ profileId: input.profileId, domain: input.host, action });
+  const covering = (REQUIRE_RULES_ALSO_FROM[input.action] ?? [])
+    .map(lookup)
+    .find((r) => r?.effect === 'require');
+  const rule = covering ?? lookup(input.action);
   if (rule?.effect === 'require') {
     return { decision: 'ask', reason: 'require_rule', policyDomain: entry?.domain ?? null, rule };
   }
@@ -162,6 +171,10 @@ export interface BrowserGateRequest {
   url: string | null;
   target?: string;
   text?: string;
+  /** click: mouse button (default left). */
+  button?: string;
+  /** press: the key or chord. */
+  key?: string;
   /**
    * click / type on a page whose URL names no site (about:blank, data:,
    * blob:): the main frame's effective origin as the browser reports it,
@@ -224,7 +237,13 @@ function describeOp(req: BrowserGateRequest): string {
   if (req.op === 'select') {
     return `Choose "${(req.text ?? '').slice(0, TYPED_TEXT_PREVIEW_CHARS)}" in ${target}`;
   }
-  return `Click ${target}`;
+  if (req.op === 'press') {
+    const on = (req.target ?? '').trim() ? target : 'the focused element';
+    return `Press ${(req.key ?? '').slice(0, 40)} on ${on}`;
+  }
+  const button = (req.button ?? '').trim().toLowerCase();
+  const verb = button === 'right' ? 'Right-click' : button === 'middle' ? 'Middle-click' : 'Click';
+  return `${verb} ${target}`;
 }
 
 function refusal(
@@ -251,7 +270,9 @@ function refusal(
 function profileRestrictsAction(profileId: string, action: string): boolean {
   return (
     listBrowserDomainPolicies(profileId).some((e) => e.policy !== 'allow') ||
-    hasRequireApprovalRule(profileId, action)
+    [action, ...(REQUIRE_RULES_ALSO_FROM[action] ?? [])].some((a) =>
+      hasRequireApprovalRule(profileId, a),
+    )
   );
 }
 

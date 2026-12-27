@@ -19,7 +19,7 @@ export function buildQaModePreamble(args: {
 }): string {
   const { project, browserToolsEnabled = true } = args;
   const browserLine = browserToolsEnabled
-    ? '- Public URLs: drive them with the `browser` ReAct tool (`navigate`, `click`, `type`, `screenshot`, `read_page`).'
+    ? '- Public URLs: drive them with the `browser` ReAct tool (`navigate`, `click`, `type`, `press`, `screenshot`, `read_page`).'
     : '- Host browser tools are turned **off** for this agent, so public URLs cannot be driven. Mark those cases `blocked` and say why.';
   return [
     '## QA mode',

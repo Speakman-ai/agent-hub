@@ -667,6 +667,31 @@ describe('preview-react — drive ops', () => {
     expect(page.goto).not.toHaveBeenCalled();
   });
 
+  it('right-clicks and presses keys in the preview, with the origin pin applied', async () => {
+    const page = makeMockPage(`${ORIGIN}/`);
+    registerPreviewBrowser(page);
+    const runtime = makeRuntime();
+    const click = vi.fn(async () => {});
+    page.locator.mockImplementation(() => ({ click, fill: vi.fn(async () => {}) }));
+    const c = await runPreviewReActStep(
+      SESSION_ID,
+      { op: 'click', target: '#card', button: 'right' },
+      { runtime },
+    );
+    expect(c.hostExit).toBe(0);
+    expect(click).toHaveBeenCalledWith(expect.objectContaining({ button: 'right' }));
+
+    const press = vi.fn(async () => {});
+    Object.assign(page, { keyboard: { press } });
+    const p = await runPreviewReActStep(SESSION_ID, { op: 'press', key: 'Escape' }, { runtime });
+    expect(p.hostExit).toBe(0);
+    expect(press).toHaveBeenCalledWith('Escape');
+
+    press.mockImplementation(async () => page.__setUrl('https://example.com/out'));
+    const out = await runPreviewReActStep(SESSION_ID, { op: 'press', key: 'Enter' }, { runtime });
+    expect(out.markdown).toContain('off the preview origin');
+  });
+
   it('click that escapes to a disallowed loopback target is reverted and reported', async () => {
     const page = makeMockPage(`${ORIGIN}/`);
     registerPreviewBrowser(page);

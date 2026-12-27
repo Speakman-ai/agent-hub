@@ -106,13 +106,16 @@ tool to drive the target with. The server has already marked the run
 1. Work only the cases listed in the seed. Posting a result for any other
    case is refused (`409`, code `out_of_scope`).
 2. Pick the tool by target (the seed names it):
-   - Public URL: the `browser` ReAct tool (`navigate`, `click`, `type`, `select`,
-     `screenshot`, `read_page`).
+   - Public URL: the `browser` ReAct tool (`navigate`, `click`, `type`, `press`,
+     `select`, `screenshot`, `read_page`).
    - This project's session preview, `localhost`, or a private host: the
      `preview` tool. The `browser` tool's egress policy refuses those targets.
      In a run session the preview tool drives the preview of the session that
      hosts the target (named in the seed). Navigate by route, and do not try
      to start it: if it is down, the cases are `blocked`.
+   - Right-click menus and keyboard steps work in both tools:
+     `{"op":"click","target":"…","button":"right"}` opens the page's context
+     menu, and `{"op":"press","key":"Escape"}` sends a key or chord.
 3. Logins: use the test accounts listed under **Environments** in the seed
    (also `qa.sh env list`). Type a password by putting its placeholder,
    e.g. `{{qa-password:acc_1a2b3c4d5e6f}}`, verbatim in the `text` of a

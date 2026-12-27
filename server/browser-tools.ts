@@ -55,6 +55,7 @@ import {
   type BrowserLoginRequest,
   type BrowserLoginResolution,
 } from './browser-login-handoff.js';
+import { parseKeyChord, shiftedKey } from '../shared/utils/devtoolsControl.js';
 import { describeBrowserBlock, type BrowserDomainGate } from './browser-domain-policy.js';
 import { readMainFrameOriginViaCdp } from './browser-page-origin.js';
 
@@ -65,6 +66,7 @@ export const BROWSER_REACT_OPS = [
   'navigate',
   'click',
   'type',
+  'press',
   'select',
   'extract',
   'screenshot',
@@ -117,8 +119,12 @@ export interface BrowserReActActionInput {
   /** Parsed from JSON — validated in {@link runBrowserReActStep}. */
   op: string;
   url?: string;
-  /** click / type / select target — natural language or selector string. */
+  /** click / type / press / select target — natural language or selector string. */
   target?: string;
+  /** click: mouse button (default left). */
+  button?: string;
+  /** press: a key or chord, e.g. `Escape`, `Shift+F10`. */
+  key?: string;
   /** type: text to enter. select: option value or visible label to pick. */
   text?: string;
   instruction?: string;
@@ -268,6 +274,7 @@ export function looksLikeSelectorTarget(raw: string): boolean {
 export type LocatorLike = {
   click: (opts?: object) => Promise<void>;
   fill: (text: string, opts?: object) => Promise<void>;
+  press?: (key: string, opts?: object) => Promise<void>;
   first?: () => LocatorLike;
   filter?: (opts: { visible?: boolean }) => LocatorLike;
   /** Playwright: count matches now, without waiting. */
@@ -340,6 +347,7 @@ export type HubPage = {
   goForward?: (opts?: object) => Promise<void>;
   scroll?: (a: number, b: number, c: number, d: number) => Promise<void>;
   mouse?: { wheel: (x: number, y: number) => Promise<void> };
+  keyboard?: { press: (key: string) => Promise<void> };
   getByText?: (text: string, opts?: { exact?: boolean }) => NaturalLanguageLocator;
   getByLabel?: (text: string, opts?: { exact?: boolean }) => NaturalLanguageLocator;
   title?: () => Promise<string> | string;
@@ -351,6 +359,7 @@ export type NaturalLanguageLocator = {
   first: () => {
     click: (opts?: object) => Promise<void>;
     fill?: (text: string, opts?: object) => Promise<void>;
+    press?: LocatorLike['press'];
     selectOption?: LocatorLike['selectOption'];
     evaluate?: LocatorLike['evaluate'];
   };
@@ -801,21 +810,58 @@ export async function browserNavigate(
   }
 }
 
-export async function browserClick(host: unknown, target: string): Promise<BrowserToolResult> {
+export const CLICK_BUTTONS = ['left', 'right', 'middle'] as const;
+export type ClickButton = (typeof CLICK_BUTTONS)[number];
+
+/** The button an action names: left when absent, null when it is not a button. */
+export function parseClickButton(raw: unknown): ClickButton | null {
+  if (raw === undefined || raw === null || raw === '') return 'left';
+  if (typeof raw !== 'string') return null;
+  const b = raw.trim().toLowerCase();
+  return CLICK_BUTTONS.find((x) => x === b) ?? null;
+}
+
+const CLICK_VERBS: Record<ClickButton, string> = {
+  left: 'Click',
+  right: 'Right-click',
+  middle: 'Middle-click',
+};
+
+/** "Click", "Right-click" or "Middle-click", for approval cards and status lines. */
+export function clickVerb(button: unknown): string {
+  return CLICK_VERBS[parseClickButton(button) ?? 'left'];
+}
+
+export async function browserClick(
+  host: unknown,
+  target: string,
+  buttonRaw?: string,
+): Promise<BrowserToolResult> {
   const t = target.trim();
   if (!t) return result('click', false, undefined, 'target is required');
+  const button = parseClickButton(buttonRaw);
+  if (!button) {
+    return result('click', false, undefined, 'button must be left, right or middle');
+  }
+  const buttonOpt = button === 'left' ? {} : { button };
   try {
     const page = getActivePage(host);
     if (looksLikeSelectorTarget(t)) {
-      await resolveEditableLocator(page, t).click({ timeout: LOCATOR_ACTION_TIMEOUT_MS });
-      return result('click', true, { method: 'locator' });
+      await resolveEditableLocator(page, t).click({
+        timeout: LOCATOR_ACTION_TIMEOUT_MS,
+        ...buttonOpt,
+      });
+      return result('click', true, { method: 'locator', ...buttonOpt });
     }
     if (typeof page.getByText === 'function') {
       try {
         const matches = page.getByText(t, { exact: false });
         if (!(await locatorIsEmpty(matches))) {
-          await matches.first().click({ timeout: NATURAL_LANGUAGE_MATCH_TIMEOUT_MS });
-          return result('click', true, { method: 'getByText' });
+          await matches.first().click({
+            timeout: NATURAL_LANGUAGE_MATCH_TIMEOUT_MS,
+            ...buttonOpt,
+          });
+          return result('click', true, { method: 'getByText', ...buttonOpt });
         }
       } catch {
         // Fall through to Stagehand act, then a selector hint.
@@ -823,8 +869,8 @@ export async function browserClick(host: unknown, target: string): Promise<Brows
     }
     const act = getAct(host);
     if (act) {
-      await act(`Click ${t}`);
-      return result('click', true, { method: 'act' });
+      await act(`${CLICK_VERBS[button]} ${t}`);
+      return result('click', true, { method: 'act', ...buttonOpt });
     }
     return result(
       'click',
@@ -892,6 +938,60 @@ export async function browserType(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return result('type', false, undefined, msg);
+  }
+}
+
+/**
+ * Press one key or chord. With a target the element is focused first; without
+ * one the key goes to whatever has focus, as it would for a person.
+ */
+export async function browserPress(
+  host: unknown,
+  keyRaw: string,
+  target?: string,
+): Promise<BrowserToolResult> {
+  const chord = parseKeyChord(keyRaw);
+  if (typeof chord === 'string') return result('press', false, undefined, chord);
+  // Playwright applies Shift to key codes only: `Shift+a` would type `a`.
+  const def = chord.modifiers.includes('Shift') ? shiftedKey(chord.key) : chord.key;
+  const keyName = def.key === ' ' ? 'Space' : def.key;
+  const key = [...chord.modifiers, keyName].join('+');
+  const t = (target ?? '').trim();
+  try {
+    const page = getActivePage(host);
+    if (!t) {
+      if (!page.keyboard) {
+        return result('press', false, undefined, 'This browser cannot press keys');
+      }
+      await page.keyboard.press(key);
+      return result('press', true, { key, method: 'keyboard' });
+    }
+    if (looksLikeSelectorTarget(t)) {
+      const loc = resolveEditableLocator(page, t);
+      if (typeof loc.press !== 'function') {
+        return result('press', false, undefined, 'This browser cannot press keys');
+      }
+      await loc.press(key, { timeout: LOCATOR_ACTION_TIMEOUT_MS });
+      return result('press', true, { key, method: 'locator' });
+    }
+    for (const method of ['getByLabel', 'getByText'] as const) {
+      const matches = page[method]?.(t, { exact: false });
+      if (!matches || (await locatorIsEmpty(matches))) continue;
+      const loc = matches.first();
+      if (typeof loc.press !== 'function') continue;
+      // Not retried on another match: the key may already have been sent.
+      await loc.press(key, { timeout: NATURAL_LANGUAGE_MATCH_TIMEOUT_MS });
+      return result('press', true, { key, method });
+    }
+    return result(
+      'press',
+      false,
+      undefined,
+      `Could not find "${t}" to press ${key} on. Pass a selector, or leave target out to press the key on the focused element.`,
+    );
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return result('press', false, undefined, msg);
   }
 }
 
@@ -1447,7 +1547,12 @@ export function browserToolStartLabel(input: BrowserReActActionInput): string {
       const t = (input.target ?? '').trim();
       const one = t.replace(/\s+/g, ' ').trim();
       const short = one.length > 72 ? `${one.slice(0, 71)}…` : one;
-      return short ? `Clicking ${short}…` : 'Clicking element…';
+      const verb = `${clickVerb(input.button)}ing`;
+      return short ? `${verb} ${short}…` : `${verb} element…`;
+    }
+    case 'press': {
+      const key = (input.key ?? '').trim().slice(0, 40);
+      return key ? `Pressing ${key}…` : 'Pressing key…';
     }
     case 'select': {
       const tgt = (input.target ?? '').trim().replace(/\s+/g, ' ');
@@ -1913,7 +2018,10 @@ export async function runBrowserReActStep(
 
   // Runs before the op is marked in flight: an approval can wait for hours,
   // and the human must be able to use the pane meanwhile.
-  if (domainGate && (op === 'navigate' || op === 'click' || op === 'type' || op === 'select')) {
+  if (
+    domainGate &&
+    (op === 'navigate' || op === 'click' || op === 'type' || op === 'press' || op === 'select')
+  ) {
     const gateUrl = op === 'navigate' ? (input.url ?? null) : currentPageUrlOf(host);
     // A URL like about:blank or data: does not say whose document it is.
     const pageOrigin =
@@ -1927,6 +2035,8 @@ export async function runBrowserReActStep(
         url: gateUrl,
         target: input.target,
         text: input.text,
+        button: input.button,
+        key: input.key,
         pageOrigin,
       });
     } catch (err) {
@@ -2013,17 +2123,38 @@ export async function runBrowserReActStep(
         };
       }
       case 'click': {
-        const r = await browserClick(host, input.target ?? '');
+        const r = await browserClick(host, input.target ?? '', input.button);
         return {
           markdown: fmt(r, 'Browser: click'),
           hostExit: r.ok ? 0 : 1,
           hostDetail: r.ok ? (r.data as { method?: string })?.method : r.error,
           ui: r.ok
-            ? { summary: 'Click completed', targetSummary: input.target?.slice(0, 220) }
+            ? {
+                summary: `${clickVerb(input.button)} completed`,
+                targetSummary: input.target?.slice(0, 220),
+              }
             : {
                 summary: 'Click failed',
                 errorLine: r.error,
                 targetSummary: input.target?.slice(0, 220),
+              },
+        };
+      }
+      case 'press': {
+        const r = await browserPress(host, input.key ?? '', input.target);
+        return {
+          markdown: fmt(r, 'Browser: press'),
+          hostExit: r.ok ? 0 : 1,
+          hostDetail: r.ok ? 'press' : r.error,
+          ui: r.ok
+            ? {
+                summary: `Pressed ${(r.data as { key: string }).key}`,
+                targetSummary: input.target?.slice(0, 160),
+              }
+            : {
+                summary: 'Key press failed',
+                errorLine: r.error,
+                targetSummary: input.target?.slice(0, 160),
               },
         };
       }

@@ -34,6 +34,8 @@ import {
 } from '../browser.js';
 import {
   browserClick,
+  browserPress,
+  clickVerb,
   browserExtract,
   browserNavigate,
   browserReadPage,
@@ -88,6 +90,7 @@ export const PREVIEW_REACT_OPS = [
   'navigate',
   'click',
   'type',
+  'press',
   'select',
   'scroll',
   'wait',
@@ -118,6 +121,7 @@ export const PREVIEW_DRIVE_OPS: ReadonlySet<string> = new Set([
   'navigate',
   'click',
   'type',
+  'press',
   'select',
   'scroll',
   'wait',
@@ -172,6 +176,10 @@ export interface PreviewReActActionInput {
   /** logs — number of tail lines (default 200, max 1000). */
   tail?: number;
   target?: string;
+  /** click: mouse button (default left). */
+  button?: string;
+  /** press: a key or chord, e.g. `Escape`. */
+  key?: string;
   text?: string;
   instruction?: string;
   schema?: Record<string, unknown>;
@@ -918,12 +926,14 @@ async function runPreviewReActStepInner(
 
   switch (op) {
     case 'click': {
-      const r = await guardEscape(await browserClick(host, input.target ?? ''));
+      const r = await guardEscape(await browserClick(host, input.target ?? '', input.button));
       return outcome(
         fmtResult(r, 'Preview: click', { host, origin }),
         r.ok ? 0 : 1,
         r.ok ? 'click' : (r.error ?? 'click_failed'),
-        r.ok ? 'Preview click completed' : 'Preview click failed',
+        r.ok
+          ? `Preview ${clickVerb(input.button).toLowerCase()} completed`
+          : `Preview ${clickVerb(input.button).toLowerCase()} failed`,
         { targetSummary: input.target?.slice(0, 220), ...(r.ok ? {} : { errorLine: r.error }) },
       );
     }
@@ -934,6 +944,16 @@ async function runPreviewReActStepInner(
         r.ok ? 0 : 1,
         r.ok ? 'type' : (r.error ?? 'type_failed'),
         r.ok ? 'Typed into preview field' : 'Preview type failed',
+        { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
+      );
+    }
+    case 'press': {
+      const r = await guardEscape(await browserPress(host, input.key ?? '', input.target));
+      return outcome(
+        fmtResult(r, 'Preview: press', { host, origin }),
+        r.ok ? 0 : 1,
+        r.ok ? 'press' : (r.error ?? 'press_failed'),
+        r.ok ? `Preview pressed ${(r.data as { key: string }).key}` : 'Preview key press failed',
         { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
       );
     }

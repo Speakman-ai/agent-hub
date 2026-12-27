@@ -5,7 +5,7 @@
  * The agent's `preview` tool runs in the bundled local server, which sends
  * each drive op here over the fork IPC channel (see
  * server/desktop-runner/local-host.ts). Ops mirror the cloud preview tool:
- * navigate by route, click, type, select, scroll, wait, read_page, extract,
+ * navigate by route, click, type, press, select, scroll, wait, read_page, extract,
  * screenshot, close.
  *
  * Pinning: only loopback http origins are accepted. Main-frame requests to any
@@ -13,6 +13,9 @@
  * navigations and redirects off the origin are prevented, and popups are
  * denied. The server re-checks the URL each op returns as a backstop.
  */
+
+import { parseKeyChord, shiftedKey } from '../shared/utils/devtoolsControl.js';
+import { toElectronInputEvents } from './preview-screencast.js';
 
 export interface DriverRequest {
   sessionId: string;
@@ -42,6 +45,7 @@ export interface DriverWebContents {
   loadURL(url: string): Promise<void>;
   getURL(): string;
   executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+  sendInputEvent(event: object): void;
   capturePage(): Promise<{
     toJPEG(quality: number): Buffer;
     isEmpty(): boolean;
@@ -130,6 +134,67 @@ el.scrollIntoView({ block: 'center' });
 el.click();
 return { ok: true, data: __ahDescribe(el) };
 `;
+
+/**
+ * A right or middle click as page events: `el.click()` only makes a left one.
+ * A context menu often sits on a plain container (a card, a row), so text that
+ * matches no control falls back to the innermost element showing it.
+ */
+const ALT_CLICK = `
+const want = String(args.target || '').trim().toLowerCase();
+const shown = (el) => el.getClientRects().length > 0 && (el.innerText || '').trim().toLowerCase();
+const byText = () => {
+  if (!want) return null;
+  const all = Array.from(document.body.querySelectorAll('*')).filter((el) => (shown(el) || '').includes(want));
+  return all.find((el) => !all.some((o) => o !== el && el.contains(o))) || null;
+};
+const el = __ahFind(args.target) || byText();
+if (!el) return { ok: false, error: 'No element matches ' + JSON.stringify(args.target) };
+el.scrollIntoView({ block: 'center' });
+const box = el.getBoundingClientRect();
+const right = args.button === 'right';
+const at = { bubbles: true, cancelable: true, composed: true, view: window, button: right ? 2 : 1, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+const held = { ...at, buttons: right ? 2 : 4 };
+const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true };
+el.dispatchEvent(new PointerEvent('pointerdown', { ...held, ...pointer }));
+el.dispatchEvent(new MouseEvent('mousedown', { ...held, detail: 1 }));
+if (right) el.dispatchEvent(new PointerEvent('contextmenu', { ...held, ...pointer }));
+el.dispatchEvent(new PointerEvent('pointerup', { ...at, ...pointer }));
+el.dispatchEvent(new MouseEvent('mouseup', { ...at, detail: 1 }));
+el.dispatchEvent(new PointerEvent('auxclick', { ...at, ...pointer, detail: 1 }));
+return { ok: true, data: { ...__ahDescribe(el), button: args.button } };
+`;
+
+const FOCUS = `
+const el = __ahFind(args.target);
+if (!el) return { ok: false, error: 'No element matches ' + JSON.stringify(args.target) };
+el.scrollIntoView({ block: 'center' });
+el.focus();
+return { ok: true, data: __ahDescribe(el) };
+`;
+
+/** Electron input events for one key or chord; a string is what is wrong with it. */
+export function keyPressEvents(key: string): Array<Record<string, unknown>> | string {
+  const chord = parseKeyChord(key);
+  if (typeof chord === 'string') return chord;
+  const mods = chord.modifiers;
+  const def = mods.includes('Shift') ? shiftedKey(chord.key) : chord.key;
+  const events = toElectronInputEvents({
+    kind: 'key',
+    type: 'press',
+    key: def.key,
+    modifiers: {
+      alt: mods.includes('Alt'),
+      ctrl: mods.includes('Control'),
+      meta: mods.includes('Meta'),
+      shift: mods.includes('Shift'),
+    },
+  });
+  if (!events) return `Key ${JSON.stringify(key)} is not supported in this preview`;
+  // Enter submits a form or breaks a line on its character event, not on keydown.
+  if (def.key === 'Enter') events.splice(1, 0, { ...events[0], type: 'char' });
+  return events;
+}
 
 const TYPE = `
 const el = __ahFind(args.target);
@@ -349,7 +414,27 @@ export function createPreviewDriver(deps: PreviewDriverDeps) {
         url: url(),
       };
     }
-    const body = SCRIPTS[op];
+    if (op === 'press') {
+      const events = keyPressEvents(typeof args.key === 'string' ? args.key : '');
+      if (typeof events === 'string') return { ok: false, op, error: events, url: url() };
+      if (typeof args.target === 'string' && args.target.trim()) {
+        const focused = (await wc.executeJavaScript(script(FOCUS, args), true)) as {
+          ok?: boolean;
+          error?: string;
+        } | null;
+        if (focused?.ok !== true) {
+          return { ok: false, op, error: focused?.error || 'press failed', url: url() };
+        }
+      }
+      for (const ev of events) wc.sendInputEvent(ev);
+      await new Promise((res) => setTimeout(res, 300));
+      return { ok: true, op, data: { key: args.key }, url: url() };
+    }
+    const button = args.button ?? 'left';
+    if (op === 'click' && button !== 'left' && button !== 'right' && button !== 'middle') {
+      return { ok: false, op, error: 'button must be left, right or middle', url: url() };
+    }
+    const body = op === 'click' && button !== 'left' ? ALT_CLICK : SCRIPTS[op];
     if (!body) return { ok: false, op, error: `Unsupported op "${op}"`, url: url() };
     const scriptArgs =
       op === 'wait' ? { ...args, timeoutMs: Math.max(1000, opTimeoutMs - 2000) } : args;

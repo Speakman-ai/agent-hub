@@ -4,6 +4,7 @@ import {
   createPreviewDriver,
   handlePreviewOpMessage,
   isLoopbackPreviewOrigin,
+  keyPressEvents,
   type DriverWebContents,
   type DriverWindow,
 } from './preview-driver.js';
@@ -22,6 +23,7 @@ function fakeWindow() {
     }),
     getURL: () => url,
     executeJavaScript: vi.fn(async () => ({ ok: true, data: { tag: 'button' } })),
+    sendInputEvent: vi.fn(),
     capturePage: vi.fn(async () => ({
       toJPEG: () => Buffer.from('ABC'),
       isEmpty: () => false,
@@ -114,6 +116,57 @@ describe('preview driver', () => {
     expect(r).toMatchObject({ ok: true, op: 'click', url: 'http://localhost:5173/' });
     const code = vi.mocked(f.wc.executeJavaScript).mock.calls[0][0];
     expect(code).toContain('"target":"Save"');
+  });
+
+  it('right-clicks with a contextmenu event, not a left click', async () => {
+    const f = fakeWindow();
+    f.setUrl(`${ORIGIN}/`);
+    const driver = createPreviewDriver({ createWindow: () => f.win });
+    const args = { target: 'Card', button: 'right' };
+    const r = await driver.run({ sessionId: 's1', origin: ORIGIN, op: 'click', args });
+    expect(r.ok).toBe(true);
+    const code = vi.mocked(f.wc.executeJavaScript).mock.calls[0][0];
+    expect(code).toContain("'contextmenu'");
+    expect(code).not.toContain('el.click()');
+    const bad = await driver.run({
+      sessionId: 's1',
+      origin: ORIGIN,
+      op: 'click',
+      args: { target: 'Card', button: 'other' },
+    });
+    expect(bad.ok).toBe(false);
+  });
+
+  it('presses keys as window input, focusing the target first', async () => {
+    const f = fakeWindow();
+    f.setUrl(`${ORIGIN}/`);
+    const driver = createPreviewDriver({ createWindow: () => f.win });
+    const run = (args: Record<string, unknown>) =>
+      driver.run({ sessionId: 's1', origin: ORIGIN, op: 'press', args });
+    expect((await run({ key: 'Escape' })).ok).toBe(true);
+    expect(f.wc.executeJavaScript).not.toHaveBeenCalled();
+    expect(vi.mocked(f.wc.sendInputEvent).mock.calls.map(([e]) => e)).toMatchObject([
+      { type: 'keyDown', keyCode: 'Escape' },
+      { type: 'keyUp', keyCode: 'Escape' },
+    ]);
+
+    vi.mocked(f.wc.sendInputEvent).mockClear();
+    vi.mocked(f.wc.executeJavaScript).mockResolvedValueOnce({ ok: false, error: 'No element' });
+    expect(await run({ key: 'Enter', target: '#gone' })).toMatchObject({ error: 'No element' });
+    expect(await run({ key: 'Nope' })).toMatchObject({ ok: false });
+    expect(f.wc.sendInputEvent).not.toHaveBeenCalled();
+  });
+
+  it('sends a character event for Enter and the shifted character for Shift chords', () => {
+    const types = (key: string) =>
+      (keyPressEvents(key) as Array<Record<string, unknown>>).map((e) => e.type);
+    expect(types('Enter')).toEqual(['keyDown', 'char', 'keyUp']);
+    expect(types('Control+A')).toEqual(['keyDown', 'keyUp']);
+    expect(keyPressEvents('Shift+a')).toContainEqual({
+      type: 'char',
+      keyCode: 'A',
+      modifiers: ['shift'],
+    });
   });
 
   it('captures screenshots as JPEG base64', async () => {

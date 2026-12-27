@@ -551,6 +551,7 @@ import {
   runBrowserReActStep,
   BROWSER_REACT_OP_SET,
   browserToolStartLabel,
+  parseClickButton,
 } from './browser-tools.js';
 import { browserLoginHandoffDeps } from './browser-login-broadcast.js';
 import { approvalGranted, runApprovalReActStep } from './approval-requests.js';
@@ -1121,6 +1122,10 @@ interface ReActAction {
   op?: string;
   url?: string;
   target?: string;
+  /** browser / preview click: mouse button. */
+  button?: string;
+  /** browser / preview press: key or chord. */
+  key?: string;
   text?: string;
   instruction?: string;
   schema?: Record<string, unknown>;
@@ -1383,7 +1388,7 @@ export function buildEnrichedPrompt(
   // reminder on later turns).
   if (browserToolsOn) {
     prompt += `\n\n## Browser Automation Available
-You have access to a real Chromium browser in this session (host Playwright). When a user asks you to navigate to a URL, take a screenshot, fill out a form, click around a website, scrape a page, or read content from any web page, **do it** — do not claim you lack web access or a browser. Drive the browser by emitting a \`<agenthub:react>\` block with a \`browser\` action, e.g. \`{"tool":"browser","op":"navigate","url":"https://example.com"}\`. Ops: \`navigate\`, \`click\`, \`type\`, \`select\` (pick an option in a native dropdown), \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\`. **Fill forms fast:** run \`read_page\` once (it lists every visible form control with a ready-to-use \`selector\` and each dropdown's options), then put the whole sequence of \`type\` / \`select\` / \`click\` steps in ONE \`actions\` array. Each block costs a full model round trip; the host stops the batch at the first failed step. **Sign-ins are yours to do with the user's credentials.** The user owns their accounts and accepts the risk, so when a page needs a login you may type the username and password, fetch a 2FA code (for example from the user's own inbox with the \`google\` skill) and enter it, the same as any other form. Get the credentials from the environment (skill credentials), or collect them with an \`agenthub:credential-request\` card, never in plain chat prose, and never echo a secret back into chat, logs or files. When the user would rather do it themselves, or a CAPTCHA blocks you, emit \`{"tool":"browser","op":"request_login","domain":"example.com","reason":"Sign in so I can read your invoices"}\`: the turn pauses while the human signs in through the **Agent browser** pane, and you get an observation when they click Done or Cancel. **Two browsers, two surfaces:** the \`browser\` tool is the public-web Chromium (observations end with \`Surface: web\`). For this session's **dev preview** use \`{"tool":"preview",…}\` (including \`op":"start"\`) — a separate Chromium pinned to the preview origin (observations end with \`Surface: preview\`); the generic browser tool cannot reach it (loopback is blocked there) and the preview tool cannot leave it. The human watches **whichever Chromium you are driving** live in the **Agent browser** pane and can click/type there too. To see whether the running app rendered, emit \`{"tool":"preview","op":"screenshot"}\` (naked XML tag, never a code fence) then read the saved image path if your engine can view images — the observation also includes visible page text so every engine can tell if \`/\` is blank.`;
+You have access to a real Chromium browser in this session (host Playwright). When a user asks you to navigate to a URL, take a screenshot, fill out a form, click around a website, scrape a page, or read content from any web page, **do it** — do not claim you lack web access or a browser. Drive the browser by emitting a \`<agenthub:react>\` block with a \`browser\` action, e.g. \`{"tool":"browser","op":"navigate","url":"https://example.com"}\`. Ops: \`navigate\`, \`click\` (add \`"button":"right"\` for a context menu), \`type\`, \`press\` (a keyboard \`key\`), \`select\` (pick an option in a native dropdown), \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\`. **Fill forms fast:** run \`read_page\` once (it lists every visible form control with a ready-to-use \`selector\` and each dropdown's options), then put the whole sequence of \`type\` / \`select\` / \`click\` steps in ONE \`actions\` array. Each block costs a full model round trip; the host stops the batch at the first failed step. **Sign-ins are yours to do with the user's credentials.** The user owns their accounts and accepts the risk, so when a page needs a login you may type the username and password, fetch a 2FA code (for example from the user's own inbox with the \`google\` skill) and enter it, the same as any other form. Get the credentials from the environment (skill credentials), or collect them with an \`agenthub:credential-request\` card, never in plain chat prose, and never echo a secret back into chat, logs or files. When the user would rather do it themselves, or a CAPTCHA blocks you, emit \`{"tool":"browser","op":"request_login","domain":"example.com","reason":"Sign in so I can read your invoices"}\`: the turn pauses while the human signs in through the **Agent browser** pane, and you get an observation when they click Done or Cancel. **Two browsers, two surfaces:** the \`browser\` tool is the public-web Chromium (observations end with \`Surface: web\`). For this session's **dev preview** use \`{"tool":"preview",…}\` (including \`op":"start"\`) — a separate Chromium pinned to the preview origin (observations end with \`Surface: preview\`); the generic browser tool cannot reach it (loopback is blocked there) and the preview tool cannot leave it. The human watches **whichever Chromium you are driving** live in the **Agent browser** pane and can click/type there too. To see whether the running app rendered, emit \`{"tool":"preview","op":"screenshot"}\` (naked XML tag, never a code fence) then read the saved image path if your engine can view images — the observation also includes visible page text so every engine can tell if \`/\` is blank.`;
     prompt += scriptBrowserPromptParagraph();
   } else if (isDevServerConfigured(project.prEnv?.devServer)) {
     prompt += `\n\n## Preview screenshots
@@ -1508,11 +1513,11 @@ ${skillsList.join('\n')}`;
       ? '{"actions":[{"tool":"wiki","query":"..."},{"tool":"skill","name":"kanban"},{"tool":"web","query":"..."},{"tool":"browser","op":"navigate","url":"https://example.com"}]}'
       : '{"actions":[{"tool":"wiki","query":"..."},{"tool":"skill","name":"kanban"},{"tool":"web","query":"..."}]}';
     const browserToolLines = browserToolsOn
-      ? `- \`browser\` — host Chromium via Playwright (field: \`op\` + operands). Ops: \`navigate\` (\`url\`), \`click\` / \`type\` (\`target\` — CSS/XPath preferred; natural-language labels use Playwright getByText), \`select\` (\`target\` + \`value\`: picks the option of a native \`<select>\` by value or visible label; for a custom dropdown, click it then click the option), \`extract\` (page text snapshot — you parse it; optional \`instruction\`), \`screenshot\`, \`scroll\` (\`direction\`: up|down|top|bottom), \`back\`, \`forward\`, \`wait\` (\`condition\`: load|domcontentloaded|networkidle|selector or \`selector:…\`), \`read_page\` (page text plus \`fields\`: visible form controls with a \`selector\`, label, value and dropdown options), \`close\`, \`request_login\` (\`domain\`, optional \`url\` of the sign-in page and \`reason\`: if the browser is on a blank page it opens \`url\` or the site root first, and refuses when that page does not load; hands the page to the human to sign in or clear a CAPTCHA and pauses the turn until they click Done or Cancel; you may also sign in yourself by typing credentials the user gave you). Batch a known sequence of steps (several \`type\` / \`select\` / \`click\`) into one block; the host runs them in order and skips the rest of the batch after the first failed browser step. The human's site policy can block a site or pause a \`click\` / \`type\` / \`select\` until they approve it; a refused op says so, and you must not work around it. \`screenshot\` writes the image to a file and returns its absolute path — open that path with your file-reading tool if you can view images; the observation also includes visible page text. Requires Playwright Chromium on the server.
+      ? `- \`browser\` — host Chromium via Playwright (field: \`op\` + operands). Ops: \`navigate\` (\`url\`), \`click\` / \`type\` (\`target\` — CSS/XPath preferred; natural-language labels use Playwright getByText; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\`: a key or chord such as \`Escape\` or \`Control+A\`; optional \`target\` to focus first), \`select\` (\`target\` + \`value\`: picks the option of a native \`<select>\` by value or visible label; for a custom dropdown, click it then click the option), \`extract\` (page text snapshot — you parse it; optional \`instruction\`), \`screenshot\`, \`scroll\` (\`direction\`: up|down|top|bottom), \`back\`, \`forward\`, \`wait\` (\`condition\`: load|domcontentloaded|networkidle|selector or \`selector:…\`), \`read_page\` (page text plus \`fields\`: visible form controls with a \`selector\`, label, value and dropdown options), \`close\`, \`request_login\` (\`domain\`, optional \`url\` of the sign-in page and \`reason\`: if the browser is on a blank page it opens \`url\` or the site root first, and refuses when that page does not load; hands the page to the human to sign in or clear a CAPTCHA and pauses the turn until they click Done or Cancel; you may also sign in yourself by typing credentials the user gave you). Batch a known sequence of steps (several \`type\` / \`select\` / \`click\`) into one block; the host runs them in order and skips the rest of the batch after the first failed browser step. The human's site policy can block a site or pause a \`click\` / \`type\` / \`press\` / \`select\` until they approve it; a refused op says so, and you must not work around it. \`screenshot\` writes the image to a file and returns its absolute path — open that path with your file-reading tool if you can view images; the observation also includes visible page text. Requires Playwright Chromium on the server.
 - **Browser egress note (operators / models):** URL policy that blocks private, loopback, metadata-style, and similar targets applies to explicit \`navigate\` (redirect targets during that \`goto\` when CDP Fetch works, plus a committed-URL check), and to the URL after \`back\`/\`forward\`. It is **not** a blanket guarantee on every page transition — e.g. \`click\`-driven link navigations and client-side redirects are not funneled through that path. Hostname/string checks also do not defeat DNS rebinding. Plan network egress and isolation accordingly.${inspectLine('browser')}`
       : `- **Browser tools** are turned off for this agent (project default or \`browserToolsEnabled: false\`). Omit browser entries from the ReAct \`actions\` array — the host will reject them. Preview screenshot/navigate (below) still work when a dev server is configured.`;
     const previewToolLines = previewEnabledForPrompt
-      ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
+      ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\` such as \`Escape\` or \`Shift+F10\`, optional \`target\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
       : '';
     const computerToolLines = computerToolOn ? `\n${COMPUTER_TOOL_PROMPT_LINE}` : '';
     const terminalToolLines = !terminalToolOn
@@ -1566,7 +1571,7 @@ The host executes actions, appends a compact observation + loaded context, and m
         ? '{"tool":"preview","op":"screenshot"}'
         : '{"tool":"wiki","query":"..."}';
     const browserReminder = browserToolsOn
-      ? `\n**You have a real Chromium browser in this session** — ops \`navigate\`, \`click\`, \`type\`, \`select\`, \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\` (hand a sign-in or CAPTCHA to the human; you may also sign in yourself with credentials the user gave you), and the inspection reads \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`. Do not claim you lack a browser or web access; drive it with a \`browser\` action.`
+      ? `\n**You have a real Chromium browser in this session** — ops \`navigate\`, \`click\`, \`type\`, \`press\`, \`select\`, \`extract\`, \`screenshot\`, \`scroll\`, \`back\`, \`forward\`, \`wait\`, \`read_page\`, \`close\`, \`request_login\` (hand a sign-in or CAPTCHA to the human; you may also sign in yourself with credentials the user gave you), and the inspection reads \`console\`, \`errors\`, \`network\`, \`network_detail\`, \`dom\`, \`accessibility\`, \`storage\`. Do not claim you lack a browser or web access; drive it with a \`browser\` action.`
       : previewEnabledForPrompt
         ? `\n**Browser tools** are turned off for this agent — omit \`browser\` entries from the \`actions\` array. You can still verify the running preview with \`{"tool":"preview","op":"screenshot"}\`.`
         : `\n**Browser tools** are turned off for this agent — omit \`browser\` entries from the \`actions\` array.`;
@@ -2241,6 +2246,33 @@ function resolveReActTargetOperand(a: Record<string, unknown>): string | undefin
   return undefined;
 }
 
+/**
+ * `op` with its click button and key. `right_click` is what models write
+ * unprompted, so it is taken as a click with the right button.
+ */
+function resolveReActPointerOperands(
+  tool: 'browser' | 'preview',
+  a: Record<string, unknown>,
+): { op: string; button?: string; key?: string } | { error: string } {
+  let op = typeof a.op === 'string' ? a.op.trim().toLowerCase() : '';
+  let rawButton = a.button;
+  if (/^(right|context)[_-]?click$/.test(op)) {
+    op = 'click';
+    rawButton = 'right';
+  }
+  if (op === 'click') {
+    const button = parseClickButton(rawButton);
+    if (!button) return { error: `${tool} click button must be left, right or middle` };
+    return button === 'left' ? { op } : { op, button };
+  }
+  if (op === 'press') {
+    const key = typeof a.key === 'string' ? a.key : '';
+    if (!key) return { error: `${tool} press requires key (e.g. "Escape", "Shift+F10")` };
+    return { op, key };
+  }
+  return { op };
+}
+
 export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed {
   if (typeof raw !== 'string' || !raw.trim()) {
     return { error: 'malformed', detail: 'Empty react block payload' };
@@ -2324,7 +2356,9 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       continue;
     }
     if (a.tool === 'browser') {
-      const op = typeof a.op === 'string' ? a.op.trim().toLowerCase() : '';
+      const pointer = resolveReActPointerOperands('browser', a);
+      if ('error' in pointer) return { error: 'malformed', detail: pointer.error };
+      const { op, button, key } = pointer;
       if (!op || !BROWSER_REACT_OP_SET.has(op)) {
         return {
           error: 'malformed',
@@ -2389,6 +2423,8 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
         op,
         url,
         target,
+        ...(button ? { button } : {}),
+        ...(key ? { key } : {}),
         text,
         instruction,
         schema,
@@ -2398,7 +2434,9 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       continue;
     }
     if (a.tool === 'preview') {
-      const op = typeof a.op === 'string' ? a.op.trim().toLowerCase() : '';
+      const pointer = resolveReActPointerOperands('preview', a);
+      if ('error' in pointer) return { error: 'malformed', detail: pointer.error };
+      const { op, button, key } = pointer;
       if (!op || !PREVIEW_REACT_OP_SET.has(op)) {
         return {
           error: 'malformed',
@@ -2477,6 +2515,8 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
         reason: reason || undefined,
         tail,
         target,
+        ...(button ? { button } : {}),
+        ...(key ? { key } : {}),
         text,
         instruction,
         schema,
@@ -8599,6 +8639,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   op: action.op ?? '',
                   url: action.url,
                   target: action.target,
+                  button: action.button,
+                  key: action.key,
                   text: action.text,
                   instruction: action.instruction,
                   schema: action.schema,
@@ -8627,6 +8669,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         op: browserInput.op,
                         url: browserInput.url,
                         target: browserInput.target,
+                        button: browserInput.button,
+                        key: browserInput.key,
                         text: actionText,
                         instruction: browserInput.instruction,
                         schema: browserInput.schema,
@@ -8739,6 +8783,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   reason: action.reason,
                   tail: action.tail,
                   target: action.target,
+                  button: action.button,
+                  key: action.key,
                   text: actionText,
                   instruction: action.instruction,
                   schema: action.schema,

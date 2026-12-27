@@ -301,7 +301,7 @@ export function buildQaRunSeed(args: QaRunSeedArgs): string {
   const toolLine =
     routing.tool === 'preview'
       ? `Drive the target with the \`preview\` ReAct tool, because ${routing.reason}. The \`browser\` tool's egress policy refuses it. In this session the preview tool drives session \`${routing.previewSessionId}\`'s preview, which serves the target: use \`navigate\` with a route (the target is \`${routing.route}\`), never a full URL. You cannot start or stop that preview; if \`state\` says it is not running, mark the cases \`blocked\` and say the preview was down.`
-      : `Drive the target with the \`browser\` ReAct tool, because ${routing.reason} (\`navigate\`, \`click\`, \`type\`, \`screenshot\`, \`read_page\`).`;
+      : `Drive the target with the \`browser\` ReAct tool, because ${routing.reason} (\`navigate\`, \`click\`, \`type\`, \`press\`, \`screenshot\`, \`read_page\`).`;
   return [
     `[QA run #${run.iteration}] ${plan.title}`,
     '',

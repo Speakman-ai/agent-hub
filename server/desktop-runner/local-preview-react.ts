@@ -79,6 +79,7 @@ export const LOCAL_PREVIEW_DRIVE_OPS: ReadonlySet<string> = new Set([
   'navigate',
   'click',
   'type',
+  'press',
   'select',
   'scroll',
   'wait',
@@ -436,6 +437,8 @@ export async function runLocalPreviewReActStep(
   const args: Record<string, unknown> = {};
   if (input.route !== undefined) args.route = input.route;
   if (input.target !== undefined) args.target = input.target;
+  if (input.button !== undefined) args.button = input.button;
+  if (input.key !== undefined) args.key = input.key;
   if (input.text !== undefined) args.text = input.text;
   if (input.direction !== undefined) args.direction = input.direction;
   if (input.condition !== undefined) args.condition = input.condition;

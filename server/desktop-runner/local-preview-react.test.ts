@@ -71,6 +71,24 @@ describe('local preview tool', () => {
     expect(r.markdown).toContain('URL: http://localhost:5173/about');
   });
 
+  it('passes the click button and the pressed key to the desktop window', async () => {
+    const drive = vi.fn<LocalPreviewDriveFn>(async (req) => ({
+      ok: true,
+      op: req.op,
+      url: 'http://localhost:5173/',
+    }));
+    await runLocalPreviewReActStep(
+      's1',
+      { op: 'click', target: '#card', button: 'right' },
+      deps(snap(), drive),
+    );
+    await runLocalPreviewReActStep('s1', { op: 'press', key: 'Escape' }, deps(snap(), drive));
+    expect(drive.mock.calls.map(([req]) => [req.op, req.args])).toEqual([
+      ['click', { target: '#card', button: 'right' }],
+      ['press', { key: 'Escape' }],
+    ]);
+  });
+
   it('withholds content captured off the preview origin and reverts to the root', async () => {
     const drive = vi.fn<LocalPreviewDriveFn>(async (req) =>
       req.op === 'read_page'

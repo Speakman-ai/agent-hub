@@ -155,6 +155,19 @@ describe('decideBrowserDomainGate', () => {
     expect(decide('login.bank.com', 'type').decision).toBe('ask');
   });
 
+  it('a require rule on click or type also covers press', () => {
+    rule('shop.com', 'press', 'allow');
+    rule('shop.com', 'click', 'require');
+    rule('other.com', 'type', 'require');
+    for (const host of ['shop.com', 'other.com']) {
+      expect(decide(host, 'press')).toMatchObject({
+        decision: 'ask',
+        reason: 'require_rule',
+      });
+    }
+    expect(decide('free.com', 'press')).toMatchObject({ decision: 'allow' });
+  });
+
   it('block beats a require rule', () => {
     policy.setBrowserDomainPolicy(profileId, 'bank.com', 'block');
     rule('bank.com', 'click', 'require');
