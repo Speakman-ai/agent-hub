@@ -23,6 +23,8 @@ import { api } from '../utils/api';
     getCardReplay: vi.fn().mockResolvedValue(null),
     getEpicRunTarget: vi.fn(),
     setEpicRunTarget: vi.fn(),
+    startCardInEpic: vi.fn(),
+    getSession: vi.fn(),
   },
 }));
 
@@ -674,5 +676,83 @@ describe('SessionScopingModePane', () => {
         autonomousModel: 'gpt-5.4',
       }),
     );
+  });
+});
+
+describe('SessionScopingModePane ticket menu', () => {
+  const ticket = (id: string, over: Record<string, any> = {}) => ({
+    id,
+    title: `Ticket ${id}`,
+    epic_id: 'e1',
+    phase_id: 'ph1',
+    column_id: 'col-todo',
+    blockers: [],
+    ...over,
+  });
+  const renderPane = async (cards: any[], onNavigateToSession = vi.fn()) => {
+    const board = boardWith({ autonomous: 0 });
+    (api.getBoard as any).mockResolvedValue({
+      ...board,
+      columns: [...board.columns, { id: 'col-prog', name: 'In Progress', position: 2 }],
+      cards,
+    });
+    (api.getModelConfig as any).mockResolvedValue({});
+    (api.getEpicRunTarget as any).mockResolvedValue({
+      target: { kind: 'cloud' },
+      wait: null,
+      machines: [],
+      canSetMachine: true,
+    });
+    render(
+      <SessionScopingModePane
+        sessionId="s1"
+        projectId="p1"
+        linkedEpicId="e1"
+        onNavigateToSession={onNavigateToSession}
+      />,
+    );
+    await screen.findByText(cards[0].title);
+  };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it('starts one ticket on right-click without running the phase', async () => {
+    (api.startCardInEpic as any).mockResolvedValue({ sessionId: 's-9', agentId: 'a1' });
+    await renderPane([ticket('t1')]);
+    fireEvent.contextMenu(screen.getByTestId('phase-ticket-t1'));
+    fireEvent.click(screen.getByTestId('epic-ticket-start'));
+    await waitFor(() => expect(api.startCardInEpic).toHaveBeenCalledWith('p1', 't1', 's1'));
+    await waitFor(() => expect(api.getBoard).toHaveBeenCalledTimes(2));
+    expect(api.runPhase).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('epic-ticket-menu')).toBeNull();
+  });
+
+  it('shows why a start was refused', async () => {
+    (api.startCardInEpic as any).mockRejectedValue(new Error('No login for Claude'));
+    await renderPane([ticket('t1', { phase_id: null })]);
+    fireEvent.contextMenu(screen.getByText('Ticket t1'));
+    fireEvent.click(screen.getByTestId('epic-ticket-start'));
+    expect(await screen.findByText('No login for Claude')).toBeInTheDocument();
+  });
+
+  it('disables a blocked ticket and opens the session of a started one', async () => {
+    (api.getSession as any).mockResolvedValue({ agent_id: 'a1' });
+    const onNavigate = vi.fn();
+    await renderPane(
+      [
+        ticket('t1', { blockers: [{ id: 'x', done: false }] }),
+        ticket('t2', { column_id: 'col-prog', session_id: 's-2' }),
+      ],
+      onNavigate,
+    );
+    fireEvent.contextMenu(screen.getByTestId('phase-ticket-t1'));
+    expect(screen.getByTestId('epic-ticket-start')).toBeDisabled();
+    expect(screen.getByText('Blocked by another ticket')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId('epic-ticket-menu'), { key: 'Escape' });
+
+    fireEvent.contextMenu(screen.getByTestId('phase-ticket-t2'));
+    expect(screen.getByTestId('epic-ticket-start')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('epic-ticket-open-session'));
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('a1', 's-2'));
   });
 });

@@ -187,6 +187,7 @@ export default function SpawnedSessionsRail({
   epicId = null,
   epicMode = false,
   channelMode = false,
+  hideWhenEmpty = false,
 }: {
   parentSessionId: string;
   activeSessionId: string | null;
@@ -210,6 +211,8 @@ export default function SpawnedSessionsRail({
    * person, each worded by what it is doing; finished work is not listed.
    */
   channelMode?: boolean;
+  /** Show nothing until the chat has a session to list (an epic still being planned). */
+  hideWhenEmpty?: boolean;
   /** Archive the worker. Return false to keep the row when the request fails. */
   onDeleteSession?: (session: SpawnedSessionRow) => Promise<boolean | void> | boolean | void;
   /** Put an archived worker back on the rail. Return false when the request fails. */
@@ -221,6 +224,7 @@ export default function SpawnedSessionsRail({
   const [scoped, setScoped] = useState<ScopedSpawnedList>(() => emptyScope(parentSessionId));
   const current = scoped.parentId === parentSessionId ? scoped : emptyScope(parentSessionId);
   const { parent, sessions, archived } = current;
+  const hidden = hideWhenEmpty && sessions.length === 0 && archived.length === 0;
   const parentIdRef = useRef(parentSessionId);
   parentIdRef.current = parentSessionId;
   const activeSessionIdRef = useRef(activeSessionId);
@@ -260,7 +264,7 @@ export default function SpawnedSessionsRail({
   const boardFetchesRef = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
-    if (!projectId || !epicId || !open) return;
+    if (!projectId || !epicId || !open || hidden) return;
     let cancelled = false;
     let inFlight = false;
     let rerun = false;
@@ -302,7 +306,7 @@ export default function SpawnedSessionsRail({
       cancelled = true;
       window.removeEventListener('kanban_update', onUpdate);
     };
-  }, [projectId, epicId, open]);
+  }, [projectId, epicId, open, hidden]);
   const loadLaunch = () => {
     if (!parentSessionId || channelMode) return;
     setLaunchError(null);
@@ -502,6 +506,8 @@ export default function SpawnedSessionsRail({
   const ticketSummary = tickets
     ? `${tickets.todo.length} to do · ${tickets.progress.length} in progress · ${tickets.done.length} done`
     : null;
+
+  if (hidden) return null;
 
   const renderCard = (row: (typeof rows)[number]) => {
     const { session, sessionState, attention, statusLabel, otherAgent } = row;

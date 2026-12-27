@@ -98,7 +98,16 @@ function stuckBlockerHint(stuck: any): string {
  * PointerSensor's distance activation (see PhaseFlowchartView) keeps a plain
  * click falling through to `onOpenCard` instead of starting a drag.
  */
-function DraggableTicket({ ticket, col, blocked, stuck, draggable, moving, onOpenCard }: any) {
+function DraggableTicket({
+  ticket,
+  col,
+  blocked,
+  stuck,
+  draggable,
+  moving,
+  onOpenCard,
+  onTicketMenu,
+}: any) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: ticket.id,
     data: { ticketId: ticket.id, phaseId: ticket.phase_id ?? null, ticket, col, blocked },
@@ -113,6 +122,7 @@ function DraggableTicket({ ticket, col, blocked, stuck, draggable, moving, onOpe
       <button
         type="button"
         onClick={() => onOpenCard?.(ticket)}
+        onContextMenu={onTicketMenu ? (e: any) => onTicketMenu(e, ticket) : undefined}
         className={`w-full text-left rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 hover:bg-white/[0.05] hover:border-white/[0.12] transition-colors ${
           draggable ? 'cursor-grab active:cursor-grabbing touch-none' : 'cursor-pointer'
         }`}
@@ -163,6 +173,7 @@ function PhaseColumn({
   onRunPhase,
   onStopPhase,
   onOpenCard,
+  onTicketMenu,
   onMoveLeft,
   onMoveRight,
   running,
@@ -414,6 +425,7 @@ function PhaseColumn({
                 draggable={ticketsDraggable}
                 moving={movingTicketId === ticket.id}
                 onOpenCard={onOpenCard}
+                onTicketMenu={onTicketMenu}
               />
             );
           })
@@ -478,6 +490,7 @@ export default function PhaseFlowchartView({
   onReorderPhases,
   phaseStoppingId,
   onOpenCard,
+  onTicketMenu,
   onMoveTicketToPhase,
   movingTicketId,
   modelConfig,
@@ -578,6 +591,7 @@ export default function PhaseFlowchartView({
               onRunPhase={onRunPhase}
               onStopPhase={onStopPhase}
               onOpenCard={onOpenCard}
+              onTicketMenu={onTicketMenu}
               onMoveLeft={onReorderPhases && index > 0 ? () => movePhase(index, -1) : undefined}
               onMoveRight={
                 onReorderPhases && index < phases.length - 1 ? () => movePhase(index, 1) : undefined

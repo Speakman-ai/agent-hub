@@ -9,6 +9,7 @@ const { act } = TestRenderer;
 const ctl = vi.hoisted(() => ({
   onMessage: null as null | ((data: any) => void),
   getProjectBoard: vi.fn(),
+  startCardInEpic: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -65,12 +66,14 @@ vi.mock('../utils/uploadAttachments', () => ({ uploadAttachments: vi.fn() }));
 vi.mock('../utils/api', () => ({
   api: {
     getProjectBoard: ctl.getProjectBoard,
+    startCardInEpic: ctl.startCardInEpic,
     getModelConfig: vi.fn().mockResolvedValue({}),
     getSecurityFindings: vi.fn().mockResolvedValue({}),
     getProjectPulls: vi.fn().mockResolvedValue({ pulls: [] }),
   },
 }));
 
+const { Alert } = await import('react-native');
 const { AppProvider } = await import('../context/AppContext');
 const { default: EpicDetailScreen } = await import('./EpicDetailScreen');
 
@@ -156,5 +159,46 @@ describe('mobile scope content refresh', () => {
     expect(ctl.getProjectBoard).toHaveBeenLastCalledWith('proj-1', { limit: 'all' });
     expect(navigation.navigate).not.toHaveBeenCalled();
     expect(navigation.goBack).not.toHaveBeenCalled();
+  });
+
+  it('starts one ticket from its long-press menu', async () => {
+    ctl.startCardInEpic.mockResolvedValue({ sessionId: 's-1', agentId: 'a-1' });
+    ctl.getProjectBoard.mockResolvedValue({
+      ...initialBoard,
+      columns: [{ id: 'todo', name: 'To Do' }],
+      cards: [
+        { id: 't-1', title: 'Ready', epic_id: 'e-1', phase_id: 'phase-1', column_id: 'todo' },
+        {
+          id: 't-2',
+          title: 'Waiting',
+          epic_id: 'e-1',
+          phase_id: 'phase-1',
+          column_id: 'todo',
+          blockers: [{ id: 't-1', done: false }],
+        },
+      ],
+    });
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <AppProvider>
+          <EpicDetailScreen
+            route={{ params: { projectId: 'proj-1', epicId: 'e-1' } }}
+            navigation={navigation}
+          />
+        </AppProvider>,
+      );
+    });
+    const longPress = (id: string) => {
+      renderer.root.findByProps({ testID: `phase-ticket-${id}` }).props.onLongPress();
+      return vi.mocked(Alert.alert).mock.lastCall!;
+    };
+    expect(longPress('t-2')[2]!.map((b) => b.text)).toEqual(['Open ticket', 'Cancel']);
+
+    const start = longPress('t-1')[2]!.find((b) => b.text === 'Start session')!;
+    await act(async () => {
+      start.onPress!();
+    });
+    expect(ctl.startCardInEpic).toHaveBeenCalledWith('proj-1', 't-1');
+    expect(ctl.getProjectBoard).toHaveBeenCalledTimes(2);
   });
 });

@@ -342,6 +342,12 @@ the model cannot.
 - **Humans moving cards into In Progress or Review**, card creation and deletion, moving cards
   between phases or epics, editing blockers, reordering phases, and turning the epic's
   autonomy on or off. The board is fixed at the bounds above.
+- **A person starting one card from the epic** (`startedByPerson`, the ticket menu's Start
+  session). It uses the same claim transaction, live-worker check, blocker gate and guarded
+  rollback, but on purpose skips the caps, phase order and open-spec gate, and runs while
+  nothing is dispatching. Its card counts as in flight, so automatic claims wait for it, but
+  such starts can take a scope past its cap. `InFlightWithinCap`, `PhaseOrder` and
+  `NoBuildDispatchWithOpenSpec` are promises about automatic dispatch only.
 - **Column names.** Columns are the five default lanes. The code matches Done and Cancelled
   by substring, so renamed columns are out of scope. A Cancelled blocker never resolves (the
   code treats only Done as resolving), which the model keeps.

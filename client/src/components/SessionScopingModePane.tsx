@@ -8,6 +8,7 @@ import {
   phaseFormToUpdateBody,
 } from '../utils/epics';
 import EpicScopeWorkbench from './epic-scope/EpicScopeWorkbench';
+import { useEpicTicketStart } from '../hooks/useEpicTicketStart';
 import { ticketsForEpic } from '../utils/epicScopeStats';
 import { useResizablePaneWidth } from '../hooks/useResizablePaneWidth';
 import EpicPlanningToggle from './EpicPlanningToggle';
@@ -126,6 +127,14 @@ export default function SessionScopingModePane({
     setBoard({ ...data, __projectId: projectId, __token: reloadTokenRef.current });
     return data?.cards;
   }, [projectId]);
+
+  const ticketStart = useEpicTicketStart({
+    projectId,
+    sessionId,
+    onChanged: fetchBoard,
+    onError: setPhaseRunError,
+    onNavigateToSession,
+  });
 
   const cardDetail = useKanbanCardDetail({
     projectId,
@@ -528,6 +537,9 @@ export default function SessionScopingModePane({
             onDecideForMe={handleDecideForMe}
             specSavingId={specSavingId}
             onOpenCard={cardDetail.openDetail}
+            onStartTicket={ticketStart.startTicket}
+            startingTicketId={ticketStart.startingTicketId}
+            onOpenTicketSession={ticketStart.openTicketSession}
             onPausePlanning={handlePausePlanning}
             pausingPlanning={pausingPlanning}
             showManageTab={false}

@@ -2678,6 +2678,12 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
+  /** Start one To Do ticket's session in its epic, whether or not the epic is running. */
+  startCardInEpic: (projectId: string, cardId: string) =>
+    fetchJSON(`/projects/${projectId}/board/cards/${cardId}/start-in-epic`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   // Clear a card's assignee and detach any linked session. Mirrors the web
   // client's `api.unassignCard`.
   unassignCard: (projectId: any, cardId: any) =>

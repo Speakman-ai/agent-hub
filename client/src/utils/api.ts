@@ -4781,6 +4781,15 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
+  /** Start one To Do ticket's session in its epic, whether or not the epic is running. */
+  startCardInEpic: (projectId: string, cardId: string, fromSessionId?: string) =>
+    fetchJSON<{ sessionId: string; agentId: string; name: string; mode: string }>(
+      `/projects/${projectId}/board/cards/${cardId}/start-in-epic`,
+      {
+        method: 'POST',
+        body: JSON.stringify(fromSessionId ? { fromSessionId } : {}),
+      },
+    ),
   unassignCard: (projectId: any, cardId: any) =>
     fetchJSON(`/projects/${projectId}/board/cards/${cardId}/unassign`, {
       method: 'POST',

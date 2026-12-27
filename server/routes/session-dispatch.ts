@@ -1,4 +1,8 @@
-import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
+import {
+  desktopCallerUserId,
+  isAgentCredentialRequest,
+  type AuthenticatedRequest,
+} from '../auth.js';
 /**
  * POST /api/projects/:projectId/sessions/dispatch — start a chat session on a
  * project agent and send it a first prompt, without opening it in a client.
@@ -12,7 +16,8 @@ import { localSessionFolderRefusal } from '../local-session-folder.js';
 import { createHash, randomUUID } from 'crypto';
 import { Router, type Request, type Response } from 'express';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
-import type { Project, RouteDeps, SessionRow } from '../types.js';
+import type { KanbanCardRow, KanbanEpicRow, Project, RouteDeps, SessionRow } from '../types.js';
+import { orchestrateRailParentId } from '../../shared/utils/orchestrateRail.js';
 import { canViewProject } from '../project-visibility.js';
 import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
 import { resolveGoogleConnectionUserId } from '../google-connection-user.js';
@@ -159,6 +164,83 @@ registerPath({
   },
 });
 
+const StartInEpicRequestSchema = z
+  .object({
+    fromSessionId: z.string().trim().min(1).max(200).optional().openapi({
+      description:
+        "The Epic mode session the card was started from. The new session shows on its session rail when the caller owns it and it is linked to the card's epic; otherwise on the caller's own session for that epic, if any.",
+    }),
+  })
+  .openapi('StartInEpicRequest');
+
+/**
+ * The epic session a card started by hand shows under: the one it was started
+ * from, else the epic's manager, else the latest one planning it. Only a live
+ * session of the same user that shows its own workers counts; under any other
+ * the new session would be hidden.
+ */
+function epicSessionForStart(
+  stmts: Pick<RouteDeps['stmts'], 'getSession' | 'getLatestEpicPlanningSession'>,
+  epic: KanbanEpicRow,
+  ownerUserId: string,
+  fromSessionId: string | undefined,
+): string | null {
+  const byId = (id: string | null | undefined) =>
+    id ? (stmts.getSession.get(id) as SessionRow | undefined) : undefined;
+  const candidates = [
+    byId(fromSessionId),
+    byId(epic.manager_session_id),
+    stmts.getLatestEpicPlanningSession.get(epic.id) as SessionRow | undefined,
+  ];
+  const match = candidates.find(
+    (session) =>
+      session &&
+      !session.deleted_at &&
+      session.owner_user_id === ownerUserId &&
+      (session.linked_epic_id === epic.id || session.id === epic.manager_session_id) &&
+      orchestrateRailParentId(session) === session.id,
+  );
+  return match?.id ?? null;
+}
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/board/cards/{cardId}/start-in-epic',
+  tags: ['Board'],
+  summary: "Start one epic card's worker session",
+  description:
+    "Starts a session for one To Do card on an epic, owned by the caller, with the epic's target branch, run target, phase model and Finalize level. The epic does not have to be running, and its ticket caps, phase order, holds and open spec decisions do not apply. Moves the card to In Progress. Only a person may call it.",
+  request: {
+    params: z.object({ projectId: z.string(), cardId: z.string() }),
+    body: { content: { 'application/json': { schema: StartInEpicRequestSchema } } },
+  },
+  responses: {
+    201: {
+      description: 'Session created and first turn started.',
+      content: {
+        'application/json': {
+          schema: z.object({
+            sessionId: z.string(),
+            agentId: z.string(),
+            name: z.string(),
+            mode: z.string(),
+          }),
+        },
+      },
+    },
+    400: { description: 'Invalid body.', content: errorContent },
+    401: { description: 'No user identity to own the session.', content: errorContent },
+    403: { description: 'An agent made the request (`person_required`).', content: errorContent },
+    404: { description: 'Project, card or epic not found.', content: errorContent },
+    409: {
+      description:
+        'The card cannot start: not in To Do, blocked, or already being worked on (`epic_card_ineligible`), the epic machine cannot take it (`epic_card_machine_wait`), the caller has no login for the engine (`epic_card_no_account_credentials`), no agent takes epic cards (`epic_card_no_agent`), the project moved to its Hub (`project_transfer_locked`), or it has no folder on this computer yet (`project_folder_required`).',
+      content: errorContent,
+    },
+    503: { description: 'Epic worker starts are not ready.', content: errorContent },
+  },
+});
+
 interface DispatchKeyRow {
   request_hash: string;
   session_id: string | null;
@@ -237,6 +319,91 @@ export default function createSessionDispatchRoutes(
     });
     res.status(outcome.status).json(outcome.body);
   });
+
+  router.post(
+    '/api/projects/:projectId/board/cards/:cardId/start-in-epic',
+    (req: Request, res: Response) => {
+      const project = deps.findProject(String(req.params.projectId));
+      if (
+        !project ||
+        isInternalSystemProject(project) ||
+        !canViewProject(project, resolveVisibilityCaller(req))
+      ) {
+        res.status(404).json({ error: 'Project not found', code: 'project_not_found' });
+        return;
+      }
+      const parsed = StartInEpicRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid request',
+          code: 'invalid_request',
+        });
+        return;
+      }
+      // Agents start epic workers through the manager's forward cards, which
+      // hold them to the epic's caps and order.
+      if (isAgentCredentialRequest(req)) {
+        res.status(403).json({
+          error: 'Only a person can start an epic card this way',
+          code: 'person_required',
+        });
+        return;
+      }
+      const ownerUserId = resolveGoogleConnectionUserId(req);
+      if (!ownerUserId) {
+        res.status(401).json({
+          error: 'A user identity is required to own the session',
+          code: 'authentication_required',
+        });
+        return;
+      }
+      if (getLinkTransfer(project.id)?.phase === 'archived') {
+        res.status(409).json({
+          error:
+            'This project moved to its Hub, so its board is read-only on this computer. Start this card from the Hub.',
+          code: 'project_transfer_locked',
+        });
+        return;
+      }
+      const folderRefusal = localSessionFolderRefusal(project);
+      if (folderRefusal) {
+        res.status(409).json(folderRefusal);
+        return;
+      }
+      const start = getEpicWorkerStarter();
+      if (!start) {
+        res.status(503).json({ error: 'Epic worker starts are not available', code: 'not_ready' });
+        return;
+      }
+      const cardId = String(req.params.cardId);
+      const card = deps.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
+      const epic = card?.epic_id
+        ? (deps.stmts.getKanbanEpic.get(card.epic_id) as KanbanEpicRow | undefined)
+        : undefined;
+      const started = start({
+        projectId: project.id,
+        cardId,
+        ownerUserId,
+        parentSessionId: epic
+          ? epicSessionForStart(deps.stmts, epic, ownerUserId, parsed.data.fromSessionId)
+          : null,
+        startedByPerson: true,
+      });
+      if (started.status === 'refused') {
+        res.status(started.code === 'not_found' ? 404 : 409).json({
+          error: started.error,
+          code: `epic_card_${started.code}`,
+        });
+        return;
+      }
+      res.status(201).json({
+        sessionId: started.sessionId,
+        agentId: started.agentId,
+        name: started.name,
+        mode: started.mode,
+      });
+    },
+  );
 
   return router;
 }

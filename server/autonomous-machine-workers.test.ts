@@ -32,6 +32,16 @@ vi.mock('./session-ownership.js', async (importOriginal) => {
     ),
   };
 });
+const creds = vi.hoisted(() => ({ missing: false }));
+vi.mock('./per-user-cli-spawn.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./per-user-cli-spawn.js')>();
+  return {
+    ...real,
+    assertEngineCredsOrThrow: (engine: string, userId: string | null) => {
+      if (creds.missing) throw new real.EngineAuthRequiredError(engine as never, userId);
+    },
+  };
+});
 vi.mock('./replays/replay-context-loader.js', () => ({
   loadCardReplayContext: vi.fn(async () => null),
 }));
@@ -107,6 +117,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  creds.missing = false;
   chats = [];
   prepared = [];
   offered = [];
@@ -586,5 +597,136 @@ describe('epic workers on the starter’s machine', () => {
     const left = start(board, cardId);
     expect(left).toMatchObject({ status: 'refused', code: 'machine_wait' });
     if (left.status === 'refused') expect(left.error).toMatch(/no longer a member/);
+  });
+});
+
+describe('a person starting one epic card', () => {
+  const pause = (epicId: string) =>
+    db
+      .getDb()
+      .prepare('UPDATE kanban_epics SET autonomous = 0, autonomous_enabled_by = NULL WHERE id = ?')
+      .run(epicId);
+  const startByPerson = (board: Board, cardId: string, ownerUserId = 'alice') =>
+    autonomous.spawnEpicWorkerForCard({
+      projectId: board.project.id,
+      cardId,
+      ownerUserId,
+      startedByPerson: true,
+    });
+
+  it('starts the card while the epic is not running, and leaves the epic off', async () => {
+    const board = buildBoard();
+    const epicId = addEpic(board, { startedBy: 'alice' });
+    pause(epicId);
+    const cardId = addCard(board, epicId);
+    expect(start(board, cardId)).toMatchObject({ status: 'refused', code: 'paused' });
+
+    const started = startByPerson(board, cardId);
+    expect(started.status).toBe('started');
+    if (started.status !== 'started') return;
+    await flush();
+    expect(card(cardId)).toMatchObject({
+      column_id: board.cols['In Progress'],
+      session_id: started.sessionId,
+    });
+    expect(session(started.sessionId)).toMatchObject({
+      linked_epic_id: epicId,
+      owner_user_id: 'alice',
+    });
+    expect(epicRow(epicId).autonomous).toBe(0);
+    expect(chats.find((m) => m.sessionId === started.sessionId)?.content).toContain(
+      'assigned this task from its epic',
+    );
+  });
+
+  it('uses the phase settings when the epic runs but the phase does not', () => {
+    const board = buildBoard();
+    const epicId = addEpic(board, { startedBy: 'alice' });
+    db.getDb().prepare('UPDATE kanban_epics SET autonomous_send_it = 1 WHERE id = ?').run(epicId);
+    const phaseId = uuidv4();
+    db.getDb()
+      .prepare(
+        `INSERT INTO kanban_phases (id, epic_id, board_id, name, position, autonomous_send_it)
+         VALUES (?, ?, ?, 'P1', 0, 0)`,
+      )
+      .run(phaseId, epicId, board.boardId);
+    const cards = ['By hand', 'By the epic'].map((title) => {
+      const id = addCard(board, epicId, title);
+      db.getStmts().updateKanbanCardPhase.run(phaseId, id);
+      return id;
+    });
+    const byHand = startByPerson(board, cards[0]);
+    expect(byHand.status).toBe('started');
+    if (byHand.status === 'started') expect(byHand.mode).not.toBe('merge');
+    expect(start(board, cards[1])).toMatchObject({ status: 'started', mode: 'merge' });
+  });
+
+  it('uses the settings of the card phase and ignores the epic cap and phase order', () => {
+    const board = buildBoard();
+    const stmts = db.getStmts();
+    const epicId = addEpic(board, { startedBy: 'alice', cap: 1 });
+    const phaseIds = [uuidv4(), uuidv4()];
+    phaseIds.forEach((id, i) =>
+      db
+        .getDb()
+        .prepare(
+          `INSERT INTO kanban_phases (id, epic_id, board_id, name, position, autonomous_send_it)
+           VALUES (?, ?, ?, ?, ?, 1)`,
+        )
+        .run(id, epicId, board.boardId, `P${i + 1}`, i),
+    );
+    const first = addCard(board, epicId, 'First');
+    const later = addCard(board, epicId, 'Later');
+    stmts.updateKanbanCardPhase.run(phaseIds[0], first);
+    stmts.updateKanbanCardPhase.run(phaseIds[1], later);
+    pause(epicId);
+    expect(startByPerson(board, first)).toMatchObject({ status: 'started', mode: 'merge' });
+    expect(startByPerson(board, later)).toMatchObject({ status: 'started', mode: 'merge' });
+  });
+
+  it('refuses a blocked card, a card out of To Do, and a missing engine login', () => {
+    const board = buildBoard();
+    const epicId = addEpic(board, { startedBy: 'alice' });
+    pause(epicId);
+    const blocker = addCard(board, epicId, 'Blocker');
+    const blocked = addCard(board, epicId, 'Blocked');
+    db.getDb()
+      .prepare('INSERT INTO kanban_card_blockers (card_id, blocked_by_card_id) VALUES (?, ?)')
+      .run(blocked, blocker);
+    expect(startByPerson(board, blocked)).toMatchObject({ status: 'refused', code: 'ineligible' });
+
+    creds.missing = true;
+    expect(startByPerson(board, blocker)).toMatchObject({
+      status: 'refused',
+      code: 'no_account_credentials',
+    });
+    expect(card(blocker).column_id).toBe(board.cols['To Do']);
+
+    creds.missing = false;
+    expect(startByPerson(board, blocker).status).toBe('started');
+    expect(startByPerson(board, blocker)).toMatchObject({ status: 'refused', code: 'ineligible' });
+  });
+
+  it('runs on the epic machine for its owner though nobody started the epic', async () => {
+    const board = buildBoard();
+    const epicId = addEpic(board, {
+      startedBy: 'alice',
+      target: { userId: 'alice', machineId: 'mac-person' },
+    });
+    pause(epicId);
+    const cardId = addCard(board, epicId);
+    expect(startByPerson(board, cardId)).toMatchObject({ status: 'refused', code: 'machine_wait' });
+    // Nothing is queued, so nothing is shown as waiting.
+    expect(card(cardId).machine_wait ?? null).toBeNull();
+
+    connect(board, { machineId: 'mac-person' });
+    const started = startByPerson(board, cardId);
+    expect(started.status).toBe('started');
+    if (started.status !== 'started') return;
+    await flush();
+    expect(session(started.sessionId).runner_machine_id).toBe('mac-person');
+    expect(chats.find((m) => m.sessionId === started.sessionId)?._desktopTurnSource).toMatchObject({
+      actingForUserId: 'alice',
+    });
   });
 });

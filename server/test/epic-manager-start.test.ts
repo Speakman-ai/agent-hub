@@ -407,13 +407,13 @@ describe('starting the epic manager', () => {
       ).p;
 
     await request.post(url).send({ sessionId, planning: true }).expect(200);
-    expect(parentOf()).toBeNull();
+    expect(parentOf()).toBe(sessionId);
 
     await request.post(url).send({ sessionId, planning: false }).expect(200);
     expect(parentOf()).toBe(sessionId);
   });
 
-  it('detaches workers when an Orchestrate parent moves to scoping with no planning flag', async () => {
+  it('keeps workers while planning unless the parent is itself a worker, and frees them when it leaves Epic mode', async () => {
     const { agentId } = await projectWithDev();
     const parent = (await createSession({ agentId, name: 'Parent' })).id as string;
     const worker = (await createSession({ agentId, name: 'Worker' })).id as string;
@@ -423,12 +423,29 @@ describe('starting the epic manager', () => {
     ).run(parent);
     db.prepare('UPDATE sessions SET spawned_from_session_id = ? WHERE id = ?').run(parent, worker);
 
-    db.prepare("UPDATE sessions SET session_mode = 'scoping' WHERE id = ?").run(parent);
+    const setMode = (mode: string) =>
+      db.prepare('UPDATE sessions SET session_mode = ? WHERE id = ?').run(mode, parent);
+    const setParent = (id: string, parentId: string) =>
+      db.prepare('UPDATE sessions SET spawned_from_session_id = ? WHERE id = ?').run(parentId, id);
+    const parentOfWorker = () =>
+      (
+        db
+          .prepare('SELECT spawned_from_session_id AS p FROM sessions WHERE id = ?')
+          .get(worker) as { p: string | null }
+      ).p;
 
-    const row = db
-      .prepare('SELECT spawned_from_session_id AS p FROM sessions WHERE id = ?')
-      .get(worker) as { p: string | null };
-    expect(row.p).toBeNull();
+    setMode('scoping');
+    expect(parentOfWorker()).toBe(parent);
+    setMode('chat');
+    expect(parentOfWorker()).toBeNull();
+
+    // While planning, a nested chat shows its own parent's list, not its workers.
+    const top = (await createSession({ agentId, name: 'Top' })).id as string;
+    setMode('orchestrate');
+    setParent(worker, parent);
+    setParent(parent, top);
+    setMode('scoping');
+    expect(parentOfWorker()).toBeNull();
   });
 
   it("makes the owner's session on their machine the epic's manager", async () => {

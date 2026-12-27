@@ -26,14 +26,24 @@ describe('orchestrateRailParentId', () => {
     expect(orchestrateRailParentId({ id: 'p', session_mode: 'scoping', epic_planning: 0 })).toBe(
       'p',
     );
+  });
+
+  it('keeps tickets a person started on the rail while planning, without auto start', () => {
+    for (const epic_planning of [1, null, undefined]) {
+      const session = { id: 'p', session_mode: 'scoping', epic_planning };
+      expect(orchestrateRailParentId(session)).toBe('p');
+      expect(sessionHostsSpawnedWorkers(session)).toBe(false);
+    }
     expect(
-      orchestrateRailParentId({ id: 'p', session_mode: 'scoping', epic_planning: 1 }),
+      orchestrateRailParentId({ id: 's', session_mode: 'scoping', spike_card_id: 'c' }),
     ).toBeNull();
-    // Null or missing means planning is still on: no self-hosted rail.
     expect(
-      orchestrateRailParentId({ id: 'p', session_mode: 'scoping', epic_planning: null }),
-    ).toBeNull();
-    expect(orchestrateRailParentId({ id: 'p', session_mode: 'scoping' })).toBeNull();
+      orchestrateRailParentId({
+        id: 's',
+        session_mode: 'scoping',
+        spawned_from_session_id: 'p',
+      }),
+    ).toBe('p');
     expect(
       sessionHostsSpawnedWorkers({ id: 'p', session_mode: 'scoping', epic_planning: null }),
     ).toBe(false);

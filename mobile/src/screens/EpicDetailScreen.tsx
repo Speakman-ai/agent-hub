@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   Switch,
 } from 'react-native';
+import { ticketStartBlock } from '@shared/utils/epicTicketStart';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { useApp } from '../context/AppContext';
@@ -311,6 +312,7 @@ export function PhaseCard({
   onStop,
   onAddTicket,
   onOpenCard,
+  onTicketMenu,
 }: any) {
   const [ticketTitle, setTicketTitle] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -491,6 +493,7 @@ export function PhaseCard({
                 key={t.id}
                 style={styles.ticketRow}
                 onPress={() => onOpenCard?.(t)}
+                onLongPress={onTicketMenu ? () => onTicketMenu(t) : undefined}
                 testID={`phase-ticket-${t.id}`}
               >
                 <Text style={styles.ticketTitle} numberOfLines={1}>
@@ -563,6 +566,7 @@ export default function EpicDetailScreen({ route, navigation }: any) {
   const [newSpec, setNewSpec] = useState({ tag: '', title: '' });
   const [savingSpec, setSavingSpec] = useState(false);
   const [pausingPlanning, setPausingPlanning] = useState(false);
+  const startingTicketRef = useRef(false);
 
   const loadBoard = useCallback(async () => {
     try {
@@ -813,6 +817,57 @@ export default function EpicDetailScreen({ route, navigation }: any) {
     [navigation, projectId, project, epicId],
   );
 
+  const startTicket = useCallback(
+    async (ticket: any) => {
+      if (startingTicketRef.current) return;
+      startingTicketRef.current = true;
+      try {
+        await api.startCardInEpic(projectId, ticket.id);
+        await loadBoard();
+      } catch (err: any) {
+        Alert.alert('Could not start session', err?.message || 'Failed to start session');
+      } finally {
+        startingTicketRef.current = false;
+      }
+    },
+    [projectId, loadBoard],
+  );
+
+  const openTicketSession = useCallback(
+    async (ticket: any) => {
+      try {
+        const session: any = await api.getSession(ticket.session_id);
+        if (!session?.agent_id) return;
+        setActiveAgentId(session.agent_id);
+        setActiveSessionId(ticket.session_id);
+        navigation?.navigate('Chat');
+      } catch (err: any) {
+        Alert.alert('Error', err?.message || 'Failed to open session');
+      }
+    },
+    [navigation, setActiveAgentId, setActiveSessionId],
+  );
+
+  const openTicketMenu = useCallback(
+    (ticket: any) => {
+      const column = columns.find((c: any) => c.id === ticket.column_id)?.name || 'To Do';
+      const block = ticketStartBlock(ticket, column);
+      // Android shows at most three buttons, so a ticket offers either its
+      // start or its session.
+      const primary = !block
+        ? { text: 'Start session', onPress: () => void startTicket(ticket) }
+        : ticket.session_id
+          ? { text: 'Open session', onPress: () => void openTicketSession(ticket) }
+          : null;
+      Alert.alert(ticket.title, block ?? undefined, [
+        ...(primary ? [primary] : []),
+        { text: 'Open ticket', onPress: () => openCard(ticket) },
+        { text: 'Cancel', style: 'cancel' as const },
+      ]);
+    },
+    [columns, startTicket, openTicketSession, openCard],
+  );
+
   // Jump from a spec decision to its linked spike card on the board.
   const openSpecCard = useCallback(
     (specItem: any) => {
@@ -990,9 +1045,15 @@ export default function EpicDetailScreen({ route, navigation }: any) {
               <Text style={styles.unassignedTitle}>Unassigned tickets</Text>
               {unassignedTickets.map((t: any) => (
                 <View key={t.id} style={styles.unassignedRow}>
-                  <Text style={styles.ticketTitle} numberOfLines={1}>
-                    {t.title}
-                  </Text>
+                  <TouchableOpacity
+                    onPress={() => openCard(t)}
+                    onLongPress={() => openTicketMenu(t)}
+                    testID={`unassigned-ticket-${t.id}`}
+                  >
+                    <Text style={styles.ticketTitle} numberOfLines={1}>
+                      {t.title}
+                    </Text>
+                  </TouchableOpacity>
                   {phases.length > 0 ? (
                     <ScrollView
                       horizontal
@@ -1038,6 +1099,7 @@ export default function EpicDetailScreen({ route, navigation }: any) {
                 onStop={handleStopPhase}
                 onAddTicket={handleAddTicket}
                 onOpenCard={openCard}
+                onTicketMenu={openTicketMenu}
               />
             ))
           )}

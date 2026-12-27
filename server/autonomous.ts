@@ -33,6 +33,7 @@ import {
 import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
 import { queueEpicCardNext } from './epic-card-queue.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
+import { assertEngineCredsOrThrow, EngineAuthRequiredError } from './per-user-cli-spawn.js';
 import { hasHoldLabel } from './epic-manager-events.js';
 import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
 import {
@@ -674,6 +675,8 @@ function epicMachineGate(args: {
   ownerUserId: string | null;
   project: Project;
   spike?: boolean;
+  /** The person starting this one worker; else whoever started the epic. */
+  starterUserId?: string | null;
 }): MachineDispatchCheck | null {
   // A local-only project's workers run on this computer. A machine target
   // left on the epic (from before the project was unlinked) never holds them.
@@ -702,6 +705,7 @@ function epicMachineGate(args: {
       projectId: args.project.id,
       workflowProject,
       needsTurnAccess,
+      ...(args.starterUserId ? { starterUserId: args.starterUserId } : {}),
     },
   );
 }
@@ -1105,13 +1109,26 @@ export function cardStartRefusal(
   card: KanbanCardRow | undefined,
   epic: KanbanEpicRow,
   todoColId: string | undefined,
+  opts: { startedByPerson?: boolean } = {},
 ): { code: SpawnEpicWorkerRefusal; error: string } | null {
   const d = getDeps();
   const manager = epicManagerForEpic(epic);
   if (!card || card.epic_id !== epic.id) {
     return { code: 'not_found', error: 'The card is gone or no longer on this epic' };
   }
-  if (
+  if (opts.startedByPerson) {
+    if (card.column_id !== todoColId) {
+      return { code: 'ineligible', error: `"${card.title}" is not in To Do` };
+    }
+    // A session a person linked is not a worker, so the live-worker check
+    // below does not see it.
+    const linkedTask = card.session_id
+      ? (d.stmts.getActiveTask?.get(card.session_id) as ActiveTaskRow | undefined)
+      : undefined;
+    if (card.session_id && isSessionChatBusy(card.session_id, d.getActiveProcesses(), linkedTask)) {
+      return { code: 'ineligible', error: `"${card.title}" already has a session running` };
+    }
+  } else if (
     card.column_id !== todoColId ||
     (card.assignee != null && String(card.assignee).trim() !== '')
   ) {
@@ -1124,6 +1141,11 @@ export function cardStartRefusal(
       error: `A worker (session ${liveWorker}) is still running on "${card.title}"; stop it before starting another`,
     };
   }
+  if (hasUnresolvedBlockers(card.id, loadBoardBlockers(d.stmts, epic.board_id))) {
+    return { code: 'ineligible', error: `"${card.title}" still has unresolved blockers` };
+  }
+  // The rest paces automatic dispatch; a person picking this card overrides it.
+  if (opts.startedByPerson) return null;
   if (manager?.isAtRetryCap(card.id)) {
     return { code: 'retry_cap', error: `"${card.title}" reached its worker retry limit` };
   }
@@ -1132,9 +1154,6 @@ export function cardStartRefusal(
   }
   if (card.phase_id && findIncompletePredecessor(epic, card.phase_id)) {
     return { code: 'ineligible', error: `An earlier phase than "${card.title}"'s is still open` };
-  }
-  if (hasUnresolvedBlockers(card.id, loadBoardBlockers(d.stmts, epic.board_id))) {
-    return { code: 'ineligible', error: `"${card.title}" still has unresolved blockers` };
   }
   if (!isSpikeCard(card)) {
     const { phase } = dispatchScopeForCard(epic, card);
@@ -1685,6 +1704,12 @@ export interface SpawnEpicWorkerArgs {
   parentSessionId?: string | null;
   /** A level the person picked on the forward card; else the epic's level. */
   finalizeLevel?: FinalizeAutomationLevel | null;
+  /**
+   * A person started this one card from the epic. It runs whether or not the
+   * epic is running, and outside the caps, phase order, holds and spec gate
+   * that pace automatic dispatch.
+   */
+  startedByPerson?: boolean;
 }
 
 export type SpawnEpicWorkerRefusal =
@@ -1696,6 +1721,7 @@ export type SpawnEpicWorkerRefusal =
   | 'no_agent'
   | 'retry_cap'
   | 'held'
+  | 'no_account_credentials'
   | 'agent_busy';
 
 export type SpawnEpicWorkerResult =
@@ -1753,8 +1779,8 @@ function pickWorkerAgent(
 /**
  * Start a worker session for one epic card: claim the card (To Do → In
  * Progress under the scope's concurrency cap), create the session linked to
- * the card, and hand it its first turn. The epic manager's forward cards are
- * the only caller in production, so every worker goes through the manager.
+ * the card, and hand it its first turn. Called for the epic manager's forward
+ * cards, and for a person starting one card from the epic (`startedByPerson`).
  *
  * Synchronous up to the session row so the dispatch route can answer with the
  * session id; the first turn (replay, attachments, env prep) runs after.
@@ -1795,8 +1821,19 @@ function startWorkerForCard(
   });
   const { projectId, ownerUserId, project, epic } = args;
   let card = args.card;
-  const { phase, dispatchEpic, running } = dispatchScopeForCard(epic, card);
-  if (!running) return refuse('paused', `Epic "${epic.name}" is not running`);
+  const byPerson = args.startedByPerson === true;
+  const scope = dispatchScopeForCard(epic, card);
+  const { phase, running } = scope;
+  // A person's start takes the model and Finalize level shown on the card's
+  // own phase, whatever is running.
+  const dispatchEpic =
+    byPerson && card.phase_id
+      ? scopedDispatchEpic(
+          epic,
+          (d.stmts.getKanbanPhase?.get(card.phase_id) as KanbanPhaseRow | undefined) ?? null,
+        )
+      : scope.dispatchEpic;
+  if (!running && !byPerson) return refuse('paused', `Epic "${epic.name}" is not running`);
   const manager = epicManagerForEpic(epic);
 
   const isIntegrationBranch = !!epic.pr_base_branch && epic.pr_base_branch.trim().length > 0;
@@ -1828,7 +1865,16 @@ function startWorkerForCard(
   };
 
   const agentCounts = scopeAgentActiveCounts(epic, phase);
-  const agent = pickWorkerAgent(project, card, args.agentId, agentCounts, effectiveMaxConcurrent);
+  const requestedAgentId =
+    args.agentId ??
+    (byPerson && card.assignee ? project.agents.find((a) => a.name === card.assignee)?.id : null);
+  const agent = pickWorkerAgent(
+    project,
+    card,
+    requestedAgentId,
+    agentCounts,
+    byPerson ? Number.MAX_SAFE_INTEGER : effectiveMaxConcurrent,
+  );
   if (!agent) {
     if (!hasWorkerAgent(project)) {
       return refuse('no_agent', `No agent on "${project.name}" takes epic cards`);
@@ -1840,6 +1886,20 @@ function startWorkerForCard(
     );
   }
   if (!inProgressColId) return refuse('not_found', 'Board has no In Progress column');
+  // The person is waiting on the answer, so a missing login is said now rather
+  // than by a session that fails and puts the card back.
+  if (byPerson && (isLocalOnlyProject(project) || !epicRunTarget(epic))) {
+    const cfg = d.getConfig();
+    const { engine } = engineAndModelForCard(card, agent, dispatchEpic, cfg, ownerUserId);
+    try {
+      assertEngineCredsOrThrow(engine, ownerUserId, cfg.dataDir);
+    } catch (err) {
+      if (err instanceof EngineAuthRequiredError) {
+        return refuse('no_account_credentials', err.message);
+      }
+      throw err;
+    }
+  }
 
   // Transactional slot claim. `BEGIN IMMEDIATE` serializes this against every
   // other writer, so the re-read below sees the latest board: either the card
@@ -1864,7 +1924,7 @@ function startWorkerForCard(
   let epicCapLoad: { cap: number; inFlight: number } | null = null;
   const claimSlot = db.transaction((cardId: string): 'claimed' | 'cap' | 'epic_cap' | 'refused' => {
     const fresh = d.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
-    refusal = cardStartRefusal(fresh, epic, todoColId);
+    refusal = cardStartRefusal(fresh, epic, todoColId, { startedByPerson: byPerson });
     if (refusal) return 'refused';
     const gate = epicMachineGate({
       epic,
@@ -1872,6 +1932,7 @@ function startWorkerForCard(
       ownerUserId,
       project,
       spike: !!fresh && isSpikeCard(fresh),
+      starterUserId: byPerson ? ownerUserId : null,
     });
     if (gate && !gate.ok) {
       machineRefusal = gate;
@@ -1889,8 +1950,9 @@ function startWorkerForCard(
       (c) => c.column_id === inProgressColId || c.column_id === reviewColId,
     ).length;
     scopeInFlight = activeNow;
-    if (activeNow >= effectiveMaxConcurrent) return 'cap';
-    const epicLoad = phase ? autonomousEpicLoad(epic.id, inProgressColId, reviewColId) : null;
+    if (!byPerson && activeNow >= effectiveMaxConcurrent) return 'cap';
+    const epicLoad =
+      phase && !byPerson ? autonomousEpicLoad(epic.id, inProgressColId, reviewColId) : null;
     if (epicLoad && epicLoad.inFlight >= epicLoad.cap) {
       epicCapLoad = epicLoad;
       return 'epic_cap';
@@ -1923,7 +1985,9 @@ function startWorkerForCard(
   if (claimResult === 'refused' && refusal) {
     const { code, error } = refusal as { code: SpawnEpicWorkerRefusal; error: string };
     if (code === 'retry_cap') manager?.noteRetryCapRefusal(epic.id, card.id);
-    if (machineRefusal) noteEpicMachineWait(projectId, epic, [card.id], machineRefusal);
+    // A refused person's start is not queued, so nothing waits for the machine.
+    if (machineRefusal && !byPerson)
+      noteEpicMachineWait(projectId, epic, [card.id], machineRefusal);
     return refuse(code, error);
   }
   const workerMachine = machine as { machineId: string; machineName: string } | null;
@@ -1995,6 +2059,14 @@ function startWorkerForCard(
       cardId: card.id,
       detail: `the worker could not start: ${reason}`,
     });
+    if (byPerson && linkedSessionId && linkedSessionId !== claimedFrom.session_id) {
+      d.broadcast({
+        type: 'error',
+        agentId: agent.id,
+        sessionId: linkedSessionId,
+        message: `Failed to start agent session: ${reason}`,
+      });
+    }
   };
 
   let sessionId: string;
@@ -2101,7 +2173,8 @@ function startWorkerForCard(
     spikeAssign,
     linkedSpecItem,
     managerPrompt: args.prompt?.trim() || null,
-    fromManager: !!manager,
+    startedBy: byPerson ? 'person' : manager ? 'manager' : 'dispatch',
+    startedByUserId: byPerson ? ownerUserId : null,
     onMachine: !!workerMachine,
     rollbackCard,
   });
@@ -2171,8 +2244,9 @@ async function startEpicWorkerTurn(args: {
   spikeAssign: boolean;
   linkedSpecItem: ReturnType<typeof getSpecItemForSpikeCard>;
   managerPrompt: string | null;
-  /** Started from the epic manager's forward card. */
-  fromManager: boolean;
+  startedBy: 'manager' | 'person' | 'dispatch';
+  /** The person who started this one card; null for the epic's own dispatch. */
+  startedByUserId: string | null;
   /** The worker runs on a desktop machine, which sets up its own worktree. */
   onMachine?: boolean;
   rollbackCard: (err: unknown) => void;
@@ -2211,9 +2285,11 @@ async function startEpicWorkerTurn(args: {
       );
       if (replayContext) contextLines.push(`\n${replayContext}`);
       contextLines.push(
-        args.fromManager
+        args.startedBy === 'manager'
           ? `\n---\nYou have been assigned this task by the epic's manager thread. Review the brief above and begin working on it.`
-          : `\n---\nYou have been assigned this task by the autonomous dispatch system. Review the description above and begin working on it.`,
+          : args.startedBy === 'person'
+            ? `\n---\nYou have been assigned this task from its epic. Review the description above and begin working on it.`
+            : `\n---\nYou have been assigned this task by the autonomous dispatch system. Review the description above and begin working on it.`,
         ``,
         `**This session is linked to kanban card \`${card.id}\`.** Do **NOT** create a new card for this work. Comment and update this card via the board API as you progress, but do **not** move it to Done yourself — Done means merged, and the platform closes the card automatically when your change lands.`,
       );
@@ -2250,10 +2326,12 @@ async function startEpicWorkerTurn(args: {
       _fromAutonomousDispatch: true,
       _desktopTurnSource: {
         kind: 'phase-dispatch',
-        actingForUserId: epicAutomationStartedBy(d.stmts, {
-          epicId: card.epic_id,
-          phaseId: card.phase_id,
-        }),
+        actingForUserId:
+          args.startedByUserId ??
+          epicAutomationStartedBy(d.stmts, {
+            epicId: card.epic_id,
+            phaseId: card.phase_id,
+          }),
         ref: card.phase_id ?? card.epic_id ?? null,
       },
       ...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),

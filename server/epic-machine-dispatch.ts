@@ -89,15 +89,19 @@ export function machineDispatchGate(
     projectId: string;
     workflowProject: boolean;
     needsTurnAccess?: boolean;
+    /** Who starts this worker; defaults to whoever started the epic. */
+    starterUserId?: string | null;
   },
 ): MachineDispatchCheck | null {
   const target = epicRunTarget(args.epic);
   if (!target) return null;
   const registry = deps.registry ?? desktopRunnerRegistry;
-  const starterUserId = epicAutomationStartedBy(deps.stmts, {
-    epicId: args.epic.id,
-    phaseId: args.phaseId,
-  });
+  const starterUserId =
+    args.starterUserId ??
+    epicAutomationStartedBy(deps.stmts, {
+      epicId: args.epic.id,
+      phaseId: args.phaseId,
+    });
   const active = deps.stmts.listActiveDesktopWorkersOnMachine.all(
     target.machineId,
     target.userId,

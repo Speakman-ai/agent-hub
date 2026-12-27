@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ArrowDownWideNarrow, GitBranch, Plus, ScrollText } from 'lucide-react';
 import EpicScopeHeader from './EpicScopeHeader';
 import PhaseFlowchartView from './PhaseFlowchartView';
 import EpicManageListView from './EpicManageListView';
 import EpicSpecView from './EpicSpecView';
 import UnassignedTicketsView from './UnassignedTicketsView';
+import EpicTicketMenu from './EpicTicketMenu';
 import { AddPhaseForm } from './ScopeForms';
-import { specProgress } from '../../utils/epicScopeStats';
+import { columnNameById, specProgress } from '../../utils/epicScopeStats';
 
 export type EpicScopeTab = 'flowchart' | 'manage' | 'spec';
 export type EpicScopeVariant = 'page' | 'compact';
@@ -68,6 +69,9 @@ export default function EpicScopeWorkbench({
   onDecideForMe,
   specSavingId,
   onOpenCard,
+  onStartTicket,
+  startingTicketId,
+  onOpenTicketSession,
   onAssignTicket,
   assigningTicketId,
   modelConfig,
@@ -85,6 +89,29 @@ export default function EpicScopeWorkbench({
   const epicSpecItems = specItems.filter((s: any) => s.epic_id === epic?.id);
   const spec = specProgress(epicSpecItems);
   const cardPool = allCards || tickets;
+
+  const [menu, setMenu] = useState<{ ticketId: string; x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const openTicketMenu = onStartTicket
+    ? (e: any, ticket: any) => {
+        e.preventDefault();
+        setMenu({ ticketId: ticket.id, x: e.clientX, y: e.clientY });
+      }
+    : undefined;
+  const menuTicket = menu && tickets.find((t: any) => t.id === menu.ticketId);
+  const ticketMenu = menu && menuTicket && (
+    <EpicTicketMenu
+      ticket={menuTicket}
+      columnName={columnNameById(columns)[menuTicket.column_id] || 'To Do'}
+      x={menu.x}
+      y={menu.y}
+      starting={!!startingTicketId}
+      onStart={onStartTicket}
+      onOpenSession={onOpenTicketSession}
+      onOpenCard={onOpenCard}
+      onClose={closeMenu}
+    />
+  );
 
   const phaseSection = epic && (
     <PhaseFlowchartView
@@ -108,6 +135,7 @@ export default function EpicScopeWorkbench({
       onReorderPhases={onReorderPhases}
       phaseStoppingId={phaseStoppingId}
       onOpenCard={onOpenCard}
+      onTicketMenu={openTicketMenu}
       onMoveTicketToPhase={onAssignTicket}
       movingTicketId={assigningTicketId}
       modelConfig={modelConfig}
@@ -223,9 +251,11 @@ export default function EpicScopeWorkbench({
             assigningTicketId={assigningTicketId}
             onAssignTicket={onAssignTicket}
             onOpenCard={onOpenCard}
+            onTicketMenu={openTicketMenu}
           />
           {phaseSection}
         </div>
+        {ticketMenu}
       </div>
     );
   }
@@ -298,9 +328,11 @@ export default function EpicScopeWorkbench({
           assigningTicketId={assigningTicketId}
           onAssignTicket={onAssignTicket}
           onOpenCard={onOpenCard}
+          onTicketMenu={openTicketMenu}
         />
       )}
       {tab === 'flowchart' && epic && phaseSection}
+      {ticketMenu}
       {tab === 'flowchart' && !epic && (
         <p className="text-sm text-gray-500 py-6 text-center">
           Select an epic to view its flowchart.

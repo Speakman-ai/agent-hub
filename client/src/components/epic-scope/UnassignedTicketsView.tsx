@@ -15,6 +15,7 @@ export default function UnassignedTicketsView({
   assigningTicketId,
   onAssignTicket,
   onOpenCard,
+  onTicketMenu,
 }: any) {
   const unassignedTickets = useMemo(
     () => (tickets || []).filter((ticket: any) => !ticket.phase_id),
@@ -55,6 +56,7 @@ export default function UnassignedTicketsView({
               <button
                 type="button"
                 onClick={() => onOpenCard?.(ticket)}
+                onContextMenu={onTicketMenu ? (e) => onTicketMenu(e, ticket) : undefined}
                 className="min-w-0 flex-1 text-left"
               >
                 <div className="flex items-start gap-2">

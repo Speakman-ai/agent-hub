@@ -32,6 +32,7 @@ import {
 import EpicLeadUserField from './EpicLeadUserField';
 import KanbanUserFilterChips from './KanbanUserFilterChips';
 import EpicScopeWorkbench from './epic-scope/EpicScopeWorkbench';
+import { useEpicTicketStart } from '../hooks/useEpicTicketStart';
 import { specProgress, ticketsForEpic } from '../utils/epicScopeStats';
 import type { AssignableUser } from '../utils/kanbanUserFilter';
 import KanbanCardDetailModal from './kanban/KanbanCardDetailModal';
@@ -202,6 +203,13 @@ export default function EpicView({
     fetches.set(projectId, entry);
     return entry.promise;
   }, [projectId]);
+
+  const ticketStart = useEpicTicketStart({
+    projectId,
+    onChanged: fetchBoard,
+    onError: setPhaseRunError,
+    onNavigateToSession,
+  });
 
   const cardDetail = useKanbanCardDetail({
     projectId,
@@ -1279,6 +1287,9 @@ export default function EpicView({
                 onDecideForMe={handleDecideForMe}
                 specSavingId={specSavingId}
                 onOpenCard={cardDetail.openDetail}
+                onStartTicket={ticketStart.startTicket}
+                startingTicketId={ticketStart.startingTicketId}
+                onOpenTicketSession={ticketStart.openTicketSession}
                 onPausePlanning={handlePausePlanning}
                 pausingPlanning={pausingPlanning}
                 onOpenManager={

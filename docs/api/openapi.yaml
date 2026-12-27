@@ -27056,6 +27056,14 @@ components:
           description: At most one session per acting user and key. A repeat with the same project, prompt and agent returns the session the first request started (200); a different payload is refused (409 `idempotency_key_reused`). Session forward cards send one per card so two tabs or devices cannot both start it.
       required:
         - prompt
+    StartInEpicRequest:
+      type: object
+      properties:
+        fromSessionId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The Epic mode session the card was started from. The new session shows on its session rail when the caller owns it and it is linked to the card's epic; otherwise on the caller's own session for that epic, if any.
     StartCorrectionCheckRequest:
       type: object
       properties:
@@ -40593,6 +40601,127 @@ paths:
                   - error
         "503":
           description: Session dispatch is not ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/start-in-epic:
+    post:
+      tags:
+        - Board
+      summary: Start one epic card's worker session
+      description: Starts a session for one To Do card on an epic, owned by the caller, with the epic's target branch, run target, phase model and Finalize level. The epic does not have to be running, and its ticket caps, phase order, holds and open spec decisions do not apply. Moves the card to In Progress. Only a person may call it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartInEpicRequest"
+      responses:
+        "201":
+          description: Session created and first turn started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                  agentId:
+                    type: string
+                  name:
+                    type: string
+                  mode:
+                    type: string
+                required:
+                  - sessionId
+                  - agentId
+                  - name
+                  - mode
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: No user identity to own the session.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: An agent made the request (`person_required`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project, card or epic not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "The card cannot start: not in To Do, blocked, or already being worked on (`epic_card_ineligible`), the epic machine cannot take it (`epic_card_machine_wait`), the caller has no login for the engine (`epic_card_no_account_credentials`), no agent takes epic cards (`epic_card_no_agent`), the project moved to its Hub (`project_transfer_locked`), or it has no folder on this computer yet (`project_folder_required`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: Epic worker starts are not ready.
           content:
             application/json:
               schema:

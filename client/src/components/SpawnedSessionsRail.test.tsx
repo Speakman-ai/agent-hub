@@ -909,3 +909,36 @@ describe('epic board refreshes', () => {
     expect(getBoard).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('hideWhenEmpty', () => {
+  it('shows nothing until a session starts, then lists it', async () => {
+    getSpawnedSessions.mockResolvedValue({ parent, sessions: [], archived: [] });
+    const { container } = render(
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        epicMode
+        hideWhenEmpty
+        onOpenSession={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(getSpawnedSessions).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SPAWNED_SESSION_WS_EVENT, {
+          detail: {
+            type: 'session_created',
+            session: {
+              id: 'w-1',
+              name: 'One ticket',
+              agent_id: 'agent-1',
+              spawned_from_session_id: 'parent-1',
+            },
+          },
+        }),
+      );
+    });
+    expect(await screen.findByTestId('spawned-session-w-1')).toBeInTheDocument();
+  });
+});

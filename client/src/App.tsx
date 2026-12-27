@@ -10111,6 +10111,10 @@ function HubApp({
                           epicId={activeSession?.linked_epic_id ?? null}
                           epicMode={railParentEpicMode}
                           channelMode={railParentIsChannel}
+                          hideWhenEmpty={
+                            railParentId === activeSessionId &&
+                            !sessionHostsSpawnedWorkers(activeSession)
+                          }
                           onOpenSession={openSpawnedSession}
                         />
                       ) : null}

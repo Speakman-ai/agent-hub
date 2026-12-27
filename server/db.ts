@@ -4056,8 +4056,10 @@ function initDb(dataDir: string): void {
   db.exec('DELETE FROM session_dispatch_keys WHERE session_id IS NOT NULL AND mode IS NULL');
 
   // Workers are hidden from the session list only while their parent can show
-  // them (Orchestrate, Epic mode with planning off, or a Server Agent channel,
-  // whose accepted offers run as its workers). When the parent leaves that mode, is archived, or is removed, its
+  // them (Orchestrate, Epic mode, or a Server Agent channel, whose accepted
+  // offers run as its workers; see `orchestrateRailParentId`). An Epic mode
+  // chat that is itself a worker shows its parent's list while planning, so it
+  // holds workers only with planning off. When the parent leaves that mode, is archived, or is removed, its
   // workers are detached and go back to their agent's normal list (live rows to
   // the list, archived rows to the archive). Restoring the parent does not
   // re-attach them. Triggers cover every write path, including the purge tick.
@@ -4068,7 +4070,8 @@ function initDb(dataDir: string): void {
     WHEN NEW.deleted_at IS NOT NULL
       OR NOT (
         COALESCE(NEW.session_mode, '') IN ('orchestrate', 'hub')
-        OR (COALESCE(NEW.session_mode, '') = 'scoping' AND COALESCE(NEW.epic_planning, 1) = 0)
+        OR (COALESCE(NEW.session_mode, '') = 'scoping'
+            AND (COALESCE(NEW.epic_planning, 1) = 0 OR NEW.spawned_from_session_id IS NULL))
       )
     BEGIN
       UPDATE sessions SET spawned_from_session_id = NULL
@@ -4111,7 +4114,8 @@ function initDb(dataDir: string): void {
             AND p.deleted_at IS NULL
             AND (
               p.session_mode IN ('orchestrate', 'hub')
-              OR (p.session_mode = 'scoping' AND p.epic_planning = 0)
+              OR (p.session_mode = 'scoping'
+                  AND (p.epic_planning = 0 OR p.spawned_from_session_id IS NULL))
             )
        )
   `);
@@ -6884,8 +6888,8 @@ function initDb(dataDir: string): void {
     markSessionSpawnedFrom: db.prepare(
       "UPDATE sessions SET spawned_from_session_id = ?, updated_at = datetime('now') WHERE id = ?",
     ),
-    // Turning planning on detaches the epic's workers; turning it off again
-    // puts the live ones back on the manager's rail.
+    // Workers detached earlier (the chat left Epic mode, or planned as a worker
+    // itself) go back on the manager's rail when it runs the epic again.
     reattachEpicWorkersToManager: db.prepare(
       `UPDATE sessions
           SET spawned_from_session_id = @managerId
