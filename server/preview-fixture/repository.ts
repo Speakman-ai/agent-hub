@@ -1,0 +1,116 @@
+/**
+ * Hosts the fixture project's checkout on the Hub and opens one pull request,
+ * so the Repository pages have something to show.
+ *
+ * Hosting points the checkout's `origin` at the hosted repo. A session preview
+ * loads this fixture from a real session worktree, so a checkout that already
+ * has an `origin` is left alone.
+ */
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import type { HubRequest, HubResponse } from './seed.js';
+
+export const FIXTURE_PULL_REQUEST = {
+  headBranch: 'fix/card-order',
+  baseBranch: 'main',
+  title: 'Keep card order after a drag between columns',
+  body: 'Cards dropped in the middle of a column stay there after a refresh.',
+};
+const CHANGED_FILE = 'docs/board-card-order.md';
+const CHANGED_TEXT = `# Card order
+
+A card dropped between two others keeps that place after a refresh.
+`;
+
+function git(cwd: string, args: string[], input?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', args, { cwd, timeout: 60_000 }, (err, stdout) =>
+      err ? reject(err) : resolve(stdout.trim()),
+    );
+    child.stdin?.end(input ?? '');
+  });
+}
+
+const succeeds = (run: Promise<unknown>) =>
+  run.then(
+    () => true,
+    () => false,
+  );
+
+/** A branch one commit ahead of the base, made without touching the working tree. */
+async function createBranch(cwd: string): Promise<void> {
+  const { headBranch, baseBranch, title } = FIXTURE_PULL_REQUEST;
+  const ref = `refs/heads/${headBranch}`;
+  if (await succeeds(git(cwd, ['rev-parse', '--verify', '--quiet', ref]))) return;
+  const blob = await git(cwd, ['hash-object', '-w', '--stdin'], CHANGED_TEXT);
+  // fast-import builds the commit from the base's tree, with no index involved.
+  const stamp = `${Math.floor(Date.now() / 1000)} +0000`;
+  await git(
+    cwd,
+    ['fast-import', '--quiet'],
+    [
+      `commit ${ref}`,
+      `committer Agent Hub Dev <dev@agent-hub.invalid> ${stamp}`,
+      `data ${Buffer.byteLength(title)}`,
+      title,
+      `from refs/heads/${baseBranch}^0`,
+      `M 100644 ${blob} ${CHANGED_FILE}`,
+      '',
+    ].join('\n'),
+  );
+}
+
+function expectStatus(step: string, res: HubResponse, status: number): void {
+  if (res.status !== status) {
+    throw new Error(
+      `Preview fixture: ${step} failed with ${res.status}: ${JSON.stringify(res.body)}`,
+    );
+  }
+}
+
+interface HostStatus {
+  enabled?: boolean;
+  importState?: { status?: string; error?: string } | null;
+}
+
+/** Returns false when the project is hosted already or its checkout is not ours to change. */
+export async function seedFixtureRepository(opts: {
+  request: HubRequest;
+  projectId: string;
+  cwd: string;
+  timeoutMs?: number;
+  pollMs?: number;
+}): Promise<boolean> {
+  const { request, projectId, cwd, timeoutMs = 120_000, pollMs = 200 } = opts;
+  if (!existsSync(path.join(cwd, '.git'))) return false;
+  const base = `/api/projects/${encodeURIComponent(projectId)}`;
+  const status = async (): Promise<HostStatus> => {
+    const res = await request('GET', `${base}/git-host`);
+    expectStatus('reading the hosted repository', res, 200);
+    return res.body as HostStatus;
+  };
+
+  if ((await status()).enabled) return false;
+  if (await succeeds(git(cwd, ['remote', 'get-url', 'origin']))) return false;
+
+  await createBranch(cwd);
+  const enabled = await request('POST', `${base}/git-host/enable`, { json: { importFrom: 'cwd' } });
+  expectStatus('hosting the repository', enabled, 202);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { importState } = await status();
+    if (importState?.status === 'ready') break;
+    if (importState?.status === 'error') {
+      throw new Error(`Preview fixture: hosting the repository failed: ${importState.error}`);
+    }
+    if (Date.now() > deadline) {
+      throw new Error('Preview fixture: hosting the repository timed out');
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+
+  const pull = await request('POST', `${base}/pulls`, { json: FIXTURE_PULL_REQUEST });
+  expectStatus('opening the pull request', pull, 201);
+  return true;
+}

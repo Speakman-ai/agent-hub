@@ -117,6 +117,7 @@ import {
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
+import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
 import {
   createPreviewFixtureReadiness,
@@ -4821,7 +4822,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           apiKey: (config.apiKey as string | null) ?? undefined,
           localMode: LOCAL_MODE,
         }).then(async (request) => {
-          const seeded = await seedPreviewFixture({ request, cwd: path.resolve(__dirname, '..') });
+          const cwd = path.resolve(__dirname, '..');
+          const seeded = await seedPreviewFixture({ request, cwd });
+          await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
           // Not waited for: it records a browser, and nothing else needs it.
           void seedFixtureQaVideos({ projectId: seeded.projectId }).catch((err: unknown) =>
             console.error('[preview-fixture] QA videos:', err),

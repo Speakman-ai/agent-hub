@@ -1,0 +1,66 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type supertest from 'supertest';
+import { createProject, getRequest } from '../test/helpers.js';
+import { FIXTURE_PULL_REQUEST, seedFixtureRepository } from './repository.js';
+import type { HubRequest } from './seed.js';
+
+let request: supertest.Agent;
+let cwd: string;
+
+const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const hub: HubRequest = async (method, url, body) => {
+  const req = request[method.toLowerCase() as 'get' | 'post' | 'put'](url);
+  const res = await (body && 'json' in body ? req.send(body.json as object) : req);
+  return { status: res.status, body: res.body };
+};
+
+beforeAll(async () => {
+  request = await getRequest();
+}, 60_000);
+
+beforeEach(() => {
+  cwd = mkdtempSync(path.join(tmpdir(), 'fixture-repo-'));
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'T');
+  git('config', 'user.email', 't@example.com');
+  writeFileSync(path.join(cwd, 'a.txt'), '1\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'Checkout');
+});
+
+afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+describe('preview fixture repository', () => {
+  it('gives the Pull requests page an open pull request, once', async () => {
+    const project = await createProject({ cwd });
+    const projectId = project.id as string;
+    const seed = () => seedFixtureRepository({ request: hub, projectId, cwd, pollMs: 20 });
+
+    await request.get(`/api/projects/${projectId}/pulls`).expect(400);
+    expect(await seed()).toBe(true);
+    expect(await seed()).toBe(false);
+
+    const { body } = await request.get(`/api/projects/${projectId}/pulls`).expect(200);
+    expect(body.pulls.map((p: { title: string }) => p.title)).toEqual([FIXTURE_PULL_REQUEST.title]);
+    expect(git('diff', '--name-only', 'main', FIXTURE_PULL_REQUEST.headBranch)).toBe(
+      'docs/board-card-order.md',
+    );
+    expect(git('status', '--porcelain')).toBe('');
+  }, 30_000);
+
+  it('leaves a checkout that has an origin alone', async () => {
+    const origin = 'https://hub.example.com/git/real.git';
+    git('remote', 'add', 'origin', origin);
+    const project = await createProject({ cwd });
+    const projectId = project.id as string;
+
+    expect(await seedFixtureRepository({ request: hub, projectId, cwd })).toBe(false);
+    expect(git('remote', 'get-url', 'origin')).toBe(origin);
+    expect(git('branch', '--list', FIXTURE_PULL_REQUEST.headBranch)).toBe('');
+    const { body } = await request.get(`/api/projects/${projectId}/git-host`).expect(200);
+    expect(body.enabled).toBe(false);
+  });
+});
