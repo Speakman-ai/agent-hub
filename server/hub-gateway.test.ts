@@ -81,6 +81,7 @@ let prevBridge: RemoteHubBridge;
 let prevMode: string | undefined;
 let bridgeSignedOut: Set<string>;
 const fetchMock = vi.fn();
+const realFetch = globalThis.fetch;
 
 type Call = { url: string; method: string; headers: Headers; body: unknown };
 function calls(): Call[] {
@@ -2751,5 +2752,199 @@ describe('personal rules', () => {
     );
     expect(res.body.local).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('hubGatewayFetch on a dropped connection', () => {
+  const ENSURE = '/api/sessions/s1/workspace/ensure';
+  const dropped = (code: string) =>
+    Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error(code), { code }),
+    });
+  const post: RequestInit = { method: 'POST', body: '{}' };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it.each([
+    ['a read whose connection was reset', '/api/projects/acme/board', {}, 'ECONNRESET'],
+    ['workspace preparation whose connection was reset', ENSURE, post, 'ECONNRESET'],
+    ['a write that never left this machine', '/api/sessions/s1/messages', post, 'ENOTFOUND'],
+  ])('retries %s and stays online', async (_name, path, init, code) => {
+    fetchMock.mockRejectedValueOnce(dropped(code)).mockResolvedValueOnce(json({ ok: true }));
+    const { res, done } = await hubGatewayFetch(targetOf('local-a'), path, init);
+    done();
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('ok');
+  });
+
+  it('does not resend a write the Hub may have received', async () => {
+    fetchMock.mockRejectedValue(dropped('ECONNRESET'));
+    await expect(
+      hubGatewayFetch(targetOf('local-a'), '/api/sessions/s1/messages', post),
+    ).rejects.toMatchObject({ code: 'hub_offline' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('that never answers', () => {
+    let server: http.Server;
+    let seen: string[];
+    let silent: number;
+    let target: ReturnType<typeof targetOf>;
+
+    beforeEach(async () => {
+      vi.stubGlobal('fetch', realFetch);
+      seen = [];
+      silent = 1;
+      server = http.createServer((req, res) => {
+        seen.push(`${req.method} ${req.url}`);
+        if (seen.length <= silent) return;
+        res.setHeader('Content-Type', 'application/json');
+        res.end('{"ok":true}');
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const hubUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      KEYS[hubUrl] = 'ahub_secretkeyL0000000000';
+      const project = linked('local-live', hubUrl, 'acme');
+      target = { project, link: project.remoteLink! };
+    });
+    afterEach(async () => {
+      delete KEYS[target.link.hubUrl];
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+
+    it.each([
+      ['a read', '/api/projects/acme/board', {}],
+      ['workspace preparation', ENSURE, post],
+    ])('sends %s again and uses the answer', async (_name, path, init) => {
+      const { res, done } = await hubGatewayFetch(target, path, init, {
+        stallMs: 50,
+        timeoutMs: 5_000,
+      });
+      await expect(res.json()).resolves.toEqual({ ok: true });
+      done();
+      expect(seen).toHaveLength(2);
+      expect(hubGatewayStatus(target)).toBe('ok');
+    });
+
+    it('sends any other write once and reports the timeout', async () => {
+      await expect(
+        hubGatewayFetch(target, '/api/sessions/s1/messages', post, {
+          stallMs: 50,
+          timeoutMs: 400,
+        }),
+      ).rejects.toMatchObject({ code: 'hub_offline' });
+      expect(seen).toHaveLength(1);
+      expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).toMatch(/: timeout$/);
+    });
+
+    it('lets a slow first preview load finish on its single-use ticket', async () => {
+      let ticketUsed = false;
+      server.removeAllListeners('request');
+      server.on('request', (_req, res) => {
+        seen.push('preview');
+        if (ticketUsed) {
+          res.statusCode = 401;
+          res.end('ticket already used');
+          return;
+        }
+        ticketUsed = true;
+        setTimeout(() => {
+          res.setHeader('Set-Cookie', 'ahpv_s=tok; Path=/');
+          res.end('app');
+        }, 300);
+      });
+      const { res, done } = await hubGatewayFetch(
+        target,
+        '/api/sessions/s1/preview/proxy/?ticket=t-1',
+        {},
+        { anonymous: true, stallMs: 50, timeoutMs: 5_000 },
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.getSetCookie()).toEqual(['ahpv_s=tok; Path=/']);
+      await expect(res.text()).resolves.toBe('app');
+      done();
+      expect(seen).toHaveLength(1);
+    });
+
+    it('does not send a second copy of a request that answers in time', async () => {
+      silent = 0;
+      const { res, done } = await hubGatewayFetch(
+        target,
+        '/api/projects/acme/board',
+        {},
+        {
+          stallMs: 200,
+        },
+      );
+      await res.json();
+      done();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(seen).toHaveLength(1);
+    });
+  });
+
+  it('does not resend a preview load the Hub may have received', async () => {
+    fetchMock.mockRejectedValue(dropped('ECONNRESET'));
+    await expect(
+      hubGatewayFetch(
+        targetOf('local-a'),
+        '/api/sessions/s1/preview/proxy/?ticket=t-1',
+        {},
+        { anonymous: true },
+      ),
+    ).rejects.toMatchObject({ code: 'hub_offline' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails at once while the Hub is already known offline', async () => {
+    setHubGatewayStatus(targetOf('local-a'), 'offline');
+    fetchMock.mockRejectedValue(dropped('ECONNREFUSED'));
+    await expect(
+      hubGatewayFetch(targetOf('local-a'), '/api/projects/acme/board'),
+    ).rejects.toMatchObject({ code: 'hub_offline' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps retries inside the request deadline and logs the cause without the query', async () => {
+    fetchMock.mockRejectedValue(dropped('ECONNREFUSED'));
+    const started = Date.now();
+    await expect(
+      hubGatewayFetch(
+        targetOf('local-a'),
+        '/api/projects/acme/board?ticket=secret',
+        {},
+        { timeoutMs: 400 },
+      ),
+    ).rejects.toMatchObject({ code: 'hub_offline' });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('offline');
+    const logged = vi.mocked(console.warn).mock.calls.flat().join(' ');
+    expect(logged).toContain('/api/projects/acme/board did not reach a.example.com: ECONNREFUSED');
+    expect(logged).not.toContain('secret');
+  });
+
+  it('does not call the Hub offline when the caller cancels', async () => {
+    const cancel = new AbortController();
+    fetchMock.mockImplementation(async () => {
+      cancel.abort();
+      throw dropped('ECONNRESET');
+    });
+    await expect(
+      hubGatewayFetch(
+        targetOf('local-a'),
+        '/api/projects/acme/board',
+        {},
+        { signal: cancel.signal },
+      ),
+    ).rejects.toMatchObject({ code: 'hub_offline' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('unknown');
   });
 });

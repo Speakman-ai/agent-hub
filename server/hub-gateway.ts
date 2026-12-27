@@ -48,6 +48,7 @@ import { isHubAssistantRole } from '../shared/utils/hub.js';
  */
 import { createHash } from 'node:crypto';
 import { Readable, pipeline } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { NextFunction, Request, Response } from 'express';
 import type Database from 'better-sqlite3';
 import { isLocalBundledServer } from './local-mode.js';
@@ -405,11 +406,95 @@ function replayableBody(body: RequestInit['body']): boolean {
   );
 }
 
+/** The request never left this machine, so sending it again cannot repeat it. */
+const NOT_SENT_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+/** The connection broke at an unknown point: the Hub may have acted on the request. */
+const MAYBE_SENT_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET']);
+const RETRY_DELAYS_MS = [250, 1_000, 2_500];
+const STALL_MS = 5_000;
+const REPEATABLE_POST_RE = /^\/api\/sessions\/[^/]+\/workspace\/ensure$/;
+
+/** The system or undici code behind a failed `fetch`, which hides it in `cause`. */
+function networkErrorCode(err: unknown): string | null {
+  let e = err;
+  for (let depth = 0; depth < 5 && e && typeof e === 'object'; depth += 1) {
+    const { code, cause, errors } = e as { code?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof code === 'string') return code;
+    e = cause ?? (Array.isArray(errors) ? errors[0] : undefined);
+  }
+  return null;
+}
+
+/** Sending the request twice has the same effect as sending it once. */
+function isRepeatable(path: string, init: RequestInit): boolean {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return true;
+  return (
+    method === 'POST' && REPEATABLE_POST_RE.test(path.split('?')[0]) && replayableBody(init.body)
+  );
+}
+
+function canResend(code: string | null, init: RequestInit, repeatable: boolean): boolean {
+  if (!code || !replayableBody(init.body)) return false;
+  if (NOT_SENT_CODES.has(code)) return true;
+  return MAYBE_SENT_CODES.has(code) && repeatable;
+}
+
+type HubAnswer = { res: globalThis.Response; hubId?: string };
+
+/**
+ * Send a repeatable request, and a second copy if nothing answers within
+ * `stallMs`; the first answer wins and the other copy is aborted. A connection
+ * that died silently (network change, sleep) takes requests and never answers.
+ * The delay outlasts the 4s fetch keeps an idle connection, so the copy does
+ * not land on another dead one.
+ */
+async function sendWithBackup(
+  send: (signal: AbortSignal) => Promise<HubAnswer>,
+  signal: AbortSignal,
+  stallMs: number,
+): Promise<HubAnswer> {
+  const copies: AbortController[] = [];
+  const start = async () => {
+    const copy = new AbortController();
+    copies.push(copy);
+    const answer = await send(AbortSignal.any([signal, copy.signal]));
+    return { answer, copy };
+  };
+  const first = start();
+  const stalled = new AbortController();
+  const early = await Promise.race([
+    first.finally(() => stalled.abort()),
+    sleep(stallMs, null, { signal: AbortSignal.any([signal, stalled.signal]) }).catch(() => first),
+  ]);
+  let won = early;
+  if (!won) {
+    try {
+      won = await Promise.any([first, start()]);
+    } catch (err) {
+      throw err instanceof AggregateError ? err.errors[0] : err;
+    }
+  }
+  for (const copy of copies) if (copy !== won.copy) copy.abort();
+  return won.answer;
+}
+
 /**
  * Call the target's Hub as the user. The key lookup and the response headers
  * share one deadline (`REMOTE_PROXY_TIMEOUT_MS`); the body read keeps it until
- * `done()`. Throws `HubGatewayError` for a dead or missing sign-in and for
- * network failures, and records the project's status either way.
+ * `done()`. A failed connection is retried briefly, so a short network drop
+ * does not read as an offline Hub; a Hub already known offline fails at once.
+ * A repeatable request that gets no answer is sent once more on a new connection.
+ * Throws `HubGatewayError` for a dead or missing sign-in and for network
+ * failures, and records the project's status either way.
  */
 export async function hubGatewayFetch(
   target: GatewayTarget,
@@ -421,6 +506,8 @@ export async function hubGatewayFetch(
     signal?: AbortSignal;
     /** Send no Hub credential (the request carries its own, e.g. a preview ticket). */
     anonymous?: boolean;
+    /** How long a repeatable request may go unanswered before a second copy is sent. */
+    stallMs?: number;
   } = {},
 ): Promise<{ res: globalThis.Response; done: () => void }> {
   let timeoutMs = opts.timeoutMs ?? REMOTE_PROXY_TIMEOUT_MS;
@@ -436,7 +523,7 @@ export async function hubGatewayFetch(
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       ctrl.abort();
-      reject(new Error('timeout'));
+      reject(Object.assign(new Error('timeout'), { code: 'timeout' }));
     }, timeoutMs);
     timer.unref?.();
   });
@@ -444,6 +531,12 @@ export async function hubGatewayFetch(
     clearTimeout(timer);
     opts.signal?.removeEventListener('abort', onAbort);
   };
+  const wasOffline = hubGatewayTransportStatus(target, 'rest') === 'offline';
+  // Preview traffic: even a GET can spend its single-use ticket, and what a GET
+  // does in the previewed app is unknown.
+  const repeatable = !opts.anonymous && isRepeatable(path, init);
+  // Kept for the log: a deadline that ends a retry wait would hide it.
+  let lastNetworkCode: string | null = null;
   let res: globalThis.Response;
   // A key replaced by a new sign-in while the request was out: its rejection
   // is not news about the Hub. A body that can be sent again is retried once
@@ -451,18 +544,38 @@ export async function hubGatewayFetch(
   for (let attempt = 0; ; attempt += 1) {
     let hubId: string | undefined;
     try {
-      const call = opts.anonymous
-        ? fetch(`${target.link.hubUrl.replace(/\/+$/, '')}${path}`, {
-            ...init,
-            redirect: 'manual',
-            signal: ctrl.signal,
-          }).then((r) => ({ res: r, hubId: undefined }))
-        : remoteHubFetchAs(target.link.hubUrl, path, {
-            ...init,
-            redirect: 'manual',
-            signal: ctrl.signal,
-          });
-      ({ res, hubId } = await Promise.race([call, deadline]));
+      const send = (signal: AbortSignal): Promise<HubAnswer> =>
+        opts.anonymous
+          ? fetch(`${target.link.hubUrl.replace(/\/+$/, '')}${path}`, {
+              ...init,
+              redirect: 'manual',
+              signal,
+            }).then((r) => ({ res: r }))
+          : remoteHubFetchAs(target.link.hubUrl, path, { ...init, redirect: 'manual', signal });
+      const call = () =>
+        repeatable
+          ? sendWithBackup(send, ctrl.signal, opts.stallMs ?? STALL_MS)
+          : send(ctrl.signal);
+      for (let retry = 0; ; retry += 1) {
+        try {
+          ({ res, hubId } = await Promise.race([call(), deadline]));
+          break;
+        } catch (err) {
+          const code = networkErrorCode(err);
+          lastNetworkCode = code ?? lastNetworkCode;
+          if (
+            wasOffline ||
+            ctrl.signal.aborted ||
+            retry >= RETRY_DELAYS_MS.length ||
+            !canResend(code, init, repeatable)
+          )
+            throw err;
+          await Promise.race([
+            sleep(RETRY_DELAYS_MS[retry], undefined, { signal: ctrl.signal }),
+            deadline,
+          ]);
+        }
+      }
     } catch (err) {
       done();
       if (
@@ -471,6 +584,15 @@ export async function hubGatewayFetch(
       ) {
         setHubGatewayStatus(target, 'signed_out');
         throw hubAuth(target);
+      }
+      // The caller cancelled: that says nothing about the Hub.
+      if (opts.signal?.aborted) throw hubOffline(target);
+      if (!wasOffline) {
+        // Names only: an error message can quote a header value.
+        const reason = lastNetworkCode ?? (err instanceof Error ? err.name : 'unknown');
+        console.warn(
+          `[hub-gateway] ${init.method ?? 'GET'} ${path.split('?')[0]} did not reach ${remoteHost(target.link.hubUrl)}: ${reason}`,
+        );
       }
       setHubGatewayStatus(target, 'offline');
       throw hubOffline(target);
