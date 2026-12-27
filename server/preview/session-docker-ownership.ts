@@ -70,6 +70,23 @@ export function createSessionDockerOwnership(
     return rows.map((row) => row.hub);
   };
 
+  /** Throws while an organization cannot be read: another Hub's record may be in it. */
+  const allOwners = (sessionId: string): string[] => {
+    const orgs = deps.orgs();
+    const unreadable = orgs.find((org) => org.error !== null);
+    if (unreadable) throw new Error(`org ${unreadable.orgId}: ${unreadable.error}`);
+    // No handle and no error is an organization without a database file. That is
+    // normal until it is first used, and there is no record in it to miss.
+    return orgs.filter((org) => org.handle).flatMap((org) => ownersIn(org, sessionId));
+  };
+  /** Why `owns` last could not tell, so that it is logged once and not per session and sweep. */
+  let reportedDoubt: string | null = null;
+
+  /**
+   * Goes on when some other organization cannot be read. Unclaimed sessions would
+   * be up for grabs by a Hub started on a copy of this database, and a claim here
+   * never overrides a record there: `owns` and `stateOf` need every record to agree.
+   */
   function claimSessions(): void {
     try {
       const hub = deps.hubId();
@@ -111,22 +128,24 @@ export function createSessionDockerOwnership(
       }
     },
     owns(sessionId) {
-      const lookup = () =>
-        deps
-          .orgs()
-          .filter((org) => org.handle)
-          .flatMap((org) => ownersIn(org, sessionId));
       try {
         const hub = deps.hubId();
-        let owners = lookup();
+        let owners = allOwners(sessionId);
         if (owners.length === 0) {
           // Newer than the last sweep.
           claimSessions();
-          owners = lookup();
+          owners = allOwners(sessionId);
         }
+        reportedDoubt = null;
         return owners.length > 0 && owners.every((owner) => owner === hub);
       } catch (err) {
-        warn(`[docker-owner] session ${sessionId}: ${(err as Error).message}`);
+        const doubt = (err as Error).message;
+        if (doubt !== reportedDoubt) {
+          reportedDoubt = doubt;
+          warn(
+            `[docker-owner] cannot tell which sessions are this Hub's, keeping their Docker resources: ${doubt}`,
+          );
+        }
         return false;
       }
     },
