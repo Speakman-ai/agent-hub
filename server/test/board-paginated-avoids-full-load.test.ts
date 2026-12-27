@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type supertest from 'supertest';
 import { getRequest, createProject, createCard } from './helpers.js';
 import { getStmts } from '../db.js';
-
-// The first test boots the Express app (cold) which can exceed the 5s default
-// under full-suite load; give this file's tests headroom.
-vi.setConfig({ testTimeout: 30000 });
 
 // Workload regression for the paginated-board performance criterion. The read
 // path must do NO work proportional to card count: not the full-board row load,
@@ -41,6 +37,10 @@ function spyCardScans() {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('GET /board?limit — bounded by board structure, not card count', () => {
   it('a clean-board paginated read calls no card-scanning statement', async () => {

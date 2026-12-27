@@ -2,7 +2,7 @@
  * A version-2 export taken before business organizations were removed still
  * carries their hidden workspaces. Importing it must not bring them back.
  */
-import { afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { getRequest } from '../test/helpers.js';
 import {
   findAgent,
@@ -12,6 +12,10 @@ import {
   setProjects,
 } from '../project-model.js';
 import type { Project } from '../types.js';
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('POST /api/config/import with an export that has organization workspaces', () => {
   let original: Project[] | null = null;

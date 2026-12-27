@@ -109,6 +109,10 @@ async function insertOpenNativePr(projectId: string, number: number): Promise<vo
   );
 }
 
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
+
 describe('dashboard open-PR mergeability fan-out', () => {
   it('caps concurrent git operations regardless of how many hosted PRs are open', async () => {
     const request = await getRequest();

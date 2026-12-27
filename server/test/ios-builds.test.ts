@@ -8,8 +8,12 @@
  * - Build lifecycle (list, get, cancel, delete, logs, artifacts)
  */
 import './setup.js';
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 import { getRequest, createProject } from './helpers.js';
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('iOS Build Routes', () => {
   // Status

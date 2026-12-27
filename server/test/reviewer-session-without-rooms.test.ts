@@ -4,7 +4,7 @@
  * against the real app and database (only the CLI is faked) and checks the
  * session behaves like any other session before, during and after.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import type { Readable } from 'stream';
 import type { ChildProcess } from 'child_process';
@@ -34,6 +34,10 @@ class FakeProc extends EventEmitter {
     return true;
   }
 }
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('conference rooms are removed', () => {
   it('serves no room routes', async () => {

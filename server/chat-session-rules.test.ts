@@ -33,6 +33,11 @@ import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import type { Agent, ChatMessage, EnrichedAgent, Project } from './types.js';
 import { clientChatFrameForHandleChat } from './ws-chat-frame.js';
+import { isTurnTailPending } from './session-turn-tail.js';
+
+// Real turns against a stub CLI; each wait ends on a signal, so this is only
+// the ceiling for a loaded CI runner.
+vi.setConfig({ testTimeout: 90_000 });
 
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
@@ -145,12 +150,37 @@ function makeDeps(bin: string, activeProcesses: Map<string, ActiveChatProcess>):
   };
 }
 
-async function waitFor(cond: () => boolean, timeoutMs = 15_000): Promise<void> {
+async function waitFor(cond: () => boolean, timeoutMs = 40_000): Promise<void> {
   const start = Date.now();
   while (!cond()) {
     if (Date.now() - start > timeoutMs) throw new Error('waitFor timed out');
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+function readSpawns(record: string): string[] {
+  return existsSync(record) ? readFileSync(record, 'utf8').split('=== SPAWN').slice(1) : [];
+}
+
+/**
+ * Resolves once `count` CLI spawns ran and the turn-end tail finished. The tail
+ * holds a ReAct continuation back for over a second, so no process running does
+ * not mean the turn is over.
+ */
+async function waitForTurnEnd(
+  record: string,
+  count: number,
+  sessionId: string,
+  deps: ChatHandlerDeps,
+): Promise<string[]> {
+  await waitFor(
+    () =>
+      readSpawns(record).length >= count &&
+      deps.activeProcesses.size === 0 &&
+      vi.mocked(deps.drainQueue).mock.calls.length >= count &&
+      !isTurnTailPending(sessionId),
+  );
+  return readSpawns(record);
 }
 
 async function runTurn(
@@ -177,16 +207,16 @@ async function runTurn(
     getDb().prepare('UPDATE sessions SET owner_user_id = ? WHERE id = ?').run(owner, sessionId);
   }
   const record = path.join(root, `${sessionId}.txt`);
-  const activeProcesses = new Map<string, ActiveChatProcess>();
-  const { handleChat } = createChatHandler(makeDeps(makeCli(record, firstReply), activeProcesses));
+  const deps = makeDeps(makeCli(record, firstReply), new Map());
+  const { handleChat } = createChatHandler(deps);
   await handleChat(null, { type: 'chat', agentId, sessionId, content });
-  await waitFor(() => existsSync(record) && activeProcesses.size === 0);
-  await new Promise((r) => setTimeout(r, 1500));
+  // Every `firstReply` here is a ReAct block, which the host answers with one continuation.
+  const spawns = await waitForTurnEnd(record, firstReply ? 2 : 1, sessionId, deps);
   if (desktop) {
     clearDesktopRunnerSystemPrompt(sessionId);
     setDesktopRunnerWorktree(sessionId, null);
   }
-  return readFileSync(record, 'utf8').split('=== SPAWN').slice(1);
+  return spawns;
 }
 
 describe('handleChat session rules', () => {
@@ -365,13 +395,11 @@ describe('handleChat session rules', () => {
       reply: string | null = null,
     ) => {
       const record = path.join(root, `${sessionId}-${randomUUID().slice(0, 4)}.txt`);
-      const activeProcesses = new Map<string, ActiveChatProcess>();
-      const { handleChat } = createChatHandler(makeDeps(makeCli(record, reply), activeProcesses));
+      const deps = makeDeps(makeCli(record, reply), new Map());
+      const { handleChat } = createChatHandler(deps);
       const msg = clientChatFrameForHandleChat({ type: 'chat', agentId, sessionId, ...frame });
       await handleChat(null, msg as unknown as ChatMessage);
-      await waitFor(() => existsSync(record) && activeProcesses.size === 0);
-      await new Promise((r) => setTimeout(r, 1500));
-      return readFileSync(record, 'utf8').split('=== SPAWN').slice(1);
+      return waitForTurnEnd(record, reply ? 2 : 1, sessionId, deps);
     };
     const react = `<agenthub:react>${JSON.stringify({
       actions: [{ tool: 'features', op: 'list' }],
@@ -393,7 +421,7 @@ describe('handleChat session rules', () => {
     const [next] = await turn(sessionId, { content: 'And now the docs.' });
     expect(next).toContain('WORKTREE-RULE');
     expect(next).not.toContain('PICKED-MANUAL-BODY');
-  }, 45_000);
+  });
 
   it('inlines a rule picked as a token in the message text for that turn only', async () => {
     writeFileSync(
@@ -405,7 +433,7 @@ describe('handleChat session rules', () => {
     expect(picked).toContain('TOKENED-MANUAL-BODY');
     const [plain] = await runTurn(null, null, undefined, 'Ship it');
     expect(plain).not.toContain('TOKENED-MANUAL-BODY');
-  }, 30_000);
+  });
 
   it('keeps a field-only pick on a message queued behind a running turn', async () => {
     writeFileSync(path.join(worktree, '.agent-hub', 'rules', 'queued.md'), 'QUEUED-MANUAL-BODY\n');
@@ -414,13 +442,18 @@ describe('handleChat session rules', () => {
     getStmts().createSession.run(sessionId, agentId, 'Rules', 'claude-code', 'auto', 1, 0, 1);
     // The mocked ensureWorktree does not record the path; later turns read it here.
     getDb().prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(worktree, sessionId);
-    // A CLI that holds the turn open long enough for the second message to queue.
+    // A CLI that holds the turn open until the second message has queued.
     const slow = path.join(root, `${randomUUID()}-slow.sh`);
+    const release = path.join(root, `${sessionId}-release`);
     const busyRecord = path.join(root, `${sessionId}-busy.txt`);
-    writeFileSync(slow, `#!/bin/sh\necho "=== SPAWN" >> "${busyRecord}"\nsleep 3\nexit 0\n`);
+    writeFileSync(
+      slow,
+      `#!/bin/sh\necho "=== SPAWN" >> "${busyRecord}"\nwhile [ -d "${root}" ] && [ ! -f "${release}" ]; do sleep 0.1; done\nexit 0\n`,
+    );
     chmodSync(slow, 0o755);
     const busyProcs = new Map<string, ActiveChatProcess>();
-    const busy = createChatHandler(makeDeps(slow, busyProcs));
+    const busyDeps = makeDeps(slow, busyProcs);
+    const busy = createChatHandler(busyDeps);
     await busy.handleChat(null, { type: 'chat', agentId, sessionId, content: 'Long task' });
     await waitFor(() => existsSync(busyRecord) && busyProcs.size > 0);
 
@@ -436,15 +469,15 @@ describe('handleChat session rules', () => {
     const row = getDb()
       .prepare('SELECT id, content FROM message_queue WHERE session_id = ?')
       .get(sessionId) as { id: string; content: string } | undefined;
+    writeFileSync(release, '');
     expect(row?.content).toBe('Ship it\n\n@[queued](rule:queued)');
-    await waitFor(() => busyProcs.size === 0);
-    await new Promise((r) => setTimeout(r, 1500));
+    await waitForTurnEnd(busyRecord, 1, sessionId, busyDeps);
 
     // Drain it the way server/index.ts does.
     getDb().prepare('DELETE FROM message_queue WHERE id = ?').run(row!.id);
     const record = path.join(root, `${sessionId}-drained.txt`);
-    const procs = new Map<string, ActiveChatProcess>();
-    const { handleChat } = createChatHandler(makeDeps(makeCli(record, null), procs));
+    const deps = makeDeps(makeCli(record, null), new Map());
+    const { handleChat } = createChatHandler(deps);
     await handleChat(null, {
       type: 'chat',
       agentId,
@@ -453,8 +486,7 @@ describe('handleChat session rules', () => {
       _fromQueue: true,
       _existingMsgId: row!.id,
     } as ChatMessage);
-    await waitFor(() => existsSync(record) && procs.size === 0);
-    await new Promise((r) => setTimeout(r, 1500));
-    expect(readFileSync(record, 'utf8')).toContain('QUEUED-MANUAL-BODY');
-  }, 45_000);
+    const [drained] = await waitForTurnEnd(record, 1, sessionId, deps);
+    expect(drained).toContain('QUEUED-MANUAL-BODY');
+  });
 });

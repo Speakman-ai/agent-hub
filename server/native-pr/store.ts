@@ -1,9 +1,8 @@
 /**
  * DB layer for native pull requests.
  *
- * Number allocation runs inside a better-sqlite3 transaction together
- * with the insert; better-sqlite3 is synchronous, so MAX(number)+1 is
- * race-free in-process (the Hub is the only writer).
+ * Number allocation runs inside one write transaction together with the
+ * insert, so MAX(number)+1 cannot race.
  */
 
 import { v4 as uuidv4 } from 'uuid';
@@ -73,7 +72,10 @@ export function createOrGetOpenPullRequest(
     const row = stmts.getPullRequestByNumber.get(args.projectId, number) as PullRequestRow;
     return { row, created: true };
   });
-  return run();
+  // Take the write lock before the first read. The WAL checkpoint worker writes
+  // through its own connection, and SQLite does not wait on `busy_timeout` when a
+  // transaction that already read has to upgrade: it fails with SQLITE_BUSY.
+  return run.immediate();
 }
 
 export function getPullRequest(

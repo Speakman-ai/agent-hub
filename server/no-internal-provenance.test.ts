@@ -51,7 +51,8 @@ describe('no internal provenance leaks', () => {
       if (hits.length) offenders.push(`${rel} [${hits.join(', ')}]`);
     }
     expect(offenders, `Internal identifiers found in:\n${offenders.join('\n')}`).toEqual([]);
-  });
+    // Reads every tracked file: 4s on a fast machine, over 13s on a loaded one.
+  }, 60_000);
 
   it('no commit message on this branch contains an internal-only identifier', () => {
     let range = ['-1', 'HEAD'];

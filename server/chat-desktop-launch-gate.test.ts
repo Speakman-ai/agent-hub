@@ -5,7 +5,7 @@
  * step, which the desktop branch awaits before it dispatches.
  */
 import './test/setup.js';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { beforeAll, describe, it, expect, vi, afterEach } from 'vitest';
 import { randomUUID } from 'crypto';
 import { getStmts } from './db.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
@@ -145,6 +145,10 @@ function ackReset(turnId: string, sessionId: string) {
     event: { type: 'conversation_reset', sessionId },
   });
 }
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('desktop-run turns and mode changes', () => {
   it('does not dispatch to the machine when the mode is switched while the turn prepares', async () => {

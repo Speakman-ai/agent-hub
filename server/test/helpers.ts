@@ -1,11 +1,28 @@
 import type { Express } from 'express';
 import type supertest from 'supertest';
+import { getCurrentTest } from 'vitest/suite';
 
 let _request: supertest.Agent | null = null;
 let _app: Express | null = null;
 
+/**
+ * The first call imports server/index.ts, which takes 3s on a fast machine and
+ * over 15s on a loaded CI runner. Inside a test body that counts against
+ * testTimeout, so the test fails only on slow runners. Refusing it here makes
+ * the mistake fail everywhere.
+ */
+function assertServerBootOutsideTest(): void {
+  const test = getCurrentTest();
+  if (!test) return;
+  throw new Error(
+    `The server was first booted inside the test "${test.name}". ` +
+      'Boot it in a hook instead: beforeAll(async () => { await getRequest(); }, 60_000).',
+  );
+}
+
 export async function getRequest(): Promise<supertest.Agent> {
   if (!_request) {
+    assertServerBootOutsideTest();
     const st = (await import('supertest')).default;
     const { app } = await import('../index.js');
     _app = app;

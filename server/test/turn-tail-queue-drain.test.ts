@@ -4,7 +4,7 @@
  * (the release drains the queue for owners that have no turn of their own).
  */
 import { randomUUID } from 'crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createAgent, createSession, getRequest } from './helpers.js';
 import { routeDeps } from '../index.js';
 import createChatHandler from '../chat.js';
@@ -59,6 +59,10 @@ async function sessionMidTail() {
   releaseSessionWorktreeLock(session.id, 'branch-follow');
   return { request, agent, session };
 }
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('queue drain during the turn-end tail', () => {
   it('leaves a queued message for the tail when a lock is released mid-tail', async () => {

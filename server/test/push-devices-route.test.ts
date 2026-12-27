@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 import { getRequest } from './helpers.js';
 
 /**
@@ -10,6 +10,10 @@ import { getRequest } from './helpers.js';
  * Push preferences are per user (`/api/me/notification-preferences`); the
  * per-device preferences route is gone.
  */
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('device token preference routes', () => {
   it('registers a token, returns prefs with all events enabled by default', async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { beforeAll, describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
@@ -38,6 +38,10 @@ function registeredSessionRoutes(stack: Layer[], out = new Set<string>()): Set<s
   }
   return out;
 }
+
+beforeAll(async () => {
+  await getApp();
+}, 60_000);
 
 describe('session route classification', () => {
   it('lists every registered per-session and per-message route, and nothing else', async () => {

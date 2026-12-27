@@ -2,7 +2,7 @@
  * Per-agent heartbeats are retired. These tests would have failed while the
  * scheduler, job enqueue path, or REST surface still treated heartbeats as live.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type { EnrichedAgent } from './types.js';
 import { getRequest } from './test/helpers.js';
 import * as heartbeat from './heartbeat.js';
@@ -13,6 +13,10 @@ const enabledHeartbeatAgent = {
   engine: 'claude-code',
   heartbeat: { enabled: true, interval: '* * * * *', prompt: 'check in' },
 } as unknown as EnrichedAgent;
+
+beforeAll(async () => {
+  await getRequest();
+}, 60_000);
 
 describe('per-agent heartbeats removed', () => {
   it('does not export run, dispatch, or reschedule heartbeat', () => {
