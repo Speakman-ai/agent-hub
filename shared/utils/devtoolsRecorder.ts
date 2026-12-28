@@ -1004,6 +1004,7 @@ export function createCaptureRecorder(opts: CaptureRecorderOptions = {}) {
     if (!last.hop.response) rec.status = last.extraStatus;
     rec.redirects = hops.slice(0, -1).map((h) => ({
       url: h.hop.url,
+      method: h.hop.method,
       status: h.hop.response?.status ?? 0,
       responseHeaders: h.responseHeaders ?? {},
     }));

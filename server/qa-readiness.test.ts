@@ -32,7 +32,12 @@ import type {
   ManagedEnvironmentRunner,
 } from './preview/pr-environment-runner.js';
 import { replacePreviewSecrets } from './preview/preview-secrets-store.js';
-import { createQaEnvironment, listQaEnvironments, updateQaEnvironment } from './qa-environments.js';
+import {
+  createQaEnvironment,
+  finalizeQaCredentials,
+  listQaEnvironments,
+  updateQaEnvironment,
+} from './qa-environments.js';
 import { waitForQaRun } from './qa-environment-runs.js';
 import {
   cancelQaReadinessCheck,
@@ -234,6 +239,19 @@ const featureMap = (...routes: string[]) =>
       proof: ['It shows'],
     })),
   });
+
+const record = (over: Partial<NetworkRecord>) => ({
+  id: 1,
+  kind: 'network',
+  method: 'POST',
+  url: `${ORIGIN}/login`,
+  status: 200,
+  requestHeaders: {},
+  responseHeaders: {},
+  redirects: [],
+  failure: null,
+  ...over,
+});
 
 const URL = '/api/projects/proj/qa/readiness';
 const start = async (sessionId?: string): Promise<{ check: QaReadinessCheck; joined: boolean }> => {
@@ -500,18 +518,6 @@ describe('next steps', () => {
   const failedSignIn = (message: string) => {
     answers = { signIn: { login: 'failed', message }, screens: { screens: [] } };
   };
-  const record = (over: Partial<NetworkRecord>) => ({
-    id: 1,
-    kind: 'network',
-    method: 'POST',
-    url: `${ORIGIN}/login`,
-    status: 200,
-    requestHeaders: {},
-    responseHeaders: {},
-    redirects: [],
-    failure: null,
-    ...over,
-  });
 
   it('names the Secure cookie the browser dropped', async () => {
     failedSignIn('The login page again');
@@ -655,15 +661,60 @@ describe('test accounts', () => {
     expect((await check()).outOfDate).toBe(false);
     const accountId = ids.get('Admin')!;
     const at = { runId: null, at: Date.now() + 1000 };
-    noteAccountLogin('proj', { accountId, refused: 'It said no.' }, at);
+    const credentials = finalizeQaCredentials('proj').get(accountId)!;
+    noteAccountLogin('proj', { accountId, credentials, refused: 'It said no.' }, at);
     expect(await state()).toMatchObject({
       outOfDate: true,
       level: 'testable',
       brokenLogins: [{ label: 'Admin', detail: 'It said no.' }],
     });
-    noteAccountLogin('proj', { accountId, refused: null }, at);
+    noteAccountLogin('proj', { accountId, credentials, refused: null }, at);
     expect(await state()).toMatchObject({ outOfDate: false, brokenLogins: [] });
   });
+
+  it('does not blame the main account for a server error of the login', async () => {
+    agent(save(['Admin']), 'Admin', ['Admin']);
+    holder.requests = [record({ status: 503 })];
+    const s = await check();
+    expect(checkOf(s, 'sign_in')).toMatchObject({ status: 'failed' });
+    expect(checkOf(s, 'sign_in').blocker).toBeUndefined();
+    expect(checkOf(s, 'sign_in').detail).toContain('POST /login answered 503');
+    expect(refusedQaLogins('proj')).toEqual([]);
+  });
+
+  it.each([
+    ['were refused', ['Admin', 'Clerk'], []],
+    ['signed in', [], ['Admin', 'Clerk']],
+  ] as const)(
+    'says nothing about accounts that were edited after they %s, while the check went on',
+    async (_was, refused, expected) => {
+      const ids = save(['Admin', 'Clerk']);
+      agent(ids, 'Admin', [...refused]);
+      // After the last answer, before the check stores what it found.
+      closeBrowser.mockImplementationOnce(async () => {
+        const [env] = listQaEnvironments('proj', 'finalize');
+        updateQaEnvironment('proj', env!.id, {
+          accounts: env!.accounts.map((a) => ({ ...a, password: 'repaired' })),
+        });
+        const now = finalizeQaCredentials('proj');
+        for (const label of expected) {
+          const accountId = ids.get(label)!;
+          noteAccountLogin(
+            'proj',
+            { accountId, credentials: now.get(accountId)!, refused: 'It said no.' },
+            { runId: null, at: Date.now() },
+          );
+        }
+        return true;
+      });
+      const s = await check();
+      expect(closeBrowser).toHaveBeenCalled();
+      expect(refusedQaLogins('proj').map((l) => l.label)).toEqual(expected);
+      // The check itself still says what it saw, and is out of date.
+      expect(checkOf(s, 'sign_in').status).toBe(refused.length ? 'failed' : 'passed');
+      expect(s.outOfDate).toBe(true);
+    },
+  );
 
   it('sends an answer about the wrong accounts back', async () => {
     const ids = save(['Admin', 'Clerk']);

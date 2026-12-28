@@ -189,21 +189,31 @@ export function listFinalizeQaAccounts(projectId: string): QaEnvironmentAccountV
   return listQaEnvironments(projectId, 'finalize').flatMap((e) => e.accounts);
 }
 
+/** Identifies a username and password as they are stored. */
+export function qaCredentialsFingerprint(username: string, passwordEnc: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify([username, passwordEnc]))
+    .digest('hex');
+}
+
+/** The username and password of each Finalize QA account, as they are stored. */
+export function finalizeQaLogins(projectId: string): QaTypedLogin[] {
+  return rows(projectId)
+    .filter((r) => r.purpose === 'finalize')
+    .flatMap((r) => parseAccounts(r.accounts))
+    .map((a) => ({ accountId: a.id, username: a.username, passwordEnc: a.password_enc }));
+}
+
 /**
  * Identifies the username and password of each Finalize QA account, by id. A
  * password saved again counts as a new one.
  */
 export function finalizeQaCredentials(projectId: string): Map<string, string> {
   return new Map(
-    rows(projectId)
-      .filter((r) => r.purpose === 'finalize')
-      .flatMap((r) => parseAccounts(r.accounts))
-      .map((a) => [
-        a.id,
-        createHash('sha256')
-          .update(JSON.stringify([a.username, a.password_enc]))
-          .digest('hex'),
-      ]),
+    finalizeQaLogins(projectId).map((l) => [
+      l.accountId,
+      qaCredentialsFingerprint(l.username, l.passwordEnc),
+    ]),
   );
 }
 
@@ -501,8 +511,15 @@ export function hasQaPasswordPlaceholder(text: string | undefined): boolean {
   return PLACEHOLDER_RE.test(text);
 }
 
+/** The login of an account as it is saved at one moment. */
+export interface QaTypedLogin {
+  accountId: string;
+  username: string;
+  passwordEnc: string;
+}
+
 export type QaPlaceholderResolution =
-  | { ok: true; text: string; secrets: string[] }
+  | { ok: true; text: string; secrets: string[]; typed: QaTypedLogin[] }
   | { ok: false; error: string };
 
 /**
@@ -516,13 +533,14 @@ export function resolveQaPasswordPlaceholders(
   text: string,
   purpose: QaEnvironmentPurpose = 'deployed',
 ): QaPlaceholderResolution {
-  if (!hasQaPasswordPlaceholder(text)) return { ok: true, text, secrets: [] };
+  if (!hasQaPasswordPlaceholder(text)) return { ok: true, text, secrets: [], typed: [] };
   const accounts = new Map<string, StoredAccount>();
   for (const r of rows(projectId)) {
     if (r.purpose !== purpose) continue;
     for (const a of parseAccounts(r.accounts)) accounts.set(a.id, a);
   }
   const secrets: string[] = [];
+  const typed: QaTypedLogin[] = [];
   let error: string | null = null;
   const out = text.replace(PLACEHOLDER_RE, (whole, id: string) => {
     if (error) return whole;
@@ -543,10 +561,15 @@ export function resolveQaPasswordPlaceholders(
       return whole;
     }
     secrets.push(plain);
+    typed.push({
+      accountId: account.id,
+      username: account.username,
+      passwordEnc: account.password_enc,
+    });
     return plain;
   });
   if (error) return { ok: false, error };
-  return { ok: true, text: out, secrets };
+  return { ok: true, text: out, secrets, typed };
 }
 
 /**
@@ -633,7 +656,7 @@ export function substituteQaTypeText(args: {
 }): QaPlaceholderResolution {
   const text = args.text ?? '';
   if (args.op !== 'type' || !hasQaPasswordPlaceholder(text)) {
-    return { ok: true, text, secrets: [] };
+    return { ok: true, text, secrets: [], typed: [] };
   }
   if (args.sessionMode !== 'qa' || !args.projectId) {
     return {
@@ -682,6 +705,8 @@ export type QaStepGuard =
       text: string | undefined;
       /** Scrub every QA password out of a step result before anyone sees it. */
       redact: <R>(result: R) => R;
+      /** The accounts whose password is in `text`. */
+      typed: QaTypedLogin[];
     };
 
 /**
@@ -702,11 +727,12 @@ export function qaStepGuard(args: {
 }): QaStepGuard {
   const sub = substituteQaTypeText(args);
   if (!sub.ok) return sub;
+  const { typed } = sub;
   const text = sub.secrets.length > 0 ? sub.text : args.text;
   if (args.sessionMode !== 'qa' || !args.projectId) {
-    return { ok: true, text, redact: (r) => r };
+    return { ok: true, text, redact: (r) => r, typed };
   }
   const secrets = [...new Set([...sub.secrets, ...loadQaProjectPasswords(args.projectId)])];
-  if (secrets.length === 0) return { ok: true, text, redact: (r) => r };
-  return { ok: true, text, redact: (r) => redactDeep(r, secrets) };
+  if (secrets.length === 0) return { ok: true, text, redact: (r) => r, typed };
+  return { ok: true, text, redact: (r) => redactDeep(r, secrets), typed };
 }

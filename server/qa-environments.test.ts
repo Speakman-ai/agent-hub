@@ -64,7 +64,12 @@ describe('QA environment store', () => {
       ],
     });
     let r = resolveQaPasswordPlaceholders('proj', qaPasswordPlaceholder(admin.id));
-    expect(r).toEqual({ ok: true, text: 'hunter2-admin', secrets: ['hunter2-admin'] });
+    expect(r).toMatchObject({
+      ok: true,
+      text: 'hunter2-admin',
+      secrets: ['hunter2-admin'],
+      typed: [{ accountId: admin.id }],
+    });
     r = resolveQaPasswordPlaceholders('proj', qaPasswordPlaceholder(viewer.id));
     expect(r.ok && r.text).toBe('viewer-pw');
 
@@ -112,10 +117,10 @@ describe('substituteQaTypeText', () => {
     ).toBe(false);
     expect(
       substituteQaTypeText({ sessionMode: 'qa', projectId: 'proj', op: 'navigate', text }),
-    ).toEqual({ ok: true, text, secrets: [] });
+    ).toEqual({ ok: true, text, secrets: [], typed: [] });
     expect(
       substituteQaTypeText({ sessionMode: null, projectId: 'proj', op: 'type', text: 'plain' }),
-    ).toEqual({ ok: true, text: 'plain', secrets: [] });
+    ).toEqual({ ok: true, text: 'plain', secrets: [], typed: [] });
   });
 
   it('redacts substituted secrets from observations', () => {

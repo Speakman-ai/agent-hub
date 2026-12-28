@@ -5,7 +5,11 @@
  * `qa_sign_ins`: what a QA run reported about each account it tried, one row per
  * account. `retry` is a report of a broken login that has to be tried again
  * before it counts. `seen_id` is the newest browser record the report looked
- * at, so the next one is judged by what came after it.
+ * at, so the next one is judged by what came after it. `credentials` is what was
+ * signed in with, as in `qa_run_credentials`.
+ *
+ * `qa_run_credentials`: per run and account, the username the agent was given,
+ * the one it last typed, and both last typed as one fingerprint (qa-run-credentials.ts).
  *
  * `qa_account_logins`: the last known state per account, over all runs and
  * readiness checks. `refused_at` is NULL while the login works. It describes the
@@ -27,6 +31,15 @@ export const QA_LOGIN_SCHEMA = `
     detail     TEXT NOT NULL DEFAULT '',
     seen_id    INTEGER NOT NULL DEFAULT 0,
     at         INTEGER NOT NULL,
+    credentials TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, account_id)
+  );
+  CREATE TABLE IF NOT EXISTS qa_run_credentials (
+    run_id      TEXT NOT NULL REFERENCES qa_runs(id) ON DELETE CASCADE,
+    account_id  TEXT NOT NULL,
+    given       TEXT NOT NULL,
+    username    TEXT NOT NULL,
+    credentials TEXT NOT NULL,
     PRIMARY KEY (run_id, account_id)
   );
   CREATE TABLE IF NOT EXISTS qa_account_logins (

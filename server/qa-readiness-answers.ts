@@ -17,6 +17,7 @@ import { getDb, getStmts, withDbHandle, type DbHandle } from './db.js';
 import type { FeatureEntry } from './feature-map.js';
 import { mainQaAccount } from '../shared/utils/qaEnvironments.js';
 import { previewBrowserSessionId, resolvePreviewDriveOrigin } from './preview/preview-react.js';
+import { qaRunCredentials } from './qa-run-credentials.js';
 import { resolveSessionPreviewTarget } from './qa-run-preview-target.js';
 import { collectSignInEvidence, type SignInEvidence } from './qa-sign-in-diagnosis.js';
 import { QA_SIGN_IN_RESULTS } from './qa-schema.js';
@@ -125,6 +126,8 @@ interface OpenCheck {
   accounts: ReadinessAccounts;
   /** What the browser had recorded when each case was answered. */
   evidence: Map<string, Promise<SignInEvidence | null>>;
+  /** What each account had signed in with when its case was answered, by account id. */
+  credentials: Map<string, string>;
 }
 
 /** Checks going on in this process, by plan id. */
@@ -140,6 +143,11 @@ export async function readinessEvidence(
   forCase: QaReadinessCase,
 ): Promise<SignInEvidence | null> {
   return (await open.get(planId)?.evidence.get(forCase)) ?? null;
+}
+
+/** What the answers about signing in are about: credentials by account id. */
+export function readinessCredentials(planId: string): ReadonlyMap<string, string> {
+  return new Map(open.get(planId)?.credentials);
 }
 
 function parseNotes<T extends z.ZodTypeAny>(
@@ -252,16 +260,22 @@ export function readinessAnswerProblem(
 }
 
 /**
- * Read what the browser recorded, right after the agent posted a result and
+ * Read what the browser recorded and which logins were tried, right after the agent posted a result and
  * before the run can end. Starts at once and never throws.
  */
 export function noteReadinessAnswer(
-  run: Pick<QaRunRow, 'plan_id' | 'session_id'>,
+  run: Pick<QaRunRow, 'id' | 'plan_id' | 'session_id'>,
   qaCase: Pick<QaCaseRow, 'covers'>,
 ): void {
   const check = open.get(run.plan_id);
   if (!check || !run.session_id) return;
   const forCase = qaCase.covers ?? '';
+  const { main, others } = check.accounts;
+  const answered = forCase === 'sign_in' ? [main] : forCase === 'other_accounts' ? others : [];
+  const projectId = getStmts().getQaPlan.get(run.plan_id)!.project_id;
+  for (const a of answered) {
+    if (a) check.credentials.set(a.id, qaRunCredentials(run.id, projectId, a.id));
+  }
   const earlier = check.evidence.get(forCase) ?? check.evidence.get('sign_in') ?? null;
   try {
     const target = resolveSessionPreviewTarget({
@@ -421,6 +435,7 @@ export function createReadinessPlan(
     routes: args.candidates.length ? new Set(args.candidates.map((f) => f.route!)) : null,
     accounts: args.accounts,
     evidence: new Map(),
+    credentials: new Map(),
   });
   return { plan, cases };
 }

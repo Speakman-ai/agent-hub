@@ -17,6 +17,13 @@ import path from 'path';
 import { getDb, getStmts } from './db.js';
 import { APPROVAL_REQUESTED_EVENT } from './approval-requests.js';
 import type { PreviewRuntimeForReact } from './preview/preview-react.js';
+import {
+  createQaEnvironment,
+  finalizeQaCredentials,
+  qaPasswordPlaceholder,
+  updateQaEnvironment,
+} from './qa-environments.js';
+import { qaRunCredentials, startQaRunCredentials } from './qa-run-credentials.js';
 import { initOrgsDb, setOrgsDbPathForTests } from './orgs.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
@@ -276,5 +283,41 @@ describe('chat handler, a QA run bound to a Finalize environment', () => {
     ];
     expect(deps.runtime.serverReachableUrlForPort(1)).toBe('http://10.0.0.4:32111');
     expect(deps.startPreview).toBeUndefined();
+  });
+
+  it('remembers which password it typed for the run, once the step worked', async () => {
+    const projectId = `${testPrefix}-project`;
+    const env = createQaEnvironment(projectId, {
+      name: 'Finalize',
+      purpose: 'finalize',
+      accounts: [{ label: 'Admin', username: 'admin', password: 'first-secret' }],
+    });
+    const { id } = env.accounts[0]!;
+    const runId = randomUUID();
+    const s = getStmts();
+    s.insertQaPlan.run(runId, projectId, 'Plan', '', '', null, null, null, 0, 5, null);
+    s.insertQaRun.run(runId, runId, 1, 'full', 1, null, '[]');
+    s.setQaRunFinalizeEnvironment.run('env-1', 'a'.repeat(40), runId);
+    startQaRunCredentials(runId, projectId);
+    const first = finalizeQaCredentials(projectId).get(id);
+    updateQaEnvironment(projectId, env.id, {
+      accounts: [{ id, label: 'Admin', username: 'admin', password: 'second-secret' }],
+    });
+    const type = async (result: typeof ok | typeof failed) => {
+      steps.preview.mockImplementation(async (_id: string, input: { op: string }) =>
+        result(input.op),
+      );
+      await runBatch(
+        [{ tool: 'preview', op: 'type', target: '#password', text: qaPasswordPlaceholder(id) }],
+        (sessionId) => {
+          s.updateSessionMode.run('qa', sessionId);
+          s.setQaRunSession.run(sessionId, runId);
+        },
+      );
+      expect(steps.preview.mock.calls.at(-1)![1]).toMatchObject({ text: 'second-secret' });
+      return qaRunCredentials(runId, projectId, id);
+    };
+    expect(await type(failed)).toBe(first);
+    expect(await type(ok)).toBe(finalizeQaCredentials(projectId).get(id));
   });
 });

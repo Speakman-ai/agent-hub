@@ -20,6 +20,7 @@ import {
   qaEnvironmentGoneReason,
   unbindQaEnvironmentRun,
 } from './qa-run-preview-target.js';
+import { startQaRunCredentials } from './qa-run-credentials.js';
 import { buildQaRunSeed, resolveQaTarget, type QaRunRouting } from './qa-run-kickoff.js';
 import { cancelQaRun, markQaRunRunning, qaRunCaseIds, startQaRun } from './qa-status.js';
 import { abandonUnseededSession, kickoffSeededTurn } from './seeded-session-kickoff.js';
@@ -194,6 +195,8 @@ export async function launchQaRun(
     const inScope = new Set(qaRunCaseIds(run));
     const first = new Set(opts.firstCaseIds ?? []);
     const cases = s.listQaCasesByPlan.all(plan.id).filter((c) => inScope.has(c.id));
+    // In the same step as the seed, which gives the agent the usernames.
+    if (routing.tool === 'environment') startQaRunCredentials(run.id, project.id);
     const seed = buildQaRunSeed({
       project,
       plan: started.plan,

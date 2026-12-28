@@ -17,6 +17,7 @@ import {
   createQaEnvironment,
   deleteQaEnvironment,
   updateQaEnvironment,
+  finalizeQaCredentials,
 } from './qa-environments.js';
 import { createQaHealthAlerts } from './qa-health-alerts.js';
 import { noteAccountLogin } from './qa-logins.js';
@@ -64,14 +65,23 @@ const check = () => {
   }).check();
 };
 const inbox = (id: string) => listNotifications(id).items;
+const saved = (label: string) => finalizeQaCredentials('shop').get(ids[label]!)!;
 const refuse = (label: string, runId: string | null = null) =>
   noteAccountLogin(
     'shop',
-    { accountId: ids[label]!, refused: `It said: "user not found" ${PASSWORD}` },
+    {
+      accountId: ids[label]!,
+      refused: `It said: "user not found" ${PASSWORD}`,
+      credentials: saved(label),
+    },
     { runId, at: clock },
   );
 const signIn = (label: string) =>
-  noteAccountLogin('shop', { accountId: ids[label]!, refused: null }, { runId: null, at: clock });
+  noteAccountLogin(
+    'shop',
+    { accountId: ids[label]!, refused: null, credentials: saved(label) },
+    { runId: null, at: clock },
+  );
 
 /** A QA run of Finalize, with one result per entry: blocked by the login, or passed. */
 function qaRun(status: string, results: Array<'login' | 'pass'>): string {

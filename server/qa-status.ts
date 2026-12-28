@@ -627,6 +627,8 @@ export interface QaResultInput {
   missingData?: string;
   /** The test account that was tried; required with `login_refused` and `login_broken`. */
   accountId?: string;
+  /** With `login_refused`: the other accounts that could do the case. */
+  otherAccountIds?: string[];
   screenshotArtifactIds?: string[];
   findingCardId?: string | null;
 }
@@ -668,10 +670,13 @@ function loginBlockOf(
   input: QaResultInput,
   allRemaining: boolean,
 ): QaLoginBlock | null {
-  const { blockedReason: reason, accountId } = input;
+  const { blockedReason: reason, accountId, otherAccountIds } = input;
   const refuse = (message: string): never => {
     throw new QaStatusError('invalid_blocked_reason', message);
   };
+  if (otherAccountIds?.length && reason !== 'login_refused') {
+    return refuse('otherAccountIds goes with login_refused');
+  }
   if (reason !== 'login_refused' && reason !== 'login_broken') {
     return accountId ? refuse('accountId goes with login_refused or login_broken') : null;
   }
@@ -679,7 +684,7 @@ function loginBlockOf(
   if (!run.finalize_environment_id) {
     return refuse(`${reason} is only for QA runs of Finalize; record a plain blocked`);
   }
-  return checkedLoginBlock(run, { reason, accountId, allRemaining });
+  return checkedLoginBlock(run, { reason, accountId, otherAccountIds, allRemaining });
 }
 
 /**

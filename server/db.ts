@@ -4989,6 +4989,11 @@ function initDb(dataDir: string): void {
   migrateFinalizeQaEnvironmentsColumns(db);
   db.exec(QA_READINESS_SCHEMA);
   db.exec(QA_LOGIN_SCHEMA);
+  try {
+    db.exec(`ALTER TABLE qa_sign_ins ADD COLUMN credentials TEXT NOT NULL DEFAULT ''`);
+  } catch (_e) {
+    /* column already present */
+  }
   db.exec(QA_SETUP_SCHEMA);
   db.exec(QA_RUN_VIDEO_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment

@@ -177,6 +177,12 @@ describe('qa.sh argument validation', () => {
       /invalid --account/,
     ],
     [
+      'result post p1 r1 --case c1 --verdict blocked --blocked-reason login_broken --account a --account b'.split(
+        ' ',
+      ),
+      /repeats only with --blocked-reason login_refused/,
+    ],
+    [
       'result post p1 r1 --case c1 --verdict blocked --all-remaining'.split(' '),
       /need --blocked-reason login_refused/,
     ],
@@ -201,6 +207,18 @@ describe('qa.sh sign-ins', () => {
       method: 'POST',
       url: `${PLANS}/p1/runs/r1/sign-ins`,
       body: { accountId: 'acc_1', result: 'refused', message },
+    });
+  });
+
+  it('names every account that could do the case', async () => {
+    const args =
+      'result post p1 r1 --case c1 --verdict blocked --blocked-reason login_refused --account acc_1 --account acc_2 --account acc_3';
+    expect((await capture(args.split(' '))).body).toEqual({
+      caseId: 'c1',
+      verdict: 'blocked',
+      blockedReason: 'login_refused',
+      accountId: 'acc_1',
+      otherAccountIds: ['acc_2', 'acc_3'],
     });
   });
 

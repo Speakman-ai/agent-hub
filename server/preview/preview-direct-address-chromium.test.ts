@@ -122,7 +122,7 @@ describe.skipIf(!haveChromium)('preview tool on a direct address (real Chromium)
   });
 
   const step = (input: { op: string; route?: string; target?: string; text?: string }) =>
-    runEnvironmentPreviewStep(SESSION, input, target, {});
+    runEnvironmentPreviewStep(SESSION, input, target, { typedLogins: [] });
 
   it('signs in and posts past same-origin and CSRF checks, and still cannot leave', async () => {
     expect((await step({ op: 'navigate', route: '/login' })).hostExit).toBe(0);

@@ -74,6 +74,7 @@ import {
   readOtherAccountsAnswer,
   readScreensAnswer,
   readSignInAnswer,
+  readinessCredentials,
   readinessEvidence,
 } from './qa-readiness-answers.js';
 import {
@@ -573,7 +574,7 @@ async function runCheck(
         };
         const verdict = judgeReadiness(facts);
         if (verdict.kind === 'judged') {
-          logins = loginsSeen(facts, verdict.checks);
+          logins = loginsSeen(facts, verdict.checks, readinessCredentials(plan.id));
           return { outcome: finished(verdict.checks, verdict.screens) };
         }
         if (limit.signal.aborted) {
@@ -615,22 +616,27 @@ async function runCheck(
 function loginsSeen(
   facts: QaReadinessFacts,
   checks: readonly QaReadinessCheckResult[],
+  credentials: ReadonlyMap<string, string>,
 ): QaLoginObservation[] {
   const { main } = facts.accounts;
   const signIn = checks.find((c) => c.id === 'sign_in');
+  const seen = (accountId: string, refused: string | null): QaLoginObservation => ({
+    accountId,
+    refused,
+    credentials: credentials.get(accountId) ?? '',
+  });
   const own: QaLoginObservation[] = [];
-  if (main && signIn?.status === 'passed') own.push({ accountId: main.id, refused: null });
+  if (main && signIn?.status === 'passed') own.push(seen(main.id, null));
   if (main && signIn?.blocker === 'wrong_password') {
-    const refused = describeRefusal(facts.evidence, facts.signIn?.message ?? null);
-    own.push({ accountId: main.id, refused });
+    own.push(seen(main.id, describeRefusal(facts.evidence, facts.signIn?.message ?? null)));
   }
   return [
     ...own,
-    ...(facts.others?.accounts ?? []).flatMap((a): QaLoginObservation[] => {
-      if (a.result === 'broken') return [];
-      const refused = a.result === 'refused' ? describeRefusal(null, a.message ?? null) : null;
-      return [{ accountId: a.id, refused }];
-    }),
+    ...(facts.others?.accounts ?? []).flatMap((a) =>
+      a.result === 'broken'
+        ? []
+        : [seen(a.id, a.result === 'refused' ? describeRefusal(null, a.message ?? null) : null)],
+    ),
   ];
 }
 

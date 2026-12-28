@@ -6,8 +6,10 @@
  * hosts or origins. Both look like a wrong password to the person signing in.
  *
  * The rules are ordered by how much each piece of evidence proves: the app
- * naming its own host or origin check, the app naming the credentials, a cookie
- * that was set and never came back, then the bare status of the login request.
+ * naming its own host or origin check, a server error of the login itself, the
+ * app naming the credentials, a cookie that was set and never came back, then the
+ * bare status of the login request. A page can show "Invalid credentials" for any
+ * login that fails, so a server error comes before what it says.
  */
 import { isLoopbackHost } from './loopback-host.js';
 import { recordedPreviewTraffic } from './browser-devtools.js';
@@ -31,7 +33,37 @@ export interface SignInExchange {
   body: string;
 }
 
-const LOGIN_PATH_RE = /log-?in|log-?on|sign-?in|auth|session|token/i;
+/** Words of a path, split at punctuation and camel case, each between spaces. */
+const pathWords = (path: string): string =>
+  ` ${path
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .join(' ')} `;
+
+/** About a login that exists already, or another thing than signing in. */
+const NOT_SIGN_IN_RE =
+  / (?:log ?out|log ?off|sign ?out|sign ?off|sign ?up|register|refresh|renew|revoke|forgot|reset|csrf|xsrf|events?|metrics|analytics|telemetry|attempts?|history) /;
+const SIGN_IN_RE = / (?:\w*log ?(?:in|on)|\w*sign ?(?:in|on)|authenticate) /;
+/** The usual routes of a login that is not called one: only as the end of a path. */
+const MAYBE_SIGN_IN_RE =
+  /\/(?:auth|oauth2?|sessions?|tokens?|jwt|auth\/(?:\w+\/)*(?:local|ldap|password|credentials))\/?$/i;
+
+/** How surely a request is an attempt to sign in: 2 by its name, 1 maybe, 0 not. */
+function signInRank({ method, path }: Pick<SignInExchange, 'method' | 'path'>): 0 | 1 | 2 {
+  const words = pathWords(path);
+  if (method !== 'POST' || NOT_SIGN_IN_RE.test(words)) return 0;
+  if (SIGN_IN_RE.test(words)) return 2;
+  return MAYBE_SIGN_IN_RE.test(path) ? 1 : 0;
+}
+
+/** The last answered attempt to sign in, among those that are most surely one. */
+export function newestSignIn(answered: readonly SignInExchange[]): SignInExchange | null {
+  const newestFirst = [...answered].reverse();
+  const ranked = (rank: 1 | 2) => newestFirst.find((r) => signInRank(r) === rank);
+  return ranked(2) ?? ranked(1) ?? null;
+}
 
 export interface SignInEvidence {
   /** Cookies set as `Secure` over plain HTTP that no request carried. */
@@ -39,6 +71,8 @@ export interface SignInEvidence {
   refused: SignInExchange[];
   /** Absolute redirects from the app to another origin. */
   redirectedTo: string[];
+  /** The last sign-in the app answered, whatever it answered. */
+  signIn: SignInExchange | null;
   consoleErrors: string[];
 }
 
@@ -102,18 +136,35 @@ export function readSignInTraffic(
   // Setting one without the flag as well makes it work, so it has to be missing.
   const droppedCookies = drops ? [...set].filter((name) => !sent.has(name)) : [];
 
-  const refused = own.filter((r) => (r.status ?? 0) >= 400 || r.failure?.corsError);
+  const exchange = (r: NetworkRecord): SignInExchange => ({
+    id: r.id,
+    method: r.method,
+    path: pathOf(r.url),
+    status: r.status,
+    corsError: r.failure?.corsError ?? null,
+    body: '',
+  });
+  const refused = own.filter((r) => (r.status ?? 0) >= 400 || r.failure?.corsError).map(exchange);
+  const answered = requests.flatMap((r) => [
+    // A form login that redirects is recorded under the page it leads to.
+    ...r.redirects
+      .filter((hop) => hop.method && originOf(hop.url) === origin)
+      .map((hop) => ({
+        ...exchange(r),
+        method: hop.method!,
+        path: pathOf(hop.url),
+        status: hop.status,
+      })),
+    // The same object as in `refused`, which gets its body later.
+    ...(originOf(r.url) === origin && r.status
+      ? [refused.find((e) => e.id === r.id) ?? exchange(r)]
+      : []),
+  ]);
   return {
     droppedCookies,
     redirectedTo: [...redirectedTo],
-    refused: refused.map((r) => ({
-      id: r.id,
-      method: r.method,
-      path: pathOf(r.url),
-      status: r.status,
-      corsError: r.failure?.corsError ?? null,
-      body: '',
-    })),
+    refused,
+    signIn: newestSignIn(answered),
   };
 }
 
@@ -132,10 +183,12 @@ export async function collectSignInEvidence(
     const requests = traffic.requests.filter((r) => r.id > sinceId);
     const read = readSignInTraffic(requests, origin);
     const bodies = Promise.all(
-      // The newest ones, which are about the sign-in that failed.
-      read.refused.slice(-MAX_BODIES).map(async (r) => {
-        r.body = (await traffic.readBody(r.id, MAX_BODY_BYTES).catch(() => null)) ?? '';
-      }),
+      // The sign-in that failed, and the newest others.
+      read.refused
+        .filter((r, i, all) => r === read.signIn || i >= all.length - MAX_BODIES)
+        .map(async (r) => {
+          r.body = (await traffic.readBody(r.id, MAX_BODY_BYTES).catch(() => null)) ?? '';
+        }),
     );
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
@@ -168,13 +221,16 @@ export function signInAnswer(
   evidence: SignInEvidence | null,
   message: string | null,
 ): 'refused' | 'server_error' | null {
+  if (brokenSignIn(evidence)) return 'server_error';
   if (message && CREDENTIALS_RE.test(message)) return 'refused';
-  const last = evidence?.refused
-    .filter((r) => r.method !== 'GET' && LOGIN_PATH_RE.test(r.path))
-    .at(-1);
-  if (!last) return null;
-  if (CREDENTIALS_RE.test(last.body) || last.status === 401) return 'refused';
-  return (last.status ?? 0) >= 500 ? 'server_error' : null;
+  const last = evidence?.signIn;
+  return last && (last.status === 401 || CREDENTIALS_RE.test(last.body)) ? 'refused' : null;
+}
+
+/** The last sign-in, when it ended in a server error. */
+function brokenSignIn(evidence: SignInEvidence | null): SignInExchange | null {
+  const last = evidence?.signIn;
+  return last && (last.status ?? 0) >= 500 ? last : null;
 }
 
 interface Hint {
@@ -246,7 +302,13 @@ export function diagnoseSignIn(
   evidence: SignInEvidence | null,
   message: string | null,
 ): SignInDiagnosis {
-  const ev = evidence ?? { droppedCookies: [], refused: [], redirectedTo: [], consoleErrors: [] };
+  const ev: SignInEvidence = evidence ?? {
+    droppedCookies: [],
+    refused: [],
+    redirectedTo: [],
+    signIn: null,
+    consoleErrors: [],
+  };
   const said = [...ev.refused.map((r) => r.body), ...ev.consoleErrors, message ?? ''].filter(
     Boolean,
   );
@@ -271,6 +333,8 @@ export function diagnoseSignIn(
         'Let the app build its links and redirects from the host of the request in QA, or use relative ones, instead of a fixed base URL setting.',
     };
   }
+  const broken = brokenSignIn(ev);
+  if (broken) return unsettled(broken, message);
   const wrong = said.find((t) => CREDENTIALS_RE.test(t));
   if (wrong) {
     return {
@@ -299,7 +363,11 @@ export function diagnoseSignIn(
         'Make the seed create the login saved under Test accounts, or save the username and password the seed creates.',
     };
   }
-  const seen = ev.refused.at(-1);
+  return unsettled(ev.refused.at(-1), message);
+}
+
+/** What was seen, without a cause. */
+function unsettled(seen: SignInExchange | undefined, message: string | null): SignInDiagnosis {
   return {
     blocker: null,
     detail: [

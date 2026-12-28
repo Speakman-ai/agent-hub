@@ -199,7 +199,7 @@ features:
       - Advisory and Required also show three limits and "Test accounts (optional)"
       - With two or more test accounts, one is selected as "Main account"; choosing another one and saving keeps it after a reload
       - After a readiness check, "What the last check saw" names the main account that signed in and lists other accounts that were refused as "To fix"
-      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has this state in project Agent Hub, with the test account "Clerk" refused; the session "Keep card order after a drag" has the QA round, and the notification arrives within two minutes
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has this state in project Agent Hub, with the test account "Clerk" refused; "Cashier" is not named, because only its username from before a correction was refused; the session "Keep card order after a drag" has the QA round, and the notification arrives within two minutes
       - When a QA run finds a login refused after the last check, the settings say the result is out of date and name the account
       - The choice and saved limits are still there after a reload; a limit out of range is refused with a message
       - A project with no preview stack and no dev server shows "Set up QA" with links to Previews and Deployments
@@ -216,6 +216,7 @@ features:
       - server/qa-readiness*.ts
       - server/qa-sign-in-diagnosis.ts
       - server/qa-login*.ts
+      - server/qa-run-credentials.ts
       - server/qa-health-*.ts
       - server/preview-fixture/qa-logins.ts
       - shared/utils/qaEnvironments.ts

@@ -203,6 +203,8 @@ export interface NetworkInitiator {
 
 export interface NetworkRedirect {
   url: string;
+  /** Of the request that was redirected; the next one can have another. */
+  method?: string;
   status: number;
   responseHeaders: CaptureHeaders;
 }

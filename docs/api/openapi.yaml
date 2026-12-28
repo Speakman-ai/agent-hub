@@ -76482,9 +76482,17 @@ paths:
                   type: string
                   maxLength: 64
                   description: "Required with `login_refused` and `login_broken`: a Finalize QA account whose sign-in was reported in this run."
+                otherAccountIds:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                  maxItems: 50
+                  description: "With `login_refused`: every other account that could do the case. Each must have been refused in this run with the username and password it has now, else 409 `login_not_reported`, `login_changed` or `login_works`. When the login of one was reported as broken, the case is recorded as `login_broken` with that account instead."
                 allRemaining:
                   type: boolean
-                  description: "Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included."
+                  description: "Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included. For `login_refused` that takes three refusals, or as many as there are accounts."
                 screenshotArtifactIds:
                   type: array
                   items:

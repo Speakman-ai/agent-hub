@@ -14,6 +14,7 @@ import { __resetCloudCaptureForTests, startCloudCapture } from './browser-devtoo
 import {
   collectSignInEvidence,
   diagnoseSignIn,
+  newestSignIn,
   readSignInTraffic,
   signInAnswer,
   type SignInEvidence,
@@ -36,6 +37,7 @@ const evidence = (over: Partial<SignInEvidence> = {}): SignInEvidence => ({
   droppedCookies: [],
   refused: [],
   redirectedTo: [],
+  signIn: null,
   consoleErrors: [],
   ...over,
 });
@@ -160,7 +162,7 @@ describe('diagnoseSignIn', () => {
 
 describe('signInAnswer', () => {
   const answer = (refused: ReturnType<typeof refusal>[], message: string | null = null) =>
-    signInAnswer(evidence({ refused }), message);
+    signInAnswer(evidence({ refused, signIn: newestSignIn(refused) }), message);
 
   it.each([
     [401, '', 'refused'],
@@ -183,6 +185,90 @@ describe('signInAnswer', () => {
     expect(answer([metrics, page])).toBeNull();
     expect(signInAnswer(null, 'User not found')).toBe('refused');
     expect(signInAnswer(null, 'A blank page')).toBeNull();
+  });
+});
+
+describe('a server error next to a message about the credentials', () => {
+  const MESSAGE = 'Invalid credentials';
+  let id = 0;
+  const call = (path: string, status: number, over: Partial<NetworkRecord> = {}) =>
+    request({ id: ++id, method: 'POST', url: `${ORIGIN}${path}`, status, ...over });
+  const read = (...requests: NetworkRecord[]) => evidence(readSignInTraffic(requests, ORIGIN));
+  const answer = (...requests: NetworkRecord[]) => signInAnswer(read(...requests), MESSAGE);
+
+  it.each([500, 503])('is a server error when the login answered %s', (status) => {
+    const seen = read(call('/api/login', status));
+    expect(signInAnswer(seen, MESSAGE)).toBe('server_error');
+    const d = diagnoseSignIn(seen, MESSAGE);
+    expect(d.blocker).toBeNull();
+    expect(d.detail).toContain(`POST /api/login answered ${status}`);
+    expect(d.detail).toContain(MESSAGE);
+  });
+
+  it('is a server error whatever the failed login says', () => {
+    const seen = read(call('/api/login', 500));
+    seen.signIn!.body = '{"error":"User not found"}';
+    expect(signInAnswer(seen, null)).toBe('server_error');
+  });
+
+  it('goes by the latest attempt', () => {
+    const broken = () => call('/login', 503);
+    expect(answer(broken(), call('/login', 200))).toBe('refused');
+    expect(answer(broken(), call('/login', 401))).toBe('refused');
+    expect(answer(call('/login', 401), broken())).toBe('server_error');
+    // A form login that ends in a redirect is recorded as the page it leads to.
+    const redirects = [
+      { url: `${ORIGIN}/login`, method: 'POST', status: 302, responseHeaders: {} },
+    ];
+    const form = call('/login?error=1', 200, { method: 'GET', redirects });
+    expect(answer(broken(), form)).toBe('refused');
+    const opened = call('/login/', 200, {
+      method: 'GET',
+      redirects: [{ ...redirects[0]!, method: 'GET' }],
+    });
+    expect(answer(broken(), opened)).toBe('server_error');
+    const unanswered = call('/login', 0, { status: null });
+    expect(answer(broken(), unanswered)).toBe('server_error');
+  });
+
+  it.each([
+    '/metrics',
+    '/api/auth/logout',
+    '/users/sign_out',
+    '/api/auth/refresh',
+    '/api/token/refresh/',
+    '/api/csrf-token',
+    '/api/sessions/12/messages',
+    '/api/device-tokens',
+    '/api/authors',
+    '/api/signing/documents',
+    '/api/login-events',
+  ])('is a refusal when only %s failed', (path) => {
+    expect(answer(call(path, 500))).toBe('refused');
+    expect(signInAnswer(read(call(path, 500)), 'A blank page')).toBeNull();
+    expect(answer(call('/api/auth/login', 404), call(path, 500))).toBe('refused');
+  });
+
+  it.each([
+    '/login',
+    '/api/v1/auth/login',
+    '/users/sign_in',
+    '/api/signIn',
+    '/v1/accounts:signInWithPassword',
+    '/wp-login.php',
+    '/accounts/login/',
+    '/session',
+    '/api/sessions',
+    '/api/token/',
+    '/auth/local',
+    '/api/auth/callback/credentials',
+    '/authenticate',
+  ])('finds the login at %s', (path) => {
+    expect(answer(call(path, 500))).toBe('server_error');
+  });
+
+  it('takes a route named after the login over one that only might be it', () => {
+    expect(answer(call('/api/auth/login', 401), call('/api/sessions', 500))).toBe('refused');
   });
 });
 
@@ -257,6 +343,7 @@ describe.skipIf(!chromiumPath || !existsSync(chromiumPath) || !address)(
       const plain = await signIn(address!, '');
       expect(plain.text).toBe('Home');
       expect(plain.found?.droppedCookies).toEqual([]);
+      expect(plain.found?.signIn).toMatchObject({ method: 'POST', path: '/login', status: 302 });
       server!.close();
       __resetCloudCaptureForTests();
       __unregisterBrowserSessionForTests('preview:t');

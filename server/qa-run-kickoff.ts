@@ -257,10 +257,11 @@ function signInRules(planId: string, runId: string): string[] {
     'Use the account a case names, or one whose label or notes fit the role it needs. Without either, use the main account.',
     '',
     `- **Report every account you try**, once, right after you tried it: \`${login} --result signed_in|refused|broken --message "<word for word what the page showed>"\`. A refused account is reported to the people who look after the accounts, also when you then go on with another one.`,
-    '- **`refused`**: the app answered and did not accept the username or password, whatever words it uses ("user not found", "invalid credentials"). Sign in with another account that can do the same job and go on with the case. Only when none works:',
-    `  \`${post} --blocked-reason login_refused --account <accountId> --actual "<what you saw>" --screenshot <artifactId>\``,
+    '- **`refused`**: the app answered and did not accept the username or password, whatever words it uses ("user not found", "invalid credentials"). Sign in with another account that can do the same job and go on with the case. Only when none works, post the case and name every account that could do it, each with its own `--account`. One is enough when no other has the role; leave out accounts that cannot do the case:',
+    `  \`${post} --blocked-reason login_refused --account <accountId> [--account <accountId>]... --actual "<what you saw>" --screenshot <artifactId>\``,
     '- **`broken`**: the login page does not open, or the sign-in answers with a server error or not at all. The app may still be starting: wait a minute and try again first. If it still does not work, report it and post the case the same way with `--blocked-reason login_broken`. The server decides whether that is a failure of the change.',
-    `- **Nobody can sign in:** when the first login of this run is refused, try the main account and up to two others with different roles. If all are refused, stop. Post one case and add \`--all-remaining\`, which records every other case the same way and ends the run.`,
+    `- **Nobody can sign in:** when the first login of this run is refused, try the main account and up to two others with different roles. If all are refused, stop: not every account has to be tried. Post one case and add \`--all-remaining\`, which records every other case the same way and ends the run.`,
+    '- The server checks that each of them was reported as refused in this run. When one was `broken` instead, it records the case as a broken login. `login_changed` means that somebody corrected the account meanwhile: read its username again with `qa.sh env list` and sign in with it.',
     '- A refused login is never a `fail` and never `missing_test_data`.',
   ];
 }

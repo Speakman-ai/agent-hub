@@ -20,8 +20,9 @@
 #                        [--finding-card <cardId>]
 #                        [--blocked-reason missing_test_data --missing-data D]
 #                        [--blocked-reason login_refused|login_broken --account <accountId>
-#                         [--all-remaining]]
-#                        (Finalize runs, with --verdict blocked)
+#                         [--account <accountId>]... [--all-remaining]]
+#                        (Finalize runs, with --verdict blocked. For login_refused, name
+#                         every account that could do the case)
 #   login <planId> <runId> --account <accountId> --result signed_in|refused|broken
 #                        [--message M]   (Finalize runs: report each account you try)
 #   env list                    (servers under test + test accounts; passwords masked)
@@ -38,7 +39,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/../../agent-hub/scripts/ah-api.sh"
 
 usage() {
-  sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -252,7 +253,7 @@ cmd_result() {
   valid_id "$plan" planId
   valid_id "$run" runId
   shift 2
-  local case_id="" verdict="" reason="" missing="" account="" all="" shots=() s
+  local case_id="" verdict="" reason="" missing="" all="" accounts=() shots=() s
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == --all-remaining ]]; then
       all=1
@@ -266,7 +267,10 @@ cmd_result() {
       --actual) set_text actual "$2" ;;
       --notes) set_text notes "$2" ;;
       --blocked-reason) reason="$2" ;;
-      --account) account="$2" ;;
+      --account)
+        valid_id "$2" "--account"
+        accounts+=("$2")
+        ;;
       --missing-data) missing="$(read_text "$2")" || exit 2 ;;
       --screenshot)
         IFS=',' read -r -a parts <<<"$2"
@@ -295,10 +299,14 @@ cmd_result() {
     set_str blockedReason "$reason"
   fi
   if [[ "$reason" == login_* ]]; then
-    valid_id "$account" "--account (the account you tried)"
-    set_str accountId "$account"
+    valid_id "${accounts[0]:-}" "--account (the account you tried)"
+    set_str accountId "${accounts[0]}"
+    if [[ ${#accounts[@]} -gt 1 ]]; then
+      [[ "$reason" == login_refused ]] || die "--account repeats only with --blocked-reason login_refused"
+      set_json otherAccountIds "$(printf '%s\n' "${accounts[@]:1}" | jq -R . | jq -cs .)"
+    fi
     [[ -z "$all" ]] || set_json allRemaining true
-  elif [[ -n "$account$all" ]]; then
+  elif [[ ${#accounts[@]} -gt 0 || -n "$all" ]]; then
     die "--account and --all-remaining need --blocked-reason login_refused or login_broken"
   fi
   if [[ "$reason" == missing_test_data ]]; then

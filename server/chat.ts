@@ -341,7 +341,7 @@ import {
   resolveSessionPreviewTarget,
   runEnvironmentPreviewStep,
 } from './qa-run-preview-target.js';
-import { qaStepGuard } from './qa-environments.js';
+import { qaStepGuard, type QaTypedLogin } from './qa-environments.js';
 import {
   claudeSidebarForkArgs,
   isSidebarSession,
@@ -8182,6 +8182,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             let hostActionErr: unknown;
             let actionText = action.text;
             let redactQa = <R>(r: R): R => r;
+            let typedLogins: QaTypedLogin[] = [];
             try {
               const envAnswer = qaEnvironmentRun ? qaEnvironmentRunAnswer(action.tool) : null;
               if (envAnswer) {
@@ -8785,6 +8786,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 }
                 actionText = qaGuard.text;
                 redactQa = qaGuard.redact;
+                typedLogins = qaGuard.typed;
               }
 
               if (action.tool === 'browser') {
@@ -8966,6 +8968,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                               {
                                 verification: previewVerificationDeps(sessionId, agent.id),
                                 launchOpts: browserLaunchOpts,
+                                typedLogins,
                               },
                             )
                           : await runPreviewReActStep(sessionId, previewInput, {

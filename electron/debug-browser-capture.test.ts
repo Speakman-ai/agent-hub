@@ -367,6 +367,7 @@ describe('network requests', () => {
     expect(records[0].redirects).toEqual([
       {
         url: 'http://localhost:3000/old',
+        method: 'GET',
         status: 302,
         responseHeaders: { location: '/new', 'set-cookie': 'x=1' },
       },

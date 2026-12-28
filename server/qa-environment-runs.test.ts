@@ -14,7 +14,14 @@ import type {
 } from './preview/pr-environment-runner.js';
 import { resolvePreviewDriveOrigin, runPreviewReActStep } from './preview/preview-react.js';
 import { evaluateQaAutoRerun } from './qa-auto-rerun.js';
-import { createQaEnvironment, listQaEnvironments } from './qa-environments.js';
+import {
+  createQaEnvironment,
+  finalizeQaCredentials,
+  listQaEnvironments,
+  qaPasswordPlaceholder,
+  qaStepGuard,
+  updateQaEnvironment,
+} from './qa-environments.js';
 import {
   QA_ENVIRONMENT_RUN_IDLE_MS,
   createQaEnvironmentRunRecovery,
@@ -31,7 +38,16 @@ import {
   unbindQaEnvironmentRun,
   type SessionPreviewTarget,
 } from './qa-run-preview-target.js';
-import { addQaCase, approveQaPlan, finishQaRun, recordQaResult, startQaRun } from './qa-status.js';
+import { refusedQaLogins, reportQaSignIn } from './qa-logins.js';
+import { qaRunCredentials } from './qa-run-credentials.js';
+import {
+  addQaCase,
+  approveQaPlan,
+  finishQaRun,
+  qaRunCaseIds,
+  recordQaResult,
+  startQaRun,
+} from './qa-status.js';
 import { __setSecretCryptoKeyFilePathForTests } from './secret-crypto.js';
 import type { Agent, ChatMessage, Project } from './types.js';
 
@@ -178,6 +194,97 @@ describe('launching a run against an environment', () => {
     expect(seed).toContain('No test accounts are defined');
   });
 
+  it('remembers the accounts as the agent was given them', async () => {
+    const env = createQaEnvironment('proj', {
+      name: 'Finalize',
+      purpose: 'finalize',
+      accounts: [{ label: 'Admin', username: 'given', password: 'pw' }],
+    });
+    const { id } = env.accounts[0]!;
+    const given = finalizeQaCredentials('proj').get(id);
+    const { run, seed } = await launch();
+    expect(seed).toContain('given');
+    updateQaEnvironment('proj', env.id, {
+      accounts: [{ id, label: 'Admin', username: 'later' }],
+    });
+    expect(qaRunCredentials(run.id, 'proj', id)).toBe(given);
+  });
+
+  it('goes by a corrected username once the agent types it, and not before', async () => {
+    const env = createQaEnvironment('proj', {
+      name: 'Finalize',
+      purpose: 'finalize',
+      accounts: [{ label: 'Admin', username: 'admin', password: 'pw' }],
+    });
+    const { id } = env.accounts[0]!;
+    const { run, sessionId } = await launch();
+    const type = async (text: string, hostExit = 0) => {
+      vi.mocked(runPreviewReActStep).mockResolvedValueOnce({
+        markdown: '',
+        hostExit,
+        hostDetail: 'type',
+      });
+      const guard = qaStepGuard({
+        sessionMode: 'qa',
+        projectId: 'proj',
+        op: 'type',
+        text,
+        purpose: 'finalize',
+      });
+      if (!guard.ok) throw new Error(guard.error);
+      await runEnvironmentPreviewStep(
+        sessionId,
+        { op: 'type', target: '#field', text: guard.text },
+        environmentTargetOf(sessionId),
+        { typedLogins: guard.typed },
+      );
+    };
+    const password = qaPasswordPlaceholder(id);
+    const report = () =>
+      reportQaSignIn(getStmts().getQaRun.get(run.id)!, {
+        accountId: id,
+        result: 'refused',
+        message: 'User not found',
+      });
+    const post = () =>
+      recordQaResult(run.id, qaRunCaseIds(run)[0]!, {
+        verdict: 'blocked',
+        blockedReason: 'login_refused',
+        accountId: id,
+      });
+    await type('admin');
+    await type(password);
+    updateQaEnvironment('proj', env.id, { accounts: [{ id, label: 'Admin', username: 'boss' }] });
+
+    // The old username with the password of now is still the old login.
+    await type(password);
+    await report();
+    expect(refusedQaLogins('proj')).toEqual([]);
+    expect(post).toThrow(/qa\.sh env list/);
+    // Neither a step that failed nor another field is the new username.
+    await type('boss', 1);
+    await type('Acme');
+    await type(password);
+    await report();
+    expect(refusedQaLogins('proj')).toEqual([]);
+
+    // What `qa.sh env list` says now.
+    const { username } = listQaEnvironments('proj', 'finalize')[0]!.accounts[0]!;
+    await type(username);
+    await type(password);
+    await report();
+    expect(refusedQaLogins('proj')).toMatchObject([{ label: 'Admin' }]);
+    expect(post()).toMatchObject({ verdict: 'blocked' });
+
+    // Back to the old one: that is an old attempt again.
+    await type('admin');
+    await type(password);
+    expect(qaRunCredentials(run.id, 'proj', id)).not.toBe(finalizeQaCredentials('proj').get(id));
+    // Also when only the username is typed again and the password still stands.
+    await type('boss');
+    expect(qaRunCredentials(run.id, 'proj', id)).toBe(finalizeQaCredentials('proj').get(id));
+  });
+
   it('lists only Finalize accounts; other runs list only deployed ones', async () => {
     createQaEnvironment('proj', {
       name: 'Staging',
@@ -252,7 +359,9 @@ describe('launching a run against an environment', () => {
 
 describe('the preview tool in an environment run', () => {
   const step = async (sessionId: string, op: string) =>
-    runEnvironmentPreviewStep(sessionId, { op }, environmentTargetOf(sessionId), {});
+    runEnvironmentPreviewStep(sessionId, { op }, environmentTargetOf(sessionId), {
+      typedLogins: [],
+    });
 
   it('refuses start, and reads state and logs from the environment', async () => {
     const { sessionId } = await launch();
@@ -484,6 +593,8 @@ it('adds the new columns to a database from before them, keeping its rows', () =
   old.exec(`
     ALTER TABLE qa_runs DROP COLUMN finalize_environment_id;
     ALTER TABLE qa_runs DROP COLUMN head_sha;
+    ALTER TABLE qa_sign_ins DROP COLUMN credentials;
+    DROP TABLE qa_run_credentials;
     ALTER TABLE finalize_qa_environments DROP COLUMN ports;
     CREATE TABLE old_envs AS SELECT id, project_id, name, base_url, notes, accounts, is_default,
       position, created_at, updated_at FROM qa_environments;
@@ -496,6 +607,8 @@ it('adds the new columns to a database from before them, keeping its rows', () =
     expect(getDb().prepare('SELECT finalize_environment_id, head_sha FROM qa_runs').all()).toEqual([
       { finalize_environment_id: null, head_sha: null },
     ]);
+    expect(getDb().prepare('SELECT credentials FROM qa_sign_ins').all()).toEqual([]);
+    expect(getDb().prepare('SELECT credentials FROM qa_run_credentials').all()).toEqual([]);
     expect(createQaEnvironmentStore(getDb()).get(ENV)?.ports).toEqual([]);
     expect(listQaEnvironments('proj')).toMatchObject([{ name: 'Staging', purpose: 'deployed' }]);
   } finally {

@@ -23,6 +23,8 @@ import {
   type PreviewReActDeps,
   type PreviewRuntimeForReact,
 } from './preview/preview-react.js';
+import type { QaTypedLogin } from './qa-environments.js';
+import { noteTypedText } from './qa-run-credentials.js';
 import { qaRunPreviewOwnerSessionId } from './qa-run-kickoff.js';
 import type { Stmts } from './types.js';
 
@@ -186,13 +188,19 @@ function refusal(markdown: string, hostDetail: string, summary: string): Browser
 /**
  * Run one `preview` action against an environment. `start` is refused, and an
  * environment that is gone is reported as such, including when it went away
- * under the op. Its saved log stays readable.
+ * under the op. Its saved log stays readable. `typedLogins`: the accounts whose
+ * password is in the text to type.
  */
 export async function runEnvironmentPreviewStep(
   sessionId: string,
   input: PreviewReActActionInput,
   target: Extract<SessionPreviewTarget, { kind: 'environment' }>,
-  deps: Omit<PreviewReActDeps, 'runtime' | 'startPreview' | 'previewOwnerSessionId'>,
+  {
+    typedLogins,
+    ...deps
+  }: Omit<PreviewReActDeps, 'runtime' | 'startPreview' | 'previewOwnerSessionId'> & {
+    typedLogins: readonly QaTypedLogin[];
+  },
 ): Promise<BrowserReActStepOutcome> {
   const op = input.op.trim().toLowerCase();
   const gone = (reason: string) =>
@@ -221,6 +229,11 @@ export async function runEnvironmentPreviewStep(
     runtime: target.runtime,
     previewOwnerSessionId: target.ownerSessionId,
   });
+  if (op === 'type' && result.hostExit === 0) {
+    withDbHandle(qaEnvironmentRunDb(sessionId), () =>
+      noteTypedText(sessionId, input.text ?? '', typedLogins),
+    );
+  }
   if (before) {
     return { ...result, markdown: `${result.markdown}\n\n${qaEnvironmentGoneMarkdown(before)}` };
   }

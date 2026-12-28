@@ -1,10 +1,12 @@
 /**
  * A project with Finalize QA on whose test account "Clerk" is refused:
  *
- *   - test accounts "Admin" (signs in) and "Clerk" (does not);
+ *   - test accounts "Admin" (signs in), "Clerk" (does not) and "Cashier", whose
+ *     username was corrected during the round below;
  *   - a finished readiness check, testable, that lists Clerk as something to fix;
  *   - in the session "Keep card order after a drag", a later QA round in which
- *     Clerk was refused again, so that two of its three cases were not tested.
+ *     Clerk was refused again, so that two of its three cases were not tested. It
+ *     also has a refusal of Cashier's old username, and nothing tried the new one.
  *
  * The Hub's own alert check then notifies the Admins within a minute, and the
  * readiness result is out of date. Nothing is started: the results go through
@@ -29,8 +31,14 @@ import {
 } from '../finalize/qa-setup.js';
 import { judgeQaCase, judgeQaRound } from '../finalize/qa-verdict-policy.js';
 import { getActiveOrgId } from '../orgs.js';
-import { createQaEnvironment, listFinalizeQaAccounts } from '../qa-environments.js';
+import {
+  createQaEnvironment,
+  finalizeQaCredentials,
+  listFinalizeQaAccounts,
+  updateQaEnvironment,
+} from '../qa-environments.js';
 import { noteAccountLogin, qaLoginBlock, reportQaSignIn } from '../qa-logins.js';
+import { startQaRunCredentials } from '../qa-run-credentials.js';
 import { judgeReadiness, readinessLevel } from '../qa-readiness-judge.js';
 import {
   addQaCase,
@@ -100,18 +108,23 @@ export async function seedFixtureQaLogins(opts: {
     browserToolsDefaultEnabled: true,
     prEnv: { enabled: false, devServer: { startCommand: 'npm run dev' } },
   });
-  const { accounts } = createQaEnvironment(projectId, {
+  const environment = createQaEnvironment(projectId, {
     name: 'Finalize QA',
     purpose: 'finalize',
     // Nothing signs in with these. Random, because known passwords are cut out of
     // every text about a run.
-    accounts: ['Admin', 'Clerk'].map((label) => ({
+    accounts: ['Admin', 'Clerk', 'Cashier'].map((label) => ({
       label,
       username: `${label.toLowerCase()}@shop.example`,
       password: randomUUID(),
     })),
   });
-  const [admin, clerk] = accounts as [(typeof accounts)[0], (typeof accounts)[0]];
+  type Account = (typeof environment.accounts)[0];
+  const [admin, clerk, cashier] = environment.accounts as [Account, Account, Account];
+  const setCashierUsername = (username: string) =>
+    updateQaEnvironment(projectId, environment.id, {
+      accounts: [admin, clerk, { ...cashier, username }],
+    });
 
   const now = Date.now();
   await seedReadinessCheck(now - CHECK_ENDED * MINUTE);
@@ -158,7 +171,11 @@ export async function seedFixtureQaLogins(opts: {
       );
     noteAccountLogin(
       projectId,
-      { accountId: admin.id, refused: null },
+      {
+        accountId: admin.id,
+        refused: null,
+        credentials: finalizeQaCredentials(projectId).get(admin.id)!,
+      },
       { runId: null, at: endedAt },
     );
   }
@@ -236,6 +253,11 @@ export async function seedFixtureQaLogins(opts: {
 
     const { run } = startQaRun(planId, { startedBy: owner });
     s.setQaRunFinalizeEnvironment.run(environmentId, HEAD_SHA, run.id);
+    // The run starts with the old username, which is corrected before its report.
+    // It ends up as the check above saw it, so only Clerk makes that out of date.
+    setCashierUsername('cashier.old@shop.example');
+    startQaRunCredentials(run.id, projectId);
+    setCashierUsername(cashier.username);
     markQaRunRunning(run.id);
     const at = () => endedAt;
     const reported = s.getQaRun.get(run.id)!;
@@ -243,6 +265,11 @@ export async function seedFixtureQaLogins(opts: {
     await reportQaSignIn(
       reported,
       { accountId: clerk.id, result: 'refused', message: REFUSAL },
+      at,
+    );
+    await reportQaSignIn(
+      reported,
+      { accountId: cashier.id, result: 'refused', message: REFUSAL },
       at,
     );
     recordQaResult(run.id, cases[0]!.id, {

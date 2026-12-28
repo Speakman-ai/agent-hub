@@ -328,9 +328,13 @@ export const RecordQaResultRequestSchema = z.object({
     description:
       'Required with `login_refused` and `login_broken`: a Finalize QA account whose sign-in was reported in this run.',
   }),
+  otherAccountIds: z.array(z.string().min(1).max(64)).max(50).optional().openapi({
+    description:
+      'With `login_refused`: every other account that could do the case. Each must have been refused in this run with the username and password it has now, else 409 `login_not_reported`, `login_changed` or `login_works`. When the login of one was reported as broken, the case is recorded as `login_broken` with that account instead.',
+  }),
   allRemaining: z.boolean().optional().openapi({
     description:
-      'Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included.',
+      'Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included. For `login_refused` that takes three refusals, or as many as there are accounts.',
   }),
   screenshotArtifactIds: z.array(z.string()).optional(),
   findingCardId: z.string().min(1).nullable().optional(),

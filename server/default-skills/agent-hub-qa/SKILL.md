@@ -60,7 +60,7 @@ qa.sh result post <planId> <runId> --case <caseId> \
   --verdict pass|fail|needs_change|blocked \
   [--actual A] [--notes N] [--screenshot <artifactId>]... [--finding-card <cardId>] \
   [--blocked-reason missing_test_data --missing-data D] \   # Finalize runs only, see 4
-  [--blocked-reason login_refused|login_broken --account <accountId> [--all-remaining]]
+  [--blocked-reason login_refused|login_broken --account <accountId>... [--all-remaining]]
 
 qa.sh login <planId> <runId> --account <accountId> \        # Finalize runs only, see 4
   --result signed_in|refused|broken [--message M]
@@ -210,18 +210,23 @@ qa.sh login "$PLAN" "$RUN" --account acc_1a2b3c4d5e6f --result refused \
   --message "User not found"
 ```
 
-| Result      | Use when                                                      | Then                                                                                                                                                  |
-| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `signed_in` | The app knows you after a reload.                             | Go on.                                                                                                                                                |
-| `refused`   | The app answered and did not accept the username or password. | Sign in with another account that can do the same job. Only when none works, post the case `blocked` with `--blocked-reason login_refused --account`. |
-| `broken`    | The login page does not open, or answers with a server error. | Wait a minute and try again before you report it: the app may still be starting. Still broken: post the case with `--blocked-reason login_broken`.    |
+| Result      | Use when                                                      | Then                                                                                                                                                                                      |
+| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signed_in` | The app knows you after a reload.                             | Go on.                                                                                                                                                                                    |
+| `refused`   | The app answered and did not accept the username or password. | Sign in with another account that can do the same job. Only when none works, post the case `blocked` with `--blocked-reason login_refused` and one `--account` for each that could do it. |
+| `broken`    | The login page does not open, or answers with a server error. | Wait a minute and try again before you report it: the app may still be starting. Still broken: post the case with `--blocked-reason login_broken`.                                        |
 
 - The server compares the report with the browser traffic. `409 login_retry` means
   wait and try again; `409 login_was_refused` means it was a refusal.
+- For `login_refused`, name every account that could do the case and leave out those
+  that cannot. One is enough when no other has the role. The server checks that each
+  was refused in this run. If the login of one was `broken`, it records the case as a
+  broken login. `409 login_changed` means somebody corrected the account meanwhile:
+  read its username again with `qa.sh env list`, sign in with it and report that.
 - When the first login of a run is refused, try the main account and up to two
   others with different roles. If all are refused, stop: post one case with
   `--blocked-reason login_refused --account <accountId> --all-remaining`, which
-  records the rest the same way.
+  records the rest the same way. Not every account has to be tried.
 - A refused login is never a `fail` and never `missing_test_data`. It goes to the
   people who look after the test accounts, not to the agent that wrote the change.
   A login page that breaks where it worked before is stored as a `fail`.
