@@ -692,11 +692,27 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // 1.4.3 then fixed the forge.http header ReDoS, two TLS client handshake
     // crashes, and Ed25519 accepting small-order public keys; `^1.3.3` admits
     // it, so no override is needed.
+    // 1.4.6 and 1.5.0 then fixed certificates that could be altered without
+    // breaking their signature, name constraint and issuer restriction bypasses,
+    // and the forge.http host name check. Same range, still no override.
     {
       pkg: 'node-forge',
-      min: '1.4.4',
-      advisory:
-        'GHSA-86w9-cpqp-85rv, GHSA-6cv4-p8m7-4r25, GHSA-j8rw-jp99-435v, GHSA-w4xr-hqv8-ch44, GHSA-6889-vf6x-f3g5, GHSA-w73w-hhm4-q25p',
+      min: '1.5.0',
+      advisory: [
+        'GHSA-86w9-cpqp-85rv',
+        'GHSA-6cv4-p8m7-4r25',
+        'GHSA-j8rw-jp99-435v',
+        'GHSA-w4xr-hqv8-ch44',
+        'GHSA-6889-vf6x-f3g5',
+        'GHSA-w73w-hhm4-q25p',
+        'GHSA-q5xr-2c22-5qfr',
+        'GHSA-9qhm-wq3j-j774',
+        'GHSA-v27q-xm59-5w47',
+        'GHSA-j9p8-jr9h-jf4f',
+        'GHSA-8vcw-c7rf-mfwq',
+        'GHSA-cr65-7wx4-q5vw',
+        'GHSA-4f24-j528-49r3',
+      ],
       only: ['mobile'],
     },
     // Input sourcemap sourcesContent leaks into the output map. Mobile only,
