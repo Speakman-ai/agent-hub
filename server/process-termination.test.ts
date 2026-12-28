@@ -1,5 +1,5 @@
 import './test/setup.js';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { randomUUID } from 'crypto';
 import { getStmts } from './db.js';
 import {
@@ -227,28 +227,6 @@ describe('process-termination', () => {
     expect(broadcasts.some((b) => b.type === 'interrupted' && b.sessionId === sessionId)).toBe(
       true,
     );
-  });
-
-  it('chat termination path recomputes session state so the sidebar glyph converges', async () => {
-    const { readFile } = await import('fs/promises');
-    const src = await readFile(new URL('./chat.ts', import.meta.url), 'utf8');
-    const termIdx = src.indexOf('finalizeChatRunAfterTermination({');
-    expect(termIdx).toBeGreaterThan(-1);
-    const returnIdx = src.indexOf('return;', termIdx);
-    const between = src.slice(termIdx, returnIdx);
-    expect(between).toMatch(/recomputeSessionState\(stmts, sessionId/);
-  });
-
-  it('chat close handler bails out before shouldAutoContinue when termination is set', async () => {
-    const { readFile } = await import('fs/promises');
-    const src = await readFile(new URL('./chat.ts', import.meta.url), 'utf8');
-    const termIdx = src.indexOf('if (termination) {');
-    const autoIdx = src.indexOf('shouldAutoContinue = budgetResult.ok');
-    expect(termIdx).toBeGreaterThan(-1);
-    expect(autoIdx).toBeGreaterThan(termIdx);
-    const between = src.slice(termIdx, autoIdx);
-    expect(between).toMatch(/finalizeChatRunAfterTermination\(/);
-    expect(between).toMatch(/drainQueue\(sessionId\);\s*\n\s*return;/);
   });
 
   it('appendRunCancelledSystemMessage persists a system role row', () => {

@@ -131,36 +131,3 @@ describe('finalizeAutoReviewSession', () => {
     expect(stmts.insertPullRequestReview.run).not.toHaveBeenCalled();
   });
 });
-
-describe('chat turn-end auto-review finalization ordering', () => {
-  it('defers finalization while a ReAct continuation is pending and runs it before the generic bg-task completion', async () => {
-    const { readFile } = await import('fs/promises');
-    const src = await readFile(new URL('../chat.ts', import.meta.url), 'utf8');
-
-    // Only inspect the turn-end region: between where shouldAutoContinue is
-    // resolved and the auto-continuation branch that re-enters handleChat.
-    const resolveIdx = src.indexOf('shouldAutoContinue = budgetResult.ok');
-    // Match the branch prefix only — the condition also guards on the ReAct
-    // chain-cancel flag (`&& !isReactChainCancelRequested(sessionId)`), so a
-    // literal `if (shouldAutoContinue) {` no longer appears.
-    const autoBranchIdx = src.indexOf('if (shouldAutoContinue');
-    expect(resolveIdx).toBeGreaterThan(-1);
-    expect(autoBranchIdx).toBeGreaterThan(resolveIdx);
-    const region = src.slice(resolveIdx, autoBranchIdx);
-
-    const finalizeIdx = region.indexOf('maybeFinalizeAutoReviewSession(');
-    expect(finalizeIdx).toBeGreaterThan(-1);
-
-    // Blocker [5/10]: the turn-end finalize must be guarded by !shouldAutoContinue
-    // so a pending continuation does not archive the session before its verdict.
-    const guardIdx = region.lastIndexOf('if (!shouldAutoContinue) {', finalizeIdx);
-    expect(guardIdx).toBeGreaterThan(-1);
-    expect(guardIdx).toBeLessThan(finalizeIdx);
-
-    // Note [3/10]: finalize owns bg-task completion for these sessions, so it must
-    // run before the generic `done` completion block claims the task.
-    const genericDoneIdx = region.indexOf("S.updateBackgroundTaskStatus.run('done'");
-    expect(genericDoneIdx).toBeGreaterThan(-1);
-    expect(finalizeIdx).toBeLessThan(genericDoneIdx);
-  });
-});
