@@ -2396,16 +2396,46 @@ export function createHubGatewayMiddleware(
     const hubPath = `${route.path}${search ? `?${search}` : ''}`;
     let upstream: globalThis.Response;
     let done: () => void;
-    try {
-      ({ res: upstream, done } = await hubGatewayFetch(target, hubPath, init, {
-        // A held forward reads the Hub's answer even after the window goes:
-        // only that answer can record the session it started.
-        signal: hold ? undefined : clientGone.signal,
-        deadlineAt,
-      }));
-    } catch (err) {
-      if (err instanceof HubGatewayError) return sendGatewayError(res, err);
-      return next(err);
+    // The whole answer when it is API data, null when it is streamed as is.
+    let buf: Buffer | null = null;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        ({ res: upstream, done } = await hubGatewayFetch(target, hubPath, init, {
+          // A held forward reads the Hub's answer even after the window goes:
+          // only that answer can record the session it started.
+          signal: hold ? undefined : clientGone.signal,
+          deadlineAt,
+        }));
+      } catch (err) {
+        if (err instanceof HubGatewayError) return sendGatewayError(res, err);
+        return next(err);
+      }
+      // Only Hub API data is parsed, rewritten and read for ids. Files,
+      // attachments, event streams and non-JSON answers are streamed as is.
+      const apiData =
+        !opaque &&
+        !upstream.headers.get('content-disposition') &&
+        isJsonType(upstream.headers.get('content-type'));
+      if (!apiData) break;
+      try {
+        buf = Buffer.from(await upstream.arrayBuffer());
+        done();
+        break;
+      } catch (err) {
+        done();
+        // The window dropped the request: that says nothing about the Hub.
+        if (!hold && clientGone.signal.aborted) return;
+        const timedOut = Date.now() >= deadlineAt;
+        const reason = timedOut
+          ? 'timeout'
+          : (networkErrorCode(err) ?? (err instanceof Error ? err.name : 'unknown'));
+        console.warn(
+          `[hub-gateway] ${method} ${route.path} answer from ${remoteHost(target.link.hubUrl)} broke off: ${reason}`,
+        );
+        if (attempt === 0 && !timedOut && isRepeatable(hubPath, init)) continue;
+        setHubGatewayStatus(target, 'offline');
+        return sendGatewayError(res, hubOffline(target));
+      }
     }
 
     res.status(upstream.status);
@@ -2419,19 +2449,12 @@ export function createHubGatewayMiddleware(
       const v = upstream.headers.get(name);
       if (v) res.setHeader(name, v);
     }
-    const contentType = upstream.headers.get('content-type');
-    // Only Hub API data is parsed, rewritten and read for ids. Files,
-    // attachments, event streams and non-JSON answers are streamed as is.
-    const apiData =
-      !opaque && !upstream.headers.get('content-disposition') && isJsonType(contentType);
-    if (!apiData) {
+    if (!buf) {
       done();
       streamToClient(upstream, res, target, clientGone, method, timeoutMs);
       return;
     }
     try {
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      done();
       if (!buf.length) {
         res.end();
         return;
@@ -2496,11 +2519,9 @@ export function createHubGatewayMiddleware(
           ),
         ),
       );
-    } catch {
-      done();
-      setHubGatewayStatus(target, 'offline');
-      if (!res.headersSent) sendGatewayError(res, hubOffline(target));
-      else res.end();
+    } catch (err) {
+      // The Hub answered in full, so a failure here is this server's own.
+      next(err);
     }
   };
 }

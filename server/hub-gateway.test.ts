@@ -2948,3 +2948,112 @@ describe('hubGatewayFetch on a dropped connection', () => {
     expect(hubGatewayStatus(targetOf('local-a'))).toBe('unknown');
   });
 });
+
+describe('an API answer whose body does not arrive whole', () => {
+  let hub: http.Server;
+  let local: http.Server;
+  let seen: string[];
+  let answer: (n: number, res: http.ServerResponse) => void;
+  const live = () => {
+    const project = projects.find((p) => p.id === 'local-live')!;
+    return { project, link: project.remoteLink! };
+  };
+  const url = (path: string) =>
+    `http://127.0.0.1:${(local.address() as AddressInfo).port}/api/projects/local-live${path}`;
+  /** Headers and half a body, then the connection goes. */
+  const breakOff = (res: http.ServerResponse) => {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+    res.write('{"ok":');
+    setTimeout(() => res.destroy(), 20);
+  };
+  const whole = (res: http.ServerResponse) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  };
+
+  beforeEach(async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', realFetch);
+    seen = [];
+    hub = http.createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      req.resume();
+      answer(seen.length, res);
+    });
+    await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve));
+    const hubUrl = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
+    KEYS[hubUrl] = 'ahub_secretkeyL0000000000';
+    projects.push(linked('local-live', hubUrl, 'acme'));
+    local = makeApp().listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => local.once('listening', () => resolve()));
+  });
+  afterEach(async () => {
+    delete KEYS[live().link.hubUrl];
+    for (const server of [local, hub]) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it('reads it again and keeps the project online', async () => {
+    answer = (n, res) => (n === 1 ? breakOff(res) : whole(res));
+    const res = await realFetch(url('/board?ticket=secret'));
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ ok: true });
+    expect(seen).toHaveLength(2);
+    expect(hubGatewayStatus(live())).toBe('ok');
+    const logged = vi.mocked(console.warn).mock.calls.flat().join(' ');
+    expect(logged).toMatch(/GET \/api\/projects\/acme\/board answer from .* broke off: \w+/);
+    expect(logged).not.toContain('secret');
+  });
+
+  it('reports the Hub offline when the second answer breaks off too', async () => {
+    answer = (_n, res) => breakOff(res);
+    const res = await realFetch(url('/board'));
+    expect(res.status).toBe(502);
+    await expect(res.json()).resolves.toMatchObject({ code: 'hub_offline' });
+    expect(seen).toHaveLength(2);
+    expect(hubGatewayStatus(live())).toBe('offline');
+  });
+
+  it('never sends a write again', async () => {
+    answer = (_n, res) => breakOff(res);
+    const res = await realFetch(url('/board/cards'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"title":"x"}',
+    });
+    expect(res.status).toBe(502);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('does not call the Hub offline when the window drops the request', async () => {
+    let started!: () => void;
+    let closed!: () => void;
+    const bodyStarted = new Promise<void>((r) => (started = r));
+    const hubClosed = new Promise<void>((r) => (closed = r));
+    answer = (_n, res) => {
+      res.on('close', () => closed());
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+      res.write('{"ok":');
+      started();
+    };
+    const statuses: string[] = [];
+    setHubGatewayStatusListener((_id, status) => statuses.push(status));
+    try {
+      const cancel = new AbortController();
+      const pending = realFetch(url('/board'), { signal: cancel.signal }).catch(() => {});
+      await bodyStarted;
+      await vi.waitFor(() => expect(hubGatewayStatus(live())).toBe('ok'));
+      cancel.abort();
+      await pending;
+      await hubClosed;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      setHubGatewayStatusListener(null);
+    }
+    expect(statuses).toEqual(['ok']);
+    expect(seen).toHaveLength(1);
+  });
+});
