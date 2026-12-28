@@ -1115,7 +1115,7 @@ components:
         - message
         - action
         - target
-      description: "An agent credential (any agent key: a session's spawn key, the Server Agent's, a spawn-recovery or autopilot key; the global API key project agents are spawned with; or any key presented to the desktop app's local server) asked for something that ships without a person pressing a button. It needs an approval request with this `action` and `target`, raised from the calling agent's own session and answered Allow once or Always allow by the session owner, unexpired and, for Allow once, not yet used. A person's login and the desktop window are never refused this way. Agents cannot answer approvals, so the answer is the owner's own."
+      description: "An agent credential (any agent key: a session's spawn key, the Server Agent's, a spawn-recovery or autopilot key; the global API key project agents are spawned with; or any key presented to the desktop app's local server) asked for something that ships without a person pressing a button. It needs an approval request with this `action` and `target`, raised from the calling agent's own session and allowed by the session owner (Allow once, Always allow, or Allow for this session), unexpired and, except for Always allow, not yet used. After Allow for this session, each further call needs its own approval request, which is approved without asking. A person's login and the desktop window are never refused this way. Agents cannot answer approvals, so the answer is the owner's own."
     ReviewerThread:
       type: object
       properties:

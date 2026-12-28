@@ -139,21 +139,21 @@ export interface InsertApprovalRequestInput {
   commandKey?: string | null;
   /** Insert already settled (a matching allow rule). */
   autoAllowedByRuleId?: string;
-  /** Insert already settled by an Allow for this session answer. */
-  autoResolution?: 'session_allowed';
+  /** Insert already settled by an earlier Allow for this session answer, given by `answeredBy`. */
+  sessionAllowed?: { answeredBy: string | null };
 }
 
 export function insertApprovalRequest(input: InsertApprovalRequestInput): ApprovalRequest {
   const id = uuidv4();
   const auto = input.autoAllowedByRuleId ?? null;
-  const settled = auto ? 'auto_allowed' : (input.autoResolution ?? null);
+  const settled = auto ? 'auto_allowed' : input.sessionAllowed ? 'session_allowed' : null;
   getOrgsDb()
     .prepare(
       `INSERT INTO approval_requests
          (id, session_id, user_id, agent_id, project_id, profile_id, action, target, domain,
           details, status, resolution, rule_id, requested_at, expires_at, resolved_at,
-          command_tool, command_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          command_tool, command_key, resolved_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -174,6 +174,7 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
       settled ? input.requestedAt : null,
       input.commandTool ?? null,
       input.commandKey ?? null,
+      auto ? null : (input.sessionAllowed?.answeredBy ?? null),
     );
   return getApprovalRequest(id)!;
 }
@@ -437,10 +438,11 @@ export function deleteCommandApprovalRuleForUser(userId: string, ruleId: string)
 }
 
 /**
- * The newest unspent Allow once or Always allow answer the owner gave to
- * exactly this (action, target), still inside its expiry. `requesterSessionId`
- * narrows it to approvals raised from one session. Auto-allowed rows, denials,
- * timeouts and cancelled requests never match.
+ * The newest unspent approval by the owner for exactly this (action, target),
+ * still inside its expiry: Allow once, Always allow, Allow for this session, or
+ * a request that session answer settled without asking. `requesterSessionId`
+ * narrows it to approvals raised from one session. Rows a saved rule allowed,
+ * denials, timeouts and cancelled requests never match.
  */
 export function findGrantedApproval(
   key: {
@@ -455,7 +457,7 @@ export function findGrantedApproval(
     'action = ?',
     'target = ?',
     "status = 'allowed'",
-    "resolution IN ('allow_once', 'always_allow')",
+    "resolution IN ('allow_once', 'always_allow', 'allow_session', 'session_allowed')",
     'user_id = ?',
     'resolved_by = ?',
     'expires_at > ?',
@@ -476,9 +478,10 @@ export function findGrantedApproval(
 }
 
 /**
- * Spend an approval on the action it allowed. An Allow once answer is spent
- * exactly once (false when another request already spent it); an Always allow
- * answer stays usable until it expires.
+ * Spend an approval on the action it allowed. It is spent exactly once (false
+ * when another request already spent it), except an Always allow answer, which
+ * stays usable until it expires. An Allow for this session answer is spent too:
+ * later actions need a new request, which settles only while the grant lives.
  */
 export function consumeApproval(id: string, now: number = Date.now()): boolean {
   return (

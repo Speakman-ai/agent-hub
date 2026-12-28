@@ -44,7 +44,8 @@ person's approval (`approval` ReAct action) first, with `action` exactly
 `set_level_push`, `set_level_merge`, `finalize_push` or `finalize_merge` and
 `target` exactly the session id. The server enforces it: without a matching
 Allow from the session owner it answers 403 `approval_required`, and an Allow
-once covers one call. A desktop-run session's
+once covers one call. After Allow for this session, still request approval
+before each call; it is approved without asking. A desktop-run session's
 Finalize starts only from the desktop app on its machine.
 
 To start another session, emit one fenced `agenthub:forward` card and stop.

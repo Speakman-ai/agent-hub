@@ -128,21 +128,27 @@ interface Waiter {
 
 const waiters = new Map<string, Waiter>();
 
-/** Session grants by session id, then grant key. Each records the owner who answered. */
-const sessionGrants = new Map<string, Map<string, string>>();
+interface SessionGrant {
+  ownerUserId: string;
+  /** Who gave the answer; copied onto every request the grant settles. */
+  answeredBy: string | null;
+}
+
+/** Session grants by session id, then grant key. */
+const sessionGrants = new Map<string, Map<string, SessionGrant>>();
 
 function grantKey(scope: SessionGrantScope): string {
   return `${scope.action}\n${scope.domain ?? ''}`;
 }
 
-/** Whether an Allow for this session answer in `sessionId` covers this request. */
-export function sessionGrantCovers(
+/** The Allow for this session answer in `sessionId` that covers this request, if any. */
+function findSessionGrant(
   sessionId: string,
   ownerUserId: string | null,
   scope: SessionGrantScope,
-): boolean {
-  if (!ownerUserId) return false;
-  return sessionGrants.get(sessionId)?.get(grantKey(scope)) === ownerUserId;
+): SessionGrant | null {
+  const grant = sessionGrants.get(sessionId)?.get(grantKey(scope));
+  return grant && grant.ownerUserId === ownerUserId ? grant : null;
 }
 
 /** End every Allow for this session grant of a session (archived or deleted). */
@@ -150,13 +156,13 @@ export function clearSessionApprovalGrants(sessionId: string): void {
   sessionGrants.delete(sessionId);
 }
 
-function recordSessionGrant(sessionId: string, ownerUserId: string, scope: SessionGrantScope) {
+function recordSessionGrant(sessionId: string, scope: SessionGrantScope, grant: SessionGrant) {
   let m = sessionGrants.get(sessionId);
   if (!m) {
     m = new Map();
     sessionGrants.set(sessionId, m);
   }
-  m.set(grantKey(scope), ownerUserId);
+  m.set(grantKey(scope), grant);
 }
 
 /** The session grant an answer to this request would record, while it is waiting. */
@@ -329,7 +335,12 @@ export function answerApprovalRequest(
   if (!settled) {
     return { ok: false, code: 'not_pending', approval: getApprovalRequest(id) ?? current };
   }
-  if (grant) recordSessionGrant(current.sessionId, current.userId!, grant);
+  if (grant) {
+    recordSessionGrant(current.sessionId, grant, {
+      ownerUserId: current.userId!,
+      answeredBy: actorUserId,
+    });
+  }
   release(id, { approval: settled, rule });
   return { ok: true, approval: settled, rule };
 }
@@ -525,12 +536,12 @@ export async function runApprovalReActStep(
   }
   // An agent names the verb, so one answer covers that verb on any target.
   const grant: SessionGrantScope | null = ctx.ownerUserId ? { action, domain: null } : null;
-  if (
-    grant &&
-    rule?.effect !== 'require' &&
-    sessionGrantCovers(ctx.sessionId, ctx.ownerUserId, grant)
-  ) {
-    const approval = insertApprovalRequest({ ...base, autoResolution: 'session_allowed' });
+  const sessionGrant =
+    grant && rule?.effect !== 'require'
+      ? findSessionGrant(ctx.sessionId, ctx.ownerUserId, grant)
+      : null;
+  if (sessionGrant) {
+    const approval = insertApprovalRequest({ ...base, sessionAllowed: sessionGrant });
     return approvalObservation({ approval }, timeoutMs);
   }
 
@@ -653,8 +664,10 @@ export async function requestHostApproval(
     commandTool: input.commandTool ?? null,
     commandKey: input.commandKey ?? null,
   };
-  if (grant && !requireRule && sessionGrantCovers(ctx.sessionId, ctx.ownerUserId, grant)) {
-    return insertApprovalRequest({ ...base, autoResolution: 'session_allowed' });
+  const sessionGrant =
+    grant && !requireRule ? findSessionGrant(ctx.sessionId, ctx.ownerUserId, grant) : null;
+  if (sessionGrant) {
+    return insertApprovalRequest({ ...base, sessionAllowed: sessionGrant });
   }
   const approval = insertApprovalRequest(base);
   deps.onPending?.(approval);

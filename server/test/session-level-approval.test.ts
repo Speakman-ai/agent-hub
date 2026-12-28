@@ -23,6 +23,12 @@ import {
   settleApprovalRequest,
   type ApprovalResolution,
 } from '../approvals-store.js';
+import {
+  __resetApprovalWaitersForTests,
+  answerApprovalRequest,
+  clearSessionApprovalGrants,
+  runApprovalReActStep,
+} from '../approval-requests.js';
 import config from '../config.js';
 
 let request: supertest.Agent;
@@ -207,6 +213,70 @@ describe('PATCH /api/sessions/:id level gate for agent keys', () => {
     expect((await setLevel(asAgent, 'merge')).status).toBe(200);
     await resetLevel();
     expect((await setLevel(asAgent, 'merge')).status).toBe(200);
+  });
+
+  describe('Allow for this session', () => {
+    beforeEach(() => __resetApprovalWaitersForTests());
+    afterAll(() => __resetApprovalWaitersForTests());
+
+    const ask = (action: string, onAsked?: (id: string) => void) =>
+      runApprovalReActStep(
+        { op: 'request', action, target: sessionId },
+        {
+          sessionId: owner.agentSession,
+          ownerUserId: owner.id,
+          agentId: 'server-agent',
+          projectId: null,
+        },
+        {
+          broadcast: (e) => {
+            if (e.type !== 'approval_requested') return;
+            const { id } = e.approval as { id: string };
+            queueMicrotask(() => onAsked?.(id));
+          },
+        },
+      );
+    const allowForSession = (action: string, by = owner.id) =>
+      ask(action, (id) => answerApprovalRequest(id, 'allow_session', by));
+
+    it('passes the gate, and each later request passes without asking again', async () => {
+      expect((await allowForSession('set_level_merge')).hostDetail).toBe('allow_session');
+      expect((await setLevel(asAgent, 'merge')).status).toBe(200);
+
+      await resetLevel();
+      expect((await setLevel(asAgent, 'merge')).status).toBe(403);
+      const again = await ask('set_level_merge');
+      expect(again.approval).toMatchObject({
+        resolution: 'session_allowed',
+        resolvedBy: owner.id,
+      });
+      expect((await setLevel(asAgent, 'merge')).status).toBe(200);
+      await resetLevel();
+      expect((await setLevel(asAgent, 'merge')).status).toBe(403);
+    });
+
+    it('covers only the action it was given for', async () => {
+      await allowForSession('set_level_push');
+      expect((await setLevel(asAgent, 'merge')).status).toBe(403);
+    });
+
+    it('does not count when someone other than the owner answered', async () => {
+      await allowForSession('set_level_push', other.id);
+      expect((await ask('set_level_push')).hostDetail).toBe('session_allowed');
+      expect((await setLevel(asAgent, 'push')).status).toBe(403);
+    });
+
+    it('asks again once the grant has ended', async () => {
+      await allowForSession('set_level_push');
+      expect((await setLevel(asAgent, 'push')).status).toBe(200);
+      await resetLevel();
+      clearSessionApprovalGrants(owner.agentSession);
+      const denied = await ask('set_level_push', (id) =>
+        answerApprovalRequest(id, 'deny', owner.id),
+      );
+      expect(denied.hostDetail).toBe('deny');
+      expect((await setLevel(asAgent, 'push')).status).toBe(403);
+    });
   });
 
   it('does not gate a person login', async () => {

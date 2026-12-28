@@ -9,10 +9,11 @@
  *
  * An agent caller must first get the owner's answer through the approval ReAct
  * action (`approval-requests.ts`) with the exact action name and the session id
- * as target. The gate accepts only an Allow once or Always allow answer given
- * by the session owner, not expired, raised from the calling agent's own
- * session, for this action on this session. Allow once is spent by the action
- * it allowed. Who counts as an agent is `isAgentCredentialRequest` (every
+ * as target. The gate accepts only an allowing answer given by the session
+ * owner, not expired, raised from the calling agent's own session, for this
+ * action on this session. Allow once is spent by the action it allowed. After
+ * Allow for this session the agent still requests each action, and each request
+ * (settled without asking) is spent the same way. Who counts as an agent is `isAgentCredentialRequest` (every
  * minted agent key, the global API key, any key on the local bypass); person
  * logins, personal keys and the desktop window are not gated.
  *
