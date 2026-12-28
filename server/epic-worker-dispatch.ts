@@ -8,7 +8,14 @@
  * named. `server/index.ts` installs `spawnEpicWorkerForCard` as the starter;
  * the indirection keeps the dispatch route free of the autonomous module.
  */
-import type { KanbanCardRow, KanbanEpicRow, MessageRow, SessionRow, Stmts } from './types.js';
+import type {
+  KanbanCardRow,
+  KanbanEpicRow,
+  MessageRow,
+  Project,
+  SessionRow,
+  Stmts,
+} from './types.js';
 import { parseSessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
 import { forwardCardsForMessage, type ForwardCard } from './orchestrate-auto-start.js';
 import type { SpawnEpicWorkerArgs, SpawnEpicWorkerResult } from './autonomous.js';
@@ -23,6 +30,25 @@ export function setEpicWorkerStarter(fn: EpicWorkerStarter | null): void {
 
 export function getEpicWorkerStarter(): EpicWorkerStarter | null {
   return starter;
+}
+
+/** Why an epic card could not start a worker now (`epicCardReadinessRefusal`). */
+export type EpicCardReadiness = (args: {
+  project: Project;
+  epic: KanbanEpicRow;
+  card: KanbanCardRow;
+}) => { code: string; error: string } | null;
+
+let readiness: EpicCardReadiness | null = null;
+
+export function setEpicCardReadiness(fn: EpicCardReadiness | null): void {
+  readiness = fn;
+}
+
+export function epicCardUnready(
+  args: Parameters<EpicCardReadiness>[0],
+): ReturnType<EpicCardReadiness> {
+  return readiness?.(args) ?? null;
 }
 
 export type EpicForwardResolution =
@@ -82,14 +108,34 @@ function findPressedCard(
   );
 }
 
+export type EpicForwardStmts = Pick<Stmts, 'getEpicByManagerSession' | 'getKanbanCard'>;
+
+/**
+ * The epic card a forward from this session names. `none` when the session
+ * manages no epic; `invalid` when it does and the card id is missing or names
+ * a card that is not on that epic.
+ */
+export function epicForwardCard(
+  stmts: EpicForwardStmts,
+  callingSession: Pick<SessionRow, 'id'> | null | undefined,
+  cardId: string | null | undefined,
+): EpicForwardResolution {
+  if (!callingSession?.id) return { kind: 'none' };
+  // Optional: partial statement sets (route tests) have no epic managers.
+  const epic = stmts.getEpicByManagerSession?.get(callingSession.id) as KanbanEpicRow | undefined;
+  if (!epic) return { kind: 'none' };
+  if (!cardId) {
+    return { kind: 'invalid', error: 'The forward card names no kanban card (cardId)' };
+  }
+  const card = stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
+  if (!card || card.epic_id !== epic.id) {
+    return { kind: 'invalid', error: `Card ${cardId} is not on epic "${epic.name}"` };
+  }
+  return { kind: 'card', epic, card };
+}
+
 export function resolveEpicForwardTarget(
-  stmts: Pick<
-    Stmts,
-    | 'getEpicByManagerSession'
-    | 'getMessageById'
-    | 'getMessageSessionForwardEvents'
-    | 'getKanbanCard'
-  >,
+  stmts: EpicForwardStmts & Pick<Stmts, 'getMessageById' | 'getMessageSessionForwardEvents'>,
   callingSession: Pick<SessionRow, 'id'> | null | undefined,
   dispatchKey: string | null | undefined,
   request?: EpicForwardRequest,
@@ -120,11 +166,5 @@ export function resolveEpicForwardTarget(
         : 'The pressed forward card does not match any card the epic manager posted in that message',
     );
   }
-  const cardId = forward.forward.cardId;
-  if (!cardId) return invalid('The forward card names no kanban card (cardId)');
-  const card = stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
-  if (!card || card.epic_id !== epic.id) {
-    return invalid(`Card ${cardId} is not on epic "${epic.name}"`);
-  }
-  return { kind: 'card', epic, card };
+  return epicForwardCard(stmts, callingSession, forward.forward.cardId);
 }

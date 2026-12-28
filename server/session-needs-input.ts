@@ -27,6 +27,7 @@ import { pendingStuckReview } from './finalize/stuck-review.js';
 import {
   isAwaitingUserReply,
   findCredentialRequestIds,
+  latestTurnAssistantRows,
   messageMayHoldForward,
 } from '../shared/utils/userInputRequest.js';
 import {
@@ -79,23 +80,40 @@ export function forwardIdOfPayload(payload: unknown): string {
   }
 }
 
+function isRefusedPayload(payload: unknown): boolean {
+  if (typeof payload !== 'string' || !payload.includes('"refusedReason"')) return false;
+  try {
+    return Boolean((JSON.parse(payload) as { refusedReason?: unknown })?.refusedReason);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Dispatch keys of the forward cards a message shows, numbered the way the
  * clients number them: occurrence counts repeats of one forward id. Events are
  * the source; a row whose fences stayed in the text falls back to those.
+ * Cards refused when they were posted have nothing to press and are left out.
  */
 function forwardCardKeys(stmts: Stmts, sessionId: string, message: MessageRow): string[] {
   const rows = stmts.getMessageSessionForwardEvents.all(message.id) as Array<{ payload?: unknown }>;
-  let ids = rows.map((row) => forwardIdOfPayload(row.payload));
-  if (ids.length === 0)
-    ids = extractForwardBlocks(message.content).forwards.map((f) => f.forwardId);
+  let cards = rows.map((row) => ({
+    forwardId: forwardIdOfPayload(row.payload),
+    refused: isRefusedPayload(row.payload),
+  }));
+  if (cards.length === 0)
+    cards = extractForwardBlocks(message.content).forwards.map((f) => ({
+      forwardId: f.forwardId,
+      refused: false,
+    }));
   const seen = new Map<string, number>();
-  return ids.map((forwardId) => {
+  return cards.flatMap(({ forwardId, refused }) => {
     const occurrence = seen.get(forwardId) ?? 0;
     seen.set(forwardId, occurrence + 1);
-    return (
-      sessionForwardDispatchKey({ sessionId, messageId: message.id, forwardId, occurrence }) ?? ''
-    );
+    if (refused) return [];
+    return [
+      sessionForwardDispatchKey({ sessionId, messageId: message.id, forwardId, occurrence }) ?? '',
+    ];
   });
 }
 
@@ -109,19 +127,23 @@ function onlyLaunchedForwardsPending(
   stmts: Stmts,
   sessionId: string,
   messages: readonly MessageRow[],
-  last: MessageRow | null,
 ): boolean {
-  if (!last?.id || !messageMayHoldForward(last)) return false;
-  if (isAwaitingUserReply(messages, { ignoreKinds: ['forward'] })) return false;
-  const cards = forwardCardKeys(stmts, sessionId, last);
-  if (cards.length === 0) return false;
-  const prefix = sessionForwardDispatchKeyPrefix(sessionId, last.id);
-  const launched = new Set(
-    (stmts.listLaunchedSessionForwardKeys.all(prefix, prefix) as Array<{ idem_key: string }>).map(
-      (row) => row.idem_key,
-    ),
+  const holders = latestTurnAssistantRows(messages).filter(
+    (row) => row.id && messageMayHoldForward(row),
   );
-  return cards.every((key) => key !== '' && launched.has(key));
+  if (holders.length === 0) return false;
+  if (isAwaitingUserReply(messages, { ignoreKinds: ['forward'] })) return false;
+  return holders.every((row) => {
+    const cards = forwardCardKeys(stmts, sessionId, row);
+    if (cards.length === 0) return false;
+    const prefix = sessionForwardDispatchKeyPrefix(sessionId, row.id);
+    const launched = new Set(
+      (stmts.listLaunchedSessionForwardKeys.all(prefix, prefix) as Array<{ idem_key: string }>).map(
+        (key) => key.idem_key,
+      ),
+    );
+    return cards.every((key) => key !== '' && launched.has(key));
+  });
 }
 
 /** What the session is waiting on the human for, or null. Best-effort: errors read as null. */
@@ -135,7 +157,7 @@ export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): Needs
     if (isAwaitingUserReply(messages)) {
       const last = latestAssistant(messages);
       if (findCredentialRequestIds(last?.content).length > 0) return 'credential';
-      if (!onlyLaunchedForwardsPending(stmts, sessionId, messages, last)) return 'question';
+      if (!onlyLaunchedForwardsPending(stmts, sessionId, messages)) return 'question';
     }
 
     const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as

@@ -133,6 +133,20 @@ export function pickBackgroundSessionAgent(
   return agents.find((a) => isEligibleBackgroundSessionAgent(a)) ?? null;
 }
 
+/** {@link pickBackgroundSessionAgent}, with the reason when no agent can host the session. */
+export function resolveBackgroundSessionAgent(
+  project: Project,
+  agentId: string | null | undefined,
+): { agent: Agent } | { error: string } {
+  const agent = pickBackgroundSessionAgent(project, agentId);
+  if (agent) return { agent };
+  return {
+    error: agentId
+      ? `Agent "${agentId}" cannot host a background session`
+      : 'This project has no agent that can host a background session',
+  };
+}
+
 /** Agents whose Dev mark is on. Orchestrate may start a session only on these. */
 export function devMarkedAgents<T extends Pick<Agent, 'role' | 'isDev'>>(
   agents: readonly T[] | null | undefined,
@@ -243,15 +257,11 @@ export function dispatchBackgroundAgentSession(
   if (!deps) {
     throw new BackgroundSessionDispatchError('no_hook', 'Session dispatch is not initialised');
   }
-  const agent = pickBackgroundSessionAgent(project, cfg.sessionAgentId);
-  if (!agent) {
-    throw new BackgroundSessionDispatchError(
-      'no_session_agent',
-      cfg.sessionAgentId
-        ? `Agent "${cfg.sessionAgentId}" cannot host a background session`
-        : 'This project has no agent that can host a background session',
-    );
+  const resolvedAgent = resolveBackgroundSessionAgent(project, cfg.sessionAgentId);
+  if ('error' in resolvedAgent) {
+    throw new BackgroundSessionDispatchError('no_session_agent', resolvedAgent.error);
   }
+  const { agent } = resolvedAgent;
   const control = isBackgroundSessionMode(cfg.sessionMode)
     ? cfg.sessionMode
     : defaultBackgroundSessionModeForProject(project);

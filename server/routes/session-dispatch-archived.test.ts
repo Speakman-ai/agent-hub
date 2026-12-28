@@ -22,7 +22,7 @@ vi.mock('../project-link-transfer.js', () => ({
 vi.mock('../epic-worker-dispatch.js', () => ({
   resolveEpicForwardTarget: (_stmts: unknown, calling: { id: string } | undefined) =>
     calling?.id === 'manager'
-      ? { kind: 'card', epic: { id: 'epic-1' }, card: { id: 'card-1' } }
+      ? { kind: 'card', epic: { id: 'epic-1', board_id: 'board-1' }, card: { id: 'card-1' } }
       : { kind: 'none' },
   getEpicWorkerStarter: () => mocks.start,
 }));
@@ -38,6 +38,7 @@ const project = {
 
 const released: string[] = [];
 const stmts = {
+  getKanbanBoard: { get: () => ({ id: 'board-1' }) },
   pruneSessionDispatchKeys: { run: () => ({ changes: 0 }) },
   claimSessionDispatchKey: { run: () => ({ changes: 1 }) },
   completeSessionDispatchKey: { run: () => ({ changes: 1 }) },

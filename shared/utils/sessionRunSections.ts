@@ -2,8 +2,8 @@ import {
   desktopRunOfflineReason,
   isOtherPersonsMachine,
   type DesktopRunSessionFields,
-} from './desktopRunSession';
-import { isSidebarHiddenAgent } from './sidebarAgents';
+} from './desktopRunSession.js';
+import { isSidebarHiddenAgent } from './sidebarAgents.js';
 
 export interface SectionSession extends DesktopRunSessionFields {
   id: string;

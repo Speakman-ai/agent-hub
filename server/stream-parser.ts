@@ -279,7 +279,7 @@ function askEvent(ask: ExtractedAsk): AskUserQuestionEvent {
   };
 }
 
-function forwardEvent(forward: ExtractedForward): SessionForwardEvent {
+export function forwardEvent(forward: ExtractedForward): SessionForwardEvent {
   return {
     type: 'session_forward',
     forwardId: forward.forwardId,

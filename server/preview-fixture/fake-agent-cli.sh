@@ -4,6 +4,11 @@
 # nothing else. It never calls a model: it answers --version, drains the prompt and streams
 # one canned stream-json reply a few words at a time, so a chat turn in the
 # preview renders the way a real one does.
+#
+# A few prompts get a scripted reply with Session forward cards instead, so the
+# server's check of a posted card can be tried by hand: send one of the phrases
+# in the last `case` below. When the Hub refuses a card it continues the turn
+# with an observation naming it, and the first `case` answers that.
 for a in "$@"; do
   if [ "$a" = "--version" ] || [ "$a" = "-v" ]; then
     echo "0.0.0-preview (stand-in agent CLI)"
@@ -14,8 +19,61 @@ cat >/dev/null 2>&1 || true
 
 sid="preview-fixture-cli"
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+
+# The prompt is the last argument. A resumed turn carries the observation there;
+# a new conversation carries it in the system prompt file.
+prompt=""
+system=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--system-prompt-file" ] && system="$a"
+  prev="$a"
+  prompt="$a"
+done
+refused=$(
+  { printf '%s\n' "$prompt"; [ -f "$system" ] && cat "$system"; } |
+    sed -n '/^## Session forward card refused/,/^Fix the cause/p'
+)
+
+# Text below is spliced into JSON strings, so quotes and newlines are escaped.
+# forward <agentId> <name> [cardId]
+forward() {
+  card=""
+  [ -n "${3:-}" ] && card=",\\\"cardId\\\":\\\"$3\\\""
+  printf '%s' "\\n\\n\`\`\`agenthub:forward\\n{\\\"projectId\\\":\\\"agent-hub\\\",\\\"agentId\\\":\\\"$1\\\",\\\"name\\\":\\\"$2\\\",\\\"summary\\\":\\\"Do a small task\\\",\\\"prompt\\\":\\\"Do a small task for $2.\\\",\\\"mode\\\":\\\"manual\\\"$card}\\n\`\`\`"
+}
+dev="agent-hub-dev"
+nobody="no-such-agent"
+# Fixture cards; forward-cards.test.ts checks these ids against the importer's.
+epic_card="78b5cdf0-10ef-5749-879e-0a9315a9b27a"
+other_card="85d96238-9411-5600-9450-3f29762d2735"
+
+text="This is the preview stand-in agent. It streams a canned reply so chat works without an AI account. Real replies need a real CLI and account."
+if [ -n "$refused" ]; then
+  case "$refused" in
+    *'"First try"'*) text="Here is a corrected card.$(forward "$dev" "Corrected card")" ;;
+    *'"Still wrong"'*) text="Trying again.$(forward "$nobody" "Still wrong")" ;;
+    *'"Bad agent card"'*) text="That agent does not exist, so I cannot start the session." ;;
+    *) text="That card cannot start, so I left it out." ;;
+  esac
+else
+  case "$prompt" in
+    *"forward to unknown agent"*) text="Forwarding it.$(forward "$nobody" "Bad agent card")" ;;
+    *"forward without card id"*) text="Forwarding it.$(forward "$dev" "No card id")" ;;
+    *"forward a valid task"*) text="Forwarding it.$(forward "$dev" "Valid card")" ;;
+    *"forward then correct"*) text="Forwarding it.$(forward "$nobody" "First try")" ;;
+    *"forward one good one bad"*)
+      text="Forwarding both.$(forward "$dev" "Good card")$(forward "$nobody" "Bad card")"
+      ;;
+    *"forward wrong ticket"*) text="Forwarding it.$(forward "$dev" "Wrong ticket" "$other_card")" ;;
+    *"forward right ticket"*) text="Forwarding it.$(forward "$dev" "Right ticket" "$epic_card")" ;;
+    *"always forward badly"*) text="Forwarding it.$(forward "$nobody" "Still wrong")" ;;
+  esac
+fi
+
+set -f
 reply=""
-for word in This is the preview stand-in agent. It streams a canned reply so chat works without an AI account. Real replies need a real CLI and account.; do
+for word in $text; do
   chunk="$word "
   reply="$reply$chunk"
   printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}\n' "$chunk"

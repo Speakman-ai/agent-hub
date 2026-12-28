@@ -169,6 +169,16 @@ describe('OrchestrateAutoStarter', () => {
     );
   });
 
+  it('never counts down a card refused when it was posted', () => {
+    forwardRows = [
+      { payload: forwardPayload('a', { refusedReason: 'names no kanban card (cardId)' }) },
+      { payload: forwardPayload('b') },
+    ];
+    saveLaunch(store, 'orch', { autoStart: true, mode: 'merge' });
+    starter.noteTurnEnded('orch');
+    expect(starter.pendingKeys()).toEqual(['session-forward:orch:7:b:0']);
+  });
+
   it("starts an epic manager card that left out projectId in the agent's project", () => {
     managedEpicBy = 'orch';
     forwardRows = [

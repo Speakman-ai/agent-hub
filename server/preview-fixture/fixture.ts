@@ -121,6 +121,14 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       color: '#6366F1',
       state: 'in_progress',
     },
+    // Set running, with its manager session, by forward-cards.ts.
+    {
+      key: 'forward-cards',
+      name: 'Forward card checks',
+      description: 'Session forward cards an epic manager posts are checked before anyone presses.',
+      color: '#F59E0B',
+      state: 'in_progress',
+    },
   ],
   cards: [
     {
@@ -162,6 +170,16 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       priority: 'low',
       labels: ['wiki', 'bug'],
       minutesAgo: 300,
+    },
+    {
+      key: 'forward-reason',
+      column: 'To Do',
+      title: 'Show why a forward card was refused',
+      description: 'A refused card reads "Can\'t be started:" with the reason.',
+      priority: 'medium',
+      labels: ['sessions'],
+      epic: 'forward-cards',
+      minutesAgo: 200,
     },
     {
       key: 'drag-order',
@@ -278,6 +296,20 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
           minutesAgo: 59,
           content:
             'No. Mobile sends the same `position` field through the same route, so the server fix covers both.',
+        },
+      ],
+    },
+    // Made the manager of its epic by forward-cards.ts, by session name.
+    {
+      key: 'forward-manager',
+      agent: 'dev',
+      name: 'Epic manager: Forward card checks',
+      messages: [
+        { role: 'user', content: 'Manage the epic "Forward card checks".', minutesAgo: 190 },
+        {
+          role: 'assistant',
+          content: 'One ticket is ready. Tell me when to forward it.',
+          minutesAgo: 189,
         },
       ],
     },

@@ -30,12 +30,10 @@ import {
   isBackgroundSessionMode,
   pickBackgroundSessionAgent,
   resolveBackgroundSessionControl,
-  resolveOrchestrateForwardAgent,
 } from '../background-agent-session.js';
 import { checkDesktopRunForward } from '../desktop-runner/forward-target.js';
 import { epicRunTarget, runTargetMachineLabel } from '../desktop-runner/epic-run-target.js';
 import { isWorkflowProject } from '../project-mode-guards.js';
-import { getLinkTransfer } from '../project-link-transfer.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { formatHubChatRefToken } from '../../shared/utils/hubChatRefTokens.js';
 import { parseSessionForwardDispatchKey } from '../../shared/utils/sessionForwardDispatchKey.js';
@@ -43,11 +41,8 @@ import { SESSION_FORWARD_STARTED_EVENT } from '../../shared/utils/orchestrateLau
 import { HUB_FORWARD_HASH } from '../local-forward-hold.js';
 import { publishSessionNeedsInput } from '../session-needs-input.js';
 import { hubRelaySessionEvent, recordHubRelayFromCallingSession } from '../hub-relay-store.js';
-import {
-  epicModeDispatchError,
-  orchestrateParentLinkError,
-  orchestrateSpawnParentId,
-} from '../session-mode.js';
+import { getLinkTransfer } from '../project-link-transfer.js';
+import { checkForwardCaller, forwardTargetRefusal } from '../session-forward-check.js';
 import { getEpicWorkerStarter, resolveEpicForwardTarget } from '../epic-worker-dispatch.js';
 import {
   FINALIZE_AUTOMATION_LEVELS,
@@ -486,23 +481,20 @@ export function dispatchProjectSession(
 ): SessionDispatchOutcome {
   const { project, body, ownerUserId, callingSession } = args;
   const name = body.name ?? sessionNameFromPrompt(body.prompt);
-  const epicError = epicModeDispatchError(callingSession);
-  if (epicError) return reply(epicError.status, { error: epicError.error, code: epicError.code });
-  const spawnedFromSessionId = orchestrateSpawnParentId(callingSession);
-  if (spawnedFromSessionId && callingSession) {
-    const parentError = orchestrateParentLinkError(callingSession, ownerUserId);
-    if (parentError) {
-      return reply(parentError.status, { error: parentError.error, code: parentError.code });
-    }
+  // The same checks ran when the agent posted the card (`postedForwardRefusal`).
+  const caller = checkForwardCaller({
+    project,
+    callingSession,
+    ownerUserId,
+    agentId: body.agentId ?? null,
+  });
+  if (!caller.ok) {
+    return reply(caller.refusal.status, {
+      error: caller.refusal.error,
+      code: caller.refusal.code,
+    });
   }
-  let sessionAgentId = body.agentId ?? null;
-  if (spawnedFromSessionId) {
-    const resolved = resolveOrchestrateForwardAgent(project.agents, sessionAgentId);
-    if ('error' in resolved) {
-      return reply(400, { error: resolved.error, code: 'no_session_agent' });
-    }
-    sessionAgentId = resolved.agentId;
-  }
+  const { sessionAgentId, spawnedFromSessionId } = caller;
   // Claim the key before dispatching. Dispatch runs synchronously, so a
   // second request for the key always finds the claim already completed.
   const idempotencyKey = body.idempotencyKey ?? null;
@@ -571,19 +563,10 @@ export function dispatchProjectSession(
     agentId: body.agentId ?? null,
     prompt: body.prompt,
   });
-  if (epicTarget.kind === 'invalid') {
+  const targetRefusal = forwardTargetRefusal(deps.stmts, { project, epicTarget, sessionAgentId });
+  if (targetRefusal) {
     if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
-    return reply(409, { error: epicTarget.error, code: 'epic_forward_invalid' });
-  }
-  // Starting an epic card's worker claims and links the card, and the board of
-  // a project that moved to its Hub is a read-only archive here.
-  if (epicTarget.kind === 'card' && getLinkTransfer(project.id)?.phase === 'archived') {
-    if (idempotencyKey) deps.stmts.releaseSessionDispatchKey.run(ownerUserId, idempotencyKey);
-    return reply(409, {
-      error:
-        "This project moved to its Hub, so its board is read-only on this computer. Start this epic card's worker from the Hub.",
-      code: 'project_transfer_locked',
-    });
+    return reply(targetRefusal.status, { error: targetRefusal.error, code: targetRefusal.code });
   }
   // An epic card's worker runs where the epic's run target says. A `runner`
   // on its forward may only repeat that machine; it never picks another place.

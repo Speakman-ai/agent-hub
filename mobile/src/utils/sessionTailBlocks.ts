@@ -101,7 +101,7 @@ export function eventsToBlocks(events: any) {
       if (forwardTracker.takenByEvent(forward.forwardId, cursor)) continue;
       blocks.push({
         kind: 'session_forward',
-        event: { type: 'session_forward', ...forward },
+        event: { type: 'session_forward', ...forward, unchecked: true },
         occurrence: forwardTracker.occurrence(forward.forwardId),
       });
     }

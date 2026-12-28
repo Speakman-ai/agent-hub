@@ -118,6 +118,7 @@ import {
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
+import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
@@ -206,11 +207,11 @@ import createSessionDispatchRoutes, {
   dispatchProjectSession,
   publishForwardStartedElsewhere,
 } from './routes/session-dispatch.js';
+import createSessionForwardCheckRoutes from './routes/session-forward-check.js';
 import createOrchestrateLaunchRoutes from './routes/orchestrate-launch.js';
 import { OrchestrateLaunchStore } from './orchestrate-launch-store.js';
 import { OrchestrateAutoStarter, setOrchestrateAutoStarter } from './orchestrate-auto-start.js';
-import { serverAgentCaller } from './server-agent-skills.js';
-import { canViewProject } from './project-visibility.js';
+import { ownerCanUseProject } from './session-forward-check.js';
 import { initBackgroundAgentSessionHook } from './background-agent-session.js';
 import { initAgentChannels, observeBroadcastForAgentChannels } from './hub-chat-agent-channels.js';
 import { initHubRelay, observeBroadcastForHubRelay } from './hub-relay.js';
@@ -792,6 +793,7 @@ import {
   scheduleAutonomousEpic,
   restoreAutonomousCrons,
   attachEpicManager,
+  epicCardReadinessRefusal,
   spawnEpicWorkerForCard,
   noteDesktopWorkerTurnOutcome,
   noteDesktopWorkerTurnStart,
@@ -803,7 +805,7 @@ import { epicWorkerCommitsAhead } from './epic-worker-commits.js';
 import { getSessionOwner, setSessionOwner, validClientMachineId } from './session-ownership.js';
 import { configureReflector } from './reflector.js';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
-import { setEpicWorkerStarter } from './epic-worker-dispatch.js';
+import { setEpicCardReadiness, setEpicWorkerStarter } from './epic-worker-dispatch.js';
 
 import type {
   BroadcastFn,
@@ -2427,8 +2429,7 @@ const orchestrateAutoStarter = new OrchestrateAutoStarter({
   store: orchestrateLaunchStore,
   findProject: (projectId) => findProject(projectId) ?? undefined,
   agentProjectId: (agentId) => findAgent(agentId)?.project?.id ?? null,
-  canUseProject: (project, ownerUserId) =>
-    !isInternalSystemProject(project) && canViewProject(project, serverAgentCaller(ownerUserId)),
+  canUseProject: ownerCanUseProject,
   dispatch: (args) =>
     dispatchProjectSession({ stmts: stmts!, broadcast: (e) => broadcast(e) }, args),
   broadcast: (event) => broadcast(event),
@@ -2488,6 +2489,7 @@ setEpicManager(epicManager);
 attachEpicManager(epicManager);
 desktopRunnerRegistry.on('connect', () => epicManager.machineConnected());
 setEpicWorkerStarter(spawnEpicWorkerForCard);
+setEpicCardReadiness(epicCardReadinessRefusal);
 
 // The session's environment, owned by the session rather than by whichever
 // feature happened to start first. Preview, terminal, and session commands
@@ -3295,6 +3297,7 @@ app.use(
     getOrchestrateAutoStarter: () => orchestrateAutoStarter,
   }),
 );
+app.use(createSessionForwardCheckRoutes(routeDeps));
 app.use(
   createSessionPollerRoutes({
     ...routeDeps,
@@ -4806,6 +4809,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           const seeded = await seedPreviewFixture({ request, cwd });
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId });
+          seedFixtureForwardCards(seeded.projectId);
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           // Not waited for: it records a browser, and nothing else needs it.
           void seedFixtureQaVideos({ projectId: seeded.projectId }).catch((err: unknown) =>

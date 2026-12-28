@@ -1804,6 +1804,32 @@ export function spawnEpicWorkerForCard(args: SpawnEpicWorkerArgs): SpawnEpicWork
   return startWorkerForCard({ ...args, project, boardId: boardData.board.id, card, epic });
 }
 
+/**
+ * Why this epic card could not start a worker now, or null when it could.
+ * Read-only, so a forward card can be checked when it is posted as well as
+ * when it is pressed. Leaves out a lack of room (a full scope, a busy agent,
+ * an unavailable machine): that card is right and waits its turn.
+ */
+export function epicCardReadinessRefusal(args: {
+  project: Project;
+  epic: KanbanEpicRow;
+  card: KanbanCardRow;
+  startedByPerson?: boolean;
+}): { code: SpawnEpicWorkerRefusal; error: string } | null {
+  const { project, epic, card, startedByPerson } = args;
+  if (!startedByPerson && !dispatchScopeForCard(epic, card).running) {
+    return { code: 'paused', error: `Epic "${epic.name}" is not running` };
+  }
+  if (!hasWorkerAgent(project)) {
+    return { code: 'no_agent', error: `No agent on "${project.name}" takes epic cards` };
+  }
+  const cols = getDeps().stmts.getKanbanColumns.all(epic.board_id) as Array<{
+    id: string;
+    name: string;
+  }>;
+  return cardStartRefusal(card, epic, findColumnByName(cols, 'To Do')?.id, { startedByPerson });
+}
+
 /** `spawnEpicWorkerForCard` once the card, its epic, and the project are resolved. */
 function startWorkerForCard(
   args: SpawnEpicWorkerArgs & {
@@ -1822,8 +1848,15 @@ function startWorkerForCard(
   const { projectId, ownerUserId, project, epic } = args;
   let card = args.card;
   const byPerson = args.startedByPerson === true;
+  const unready = epicCardReadinessRefusal({ project, epic, card, startedByPerson: byPerson });
+  if (unready) {
+    if (unready.code === 'retry_cap') {
+      epicManagerForEpic(epic)?.noteRetryCapRefusal(epic.id, card.id);
+    }
+    return refuse(unready.code, unready.error);
+  }
   const scope = dispatchScopeForCard(epic, card);
-  const { phase, running } = scope;
+  const { phase } = scope;
   // A person's start takes the model and Finalize level shown on the card's
   // own phase, whatever is running.
   const dispatchEpic =
@@ -1833,7 +1866,6 @@ function startWorkerForCard(
           (d.stmts.getKanbanPhase?.get(card.phase_id) as KanbanPhaseRow | undefined) ?? null,
         )
       : scope.dispatchEpic;
-  if (!running && !byPerson) return refuse('paused', `Epic "${epic.name}" is not running`);
   const manager = epicManagerForEpic(epic);
 
   const isIntegrationBranch = !!epic.pr_base_branch && epic.pr_base_branch.trim().length > 0;
@@ -1876,9 +1908,6 @@ function startWorkerForCard(
     byPerson ? Number.MAX_SAFE_INTEGER : effectiveMaxConcurrent,
   );
   if (!agent) {
-    if (!hasWorkerAgent(project)) {
-      return refuse('no_agent', `No agent on "${project.name}" takes epic cards`);
-    }
     const running = [...agentCounts.values()].reduce((a, b) => a + b, 0);
     return refuseForRoom(
       'agent_busy',

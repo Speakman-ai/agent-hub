@@ -91,6 +91,13 @@ export interface ExtractedForward {
   modeDefaulted?: true;
   /** Kanban card the session works, set by an epic manager's forward cards. */
   cardId?: string;
+  /**
+   * Why the server would refuse to start this card, set when it was posted.
+   * Never read from the block itself. The card renders disabled with it.
+   */
+  refusedReason?: string;
+  /** Read from text still streaming, so the server has not checked it yet. */
+  unchecked?: true;
 }
 
 export interface ForwardExtractionResult {

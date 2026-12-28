@@ -175,6 +175,9 @@ function parsePayload(payload: unknown): ExtractedForward | null {
       prompt: raw.prompt,
       mode: parseSessionForwardMode(raw.mode),
       ...(typeof raw.cardId === 'string' && raw.cardId ? { cardId: raw.cardId } : {}),
+      ...(typeof raw.refusedReason === 'string' && raw.refusedReason
+        ? { refusedReason: raw.refusedReason }
+        : {}),
     };
   } catch {
     // A long payload can be clamped into invalid JSON; that card has no full
@@ -314,7 +317,7 @@ export class OrchestrateAutoStarter {
           this.warnIfForwardUnreadable(sessionId, message);
         }
         for (const card of cards) {
-          if (this.timers.has(card.dispatchKey)) continue;
+          if (card.forward.refusedReason || this.timers.has(card.dispatchKey)) continue;
           if (this.isSettled(session, card.dispatchKey)) continue;
           this.arm(session, card, this.now() + delayMs);
         }

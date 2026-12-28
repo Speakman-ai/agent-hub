@@ -1,4 +1,4 @@
-import { hubAgentBaseId, linkedAgentPairs } from './sessionRunSections';
+import { hubAgentBaseId, linkedAgentPairs } from './sessionRunSections.js';
 
 /**
  * Where a Session forward card starts its session: on this computer (a

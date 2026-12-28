@@ -283,9 +283,12 @@ export default function SessionForwardCard({
   messageId,
   agents,
   projects,
+  streaming,
   onOpenSession,
 }: {
   forward: ExtractedForward;
+  /** The message is still streaming, so a card read from its text is unchecked. */
+  streaming?: boolean;
   /** Position among cards with this id in the same message. */
   occurrence?: number;
   /** Chat session and message the card was posted in. */
@@ -295,6 +298,7 @@ export default function SessionForwardCard({
   projects?: any[];
   onOpenSession?: (agentId: string, sessionId: string) => void;
 }) {
+  const checking = !!streaming && !!forward.unchecked;
   const chatProjectId = useContext(SessionForwardChatProjectContext);
   const { projectId, agentId: targetAgentId } = resolveForwardTarget(forward, {
     chatProjectId,
@@ -368,7 +372,7 @@ export default function SessionForwardCard({
   const toName = toAgent?.name || record?.agentId || targetAgentId;
 
   const start = async (modeOverride?: SessionForwardMode): Promise<boolean> => {
-    if (!hydrated || record || dismissed) return false;
+    if (!hydrated || record || dismissed || forward.refusedReason || checking) return false;
     // Only a pick on the card overrides an epic worker's level on the server.
     return dispatchForward({
       identity,
@@ -459,6 +463,21 @@ export default function SessionForwardCard({
               <Text style={styles.buttonText}>Open session</Text>
             </Pressable>
           ) : null}
+        </View>
+      ) : forward.refusedReason ? (
+        <View style={styles.footer}>
+          <Text testID="session-forward-refused" style={styles.note}>
+            Can&apos;t be started: {forward.refusedReason}
+          </Text>
+          <Pressable
+            testID="session-forward"
+            accessibilityRole="button"
+            accessibilityLabel="Session forward"
+            disabled
+            style={[styles.secondaryButton, styles.inlineButtonBusy]}
+          >
+            <Text style={styles.secondaryButtonText}>Session forward</Text>
+          </Pressable>
         </View>
       ) : counting ? (
         <View style={styles.footer}>
@@ -551,7 +570,7 @@ export default function SessionForwardCard({
             testID="session-forward"
             accessibilityRole="button"
             accessibilityLabel="Session forward"
-            disabled={pending || !hydrated}
+            disabled={pending || checking || !hydrated}
             onPress={() => void start()}
             style={styles.button}
           >
@@ -696,8 +715,13 @@ export function SessionForwardInlineStart({
   messageId,
   agents,
   projects,
+  streaming,
   onOpenSession,
 }: CardProps & { action: HubRelayStartAction }) {
+  const blocked = !!forward.refusedReason || (!!streaming && !!forward.unchecked);
+  const caption = forward.refusedReason
+    ? `Can't be started: ${forward.refusedReason}`
+    : action.summary;
   const chatProjectId = useContext(SessionForwardChatProjectContext);
   const { projectId, agentId } = resolveForwardTarget(forward, {
     chatProjectId,
@@ -765,16 +789,16 @@ export function SessionForwardInlineStart({
   }
   return (
     <View testID="session-forward-inline" style={styles.inline}>
-      {action.summary ? (
+      {caption ? (
         <Text testID="session-forward-inline-caption" style={styles.inlineCaption}>
-          {action.summary}
+          {caption}
         </Text>
       ) : null}
       <Pressable
         testID="session-forward-inline-start"
         accessibilityRole="button"
         accessibilityLabel={label}
-        disabled={!hydrated || pending}
+        disabled={!hydrated || pending || blocked}
         onPress={() =>
           dispatchForward({
             identity,
@@ -789,7 +813,7 @@ export function SessionForwardInlineStart({
             modeChosen: false,
           })
         }
-        style={[styles.inlineButton, (!hydrated || pending) && styles.inlineButtonBusy]}
+        style={[styles.inlineButton, (!hydrated || pending || blocked) && styles.inlineButtonBusy]}
       >
         <Text style={styles.inlineButtonText}>{pending ? 'Starting…' : label}</Text>
       </Pressable>
@@ -805,25 +829,19 @@ export function SessionForwardInlineStart({
  * A streaming message keeps its card inline: it is already at the bottom.
  * In Channels, a forward carrying a hub relay Start renders as that compact button instead.
  */
-export const SessionForwardSlot = memo(function SessionForwardSlot(
-  props: CardProps & { streaming?: boolean },
-) {
-  const { streaming: _streaming, ...cardProps } = props;
+export const SessionForwardSlot = memo(function SessionForwardSlot(props: CardProps) {
   const inline = useContext(SessionForwardInlineContext);
-  const action = inline ? hubRelayStartActionOf(cardProps.forward) : null;
+  const action = inline ? hubRelayStartActionOf(props.forward) : null;
   return action ? (
-    <SessionForwardInlineStart {...cardProps} action={action} />
+    <SessionForwardInlineStart {...props} action={action} />
   ) : (
     <SessionForwardCardSlot {...props} />
   );
 });
 
-const SessionForwardCardSlot = memo(function SessionForwardCardSlot(
-  props: CardProps & { streaming?: boolean },
-) {
-  const { streaming, ...cardProps } = props;
-  const { forward, sessionId, messageId } = cardProps;
-  const occurrence = cardProps.occurrence ?? 0;
+const SessionForwardCardSlot = memo(function SessionForwardCardSlot(props: CardProps) {
+  const { forward, sessionId, messageId, streaming } = props;
+  const occurrence = props.occurrence ?? 0;
   const docked = useContext(SessionForwardDockContext);
   const { storageKey, identity } = useMemo(
     () => cardKeys(sessionId, messageId, forward.forwardId, occurrence),
@@ -854,7 +872,9 @@ const SessionForwardCardSlot = memo(function SessionForwardCardSlot(
     entry?.status === 'done' ||
     entry?.status === 'dismissed' ||
     (entry?.status !== 'pending' && (serverDismissed || (hydrated && saved?.state != null)));
-  const dockable = docked && !streaming && !!sessionId && messageId != null;
+  // A refused card has nothing to press, so it stays in its message.
+  const dockable =
+    docked && !streaming && !forward.refusedReason && !!sessionId && messageId != null;
   const pin = dockable && hydrated && !resolved;
 
   useEffect(() => {
@@ -867,7 +887,7 @@ const SessionForwardCardSlot = memo(function SessionForwardCardSlot(
 
   // Until the saved state is read, a dockable card could be either; show nothing.
   if (dockable && !resolved && !hydrated) return null;
-  return pin ? null : <SessionForwardCard {...cardProps} />;
+  return pin ? null : <SessionForwardCard {...props} />;
 });
 
 /** Leaves the dock on its own once resolved, even if its row is virtualized away. */
@@ -950,6 +970,7 @@ async function pinOpenForwardsOf(
   const blocks = eventsToBlocks(events).filter((block: any) => block.kind === 'session_forward');
   for (const block of blocks) {
     const { type: _type, ...forward } = block.event as ExtractedForward & { type?: string };
+    if (forward.refusedReason) continue;
     const occurrence = block.occurrence ?? 0;
     const { storageKey, identity } = cardKeys(
       message.session_id,

@@ -55,6 +55,7 @@ vi.mock('./secrets.js', async (importOriginal) => {
 });
 
 const {
+  epicCardReadinessRefusal,
   initAutonomous,
   spawnEpicWorkerForCard,
   runAutonomousLoop,
@@ -830,6 +831,43 @@ describe('spawnEpicWorkerForCard', () => {
 
     expect(result).toMatchObject({ status: 'refused', code: 'ineligible' });
     expect(stmts.moveKanbanCard.run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { state: 'paused epic', epic: { autonomous: 0 }, code: 'paused' },
+    { state: 'claimed card', card: { column_id: 'col-progress' }, code: 'ineligible' },
+    { state: 'blocked card', blocked: true, code: 'ineligible' },
+    { state: 'held card', manager: { isHeld: vi.fn(() => true) }, code: 'held' },
+  ])('the check for a posted card refuses a $state as the start does', (c) => {
+    const card = makeCard({ id: 'c1', ...c.card });
+    const epic = { ...ACTIVE_EPIC, ...c.epic } as KanbanEpicRow;
+    const { stmts, deps } = epicDeps([card], epic);
+    if (c.blocked) {
+      stmts.getBlockersForBoard.all.mockReturnValue([
+        { card_id: 'c1', blocked_by_card_id: 'up', blocker_column_name: 'In Progress' },
+      ]);
+    }
+    initAutonomous({ ...deps, epicManager: recordingManager(c.manager) } as never);
+
+    const posted = epicCardReadinessRefusal({ project: makeProject(), epic, card });
+    expect(posted).toMatchObject({ code: c.code });
+    expect(stmts.moveKanbanCard.run).not.toHaveBeenCalled();
+    expect(
+      spawnEpicWorkerForCard({ projectId: 'proj-1', cardId: 'c1', ownerUserId: 'k' }),
+    ).toMatchObject({ status: 'refused', ...posted });
+  });
+
+  it('accepts a posted card that only waits for a free slot', () => {
+    const card = makeCard({ id: 'c1' });
+    const busy = makeCard({ id: 'busy', column_id: 'col-progress', assignee: 'Dev One' });
+    const epic = { ...ACTIVE_EPIC, autonomous_max_concurrent: 1 } as KanbanEpicRow;
+    const { deps } = epicDeps([card, busy], epic);
+    initAutonomous({ ...deps, epicManager: recordingManager() } as never);
+
+    expect(epicCardReadinessRefusal({ project: makeProject(), epic, card })).toBeNull();
+    expect(
+      spawnEpicWorkerForCard({ projectId: 'proj-1', cardId: 'c1', ownerUserId: 'k' }),
+    ).toMatchObject({ status: 'refused', code: 'cap' });
   });
 
   it('refuses a card already claimed by another start', () => {

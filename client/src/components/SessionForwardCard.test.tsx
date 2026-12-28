@@ -79,6 +79,39 @@ describe('SessionForwardCard', () => {
     vi.useRealTimers();
   });
 
+  it('shows a refused card disabled with the reason, in its message', () => {
+    const refused = { ...forward, refusedReason: 'The forward card names no kanban card (cardId)' };
+    render(
+      <SessionForwardDockContext.Provider value>
+        <SessionForwardSlot forward={refused} sessionId="chat-1" messageId="m-1" />
+      </SessionForwardDockContext.Provider>,
+    );
+    expect(forwardDock.snapshot()).toHaveLength(0);
+    expect(screen.getByTestId('session-forward-refused').textContent).toContain(
+      'names no kanban card (cardId)',
+    );
+    const button = screen.getByTestId('session-forward') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(dispatchSession).not.toHaveBeenCalled();
+  });
+
+  it('holds a card read from streaming text until the server has checked it', () => {
+    const card = (props: { streaming?: boolean; unchecked?: true }) => (
+      <SessionForwardSlot
+        forward={{ ...forward, unchecked: props.unchecked }}
+        streaming={props.streaming}
+        sessionId="chat-1"
+        messageId="m-1"
+      />
+    );
+    const button = () => screen.getByTestId('session-forward') as HTMLButtonElement;
+    const view = render(card({ streaming: true, unchecked: true }));
+    expect(button().disabled).toBe(true);
+    view.rerender(card({ streaming: true }));
+    expect(button().disabled).toBe(false);
+  });
+
   it('dismisses without starting anything and stays dismissed on reload', async () => {
     const card = <SessionForwardCard forward={forward} sessionId="chat-1" messageId="m-1" />;
     const view = render(card);

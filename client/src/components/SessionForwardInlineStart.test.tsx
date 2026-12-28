@@ -79,6 +79,21 @@ describe('SessionForwardInlineStart', () => {
     expect(screen.queryByTestId('session-forward-inline-start')).toBeNull();
   });
 
+  it('keeps Start off, with the reason, for a card the server refused', () => {
+    render(
+      <SessionForwardInlineContext.Provider value>
+        <SessionForwardSlot
+          forward={{ ...event, refusedReason: 'Agent "ada" cannot host a background session' }}
+          sessionId="hub-1"
+          messageId="m-1"
+        />
+      </SessionForwardInlineContext.Provider>,
+    );
+    const button = screen.getByTestId('session-forward-inline-start') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(/Agent "ada" cannot host/)).toBeTruthy();
+  });
+
   it('starts through the card dispatch with the same key, then shows the session link', async () => {
     dispatchSession.mockResolvedValue({
       sessionId: 'started-1',

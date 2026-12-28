@@ -139,6 +139,25 @@ describe('SessionForwardCard (mobile)', () => {
     return renderer.root.findAllByProps({ testID }).length > 0;
   }
 
+  it('shows a refused card disabled with the reason, in its message', async () => {
+    const refused = { ...forward, refusedReason: 'The forward card names no kanban card (cardId)' };
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <SessionForwardDockContext.Provider value>
+          <SessionForwardSlot forward={refused} sessionId="chat-1" messageId="m-1" />
+        </SessionForwardDockContext.Provider>,
+      );
+    });
+    expect(forwardDock.snapshot()).toHaveLength(0);
+    expect(byId(renderer, 'session-forward').props.disabled).toBe(true);
+    expect(byId(renderer, 'session-forward').props.onPress).toBeUndefined();
+    expect([byId(renderer, 'session-forward-refused').props.children].flat().join('')).toContain(
+      'names no kanban card (cardId)',
+    );
+    renderer.unmount();
+  });
+
   it('runs in the cloud: a phone cannot start a session on a computer', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {

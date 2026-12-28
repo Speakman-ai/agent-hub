@@ -274,14 +274,15 @@ describe('POST /api/projects/:projectId/sessions/dispatch', () => {
   });
 
   it('maps dispatch errors to 400 / 503', async () => {
-    mocks.dispatch.mockImplementationOnce(() => {
-      throw new BackgroundSessionDispatchError('no_session_agent', 'Agent "docs" cannot host');
-    });
     const bad = await request(mount(asUser))
       .post('/api/projects/web/sessions/dispatch')
       .send({ prompt: 'x', agentId: 'docs' })
       .expect(400);
-    expect(bad.body).toEqual({ error: 'Agent "docs" cannot host', code: 'no_session_agent' });
+    expect(bad.body).toEqual({
+      error: 'Agent "docs" cannot host a background session',
+      code: 'no_session_agent',
+    });
+    expect(mocks.dispatch).not.toHaveBeenCalled();
 
     mocks.dispatch.mockImplementationOnce(() => {
       throw new BackgroundSessionDispatchError('no_hook', 'not ready');

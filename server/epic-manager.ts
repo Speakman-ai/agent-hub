@@ -514,8 +514,11 @@ export class EpicManager implements EpicManagerPort {
     const cardIds = new Set<string>();
     for (const row of rows) {
       try {
-        const { cardId } = JSON.parse(row.payload) as { cardId?: unknown };
-        if (typeof cardId === 'string' && cardId) cardIds.add(cardId);
+        const { cardId, refusedReason } = JSON.parse(row.payload) as {
+          cardId?: unknown;
+          refusedReason?: unknown;
+        };
+        if (typeof cardId === 'string' && cardId && !refusedReason) cardIds.add(cardId);
       } catch {
         // A clamped payload names no card.
       }
@@ -1465,8 +1468,14 @@ export class EpicManager implements EpicManagerPort {
     for (const row of rows) {
       let cardId: string | undefined;
       let forwardId: string | undefined;
+      let refused = false;
       try {
-        const parsed = JSON.parse(row.payload) as { cardId?: unknown; forwardId?: unknown };
+        const parsed = JSON.parse(row.payload) as {
+          cardId?: unknown;
+          forwardId?: unknown;
+          refusedReason?: unknown;
+        };
+        refused = Boolean(parsed.refusedReason);
         if (typeof parsed.cardId === 'string' && parsed.cardId) cardId = parsed.cardId;
         if (typeof parsed.forwardId === 'string' && parsed.forwardId) forwardId = parsed.forwardId;
       } catch {
@@ -1476,6 +1485,7 @@ export class EpicManager implements EpicManagerPort {
       const occurrenceKey = `${row.message_id}:${forwardId}`;
       const occurrence = seen.get(occurrenceKey) ?? 0;
       seen.set(occurrenceKey, occurrence + 1);
+      if (refused) continue;
       const dispatchKey = sessionForwardDispatchKey({
         sessionId: session.id,
         messageId: row.message_id,

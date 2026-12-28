@@ -200,7 +200,7 @@ export function epicModeDispatchError(
  */
 export function orchestrateParentLinkError(
   parent: { owner_user_id?: string | null; deleted_at?: string | null },
-  ownerUserId: string,
+  ownerUserId: string | null,
 ): { status: 403 | 409; error: string; code: string } | null {
   if (parent.deleted_at) {
     return {

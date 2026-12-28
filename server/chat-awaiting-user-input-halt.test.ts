@@ -15,10 +15,22 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
-import { getStmts } from './db.js';
+import { getDb, getStmts } from './db.js';
+import { getOrCreateBoard } from './routes/board.js';
+import { computeSessionNeedsInput } from './session-needs-input.js';
+import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
+import { MAX_FORWARD_CORRECTIONS } from './session-forward-check.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import { _resetEphemeralBackgroundBashForTesting } from './ephemeral-background-bash.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
+
+const hub = vi.hoisted(() => ({ ask: vi.fn() }));
+vi.mock('./hub-forward-check.js', () => ({ askHubForwardRefusal: hub.ask }));
+const cloudRun = vi.hoisted(() => new Set<string>());
+vi.mock('./desktop-runner/turn-context.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./desktop-runner/turn-context.js')>()),
+  isCloudRunLocalSession: (id: string) => cloudRun.has(id),
+}));
 
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
@@ -27,6 +39,7 @@ vi.mock('./per-user-cli-spawn.js', () => ({
 
 const testPrefix = `await-input-${randomUUID().slice(0, 8)}`;
 const agentId = `${testPrefix}-agent`;
+const PROJECT_ID = `${testPrefix}-project`;
 let tmpRoot: string;
 
 beforeAll(() => {
@@ -44,12 +57,12 @@ beforeEach(() => {
 function makeDeps(activeProcesses: Map<string, ActiveChatProcess>, bin: string): ChatHandlerDeps {
   const agent = { id: agentId, name: 'BG target', engine: 'claude-code' } as Agent;
   const project = {
-    id: `${testPrefix}-project`,
+    id: PROJECT_ID,
     name: 'BG target project',
     cwd: tmpRoot,
     ahw: tmpRoot,
     mode: 'dev',
-    agents: [],
+    agents: [agent],
   } as Project;
   const enriched = {
     id: agentId,
@@ -110,6 +123,7 @@ const PROMPT_SEPARATOR = '\u0000';
 function makeFakeCli(
   streamJsonLines: string[] = [],
   tail = 'cat >/dev/null 2>&1\nexit 0',
+  everySpawn = false,
 ): { bin: string; argFile: string } {
   const argFile = path.join(tmpRoot, `${randomUUID()}.args`);
   // The stream lines carry fenced blocks, and backticks inside a shell string
@@ -123,7 +137,7 @@ function makeFakeCli(
     `#!/bin/sh\n` +
       `for a in "$@"; do last="$a"; done\n` +
       `printf '%s\\000' "$last" >> "${argFile}"\n` +
-      `if [ ! -f "${onceFile}" ]; then\n` +
+      `if [ ! -f "${onceFile}" ] || ${everySpawn}; then\n` +
       `  : > "${onceFile}"\n` +
       `  cat "${streamFile}"\n` +
       `fi\n` +
@@ -149,8 +163,9 @@ async function runTurn(
   content: string,
   streamJsonLines: string[] = [],
   expectedSpawns = 1,
+  everySpawn = false,
 ): Promise<string[]> {
-  const { bin, argFile } = makeFakeCli(streamJsonLines);
+  const { bin, argFile } = makeFakeCli(streamJsonLines, undefined, everySpawn);
   const activeProcesses = new Map<string, ActiveChatProcess>();
   const { handleChat } = createChatHandler(makeDeps(activeProcesses, bin));
 
@@ -254,7 +269,7 @@ describe('a turn that asks the user for input stops the session', () => {
     const forward = [
       'Filed a card.',
       '```agenthub:forward',
-      JSON.stringify({ projectId: 'app', agentId: 'ada', name: 'Fix it', prompt: 'Fix it' }),
+      JSON.stringify({ agentId, projectId: PROJECT_ID, name: 'Fix it', prompt: 'Fix it' }),
       '```',
     ].join('\n');
     await runTurn(sessionId, 'Check intake.', [textLine(forward)]);
@@ -305,5 +320,227 @@ describe('a turn that asks the user for input stops the session', () => {
     expect(prompts).toHaveLength(1);
     const messages = getStmts().getMessages.all(sessionId) as Row[];
     expect(messages.some((m) => m.metadata?.includes('awaiting_user_input_halt'))).toBe(false);
+  });
+});
+
+describe('a forward card the press would refuse', () => {
+  /** An epic manager chat, with one card on its epic and one on no epic. */
+  function seedManager() {
+    const sessionId = seedSession();
+    const stmts = getStmts();
+    const { board } = getOrCreateBoard(stmts, PROJECT_ID);
+    const todo = (stmts.getKanbanColumns.all(board.id) as Array<{ id: string; name: string }>).find(
+      (c) => c.name === 'To Do',
+    )!;
+    const epicId = randomUUID();
+    stmts.createKanbanEpic.run(epicId, board.id, 'Checkout', null, '#123456', 0, null);
+    stmts.setEpicManagerSession.run(sessionId, epicId);
+    const card = (epic: string | null): string => {
+      const id = randomUUID();
+      const nulls = [null, null, null, null, null, null] as const;
+      stmts.createKanbanCard.run(id, todo.id, board.id, 'Pay', null, 'medium', ...nulls, 0);
+      getDb().prepare('UPDATE kanban_cards SET epic_id = ? WHERE id = ?').run(epic, id);
+      return id;
+    };
+    return { sessionId, ownCard: card(epicId), foreignCard: card(null) };
+  }
+
+  function forwardText(name: string, cardId?: string): string {
+    const fields = { projectId: PROJECT_ID, agentId, name, prompt: `Do ${name}`, cardId };
+    return ['Starting it.', '```agenthub:forward', JSON.stringify(fields), '```'].join('\n');
+  }
+
+  function assistantRows(sessionId: string): Array<Row & { id: string }> {
+    return (getStmts().getMessages.all(sessionId) as Array<Row & { id: string }>).filter(
+      (m) => m.role === 'assistant',
+    );
+  }
+
+  function forwardEvents(messageId: string): Array<{ name: string; refusedReason?: string }> {
+    const rows = getStmts().getMessageSessionForwardEvents.all(messageId) as Array<{
+      payload: string;
+    }>;
+    return rows.map((row) => JSON.parse(row.payload));
+  }
+
+  const NO_CARD = 'The forward card names no kanban card (cardId)';
+
+  it('flags a manager card with no cardId on save and tells the agent in the same turn', async () => {
+    const { sessionId } = seedManager();
+    const prompts = await runTurn(sessionId, 'Start it.', [textLine(forwardText('Bug'))], 2);
+
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('Session forward card refused');
+    expect(prompts[1]).toContain(`"Bug": ${NO_CARD}`);
+    const [first] = assistantRows(sessionId);
+    expect(forwardEvents(first.id)).toMatchObject([{ name: 'Bug', refusedReason: NO_CARD }]);
+    // Nothing to press, so the chat is not waiting on the person.
+    expect(JSON.parse(first.metadata ?? '{}').awaitingUserInput).toBeUndefined();
+    expect(computeSessionNeedsInput(getStmts(), sessionId)).toBeNull();
+  });
+
+  it('names a card that is not on the epic', async () => {
+    const { sessionId, foreignCard } = seedManager();
+    const text = forwardText('Bug', foreignCard);
+    const prompts = await runTurn(sessionId, 'Start it.', [textLine(text)], 2);
+    expect(prompts[1]).toContain(`Card ${foreignCard} is not on epic "Checkout"`);
+  });
+
+  it('leaves a valid manager card alone', async () => {
+    const { sessionId, ownCard } = seedManager();
+    const prompts = await runTurn(sessionId, 'Start it.', [textLine(forwardText('Pay', ownCard))]);
+    expect(prompts).toHaveLength(1);
+    const [first] = assistantRows(sessionId);
+    const events = forwardEvents(first.id);
+    expect(events).toHaveLength(1);
+    expect(events[0].refusedReason).toBeUndefined();
+    expect(JSON.parse(first.metadata ?? '{}').awaitingUserInputKinds).toEqual(['forward']);
+    expect(computeSessionNeedsInput(getStmts(), sessionId)).toBe('question');
+  });
+
+  it('still corrects the refused card when another card in the reply is valid', async () => {
+    const { sessionId, ownCard } = seedManager();
+    const text = `${forwardText('Pay', ownCard)}\n\n${forwardText('Bug')}`;
+    const prompts = await runTurn(sessionId, 'Start both.', [textLine(text)], 2);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('"Bug"');
+    expect(prompts[1]).not.toContain('"Pay"');
+
+    // The correction reply posted no card; the valid one still waits.
+    const stmts = getStmts();
+    const rows = assistantRows(sessionId);
+    expect(rows).toHaveLength(2);
+    expect(forwardEvents(rows[1].id)).toEqual([]);
+    expect(computeSessionNeedsInput(stmts, sessionId)).toBe('question');
+
+    const [pay] = stmts.getMessageSessionForwardEvents.all(rows[0].id) as Array<{
+      payload: string;
+    }>;
+    const key = sessionForwardDispatchKey({
+      sessionId,
+      messageId: rows[0].id,
+      forwardId: JSON.parse(pay.payload).forwardId,
+      occurrence: 0,
+    });
+    stmts.claimSessionDispatchKey.run('owner', key, 'hash');
+    const started = ['worker', agentId, PROJECT_ID, 'Pay', '[]', 'manual'];
+    stmts.completeSessionDispatchKey.run(...started, 'owner', key);
+    expect(computeSessionNeedsInput(stmts, sessionId)).toBeNull();
+  });
+
+  it('waits for the person when the same turn also asked a question', async () => {
+    const { sessionId } = seedManager();
+    const text = `${ASK_TEXT}\n\n${forwardText('Bug')}`;
+    const prompts = await runTurn(sessionId, 'Start it.', [textLine(text)]);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it('checks a card that arrived only as partial text', async () => {
+    const { sessionId } = seedManager();
+    const partial = JSON.stringify({
+      type: 'stream_event',
+      event: {
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: forwardText('Bug') },
+      },
+    });
+    await runTurn(sessionId, 'Start it.', [partial], 2);
+    const [first] = assistantRows(sessionId);
+    expect(forwardEvents(first.id)).toMatchObject([{ refusedReason: NO_CARD }]);
+    expect(first.content).not.toContain('agenthub:forward');
+  });
+
+  describe('in a Hub session run on this computer', () => {
+    // The epic and its cards are on the Hub, so nothing local can judge these.
+    function seedCloudRun(): string {
+      const sessionId = seedSession();
+      cloudRun.add(sessionId);
+      hub.ask.mockReset();
+      return sessionId;
+    }
+
+    it("posts the card with the Hub's reason and has the agent correct it", async () => {
+      const sessionId = seedCloudRun();
+      hub.ask.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return NO_CARD;
+      });
+      const prompts = await runTurn(sessionId, 'Start it.', [textLine(forwardText('Bug'))], 2);
+      expect(prompts[1]).toContain(`"Bug": ${NO_CARD}`);
+      const [first] = assistantRows(sessionId);
+      expect(forwardEvents(first.id)).toMatchObject([{ name: 'Bug', refusedReason: NO_CARD }]);
+      expect(JSON.parse(first.metadata ?? '{}').awaitingUserInput).toBeUndefined();
+      expect(hub.ask).toHaveBeenCalledTimes(1);
+    });
+
+    it('takes the Hub over what this computer knows', async () => {
+      const sessionId = seedCloudRun();
+      hub.ask.mockResolvedValue(null);
+      const text = forwardText('Bug').replace(agentId, 'only-on-the-hub');
+      const prompts = await runTurn(sessionId, 'Start it.', [textLine(text)]);
+      expect(prompts).toHaveLength(1);
+      const [first] = assistantRows(sessionId);
+      expect(forwardEvents(first.id)[0].refusedReason).toBeUndefined();
+      expect(JSON.parse(first.metadata ?? '{}').awaitingUserInputKinds).toEqual(['forward']);
+    });
+
+    /** The CLI posts `text`, calls a tool at once, then keeps running until stopped. */
+    async function runThenTool(sessionId: string, text: string) {
+      const lines = [textLine(text), bashToolUseLine('npm test', false)];
+      const { bin, argFile } = makeFakeCli(lines, 'exec sleep 3');
+      const active = new Map<string, ActiveChatProcess>();
+      const { handleChat } = createChatHandler(makeDeps(active, bin));
+      const startedAt = Date.now();
+      await handleChat(null, { type: 'chat', agentId, sessionId, content: 'Start it.' });
+      await waitFor(() => assistantRows(sessionId).length > 0);
+      const elapsed = Date.now() - startedAt;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const spawns = recordedPrompts(argFile).length;
+      await waitFor(() => active.size === 0);
+      const halted = (getStmts().getMessages.all(sessionId) as Row[]).some((m) =>
+        (m.metadata ?? '').includes('awaiting_user_input_halt'),
+      );
+      return { elapsed, spawns, halted };
+    }
+    const answerLate = (byName: Record<string, string | null>) =>
+      hub.ask.mockImplementation(async (_project, _session, forward: { name: string }) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return byName[forward.name];
+      });
+
+    it('stops a run that called a tool before the Hub accepted its card', async () => {
+      const sessionId = seedCloudRun();
+      answerLate({ Pay: null });
+      const run = await runThenTool(sessionId, forwardText('Pay'));
+      expect(run).toMatchObject({ halted: true, spawns: 1 });
+      expect(run.elapsed).toBeLessThan(2_500);
+      const [first] = assistantRows(sessionId);
+      expect(JSON.parse(first.metadata ?? '{}').awaitingUserInputKinds).toEqual(['forward']);
+    });
+
+    it('lets the run go on when the Hub refuses the card, or one posted with it', async () => {
+      for (const text of [forwardText('Bug'), `${forwardText('Pay')}\n\n${forwardText('Bug')}`]) {
+        const sessionId = seedCloudRun();
+        answerLate({ Pay: null, Bug: NO_CARD });
+        const run = await runThenTool(sessionId, text);
+        expect(run).toMatchObject({ halted: false, spawns: 2 });
+      }
+    }, 20_000);
+  });
+
+  it('stops after a few corrections that repeat the mistake', async () => {
+    const { sessionId } = seedManager();
+    const spawns = MAX_FORWARD_CORRECTIONS + 1;
+    const lines = [textLine(forwardText('Bug'))];
+    const prompts = await runTurn(sessionId, 'Start it.', lines, spawns, true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(prompts).toHaveLength(spawns);
+  });
+
+  it('checks the agent of an ordinary chat card', async () => {
+    const sessionId = seedSession();
+    const text = forwardText('Bug').replace(agentId, 'nobody');
+    const prompts = await runTurn(sessionId, 'Start it.', [textLine(text)], 2);
+    expect(prompts[1]).toContain('Agent "nobody" cannot host a background session');
   });
 });

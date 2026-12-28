@@ -131,6 +131,25 @@ describe('isAwaitingUserReply', () => {
     ).toBe(false);
   });
 
+  it('sees a card from earlier in a turn the host continued, until the user replies', () => {
+    const card = (continues: boolean) => ({
+      role: 'assistant',
+      content: 'Two cards.',
+      metadata: JSON.stringify({
+        awaitingUserInput: true,
+        awaitingUserInputKinds: ['forward'],
+        ...(continues ? { turnContinues: true } : {}),
+      }),
+    });
+    const hop = { role: 'assistant', content: 'Looking.', metadata: '{"turnContinues":true}' };
+    const last = { role: 'assistant', content: 'That one cannot start.' };
+    expect(isAwaitingUserReply([card(true), hop, last])).toBe(true);
+    expect(isAwaitingUserReply([card(true), hop, last], { ignoreKinds: ['forward'] })).toBe(false);
+    expect(isAwaitingUserReply([card(true), last, { role: 'user', content: 'ok' }])).toBe(false);
+    // Rows of separate turns do not add up.
+    expect(isAwaitingUserReply([card(false), last])).toBe(false);
+  });
+
   it('is false once the user replies', () => {
     expect(
       isAwaitingUserReply([

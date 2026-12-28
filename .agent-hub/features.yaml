@@ -419,6 +419,25 @@ features:
       - server/routes/epic-manager-holds.ts
       - server/desktop-runner/epic-run-target*.ts
 
+  - id: session-forward-card
+    name: Session forward card
+    aliases: [forward card, forward session, start another session]
+    description: A card an agent posts to propose a new session. Nothing starts until the person presses Session forward (or Auto start does in an Orchestrate chat). The server checks each card as it is posted with the same checks the press runs; a card it would refuse shows disabled with the reason, and the agent is told in the same turn so it can post a corrected one.
+    route: /#/chat
+    steps:
+      - In a chat, ask the agent to forward a task to a new session
+      - Pick the automation level on the card and press "Session forward"
+    proof:
+      - The card reads "Forwarded as <level>." and "Open session" opens the new session
+      - A card naming an agent that does not exist reads "Can't be started:" with the reason, its button is disabled, and the agent answers it in the same turn
+    paths:
+      - client/src/components/SessionForward*.tsx
+      - mobile/src/components/SessionForwardCard.tsx
+      - shared/utils/*orward*.ts
+      - server/session-forward-*.ts
+      - server/epic-worker-dispatch.ts
+      - server/routes/session-dispatch.ts
+
   - id: project-wiki
     name: Project wiki
     aliases: [wiki, docs, knowledge base]

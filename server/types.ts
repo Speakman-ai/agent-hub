@@ -5170,6 +5170,8 @@ export interface SessionForwardEvent extends BaseStreamEvent {
   modeDefaulted?: true;
   /** Kanban card the session works, set by an epic manager's forward cards. */
   cardId?: string;
+  /** Why the server would refuse to start this card; clients render it disabled. */
+  refusedReason?: string;
   /** Compact Start action for Channels; set when the card came from a hub channel. */
   inlineAction?: HubRelayStartAction;
 }

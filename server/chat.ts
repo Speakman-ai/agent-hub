@@ -136,7 +136,10 @@ import {
   type WakePromptShell,
   type WatchedShellSummary,
 } from './background-shells/background-shell-watch.js';
-import { createStreamParser } from './stream-parser.js';
+import { computeSessionNeedsInput } from './session-needs-input.js';
+import { askHubForwardRefusal } from './hub-forward-check.js';
+import { gatewayLinkFor, refreshHubAgents } from './hub-gateway.js';
+import { createStreamParser, forwardEvent } from './stream-parser.js';
 import { shouldPersistStreamEvent } from './benign-stream-events.js';
 import { clampPayload } from './session-events-store.js';
 import { buildSessionEventBroadcast } from './session-event-broadcast.js';
@@ -320,6 +323,15 @@ import {
   getEpicManager,
 } from './epic-manager.js';
 import { buildSessionForwardGuidance } from './session-forward-prompt.js';
+import {
+  MAX_FORWARD_CORRECTIONS,
+  buildForwardRefusalObservation,
+  postedForwardRefusal,
+} from './session-forward-check.js';
+import {
+  extractForwardBlocks,
+  type ExtractedForward,
+} from '../shared/utils/extractForwardBlocks.js';
 import { buildQaModePreamble } from './qa-mode-prompt.js';
 import { qaBorrowedPreviewStartRefusal } from './qa-run-kickoff.js';
 import {
@@ -454,11 +466,7 @@ import {
 } from './session-ownership.js';
 import { shouldResetResumeAttemptsOnTurnStart } from './resume-attempts.js';
 import { broadcastAwaitingInputForSession } from './awaiting-input.js';
-import {
-  textRequestsUserInput,
-  userInputKindsInText,
-  type UserInputKind,
-} from '../shared/utils/userInputRequest.js';
+import { userInputKindsInText, type UserInputKind } from '../shared/utils/userInputRequest.js';
 import { recomputeSessionState } from './session-state.js';
 import { clearOwnActiveTaskAfterDisplacedClose } from './displaced-turn-cleanup.js';
 import { billSessionTurnDurationIfTaggedToFinalize } from './finalize/budget.js';
@@ -816,6 +824,11 @@ interface InternalChatMessage extends ChatMessage {
    * MAX_EPHEMERAL_BASH_RECOVERY_TURNS — see `ephemeral-background-bash.ts`.
    */
   _ephemeralBashRecovery?: number;
+  /**
+   * Continuations already spent on correcting refused Session forward cards.
+   * Capped at MAX_FORWARD_CORRECTIONS, see `session-forward-check.ts`.
+   */
+  _forwardCorrections?: number;
   /**
    * This turn was dispatched because work the session waited for ended: a
    * shell parked with `bg.sh` (`background-shells/background-shell-watcher.ts`)
@@ -6283,8 +6296,64 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       let turnResultSeen = false;
       // The parsers lift well-formed ask fences out of the text into
       // `ask_user_question` events, so the saved text alone can't show them.
-      let askedUserThisTurn = false;
       const userInputKindsThisTurn = new Set<UserInputKind>();
+      // Forward cards posted this turn, by id, and the ones a press would refuse.
+      const postedForwards = new Map<string, number>();
+      const refusedForwards: Array<{ name: string; reason: string }> = [];
+      const priorForwardCorrections = msg._forwardCorrections ?? 0;
+      // The check below reads the Hub's agent list as last loaded; have it
+      // fresh by the time a reply posts a card.
+      if (gatewayLinkFor(project)) {
+        void refreshHubAgents({ getProjects }).catch(() => {});
+      }
+      const forwardRefusalReason = (forward: ExtractedForward): string | null => {
+        try {
+          // Re-read: the agent may have created its epic earlier in this turn.
+          const callingSession = S.getSession.get(sessionId) as SessionRow | undefined;
+          if (!callingSession) return null;
+          const refusal = postedForwardRefusal(
+            {
+              stmts: S,
+              getProjects,
+              ...(isCloudRunLocalSession(sessionId)
+                ? {
+                    runsForHub: { sessionMode: desktopRunnerSessionModeFor(sessionId) ?? null },
+                  }
+                : {}),
+            },
+            { forward, callingSession, chatProject: project },
+          );
+          return refusal?.error ?? null;
+        } catch (err: unknown) {
+          // The press still checks; a failed check must not break the reply.
+          console.warn(
+            `[chat] forward card check failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return null;
+        }
+      };
+      /** What this turn asks of the person, counting only cards that can start. */
+      const openUserInputKinds = (text: string): Set<UserInputKind> => {
+        const kinds = new Set(userInputKindsThisTurn);
+        for (const kind of userInputKindsInText(text)) {
+          if (
+            kind !== 'forward' ||
+            extractForwardBlocks(text).forwards.some((f) => !forwardRefusalReason(f))
+          ) {
+            kinds.add(kind);
+          }
+        }
+        return kinds;
+      };
+      /**
+       * The agent should get another go at a refused card now. Not while a
+       * question is open: that waits for the person. An accepted card needs a
+       * press, not a reply, so it does not hold the correction up.
+       */
+      const forwardCorrectionDue = (kinds: ReadonlySet<UserInputKind>): boolean =>
+        refusedForwards.length > 0 &&
+        priorForwardCorrections < MAX_FORWARD_CORRECTIONS &&
+        [...kinds].every((kind) => kind === 'forward');
       let errorOutput = '';
       // Accumulates error payloads that arrive on *stdout* (as JSONL for Codex /
       // Gemini) so the close handler can surface a meaningful message even when
@@ -6843,7 +6912,58 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         log: (msg) => console.warn(msg),
       });
 
-      const handleEvent = (incoming: StreamEvent): void => {
+      // The agent asked the person for something, then kept calling tools.
+      const haltForUserInput = (tool: string): void => {
+        haltedForUserInput = true;
+        console.info(
+          `[chat] session ${sessionId}: agent asked for user input, then called ${tool}; stopping the run until the user answers`,
+        );
+        try {
+          activeHandle.kill('SIGTERM');
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(`[chat] awaiting-input stop failed for ${sessionId}: ${message}`);
+        }
+      };
+
+      // Forward cards waiting for the Hub's answer, posted in order. `nextTool`
+      // is the first tool the agent called after the card.
+      let heldForwards: Promise<void> = Promise.resolve();
+      const uncheckedForwards = new Set<{ nextTool: string | null }>();
+      // A tool called past a card the person can press, once that is known.
+      let toolPastOpenCard: string | null = null;
+      let cliExited = false;
+      const handleEvent = (incoming: StreamEvent, hubRefusal?: string | null): void => {
+        // A Hub session run on this computer: the Hub starts its cards, so the
+        // Hub is asked before one is posted.
+        if (
+          incoming.type === 'session_forward' &&
+          !incoming.parentToolUseId &&
+          hubRefusal === undefined &&
+          isCloudRunLocalSession(sessionId)
+        ) {
+          const card = { nextTool: null as string | null };
+          uncheckedForwards.add(card);
+          heldForwards = heldForwards
+            .then(async () => {
+              const answer = await askHubForwardRefusal(project, sessionId, incoming);
+              const refusal = answer === undefined ? forwardRefusalReason(incoming) : answer;
+              handleEvent(incoming, refusal);
+              if (!refusal) toolPastOpenCard ??= card.nextTool;
+            })
+            .catch((err: unknown) => {
+              console.error(
+                `[chat] posting a forward card failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            })
+            .then(() => {
+              uncheckedForwards.delete(card);
+              if (uncheckedForwards.size > 0 || !toolPastOpenCard) return;
+              if (cliExited || haltedForUserInput) return;
+              if (!forwardCorrectionDue(userInputKindsThisTurn)) haltForUserInput(toolPastOpenCard);
+            });
+          return;
+        }
         if (rulesDeliveryPending !== null && incoming.type !== 'error') {
           noteRulesDelivered(sessionId, rulesDeliveryPending);
           rulesDeliveryPending = null;
@@ -6878,12 +6998,21 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // store so the persisted + broadcast event stays under the payload cap
         // and the client can render the image from its served URL.
         // A forward card in a hub channel also carries the compact Start action.
-        const event: StreamEvent =
-          incoming.type === 'tool_result' && incoming.images?.length
-            ? offloadToolResultImages(incoming, uploadsDir)
-            : incoming.type === 'session_forward'
-              ? decorateHubForwardEvent(sessionId, incoming)
-              : incoming;
+        // One a press would refuse carries the reason, so clients disable it.
+        let event: StreamEvent = incoming;
+        if (incoming.type === 'tool_result' && incoming.images?.length) {
+          event = offloadToolResultImages(incoming, uploadsDir);
+        } else if (incoming.type === 'session_forward') {
+          const refusedReason = incoming.parentToolUseId
+            ? null
+            : hubRefusal !== undefined
+              ? hubRefusal
+              : forwardRefusalReason(incoming);
+          event = decorateHubForwardEvent(
+            sessionId,
+            refusedReason ? { ...incoming, refusedReason } : incoming,
+          );
+        }
         try {
           // Clamp the serialized payload to MAX_PAYLOAD_BYTES so a single
           // huge tool_result / tool_use cannot blow up the table. See
@@ -7063,29 +7192,26 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           });
         }
 
-        if (
-          (event.type === 'ask_user_question' || event.type === 'session_forward') &&
-          !event.parentToolUseId
-        ) {
-          askedUserThisTurn = true;
-          userInputKindsThisTurn.add(event.type === 'session_forward' ? 'forward' : 'ask');
+        if (event.type === 'ask_user_question' && !event.parentToolUseId) {
+          userInputKindsThisTurn.add('ask');
+        }
+        if (event.type === 'session_forward' && !event.parentToolUseId) {
+          postedForwards.set(event.forwardId, (postedForwards.get(event.forwardId) ?? 0) + 1);
+          if (event.refusedReason) {
+            refusedForwards.push({ name: event.name, reason: event.refusedReason });
+          } else {
+            userInputKindsThisTurn.add('forward');
+          }
         }
 
-        if (
-          event.type === 'tool_use' &&
-          !event.parentToolUseId &&
-          !haltedForUserInput &&
-          (askedUserThisTurn || textRequestsUserInput(finalText || partialFallback))
-        ) {
-          haltedForUserInput = true;
-          console.info(
-            `[chat] session ${sessionId}: agent asked for user input, then called ${event.tool}; stopping the run until the user answers`,
-          );
-          try {
-            activeHandle.kill('SIGTERM');
-          } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : String(err);
-            console.warn(`[chat] awaiting-input stop failed for ${sessionId}: ${message}`);
+        if (event.type === 'tool_use' && !event.parentToolUseId && !haltedForUserInput) {
+          const openKinds = openUserInputKinds(finalText || partialFallback);
+          for (const card of uncheckedForwards) card.nextTool ??= event.tool;
+          if (uncheckedForwards.size > 0 && [...openKinds].every((kind) => kind === 'forward')) {
+            // Whether to stop depends on the Hub's answers; settled when they are in.
+            if (openKinds.size > 0) toolPastOpenCard ??= event.tool;
+          } else if (openKinds.size > 0 && !forwardCorrectionDue(openKinds)) {
+            haltForUserInput(event.tool);
           }
         }
 
@@ -7186,6 +7312,21 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           ? createCodexFileChangeEventHandler(effectiveCwd, handleEvent, codexDiffOptions)
           : null;
 
+      /**
+       * Post the cards that reached the reply only as text (a run cut off
+       * before its final frame), so they are checked like any other.
+       */
+      function postTextForwards(text: string): void {
+        const seen = new Map<string, number>();
+        for (const forward of extractForwardBlocks(text).forwards) {
+          const occurrence = (seen.get(forward.forwardId) ?? 0) + 1;
+          seen.set(forward.forwardId, occurrence);
+          if ((postedForwards.get(forward.forwardId) ?? 0) < occurrence) {
+            handleEvent(forwardEvent(forward));
+          }
+        }
+      }
+
       function handleParsedEvents(events: StreamEvent[]): void {
         if (codexEventHandler) codexEventHandler.enqueue(events);
         else for (const event of events) handleEvent(event);
@@ -7202,8 +7343,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       const closeAdmission = releaseProjectTurn?.retain() ?? null;
       interactionAdmission = closeAdmission;
       const onTurnClose = async (code: number | null, signal: NodeJS.Signals | null) => {
+        cliExited = true;
         handleParsedEvents(parser.flush());
         await codexEventHandler?.drain();
+        await heldForwards;
+        postTextForwards(finalText || partialFallback);
+        await heldForwards;
         // Every way the CLI stops (done, error, cancel, replaced, failed spawn)
         // closes it, so the end snapshot lands here, before the turn is reported over.
         await turnSnapshot?.end();
@@ -7784,8 +7929,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const previewDetection = detectPreviewBlock(rawFinalContent);
         // The agent handed control to the human. No host-scheduled turn
         // (ReAct hop, error retry, shell recovery) may run before they answer.
-        let awaitingUserInput =
-          haltedForUserInput || askedUserThisTurn || textRequestsUserInput(rawFinalContent);
+        // Every card in the text has been posted by now, checked.
+        for (const kind of userInputKindsInText(rawFinalContent)) {
+          if (kind !== 'forward') userInputKindsThisTurn.add(kind);
+        }
+        let awaitingUserInput = haltedForUserInput || userInputKindsThisTurn.size > 0;
+        const correctForwards = !haltedForUserInput && forwardCorrectionDue(userInputKindsThisTurn);
+        // The events hold every card. Text left in the reply would read as an
+        // open card to anything that looks at the message alone.
+        if (refusedForwards.length > 0) {
+          finalContent = extractForwardBlocks(finalContent).strippedText;
+        }
         let shouldAutoContinue = false;
         let budgetResult: { ok: boolean; reasons: string[] } = { ok: false, reasons: [] };
         let continuationContextAdded = false;
@@ -9076,6 +9230,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             }
           }
 
+          if (refusedForwards.length > 0 && priorForwardCorrections < MAX_FORWARD_CORRECTIONS) {
+            const refusal = buildForwardRefusalObservation(refusedForwards);
+            assistantContextToAppend = assistantContextToAppend
+              ? `${assistantContextToAppend}\n\n${refusal}`
+              : refusal;
+          }
           if (reactObservations.length > 0) {
             const observationBlock = `## ReAct Observation\n${reactObservations.join('\n')}`;
             assistantContextToAppend = assistantContextToAppend
@@ -9116,7 +9276,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // turn once cancel is requested, regardless of budget.
         const chainCancelled = isReactChainCancelRequested(sessionId);
         if (chainCancelled) postReactChainCancelNotice(sessionId);
-        shouldAutoContinue = budgetResult.ok && !chainCancelled && !awaitingUserInput;
+        const mayContinue = !awaitingUserInput || correctForwards;
+        shouldAutoContinue = budgetResult.ok && !chainCancelled && mayContinue;
         // A trace or coverage run must not outlive the turn that started it.
         if (!shouldAutoContinue) void endDevtoolsTurn(sessionId, getDevtoolsContext());
 
@@ -9155,7 +9316,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             chainElapsedMs: Date.now() - chainStartedAtMs,
             detail: chainCancelled
               ? 'continuation_cancelled_by_user'
-              : awaitingUserInput
+              : awaitingUserInput && !shouldAutoContinue
                 ? 'continuation_paused_for_user_input'
                 : budgetResult.ok
                   ? 'continuation_allowed'
@@ -9168,7 +9329,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // Persist the automatic wiki-RAG indicator on the assistant row so the
         // "Consulted wiki" chip survives reload (the live chip rides the `done`
         // broadcast below). Only present when retrieval actually ran this turn.
-        const assistantMetadataObj: Record<string, unknown> = {};
+        const assistantMetadataObj: Record<string, unknown> = shouldAutoContinue
+          ? { turnContinues: true }
+          : {};
         if (wikiRagIndicator) assistantMetadataObj.wikiRag = wikiRagIndicator;
         // Read by the poller scheduler after the run; the block itself is
         // stripped from the stored reply.
@@ -9178,8 +9341,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           assistantMetadataObj.awaitingUserInput = true;
           // Lets callers tell a question that needs an answer from a forward
           // card that only needs a press (session pollers keep running).
-          for (const kind of userInputKindsInText(rawFinalContent))
-            userInputKindsThisTurn.add(kind);
           if (userInputKindsThisTurn.size > 0) {
             assistantMetadataObj.awaitingUserInputKinds = [...userInputKindsThisTurn].sort();
           }
@@ -9209,6 +9370,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           drainQueue(sessionId);
           return;
         }
+
+        // A correction reply may post no card while a valid one from earlier in
+        // this turn still waits for its press.
+        const waitingOnUser =
+          awaitingUserInput ||
+          (isAutoContinuation && computeSessionNeedsInput(S, sessionId) === 'question');
 
         if (engine === 'claude-code' && isNewEngineSession) {
           try {
@@ -9593,6 +9760,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               // Carry the background-shell recovery count so a ReAct hop
               // cannot launder it and re-arm the recovery continuation.
               _ephemeralBashRecovery: msg._ephemeralBashRecovery,
+              _forwardCorrections: priorForwardCorrections + (refusedForwards.length > 0 ? 1 : 0),
             } as InternalChatMessage).catch((err: unknown) => {
               const message = err instanceof Error ? err.message : String(err);
               console.error('[auto-continuation] Failed:', message);
@@ -9721,7 +9889,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           autoContinuing: false, // the `shouldAutoContinue` branch already returned
           turnErrored: false, // the `turnEndError` branch already returned
           chainCancelled: isReactChainCancelRequested(sessionId),
-          awaitingUserInput,
+          awaitingUserInput: waitingOnUser,
           priorRecoveryTurns: priorBashRecoveries,
         });
 
@@ -9814,7 +9982,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // / Create PR banner even with Isolated ON.
         // Never auto-start Finalize on a turn that ends with an open question:
         // shipping would answer it on the user's behalf.
-        await runWorktreeAutoCommitAndDrainTail(!awaitingUserInput);
+        await runWorktreeAutoCommitAndDrainTail(!waitingOnUser);
       };
       cliIo.onClose(releasingAfter(() => closeAdmission?.(), onTurnClose));
 

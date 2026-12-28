@@ -215,6 +215,8 @@ type ForwardCardIdentity = {
   messageId?: string | number | null;
   agents?: any[];
   projects?: any[];
+  /** The message is still streaming, so a card read from its text is unchecked. */
+  streaming?: boolean;
 };
 
 /**
@@ -230,7 +232,10 @@ function useSessionForwardDispatch({
   messageId,
   agents,
   projects,
+  streaming,
 }: ForwardCardIdentity) {
+  const refusedReason = forward.refusedReason || null;
+  const checking = !!streaming && !!forward.unchecked;
   const chatProjectId = useContext(SessionForwardChatProjectContext);
   const { projectId, agentId: targetAgentId } = resolveForwardTarget(forward, {
     chatProjectId,
@@ -314,7 +319,15 @@ function useSessionForwardDispatch({
     const savedKey = storageKey;
     // The claim is in the module store, so a remounted card sees a dispatch
     // that is still in flight and cannot start a second one.
-    if (!hydrated || record || dismissed || targets.unavailable || !forwardStore.claim(key)) {
+    if (
+      !hydrated ||
+      record ||
+      dismissed ||
+      refusedReason ||
+      checking ||
+      targets.unavailable ||
+      !forwardStore.claim(key)
+    ) {
       return false;
     }
     const ship = opts.mode;
@@ -394,6 +407,8 @@ function useSessionForwardDispatch({
     record,
     dismissed,
     dispatchKey,
+    refusedReason,
+    checking,
     start,
   };
 }
@@ -409,6 +424,7 @@ function SessionForwardCard({
   messageId,
   agents,
   projects,
+  streaming,
   onOpenSession,
 }: ForwardCardIdentity & {
   onOpenSession?: (agentId: string, sessionId: string) => void;
@@ -420,6 +436,7 @@ function SessionForwardCard({
     messageId,
     agents,
     projects,
+    streaming,
   });
   const {
     projectId,
@@ -434,6 +451,8 @@ function SessionForwardCard({
     record,
     dismissed,
     dispatchKey,
+    refusedReason,
+    checking,
   } = dispatch;
   const targetProject = (projects || []).find((project: any) => project?.id === projectId);
   const suggestedMode = forwardSuggestedMode(forward, targetProject);
@@ -591,6 +610,24 @@ function SessionForwardCard({
               </button>
             )}
           </>
+        ) : refusedReason ? (
+          <>
+            <p
+              data-testid="session-forward-refused"
+              className="min-w-[12rem] flex-1 text-xs text-gray-400"
+            >
+              Can&apos;t be started: {refusedReason}
+            </p>
+            <button
+              type="button"
+              data-testid="session-forward"
+              disabled
+              className="inline-flex items-center gap-1.5 self-start rounded-md border border-gray-700 px-2.5 py-1.5 text-xs font-medium text-gray-400 opacity-60"
+            >
+              <ArrowRight size={12} />
+              Session forward
+            </button>
+          </>
         ) : counting ? (
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {waitingReason ? (
@@ -696,7 +733,7 @@ function SessionForwardCard({
             <button
               type="button"
               data-testid="session-forward"
-              disabled={pending || !hydrated || !!targets.unavailable}
+              disabled={pending || checking || !hydrated || !!targets.unavailable}
               onClick={() => void start()}
               className="inline-flex items-center gap-1.5 self-start rounded-md border border-amber-700/50 bg-amber-900/40 px-2.5 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-800/60 disabled:opacity-60"
             >
@@ -746,19 +783,14 @@ type CardProps = Parameters<typeof SessionForwardCard>[0];
  * is launched or dismissed it renders here, in the message that proposed it.
  * A streaming message keeps its card inline: it is already at the bottom.
  */
-export const SessionForwardSlot = memo(function SessionForwardSlot(
-  props: CardProps & { streaming?: boolean },
-) {
+export const SessionForwardSlot = memo(function SessionForwardSlot(props: CardProps) {
   const inline = useContext(SessionForwardInlineContext);
   return inline ? <SessionForwardInlineStart {...props} /> : <SessionForwardSlotCard {...props} />;
 });
 
-const SessionForwardSlotCard = memo(function SessionForwardSlotCard(
-  props: CardProps & { streaming?: boolean },
-) {
-  const { streaming, ...cardProps } = props;
-  const { forward, sessionId, messageId } = cardProps;
-  const occurrence = cardProps.occurrence ?? 0;
+const SessionForwardSlotCard = memo(function SessionForwardSlotCard(props: CardProps) {
+  const { forward, sessionId, messageId, streaming } = props;
+  const occurrence = props.occurrence ?? 0;
   const docked = useContext(SessionForwardDockContext);
   const { storageKey, identity } = useMemo(
     () => cardKeys(sessionId, messageId, forward.forwardId, occurrence),
@@ -775,7 +807,9 @@ const SessionForwardSlotCard = memo(function SessionForwardSlotCard(
     entry?.status === 'done' ||
     entry?.status === 'dismissed' ||
     (entry?.status !== 'pending' && (serverDismissed || readSavedState(storageKey) !== null));
-  const pin = docked && !streaming && !resolved && !!sessionId && messageId != null;
+  // A refused card has nothing to press, so it stays in its message.
+  const pin =
+    docked && !streaming && !resolved && !forward.refusedReason && !!sessionId && messageId != null;
 
   useEffect(() => {
     if (pin && sessionId && messageId != null) {
@@ -785,7 +819,7 @@ const SessionForwardSlotCard = memo(function SessionForwardSlotCard(
     }
   }, [pin, resolved, identity, sessionId, messageId, forward, occurrence]);
 
-  return pin ? null : <Card {...cardProps} />;
+  return pin ? null : <Card {...props} />;
 });
 
 /** Leaves the dock on its own once resolved, even if its message is not mounted. */
@@ -907,7 +941,7 @@ export function inlineStartActionFor(
  * Same dispatch as the Session forward card, so pressing it here or the card
  * in Full Hub starts one session between them.
  */
-export function SessionForwardInlineStart(props: CardProps & { streaming?: boolean }) {
+export function SessionForwardInlineStart(props: CardProps) {
   const { forward, occurrence = 0, sessionId, messageId, agents, projects, onOpenSession } = props;
   const dispatch = useSessionForwardDispatch({
     forward,
@@ -916,6 +950,7 @@ export function SessionForwardInlineStart(props: CardProps & { streaming?: boole
     messageId,
     agents,
     projects,
+    streaming: props.streaming,
   });
   useEffect(() => {
     orchestrateLaunch.ensureLoaded(sessionId);
@@ -928,6 +963,9 @@ export function SessionForwardInlineStart(props: CardProps & { streaming?: boole
   );
   const mode = initialSessionForwardMode(allowed, parseSessionForwardMode(action.mode));
   const { record, dismissed, pending, hydrated, error } = dispatch;
+  const unavailable = dispatch.refusedReason
+    ? `Can't be started: ${dispatch.refusedReason}`
+    : dispatch.targets.unavailable;
 
   return (
     <div
@@ -959,20 +997,20 @@ export function SessionForwardInlineStart(props: CardProps & { streaming?: boole
           <button
             type="button"
             data-testid="session-forward-inline-start"
-            disabled={pending || !hydrated || !!dispatch.targets.unavailable}
-            title={dispatch.targets.unavailable}
+            disabled={pending || dispatch.checking || !hydrated || !!unavailable}
+            title={unavailable}
             onClick={() => void dispatch.start({ mode })}
             className="inline-flex items-center gap-1.5 rounded-md bg-sky-700 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-sky-600 disabled:opacity-60"
           >
             <ArrowRight size={12} />
             {pending ? 'Starting…' : action.label}
           </button>
-          {(dispatch.targets.unavailable || action.summary) && (
+          {(unavailable || action.summary) && (
             <span
               className="min-w-0 flex-1 truncate text-[12px] text-gray-400"
-              title={dispatch.targets.unavailable || action.summary}
+              title={unavailable || action.summary}
             >
-              {dispatch.targets.unavailable || action.summary}
+              {unavailable || action.summary}
             </span>
           )}
         </>

@@ -117,8 +117,39 @@ export interface AwaitingUserReplyOptions {
   ignoreKinds?: ReadonlyArray<UserInputKind>;
 }
 
+/** True when the host continued this row's turn, so the next assistant row is part of it. */
+function turnContinuesAfter(metadata: string | null | undefined): boolean {
+  if (typeof metadata !== 'string' || !metadata.includes('turnContinues')) return false;
+  try {
+    return (JSON.parse(metadata) as { turnContinues?: unknown })?.turnContinues === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * True when the latest assistant message asked the user for input and no user
+ * The assistant rows of the latest turn, newest first, or none once the user
+ * has replied. One turn has several rows when the host continued it (the chat
+ * handler stamps `turnContinues` on each row but the last), and a forward card
+ * in an earlier one is still open.
+ */
+export function latestTurnAssistantRows<M extends MessageWithMetadataLike>(
+  messages: ReadonlyArray<M> | null | undefined,
+): M[] {
+  const rows: M[] = [];
+  if (!Array.isArray(messages)) return rows;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === 'user') break;
+    if (m?.role !== 'assistant') continue;
+    if (rows.length > 0 && !turnContinuesAfter(m.metadata)) break;
+    rows.push(m);
+  }
+  return rows;
+}
+
+/**
+ * True when the latest assistant turn asked the user for input and no user
  * message has arrived since. The chat handler stamps `awaitingUserInput` (and
  * `awaitingUserInputKinds`) on the row's metadata because ask and forward
  * fences are lifted out of the saved text; the text check covers credential
@@ -129,17 +160,11 @@ export function isAwaitingUserReply(
   messages: ReadonlyArray<MessageWithMetadataLike> | null | undefined,
   options: AwaitingUserReplyOptions = {},
 ): boolean {
-  if (!Array.isArray(messages)) return false;
   const ignored = new Set<UserInputKind>(options.ignoreKinds ?? []);
   const blocks = (kinds: UserInputKind[]) => kinds.some((k) => !ignored.has(k));
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m?.role === 'user') return false;
-    if (m?.role === 'assistant') {
-      const stamp = metadataUserInput(m.metadata);
-      if (stamp.flagged && (stamp.kinds === null || blocks(stamp.kinds))) return true;
-      return blocks(userInputKindsInText(m.content));
-    }
-  }
-  return false;
+  return latestTurnAssistantRows(messages).some((m) => {
+    const stamp = metadataUserInput(m.metadata);
+    if (stamp.flagged && (stamp.kinds === null || blocks(stamp.kinds))) return true;
+    return blocks(userInputKindsInText(m.content));
+  });
 }

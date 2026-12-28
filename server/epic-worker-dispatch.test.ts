@@ -3,9 +3,10 @@
  * same dispatch path a press or Auto start uses. The card id comes from the
  * manager's own message, never from the request.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import { getDb, getStmts } from './db.js';
+import { clearHubGatewayAgents, setHubGatewayAgentsForTest } from './hub-gateway.js';
 import { getOrCreateBoard } from './routes/board.js';
 import type { Project, SessionRow } from './types.js';
 import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatchKey.js';
@@ -18,7 +19,8 @@ vi.mock('./background-agent-session.js', async (importOriginal) => {
 });
 
 const { dispatchProjectSession } = await import('./routes/session-dispatch.js');
-const { setEpicWorkerStarter, resolveEpicForwardTarget } =
+const { postedForwardRefusal } = await import('./session-forward-check.js');
+const { setEpicCardReadiness, setEpicWorkerStarter, resolveEpicForwardTarget } =
   await import('./epic-worker-dispatch.js');
 
 const OWNER = 'owner-1';
@@ -37,7 +39,7 @@ function forwardBlock(fields: Record<string, string>): string {
 function seed(opts: { managed?: boolean; cardId?: 'own' | 'foreign' | 'none' } = {}) {
   const stmts = getStmts();
   const db = getDb();
-  const projectId = `p-${uuidv4()}`;
+  const projectId = project.id;
   const { board } = getOrCreateBoard(stmts, projectId);
   const todo = (stmts.getKanbanColumns.all(board.id) as Array<{ id: string; name: string }>).find(
     (c) => c.name === 'To Do',
@@ -113,6 +115,7 @@ beforeEach(() => {
   starter.mockReset();
   mocks.background.mockReset();
   setEpicWorkerStarter(starter);
+  setEpicCardReadiness(null);
 });
 
 describe('epic manager forward → worker', () => {
@@ -256,6 +259,185 @@ describe('epic manager forward → worker', () => {
     );
     expect(result).toMatchObject({ status: 409, body: { code: 'epic_forward_invalid' } });
     expect(mocks.background).not.toHaveBeenCalled();
+  });
+
+  it.each(['own', 'foreign', 'none'] as const)(
+    'the check on posting agrees with the press (%s card)',
+    (cardId) => {
+      const { stmts, manager, key, forward } = seed({ cardId });
+      const posted = postedForwardRefusal(
+        {
+          stmts,
+          getProjects: () => [project],
+          canUseProject: () => true,
+        },
+        { forward, callingSession: manager, chatProject: project },
+      );
+      expect(starter).not.toHaveBeenCalled();
+      expect(stmts.getSessionDispatchKey.get(OWNER, key)).toBeUndefined();
+
+      starter.mockReturnValue({
+        status: 'started',
+        sessionId: 'worker-1',
+        agentId: 'dev-1',
+        name: 'Pay',
+        mode: 'merge',
+        turn: Promise.resolve(),
+      });
+      const pressed = dispatchProjectSession(
+        { stmts },
+        {
+          project,
+          body: { prompt: forward.prompt, agentId: 'dev-1', idempotencyKey: key },
+          ownerUserId: OWNER,
+          callingSession: manager,
+        },
+      );
+      if (cardId === 'own') {
+        expect(posted).toBeNull();
+        expect(pressed.status).toBe(201);
+      } else {
+        expect(posted).toMatchObject({ status: pressed.status, ...pressed.body });
+      }
+    },
+  );
+
+  it('refuses a posted card whose worker is not ready to start', () => {
+    const { stmts, manager, forward, ownCard } = seed();
+    const ready = vi.fn(() => ({ code: 'paused', error: 'Epic "Checkout" is not running' }));
+    setEpicCardReadiness(ready);
+    const posted = postedForwardRefusal(
+      {
+        stmts,
+        getProjects: () => [project],
+        canUseProject: () => true,
+      },
+      { forward, callingSession: manager, chatProject: project },
+    );
+    expect(ready).toHaveBeenCalledWith(
+      expect.objectContaining({ card: expect.objectContaining({ id: ownCard }) }),
+    );
+    expect(posted).toEqual({
+      status: 409,
+      error: 'Epic "Checkout" is not running',
+      code: 'epic_card_paused',
+    });
+  });
+
+  describe('a card in a desktop project linked to a Hub', () => {
+    const link = { hubUrl: 'https://hub.test', projectId: 'hub-shop', gateway: true };
+    const agent = (id: string, role: string) => ({ id, name: id, role, engine: 'claude-code' });
+    const linked = {
+      ...project,
+      agents: [agent('shop-local', 'dev'), agent('shop-docs', 'docs')],
+      remoteLink: link,
+    } as unknown as Project;
+    let prevMode: string | undefined;
+
+    beforeEach(() => {
+      prevMode = process.env.AGENT_HUB_MODE;
+      process.env.AGENT_HUB_MODE = 'local';
+      clearHubGatewayAgents();
+    });
+    afterEach(() => {
+      if (prevMode === undefined) delete process.env.AGENT_HUB_MODE;
+      else process.env.AGENT_HUB_MODE = prevMode;
+      clearHubGatewayAgents();
+    });
+
+    function check(
+      fields: { agentId: string; projectId?: string },
+      opts: { runsForHub?: { sessionMode: string | null }; orchestrate?: boolean } = {},
+    ) {
+      const { stmts, manager, forward } = seed({ managed: false });
+      return postedForwardRefusal(
+        {
+          stmts,
+          getProjects: () => [linked],
+          canUseProject: () => true,
+          runsForHub: opts.runsForHub,
+        },
+        {
+          forward: { ...forward, projectId: 'hub-shop', ...fields },
+          callingSession: opts.orchestrate ? manager : { ...manager, session_mode: 'chat' },
+          chatProject: linked,
+        },
+      );
+    }
+    const hubAgents = () =>
+      setHubGatewayAgentsForTest(link, [
+        agent('hub-dev', 'dev'),
+        agent('hub-ops', 'custom'),
+        agent('hub-docs', 'docs'),
+      ]);
+
+    it('refuses an agent that is in neither place', () => {
+      hubAgents();
+      expect(check({ agentId: 'nobody' })).toEqual({
+        status: 400,
+        error: 'Agent "nobody" is not on Shop',
+        code: 'no_session_agent',
+      });
+    });
+
+    it('refuses an agent that cannot host a session, on either side', () => {
+      hubAgents();
+      expect(check({ agentId: 'hub-docs' })?.error).toContain('cannot host');
+      expect(check({ agentId: 'shop-docs' })?.error).toContain('cannot host');
+    });
+
+    it('refuses a project neither side has', () => {
+      hubAgents();
+      expect(check({ agentId: 'hub-dev', projectId: 'elsewhere' })).toMatchObject({
+        code: 'project_not_found',
+      });
+    });
+
+    it('accepts a card either place can start, by the id either side uses', () => {
+      hubAgents();
+      expect(check({ agentId: 'hub-dev' })).toBeNull();
+      expect(check({ agentId: 'hub-ops' })).toBeNull();
+      expect(check({ agentId: 'shop-local', projectId: 'shop' })).toBeNull();
+    });
+
+    it("applies Orchestrate's Dev rule to a card only this computer can start", () => {
+      hubAgents();
+      expect(check({ agentId: 'shop-docs' }, { orchestrate: true })?.error).toContain(
+        'not marked as Dev',
+      );
+      expect(check({ agentId: 'shop-local' }, { orchestrate: true })).toBeNull();
+    });
+
+    it('judges a Hub session run on this computer by the Hub alone', () => {
+      hubAgents();
+      expect(check({ agentId: 'hub-dev' }, { runsForHub: { sessionMode: 'chat' } })).toBeNull();
+      expect(
+        check({ agentId: 'shop-docs' }, { runsForHub: { sessionMode: 'chat' } })?.error,
+      ).toContain('is not on');
+    });
+
+    it("applies Orchestrate's Dev rule on the Hub, by the Hub's own Dev mark", () => {
+      setHubGatewayAgentsForTest(link, [
+        agent('hub-dev', 'dev'),
+        { ...agent('hub-ops', 'custom'), isDev: false },
+        { ...agent('hub-extra', 'custom'), isDev: true },
+      ]);
+      const orchestrate = { runsForHub: { sessionMode: 'orchestrate' } };
+      expect(check({ agentId: 'hub-ops' }, orchestrate)).toEqual({
+        status: 400,
+        error: 'Agent "hub-ops" is not marked as Dev',
+        code: 'no_session_agent',
+      });
+      expect(check({ agentId: 'hub-extra' }, orchestrate)).toBeNull();
+      expect(check({ agentId: 'hub-dev' }, orchestrate)).toBeNull();
+      // A Local Orchestrate chat has no parent on the Hub.
+      expect(check({ agentId: 'hub-ops' }, { orchestrate: true })).toBeNull();
+    });
+
+    it('leaves a Hub agent to the press until the Hub has listed its agents', () => {
+      expect(check({ agentId: 'hub-dev' })).toBeNull();
+      expect(check({ agentId: 'shop-docs' })?.error).toContain('cannot host');
+    });
   });
 
   it('finds the card when the pressed key numbers it differently from the server', () => {

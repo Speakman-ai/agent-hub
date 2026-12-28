@@ -80288,6 +80288,62 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionFolderErrorResponse"
+  /api/sessions/{sessionId}/forward-check:
+    post:
+      summary: Check whether a Session forward card would start
+      description: Runs the checks a press of the card runs (project, agent, epic card and its readiness) without starting anything.
+      tags:
+        - Sessions
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                projectId:
+                  type: string
+                  maxLength: 200
+                  default: ""
+                agentId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                cardId:
+                  type: string
+                  maxLength: 80
+              required:
+                - agentId
+      responses:
+        "200":
+          description: Why the press would be refused, or null when the card would start.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  refusal:
+                    type: object
+                    nullable: true
+                    properties:
+                      error:
+                        type: string
+                      code:
+                        type: string
+                    required:
+                      - error
+                      - code
+                required:
+                  - refusal
+        "400":
+          description: Invalid body
+        "404":
+          description: Session not found, or not owned by the caller
   /api/projects/{projectId}/handoffs:
     post:
       summary: Hand a pushed local branch to a cloud session

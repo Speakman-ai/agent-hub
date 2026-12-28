@@ -67,7 +67,7 @@ import { collapseSessionIdList, isSingleSessionId } from './session-id-list.js';
 import { parseNativePrUrl } from './native-pr/url.js';
 import type { AuthenticatedRequest } from './auth.js';
 import type { HeldForwardStart, LocalForwardHold } from './local-forward-hold.js';
-import type { Project, ProjectRemoteLink } from './types.js';
+import type { Agent, Project, ProjectRemoteLink } from './types.js';
 
 /** Request header naming the local project a session, agent or message id belongs to. */
 export const GATEWAY_PROJECT_HEADER = 'x-agent-hub-project';
@@ -420,7 +420,7 @@ const NOT_SENT_CODES = new Set([
 const MAYBE_SENT_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET']);
 const RETRY_DELAYS_MS = [250, 1_000, 2_500];
 const STALL_MS = 5_000;
-const REPEATABLE_POST_RE = /^\/api\/sessions\/[^/]+\/workspace\/ensure$/;
+const REPEATABLE_POST_RE = /^\/api\/sessions\/[^/]+\/(?:workspace\/ensure|forward-check)$/;
 
 /** The system or undici code behind a failed `fetch`, which hides it in `cause`. */
 function networkErrorCode(err: unknown): string | null {
@@ -1846,12 +1846,23 @@ async function loadHubAgents(
 }
 
 /** Refresh stale entries for the project and agent lists; failures keep the last answer. */
-async function refreshHubAgents(deps: HubGatewayDeps): Promise<void> {
+export async function refreshHubAgents(deps: Pick<HubGatewayDeps, 'getProjects'>): Promise<void> {
   const now = Date.now();
   const stale = gatewayTargets(deps.getProjects).filter(
     (t) => (hubAgents.get(gatewayLinkKey(t.link))?.at ?? 0) + HUB_AGENTS_TTL_MS <= now,
   );
   if (stale.length) await loadHubAgents(stale, now + HUB_AGENTS_TIMEOUT_MS);
+}
+
+/**
+ * A linked project's agents as its Hub last listed them, with the Hub's own
+ * ids and every field it sent (`localAgentId` gives this computer's id). Null when the project is not linked, or its Hub has
+ * not answered yet.
+ */
+export function knownHubAgents(project: Project): Agent[] | null {
+  const link = gatewayLinkFor(project);
+  const known = link && hubAgents.get(gatewayLinkKey(link));
+  return known ? (known.agents as unknown as Agent[]) : null;
 }
 
 /** The Hub project's agents, under ids unique on this machine and the local project. */
