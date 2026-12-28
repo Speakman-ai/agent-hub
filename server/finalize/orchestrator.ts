@@ -76,6 +76,7 @@ import type {
   FinalizeRunStatus,
   KanbanCardRow,
   Project,
+  SessionRow,
   Stmts,
 } from '../types.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
@@ -206,9 +207,20 @@ import type { FlakeRecoveredInstance } from './step-runner.js';
 import { loadActiveQuarantine, recordRunTestHistory } from './quarantine-gate.js';
 import { applyQuarantineToGate, describeExcused } from './quarantine.js';
 import { computeIdempotencyKey, DEFAULT_CI_CONFIG_RELATIVE_PATH } from './finalize-keys.js';
-import { inspectBaseDrift, resolveBaseSha } from './base-drift.js';
+import { branchChangedPaths, inspectBaseDrift, resolveBaseSha } from './base-drift.js';
+import {
+  describeReusedJobs,
+  matrixByInstance,
+  reuseUnderConfig,
+  type JobReuse,
+} from './base-drift-rules.js';
+import { judgeCarryOver, type ValidatedCommit } from './drift-carry-over.js';
+import { releaseLandingTurn, takeLandingTurn } from './landing-turn.js';
+import { resolveSessionFinalizeAutomation, shouldAutoPushAfterReady } from './automation.js';
+import { reportLandingTurnWait } from './machine-wait.js';
 import { inheritFinalizeRunAbort } from './run-abort-registry.js';
 import {
+  approvalMayStand,
   decideBaseDriftAction,
   fastFallbackNote,
   jobInstanceKey,
@@ -233,7 +245,8 @@ export { computeIdempotencyKey, DEFAULT_CI_CONFIG_RELATIVE_PATH };
 
 const execFileAsync = promisify(execFile);
 
-type ReadyToPushAutomationHook = (sessionId: string, runId: string) => void;
+/** Settles once the push (and merge) it starts is over; the run keeps its landing turn until then. */
+type ReadyToPushAutomationHook = (sessionId: string, runId: string) => void | Promise<void>;
 let readyToPushAutomationHook: ReadyToPushAutomationHook | null = null;
 
 /** Wired from `index.ts` to avoid orchestrator ↔ automation-runner import cycle. */
@@ -244,16 +257,17 @@ export function setReadyToPushAutomationHook(fn: ReadyToPushAutomationHook | nul
 function notifyReadyToPushAutomationHook(
   sessionId: string | null | undefined,
   runId: string,
-): void {
-  if (!sessionId || !readyToPushAutomationHook) return;
+): Promise<void> | null {
+  if (!sessionId || !readyToPushAutomationHook) return null;
   try {
-    readyToPushAutomationHook(sessionId, runId);
+    return readyToPushAutomationHook(sessionId, runId) ?? null;
   } catch (err) {
     console.warn(
       `[finalize-orchestrator] ready-to-push automation hook failed: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
+    return null;
   }
 }
 
@@ -541,6 +555,8 @@ export interface OrchestratorDeps {
       Pick<
         Stmts,
         | 'setFinalizeRunTestSelection'
+        | 'updateFinalizeRunPhaseDetail'
+        | 'getSession'
         | 'updateFinalizeRunReviewerDiffOnly'
         | ReviewHistoryStmtKey
         // Lesson crediting at the terminal outcome write (see lesson-credit.ts).
@@ -1132,6 +1148,8 @@ export async function runFinalize(
   const attemptCiFingerprints = new Map<string, string>();
   /** The running attempt's QA stage; `driveAttempt` ends it on every way out. */
   let attemptQa: { end: () => Promise<void> } | null = null;
+  /** The automatic push a parked attempt started; its landing turn lasts as long. */
+  let landing: Promise<void> | null = null;
   const driveAttemptInner = async (
     runId: string,
     retryOfRunId: string | null,
@@ -1330,15 +1348,11 @@ export async function runFinalize(
     // cleared when the next round writes its rebase timeline message so the
     // user sees why a fresh round appeared with no action on their part.
     let pendingReloopReason: 'base_branch_moved' | 'head_sha_moved' | null = null;
-    // Base-drift `fast` policy: job instances whose passing result carries
-    // into the next round instead of re-running. Bound to the ci.yaml the
-    // results came from, and consumed by exactly one round: any later round
-    // (a fix, another reloop) starts from a full job set again.
-    let pendingJobReuse: { keys: Set<string>; jobIds: string[]; ciFingerprint: string } | null =
-      null;
-    // Why a base-drift re-loop under the `fast` policy re-runs every job
-    // anyway. Without it the timeline reads as if the kept jobs were ignored.
-    let pendingFullRerunNote: string | null = null;
+    // The round base drift sent back to rebase: what it validated, and the ci
+    // config its results came from. The next round decides after its rebase
+    // what of it still holds. Consumed by exactly one round: any later round (a
+    // fix, another reloop) starts from a full review and job set.
+    let pendingCarryOver: { validated: ValidatedCommit; config: CiConfig | null } | null = null;
     const baseDriftPolicy = resolveBaseDriftPolicy(opts.project.baseDrift);
     // Dynamic test selection. Within a run the selection only grows across
     // fix rounds; a base-drift re-loop recomputes it against the new base.
@@ -1426,6 +1440,8 @@ export async function runFinalize(
     const sendFixTurn = async (
       message: Pick<FixDispatchOptions, 'trigger' | 'bodyOverride' | 'parkOnStall'>,
     ): Promise<FixDispatchResult> => {
+      // Finished runs go ahead of one that has to be fixed first.
+      releaseLandingTurn(runId);
       countFixDispatch(runId);
       const result = await dispatchFix(
         {
@@ -1619,8 +1635,8 @@ export async function runFinalize(
 
     while (loopCount < MAX_FIX_DISPATCH_LOOPS + qaFixRounds) {
       loopCount += 1;
-      const roundJobReuse = pendingJobReuse;
-      pendingJobReuse = null;
+      const roundCarryOver = pendingCarryOver;
+      pendingCarryOver = null;
       if (pendingReloopReason === 'base_branch_moved') lastTestSelection = null;
       // This round's rebase timeline message, so a confirmed job reuse can be
       // written onto it once the round's ci config is known.
@@ -1848,6 +1864,55 @@ export async function runFinalize(
         );
       }
 
+      const carryOver =
+        roundCarryOver && baseValidatedAgainst
+          ? await judgeCarryOver({
+              worktreePath,
+              env: spawnEnv,
+              policy: baseDriftPolicy,
+              before: roundCarryOver.validated,
+              now: { baseSha: baseValidatedAgainst, headSha: headValidatedAgainst },
+              onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
+            })
+          : null;
+      const carryAction = carryOver?.kind === 'judged' ? carryOver.action : null;
+      const roundJobReuse =
+        carryAction?.kind === 'rerun_fast'
+          ? collectJobReuse(deps.stmts, runId, carryAction.keeps, roundCarryOver?.config ?? null)
+          : null;
+      // Why the `fast` policy re-runs every job anyway. Without it the timeline
+      // reads as if the kept jobs were ignored.
+      let fullRerunNote: string | null = null;
+      if (carryOver?.kind === 'nothing') fullRerunNote = carryOver.fastFallbackNote;
+      else if (carryAction?.kind === 'rerun_full') {
+        fullRerunNote = carryAction.fastFallbackNote ?? null;
+      } else if (carryAction?.kind === 'rerun_fast' && !roundJobReuse) {
+        fullRerunNote = fastFallbackNote('none of the kept jobs passed in the previous round');
+      }
+      // Anything people said on the findings since the approval needs a
+      // reviewer again.
+      const humanFeedback = readFindingFeedback(deps, runId, sessionId, log);
+      const previousReview = lastReviewerOutcome as ReviewerDispatchOutcome | null;
+      const standingApproval: ReviewerDispatchOutcome | null =
+        reviewRequired &&
+        carryAction !== null &&
+        approvalMayStand(carryAction) &&
+        previousReview?.kind === 'success' &&
+        previousReview.verdict === 'approved' &&
+        pendingDisputes.length === 0 &&
+        !hasFindingFeedback(humanFeedback)
+          ? previousReview
+          : null;
+      if (carryOver) {
+        trace('carry_over', {
+          round: loopCount,
+          ...(carryAction ? { action: carryAction.kind } : {}),
+          ...(carryAction?.kind === 'rerun_full' ? { rerunReason: carryAction.reason } : {}),
+          jobs: roundJobReuse ? describeReusedJobs(roundJobReuse.keys, roundJobReuse.config) : [],
+          approval: standingApproval !== null,
+        });
+      }
+
       const rebaseArgs: FinalizeRebaseResultArgs = {
         sessionId,
         runId,
@@ -1856,7 +1921,8 @@ export async function runFinalize(
         conflict: (rebaseOutcome.conflictsDispatchedCount ?? 0) > 0,
         headSha: headValidatedAgainst,
         reloopReason: pendingReloopReason,
-        fullRerunNote: pendingFullRerunNote,
+        fullRerunNote,
+        approvalKept: standingApproval !== null,
       };
       const rebaseMessageId = writeFinalizeRebaseResultTimeline(
         orchestratorTimelineDeps(deps),
@@ -1866,7 +1932,6 @@ export async function runFinalize(
       // Consumed by this round's rebase message; clear so a later fix-driven
       // round is not mislabeled as a push-gate re-loop.
       pendingReloopReason = null;
-      pendingFullRerunNote = null;
 
       // No-progress guard (§6)
       // If we re-entered the loop after a fix dispatch but the post-rebase
@@ -1880,7 +1945,6 @@ export async function runFinalize(
       pendingTimeoutRerun = false;
       // What people said on the findings since the last pass. Their disputes
       // join the agent's; a pass that does not run leaves them for the next.
-      const humanFeedback = readFindingFeedback(deps, runId, sessionId, log);
       const passDisputes = mergeDisputes(pendingDisputes, humanFeedback.disputes);
       if (
         prevValidatedHead !== null &&
@@ -2178,7 +2242,10 @@ export async function runFinalize(
       // synthesize an `approved` verdict so the combined gate is driven
       // by the checks phase alone. `reviewRequired` is false only for
       // `mode === 'checks'`.
-      if (reviewRequired) {
+      if (standingApproval) {
+        lastReviewerOutcome = standingApproval;
+        trace('reviewer', { round: loopCount, result: 'kept', verdict: 'approved' });
+      } else if (reviewRequired) {
         const reviewerTestSelection =
           testSelectionPolicy.mode === 'dynamic' && parsedCi
             ? await reviewerSelectionContextFor(
@@ -2459,36 +2526,30 @@ export async function runFinalize(
           } catch {
             /* no active org — fine for the local backend */
           }
-          // A ci.yaml that changed since the reused results were produced
-          // (a rebase can pull one in) invalidates them: step indexes and job
-          // definitions may no longer line up.
-          if (roundJobReuse && roundJobReuse.ciFingerprint !== JSON.stringify(parsedCi)) {
-            log(
-              `[finalize-orchestrator] ci config changed since round ${loopCount - 1} for ` +
-                `run=${runId}; dropping reuse of ${roundJobReuse.jobIds.join(', ')}`,
-            );
-            reuseInstances = undefined;
-            if (roundRebaseMessage) {
-              annotateFinalizeRebaseFullRerun(
-                { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log },
-                {
-                  messageId: roundRebaseMessage.id,
-                  rebase: roundRebaseMessage.args,
-                  fullRerunNote: fastFallbackNote('the CI config changed since the previous round'),
-                },
+          // A rebase can pull in a ci.yaml change; results of jobs it touched
+          // no longer hold.
+          if (roundJobReuse) {
+            const kept = reuseUnderConfig(roundJobReuse, parsedCi);
+            const timelineDeps = { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log };
+            if (kept.size < roundJobReuse.keys.size) {
+              log(
+                `[finalize-orchestrator] ci config changed since round ${loopCount - 1} for ` +
+                  `run=${runId}; keeping ${kept.size} of ${roundJobReuse.keys.size} job result(s)`,
               );
             }
-          } else if (roundJobReuse) {
-            reuseInstances = roundJobReuse.keys;
-            if (roundRebaseMessage) {
-              annotateFinalizeRebaseReusedJobs(
-                { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log },
-                {
-                  messageId: roundRebaseMessage.id,
-                  rebase: roundRebaseMessage.args,
-                  reusedJobs: roundJobReuse.jobIds,
-                },
-              );
+            if (kept.size > 0) reuseInstances = kept;
+            if (roundRebaseMessage && kept.size > 0) {
+              annotateFinalizeRebaseReusedJobs(timelineDeps, {
+                messageId: roundRebaseMessage.id,
+                rebase: roundRebaseMessage.args,
+                reusedJobs: describeReusedJobs(kept, parsedCi),
+              });
+            } else if (roundRebaseMessage) {
+              annotateFinalizeRebaseFullRerun(timelineDeps, {
+                messageId: roundRebaseMessage.id,
+                rebase: roundRebaseMessage.args,
+                fullRerunNote: fastFallbackNote('the CI config changed since the previous round'),
+              });
             }
           }
           // An infra retry testing the same commit as its parent re-runs
@@ -2891,6 +2952,43 @@ export async function runFinalize(
           qaResult = step.result;
         }
 
+        // Landing turn: wait for overlapping runs that are ahead before judging
+        // the base, so this round re-validates once for all of them. Only runs
+        // that push by themselves take part; a run parked for a person would
+        // hold the line for as long as they take.
+        if (mode === 'full' && baseDriftPolicy.mode !== 'off' && baseValidatedAgainst) {
+          const session = deps.stmts.getSession?.get(sessionId) as SessionRow | undefined;
+          const paths = shouldAutoPushAfterReady(resolveSessionFinalizeAutomation(session))
+            ? await branchChangedPaths({
+                worktreePath,
+                baseSha: baseValidatedAgainst,
+                headSha: gateOutcome.validatedHeadSha,
+                env: spawnEnv,
+              })
+            : null;
+          if (paths) {
+            const turn = await takeLandingTurn({
+              scope: `${activeOrgIdOrUndefined() ?? ''}/${opts.project.id}/${opts.baseBranch}`,
+              runId,
+              paths,
+              signal: opts.signal,
+              onWait: (runsAhead) => {
+                trace('landing_turn', { round: loopCount, decision: 'wait', runsAhead });
+                reportLandingTurnWait(deps, runId, runsAhead);
+              },
+            });
+            if (turn.kind === 'aborted') return cancelTerminal(deps, runId, log);
+            if (turn.waited) {
+              reportLandingTurnWait(deps, runId, 0);
+              trace('landing_turn', { round: loopCount, decision: 'go' });
+              if (await headMovedFrom(gateOutcome.validatedHeadSha)) {
+                pendingReloopReason = 'head_sha_moved';
+                continue;
+              }
+            }
+          }
+        }
+
         // Base-drift gate
         // HEAD held still, but the base may have moved while review +
         // steps ran. Unrelated base movement is normal and passes; only
@@ -2906,44 +3004,33 @@ export async function runFinalize(
           onWarn: (message) =>
             log(`[finalize-orchestrator] base drift check degraded for run=${runId}: ${message}`),
         });
-        const driftAction =
-          baseDrift.kind === 'stale' ? decideBaseDriftAction(baseDrift, baseDriftPolicy) : null;
-        if (baseDrift.kind === 'stale' && driftAction?.kind === 'proceed') {
+        if (baseDrift.kind === 'stale' && baseDriftPolicy.mode === 'off') {
           trace('push_gate', {
             round: loopCount,
             decision: 'base_drift_accepted',
             overlap: baseDrift.overlap.slice(0, 10),
           });
-          log(`[finalize-orchestrator] run=${runId}: ${driftAction.detail}`);
-        }
-        if (baseDrift.kind === 'stale' && driftAction && driftAction.kind !== 'proceed') {
-          const reuse =
-            driftAction.kind === 'rerun_fast'
-              ? collectJobReuse(deps.stmts, runId, driftAction.reuseJobs, parsedCi)
-              : null;
-          pendingJobReuse = reuse;
-          pendingFullRerunNote =
-            reuse || baseDriftPolicy.mode !== 'fast'
-              ? null
-              : driftAction.kind === 'rerun_full'
-                ? (driftAction.fastFallbackNote ?? null)
-                : fastFallbackNote('none of the kept jobs passed in the previous round');
+          log(
+            `[finalize-orchestrator] run=${runId}: base drift policy is off; pushing without ` +
+              `re-validation (${baseDrift.detail})`,
+          );
+        } else if (baseDrift.kind === 'stale') {
+          if (baseValidatedAgainst) {
+            pendingCarryOver = {
+              validated: { baseSha: baseValidatedAgainst, headSha: gateOutcome.validatedHeadSha },
+              config: parsedCi,
+            };
+          }
           trace('push_gate', {
             round: loopCount,
             decision: 'refuse',
             refusalCode: 'base_branch_moved',
             overlap: baseDrift.overlap.slice(0, 10),
             driftPolicy: baseDriftPolicy.mode,
-            rerun: reuse ? 'fast' : 'full',
-            ...(driftAction.kind === 'rerun_full' ? { rerunReason: driftAction.reason } : {}),
-            ...(reuse ? { reusedJobs: reuse.jobIds } : {}),
           });
           log(
             `[finalize-orchestrator] base drift refused push for run=${runId}: ` +
-              `${reuse ? driftAction.detail : baseDrift.detail}; re-entering rebase` +
-              (driftAction.kind === 'rerun_full' && driftAction.reason !== 'policy_full'
-                ? ` (${driftAction.detail})`
-                : ''),
+              `${baseDrift.detail}; re-entering rebase`,
           );
           // Annotate the next round's rebase message so the user sees why a
           // fresh review/checks round appeared: the base branch advanced.
@@ -3286,7 +3373,7 @@ export async function runFinalize(
                 `${qaResult?.outcome.status ?? 'missing'}; withholding push automation`,
             );
           } else {
-            notifyReadyToPushAutomationHook(sessionId, runId);
+            landing = notifyReadyToPushAutomationHook(sessionId, runId);
           }
         } else {
           log(
@@ -3439,6 +3526,10 @@ export async function runFinalize(
       return await driveAttemptInner(runId, retryOfRunId, initialSessionId, initialWorktreePath);
     } finally {
       releaseFleetPrewarm(runId);
+      const done = (): void => releaseLandingTurn(runId);
+      if (landing) void landing.then(done, done);
+      else done();
+      landing = null;
       await attemptQa?.end();
       attemptQa = null;
     }
@@ -4873,17 +4964,16 @@ export const __test = {
 export type { ReviewerLocalDiffInputs };
 
 /**
- * Job instances eligible to carry their result into the next round under the
- * base-drift `fast` policy: listed in `reuseJobs` and `passed` on the round
- * that just went green. Null when nothing qualifies, which the caller treats
- * as a full re-run.
+ * Job instances whose result carries into the next round under the base-drift
+ * `fast` policy: allowed by `keeps` and `passed` on the round that just went
+ * green. Null when nothing qualifies, which the caller treats as a full re-run.
  */
 function collectJobReuse(
   stmts: Pick<Stmts, 'listFinalizeRunJobsForRun'>,
   runId: string,
-  reuseJobs: string[],
+  keeps: (jobId: string, matrix: Record<string, string>) => boolean,
   parsedCi: CiConfig | null,
-): { keys: Set<string>; jobIds: string[]; ciFingerprint: string } | null {
+): JobReuse | null {
   if (!parsedCi) return null;
   let rows: FinalizeRunJobRow[];
   try {
@@ -4891,16 +4981,13 @@ function collectJobReuse(
   } catch {
     return null;
   }
-  const wanted = new Set(reuseJobs);
+  const matrices = matrixByInstance(parsedCi);
   const keys = new Set<string>();
-  const jobIds = new Set<string>();
   for (const row of rows) {
-    if (!wanted.has(row.job_id) || row.state !== 'passed') continue;
-    keys.add(jobInstanceKey(row.job_id, row.matrix_key));
-    jobIds.add(row.job_id);
+    const key = jobInstanceKey(row.job_id, row.matrix_key);
+    if (row.state === 'passed' && keeps(row.job_id, matrices.get(key) ?? {})) keys.add(key);
   }
-  if (keys.size === 0) return null;
-  return { keys, jobIds: [...jobIds].sort(), ciFingerprint: JSON.stringify(parsedCi) };
+  return keys.size > 0 ? { keys, config: parsedCi } : null;
 }
 
 /**

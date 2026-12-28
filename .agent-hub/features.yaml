@@ -139,6 +139,8 @@ features:
       - When QA fails, a "Fix round dispatched" block follows with the failing cases and the agent's fix is tested again; when it still fails or QA cannot check the commit, the QA block says whether the push was held back and what to do; a disputed finding shows both sides
       - When QA lacks test data, the QA block reads "Test data is missing for N of M cases", the case says which data, and the agent is asked to extend the seed; it is never shown as a failed case
       - In an Auto Merge session, pressing Push on a run that is ready to push opens the PR and then merges it like the automatic push does; when it stays open, a chat note says why and how to turn auto-merge on
+      - Approved Build and Push and Auto Merge runs that change the same files land one at a time; a waiting run's checks row reads "Passed. Waiting for another run that changes the same files to land first"
+      - When main moved onto a run's files while it was checked, the next "Rebase" block names the jobs that keep their result and says whether the approval stands
       - The "Finalize summary" block and the pull request description list the QA result per case; the Code view's checks popover shows the latest QA round
       - When a QA round is over, passed or failed, its result line has "Watch video", or one button each for "first try" and "second try"; until the recording is stored it reads "Saving video" and changes by itself, and without a video it says why
       - Each case the video shows has a link that opens the player there; the "Finalize summary" block and the pull request's QA section link to the video too

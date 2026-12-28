@@ -66,6 +66,21 @@ describe('describeFinalizePhaseDetail', () => {
     expect(describeFinalizePhaseDetail(detail, 'cancelled')).toBeNull();
   });
 
+  it('says how many runs land first, while the run waits its turn', () => {
+    const detail = {
+      kind: 'waiting_for_landing_turn',
+      runsAhead: 2,
+      since: '2026-12-04T10:00:00.000Z',
+    };
+    expect(parseFinalizePhaseDetail(JSON.stringify(detail))).toEqual(detail);
+    expect(parseFinalizePhaseDetail({ ...detail, runsAhead: 0 })).toBeNull();
+    expect(describeFinalizePhaseDetail(detail, 'running')).toContain('2 other runs');
+    expect(describeFinalizePhaseDetail({ ...detail, runsAhead: 1 }, 'running')).toContain(
+      'another run',
+    );
+    expect(describeFinalizePhaseDetail(detail, 'ready_to_push')).toBeNull();
+  });
+
   it('is null without a detail', () => {
     expect(describeFinalizePhaseDetail(null, 'reviewing')).toBeNull();
   });

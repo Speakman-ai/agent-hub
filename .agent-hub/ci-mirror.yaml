@@ -51,3 +51,7 @@ jobs:
   # editor-build/ before merge; the real build runs post-merge in
   # editor-build.yml, which is outside the PR-gate scope mirrored here.
   editor-build: finalize-only
+  # No GitHub counterpart: checks the shared registry files (feature map, CI
+  # config, base-drift rules) on their own, so a base branch that only added
+  # entries to them does not re-run the server suite.
+  registries: finalize-only

@@ -21,6 +21,7 @@
  *   - Stalled (live mode): the stall watchdog terminal is propagated.
  */
 import { randomUUID } from 'crypto';
+import { execFileSync } from 'child_process';
 import { getStmts } from '../db.js';
 import { recordReviewRound } from './review-history.js';
 import type { ReviewSweepFile } from './review-convergence.js';
@@ -35,6 +36,8 @@ vi.mock('./base-drift.js', async (importOriginal) => {
     ...actual,
     inspectBaseDrift: vi.fn(actual.inspectBaseDrift),
     resolveBaseSha: vi.fn(actual.resolveBaseSha),
+    branchChangedPaths: vi.fn(actual.branchChangedPaths),
+    branchDiffId: vi.fn(actual.branchDiffId),
   };
 });
 
@@ -54,10 +57,11 @@ import type { CiConfigParseResult } from './ci-config.js';
 import { FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './infra-retry.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { __resetFleetPrewarmForTests, fleetPrewarmDemand } from './runner-fleet-prewarm.js';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
+import { __resetLandingTurnsForTests, takeLandingTurn } from './landing-turn.js';
 import type { RebasePhaseOutcome } from './rebase.js';
 import type { ReviewerDispatchOutcome } from './reviewer-dispatch.js';
 import type { StepRunResult } from './step-runner.js';
@@ -4593,10 +4597,15 @@ describe('runFinalize — base drift policy', () => {
 
   async function driftOnce() {
     const drift = await import('./base-drift.js');
-    vi.mocked(drift.resolveBaseSha).mockResolvedValue('base1');
     vi.mocked(drift.inspectBaseDrift)
       .mockResolvedValueOnce(STALE)
       .mockResolvedValue({ kind: 'clear', reason: 'no_drift', detail: 'still at base2' });
+    // Round 1 sits on base1; the rebase of round 2 lands on base2.
+    vi.mocked(drift.resolveBaseSha).mockResolvedValueOnce('base1').mockResolvedValue('base2');
+    vi.mocked(drift.branchDiffId).mockResolvedValue('same');
+    vi.mocked(drift.branchChangedPaths).mockImplementation(async ({ headSha }) =>
+      headSha === 'base2' ? STALE.basePaths : STALE.branchPaths,
+    );
   }
 
   afterEach(async () => {
@@ -4606,6 +4615,8 @@ describe('runFinalize — base drift policy', () => {
     const actual = await vi.importActual<typeof import('./base-drift.js')>('./base-drift.js');
     vi.mocked(drift.inspectBaseDrift).mockImplementation(actual.inspectBaseDrift);
     vi.mocked(drift.resolveBaseSha).mockImplementation(actual.resolveBaseSha);
+    vi.mocked(drift.branchChangedPaths).mockReset().mockImplementation(actual.branchChangedPaths);
+    vi.mocked(drift.branchDiffId).mockReset().mockImplementation(actual.branchDiffId);
   });
 
   function timelineMetas(stmts: ReturnType<typeof makeDeps>['stmts']) {
@@ -4753,6 +4764,272 @@ describe('runFinalize — base drift policy', () => {
     expect(result.kind).toBe('ready_to_push');
     expect(steps).toHaveBeenCalledTimes(1);
     expect(deps.runRebasePhase).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('runFinalize: approved runs landing together', () => {
+  const JOBS = ['checks', 'registries', 'big'];
+  const CI: CiConfigParseResult = {
+    ok: true,
+    config: {
+      ...CI_OK.config,
+      jobs: Object.fromEntries(JOBS.map((id) => [id, CI_OK.config.jobs.checks])),
+    },
+  } as CiConfigParseResult;
+  const PROJECT = { ...fakeProject, baseDrift: { mode: 'fast' } } as Project;
+  const FAILED: StepRunResult = {
+    status: 'failure',
+    stepResults: [],
+    activeSecondsBilled: 1,
+    failedStep: { index: 0, name: 'test', run: 'npm test', exitCode: 1, outputTail: ['red'] },
+  };
+  const rows = (over: Record<number, string> = {}): string =>
+    Array.from({ length: 60 }, (_, i) => `${over[i] ?? `line ${i}`}\n`).join('');
+
+  let root: string;
+  /** Sessions in the order they landed on main. */
+  let landed: string[];
+
+  const gitIn = (cwd: string, ...args: string[]): string =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: 'pipe',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 't',
+        GIT_AUTHOR_EMAIL: 't@t',
+        GIT_COMMITTER_NAME: 't',
+        GIT_COMMITTER_EMAIL: 't@t',
+      },
+    }).trim();
+
+  /** Moves main to the worktree's HEAD; refused unless it is a fast-forward. */
+  const land = (dir: string): string =>
+    gitIn(path.join(root, 'origin.git'), 'fetch', '-q', dir, 'HEAD:main');
+
+  function commit(dir: string, files: Record<string, string>): void {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), text);
+    }
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, 'commit', '-qm', 'change');
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'landing-'));
+    landed = [];
+    gitIn(root, 'init', '-q', '--bare', '-b', 'main', 'origin.git');
+    gitIn(root, 'clone', '-q', 'origin.git', 'seed');
+    gitIn(path.join(root, 'seed'), 'checkout', '-qB', 'main');
+    commit(path.join(root, 'seed'), {
+      'docs/list.yaml': rows(),
+      'server/db.ts': rows(),
+      '.agent-hub/base-drift.yaml':
+        'version: 1\nregistries:\n  - { path: docs/list.yaml, jobs: [registries] }\n',
+    });
+    land(path.join(root, 'seed'));
+    // Stands in for the automatic push and merge.
+    setReadyToPushAutomationHook(async (sessionId) => {
+      await new Promise((r) => setTimeout(r, 20));
+      land(path.join(root, sessionId));
+      landed.push(sessionId);
+    });
+  });
+
+  afterEach(() => {
+    setReadyToPushAutomationHook(null);
+    __resetLandingTurnsForTests();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** First checks of every session finish together, once `count` of them run. */
+  function together(count: number): () => Promise<void> {
+    let arrived = 0;
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    return () => {
+      arrived += 1;
+      if (arrived === count) open();
+      return gate;
+    };
+  }
+
+  function session(
+    id: string,
+    files: Record<string, string>,
+    ready: () => Promise<void>,
+    over: {
+      checks?: (round: number) => StepRunResult;
+      beforeRebase?: (round: number) => void;
+      onRebase?: (dir: string, round: number) => void;
+      fix?: (dir: string) => Promise<void>;
+      level?: string;
+    } = {},
+  ) {
+    const dir = path.join(root, id);
+    gitIn(root, 'clone', '-q', 'origin.git', id);
+    commit(dir, files);
+    const review = vi.fn().mockResolvedValue(REVIEW_OK);
+    /** Jobs each checks round ran. */
+    const ran: string[][] = [];
+    let rebases = 0;
+    let ids = 0;
+    const { deps, stmts } = makeDeps({
+      newId: () => `${id}-${++ids}`,
+      resolveHeadSha: async () => gitIn(dir, 'rev-parse', 'HEAD'),
+      runRebasePhase: (async () => {
+        rebases += 1;
+        over.beforeRebase?.(rebases);
+        gitIn(dir, 'fetch', '-q', 'origin');
+        gitIn(dir, 'rebase', '-q', 'origin/main');
+        over.onRebase?.(dir, rebases);
+        return REBASE_OK;
+      }) as never,
+      loadCiConfigFromFile: fakeRunCi(CI),
+      runReviewerDispatch: review as never,
+      runJobPhase: (async (_deps: unknown, opts: { reuseInstances?: Set<string> }) => {
+        ran.push(JOBS.filter((job) => !opts.reuseInstances?.has(jobInstanceKey(job, ''))));
+        if (ran.length === 1) await ready();
+        return over.checks?.(ran.length) ?? STEPS_OK;
+      }) as never,
+      dispatchFixMessage: (async () => {
+        await over.fix?.(dir);
+        return FIX_TURN_ENDED;
+      }) as never,
+    });
+    Object.assign(stmts.stmts, {
+      getSession: { get: () => ({ id, finalize_automation: over.level ?? 'merge' }) },
+      listFinalizeRunJobsForRun: {
+        all: () => JOBS.map((job_id) => ({ job_id, matrix_key: '', state: 'passed' })),
+      },
+    });
+    const run = () =>
+      runFinalize(
+        deps,
+        baseOpts({ mode: 'full', sessionId: id, branch: id, worktreePath: dir, project: PROJECT }),
+      );
+    return { run, review, ran, stmts };
+  }
+
+  const mainFile = (file: string): string =>
+    gitIn(path.join(root, 'origin.git'), 'show', `main:${file}`);
+
+  it('re-runs only the registry check and keeps the approval when registries are all that overlaps', async () => {
+    const ready = together(2);
+    const all = [
+      session('s1', { 'docs/list.yaml': rows({ 5: 'one' }), 'a/x.ts': 'x' }, ready),
+      session('s2', { 'docs/list.yaml': rows({ 50: 'two' }), 'b/y.ts': 'y' }, ready),
+    ];
+    const results = await Promise.all(all.map((s) => s.run()));
+    expect(results.map((r) => r.kind)).toEqual(['ready_to_push', 'ready_to_push']);
+    await vi.waitFor(() => expect(landed).toHaveLength(2));
+
+    const second = all[landed[1] === 's1' ? 0 : 1];
+    const first = all[landed[1] === 's1' ? 1 : 0];
+    expect(first.ran).toEqual([JOBS]);
+    expect(second.ran).toEqual([JOBS, ['registries']]);
+    expect(first.review).toHaveBeenCalledTimes(1);
+    expect(second.review).toHaveBeenCalledTimes(1);
+    expect(mainFile('docs/list.yaml')).toContain('one');
+    expect(mainFile('docs/list.yaml')).toContain('two');
+
+    const said = (
+      second.stmts.stmts.updateMessageContentAndMetadata.run as ReturnType<typeof vi.fn>
+    ).mock.calls.map((c) => String(c[0]));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('keeping the earlier passing result for big, checks');
+    expect(said[0]).toContain('keeping the approval');
+  });
+
+  /** Main gains `files` on top of what it has. */
+  function mainGains(files: Record<string, string>): void {
+    commit(path.join(root, 'seed'), files);
+    land(path.join(root, 'seed'));
+  }
+
+  // Both start from drift that, on its own, re-runs only the registry check.
+  it('re-runs everything when the branch itself changed during the rebase', async () => {
+    const s = session('s1', { 'docs/list.yaml': rows({ 5: 'one' }) }, async () => {}, {
+      onRebase: (dir, round) => {
+        if (round === 2) commit(dir, { 'a/extra.ts': 'late' });
+      },
+      checks: (round) => {
+        if (round === 1) mainGains({ 'docs/list.yaml': rows({ 50: 'theirs' }) });
+        return STEPS_OK;
+      },
+    });
+    await s.run();
+    // Before the next test: its sessions reuse these names.
+    await vi.waitFor(() => expect(landed).toEqual(['s1']));
+    expect(s.ran).toEqual([JOBS, JOBS]);
+    expect(s.review).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-runs everything when main advances onto the same source file before the rebase', async () => {
+    const mine = { 'docs/list.yaml': rows({ 5: 'one' }), 'server/db.ts': rows({ 5: 'one' }) };
+    const s = session('s1', mine, async () => {}, {
+      beforeRebase: (round) => {
+        if (round === 2) mainGains({ 'server/db.ts': rows({ 50: 'theirs' }) });
+      },
+      checks: (round) => {
+        if (round === 1) mainGains({ 'docs/list.yaml': rows({ 50: 'theirs' }) });
+        return STEPS_OK;
+      },
+    });
+    await s.run();
+    await vi.waitFor(() => expect(landed).toEqual(['s1']));
+    expect(s.ran).toEqual([JOBS, JOBS]);
+    expect(s.review).toHaveBeenCalledTimes(2);
+  });
+
+  it('lands runs that changed the same file in turn, with one full re-validation each', async () => {
+    const ready = together(3);
+    const all = [10, 30, 50].map((line, i) =>
+      session(`s${i + 1}`, { 'server/db.ts': rows({ [line]: `change ${i + 1}` }) }, ready),
+    );
+    await Promise.all(all.map((s) => s.run()));
+    await vi.waitFor(() => expect(landed).toHaveLength(3));
+
+    const rounds = landed.map((id) => all[Number(id.slice(1)) - 1].ran);
+    expect(rounds).toEqual([[JOBS], [JOBS, JOBS], [JOBS, JOBS]]);
+    const reviews = landed.map((id) => all[Number(id.slice(1)) - 1].review.mock.calls.length);
+    expect(reviews).toEqual([1, 2, 2]);
+    for (const n of [1, 2, 3]) expect(mainFile('server/db.ts')).toContain(`change ${n}`);
+  });
+
+  it('lets finished runs pass one that needs a fix', async () => {
+    // s1 is mid-turn when its re-validation fails; its fix only ends once s2 landed.
+    const seed = path.join(root, 'seed');
+    let s1Turn!: () => void;
+    const s1HasTurn = new Promise<void>((r) => (s1Turn = r));
+    const s1 = session('s1', { 'server/db.ts': rows({ 10: 'one' }) }, async () => {}, {
+      checks: (round) => {
+        if (round === 1) {
+          commit(seed, { 'server/db.ts': rows({ 50: 'theirs' }) });
+          land(seed);
+        }
+        if (round === 2) s1Turn();
+        return round === 2 ? FAILED : STEPS_OK;
+      },
+      fix: async (dir) => {
+        await vi.waitFor(() => expect(landed).toEqual(['s2']), { timeout: 5_000 });
+        commit(dir, { 'server/fix.ts': 'fixed' });
+      },
+    });
+    const s2 = session('s2', { 'server/db.ts': rows({ 30: 'two' }) }, () => s1HasTurn);
+    await Promise.all([s1.run(), s2.run()]);
+    await vi.waitFor(() => expect(landed).toEqual(['s2', 's1']));
+  });
+
+  it('does not hold up a run that parks for a person', async () => {
+    await takeLandingTurn({ scope: '/proj-1/main', runId: 'other', paths: ['server/db.ts'] });
+    setReadyToPushAutomationHook(null);
+    const s = session('s1', { 'server/db.ts': rows({ 10: 'one' }) }, async () => {}, {
+      level: 'review',
+    });
+    expect((await s.run()).kind).toBe('ready_to_push');
   });
 });
 

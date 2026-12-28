@@ -94,7 +94,7 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
     expect(result.config.on).toContain('manual');
   });
 
-  it('fans onto the GHA-parity jobs (build, test, lint, secret-scan) plus the finalize-only openapi, formal-verify and editor-build gates, with a 13-way test matrix', async () => {
+  it('fans onto the GHA-parity jobs (build, test, lint, secret-scan) plus the finalize-only openapi, formal-verify, editor-build and registries gates, with a 13-way test matrix', async () => {
     const result = await loadCiConfigFromFile(CI_YAML_PATH);
     expect(result.ok).toBe(true);
     if (!result.ok || result.config.version !== 2) return;
@@ -116,6 +116,7 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
       'formal-verify',
       'lint',
       'openapi',
+      'registries',
       'secret-scan',
       'test',
     ]);
@@ -169,11 +170,11 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
 
     // The full expansion is what the orchestrator actually fans out.
     // Single-instance jobs (build, editor-build, formal-verify, lint, openapi,
-    // secret-scan)
-    // + 13 test shards = 19 concurrent runners. Pin it so a future "single global runner"
+    // registries, secret-scan)
+    // + 13 test shards = 20 concurrent runners. Pin it so a future "single global runner"
     // refactor surfaces here.
     const instances = expandJobInstances(result.config, {});
-    expect(instances).toHaveLength(19);
+    expect(instances).toHaveLength(20);
   });
 
   it('passes the matrix shard flag into sharded Vitest suites', async () => {

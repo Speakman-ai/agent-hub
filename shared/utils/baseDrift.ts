@@ -8,7 +8,7 @@ export type BaseDriftMode = 'full' | 'fast' | 'off';
 
 export const BASE_DRIFT_OPTIONS: ReadonlyArray<{ value: BaseDriftMode; label: string }> = [
   { value: 'full', label: 'Full: re-run review and every job' },
-  { value: 'fast', label: 'Fast: re-run review, keep slow job results' },
+  { value: 'fast', label: 'Fast: keep the results main cannot affect' },
   { value: 'off', label: 'Off: push without re-running' },
 ];
 

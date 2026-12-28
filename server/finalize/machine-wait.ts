@@ -58,7 +58,9 @@ export function setFinalizeRunPhaseDetail(
     const settled = FINALIZE_SETTLED_STATUSES.includes(run.status);
     // A run that ended has nothing left to wait for; its end reason still lands.
     const waits =
-      detail?.kind === 'waiting_for_machine' || detail?.kind === 'waiting_for_qa_environment';
+      detail?.kind === 'waiting_for_machine' ||
+      detail?.kind === 'waiting_for_qa_environment' ||
+      detail?.kind === 'waiting_for_landing_turn';
     if (waits && settled) return;
     if (!detail && !run.phase_detail) return;
     deps.stmts.updateFinalizeRunPhaseDetail.run(detail ? JSON.stringify(detail) : null, runId);
@@ -99,6 +101,29 @@ export function reportQaEnvironmentWait(
   const run = deps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
   if (parseFinalizePhaseDetail(run?.phase_detail)?.kind !== 'waiting_for_qa_environment') return;
   setFinalizeRunPhaseDetail(deps, runId, null);
+}
+
+/**
+ * Show on an approved run that it waits for `runsAhead` other runs to land, or
+ * with 0 that it no longer does. A no-op for callers with partial `stmts`.
+ */
+export function reportLandingTurnWait(
+  deps: {
+    stmts: Partial<FinalizeMachineWaitDeps['stmts']>;
+    broadcast: BroadcastFn;
+  },
+  runId: string,
+  runsAhead: number,
+): void {
+  const { getFinalizeRun, updateFinalizeRunPhaseDetail } = deps.stmts;
+  if (!getFinalizeRun || !updateFinalizeRunPhaseDetail) return;
+  setFinalizeRunPhaseDetail(
+    { stmts: { getFinalizeRun, updateFinalizeRunPhaseDetail }, broadcast: deps.broadcast },
+    runId,
+    runsAhead > 0
+      ? { kind: 'waiting_for_landing_turn', runsAhead, since: new Date().toISOString() }
+      : null,
+  );
 }
 
 export function createFinalizePhaseDetailReporter(

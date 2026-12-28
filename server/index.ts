@@ -117,6 +117,7 @@ import {
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
+import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
 import {
@@ -4539,9 +4540,9 @@ initHubRelay({
   handleChat: (ws, msg) => handleChat!(ws, msg),
   activeProcesses,
 });
-setReadyToPushAutomationHook((sessionId, runId) => {
-  void maybeAutoPushReadyFinalizeRun({ sessionId, runId });
-});
+setReadyToPushAutomationHook((sessionId, runId) =>
+  maybeAutoPushReadyFinalizeRun({ sessionId, runId }),
+);
 // When a hosted-repo head's checks pass, complete any deferred native
 // Auto-Merge that earlier raced an in-flight required check. The work is
 // intentionally detached (we don't block CI-run completion on the merge), so
@@ -4794,6 +4795,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           const cwd = path.resolve(__dirname, '..');
           const seeded = await seedPreviewFixture({ request, cwd });
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
+          await seedFixtureLandingRuns({ request, projectId: seeded.projectId });
           // Not waited for: it records a browser, and nothing else needs it.
           void seedFixtureQaVideos({ projectId: seeded.projectId }).catch((err: unknown) =>
             console.error('[preview-fixture] QA videos:', err),

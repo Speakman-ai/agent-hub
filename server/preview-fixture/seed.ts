@@ -25,7 +25,7 @@ export interface HubResponse {
 }
 
 export type HubRequest = (
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
   path: string,
   body?: { json: unknown } | { ndjson: string },
 ) => Promise<HubResponse>;

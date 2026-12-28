@@ -281,6 +281,93 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
         },
       ],
     },
+    // Their Finalize history is written by landing-runs.ts, by session name.
+    {
+      key: 'landing-waiting',
+      agent: 'dev',
+      name: 'Show board filters in the URL',
+      messages: [
+        {
+          role: 'user',
+          content: 'Put the board filters in the URL so a filtered board can be shared.',
+          minutesAgo: 240,
+        },
+        {
+          role: 'assistant',
+          content: 'Done. The filters are read from and written to the query string.',
+          minutesAgo: 230,
+        },
+      ],
+    },
+    {
+      key: 'landing-ahead',
+      agent: 'dev',
+      name: 'Paginate the board activity log',
+      messages: [
+        { role: 'user', content: 'The activity log loads every entry. Page it.', minutesAgo: 270 },
+        {
+          role: 'assistant',
+          content: 'Done. It loads 50 entries and fetches more on scroll.',
+          minutesAgo: 260,
+        },
+      ],
+    },
+    {
+      key: 'rebase-registry',
+      agent: 'dev',
+      name: 'Add a feature map entry for card templates',
+      messages: [
+        { role: 'user', content: 'Add card templates to the feature map.', minutesAgo: 300 },
+        {
+          role: 'assistant',
+          content: 'Added the entry to `.agent-hub/features.yaml`.',
+          minutesAgo: 290,
+        },
+      ],
+    },
+    {
+      key: 'rebase-same-file',
+      agent: 'dev',
+      name: 'Log slow requests at startup',
+      messages: [
+        {
+          role: 'user',
+          content: 'Log requests that take over a second while the Hub starts.',
+          minutesAgo: 330,
+        },
+        { role: 'assistant', content: 'Done, in `server/index.ts`.', minutesAgo: 320 },
+      ],
+    },
+    {
+      key: 'rebase-all-jobs',
+      agent: 'dev',
+      name: 'Share the date formatter with mobile',
+      messages: [
+        {
+          role: 'user',
+          content: 'Mobile and web format dates differently. Share one formatter.',
+          minutesAgo: 360,
+        },
+        {
+          role: 'assistant',
+          content: 'Moved it to `shared/utils/dates.ts`; both use it now.',
+          minutesAgo: 350,
+        },
+      ],
+    },
+    {
+      key: 'rebase-changed',
+      agent: 'dev',
+      name: 'Rename the wiki sidebar labels',
+      messages: [
+        {
+          role: 'user',
+          content: 'Rename "Pages" to "Articles" in the wiki sidebar.',
+          minutesAgo: 390,
+        },
+        { role: 'assistant', content: 'Renamed on web and mobile.', minutesAgo: 380 },
+      ],
+    },
     {
       key: 'docs',
       agent: 'docs',

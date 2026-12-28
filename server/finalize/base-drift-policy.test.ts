@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateBaseDrift } from './base-drift.js';
+import { BASE_DRIFT_RULES_PATH, type BaseDriftRules } from './base-drift-rules.js';
 import {
+  approvalMayStand,
   decideBaseDriftAction,
   DEFAULT_BASE_DRIFT_HAZARD_PATHS,
   parseBaseDriftPatch,
@@ -62,7 +64,8 @@ describe('decideBaseDriftAction', () => {
       sameDir,
       resolveBaseDriftPolicy({ mode: 'fast', reuseJobs: ['e2e'] }),
     );
-    expect(action).toMatchObject({ kind: 'rerun_fast', reuseJobs: ['e2e'] });
+    expect(action.kind === 'rerun_fast' && action.keeps('e2e', {})).toBe(true);
+    expect(action.kind === 'rerun_fast' && action.keeps('unit', {})).toBe(false);
   });
 
   it('fast escalates to full when both sides changed the same file', () => {
@@ -114,6 +117,51 @@ describe('decideBaseDriftAction', () => {
   it('fast with no reuse jobs behaves like full', () => {
     const action = decideBaseDriftAction(sameDir, resolveBaseDriftPolicy({ mode: 'fast' }));
     expect(action).toMatchObject({ kind: 'rerun_full', reason: 'no_reuse_jobs' });
+  });
+});
+
+describe('decideBaseDriftAction with repo rules', () => {
+  const fast = resolveBaseDriftPolicy({ mode: 'fast' });
+  const rules: BaseDriftRules = {
+    version: 1,
+    registries: [{ path: 'docs/list.yaml', jobs: ['list-check'] }],
+    jobs: [{ job: 'test', matrix: { suite: 'web' }, inputs: ['web/**'] }],
+  };
+
+  it('re-runs only the registry jobs when nothing else overlaps', () => {
+    const action = decideBaseDriftAction(
+      stale(['docs/list.yaml', 'api/a.ts'], ['docs/list.yaml', 'web/b.ts']),
+      fast,
+      rules,
+    );
+    if (action.kind !== 'rerun_fast') throw new Error(action.kind);
+    expect(action.keeps('list-check', {})).toBe(false);
+    expect(action.keeps('test', { suite: 'api' })).toBe(true);
+    expect(approvalMayStand(action)).toBe(true);
+  });
+
+  it('re-runs everything when a source file changed on both sides next to a registry', () => {
+    const both = ['docs/list.yaml', 'api/a.ts'];
+    const action = decideBaseDriftAction(stale(both, both), fast, rules);
+    expect(action).toMatchObject({ kind: 'rerun_full', reason: 'same_file' });
+    expect(approvalMayStand(action)).toBe(false);
+  });
+
+  it('keeps a job whose inputs main left alone, matching its matrix', () => {
+    const action = decideBaseDriftAction(stale(['api/a.ts'], ['api/b.ts']), fast, rules);
+    if (action.kind !== 'rerun_fast') throw new Error(action.kind);
+    expect(action.keeps('test', { suite: 'web' })).toBe(true);
+    expect(action.keeps('test', { suite: 'api' })).toBe(false);
+    expect(decideBaseDriftAction(stale(['web/a.ts'], ['web/b.ts']), fast, rules)).toMatchObject({
+      reason: 'no_reuse_jobs',
+    });
+  });
+
+  it('trusts no rule after main changed the rules', () => {
+    const paths = [BASE_DRIFT_RULES_PATH, 'docs/list.yaml'];
+    expect(decideBaseDriftAction(stale(paths, ['docs/list.yaml']), fast, rules)).toMatchObject({
+      reason: 'rules_changed',
+    });
   });
 });
 

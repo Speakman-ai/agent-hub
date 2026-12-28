@@ -179,6 +179,8 @@ export function parseFinalizeRebaseMetadata(metadataString: any) {
       typeof parsed.fullRerunNote === 'string' && parsed.fullRerunNote
         ? parsed.fullRerunNote
         : null,
+    /** The review was not repeated: the rebase left the branch's own diff unchanged. */
+    approvalKept: parsed.approvalKept === true,
   };
 }
 
@@ -194,7 +196,16 @@ export function describeFinalizeRebaseReloop(
   if (meta.reusedJobs.length > 0) {
     return `Re-running because the base branch advanced. ${meta.reusedJobs.join(', ')} ${
       meta.reusedJobs.length === 1 ? 'keeps its' : 'keep their'
-    } passing result from the previous round; review and the other checks run again.`;
+    } passing result from the previous round; ${
+      meta.approvalKept
+        ? "the approval stands because this branch's own changes are the same, and the other checks run again."
+        : 'review and the other checks run again.'
+    }`;
+  }
+  if (meta.approvalKept) {
+    const kept =
+      "Re-running the checks because the base branch advanced. The approval stands because this branch's own changes are the same.";
+    return meta.fullRerunNote ? `${kept} ${meta.fullRerunNote}` : kept;
   }
   const base =
     'Re-running because the base branch advanced, so the previous review and checks were validated against older code.';

@@ -777,8 +777,8 @@ export function BaseDriftSettings({ value, onSave, saving }: any) {
                 className="mt-1 w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-gray-200 disabled:opacity-50"
               />
               <span className="text-gray-500">
-                Job ids from ci.yaml, comma separated. Everything else re-runs. With none listed,
-                fast behaves like full.
+                Job ids from ci.yaml, comma separated. Jobs that .agent-hub/base-drift.yaml shows
+                main cannot affect are kept too.
               </span>
             </label>
           )}

@@ -98,6 +98,15 @@ describe('finalizeTimeline utils', () => {
     expect(describeFinalizeRebaseReloop(kept)).toContain(
       'e2e, component keep their passing result',
     );
+    expect(describeFinalizeRebaseReloop(kept)).toContain('review and the other checks run again');
+
+    // A kept approval must never read as if the review ran again.
+    const approved = { ...kept!, approvalKept: true };
+    expect(describeFinalizeRebaseReloop(approved)).toContain('the approval stands');
+    expect(describeFinalizeRebaseReloop(approved)).not.toContain('review and');
+    expect(describeFinalizeRebaseReloop({ ...approved, reusedJobs: [] })).toContain(
+      'The approval stands',
+    );
 
     const plain = parseFinalizeRebaseMetadata(
       JSON.stringify({ kind: 'finalize_rebase_result', round: 1, ok: true }),

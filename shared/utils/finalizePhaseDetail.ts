@@ -72,6 +72,13 @@ export type FinalizePhaseDetail =
       /** ISO time the wait started. */
       since: string;
     }
+  /** Approved; other approved runs that change the same files land first. */
+  | {
+      kind: 'waiting_for_landing_turn';
+      runsAhead: number;
+      /** ISO time the wait started. */
+      since: string;
+    }
   /** The machine did not reconnect before the hold ran out. */
   | { kind: 'machine_hold_expired'; machine: string }
   /** Automated turns are switched off in the desktop app on the machine. */
@@ -121,6 +128,7 @@ export type FinalizePhaseDetail =
 const KINDS = new Set([
   'waiting_for_machine',
   'waiting_for_qa_environment',
+  'waiting_for_landing_turn',
   'machine_hold_expired',
   'machine_automation_off',
   'review_engine_unavailable',
@@ -168,6 +176,11 @@ export function parseFinalizePhaseDetail(raw: unknown): FinalizePhaseDetail | nu
     const reason = str(r.reason, 300);
     const since = str(r.since, 64);
     return reason && since ? { kind: r.kind, reason, since } : null;
+  }
+  if (r.kind === 'waiting_for_landing_turn') {
+    const runsAhead = count(r.runsAhead);
+    const since = str(r.since, 64);
+    return runsAhead && since ? { kind: r.kind, runsAhead, since } : null;
   }
   const machine = str(r.machine, 255);
   if (!machine) return null;
@@ -247,6 +260,11 @@ export function describeFinalizePhaseDetail(raw: unknown, status?: string | null
       return `Waiting for ${detail.machine} to reconnect`;
     case 'waiting_for_qa_environment':
       return status && SETTLED_STATUSES.has(status) ? null : detail.reason;
+    case 'waiting_for_landing_turn':
+      if (status && SETTLED_STATUSES.has(status)) return null;
+      return detail.runsAhead === 1
+        ? 'Passed. Waiting for another run that changes the same files to land first'
+        : `Passed. Waiting for ${detail.runsAhead} other runs that change the same files to land first`;
     case 'machine_hold_expired':
       return `${detail.machine} did not reconnect in time`;
     case 'machine_automation_off':

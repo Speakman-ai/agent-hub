@@ -227,6 +227,8 @@ export interface FinalizeRebaseResultArgs {
    * explaining why the jobs it normally keeps ran again.
    */
   fullRerunNote?: string | null;
+  /** The previous round's approval stands: the rebase left this branch's own diff unchanged. */
+  approvalKept?: boolean;
 }
 
 function buildRebaseResultMessage(args: FinalizeRebaseResultArgs): {
@@ -247,7 +249,7 @@ function buildRebaseResultMessage(args: FinalizeRebaseResultArgs): {
   const content = args.reloopReason
     ? `${roundLabel} · ${reloopReasonText(args.reloopReason)}${reuseNote}${
         fullRerunNote ? ` · ${fullRerunNote}` : ''
-      }`
+      }${args.approvalKept ? ' · keeping the approval, own changes are the same' : ''}`
     : roundLabel;
   return {
     content,
@@ -261,6 +263,7 @@ function buildRebaseResultMessage(args: FinalizeRebaseResultArgs): {
       reloopReason: args.reloopReason ?? null,
       reusedJobs,
       fullRerunNote,
+      ...(args.approvalKept ? { approvalKept: true } : {}),
     },
   };
 }

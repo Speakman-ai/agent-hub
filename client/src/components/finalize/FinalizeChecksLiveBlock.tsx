@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Clock, Loader2 } from 'lucide-react';
 import { useFinalizeRun, isFinalizeInFlight } from '../../hooks/useFinalizeRun';
 import FinalizeStepLogModal from './FinalizeStepLogModal';
 import { FinalizeChecksStepList } from './blocks/FinalizeChecksStepList';
+import { describeFinalizePhaseDetail } from '@shared/utils/finalizePhaseDetail';
 import { readTestSelection } from '@shared/utils/testSelectionDisplay';
 
 /**
@@ -34,20 +35,28 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   if (!showLiveChecks || !run?.id) return null;
 
   const runningStep = steps.find((s: any) => s.state === 'running');
-  const subtitle = awaitingChecksFix
-    ? 'Fixing failed checks…'
-    : runningStep
-      ? `${runningStep.name} running…`
-      : steps.length > 0
-        ? 'Running checks…'
-        : 'Starting checks…';
+  // What the run waits on, when it is not the checks themselves.
+  const waiting = describeFinalizePhaseDetail(run.phase_detail, status);
+  const subtitle = waiting
+    ? waiting
+    : awaitingChecksFix
+      ? 'Fixing failed checks…'
+      : runningStep
+        ? `${runningStep.name} running…`
+        : steps.length > 0
+          ? 'Running checks…'
+          : 'Starting checks…';
 
   return (
     <>
       <div className="flex justify-center mb-4" data-testid="finalize-checks-live-block">
         <div className="max-w-[95%] sm:max-w-[90%] w-full bg-slate-900/50 border border-indigo-700/40 rounded-xl px-4 py-3">
           <header className="flex items-center gap-2 mb-2">
-            <Loader2 size={14} className="text-indigo-300 animate-spin shrink-0" />
+            {waiting ? (
+              <Clock size={14} className="text-slate-400 shrink-0" />
+            ) : (
+              <Loader2 size={14} className="text-indigo-300 animate-spin shrink-0" />
+            )}
             <span className="text-sm font-medium text-slate-200">Checks</span>
             <span className="text-xs text-slate-500">{subtitle}</span>
           </header>

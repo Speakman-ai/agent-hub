@@ -1,0 +1,201 @@
+/**
+ * What approved Finalize runs leave behind when main moves under them, in
+ * sessions of the fixture's dev agent: one run waiting for another to land
+ * first, and one round-2 "Rebase" block per way a round can re-run. The blocks
+ * go through the timeline writers and the drift policy a run uses, so they say
+ * what a run says.
+ */
+import {
+  decideBaseDriftAction,
+  fastFallbackNote,
+  resolveBaseDriftPolicy,
+} from '../finalize/base-drift-policy.js';
+import { evaluateBaseDrift } from '../finalize/base-drift.js';
+import type { BaseDriftRules } from '../finalize/base-drift-rules.js';
+import {
+  annotateFinalizeRebaseReusedJobs,
+  writeFinalizeRebaseResultTimeline,
+  writeFinalizeReviewRoundTimeline,
+  type FinalizeRebaseResultArgs,
+} from '../finalize/timeline-message.js';
+import { getDb, getStmts } from '../db.js';
+import type { SessionRow } from '../types.js';
+import { fixtureAgentId, type HubRequest } from './seed.js';
+
+const WAITING = 'Show board filters in the URL';
+const AHEAD = 'Paginate the board activity log';
+const BASE_DRIFT = { mode: 'fast' } as const;
+const RULES: BaseDriftRules = {
+  version: 1,
+  registries: [],
+  jobs: [{ job: 'test', matrix: { suite: 'mobile' }, inputs: ['mobile/**', 'shared/**'] }],
+};
+
+/** The fallback note a run writes when main changed `base` and the branch `branch`. */
+function fallbackNote(base: string[], branch: string[]): string {
+  const outcome = evaluateBaseDrift({
+    validatedBaseSha: 'before',
+    currentBaseSha: 'after',
+    basePaths: base,
+    branchPaths: branch,
+  });
+  const action =
+    outcome.kind === 'stale' &&
+    decideBaseDriftAction(outcome, resolveBaseDriftPolicy(BASE_DRIFT), RULES);
+  if (!action || action.kind !== 'rerun_full' || !action.fastFallbackNote) {
+    throw new Error('Preview fixture: expected drift that re-runs every job');
+  }
+  return action.fastFallbackNote;
+}
+
+/** Round 2 of each session, by session name. */
+const ROUNDS: Record<string, Partial<FinalizeRebaseResultArgs>> = {
+  'Add a feature map entry for card templates': {
+    reusedJobs: ['build', 'lint'],
+    approvalKept: true,
+  },
+  'Log slow requests at startup': {
+    fullRerunNote: fallbackNote(['server/index.ts'], ['server/index.ts']),
+  },
+  'Share the date formatter with mobile': {
+    fullRerunNote: fallbackNote(
+      ['shared/utils/time.ts', 'server/reminders.ts'],
+      ['shared/utils/dates.ts'],
+    ),
+    approvalKept: true,
+  },
+  'Rename the wiki sidebar labels': {
+    conflict: true,
+    fullRerunNote: fastFallbackNote("this branch's own changes are not the same after the rebase"),
+  },
+};
+
+/** Safe on every boot: blocks are written once, and the wait a restart ended is put back. */
+export async function seedFixtureLandingRuns(opts: {
+  request: HubRequest;
+  projectId: string;
+}): Promise<void> {
+  const { request, projectId } = opts;
+  const db = getDb();
+  const stmts = getStmts();
+  const timeline = { stmts, broadcast: () => {} };
+
+  const res = await request('PATCH', `/api/projects/${encodeURIComponent(projectId)}`, {
+    json: { baseDrift: BASE_DRIFT },
+  });
+  if (res.status !== 200) throw new Error(`Preview fixture: base drift setting: ${res.status}`);
+
+  const sessionNamed = (name: string): SessionRow => {
+    const row = db
+      .prepare('SELECT * FROM sessions WHERE agent_id = ? AND name = ?')
+      .get(fixtureAgentId(projectId, 'dev'), name) as SessionRow | undefined;
+    if (!row) throw new Error(`Preview fixture: no session "${name}"`);
+    return row;
+  };
+
+  for (const [i, [name, round2]] of Object.entries(ROUNDS).entries()) {
+    const { id: sessionId } = sessionNamed(name);
+    const written = db
+      .prepare("SELECT 1 FROM messages WHERE session_id = ? AND role = 'system'")
+      .get(sessionId);
+    if (written) continue;
+    const runId = `preview-fixture-rebase-${i + 1}`;
+    const sha = (round: number) => `${i + 1}${round}c7`.repeat(10);
+    const review = (round: number) =>
+      writeFinalizeReviewRoundTimeline(timeline, {
+        sessionId,
+        runId,
+        round,
+        verdict: 'approved',
+        threads: [],
+      });
+    writeFinalizeRebaseResultTimeline(timeline, {
+      sessionId,
+      runId,
+      round: 1,
+      ok: true,
+      headSha: sha(1),
+    });
+    review(1);
+    const rebase: FinalizeRebaseResultArgs = {
+      sessionId,
+      runId,
+      round: 2,
+      ok: true,
+      headSha: sha(2),
+      reloopReason: 'base_branch_moved',
+      ...round2,
+    };
+    const messageId = writeFinalizeRebaseResultTimeline(timeline, rebase);
+    if (messageId && round2.reusedJobs) {
+      annotateFinalizeRebaseReusedJobs(timeline, {
+        messageId,
+        rebase,
+        reusedJobs: round2.reusedJobs,
+      });
+    }
+    if (!round2.approvalKept) review(2);
+  }
+
+  const startRun = (name: string, minutesAgo: number, buildState: 'passed' | 'running'): string => {
+    const session = sessionNamed(name);
+    const runId = `preview-fixture-${projectId}-${buildState === 'passed' ? 'waiting' : 'ahead'}`;
+    const startedAt = Date.now() - minutesAgo * 60_000;
+    // The boot sweep ends every active run, so the run starts over each time.
+    for (const table of ['finalize_run_steps', 'finalize_run_jobs']) {
+      db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).run(runId);
+    }
+    db.prepare('DELETE FROM finalize_runs WHERE id = ?').run(runId);
+    stmts.updateSessionFinalizeAutomation.run('push', session.id);
+    stmts.insertFinalizeRun.run(
+      runId,
+      // No card: after a restart the Hub re-runs interrupted runs that have one.
+      '',
+      session.id,
+      projectId,
+      `fixture/${runId}`,
+      'a1b2'.repeat(10),
+      runId,
+      'running',
+      'tasks',
+      'agent_block',
+      null,
+      session.owner_user_id ?? 'preview-fixture',
+      'Agent Hub Dev',
+      'dev@agent-hub.invalid',
+      null,
+      startedAt,
+      'full',
+    );
+    stmts.updateFinalizeRunLoopRound.run(1, runId);
+    stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+    for (const [i, job] of ['lint', 'build'].entries()) {
+      const state = job === 'build' ? buildState : 'passed';
+      const ended = state === 'passed' ? startedAt + 120_000 : null;
+      const exitCode = state === 'passed' ? 0 : null;
+      stmts.upsertFinalizeRunJob.run(runId, job, '', state, exitCode, startedAt, ended, null);
+      stmts.upsertFinalizeRunStep.run(
+        runId,
+        i + 1,
+        `${job} / Run`,
+        state,
+        exitCode,
+        startedAt,
+        ended,
+        job,
+        '',
+      );
+    }
+    return runId;
+  };
+
+  startRun(AHEAD, 12, 'running');
+  stmts.updateFinalizeRunPhaseDetail.run(
+    JSON.stringify({
+      kind: 'waiting_for_landing_turn',
+      runsAhead: 1,
+      since: new Date(Date.now() - 4 * 60_000).toISOString(),
+    }),
+    startRun(WAITING, 9, 'passed'),
+  );
+}

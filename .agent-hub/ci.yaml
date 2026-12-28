@@ -225,3 +225,20 @@ jobs:
           echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks dir . --config .gitleaks.toml --redact --no-banner --exit-code 1
+
+  # ── Shared registry files (finalize-only) ───────────────────────────
+  # Checks the files most branches add an entry to: the feature map, this file
+  # and the base-drift rules. The server shards run the same tests; this job
+  # exists so that overlap with main in only those files re-runs a small job
+  # instead of the server suite (see .agent-hub/base-drift.yaml). Keep new jobs
+  # below the existing ones: a job added on main at the end leaves the other
+  # jobs' results valid. Mapped `finalize-only` in .agent-hub/ci-mirror.yaml.
+  registries:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --include=dev
+      - name: Install server dependencies
+        run: cd server && npm ci --include=dev
+      - name: Check shared registry files
+        run: cd server && npx vitest run finalize/repo-ci-yaml.test.ts finalize/repo-base-drift.test.ts feature-map.repo.test.ts

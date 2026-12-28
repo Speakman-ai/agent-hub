@@ -166,6 +166,9 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   land guard about the live head and is pinned to it (`github-auto-merge.ts`), with tests of its own.
 - **The landing lock and base drift.** Base-drift merge checks are folded into "checks pending"
   for the head: a merge blocked on them looks the same to every invariant here.
+  Landing turns (`landing-turn.ts`) only delay a run that is still active, before it parks, so
+  they remove interleavings and add none. A review kept over a rebase that left the branch's diff
+  unchanged is folded into "review passed" for the new head.
 - **Auto-resolve together with infra retries.** With every feature on, the state space ran
   past ten minutes, so the main config keeps `AutoResolve = FALSE` and
   `FinalizeAutomation.resolve.cfg` checks the hand-off with one restart but no infra retry.

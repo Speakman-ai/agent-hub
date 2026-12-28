@@ -90,8 +90,8 @@ export default function BaseDriftSection({ settings, onSave }: any) {
                 accessibilityLabel="Jobs that keep their earlier result"
               />
               <Text style={styles.hint}>
-                Job ids from ci.yaml, comma separated. Everything else re-runs. With none listed,
-                fast behaves like full.
+                Job ids from ci.yaml, comma separated. Jobs that .agent-hub/base-drift.yaml shows
+                main cannot affect are kept too.
               </Text>
               <Text style={styles.label}>Always re-run everything when these paths overlap</Text>
               <TextInput

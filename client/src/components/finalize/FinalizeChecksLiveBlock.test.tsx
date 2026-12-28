@@ -30,6 +30,32 @@ describe('FinalizeChecksLiveBlock', () => {
     expect(screen.getByText('lint')).toBeInTheDocument();
   });
 
+  it('says what an approved run waits for once its checks passed', () => {
+    const run = { id: 'run-1', status: 'running', phase: 'tasks' };
+    const hook = {
+      steps: [{ index: 1, name: 'lint', state: 'passed', exitCode: 0, startedAt: 1, endedAt: 2 }],
+      phase: 'tasks',
+      status: 'running',
+    };
+    // As the API stores it (JSON text) and as the live event carries it.
+    const detail = { kind: 'waiting_for_landing_turn', runsAhead: 1, since: '2026-12-27T00:00Z' };
+    for (const phase_detail of [JSON.stringify(detail), detail]) {
+      (useFinalizeRun as any).mockReturnValue({ ...hook, run: { ...run, phase_detail } });
+      const { unmount } = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+      expect(
+        screen.getByText(
+          'Passed. Waiting for another run that changes the same files to land first',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Running checks…')).toBeNull();
+      unmount();
+    }
+
+    (useFinalizeRun as any).mockReturnValue({ ...hook, run: { ...run, phase_detail: null } });
+    render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(screen.getByText('Running checks…')).toBeInTheDocument();
+  });
+
   it('stays visible while a fix is dispatched for a failed checks round', () => {
     (useFinalizeRun as any).mockReturnValue({
       run: { id: 'run-1', status: 'dispatching', phase: 'dispatching' },

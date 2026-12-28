@@ -45,6 +45,7 @@
  */
 
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
@@ -108,6 +109,15 @@ function occupiedGround(paths: string[]): Set<string> {
 }
 
 /**
+ * Ground both sides occupy: files (exact paths) and directories (trailing
+ * slash), sorted. Empty when the two changes have nothing in common.
+ */
+export function overlappingGround(a: string[], b: string[]): string[] {
+  const ground = occupiedGround(b);
+  return [...occupiedGround(a)].filter((entry) => ground.has(entry)).sort();
+}
+
+/**
  * Decide whether the reviewer + step signals this run collected are still
  * trustworthy given where the base branch is now.
  *
@@ -136,13 +146,8 @@ export function evaluateBaseDrift(facts: BaseDriftFacts): BaseDriftOutcome {
     };
   }
 
-  const branchGround = occupiedGround(facts.branchPaths);
-  const overlap = new Set<string>();
-  for (const ground of occupiedGround(facts.basePaths)) {
-    if (branchGround.has(ground)) overlap.add(ground);
-  }
-
-  if (overlap.size === 0) {
+  const sorted = overlappingGround(facts.basePaths, facts.branchPaths);
+  if (sorted.length === 0) {
     return {
       kind: 'clear',
       reason: 'no_overlap',
@@ -152,7 +157,6 @@ export function evaluateBaseDrift(facts: BaseDriftFacts): BaseDriftOutcome {
     };
   }
 
-  const sorted = [...overlap].sort();
   return {
     kind: 'stale',
     overlap: sorted,
@@ -333,6 +337,70 @@ export async function collectBaseDriftFacts(args: {
       }`,
     );
     return empty;
+  }
+}
+
+/**
+ * Files `headSha` changes relative to `baseSha`, a rename as both its paths;
+ * null when git cannot say.
+ */
+export async function branchChangedPaths(args: {
+  worktreePath: string;
+  baseSha: string;
+  headSha: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<string[] | null> {
+  const git = worktreeGitRunner(args.worktreePath, args.env);
+  try {
+    const out = await git([
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      args.baseSha,
+      args.headSha,
+    ]);
+    return out.split('\0').filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Identity of a branch's own diff that survives a rebase: equal before and
+ * after exactly when the rebase left every changed line and its surrounding
+ * context as it was. Same idea as `git patch-id`, but whitespace and binary
+ * content count, which patch-id leaves out. Null when git cannot say, which
+ * never equals anything.
+ */
+export async function branchDiffId(args: {
+  worktreePath: string;
+  baseSha: string;
+  headSha: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<string | null> {
+  const git = worktreeGitRunner(args.worktreePath, args.env);
+  try {
+    const diff = await git([
+      'diff',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-renames',
+      '--binary',
+      args.baseSha,
+      args.headSha,
+    ]);
+    // Blob ids and line numbers shift with the base; content lines start with
+    // a space, `+` or `-`, so neither filter can touch them.
+    const own = diff
+      .split('\n')
+      .filter((line) => !line.startsWith('index '))
+      .map((line) => (line.startsWith('@@ ') ? '@@' : line))
+      .join('\n');
+    return createHash('sha256').update(own).digest('hex');
+  } catch {
+    return null;
   }
 }
 
