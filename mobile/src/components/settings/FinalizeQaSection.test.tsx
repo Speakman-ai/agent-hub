@@ -46,7 +46,7 @@ vi.mock('../../context/AppContext', () => {
   return { useApp: () => ({ subscribeQaUpdates }) };
 });
 vi.mock('../AppIcon', () => ({ default: 'AppIcon' }));
-vi.mock('../QaRunResults', () => ({ QaScreenshotGallery: 'QaScreenshotGallery' }));
+vi.mock('../QaScreenshotGallery', () => ({ QaScreenshotGallery: 'QaScreenshotGallery' }));
 
 const { default: FinalizeQaSection } = await import('./FinalizeQaSection');
 
@@ -138,7 +138,6 @@ describe('mobile FinalizeQaSection', () => {
   it('is off by default without limits, and saves a choice', async () => {
     const r = await show();
     expect(labelled(r, 'Off')[0]!.props.accessibilityState).toEqual({ selected: true });
-    expect(text(r)).toContain('it tests the deployed app after the change has merged');
     expect(labelled(r, 'Fix rounds')).toHaveLength(0);
     await press(r, 'Advisory');
     expect(onSave).toHaveBeenCalledWith({ mode: 'advisory' });

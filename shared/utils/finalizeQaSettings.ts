@@ -18,9 +18,6 @@ import {
 export const FINALIZE_QA_INTRO =
   'After review and checks pass, Finalize starts the app at the commit being shipped and the QA agent tests it in a browser. What fails goes back to the session to be fixed.';
 
-export const FINALIZE_QA_VS_RUN_QA =
-  '"Run QA Tests" on a session is separate: it tests the deployed app after the change has merged. This tests the change before it merges.';
-
 export const FINALIZE_QA_MERGE_QUEUE_NOTE =
   'If the GitHub branch uses a merge queue, merge its pull requests by hand while this is on.';
 

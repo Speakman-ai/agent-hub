@@ -27,22 +27,18 @@ import type {
   UpdateReminderBody,
 } from '@shared/utils/reminders';
 import type { ChatDigestSaveRequest } from '@shared/utils/chatDigest';
-import type {
-  QaEnvironmentInput,
-  QaEnvironmentWire,
-  QaProjectSettingsWire,
-} from '@shared/utils/qaEnvironments';
+import type { QaEnvironmentInput, QaEnvironmentWire } from '@shared/utils/qaEnvironments';
 import type { QaRunVideo } from '@shared/utils/qaRunVideo';
+import type {
+  QaHistoryDetail,
+  QaHistoryFilter,
+  QaHistoryLink,
+  QaHistoryPage,
+} from '@shared/utils/qaHistory';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
 import type { QaReadinessCheck, QaReadinessState } from '@shared/utils/qaReadiness';
 import type { QaSetupLink, QaSetupOffer, QaSetupState } from '@shared/utils/qaSetup';
 import type { FinalizeQaRoundResponse } from '@shared/utils/finalizeQaProgress';
-import type { QaSessionStateWire } from '@shared/utils/qaSessionRequest';
-import type {
-  QaReleaseSweepSettingsInput,
-  QaReleaseSweepSettingsWire,
-  QaReleaseSweepWire,
-} from '@shared/utils/qaReleaseSweep';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
 import type {
   PersonalRule,
@@ -69,14 +65,6 @@ import type {
   ApprovalWire,
   CommandApprovalRuleWire,
 } from '@shared/utils/approvals';
-import type {
-  QaCaseDraft,
-  QaPlan,
-  QaPlanDetail,
-  QaPlanListResponse,
-  QaPlanPatch,
-  QaRunScope,
-} from './qa';
 /** A machine error code (`no_pushable_commits`) rather than human copy. */
 const ERROR_CODE_RE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
 /**
@@ -177,8 +165,6 @@ export function infraQuery(params: Record<string, any>): string {
   const qs = search.toString();
   return qs ? `?${qs}` : '';
 }
-const qaPlanPath = (projectId: string, planId: string) =>
-  `/projects/${encodeURIComponent(projectId)}/qa/plans/${encodeURIComponent(planId)}`;
 
 /** `?account=` suffix for the Google proxies; empty for the default account. */
 function googleAccountQuery(account?: string | null): string {
@@ -1003,7 +989,6 @@ export const api = {
     }),
   revertDeploySettings: (projectId: string) =>
     fetchJSON(`/projects/${projectId}/deploy/settings`, { method: 'DELETE' }),
-  // QA Validation (mirrors client/src/utils/api.ts)
   getQaRunVideo: (projectId: string, runId: string): Promise<QaRunVideo> =>
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/qa/runs/${encodeURIComponent(runId)}/video`,
@@ -1064,99 +1049,38 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/qa/environments/${encodeURIComponent(environmentId)}`,
       { method: 'DELETE' },
     ),
-  setQaEnvironmentDefault: (
+  // What Finalize QA tested (server/routes/qa-history.ts).
+  listQaHistory: (
+    projectId: string,
+    { result, q, cursor }: { result: QaHistoryFilter; q: string; cursor?: string },
+  ): Promise<QaHistoryPage> => {
+    const qs = new URLSearchParams({ result });
+    if (q) qs.set('q', q);
+    if (cursor) qs.set('cursor', cursor);
+    return fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/history?${qs}`);
+  },
+  getQaHistoryEntry: (projectId: string, entryId: string): Promise<QaHistoryDetail> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}`,
+    ),
+  resolveQaHistoryLink: (
+    projectId: string,
+    link: { planId: string; runId: string | null },
+  ): Promise<QaHistoryLink> => {
+    const qs = new URLSearchParams({ plan: link.planId });
+    if (link.runId) qs.set('run', link.runId);
+    return fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/history-link?${qs}`);
+  },
+  getQaRunEvidence: (projectId: string, runId: string): Promise<FinalizeQaRoundResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/qa/runs/${encodeURIComponent(runId)}/evidence`,
+    ),
+  getQaRunEnvironmentLog: (
     projectId: string,
     environmentId: string,
-    isDefault: boolean,
-  ): Promise<{ environment: QaEnvironmentWire }> =>
+  ): Promise<{ status: string; detail: string | null; lines: string[] }> =>
     fetchJSON(
-      `/projects/${encodeURIComponent(projectId)}/qa/environments/${encodeURIComponent(environmentId)}`,
-      { method: 'PATCH', body: JSON.stringify({ isDefault }) },
-    ),
-  getQaSettings: (projectId: string): Promise<{ settings: QaProjectSettingsWire }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/settings`),
-  updateQaSettings: (
-    projectId: string,
-    input: { autoQaDelayMinutes: number },
-  ): Promise<{ settings: QaProjectSettingsWire }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/settings`, {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    }),
-  listQaReleaseSweeps: (projectId: string, limit = 5): Promise<{ sweeps: QaReleaseSweepWire[] }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps?limit=${limit}`),
-  startQaReleaseSweep: (
-    projectId: string,
-    environment: string,
-  ): Promise<{ sweep: QaReleaseSweepWire }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps`, {
-      method: 'POST',
-      body: JSON.stringify({ environment }),
-    }),
-  getQaReleaseSweepSettings: (
-    projectId: string,
-  ): Promise<{ settings: QaReleaseSweepSettingsWire }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps/settings`),
-  updateQaReleaseSweepSettings: (
-    projectId: string,
-    input: QaReleaseSweepSettingsInput,
-  ): Promise<{ settings: QaReleaseSweepSettingsWire }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/release-sweeps/settings`, {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    }),
-  getSessionQaRequest: (sessionId: string): Promise<QaSessionStateWire> =>
-    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/qa-request`),
-  setSessionQaRequestArmed: (sessionId: string, armed: boolean): Promise<QaSessionStateWire> =>
-    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/qa-request`, {
-      method: 'PUT',
-      body: JSON.stringify({ armed }),
-    }),
-  runSessionQaRequest: (sessionId: string): Promise<QaSessionStateWire> =>
-    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/qa-request/run`, { method: 'POST' }),
-  listQaPlans: (projectId: string): Promise<QaPlanListResponse> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/plans`),
-  getQaPlan: (projectId: string, planId: string): Promise<QaPlanDetail> =>
-    fetchJSON(qaPlanPath(projectId, planId)),
-  createQaPlan: (
-    projectId: string,
-    input: {
-      title: string;
-      targetUrl: string;
-      goal?: string;
-      epicId?: string | null;
-      cardId?: string | null;
-    },
-  ): Promise<{ plan: QaPlan }> =>
-    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/plans`, {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  openQaAuthoringSession: (
-    projectId: string,
-    planId: string,
-  ): Promise<{ sessionId: string; agentId: string; created: boolean }> =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/authoring-session`, { method: 'POST' }),
-  troubleshootQaResult: (
-    projectId: string,
-    planId: string,
-    runId: string,
-    caseId: string,
-  ): Promise<{ sessionId: string; agentId: string }> =>
-    fetchJSON(
-      `${qaPlanPath(projectId, planId)}/runs/${encodeURIComponent(runId)}/results/${encodeURIComponent(caseId)}/troubleshoot`,
-      { method: 'POST' },
-    ),
-  overrideQaResult: (
-    projectId: string,
-    planId: string,
-    runId: string,
-    caseId: string,
-    verdict: 'pass' | 'fail' | 'needs_change' | 'blocked',
-  ) =>
-    fetchJSON(
-      `${qaPlanPath(projectId, planId)}/runs/${encodeURIComponent(runId)}/results/${encodeURIComponent(caseId)}/override`,
-      { method: 'POST', body: JSON.stringify({ verdict }) },
+      `/projects/${encodeURIComponent(projectId)}/qa/run-environments/${encodeURIComponent(environmentId)}/log`,
     ),
   /** Committed rules; with `sessionId`, the ones in that session's worktree. */
   getProjectRules: (projectId: string, sessionId?: string | null): Promise<ProjectRulesResponse> =>
@@ -1213,51 +1137,6 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ content }),
     }),
-  addQaCase: (projectId: string, planId: string, input: QaCaseDraft) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/cases`, {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  /** With `expectedBase`, the server refuses (code `edit_conflict`) if a listed field changed. */
-  updateQaCase: (
-    projectId: string,
-    planId: string,
-    caseId: string,
-    input: Partial<QaCaseDraft> & { expectedBase?: Partial<QaCaseDraft> },
-  ) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/cases/${encodeURIComponent(caseId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(input),
-    }),
-  deleteQaPlan: (projectId: string, planId: string) =>
-    fetchJSON(qaPlanPath(projectId, planId), { method: 'DELETE' }),
-  deleteQaCase: (projectId: string, planId: string, caseId: string) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/cases/${encodeURIComponent(caseId)}`, {
-      method: 'DELETE',
-    }),
-  reorderQaCases: (projectId: string, planId: string, orderedIds: string[]) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/cases/reorder`, {
-      method: 'POST',
-      body: JSON.stringify({ orderedIds }),
-    }),
-  approveQaPlan: (projectId: string, planId: string) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/approve`, { method: 'POST' }),
-  revokeQaPlanApproval: (projectId: string, planId: string) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/revoke-approval`, { method: 'POST' }),
-  updateQaPlan: (projectId: string, planId: string, patch: QaPlanPatch) =>
-    fetchJSON(qaPlanPath(projectId, planId), { method: 'PATCH', body: JSON.stringify(patch) }),
-  startQaRun: (
-    projectId: string,
-    planId: string,
-    scope: QaRunScope,
-  ): Promise<{ run: unknown; sessionId: string; agentId: string }> =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/runs`, {
-      method: 'POST',
-      body: JSON.stringify({ scope }),
-    }),
-  /** The server refuses (409 `not_all_pass`) unless the latest run is all-pass. */
-  signOffQaPlan: (projectId: string, planId: string) =>
-    fetchJSON(`${qaPlanPath(projectId, planId)}/sign-off`, { method: 'POST' }),
   getBoardCards: (projectId: string) => fetchJSON(`/projects/${projectId}/board/cards`),
   getDeployEnvironments: (projectId: any) =>
     fetchJSON(`/projects/${projectId}/deploy/environments`),

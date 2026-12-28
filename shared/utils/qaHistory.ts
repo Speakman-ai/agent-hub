@@ -131,6 +131,10 @@ export function qaHistoryFacts(
   return facts;
 }
 
+export function qaHistoryPullText({ number }: QaHistoryPullRequest): string {
+  return number === null ? 'Pull request' : `Pull request #${number}`;
+}
+
 export function qaHistoryVideoText(videoMs: number | null): string {
   return videoMs === null ? '' : `Video ${formatQaVideoTime(videoMs)}`;
 }
@@ -190,6 +194,8 @@ export const QA_HISTORY_TEXT = {
   loadFailed: 'The QA results could not be loaded.',
   retry: 'Try again',
   back: 'All results',
+  older: 'Older results',
+  session: 'Session',
   sessionGone: 'Its session is no longer available.',
   noRounds: 'Nothing else was recorded for this run.',
   removedPlan:

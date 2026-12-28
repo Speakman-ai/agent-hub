@@ -1,9 +1,4 @@
-import {
-  featureToQaCase,
-  type FeatureEntry,
-  type FeatureMapError,
-  type FeatureQaCaseDraft,
-} from '@shared/utils/featureMap';
+import type { FeatureMapError } from '@shared/utils/featureMap';
 
 /** Prefilled into the editor when the project has no feature map yet. */
 export const FEATURE_MAP_EXAMPLE = `version: 1
@@ -38,12 +33,4 @@ export function formatFeatureMapError(err: FeatureMapError): string {
     .filter(Boolean)
     .join(', ');
   return where ? `${err.message} (${where})` : err.message;
-}
-
-/** QA case drafts for the selected features, in feature map order. */
-export function featureCasesForSelection(
-  features: FeatureEntry[],
-  selectedIds: ReadonlySet<string>,
-): FeatureQaCaseDraft[] {
-  return features.filter((f) => selectedIds.has(f.id)).map(featureToQaCase);
 }

@@ -376,7 +376,33 @@ describe('routeInboxNotification — bell inbox rows', () => {
       screen: 'Runners',
       params: { projectId: 'p1' },
     });
-    expect(routeInboxNotification(row('qa_attention', { planId: 'pl1' }))).toBeNull();
+    // A push carries the type of what happened instead of the category.
+    for (const type of ['qa_health', 'qa_turn_on_result']) {
+      const push = { type, category: 'qa_attention', projectId: 'p1', page: 'finalize_settings' };
+      expect(routeNotificationTap(push)).toEqual(route);
+    }
+  });
+
+  it('opens the QA screen for a notification about an old plan', () => {
+    const route = routeInboxNotification(row('qa_attention', { planId: 'pl1', runId: 'r1' }));
+    const link = { planId: 'pl1', runId: 'r1', caseId: null };
+    expect(route).toEqual({ kind: 'qa', projectId: 'p1', link });
+    expect(notificationRouteToNavigation(route)).toEqual({
+      screen: 'Qa',
+      params: { projectId: 'p1', link },
+    });
+  });
+
+  it('opens links to QA results', () => {
+    const link = { planId: 'p', runId: 'r', caseId: 'c' };
+    const found = { kind: 'qa', projectId: 'shop', link };
+    expect(routeFromWebLink('/projects/shop/qa?plan=p&run=r&case=c')).toEqual(found);
+    expect(routeFromWebLink('#/qa%3Ashop?plan=p&run=r&case=c')).toEqual(found);
+    expect(routeFromWebLink('/projects/shop/qa')).toEqual({ ...found, link: null });
+    expect(notificationRouteToNavigation(routeFromWebLink('/projects/shop/qa'))).toEqual({
+      screen: 'Qa',
+      params: { projectId: 'shop', link: undefined },
+    });
   });
 
   it('opens infra alerts on the Alerts tab', () => {

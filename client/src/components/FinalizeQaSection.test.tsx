@@ -101,7 +101,7 @@ beforeEach(() => {
 });
 
 describe('FinalizeQaSection', () => {
-  it('is off by default, without limits or accounts, and says how it differs from Run QA Tests', async () => {
+  it('is off by default, without limits or accounts', async () => {
     await show();
     expect(screen.getByLabelText(/^Off/)).toBeChecked();
     expect(screen.getByLabelText(/^Advisory \(suggested start\)/)).toBeInTheDocument();

@@ -210,6 +210,7 @@ features:
       - client/src/components/FinalizeQa*.tsx
       - client/src/components/FinalizeSettingsSection.tsx
       - mobile/src/components/settings/FinalizeQa*.tsx
+      - mobile/src/components/FinalizeQaAccountsEditor.tsx
       - mobile/src/screens/RunnersScreen.tsx
       - server/routes/finalize-qa-setup*.ts
       - server/finalize/qa-setup*.ts
@@ -479,12 +480,21 @@ features:
       - A case tested on a tablet or phone names its "Screen" when it is opened; it is tested, filmed and shown live at that size with touch, and the next case at its own
       - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>`, as pull request notes have it, opens the result with its video; a link to a hand-written plan says that those were removed'
       - People see results of their own sessions; Admins see all of them
+      - The mobile QA screen, in the drawer under Planning, has the same list, filters, results and videos; pulling down reads it again, and so does returning to the app
+      - On mobile a tapped notification or a "QA" link in a pull request's description opens the result; one about a hand-written plan says that those were removed
       - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has one of each kind, and 65 older ones under "Everything" where QA was skipped, "Show card counts per column" being the one whose session is gone; `/projects/agent-hub/qa?plan=fixture-hand-written-plan` is a link to a removed plan
     paths:
       - client/src/components/QaPage.tsx
       - client/src/components/QaHistoryDetail.tsx
       - client/src/components/QaScreenshotGallery.tsx
       - client/src/utils/qaHistorySource.ts
+      - mobile/src/screens/QaScreen.tsx
+      - mobile/src/components/QaHistoryDetail.tsx
+      - mobile/src/components/QaScreenshotGallery.tsx
+      - mobile/src/components/PrDescription.tsx
+      - mobile/src/hooks/useQaHistorySource.ts
+      - mobile/src/utils/qaHistoryEvents.ts
+      - mobile/src/utils/notificationRouting.ts
       - shared/hooks/useQaHistory.ts
       - shared/utils/qaHistory.ts
       - server/finalize/qa-history*.ts
@@ -513,7 +523,7 @@ features:
       - The files can be downloaded; several parts are listed separately
       - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>` opens the result with the player on that run, after signing in'
       - Someone who may not see the run's session gets a message instead of the video
-      - On mobile the same button, case links and player are in the Finalize QA round and summary, on the QA screen's runs and under "What the last check saw" in the QA settings; a tap on the picture plays and pauses
+      - On mobile the same button, case links and player are in the Finalize QA round and summary, in the results on the QA screen and under "What the last check saw" in the QA settings; a tap on the picture plays and pauses
       - The mobile player fills the screen and is the only place where a phone turns to landscape; turning goes on playing at the same place, and leaving the app pauses it
       - When a phone cannot play the video, the mobile player says so; each file can be downloaded, which opens the system's share sheet
       - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs, in the session "Keep card order after a drag" and on the QA page; the second case of that change is recorded at tablet size
@@ -545,7 +555,7 @@ features:
       - shared/utils/featureMap.ts
       - client/src/components/FeatureMapSettingsSection.tsx
       - mobile/src/components/settings/FeatureMapSection.tsx
-      - mobile/src/components/FeatureMapPicker.tsx
+      - mobile/src/utils/featureMapUi.ts
 
   - id: project-rules
     name: Project rules

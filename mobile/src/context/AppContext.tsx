@@ -161,7 +161,8 @@ import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 import { appendImportEvent } from '@shared/utils/projectImportWizard';
 import { addKanbanRefreshProject, createRefreshScheduler } from '@shared/utils/kanbanRefresh';
 import { isSidebarWsEvent } from '@shared/utils/sessionSidebar';
-import { createQaUpdateHub } from '../utils/qa';
+import { createQaUpdateHub } from '../utils/qaUpdateHub';
+import { qaHistoryEvents } from '../utils/qaHistoryEvents';
 
 // Mobile relies on the server's `sidebarParentId` tag and the lifecycle
 // events rather than tracking SideBar ids itself.
@@ -346,9 +347,8 @@ export function AppProvider({ children }: any) {
   // bump a timestamp so an effect keyed on it re-runs. Shape:
   //   { action: 'created'|'updated'|'deleted'|'reordered'|'promoted', bump }
   const [lastUserTodoEvent, setLastUserTodoEvent] = useState<any>(null);
-  // Every `qa_update` broadcast ({ projectId, planId }) goes to each listener.
-  // A single state slot would drop all but the last of a batch, leaving an
-  // open plan stale when another plan's update arrived in the same render.
+  // Every `qa_update` broadcast goes to each listener. A single state slot
+  // would drop all but the last of a batch.
   const qaUpdateHub = useMemo(() => createQaUpdateHub(), []);
   const subscribeQaUpdates = qaUpdateHub.subscribe;
   // `reminder_update` WS events (owner-only on the server) go to subscribers
@@ -681,6 +681,7 @@ export function AppProvider({ children }: any) {
         approvalEvents.emit(data);
         return;
       }
+      qaHistoryEvents.offer(data);
       if (data.type === FINALIZE_QA_PROGRESS_EVENT) {
         finalizeQaEvents.emit(data as FinalizeQaProgressEvent);
         return;
@@ -1200,13 +1201,6 @@ export function AppProvider({ children }: any) {
           break;
         case 'native_pr_update':
           if (data.projectId) refreshOpenPullCountRef.current?.(data.projectId);
-          // A merge decides whether a session's "Run QA Tests" is a checkbox or a button.
-          if (data.action === 'merged') {
-            qaUpdateHub.emit({ projectId: data.projectId, action: 'pr_merged' });
-          }
-          break;
-        case 'webhook_pr_merged':
-          qaUpdateHub.emit({ projectId: data.projectId, action: 'pr_merged' });
           break;
         case 'slack_draft_update':
           setSlackDraftBump((n) => n + 1);
@@ -1685,23 +1679,12 @@ export function AppProvider({ children }: any) {
           if (route.openPane === 'browser') openBrowserPaneFor(route.sessionId);
           break;
         }
-        case 'kanban':
-        case 'support':
-        case 'pulls':
-        case 'infra':
-        case 'hubChat':
-        case 'deployments':
-        case 'reminders':
-        case 'serverAgent':
-        case 'channel': {
-          // Navigator-driven kinds share one param mapper (screen + params,
-          // including the `pulls` PR number and the `infra` alert id).
+        default: {
+          // Every other kind opens a screen, through one param mapper (screen +
+          // params, including the `pulls` PR number and the `infra` alert id).
           const nav = notificationRouteToNavigation(route);
           if (nav) navigatorRef.current?.(nav.screen, nav.params);
-          break;
         }
-        default:
-          break;
       }
     },
     [openBrowserPaneFor],

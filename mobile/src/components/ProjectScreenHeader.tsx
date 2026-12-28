@@ -5,12 +5,24 @@ import { colors } from '../theme/colors';
 /**
  * Shared top bar for project-scoped screens.
  */
-export default function ProjectScreenHeader({ title, project, onBack, right, testID }: any) {
+export default function ProjectScreenHeader({
+  title,
+  project,
+  onBack,
+  backLabel = 'Back',
+  right,
+  testID,
+}: any) {
   const { openSidebar } = useContext(SidebarContext);
   return (
     <View style={styles.topBar} testID={testID}>
       {onBack ? (
-        <TouchableOpacity onPress={onBack} style={styles.menuButton}>
+        <TouchableOpacity
+          onPress={onBack}
+          style={styles.menuButton}
+          accessibilityRole="button"
+          accessibilityLabel={backLabel}
+        >
           <Text style={styles.backIcon}>{'\u2190'}</Text>
         </TouchableOpacity>
       ) : (

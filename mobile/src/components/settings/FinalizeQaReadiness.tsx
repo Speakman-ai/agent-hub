@@ -20,7 +20,7 @@ import {
 import { QA_SETUP_LINK_TEXT } from '@shared/utils/qaSetup';
 import { colors } from '../../theme/colors';
 import AppIcon from '../AppIcon';
-import { QaScreenshotGallery } from '../QaRunResults';
+import { QaScreenshotGallery } from '../QaScreenshotGallery';
 import { QaRunVideoButton } from '../QaRunVideo';
 
 const STEP_ICON: Record<QaStepState, [string, string]> = {

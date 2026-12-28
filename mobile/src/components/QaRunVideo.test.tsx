@@ -266,9 +266,12 @@ describe('beside a result', () => {
     expect(r.toJSON()).toBeNull();
   });
 
-  it('reads nothing before it is enabled', async () => {
-    await show({ enabled: false });
-    expect(h.getQaRunVideo).not.toHaveBeenCalled();
+  it('opens the player from the start when a link names the video', async () => {
+    h.getQaRunVideo.mockImplementation(async (_: string, id: string) => video(id));
+    await show({ openAt: { runId: 'r1', caseId: null } });
+    expect(all('qa-video-dialog')).toHaveLength(1);
+    await press('qa-video-close');
+    expect(all('qa-video-dialog')).toHaveLength(0);
   });
 
   it('labels two tries, and links each case to the videos that show it', async () => {

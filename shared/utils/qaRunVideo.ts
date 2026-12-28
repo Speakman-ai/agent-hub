@@ -243,14 +243,6 @@ export function qaRunVideoTries(
   ];
 }
 
-/** How a QA verdict looks beside the player. */
-export const QA_VERDICT_TONE = {
-  pass: 'ok',
-  fail: 'bad',
-  needs_change: 'bad',
-  blocked: 'warn',
-} as const;
-
 /** A case beside the player. Its result is QA's, not something the video says. */
 export interface QaRunVideoCaseItem {
   caseId: string;

@@ -317,7 +317,7 @@ function LoadMore({
       className="mx-auto inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs text-gray-400 hover:bg-gray-800 hover:text-gray-200"
     >
       {busy ? <Loader2 size={12} className="animate-spin" aria-hidden /> : null}
-      Older results
+      {TEXT.older}
     </button>
   );
 }

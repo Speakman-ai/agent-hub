@@ -3,7 +3,7 @@
  * cases, and the full screen dialog around the player. Same behavior and words
  * as web's `QaRunVideo`; the rules are in `@shared/utils/qaRunVideo`.
  */
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQaRunVideoEntries, type QaRunVideoSource } from '@shared/hooks/useQaRunVideoEntries';
@@ -19,7 +19,7 @@ import {
   type QaRunVideoTry,
 } from '@shared/utils/qaRunVideo';
 import { useApp } from '../context/AppContext';
-import { useAppActive } from '../hooks/useAppActive';
+import { useEventsMissed } from '../hooks/useEventsMissed';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
 import { allowRotation } from '../utils/screenOrientation';
@@ -28,27 +28,21 @@ import QaRunVideoPlayer from './QaRunVideoPlayer';
 
 /** Reads videos from the Hub, again when the app or its connection comes back. */
 function useVideoSource(): QaRunVideoSource {
-  const { subscribeQaUpdates, connected } = useApp();
-  const live = useAppActive() && !!connected;
-  const wasLive = useRef(live);
-  const [listeners] = useState(() => new Set<() => void>());
-  useEffect(() => {
-    if (live && !wasLive.current) for (const onMissed of [...listeners]) onMissed();
-    wasLive.current = live;
-  }, [live, listeners]);
+  const { subscribeQaUpdates } = useApp();
+  const subscribeMissed = useEventsMissed();
   return useMemo(
     () => ({
       read: (projectId, runId) => api.getQaRunVideo(projectId, runId),
       subscribe: (onEvent, onMissed) => {
         const off = subscribeQaUpdates?.(onEvent);
-        listeners.add(onMissed);
+        const offMissed = subscribeMissed(onMissed);
         return () => {
           off?.();
-          listeners.delete(onMissed);
+          offMissed();
         };
       },
     }),
-    [subscribeQaUpdates, listeners],
+    [subscribeQaUpdates, subscribeMissed],
   );
 }
 
@@ -66,30 +60,28 @@ export function useQaRunVideos({
   tries,
   title,
   casesOf,
-  finished = true,
-  enabled = true,
+  openAt = null,
 }: {
   projectId: string | null;
   tries: QaRunVideoTry[];
   title: string;
   /** The cases to list with a run's video, with their results. */
   casesOf: (runId: string) => QaRunVideoCaseItem[];
-  finished?: boolean;
-  /** Nothing is read before this is true. */
-  enabled?: boolean;
+  /** Open the player from the start. */
+  openAt?: { runId: string; caseId: string | null } | null;
 }): QaRunVideos {
-  const [open, setOpen] = useState<{ runId: string; caseId: string | null } | null>(null);
+  const [open, setOpen] = useState(openAt);
   const { entries, reload } = useQaRunVideoEntries(
     useVideoSource(),
     projectId,
     tries.map((t) => t.runId),
-    enabled || open !== null,
+    true,
   );
 
   const controls = tries.flatMap((shown) => {
     const { runId } = shown;
     const entry = entries[runId];
-    const status = entry && 'video' in entry ? qaRunVideoStatus(entry.video, finished) : null;
+    const status = entry && 'video' in entry ? qaRunVideoStatus(entry.video, true) : null;
     if (!status) return [];
     const text = qaRunVideoTryText(status.text, shown);
     if (status.kind === 'watch') {
@@ -148,7 +140,6 @@ export function useQaRunVideos({
         tries={tries}
         entry={entries[open.runId]}
         cases={casesOf(open.runId)}
-        finished={finished}
         at={open}
         onTry={(runId) => setOpen({ runId, caseId: null })}
         reload={reload}
@@ -187,7 +178,6 @@ function QaRunVideoDialog({
   tries,
   entry,
   cases,
-  finished,
   at,
   onTry,
   reload,
@@ -197,14 +187,13 @@ function QaRunVideoDialog({
   tries: QaRunVideoTry[];
   entry: QaRunVideoEntry | undefined;
   cases: QaRunVideoCaseItem[];
-  finished: boolean;
   at: { runId: string; caseId: string | null };
   onTry: (runId: string) => void;
   reload: (runId: string) => Promise<QaRunVideo>;
   onClose: () => void;
 }) {
   useEffect(allowRotation, []);
-  const shown = qaRunVideoScreen(entry, finished);
+  const shown = qaRunVideoScreen(entry, true);
   return (
     <Modal
       visible

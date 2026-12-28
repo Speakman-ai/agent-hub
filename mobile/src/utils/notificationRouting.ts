@@ -9,14 +9,22 @@
  * @typedef {{ kind: 'hubChat', channelId: string }} HubChatRoute
  * @typedef {{ kind: 'deployments', projectId: string }} DeploymentsRoute
  * @typedef {{ kind: 'finalizeSettings', projectId: string }} FinalizeSettingsRoute
+ * @typedef {{ kind: 'qa', projectId: string, link: QaLinkTarget | null }} QaRoute
  * @typedef {{ kind: 'reminders' }} RemindersRoute
  * @typedef {{ kind: 'runningEnvironments' }} RunningEnvironmentsRoute
  * @typedef {{ kind: 'serverAgent' }} ServerAgentRoute
  * @typedef {{ kind: 'channel', channelId: string, messageId: string | null }} ChannelRoute
- * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
+ * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | QaRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
  */
 import { RUNNING_ENVIRONMENTS_TAB } from '../../../shared/utils/runningEnvironments';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
+
+/** What a `/projects/<id>/qa?plan=&run=&case=` link names, for the QA screen to open. */
+export interface QaLinkTarget {
+  planId: string;
+  runId: string | null;
+  caseId: string | null;
+}
 /**
  * @param {Record<string, unknown> | null | undefined} data
  * @returns {string | null}
@@ -155,11 +163,21 @@ export function routeNotificationTap(data: any, ctx: any = {}) {
     }
     case 'environment_cleanup':
       return { kind: 'runningEnvironments' as const };
-    case 'qa_attention': {
-      const projectId = typeof data.projectId === 'string' ? data.projectId : null;
-      return projectId && data.page === 'finalize_settings'
-        ? { kind: 'finalizeSettings' as const, projectId }
-        : null;
+    // An inbox row goes by its category, a push by the type of what happened.
+    case 'qa_attention':
+    case 'qa_health':
+    case 'qa_turn_on_result': {
+      const projectId = linkSegment(data.projectId);
+      if (!projectId) return null;
+      if (data.page === 'finalize_settings')
+        return { kind: 'finalizeSettings' as const, projectId };
+      const planId = linkSegment(data.planId);
+      // Only hand-written plans sent these. The QA screen says what became of them.
+      return {
+        kind: 'qa' as const,
+        projectId,
+        link: planId ? { planId, runId: linkSegment(data.runId), caseId: null } : null,
+      };
     }
     case 'deploy_outcome': {
       const projectId = typeof data.projectId === 'string' ? data.projectId : null;
@@ -197,6 +215,17 @@ function linkSegment(v: string | null | undefined): string | null {
   return s || null;
 }
 
+/**
+ * What a link in a pull request of `projectId` names on that project's QA
+ * screen, or null for any other link. The address of the Hub in front does not
+ * count: it can be another one than this phone uses.
+ */
+export function qaLinkInProject(href: string, projectId: string): QaLinkTarget | null {
+  const path = /^(?:https?:\/\/[^?#]*?)?(\/projects\/[^/?#]+\/qa\?[^#]*)/.exec(href)?.[1];
+  const route = path ? routeFromWebLink(path) : null;
+  return route?.kind === 'qa' && route.projectId === projectId ? route.link : null;
+}
+
 function linkPositiveInt(v: string | null | undefined): number | null {
   const n = Number.parseInt(String(v ?? ''), 10);
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -207,7 +236,8 @@ function linkPositiveInt(v: string | null | undefined): number | null {
  * the web hash grammar (`#/pulls/<project>?pr=3`, `#/support/<project>?ticket=t`,
  * `#/deployments/<project>`, `#/kanban:<project>?card=c`, `#/infra:<project>`,
  * `#/hub/chat?channel=c`) and the shareable path form
- * (`/projects/<project>/board?card=c`, `/projects/<project>/pulls/3`). Returns
+ * (`/projects/<project>/board?card=c`, `/projects/<project>/pulls/3`,
+ * `/projects/<project>/qa?plan=p&run=r`). Returns
  * null for anything with no mobile screen, so the caller falls back to the
  * category and data payload.
  */
@@ -270,6 +300,16 @@ export function routeFromWebLink(link: unknown) {
       return projectId
         ? { kind: 'support' as const, projectId, ticketId: linkSegment(params.get('ticket')) }
         : null;
+    case 'qa': {
+      if (!projectId) return null;
+      const planId = linkSegment(params.get('plan'));
+      const runId = linkSegment(params.get('run'));
+      return {
+        kind: 'qa' as const,
+        projectId,
+        link: planId ? { planId, runId, caseId: runId && linkSegment(params.get('case')) } : null,
+      };
+    }
     case 'deployments':
       return projectId ? { kind: 'deployments' as const, projectId } : null;
     case 'infra':
@@ -355,6 +395,11 @@ export function notificationRouteToNavigation(route: any) {
       return { screen: 'Hub', params: { tab: 'chat', channelId: route.channelId } };
     case 'deployments':
       return { screen: 'Deployments', params: { projectId: route.projectId } };
+    case 'qa':
+      return {
+        screen: 'Qa',
+        params: { projectId: route.projectId, link: route.link ?? undefined },
+      };
     case 'finalizeSettings':
       return { screen: 'Runners', params: { projectId: route.projectId } };
     case 'runningEnvironments':

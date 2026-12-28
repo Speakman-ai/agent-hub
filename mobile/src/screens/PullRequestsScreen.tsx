@@ -21,6 +21,8 @@ import { SidebarContext } from '../context/SidebarContext';
 import { api } from '../utils/api';
 import ScheduleAutoMergeSheet from '../components/ScheduleAutoMergeSheet';
 import { formatScheduledAutoMerge, deviceTimeZone } from '@shared/utils/autoMergeSchedule';
+import PrDescription from '../components/PrDescription';
+import type { QaLinkTarget } from '../utils/notificationRouting';
 import { colors } from '../theme/colors';
 import {
   relativePrTime,
@@ -324,6 +326,7 @@ export function PrDetail({
   reviewAgentId,
   onOpenReviewSession,
   onOpenChatChannel,
+  onOpenQa,
 }: any) {
   const [reviewBusy, setReviewBusy] = useState(false);
   const requestReview = async () => {
@@ -1013,7 +1016,12 @@ export function PrDetail({
       {pr.body ? (
         <>
           <Text style={styles.sectionHeader}>Description</Text>
-          <Text style={styles.descriptionText}>{pr.body}</Text>
+          <PrDescription
+            body={pr.body}
+            projectId={projectId}
+            onOpenQa={onOpenQa}
+            style={styles.descriptionText}
+          />
         </>
       ) : null}
 
@@ -1541,6 +1549,9 @@ export default function PullRequestsScreen({ route, navigation }: any) {
               }}
               onOpenChatChannel={(channelId: string) =>
                 navigation.navigate('Hub', { tab: 'chat', channelId })
+              }
+              onOpenQa={(link: QaLinkTarget) =>
+                navigation.navigate('Qa', { projectId, project, link })
               }
               spawnedSessionId={sessionSpawnedByPr[selectedNumber] || null}
               onOpenChat={

@@ -1248,6 +1248,31 @@ describe('api PR preview helpers — URL + method + body parity with web client'
   });
 });
 
+it('reads what Finalize QA tested from the project, not from a session', async () => {
+  const paths: string[] = [];
+  const run = async (fn: () => Promise<unknown>) => {
+    mockFetch.mockClear();
+    await fn();
+    paths.push(lastCall()[0].replace('https://example.test/api/projects/p%201/qa/', ''));
+  };
+  await run(() => api.listQaHistory('p 1', { result: 'tested', q: '' }));
+  await run(() => api.listQaHistory('p 1', { result: 'all', q: 'pay', cursor: 'c' }));
+  await run(() => api.getQaHistoryEntry('p 1', 'e/1'));
+  await run(() => api.resolveQaHistoryLink('p 1', { planId: 'pl', runId: null }));
+  await run(() => api.resolveQaHistoryLink('p 1', { planId: 'pl', runId: 'r' }));
+  await run(() => api.getQaRunEvidence('p 1', 'r'));
+  await run(() => api.getQaRunEnvironmentLog('p 1', 'env'));
+  expect(paths).toEqual([
+    'history?result=tested',
+    'history?result=all&q=pay&cursor=c',
+    'history/e%2F1',
+    'history-link?plan=pl',
+    'history-link?plan=pl&run=r',
+    'runs/r/evidence',
+    'run-environments/env/log',
+  ]);
+});
+
 describe('api project rules helpers', () => {
   it('keeps / in a rule name as a path separator and encodes the rest', async () => {
     await api.getProjectRule('p 1', 'style/re act');

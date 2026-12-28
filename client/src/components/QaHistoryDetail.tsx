@@ -4,6 +4,7 @@ import { useQaHistoryDetail } from '@shared/hooks/useQaHistory';
 import {
   QA_HISTORY_TEXT as TEXT,
   qaHistoryFacts,
+  qaHistoryPullText,
   type QaHistoryEntry,
 } from '@shared/utils/qaHistory';
 import { api } from '../utils/api';
@@ -30,7 +31,7 @@ export function QaEntryLinks({
   const session = onOpenSession ? entry.session : null;
   if (!pullRequest && !session) return null;
   const number = pullRequest?.number ?? null;
-  const label = number === null ? 'Pull request' : `Pull request #${number}`;
+  const label = pullRequest && qaHistoryPullText(pullRequest);
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
       {pullRequest && number !== null && onOpenPull ? (
@@ -51,7 +52,7 @@ export function QaEntryLinks({
           onClick={() => onOpenSession?.(session.agentId, session.id)}
         >
           <MessageSquare size={12} aria-hidden />
-          Session
+          {TEXT.session}
         </button>
       ) : null}
     </span>

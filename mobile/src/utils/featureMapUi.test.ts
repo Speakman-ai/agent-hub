@@ -1,22 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { FeatureEntry } from '@shared/utils/featureMap';
-import {
-  featureCasesForSelection,
-  featureMapSaveError,
-  formatFeatureMapError,
-} from './featureMapUi';
-
-const feature = (id: string, extra: Partial<FeatureEntry> = {}): FeatureEntry => ({
-  id,
-  name: id,
-  aliases: [],
-  description: null,
-  route: null,
-  steps: [],
-  proof: [],
-  paths: [],
-  ...extra,
-});
+import { featureMapSaveError, formatFeatureMapError } from './featureMapUi';
 
 describe('featureMapSaveError', () => {
   it('reads line and path from a feature_map_invalid body', () => {
@@ -49,19 +32,5 @@ describe('formatFeatureMapError', () => {
       'Bad (line 3, at features.1)',
     );
     expect(formatFeatureMapError({ message: 'Bad', line: null, path: null })).toBe('Bad');
-  });
-});
-
-describe('featureCasesForSelection', () => {
-  it('keeps feature map order regardless of selection order', () => {
-    const features = [
-      feature('a', { name: 'A', route: '/a', steps: ['Click'], proof: ['Seen'] }),
-      feature('b'),
-      feature('c', { name: 'C' }),
-    ];
-    expect(featureCasesForSelection(features, new Set(['c', 'a']))).toEqual([
-      { title: 'A', steps: '1. Open /a\n2. Click', expected: '- Seen' },
-      { title: 'C', steps: '', expected: '' },
-    ]);
   });
 });

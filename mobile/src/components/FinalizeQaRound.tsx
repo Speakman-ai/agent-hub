@@ -24,6 +24,7 @@ import {
   type FinalizeQaAttemptWire,
   type FinalizeQaCaseView,
   type FinalizeQaProgress,
+  type FinalizeQaRoundResponse,
 } from '@shared/utils/finalizeQaProgress';
 import { qaRunVideoTries } from '@shared/utils/qaRunVideo';
 import { colors } from '../theme/colors';
@@ -32,8 +33,26 @@ import AppIcon from './AppIcon';
 import { RawLogTail } from './FinalizeChecksCard';
 import FinalizeQaBrowserView from './FinalizeQaBrowserView';
 import { useQaRunVideos, type QaRunVideos } from './QaRunVideo';
-import { QaScreenshotGallery } from './QaRunResults';
+import { QaScreenshotGallery } from './QaScreenshotGallery';
 import { QA_TONE_COLOR, QaToneIcon } from './QaTone';
+
+/** Where what QA saw is read from. Must keep its identity between renders. */
+export interface FinalizeQaEvidence {
+  /** Names the source. */
+  key: string;
+  readRound: (qaRunId: string) => Promise<FinalizeQaRoundResponse>;
+  readLog: (environmentId: string) => Promise<{ lines: string[] }>;
+  /** Where under the API base the image is. */
+  screenshotPath: (qaRunId: string, artifactId: string) => string;
+}
+
+const sessionEvidence = (sessionId: string): FinalizeQaEvidence => ({
+  key: sessionId,
+  readRound: (qaRunId) => api.getFinalizeQaRound(sessionId, qaRunId),
+  readLog: (environmentId) => api.getFinalizeQaEnvironmentLog(sessionId, environmentId),
+  screenshotPath: (qaRunId, artifactId) =>
+    `/sessions/${encodeURIComponent(sessionId)}/finalize-qa/${encodeURIComponent(qaRunId)}/screenshots/${encodeURIComponent(artifactId)}`,
+});
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
@@ -74,14 +93,24 @@ export default function FinalizeQaRound({
   progress,
   sessionId,
   projectId = null,
+  evidence: givenEvidence = null,
+  openVideo = null,
 }: {
   progress: FinalizeQaProgress;
-  /** The session being finalized. Without it there is no evidence to open. */
+  /** The session being finalized. Without it nothing can be watched live. */
   sessionId: string | null;
+  /** Instead of reading the evidence through the session, which may be gone. */
+  evidence?: FinalizeQaEvidence | null;
+  /** Open this video from the start. */
+  openVideo?: { runId: string; caseId: string | null } | null;
   /** Without it there are no videos to open. */
   projectId?: string | null;
 }) {
   const view = useMemo(() => finalizeQaRoundView(progress), [progress]);
+  const evidence = useMemo(
+    () => givenEvidence ?? (sessionId ? sessionEvidence(sessionId) : null),
+    [givenEvidence, sessionId],
+  );
   const tries = qaRunVideoTries(progress.outcome?.qaRunId ? progress.outcome : progress);
   const videos = useQaRunVideos({
     projectId,
@@ -89,6 +118,7 @@ export default function FinalizeQaRound({
     tries: progress.active || view.quiet ? [] : tries,
     title: view.title,
     casesOf: (runId) => finalizeQaVideoCases(view.cases, runId, tries.length > 1),
+    openAt: openVideo,
   });
   const [logOpen, setLogOpen] = useState(false);
   const [watching, setWatching] = useState(false);
@@ -141,7 +171,7 @@ export default function FinalizeQaRound({
                 {stage.detail}
               </Text>
             ) : null}
-            {stage.key === 'app' && logEnvironmentId && sessionId ? (
+            {stage.key === 'app' && logEnvironmentId && evidence ? (
               <>
                 <LinkButton
                   icon="document-text-outline"
@@ -154,7 +184,7 @@ export default function FinalizeQaRound({
                 {logOpen ? (
                   <StartLog
                     key={logEnvironmentId}
-                    sessionId={sessionId}
+                    evidence={evidence}
                     environmentId={logEnvironmentId}
                   />
                 ) : null}
@@ -172,7 +202,7 @@ export default function FinalizeQaRound({
             <CaseRow
               key={c.caseId}
               qaCase={c}
-              sessionId={sessionId}
+              evidence={evidence}
               first={i === 0}
               videos={videos}
             />
@@ -220,12 +250,18 @@ function LinkButton({
   );
 }
 
-function StartLog({ sessionId, environmentId }: { sessionId: string; environmentId: string }) {
+function StartLog({
+  evidence,
+  environmentId,
+}: {
+  evidence: FinalizeQaEvidence;
+  environmentId: string;
+}) {
   const [log, setLog] = useState<string[] | { error: string } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    api
-      .getFinalizeQaEnvironmentLog(sessionId, environmentId)
+    evidence
+      .readLog(environmentId)
       .then((res) => {
         if (!cancelled) setLog(res.lines);
       })
@@ -235,7 +271,7 @@ function StartLog({ sessionId, environmentId }: { sessionId: string; environment
     return () => {
       cancelled = true;
     };
-  }, [sessionId, environmentId]);
+  }, [evidence, environmentId]);
   if (!log) return <ActivityIndicator size="small" color={colors.gray400} />;
   if ('error' in log) return <Text style={styles.error}>{log.error}</Text>;
   return <RawLogTail lines={log} empty={FINALIZE_QA_TEXT.emptyLog} />;
@@ -243,12 +279,12 @@ function StartLog({ sessionId, environmentId }: { sessionId: string; environment
 
 function CaseRow({
   qaCase,
-  sessionId,
+  evidence,
   first,
   videos,
 }: {
   qaCase: FinalizeQaCaseView;
-  sessionId: string | null;
+  evidence: FinalizeQaEvidence | null;
   first: boolean;
   videos: QaRunVideos;
 }) {
@@ -286,7 +322,7 @@ function CaseRow({
               <Field label={FINALIZE_QA_TEXT.disputeAnswer} text={qaCase.dispute.answer} />
             </View>
           ) : null}
-          {sessionId ? <Attempts qaCase={qaCase} sessionId={sessionId} /> : null}
+          {evidence ? <Attempts qaCase={qaCase} evidence={evidence} /> : null}
         </View>
       ) : null}
     </View>
@@ -294,7 +330,13 @@ function CaseRow({
 }
 
 /** What QA saw, read when the case is opened and again when a verdict arrives. */
-function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId: string }) {
+function Attempts({
+  qaCase,
+  evidence,
+}: {
+  qaCase: FinalizeQaCaseView;
+  evidence: FinalizeQaEvidence;
+}) {
   const judged = qaCase.attempts.filter((a) => a.verdict !== null);
   const qaRunId = judged[0]?.qaRunId ?? null;
   const [attempts, setAttempts] = useState<FinalizeQaAttemptWire[] | null>(null);
@@ -303,8 +345,8 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
     if (!qaRunId) return undefined;
     let cancelled = false;
     setFailed(false);
-    api
-      .getFinalizeQaRound(sessionId, qaRunId)
+    evidence
+      .readRound(qaRunId)
       .then((res) => {
         if (!cancelled) setAttempts(finalizeQaAttemptsOf(res, qaCase.number));
       })
@@ -314,7 +356,7 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
     return () => {
       cancelled = true;
     };
-  }, [sessionId, qaRunId, qaCase.number, judged.length]);
+  }, [evidence, qaRunId, qaCase.number, judged.length]);
 
   if (!qaRunId) return null;
   if (failed) return <Text style={styles.error}>{FINALIZE_QA_TEXT.evidenceFailed}</Text>;
@@ -331,7 +373,7 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
       key={attempt.qaRunId}
       attempt={attempt}
       heading={finalizeQaAttemptHeading(attempts, i)}
-      sessionId={sessionId}
+      source={evidence}
     />
   ));
 }
@@ -339,20 +381,20 @@ function Attempts({ qaCase, sessionId }: { qaCase: FinalizeQaCaseView; sessionId
 function AttemptDetail({
   attempt,
   heading,
-  sessionId,
+  source,
 }: {
   attempt: FinalizeQaAttemptWire;
   heading: string | null;
-  sessionId: string;
+  source: FinalizeQaEvidence;
 }) {
   const { qaRunId, evidence } = attempt;
   const screenshots = useMemo(
     () =>
       attempt.screenshots.map((shot) => ({
         ...shot,
-        contentPath: `/sessions/${encodeURIComponent(sessionId)}/finalize-qa/${encodeURIComponent(qaRunId)}/screenshots/${encodeURIComponent(shot.id)}`,
+        contentPath: source.screenshotPath(qaRunId, shot.id),
       })),
-    [attempt.screenshots, sessionId, qaRunId],
+    [attempt.screenshots, source, qaRunId],
   );
   return (
     <View style={styles.attempt} testID="finalize-qa-attempt">
@@ -370,7 +412,7 @@ function AttemptDetail({
         text={evidence?.failedRequests.join('\n') ?? ''}
         mono
       />
-      <QaScreenshotGallery sessionId={sessionId} screenshots={screenshots} />
+      <QaScreenshotGallery sessionId={source.key} screenshots={screenshots} />
     </View>
   );
 }

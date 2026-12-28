@@ -47,23 +47,6 @@ export interface QaEnvironmentInput {
   }>;
 }
 
-/** Project-level QA options. */
-export interface QaProjectSettingsWire {
-  projectId: string;
-  /** Minutes a session-requested QA run waits after the session merged. */
-  autoQaDelayMinutes: number;
-}
-
-export const QA_AUTO_DELAY_MAX_MINUTES = 240;
-
-/** Parse the delay field; null when it is not a whole number in range. */
-export function parseQaAutoDelay(raw: string): number | null {
-  const t = raw.trim();
-  if (!/^\d+$/.test(t)) return null;
-  const n = Number(t);
-  return n <= QA_AUTO_DELAY_MAX_MINUTES ? n : null;
-}
-
 /** What the server returns in place of a saved password. */
 export const QA_PASSWORD_MASK = '••••••••';
 
@@ -119,13 +102,15 @@ export function emptyQaAccount(): QaAccountDraft {
   return { key: nextKey(), label: '', username: '', password: '', notes: '' };
 }
 
-export function emptyQaEnvironment(): QaEnvironmentDraft {
-  return { name: '', baseUrl: '', notes: '', accounts: [emptyQaAccount()] };
-}
-
 /** A new entry for the app Finalize QA starts. A project has at most one. */
 export function emptyFinalizeQaEnvironment(): QaEnvironmentDraft {
-  return { ...emptyQaEnvironment(), purpose: 'finalize', name: 'Finalize QA' };
+  return {
+    purpose: 'finalize',
+    name: 'Finalize QA',
+    baseUrl: '',
+    notes: '',
+    accounts: [emptyQaAccount()],
+  };
 }
 
 export function draftFromQaEnvironment(env: QaEnvironmentWire): QaEnvironmentDraft {
@@ -189,34 +174,4 @@ export function qaEnvironmentDraftToInput(d: QaEnvironmentDraft): QaEnvironmentI
         ...(a.main ? { main: true } : {}),
       })),
   };
-}
-
-/** Environments a new plan can target: those with a base URL. */
-export function selectableQaEnvironments(envs: readonly QaEnvironmentWire[]): QaEnvironmentWire[] {
-  return envs.filter((e) => e.baseUrl.trim());
-}
-
-/**
- * The environment a target URL points at, or null for a custom URL. Exact
- * base-URL matches win; otherwise the first environment on the same origin.
- */
-export function matchQaEnvironment(
-  envs: readonly QaEnvironmentWire[],
-  targetUrl: string,
-): QaEnvironmentWire | null {
-  const url = targetUrl.trim();
-  if (!url) return null;
-  const exact = envs.find((e) => e.baseUrl.trim() && e.baseUrl.trim() === url);
-  if (exact) return exact;
-  const origin = originOf(url);
-  if (!origin) return null;
-  return envs.find((e) => e.baseUrl.trim() && originOf(e.baseUrl) === origin) ?? null;
-}
-
-function originOf(url: string): string | null {
-  try {
-    return new URL(url.trim()).origin;
-  } catch {
-    return null;
-  }
 }

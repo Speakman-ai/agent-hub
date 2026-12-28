@@ -31,7 +31,7 @@ const REFRESH_MS = 1_500;
 function useRefresh(
   subscribe: QaHistorySource['subscribe'],
   projectId: string,
-  refresh: () => void,
+  refresh: () => unknown,
 ): void {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -64,10 +64,11 @@ export function useQaHistory(
   const query = useRef(0);
   const refreshes = useRef(0);
 
-  const refresh = useCallback(() => {
+  /** Settles once the answer is in, also when that failed. */
+  const refresh = useCallback((): Promise<void> => {
     const asked = query.current;
     const nth = ++refreshes.current;
-    list(projectId, { result: filter, q: search })
+    return list(projectId, { result: filter, q: search })
       .then((first) => {
         if (asked !== query.current || nth !== refreshes.current) return;
         setPage((before) => (before ? refreshQaHistory(before, first) : first));
@@ -83,7 +84,7 @@ export function useQaHistory(
     setPage(null);
     setFailed(false);
     setLoadingMore(false);
-    refresh();
+    void refresh();
     return () => {
       query.current += 1;
     };
@@ -125,9 +126,10 @@ export function useQaHistoryDetail(
   const [problem, setProblem] = useState<'missing' | 'failed' | null>(null);
   const latest = useRef(0);
 
-  const refresh = useCallback(() => {
+  /** Settles once the answer is in, also when that failed. */
+  const refresh = useCallback((): Promise<void> => {
     const nth = ++latest.current;
-    detail(projectId, entryId)
+    return detail(projectId, entryId)
       .then((next) => {
         if (nth !== latest.current) return;
         setData(next);
@@ -141,7 +143,7 @@ export function useQaHistoryDetail(
   useEffect(() => {
     setData(null);
     setProblem(null);
-    refresh();
+    void refresh();
     return () => {
       latest.current += 1;
     };

@@ -131,3 +131,24 @@ describe('Set up QA from the chat', () => {
     expect(active()).toEqual(['docs', 'docs-1']);
   });
 });
+
+describe('a tapped notification', () => {
+  it.each([
+    [{ page: 'finalize_settings' }, 'Runners', { projectId: 'p1' }],
+    [
+      { planId: 'pl', runId: 'r' },
+      'Qa',
+      { projectId: 'p1', link: { planId: 'pl', runId: 'r', caseId: null } },
+    ],
+  ])('about QA opens its screen: %j', (data, screen, params) => {
+    const navigate = vi.fn();
+    live.registerNavigator(navigate);
+    act(() => {
+      live.openInboxNotification({
+        ...{ id: 'n1', category: 'qa_attention', projectId: 'p1', route: null, readAt: 'x' },
+        ...{ title: '', body: '', data },
+      });
+    });
+    expect(navigate).toHaveBeenCalledWith(screen, params);
+  });
+});

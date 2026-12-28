@@ -61,6 +61,8 @@ import {
   Lightbulb,
   ArrowLeft,
   List,
+  Search,
+  Film,
 } from 'lucide-react-native';
 /** @type {Record<string, React.ComponentType<{ size?: number, color?: string, strokeWidth?: number, style?: object }>>} */
 export const APP_LUCIDE_ICONS: Record<string, any> = {
@@ -76,6 +78,8 @@ export const APP_LUCIDE_ICONS: Record<string, any> = {
   'git-branch-outline': GitBranch,
   flash: Zap,
   videocam: Video,
+  'film-outline': Film,
+  search: Search,
   'document-outline': FileText,
   'document-text-outline': FileText,
   'close-circle': XCircle,

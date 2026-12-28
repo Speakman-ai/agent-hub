@@ -2,11 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   draftFromQaEnvironment,
   emptyQaAccount,
-  emptyQaEnvironment,
+  emptyFinalizeQaEnvironment,
   mainQaAccount,
-  matchQaEnvironment,
-  parseQaAutoDelay,
-  selectableQaEnvironments,
   QA_PASSWORD_MASK,
   qaEnvironmentDraftToInput,
   validateQaEnvironmentDraft,
@@ -63,7 +60,7 @@ describe('qaEnvironmentDraftToInput', () => {
   });
 
   it('drops blank unsaved account rows', () => {
-    const d = emptyQaEnvironment();
+    const d = emptyFinalizeQaEnvironment();
     d.name = 'Dev';
     d.accounts.push(emptyQaAccount());
     expect(qaEnvironmentDraftToInput(d).accounts).toEqual([]);
@@ -72,7 +69,8 @@ describe('qaEnvironmentDraftToInput', () => {
 
 describe('validateQaEnvironmentDraft', () => {
   it('requires a name, a valid URL, and labels on filled accounts', () => {
-    const d = emptyQaEnvironment();
+    const d = emptyFinalizeQaEnvironment();
+    d.name = ' ';
     expect(validateQaEnvironmentDraft(d)).toMatch(/Name/);
     d.name = 'Dev';
     d.baseUrl = 'staging.example.com';
@@ -82,42 +80,6 @@ describe('validateQaEnvironmentDraft', () => {
     expect(validateQaEnvironmentDraft(d)).toMatch(/Account 1 needs a label/);
     d.accounts[0].label = 'Admin';
     expect(validateQaEnvironmentDraft(d)).toBeNull();
-  });
-});
-
-describe('matchQaEnvironment', () => {
-  const env = (id: string, baseUrl: string) => ({ ...saved, id, name: id, baseUrl });
-  const envs = [
-    env('none', ''),
-    env('staging', 'https://staging.example.com/app'),
-    env('prod', 'https://example.com'),
-  ];
-
-  it('offers only environments with a base URL', () => {
-    expect(selectableQaEnvironments(envs).map((e) => e.id)).toEqual(['staging', 'prod']);
-  });
-
-  it('matches an exact base URL, then the same origin', () => {
-    expect(matchQaEnvironment(envs, 'https://staging.example.com/app')?.id).toBe('staging');
-    expect(matchQaEnvironment(envs, 'https://staging.example.com/login')?.id).toBe('staging');
-    expect(matchQaEnvironment(envs, 'https://example.com/x')?.id).toBe('prod');
-  });
-
-  it('returns null for a custom or invalid URL', () => {
-    expect(matchQaEnvironment(envs, 'https://other.example.com')).toBeNull();
-    expect(matchQaEnvironment(envs, 'nope')).toBeNull();
-    expect(matchQaEnvironment(envs, '')).toBeNull();
-  });
-});
-
-describe('parseQaAutoDelay', () => {
-  it('accepts whole minutes in range', () => {
-    expect(parseQaAutoDelay(' 15 ')).toBe(15);
-    expect(parseQaAutoDelay('0')).toBe(0);
-    expect(parseQaAutoDelay('240')).toBe(240);
-  });
-  it('rejects anything else', () => {
-    for (const raw of ['', '-1', '1.5', 'abc', '241']) expect(parseQaAutoDelay(raw)).toBeNull();
   });
 });
 

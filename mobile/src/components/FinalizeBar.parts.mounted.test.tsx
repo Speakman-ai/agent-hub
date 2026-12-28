@@ -41,7 +41,6 @@ vi.mock('../utils/api', () => ({
 vi.mock('./AppIcon', () => ({ default: () => null }));
 vi.mock('./SessionSummarySheet', () => ({ default: () => null }));
 vi.mock('./DiscardChangesButton', () => ({ default: () => null }));
-vi.mock('./SessionQaControl', () => ({ default: () => null }));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({ dismissChangesReady: vi.fn() }) }));
 vi.mock('@react-navigation/native', () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 

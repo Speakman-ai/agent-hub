@@ -43,7 +43,6 @@ import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
 import { desktopRunFinalizeBlock } from '@shared/utils/desktopRunSession';
 import { desktopRunControlBlock } from '@shared/utils/desktopRunModes';
 import DiscardChangesButton from './DiscardChangesButton';
-import SessionQaControl from './SessionQaControl';
 import { useNavigation } from '@react-navigation/native';
 import { finalizeReviewEngineOffer } from '@shared/utils/finalizePhaseDetail';
 import { FinalizeEngineChoice } from './FinalizeReviewEngine';
@@ -385,19 +384,6 @@ export default function FinalizeBar({
                 />
               ) : null}
             </>
-          ) : null}
-          {/* Not gated on Consult: a shipped session flips to Consult,
-                which is when the post-merge button is needed. */}
-          {sessionId &&
-          !workflowProject &&
-          mode !== 'qa' &&
-          Number(session?.use_worktree ?? 1) !== 0 ? (
-            <SessionQaControl
-              sessionId={sessionId}
-              sessionState={session?.state ?? null}
-              onOpenPlan={(planId) => navigation.navigate('Qa', { projectId, project, planId })}
-              onError={reportError}
-            />
           ) : null}
         </>
       ) : null}
