@@ -136,6 +136,7 @@ import {
   type ReviewerReadMode,
   type ReviewerToolStats,
 } from './reviewer-read-access.js';
+import { isolateCheckoutHome } from '../child-env.js';
 
 /** Wall-clock cap on a single reviewer turn (ms). */
 export const REVIEWER_TURN_TIMEOUT_MS_DEFAULT = 10 * 60 * 1000;
@@ -1658,7 +1659,8 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
       let cancelled = false;
 
       const stdinSetting: 'ignore' | 'pipe' = plan.stdinPrompt !== null ? 'pipe' : 'ignore';
-      const baseEnv = plan.extraEnv ? { ...args.spawnEnv, ...plan.extraEnv } : args.spawnEnv;
+      const baseEnv: NodeJS.ProcessEnv = { ...args.spawnEnv, ...plan.extraEnv };
+      isolateCheckoutHome(baseEnv, args.cwd, args.sessionId);
       // Guarded mode turns the CLI's own sandbox off, so it only ever runs
       // under the Landlock launcher, where the kernel keeps the worktree
       // read-only.

@@ -22,6 +22,7 @@ import {
   type ExecJobStepOptions,
   type JobContainerOptions,
 } from './runner-exec-args.js';
+import { withoutHubSettings } from '../child-env.js';
 
 // Re-export the shared pure builders/env/constants so existing importers
 // (job-runner, tests) keep their `./job-container.js` import path unchanged.
@@ -148,15 +149,15 @@ export function createJobScopedSpawnStep(options: {
    * `finalizeRunnerEnv` always sets), WITHOUT folding the Hub's `process.env`.
    * Deploy jobs set this so arbitrary `deploy.yaml` commands never see the Hub
    * server's own environment (its app/API keys, infra creds). Finalize gate
-   * jobs leave it unset: folding `process.env` gives the trusted gate the host
-   * toolchain env it relies on. Default false (legacy behaviour preserved).
+   * jobs leave it unset: folding `process.env`, without the Hub's own settings,
+   * gives the trusted gate the host toolchain env it relies on. Default false (legacy behaviour preserved).
    */
   baseEnvOnly?: boolean;
 }): SpawnStepFn {
   return ({ step, env }: SpawnStepArgs): SpawnedStep => {
     const stepEnv = options.baseEnvOnly
       ? finalizeRunnerEnv({ ...options.baseEnv, ...env })
-      : finalizeRunnerEnv(process.env, { ...options.baseEnv, ...env });
+      : finalizeRunnerEnv(withoutHubSettings(), { ...options.baseEnv, ...env });
     return execJobStep({
       containerName: options.containerName,
       run: step.run,

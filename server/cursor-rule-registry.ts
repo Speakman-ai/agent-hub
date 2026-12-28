@@ -35,7 +35,7 @@ const MANIFEST_BASENAME = 'cursor-session-rules.log';
 
 /**
  * Resolve the manifest path from `AGENT_HUB_DATA_DIR` (which `config.ts` also
- * uses and exports into every spawn env), falling back to the same
+ * uses), falling back to the same
  * `~/.agent-hub/data` default so writes and the startup sweep agree.
  */
 function manifestPath(): string {

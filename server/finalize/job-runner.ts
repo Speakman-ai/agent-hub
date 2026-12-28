@@ -5,6 +5,7 @@
  * containers (or host bash for `runs-on: host`) and schedules shards
  * with a bounded parallelism pool. DinD is the only container runner mode.
  */
+import { withoutInheritedHubSettings } from '../child-env.js';
 import {
   cleanupJunitDir,
   collectJunitFiles,
@@ -472,7 +473,8 @@ function resolveMergedEnv(
 ): Record<string, string> {
   const merged: Record<string, string> = {};
   if (baseEnv) {
-    for (const [key, value] of Object.entries(baseEnv)) {
+    // Checks run a branch's code: it does not get the fleet token or the buckets.
+    for (const [key, value] of Object.entries(withoutInheritedHubSettings(baseEnv))) {
       if (value !== undefined) merged[key] = value;
     }
   }

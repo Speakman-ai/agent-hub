@@ -40,6 +40,7 @@ import {
   AutoScalingClient,
   TerminateInstanceInAutoScalingGroupCommand,
 } from '@aws-sdk/client-auto-scaling';
+import { assertLiveHub } from '../second-hub.js';
 
 export interface IdleReaperConfig {
   enabled: boolean;
@@ -147,6 +148,7 @@ function stateFor(cluster: string): ClusterState {
 }
 
 function getClients(region?: string): ReaperClients {
+  assertLiveHub('The runner fleet');
   if (!clients) {
     const opts = region ? { region } : {};
     clients = { ecs: new ECSClient(opts), autoscaling: new AutoScalingClient(opts) };

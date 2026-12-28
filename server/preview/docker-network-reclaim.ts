@@ -26,7 +26,7 @@
  * Hub that does not sweep Docker (`resolveDockerSweeps`).
  */
 
-import { secondaryHubReason } from '../docker-availability.js';
+import { secondaryHubReason } from '../second-hub.js';
 import {
   COMPOSE_PROJECT_LABEL,
   SESSION_LABEL,

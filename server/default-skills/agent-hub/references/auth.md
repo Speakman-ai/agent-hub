@@ -53,7 +53,7 @@ source-time freeze. Resolution order:
    rotation reaches every new background-agent/multi-agent/
    slack/design-chat process without a server restart).
 2. **Per-session spawn-creds file** at
-   `$AGENT_HUB_DATA_DIR/spawn-creds/$AGENT_HUB_SESSION_ID.token`
+   `$AGENT_HUB_SPAWN_CREDS_DIR/$AGENT_HUB_SESSION_ID.token`
    (mode `0600`, dir `0700`). Written by `/api/auth/setup` for every
    session updated within the last 24h so long-running chat sessions
    whose env was frozen pre-setup can recover without restarting. See

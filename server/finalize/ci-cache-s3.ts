@@ -16,6 +16,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { CacheStore } from './ci-cache.js';
+import { assertLiveHub } from '../second-hub.js';
 
 /**
  * Upper bound on a restore-keys listing (1,000 keys per page). S3 lists keys by
@@ -47,6 +48,7 @@ export class S3CacheStore implements CacheStore {
   constructor(opts: S3CacheStoreOptions) {
     this.bucket = opts.bucket;
     this.ttl = opts.presignTtlSeconds ?? 3600;
+    if (!opts.client) assertLiveHub('The check cache bucket');
     this.client = opts.client ?? new S3Client(opts.region ? { region: opts.region } : {});
     // Presigning gets its own client so its checksum mode is guaranteed. Since
     // SDK 3.729 the default (WHEN_SUPPORTED) signs a CRC32 of the body into a

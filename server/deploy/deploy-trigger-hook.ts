@@ -44,6 +44,7 @@ import {
   type DeployTriggerEvent,
 } from './deployment-trigger-store.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
+import { secondaryHubReason } from '../second-hub.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -160,6 +161,8 @@ export function maybeRunDeployTriggers(
   updatedRefs: string[],
   deps: DeployTriggerHookDeps,
 ): Promise<void> {
+  // A merge in a second Hub must not ship anything.
+  if (secondaryHubReason()) return Promise.resolve();
   const findMatching = deps.findMatchingTriggers ?? defaultFindMatchingTriggers;
 
   // Cheap indexed pre-check: map each matched environment to the branch that

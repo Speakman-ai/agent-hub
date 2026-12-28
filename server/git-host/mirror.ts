@@ -32,6 +32,7 @@ import { resolveOwnerWithRepoAccess } from '../repo-aware-token.js';
 import { getInstallationTokenForOwner } from '../github-app.js';
 import type { GitHubAppConfig } from '../types.js';
 import { gitHostRepoPath, hostedRepoDefaultBranch, hostedRepoExists } from './repo-store.js';
+import { secondaryHubReason } from '../second-hub.js';
 
 const execFileP = promisify(execFile);
 
@@ -191,6 +192,8 @@ export function mirrorPolicy(project: Project): {
 } {
   return {
     enabled:
+      // A second Hub would push its copy over the live Hub's mirror.
+      !secondaryHubReason() &&
       project.gitHost === 'agenthub' &&
       project.gitMirror?.enabled !== false &&
       Boolean(project.repoUrl),

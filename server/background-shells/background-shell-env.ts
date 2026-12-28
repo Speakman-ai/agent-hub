@@ -1,3 +1,4 @@
+import { isolateCheckoutHome } from '../child-env.js';
 import config, { buildSpawnEnv, resolveAgentHubApiBaseForSpawn } from '../config.js';
 import { mergeProjectAwsSpawnEnv, projectHasAwsSsoProfiles } from '../project-aws-spawn.js';
 import type { Project, SessionRow } from '../types.js';
@@ -11,6 +12,7 @@ export function buildBackgroundShellEnv(
     userId: session.owner_user_id ?? null,
     sessionId: session.id,
   });
+  if (session.worktree_path) isolateCheckoutHome(env, session.worktree_path, session.id);
   env.AGENT_HUB_SESSION_ID = session.id;
   env.AGENT_HUB_URL = resolveAgentHubApiBaseForSpawn(config);
   delete env.PROJECT_ID;

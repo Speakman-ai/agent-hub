@@ -1,3 +1,4 @@
+import './second-hub-boot.js';
 import { installLogCapture, setLogBroadcast } from './server-log.js';
 installLogCapture(); // Must be first — captures all subsequent console output
 import { editQueuedMessage, type QueueEditRefusal } from './queue-item-edit.js';
@@ -720,7 +721,7 @@ import {
   parseNonNegativeIntEnv,
 } from './preview/preview-runtime-primitives.js';
 import { hubInstanceId } from './hub-instance-id.js';
-import { openOrgDatabases } from './org-databases.js';
+import { markLiveOrgDataDirs, openOrgDatabases } from './org-databases.js';
 import { QA_HEALTH_ALERTS_CRON, createQaHealthAlerts } from './qa-health-alerts.js';
 import {
   ENVIRONMENT_CLEANUP_ALERTS_CRON,
@@ -735,7 +736,7 @@ import {
 } from './finalize/finalize-reaper.js';
 import {
   reapFinalizeSourceCheckouts,
-  selectRetainedFinalizeSourceIds,
+  retainedFinalizeSourceIdsOfAllOrgs,
 } from './finalize/session-source.js';
 import { runStuckRunReaper, STUCK_RUN_REAPER_CRON } from './finalize/stuck-run-reaper.js';
 import { runRunnerJobLogReaper, resolveReaperCron } from './finalize/runner-job-log-reaper.js';
@@ -782,7 +783,11 @@ import {
 } from './infra/health-event-recovery.js';
 import { wrapCronTick, defaultTickOptions, estimateIntervalSeconds } from './cron-tick.js';
 import { resolveDockerAvailability, resolveDockerSweeps } from './docker-availability.js';
-import cron from 'node-cron';
+import { describeHubRole, runHubJob, scheduleHubJob } from './hub-jobs.js';
+import { markLiveHubDataDir } from './hub-data-owner.js';
+import { secondaryHubReason } from './second-hub.js';
+import { droppedLiveHubSettings } from './second-hub-boot.js';
+import { configureWorkspaceOwnership } from './workspace-ownership.js';
 
 import {
   initAutonomous,
@@ -906,6 +911,10 @@ execAsync('gh api user --jq ".login"')
 let _activeDataDir: string = config.dataDir;
 
 initOrgsDb();
+if (!process.env.AGENT_HUB_TEST_MODE && !secondaryHubReason()) {
+  markLiveHubDataDir(config.dataDir);
+  markLiveOrgDataDirs();
+}
 // Every turn parked on an approval died with the previous process; nothing
 // can act on those answers any more.
 try {
@@ -1064,7 +1073,9 @@ try {
     .map((p) => resolveProjectSkillsDir(p))
     .filter((d) => !!d);
   // TODO(skill-gateway): remove after one release once no active sessions rely on the native Skill tool.
-  syncSkillsToClaude([resolveGlobalSkillsDir(), ...projectSkillDirs]);
+  runHubJob('claude-skill-sync', () =>
+    syncSkillsToClaude([resolveGlobalSkillsDir(), ...projectSkillDirs]),
+  );
 } catch (err) {
   console.warn('[skills] Startup sync failed:', (err as Error).message);
 }
@@ -1691,7 +1702,8 @@ const prEnvironments = createOrgScopedPrEnvironmentService({
 // project's open PRs (new PRs, pushes, reopens) and re-read every unsettled
 // environment's PR (merges, closes).
 // Hub-hosted PRs are event-driven; for them this is a cheap safety net.
-cron.schedule(
+scheduleHubJob(
+  'pr-environment-catch-up',
   '*/5 * * * *',
   () => {
     void prEnvironments.catchUp().catch((err: unknown) => {
@@ -1702,11 +1714,13 @@ cron.schedule(
   },
   { name: 'pr-environment-catch-up', noOverlap: true },
 );
-void prEnvironments.catchUp().catch((err: unknown) => {
-  console.warn(
-    `[pr-env] startup catch-up failed: ${err instanceof Error ? err.message : String(err)}`,
-  );
-});
+void runHubJob('pr-environment-catch-up', () =>
+  prEnvironments.catchUp().catch((err: unknown) => {
+    console.warn(
+      `[pr-env] startup catch-up failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }),
+);
 // Work a runtime could not do while absent (queued builds, unconfirmed
 // teardowns, a restart mid-teardown) is caught up once one registers.
 onPrEnvironmentRuntimeRegistered(() => {
@@ -1721,7 +1735,7 @@ onPrEnvironmentRuntimeRegistered(() => {
 // Compose stacks on the runner fleet (or DinD on this host). Registering
 // triggers the catch-up above, which re-attaches environments from before a
 // restart.
-registerPrEnvironmentRuntime();
+runHubJob('pr-environment-runtime', () => registerPrEnvironmentRuntime());
 
 /**
  * Sync a native PR's environment with the PR's current state (open + head
@@ -1865,7 +1879,8 @@ ensureDesignsRoot(getDesignsRoot());
 // project directories, where a lingering always-apply file would otherwise
 // steer later unrelated Cursor sessions.
 try {
-  const sweptCursorRules = sweepOrphanedCursorRuleFiles();
+  const sweptCursorRules =
+    runHubJob('cursor-rule-sweep', () => sweepOrphanedCursorRuleFiles()) ?? 0;
   if (sweptCursorRules > 0) {
     console.log(`[startup] Swept ${sweptCursorRules} orphaned Cursor session rule file(s).`);
   }
@@ -1987,7 +2002,7 @@ app.use(
 );
 // Queue-depth autoscaler: scales the agent ECS service to run jobs concurrently
 // (and back to zero when idle). No-op unless FINALIZE_FLEET_ECS_* are configured.
-startFleetScaler();
+runHubJob('fleet-scaler', () => startFleetScaler());
 
 app.use(authMiddleware);
 // Another person's desktop machine is never named in a response.
@@ -2121,6 +2136,11 @@ const previewComposeRunDocker =
 const sessionDockerOwnership = createSessionDockerOwnership({
   orgs: openOrgDatabases,
   hubId: hubInstanceId,
+});
+configureWorkspaceOwnership({
+  hubId: hubInstanceId,
+  ownsSession: sessionDockerOwnership.owns,
+  ownsRun: (runId) => lookupFinalizeRunState(runId, openOrgDatabases()) === 'ended',
 });
 // Env overrides for the preview reaper's page-cache backstop. Both parse to a
 // non-negative integer or undefined (fall back to the runtime defaults: 1800s
@@ -2648,7 +2668,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
     console.warn(`[reapers] ${dockerSweeps.reason}; skipping the docker sweeps`);
   }
 
-  cron.schedule(
+  scheduleHubJob(
+    'preview-reaper',
     PREVIEW_REAPER_CRON,
     () => {
       void devServerRuntime.reap(Date.now()).catch((err: unknown) => {
@@ -2671,7 +2692,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // there is nothing to reap and the daemon probe would only spam.
   // See server/finalize/finalize-reaper.ts.
   if (dockerSweeps.enabled) {
-    cron.schedule(
+    scheduleHubJob(
+      'finalize-reaper',
       FINALIZE_REAPER_CRON,
       () => {
         void runFinalizeReaper({
@@ -2697,10 +2719,15 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
       getStartCount: (composeProject) => devServerRuntime.getPreviewStartCount(composeProject),
       diskUsedPercent: () => readDockerDiskUsedPercent(runDockerCommand),
     });
-    void sweepDockerLeftovers();
-    cron.schedule(FINALIZE_REAPER_CRON, () => void sweepDockerLeftovers(), {
-      name: 'compose-stack-reaper',
-    });
+    void runHubJob('docker-leftover-sweep', () => sweepDockerLeftovers());
+    scheduleHubJob(
+      'docker-leftover-sweep',
+      FINALIZE_REAPER_CRON,
+      () => void sweepDockerLeftovers(),
+      {
+        name: 'compose-stack-reaper',
+      },
+    );
   }
 
   // Staging checkouts for sessions whose worktree lives in their own env. Kept
@@ -2709,11 +2736,12 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // holds the only copy of the commits it validated, so it must survive until
   // the push lands. Local deploys share the root (keyed by deployment id), so
   // live deployments are retained too. Not docker-gated: staging is plain git.
-  cron.schedule(
+  scheduleHubJob(
+    'finalize-source-reaper',
     FINALIZE_REAPER_CRON,
     () => {
       void reapFinalizeSourceCheckouts({
-        retainRunIds: () => selectRetainedFinalizeSourceIds(getDb()),
+        retainRunIds: () => retainedFinalizeSourceIdsOfAllOrgs(openOrgDatabases()),
       }).catch((err) => {
         console.warn('[finalize-source] reap tick failed:', (err as Error).message);
       });
@@ -2723,7 +2751,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
 
   // QA environments nobody is waiting on: run ended, deadline passed, runner
   // lost, or teardown not confirmed yet.
-  cron.schedule(
+  scheduleHubJob(
+    'finalize-qa-environments',
     FINALIZE_REAPER_CRON,
     () => {
       void reconcileFinalizeQaEnvironments().catch((err) => {
@@ -2736,7 +2765,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // Runs parked at ready_to_push under a level that pushes: retry a push a
   // missed event left behind, restart Finalize when the base moved under it,
   // and say why a run is still waiting. See finalize/automation-runner.ts.
-  cron.schedule(
+  scheduleHubJob(
+    'finalize-parked-run-sweep',
     FINALIZE_REAPER_CRON,
     () => {
       void sweepParkedFinalizeRuns().catch((err: unknown) => {
@@ -2755,7 +2785,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // steps skipped, terminal broadcast) and re-triggers a fresh, non-destructive
   // run via the boot-retrigger path (its crash-loop cap bounds reap→retrigger).
   // SQLite + broadcast, so NOT docker-gated. See stuck-run-reaper.ts.
-  cron.schedule(
+  scheduleHubJob(
+    'finalize-stuck-reaper',
     STUCK_RUN_REAPER_CRON,
     () => {
       void runStuckRunReaper({
@@ -2777,7 +2808,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // (orgs.db), batched DELETEs. Pure SQLite, so NOT docker-gated; runs on every
   // Hub. Cadence from FINALIZE_RUNNER_JOB_LOG_REAPER_CRON (default every 5 min).
   // See server/finalize/runner-job-log-reaper.ts.
-  cron.schedule(
+  scheduleHubJob(
+    'runner-job-log-reaper',
     resolveReaperCron(),
     () => {
       try {
@@ -2792,7 +2824,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // Customer-application log retention + quota reaper — bound the dedicated
   // logs.db store by time window and per-project byte quota (decision
   // LOG-STORE). Pure SQLite against logs.db; runs on every Hub.
-  cron.schedule(
+  scheduleHubJob(
+    'log-retention-reaper',
     LOG_RETENTION_REAPER_CRON,
     () => {
       try {
@@ -2806,7 +2839,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
 
   // Notification inbox retention: read rows after 30 days, unread after 90
   // (spec STORAGE). Pure SQLite against orgs.db; runs on every Hub.
-  cron.schedule(
+  scheduleHubJob(
+    'notifications-prune',
     NOTIFICATIONS_PRUNE_CRON,
     () => {
       void runNotificationsPrune();
@@ -2826,15 +2860,18 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // an atomic UPDATE, so overlapping ticks or Hubs never notify twice.
   // The same tick retries queued calendar-event deletions and failed event
   // updates whose backoff has elapsed.
-  cron.schedule(
+  scheduleHubJob(
+    'reminders-tick',
     REMINDERS_TICK_CRON,
     () => {
       void runRemindersTick(broadcast);
-      void runReminderCalendarMaintenance(
-        { googleOAuth: routeDeps.config.googleOAuth },
-        new Date(),
-        broadcast,
-      );
+      runHubJob('reminder-calendar-sync', () => {
+        void runReminderCalendarMaintenance(
+          { googleOAuth: routeDeps.config.googleOAuth },
+          new Date(),
+          broadcast,
+        );
+      });
     },
     { name: 'reminders-tick' },
   );
@@ -2844,7 +2881,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // slower than metric collection: inventory changes at the pace of launches and
   // terminations. It issues AWS calls, so it is wrapped rather than run inline,
   // and it is a no-op on a Hub with no scope rows.
-  cron.schedule(
+  scheduleHubJob(
+    'infra-inventory-sync',
     INFRA_INVENTORY_SYNC_CRON,
     wrapCronTick(() => runInfraInventorySync(), 'infra-inventory-sync'),
     defaultTickOptions({
@@ -2858,7 +2896,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // defaultTickOptions and is load-bearing here rather than hygienic: a tick
   // that overran into the next one would re-issue the same billed queries
   // against the same window for no new data.
-  cron.schedule(
+  scheduleHubJob(
+    'infra-metric-collector',
     INFRA_COLLECT_CRON,
     // `broadcast` is passed so a cost-ceiling transition raises an in-app notice
     // rather than only a log line (decision INFRA-COST: the collector "never
@@ -2889,7 +2928,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // Deliberately not chained onto the metric collector's tick the way alert
   // evaluation is: that tick runs every five minutes, and anything sharing it
   // would have to re-derive this cadence from scratch.
-  cron.schedule(
+  scheduleHubJob(
+    'infra-cost-explorer',
     INFRA_COST_EXPLORER_CRON,
     wrapCronTick(() => runInfraCostExplorerSync(), 'infra-cost-explorer'),
     defaultTickOptions({
@@ -2901,7 +2941,8 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
   // Infra metric retention + quota reaper (decision INFRA-STORE) — bound
   // infra.db by age window and per-project byte quota. Pure SQLite, no AWS
   // calls, and a no-op on a Hub whose infra.db never opened.
-  cron.schedule(
+  scheduleHubJob(
+    'infra-retention-reaper',
     INFRA_RETENTION_REAPER_CRON,
     () => {
       try {
@@ -2913,16 +2954,20 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
     { name: 'infra-retention-reaper' },
   );
 
-  void runReleaseNotificationOutboxWorker({ broadcast, cfg: config });
-  cron.schedule(
+  void runHubJob('release-notification-outbox-worker', () =>
+    runReleaseNotificationOutboxWorker({ broadcast, cfg: config }),
+  );
+  scheduleHubJob(
+    'release-notification-outbox-worker',
     RELEASE_NOTIFICATION_OUTBOX_WORKER_CRON,
     () => {
       void runReleaseNotificationOutboxWorker({ broadcast, cfg: config });
     },
     { name: 'release-notification-outbox-worker', noOverlap: true },
   );
-  void runInfraAlertOutboxWorker();
-  cron.schedule(
+  void runHubJob('infra-alert-outbox-worker', () => runInfraAlertOutboxWorker());
+  scheduleHubJob(
+    'infra-alert-outbox-worker',
     INFRA_ALERT_OUTBOX_WORKER_CRON,
     () => {
       void runInfraAlertOutboxWorker();
@@ -2939,11 +2984,16 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
       broadcast,
     });
   };
-  sweepInfraHealth();
-  cron.schedule(INFRA_HEALTH_RECOVERY_CRON, sweepInfraHealth, {
-    name: 'infra-health-notification-recovery',
-    noOverlap: true,
-  });
+  runHubJob('infra-health-notification-recovery', sweepInfraHealth);
+  scheduleHubJob(
+    'infra-health-notification-recovery',
+    INFRA_HEALTH_RECOVERY_CRON,
+    sweepInfraHealth,
+    {
+      name: 'infra-health-notification-recovery',
+      noOverlap: true,
+    },
+  );
 }
 
 initFinalizeQaEnvironments({ broadcast });
@@ -3547,8 +3597,10 @@ if (LOCAL_MODE) {
   // Projects added or removed on a Hub show up without the person asking.
   // The first round waits for Electron main to connect the sign-in bridge.
   const syncHubs = () => void syncAllHubProjects(hubProjectSync);
-  setTimeout(syncHubs, 15_000).unref?.();
-  setInterval(syncHubs, 10 * 60_000).unref?.();
+  runHubJob('hub-project-sync', () => {
+    setTimeout(syncHubs, 15_000).unref?.();
+    setInterval(syncHubs, 10 * 60_000).unref?.();
+  });
 }
 app.use(createDesktopRunnersRoutes());
 app.use(
@@ -3684,6 +3736,7 @@ setLogBroadcast(_wsBroadcast);
 
 // Ship the Hub's own console output to Agent Hub's log-ingest endpoint when an
 // AHLOG_TOKEN is configured. No-op otherwise, so dev/test stay offline.
+// A second Hub has no log settings to ship with (`second-hub-boot.ts`).
 initLogShipperFromEnv();
 
 // Desktop-run sessions open their shell on the owner's machine.
@@ -4159,19 +4212,21 @@ const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
   },
 });
 
-recoverInFlightDeployments({
-  broadcast,
-  orgId: getActiveOrgId(),
-  resolveGithubToken: (userId: string) => resolveUserGithubToken(userId, config),
-  resolveProjectGithubRepo: (projectId: string) => findProject(projectId)?.githubRepo ?? null,
-  prepareRecoveryCheckout: async ({ projectId, ref }) => {
-    const project = findProject(projectId);
-    if (!project) throw new Error(`Project not found: ${projectId}`);
-    const checkout = await prepareDeploymentCheckout({ project, ref });
-    return { worktreePath: checkout.worktreePath, cleanupWorktreeOnTerminal: true };
-  },
-  releaseDigestConfig: config,
-});
+runHubJob('deployment-recovery', () =>
+  recoverInFlightDeployments({
+    broadcast,
+    orgId: getActiveOrgId(),
+    resolveGithubToken: (userId: string) => resolveUserGithubToken(userId, config),
+    resolveProjectGithubRepo: (projectId: string) => findProject(projectId)?.githubRepo ?? null,
+    prepareRecoveryCheckout: async ({ projectId, ref }) => {
+      const project = findProject(projectId);
+      if (!project) throw new Error(`Project not found: ${projectId}`);
+      const checkout = await prepareDeploymentCheckout({ project, ref });
+      return { worktreePath: checkout.worktreePath, cleanupWorktreeOnTerminal: true };
+    },
+    releaseDigestConfig: config,
+  }),
+);
 
 attachDefaultPreviewProxyUpgrade(
   server,
@@ -4616,13 +4671,15 @@ setMergeChecksFailedHook(({ project, prNumber, headSha, reason }) => {
 // and run full CI on every new head. Vitest disables push CI, so the watcher
 // (which shells out to `git ls-remote`) never starts there.
 if (process.env.AGENT_HUB_DISABLE_PUSH_CI !== '1') {
-  startDefaultBranchWatcher({ stmts: stmts!, broadcast, getProjects });
+  runHubJob('default-branch-watch', () =>
+    startDefaultBranchWatcher({ stmts: stmts!, broadcast, getProjects }),
+  );
 }
 
 // Desktop app: keep project folders' default branches current with their
 // remotes for projects that turned it on.
 if (LOCAL_MODE && !process.env.VITEST) {
-  startDefaultBranchSyncer({ getProjects, broadcast });
+  runHubJob('default-branch-sync', () => startDefaultBranchSyncer({ getProjects, broadcast }));
 }
 
 function handleCancel(sessionId: string, reason?: 'user_cancel' | 'mode_change'): void {
@@ -4795,10 +4852,17 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       );
     }
     console.log(`Loaded ${getProjects().length} projects, ${allAgents().length} agents`);
+    console.warn(describeHubRole());
+    if (droppedLiveHubSettings.length > 0) {
+      console.warn(`[hub] ignoring inherited settings: ${droppedLiveHubSettings.join(', ')}`);
+    }
 
     // Desktop app: links made before linking uploaded data move onto the
     // Hub gateway (retried until the Hub answers and the project is idle).
-    if (LOCAL_MODE) startLegacyLinkMigration({ getProjects, saveProjects, broadcast });
+    if (LOCAL_MODE)
+      runHubJob('legacy-link-migration', () =>
+        startLegacyLinkMigration({ getProjects, saveProjects, broadcast }),
+      );
 
     if (previewFixtureEnabled()) {
       void previewFixtureReadiness.track(
@@ -4820,17 +4884,17 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     }
     // Container desktops: registers the backend when selected (or when
     // container desktops already exist) and re-attaches ones left running.
-    void registerContainerDesktopRuntimeOnBoot();
-    startDesktopHomeJanitor();
+    void runHubJob('container-desktops', () => registerContainerDesktopRuntimeOnBoot());
+    runHubJob('desktop-home-janitor', () => startDesktopHomeJanitor());
 
     // Wiki pages with no vectors under the active embedding model (first run
     // without a Gemini key, or a provider switch) re-embed in the background.
-    startEmbeddingMaintenance();
+    runHubJob('embedding-maintenance', () => startEmbeddingMaintenance());
 
     // Hosted-git notify hooks embed this process's port — refresh on every
     // boot so post-receive notifications reach the current process.
     try {
-      refreshGitHostNotifyConfigs(getProjects());
+      runHubJob('git-host-notify-refresh', () => refreshGitHostNotifyConfigs(getProjects()));
     } catch (e) {
       console.error('[git-host] notify refresh on boot failed:', (e as Error).message);
     }
@@ -4839,13 +4903,15 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // on GitHub (e.g. a release bot's version bump) and pulls them into the
     // Hub, and surfaces a true divergence the outbound mirror can't cross.
     try {
-      startMirrorReconcilePoller({
-        getProjects,
-        broadcast,
-        // A release bump pulled from GitHub is a new default-branch head too.
-        onBranchMoved: (project, branch) =>
-          void maybeRunPushCi(project, [`refs/heads/${branch}`], { stmts: stmts!, broadcast }),
-      });
+      runHubJob('git-mirror-reconcile', () =>
+        startMirrorReconcilePoller({
+          getProjects,
+          broadcast,
+          // A release bump pulled from GitHub is a new default-branch head too.
+          onBranchMoved: (project, branch) =>
+            void maybeRunPushCi(project, [`refs/heads/${branch}`], { stmts: stmts!, broadcast }),
+        }),
+      );
     } catch (e) {
       console.error('[git-host] mirror reconcile poller failed to start:', (e as Error).message);
     }
@@ -4860,23 +4926,29 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     );
 
     try {
-      closeInterruptedFinalizeQaDrafts(broadcast);
+      runHubJob('qa-draft-recovery', () => closeInterruptedFinalizeQaDrafts(broadcast));
     } catch (e) {
       console.error('[qa] closing interrupted Finalize drafts', (e as Error).message);
     }
 
-    const sessionsToResume = reconcileOrphanedTasks({
-      stmts: stmts!,
-      saveErrorMessage: saveErrorMessage!,
-      listKilledShells: (sessionId) => backgroundShellRuntime.listBootOrphans(sessionId),
-    });
+    const sessionsToResume =
+      runHubJob('orphaned-task-recovery', () =>
+        reconcileOrphanedTasks({
+          stmts: stmts!,
+          saveErrorMessage: saveErrorMessage!,
+          listKilledShells: (sessionId) => backgroundShellRuntime.listBootOrphans(sessionId),
+        }),
+      ) ?? [];
 
     try {
-      const drained = drainIdleQueuedSessions({
-        stmts: stmts!,
-        activeProcesses,
-        drainQueue,
-      });
+      const drained =
+        runHubJob('queue-drain', () =>
+          drainIdleQueuedSessions({
+            stmts: stmts!,
+            activeProcesses,
+            drainQueue,
+          }),
+        ) ?? 0;
       if (drained > 0) {
         console.log(`[QueueDrain] Boot drained idle queues for ${drained} session(s)`);
       }
@@ -4888,28 +4960,30 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // deliver those wakes now, then sweep for ones deferred behind a busy
     // session. Unref'd so the timer never holds the process open.
     try {
-      backgroundShellWatcher.resumePendingOnBoot();
-      setInterval(() => {
-        try {
-          backgroundShellWatcher.tickAll();
-        } catch (err) {
-          console.error('[bg-watch] sweep failed:', (err as Error).message);
-        }
-      }, WATCH_SWEEP_INTERVAL_MS).unref?.();
+      runHubJob('background-shell-watch', () => {
+        backgroundShellWatcher.resumePendingOnBoot();
+        setInterval(() => {
+          try {
+            backgroundShellWatcher.tickAll();
+          } catch (err) {
+            console.error('[bg-watch] sweep failed:', (err as Error).message);
+          }
+        }, WATCH_SWEEP_INTERVAL_MS).unref?.();
+      });
     } catch (err) {
       console.error('[bg-watch] Boot resume failed:', (err as Error).message);
     }
 
-    sessionPollerScheduler.start();
+    runHubJob('session-pollers', () => sessionPollerScheduler.start());
 
     try {
-      orchestrateAutoStarter.sweep();
+      runHubJob('orchestrate-auto-start', () => orchestrateAutoStarter.sweep());
     } catch (err) {
       console.error('[orchestrate-auto-start] boot sweep failed:', (err as Error).message);
     }
     // Epic manager wakes that were queued but not delivered before the restart.
     try {
-      epicManager.resume();
+      runHubJob('epic-manager-resume', () => epicManager.resume());
     } catch (err) {
       console.error('[epic-manager] boot resume failed:', (err as Error).message);
     }
@@ -4917,30 +4991,46 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     scheduleAll(allAgents());
 
     try {
-      failStuckWorkflowRunsOnBoot(stmts!);
+      runHubJob('workflow-run-recovery', () => failStuckWorkflowRunsOnBoot(stmts!));
     } catch (e) {
       console.error('[workflow] failStuckWorkflowRunsOnBoot', (e as Error).message);
     }
 
     let interruptedFinalizeRuns: InterruptedFinalizeRun[] = [];
     try {
-      interruptedFinalizeRuns = failStuckFinalizeRunsOnBoot(stmts!);
+      interruptedFinalizeRuns =
+        runHubJob('finalize-run-recovery', () => failStuckFinalizeRunsOnBoot(stmts!)) ?? [];
     } catch (e) {
       console.error('[finalize] failStuckFinalizeRunsOnBoot', (e as Error).message);
     }
     // After the sweep above ended the interrupted runs, so their QA
     // environments are stopped now rather than on the first tick.
     if (process.env.NODE_ENV !== 'test') {
-      void reconcileFinalizeQaEnvironments()
-        .catch((e) => console.error('[qa-env] boot reconcile', (e as Error).message))
-        .then(sweepEnvironments);
-      cron.schedule(ENVIRONMENT_REAPER_CRON, () => void sweepEnvironments(), {
-        name: 'environment-reaper',
-      });
-      cron.schedule(ENVIRONMENT_CLEANUP_ALERTS_CRON, () => void environmentCleanupAlerts.check(), {
-        name: 'environment-cleanup-alerts',
-      });
-      cron.schedule(QA_HEALTH_ALERTS_CRON, () => void qaHealthAlerts.check(), {
+      const reconciled = runHubJob('finalize-qa-environments', () =>
+        reconcileFinalizeQaEnvironments().catch((e) =>
+          console.error('[qa-env] boot reconcile', (e as Error).message),
+        ),
+      );
+      void Promise.resolve(reconciled).then(() =>
+        runHubJob('environment-reaper', () => sweepEnvironments()),
+      );
+      scheduleHubJob(
+        'environment-reaper',
+        ENVIRONMENT_REAPER_CRON,
+        () => void sweepEnvironments(),
+        {
+          name: 'environment-reaper',
+        },
+      );
+      scheduleHubJob(
+        'environment-cleanup-alerts',
+        ENVIRONMENT_CLEANUP_ALERTS_CRON,
+        () => void environmentCleanupAlerts.check(),
+        {
+          name: 'environment-cleanup-alerts',
+        },
+      );
+      scheduleHubJob('qa-health-alerts', QA_HEALTH_ALERTS_CRON, () => void qaHealthAlerts.check(), {
         name: 'qa-health-alerts',
       });
     }
@@ -4948,38 +5038,44 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // non-destructive. Guarded out of tests (kicks off real git + orchestrators)
     // and fire-and-forget so it never blocks boot.
     if (process.env.NODE_ENV !== 'test' && interruptedFinalizeRuns.length > 0) {
-      void retriggerInterruptedFinalizeRunsOnBoot(routeDeps, interruptedFinalizeRuns).catch((e) =>
-        console.error('[finalize] retriggerInterruptedFinalizeRunsOnBoot', (e as Error).message),
+      void runHubJob('finalize-retrigger', () =>
+        retriggerInterruptedFinalizeRunsOnBoot(routeDeps, interruptedFinalizeRuns).catch((e) =>
+          console.error('[finalize] retriggerInterruptedFinalizeRunsOnBoot', (e as Error).message),
+        ),
       );
     }
 
     // Push/PR CI the sweep just ended never re-runs on its own: start a fresh
     // run for each head it interrupted, so its success fires checks-passed.
     if (process.env.NODE_ENV !== 'test') {
-      void rerunInterruptedCiOnBoot(getProjects(), { stmts: stmts!, broadcast }).catch((e) =>
-        console.error('[push-ci] rerunInterruptedCiOnBoot', (e as Error).message),
+      void runHubJob('push-ci-rerun', () =>
+        rerunInterruptedCiOnBoot(getProjects(), { stmts: stmts!, broadcast }).catch((e) =>
+          console.error('[push-ci] rerunInterruptedCiOnBoot', (e as Error).message),
+        ),
       );
     }
 
     // A native merge that landed in git right before a restart still needs
     // its PR row and hooks; one that never landed just loses its intent.
-    void nativePr
-      .reconcileMergeIntents(findProject)
-      .then(({ recorded, dropped, kept }) => {
-        if (recorded + dropped + kept > 0) {
-          console.warn(
-            `[native-pr] merge intents on boot: ${recorded} finished, ${dropped} dropped, ${kept} kept`,
-          );
-        }
-      })
-      .catch((e) => console.error('[native-pr] reconcileMergeIntents', (e as Error).message))
-      // Then finish automated merges the restart dropped: a validated head runs
-      // no push CI, so no checks-passed event would retry them. Guarded out of
-      // tests like the re-trigger above (it merges in real hosted repos).
-      .then(() =>
-        process.env.NODE_ENV === 'test' ? undefined : recoverDroppedMergesOnBoot(getProjects()),
-      )
-      .catch((e) => console.error('[finalize] recoverDroppedMergesOnBoot', (e as Error).message));
+    void runHubJob('merge-recovery', () =>
+      nativePr
+        .reconcileMergeIntents(findProject)
+        .then(({ recorded, dropped, kept }) => {
+          if (recorded + dropped + kept > 0) {
+            console.warn(
+              `[native-pr] merge intents on boot: ${recorded} finished, ${dropped} dropped, ${kept} kept`,
+            );
+          }
+        })
+        .catch((e) => console.error('[native-pr] reconcileMergeIntents', (e as Error).message))
+        // Then finish automated merges the restart dropped: a validated head runs
+        // no push CI, so no checks-passed event would retry them. Guarded out of
+        // tests like the re-trigger above (it merges in real hosted repos).
+        .then(() =>
+          process.env.NODE_ENV === 'test' ? undefined : recoverDroppedMergesOnBoot(getProjects()),
+        )
+        .catch((e) => console.error('[finalize] recoverDroppedMergesOnBoot', (e as Error).message)),
+    );
 
     initQaAutoRerun(routeDeps);
     initQaSessionRuns(routeDeps);
@@ -5020,7 +5116,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // Catch up on card / deployment events that landed while the server was down.
     if (process.env.NODE_ENV !== 'test') {
       try {
-        reconcileReleaseSweepsOnBoot(routeDeps);
+        runHubJob('qa-recovery', () => reconcileReleaseSweepsOnBoot(routeDeps));
       } catch (e) {
         console.error('[qa] release sweep boot reconcile', (e as Error).message);
       }
@@ -5034,38 +5130,48 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           console.error('[qa] environment run boot reconcile', (e as Error).message);
         }
       };
-      recoverTick();
+      runHubJob('qa-environment-run-recovery', recoverTick);
       // After the runs of the previous process were ended.
-      startQaRunVideoSweeps();
+      runHubJob('qa-video-sweep', () => startQaRunVideoSweeps());
       // Orgs whose database could not be read at boot are tried again.
-      cron.schedule(FINALIZE_REAPER_CRON, recoverTick, { name: 'qa-environment-run-recovery' });
-      void sweepQaTurnOns(routeDeps).catch((e) =>
-        console.error('[qa] turn-on boot sweep', (e as Error).message),
+      scheduleHubJob('qa-environment-run-recovery', FINALIZE_REAPER_CRON, recoverTick, {
+        name: 'qa-environment-run-recovery',
+      });
+      void runHubJob('qa-recovery', () =>
+        sweepQaTurnOns(routeDeps).catch((e) =>
+          console.error('[qa] turn-on boot sweep', (e as Error).message),
+        ),
       );
-      void sweepAllQaAutoRerun(routeDeps).catch((e) =>
-        console.error('[qa] auto-rerun boot sweep', (e as Error).message),
+      void runHubJob('qa-recovery', () =>
+        sweepAllQaAutoRerun(routeDeps).catch((e) =>
+          console.error('[qa] auto-rerun boot sweep', (e as Error).message),
+        ),
       );
-      void sweepAllQaSessionRequests(routeDeps).catch((e) =>
-        console.error('[qa] session request boot sweep', (e as Error).message),
+      void runHubJob('qa-recovery', () =>
+        sweepAllQaSessionRequests(routeDeps).catch((e) =>
+          console.error('[qa] session request boot sweep', (e as Error).message),
+        ),
       );
     }
 
     try {
-      refreshWorkflowCronSchedules(
-        { stmts: stmts!, broadcast, getEnrichedAgent, findProject },
-        null,
+      runHubJob('workflow-schedules', () =>
+        refreshWorkflowCronSchedules(
+          { stmts: stmts!, broadcast, getEnrichedAgent, findProject },
+          null,
+        ),
       );
     } catch (e) {
       console.error('[workflow-cron] refresh on boot', (e as Error).message);
     }
 
-    restoreAutonomousCrons();
+    runHubJob('autonomous-epics', () => restoreAutonomousCrons());
 
     // Register node-cron tasks for every enabled operator-configured deploy
     // schedule so cron-driven deployments fire without a restart. Same
     // broadcast/config/findProject wiring the push/merge trigger hook uses.
     try {
-      initDeploySchedules({ broadcast, config, findProject });
+      runHubJob('deploy-schedules', () => initDeploySchedules({ broadcast, config, findProject }));
     } catch (e) {
       console.error('[deploy-schedule] init on boot', (e as Error).message);
     }
@@ -5073,7 +5179,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // Register the once-a-minute release-gate sweep so one-shot gates fire when
     // their sessions/epics complete. Same broadcast/config/findProject wiring.
     try {
-      initReleaseGates({ broadcast, config, findProject });
+      runHubJob('release-gates', () => initReleaseGates({ broadcast, config, findProject }));
     } catch (e) {
       console.error('[release-gate] init on boot', (e as Error).message);
     }
@@ -5081,69 +5187,79 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // Once-a-minute ticker for scheduled chat work: converts daily summary
     // schedules into my_work digests, then runs due channel digests.
     try {
-      initDailySummarySchedules({
-        migrateSchedules: () => {
-          migrateDailySummarySchedules({ broadcast });
-        },
-        onTick: async (now) => {
-          await runChannelDigestTick(now, {
-            config,
-            broadcast,
-            findProject,
-            getProjects,
-          });
-          // Server Agent proactive check-ins ride the same minute ticker. Not
-          // awaited: model calls can outlast a minute and must not hold digests.
-          runProactiveTick(now, proactiveDeps()).catch((err: Error) =>
-            console.error('[proactive] tick failed:', err.message),
-          );
-        },
-      });
+      runHubJob('chat-digests-and-check-ins', () =>
+        initDailySummarySchedules({
+          migrateSchedules: () => {
+            migrateDailySummarySchedules({ broadcast });
+          },
+          onTick: async (now) => {
+            await runChannelDigestTick(now, {
+              config,
+              broadcast,
+              findProject,
+              getProjects,
+            });
+            // Server Agent proactive check-ins ride the same minute ticker. Not
+            // awaited: model calls can outlast a minute and must not hold digests.
+            runProactiveTick(now, proactiveDeps()).catch((err: Error) =>
+              console.error('[proactive] tick failed:', err.message),
+            );
+          },
+        }),
+      );
     } catch (e) {
       console.error('[daily-summary-schedule] init on boot', (e as Error).message);
     }
 
     // Automated Gmail importance scans on each user's own engine credentials.
     try {
-      initGmailImportanceAutoScan(config);
+      runHubJob('gmail-importance-auto-scan', () => initGmailImportanceAutoScan(config));
     } catch (e) {
       console.error('[gmail-importance] init on boot', (e as Error).message);
     }
 
-    startSlack(allAgents(), stmts!).catch((err: Error) => {
-      console.error('Failed to start Slack bots:', err.message);
-    });
+    runHubJob('slack', () =>
+      startSlack(allAgents(), stmts!).catch((err: Error) => {
+        console.error('Failed to start Slack bots:', err.message);
+      }),
+    );
 
     // Periodic reminder for sessions stuck in "changes awaiting PR creation".
     // Guarded under NODE_ENV so tests don't leak intervals or fire pushes.
     if (process.env.NODE_ENV !== 'test') {
-      startStalePrChecker({
-        stmts: stmts!,
-        broadcast,
-        getAgent: (agentId: string) => {
-          const found = findAgent(agentId);
-          if (!found) return null;
-          return { name: found.agent.name, projectId: found.project.id };
-        },
-      });
+      runHubJob('stale-pr-check', () =>
+        startStalePrChecker({
+          stmts: stmts!,
+          broadcast,
+          getAgent: (agentId: string) => {
+            const found = findAgent(agentId);
+            if (!found) return null;
+            return { name: found.agent.name, projectId: found.project.id };
+          },
+        }),
+      );
 
       // Native PRs scheduled to auto-merge at a picked date/time.
-      startScheduledAutoMergeTicker({
-        stmts: stmts!,
-        nativePr,
-        broadcast,
-        getProject: (id) => findProject(id) ?? null,
-      });
+      runHubJob('scheduled-auto-merge', () =>
+        startScheduledAutoMergeTicker({
+          stmts: stmts!,
+          nativePr,
+          broadcast,
+          getProject: (id) => findProject(id) ?? null,
+        }),
+      );
 
       // Periodic security re-scan of every enabled category on the project's
       // daily/weekly cadence (Project.securityScan.schedule). Opens kanban
       // cards only when a scan surfaces new/reopened findings.
-      startScheduledSecurityScanner({
-        stmts: stmts!,
-        broadcast,
-        getProjects,
-        autofix: securityAutofixDeps(),
-      });
+      runHubJob('scheduled-security-scan', () =>
+        startScheduledSecurityScanner({
+          stmts: stmts!,
+          broadcast,
+          getProjects,
+          autofix: securityAutofixDeps(),
+        }),
+      );
 
       // Session-replay retention GC. No-op unless `replayRetentionDays > 0`;
       // when enabled, periodically deletes expired UNLINKED replay INDEX ROWS so
@@ -5164,26 +5280,30 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       // are returned (tighten-only; see collectRetentionOverrides).
       const getRetentionOverrides = () =>
         collectRetentionOverrides(getProjects(), config.replayRetentionDays);
-      startReplayRetentionSweeper({
-        stmts: stmts!,
-        config,
-        isLifecycleProvisioned: () => rumLifecycle.provisioned,
-        isProjectLifecycleProvisioned: (pid) => rumLifecycle.provisionedProjects.has(pid),
-        getRetentionOverrides,
-      });
+      runHubJob('replay-retention', () =>
+        startReplayRetentionSweeper({
+          stmts: stmts!,
+          config,
+          isLifecycleProvisioned: () => rumLifecycle.provisioned,
+          isProjectLifecycleProvisioned: (pid) => rumLifecycle.provisionedProjects.has(pid),
+          getRetentionOverrides,
+        }),
+      );
 
       // Index-only TTL reconciliation for SEGMENTED captures (rum_sessions /
       // rum_segments). Same policy + lifecycle-provisioned gate as the monolithic
       // sweeper above: once S3 lifecycle expires the `rum/` bytes these index rows
       // point at gone objects, so reap them (dropping only the rows on confirmed
       // S3, reclaiming the blob on local / unconfirmed provisioning).
-      startRumSegmentRetentionSweeper({
-        stmts: stmts!,
-        config,
-        isLifecycleProvisioned: () => rumLifecycle.provisioned,
-        isProjectLifecycleProvisioned: (pid) => rumLifecycle.provisionedProjects.has(pid),
-        getRetentionOverrides,
-      });
+      runHubJob('replay-retention', () =>
+        startRumSegmentRetentionSweeper({
+          stmts: stmts!,
+          config,
+          isLifecycleProvisioned: () => rumLifecycle.provisioned,
+          isProjectLifecycleProvisioned: (pid) => rumLifecycle.provisionedProjects.has(pid),
+          getRetentionOverrides,
+        }),
+      );
 
       // Provision the S3-native lifecycle policy for segmented RUM objects: the
       // global `rum/` rule (blob expiry + IA/Glacier tiering owned by S3, not the
@@ -5202,21 +5322,26 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         reconcileRumLifecycle({ config, getProjects, state: rumLifecycle }).catch((err: Error) =>
           console.error(`[replay-lifecycle] reconcile failed: ${err.message}`),
         );
-      void reconcileLifecycle();
-      const rumLifecycleTimer = setInterval(reconcileLifecycle, RETENTION_SWEEP_INTERVAL_MS);
-      if (typeof rumLifecycleTimer.unref === 'function') rumLifecycleTimer.unref();
+      runHubJob('replay-bucket-lifecycle', () => {
+        void reconcileLifecycle();
+        setInterval(reconcileLifecycle, RETENTION_SWEEP_INTERVAL_MS).unref?.();
+      });
     }
 
-    initIosBuildEngine({ stmts: stmts!, broadcast });
+    runHubJob('ios-builds', () => initIosBuildEngine({ stmts: stmts!, broadcast }));
 
     // Renew Google Chat push subscriptions before their 4h expiry. No-op when
     // googleChatEvents is not configured.
-    startChatSubscriptionMaintenance({ config, broadcast });
+    runHubJob('google-chat-subscriptions', () =>
+      startChatSubscriptionMaintenance({ config, broadcast }),
+    );
 
-    scheduleOrphanResumes(sessionsToResume, {
-      handleChat: handleChat!,
-      broadcast,
-      saveErrorMessage: saveErrorMessage!,
-    });
+    runHubJob('orphaned-task-recovery', () =>
+      scheduleOrphanResumes(sessionsToResume, {
+        handleChat: handleChat!,
+        broadcast,
+        saveErrorMessage: saveErrorMessage!,
+      }),
+    );
   });
 }

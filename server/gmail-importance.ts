@@ -19,7 +19,6 @@
 import { mkdtempSync, rmSync } from 'fs';
 import os from 'os';
 import path from 'path';
-import cron from 'node-cron';
 import { google, type gmail_v1 } from 'googleapis';
 import { HUB_ASSISTANT_AGENT_ID } from '../shared/utils/hub.js';
 import { resolveOneShotEngine } from './engine-resolver.js';
@@ -48,6 +47,7 @@ import {
   type GmailImportanceWindowDays,
 } from './gmail-importance-store.js';
 import type { AppConfig } from './types.js';
+import { scheduleHubJob } from './hub-jobs.js';
 
 /** Threads fetched per window. Caps both Gmail calls and prompt size. */
 export const GMAIL_IMPORTANCE_THREAD_CAP: Record<GmailImportanceWindowDays, number> = {
@@ -720,7 +720,8 @@ function isAutoScanStillDue(
 export function initGmailImportanceAutoScan(config: AppConfig): void {
   if (process.env.NODE_ENV === 'test') return;
   resetStaleGmailImportanceScans();
-  cron.schedule(
+  scheduleHubJob(
+    'gmail-importance-auto-scan',
     '* * * * *',
     wrapCronTick(() => runGmailImportanceAutoScanTick(config), 'gmail-importance-auto-scan'),
     defaultTickOptions({ intervalSeconds: 60, name: 'gmail-importance-auto-scan' }),

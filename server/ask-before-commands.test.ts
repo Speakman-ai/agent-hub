@@ -247,7 +247,7 @@ describe('hook script', () => {
     const argsFile = path.join(dataDir, 'curl-args');
     const r = run({
       AGENT_HUB_URL: 'http://127.0.0.1:1/',
-      AGENT_HUB_DATA_DIR: dataDir,
+      AGENT_HUB_SPAWN_CREDS_DIR: path.join(dataDir, 'spawn-creds'),
       PATH: binDir(`printf '%s\\n' "$@" > '${argsFile}'; printf '%s' '${allow}'`),
     });
     expect(r.code).toBe(0);

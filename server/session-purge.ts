@@ -19,7 +19,7 @@
  *    dirs whose backing row is missing or already past the recovery window.
  *    The decision is delegated to `cleanupStaleWorkspaces` via an
  *    `isSessionRecoverable` callback so `worktree.ts` stays free of DB
- *    handles. Skipped on a preview Hub, or one started inside a session.
+ *    handles. Only folders this Hub made are removed (`workspace-ownership.ts`).
  *
  * 3. **Browser-screenshot store sweep.** Captures are written per session by
  *    `browser-screenshot-store.ts`, which caps files *within* a session but
@@ -48,7 +48,7 @@ import {
 } from './browser-screenshot-store.js';
 import { removeTerminalSandbox } from './terminal/terminal-sandbox.js';
 import config from './config.js';
-import { secondaryHubReason } from './docker-availability.js';
+import { openOrgDatabases, type OrgDatabase } from './org-databases.js';
 import type { BroadcastFn, Project, SessionRow, Stmts } from './types.js';
 import { queueDesktopWorktreeCleanup } from './desktop-runner/worktree-cleanup.js';
 import { syncLinkedCardToSessionStatus } from './session-card-status.js';
@@ -70,8 +70,8 @@ export interface PurgeDeps {
    */
   removeWorkspace: (workspacePath: string) => boolean | Promise<boolean>;
   cleanupStaleWorkspaces: typeof defaultCleanupStaleWorkspaces;
-  /** Why this Hub runs beside the one that owns the workspaces, or null. */
-  secondaryHub: string | null;
+  /** Every organization's database. Omitted: only `stmts` is asked. */
+  orgs?: () => OrgDatabase[];
   /** Board update fan-out for the linked-card sync. Defaults to a no-op. */
   broadcast?: BroadcastFn;
 }
@@ -90,7 +90,7 @@ function defaultDeps(): PurgeDeps {
     getProjects: defaultGetProjects,
     removeWorkspace: defaultRemoveWorkspace,
     cleanupStaleWorkspaces: defaultCleanupStaleWorkspaces,
-    secondaryHub: secondaryHubReason(),
+    orgs: openOrgDatabases,
   };
 }
 
@@ -181,14 +181,21 @@ export async function cleanupAllProjectWorkspaces(deps: PurgeDeps = defaultDeps(
   let lookupFailures = 0;
   let firstLookupFailureMessage: string | null = null;
 
+  const recoverableIn = (orgStmts: Pick<Stmts, 'getRecoverableSessionByIdPrefix'>, id: string) =>
+    orgStmts.getRecoverableSessionByIdPrefix.get(id) !== undefined;
+
   const isSessionRecoverable = (idPrefix: string): boolean => {
     // Reject prefixes that don't look like the 8-char hex slice we
     // generate, so a hand-created `session-foo` directory in the
     // workspace root doesn't accidentally match a real id via SQL LIKE.
     if (!/^[0-9a-f]{8}$/i.test(idPrefix)) return false;
     try {
-      const row = stmts.getRecoverableSessionByIdPrefix.get(idPrefix) as { 1: number } | undefined;
-      return row !== undefined;
+      if (recoverableIn(stmts, idPrefix)) return true;
+      // Organizations share the workspaces root, so another one may know the session.
+      return (deps.orgs?.() ?? []).some((org) => {
+        if (org.error !== null) throw new Error(`org ${org.orgId}: ${org.error}`);
+        return org.handle !== null && recoverableIn(org.handle.stmts, idPrefix);
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       // Fail closed (preserve the dir) on lookup error — better to leak a
@@ -253,9 +260,7 @@ export async function runWorkspacePurge(deps: PurgeDeps = defaultDeps()): Promis
     console.error('[Purge] Archived-session purge threw:', message);
   }
   try {
-    // Clones are told apart from leftovers by this Hub's own sessions, and the
-    // folder is shared: a preview would delete the worktrees of the real Hub.
-    if (!deps.secondaryHub) await cleanupAllProjectWorkspaces(deps);
+    await cleanupAllProjectWorkspaces(deps);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('[Purge] Stale-clone sweep threw:', message);

@@ -29,6 +29,8 @@ import { hostedBarePathForProject } from './git-host/repo-store.js';
 import { runOneShotPromptWithFailover, formatFailoverSummary } from './one-shot-failover.js';
 import { ALL_SUPPORTED_ENGINES, type SupportedEngine } from './engine-availability.js';
 import type { EnrichedAgent, Project, BackgroundCustomAgentConfig } from './types.js';
+import { runHubJob, scheduleHubJob } from './hub-jobs.js';
+import { isolateCheckoutHome } from './child-env.js';
 
 const db = _db!;
 const stmts = _stmts!;
@@ -150,6 +152,7 @@ export function runClaude(
       });
     }
 
+    isolateCheckoutHome(heartbeatEnv, cwd);
     const proc = spawn(CLAUDE_BIN, args, {
       cwd,
       env: heartbeatEnv,
@@ -218,16 +221,20 @@ function scheduledJobsEnabled(): boolean {
  */
 export function ensureScheduledJobQueue(): void {
   if (!scheduledJobsEnabled()) return;
-  initScheduledJobQueue({
-    db,
-    concurrency: config.scheduledJobsConcurrency,
-    heartbeatHandler: async (job) => {
-      console.warn(`[Scheduler] Skipping leftover heartbeat job for agent ${job.payload.agentId}`);
-    },
-    cronHandler: async (job) => {
-      console.warn(`[Scheduler] Skipping leftover cron job ${job.payload.cronId}`);
-    },
-  });
+  runHubJob('scheduled-job-queue', () =>
+    initScheduledJobQueue({
+      db,
+      concurrency: config.scheduledJobsConcurrency,
+      heartbeatHandler: async (job) => {
+        console.warn(
+          `[Scheduler] Skipping leftover heartbeat job for agent ${job.payload.agentId}`,
+        );
+      },
+      cronHandler: async (job) => {
+        console.warn(`[Scheduler] Skipping leftover cron job ${job.payload.cronId}`);
+      },
+    }),
+  );
 }
 
 export function scheduleAll(_agents?: EnrichedAgent[]): void {
@@ -273,7 +280,8 @@ export function scheduleAll(_agents?: EnrichedAgent[]): void {
   // — `runWorkspacePurge` catches its own errors so a single bad row can't
   // kill the tick.
   const WORKSPACE_PURGE_SCHEDULE = '0 * * * *';
-  const workspacePurgeTask = cron.schedule(
+  const workspacePurgeTask = scheduleHubJob(
+    'workspace-purge',
     WORKSPACE_PURGE_SCHEDULE,
     wrapCronTick(() => {
       // `runWorkspacePurge` is async (the stale-clone sweep now removes off the
@@ -296,14 +304,17 @@ export function scheduleAll(_agents?: EnrichedAgent[]): void {
   // boot (project hydration, in-flight session resume, etc.) settles
   // first — the purge is read-write and we don't want it competing with
   // initial WAL pressure.
-  setTimeout(() => {
-    void runWorkspacePurge().catch((err: unknown) => {
-      console.error('[Workspace Purge] Startup tick threw:', (err as Error).message);
-    });
-  }, 30_000);
+  runHubJob('workspace-purge', () =>
+    setTimeout(() => {
+      void runWorkspacePurge().catch((err: unknown) => {
+        console.error('[Workspace Purge] Startup tick threw:', (err as Error).message);
+      });
+    }, 30_000),
+  );
 
   const WIKI_SYNC_SCHEDULE = '0 4 * * *';
-  const wikiSyncTask = cron.schedule(
+  const wikiSyncTask = scheduleHubJob(
+    'wiki-memory-sync',
     WIKI_SYNC_SCHEDULE,
     wrapCronTick(
       () =>
@@ -446,7 +457,8 @@ export function scheduleBackgroundAgents(): void {
       continue;
     }
     const key = wikiBackgroundAgentKey(project.id);
-    const task = cron.schedule(
+    const task = scheduleHubJob(
+      'background-agents',
       schedule,
       wrapCronTick(() => dispatchBackgroundWikiAgent(project.id), key),
       defaultTickOptions({
@@ -481,7 +493,8 @@ export function rescheduleBackgroundWikiAgent(project: Project): void {
     console.error(`[Background Agent] Invalid wiki schedule for "${project.name}": ${schedule}`);
     return;
   }
-  const task = cron.schedule(
+  const task = scheduleHubJob(
+    'background-agents',
     schedule,
     wrapCronTick(() => dispatchBackgroundWikiAgent(project.id), key),
     defaultTickOptions({
@@ -667,7 +680,8 @@ export function scheduleCustomBackgroundAgents(): void {
         continue;
       }
       const key = customBackgroundAgentKey(project.id, agent.id);
-      const task = cron.schedule(
+      const task = scheduleHubJob(
+        'background-agents',
         schedule,
         wrapCronTick(
           () => dispatchBackgroundCustomAgent(project.id, agent.id).then(() => undefined),
@@ -711,7 +725,8 @@ export function rescheduleBackgroundCustomAgents(project: Project): void {
       continue;
     }
     const key = customBackgroundAgentKey(project.id, agent.id);
-    const task = cron.schedule(
+    const task = scheduleHubJob(
+      'background-agents',
       schedule,
       wrapCronTick(
         () => dispatchBackgroundCustomAgent(project.id, agent.id).then(() => undefined),

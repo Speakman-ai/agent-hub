@@ -675,15 +675,16 @@ describe('buildSpawnEnv — per-user CODEX_HOME injection (P4)', () => {
   });
 });
 
-describe('buildSpawnEnv — AGENT_HUB_DATA_DIR injection', () => {
-  it('exports AGENT_HUB_DATA_DIR from cfg.dataDir', () => {
+describe('buildSpawnEnv — where the token file is', () => {
+  it('names the token folder, and does not hand over the data folder', () => {
     const env = buildSpawnEnv({ ...config, dataDir: '/tmp/test-data-dir' });
-    expect(env.AGENT_HUB_DATA_DIR).toBe('/tmp/test-data-dir');
+    expect(env.AGENT_HUB_SPAWN_CREDS_DIR).toBe(path.join('/tmp/test-data-dir', 'spawn-creds'));
+    expect(env.AGENT_HUB_DATA_DIR).not.toBe('/tmp/test-data-dir');
   });
 
   it('cfg.dataDir wins over process.env.AGENT_HUB_DATA_DIR', () => {
     // The spawn-creds file fallback in `ah-api.sh` reads
-    // `$AGENT_HUB_DATA_DIR/spawn-creds/<sessionId>.token`. If the spawned
+    // `$AGENT_HUB_SPAWN_CREDS_DIR/<sessionId>.token`. If the spawned
     // process inherited a different value from the server's start-time env,
     // the wrappers would look in the wrong directory and miss the recovery
     // file written by /api/auth/setup.
@@ -691,7 +692,8 @@ describe('buildSpawnEnv — AGENT_HUB_DATA_DIR injection', () => {
     process.env.AGENT_HUB_DATA_DIR = '/tmp/stale-dir';
     try {
       const env = buildSpawnEnv({ ...config, dataDir: '/tmp/fresh-dir' });
-      expect(env.AGENT_HUB_DATA_DIR).toBe('/tmp/fresh-dir');
+      expect(env.AGENT_HUB_SPAWN_CREDS_DIR).toBe(path.join('/tmp/fresh-dir', 'spawn-creds'));
+      expect(env.AGENT_HUB_DATA_DIR).not.toBe('/tmp/stale-dir');
     } finally {
       if (prev === undefined) delete process.env.AGENT_HUB_DATA_DIR;
       else process.env.AGENT_HUB_DATA_DIR = prev;

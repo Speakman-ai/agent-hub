@@ -47,6 +47,7 @@ import {
   shouldNudgeUncommittedCommit,
 } from './local-commit-reminder.js';
 import { isNonShippingSessionBehavior, sessionHostsSpawnedWorkers } from './session-mode.js';
+import { childEnvFromHub } from './child-env.js';
 
 /** Max full check passes (initial + post-heal retries). */
 const DEFAULT_CHECK_HEAL_MAX_ROUNDS = 2;
@@ -155,7 +156,10 @@ function appendGitConfigEntry(env: NodeJS.ProcessEnv, key: string, value: string
  * shipping a bot-PR.
  */
 export function autoGitChildEnv(githubToken?: string | null): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: resolveSpawnPath(process.env.PATH) };
+  const env: NodeJS.ProcessEnv = {
+    ...childEnvFromHub(),
+    PATH: resolveSpawnPath(process.env.PATH),
+  };
 
   // Always scrub inherited GitHub token vars + GH_CONFIG_DIR. The Hub
   // process can itself be running inside a spawned agent's env (e.g. when a

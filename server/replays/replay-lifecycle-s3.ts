@@ -25,6 +25,7 @@ import {
   type LifecycleS3Port,
   type RumLifecycleProjectOverride,
 } from './replay-lifecycle.js';
+import { assertLiveHub } from '../second-hub.js';
 
 /**
  * Build a `LifecycleS3Port` bound to a bucket. `NoSuchLifecycleConfiguration`
@@ -37,6 +38,7 @@ export function createS3LifecyclePort(opts: {
   region?: string | null;
   client?: S3Client;
 }): LifecycleS3Port {
+  if (!opts.client) assertLiveHub('The replay bucket');
   const client = opts.client ?? new S3Client(opts.region ? { region: opts.region } : {});
   const bucket = opts.bucket;
 

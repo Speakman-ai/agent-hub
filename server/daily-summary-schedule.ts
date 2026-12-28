@@ -7,12 +7,12 @@
  * runs due digests, so a schedule converted this minute posts once, through
  * the digest, never also through a separate summary path.
  */
-import cron from 'node-cron';
 import { wrapCronTick, defaultTickOptions } from './cron-tick.js';
 import { assignedProjectIdsForUser, restrictedProjectIds } from './project-members-store.js';
 import { listMembershipsForUser } from './memberships-store.js';
 import type { VisibilityCaller } from './project-visibility.js';
 import type { Role } from './roles.js';
+import { scheduleHubJob } from './hub-jobs.js';
 
 /** Per-user auto-refresh schedule for the Hub Daily Summary. */
 export interface HubDailySummarySchedule {
@@ -144,7 +144,8 @@ export async function runDailySummaryScheduleTick(deps: DailySummaryScheduleDeps
  */
 export function initDailySummarySchedules(deps: DailySummaryScheduleDeps): void {
   if (process.env.NODE_ENV === 'test') return;
-  cron.schedule(
+  scheduleHubJob(
+    'chat-digests-and-check-ins',
     '* * * * *',
     wrapCronTick(() => runDailySummaryScheduleTick(deps), 'daily-summary-schedule'),
     defaultTickOptions({ intervalSeconds: 60, name: 'daily-summary-schedule' }),

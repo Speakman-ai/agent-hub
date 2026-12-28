@@ -387,7 +387,7 @@ resolves in priority order: **env vars** > **`~/.agent-hub/data/config.json`** >
 | ----------------------- | --------------- | --------------------------------------------- | ------------------------------------------------------------------ |
 | `AGENT_HUB_PORT`        | `port`          | `3051`                                        | Server port                                                        |
 | `AGENT_HUB_HOST`        | `host`          | `0.0.0.0`                                     | Bind address (all interfaces; set `127.0.0.1` for loopback only)   |
-| `AGENT_HUB_DATA_DIR`    | `dataDir`       | `~/.agent-hub/data`                           | SQLite + workspaces root                                           |
+| `AGENT_HUB_DATA_DIR`    | `dataDir`       | `~/.agent-hub/data`                           | SQLite, config and per-user logins                                 |
 | `CLAUDE_BIN`            | `claudeBin`     | _smart probe_                                 | Path to Claude Code CLI                                            |
 | `CURSOR_BIN`            | `cursorBin`     | `~/.local/bin/agent`                          | Path to Cursor Agent CLI                                           |
 | `GEMINI_BIN`            | `geminiBin`     | _smart probe_                                 | Path to Gemini CLI                                                 |

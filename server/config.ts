@@ -1,8 +1,12 @@
+import './second-hub-boot.js';
 import { readFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { assertSafeTestDataDir, isTestContext } from './db-safety.js';
+import { assertOwnDataDir } from './hub-data-owner.js';
+import { childEnvFromHub } from './child-env.js';
+import { LIVE_HUB_CONFIG_KEYS, secondaryHubReason } from './second-hub.js';
 import { skillDirFitsHost } from './skill-host-gate.js';
 import type { AppConfig, EmbeddingProviderSetting, ProjectMode } from './types.js';
 import { CURSOR_AGENT_HUB_MODEL_ALLOWLIST } from './cursor-agent-allowlist.js';
@@ -129,6 +133,8 @@ const DATA_DIR = process.env.AGENT_HUB_DATA_DIR || DEFAULT_DATA_DIR;
 // same check, and destructive test helpers verify the concrete DB file path
 // (server/test/destructive-db.ts) — three independent layers.
 assertSafeTestDataDir(DATA_DIR);
+assertOwnDataDir(DATA_DIR);
+const IS_SECOND_HUB = secondaryHubReason() !== null;
 
 mkdirSync(DATA_DIR, { recursive: true });
 
@@ -154,6 +160,10 @@ try {
   } catch {
     // No config.json anywhere — defaults will be used.
   }
+}
+
+if (IS_SECOND_HUB) {
+  for (const key of LIVE_HUB_CONFIG_KEYS) delete fileConfig[key];
 }
 
 /** Strip legacy Cursor-IDE / Codex IDs from cursor-agent to Hub CLI models. */
@@ -222,7 +232,7 @@ export function coerceConfigBooleanLoose(raw: unknown, defaultValue: boolean): b
 const DEFAULT_PROJECTS_DIR = path.join(HOME, '.agent-hub', 'projects');
 const LEGACY_PROJECTS_DIR = path.join(HOME, '.openclaw', 'projects');
 
-if (!existsSync(DEFAULT_PROJECTS_DIR) && existsSync(LEGACY_PROJECTS_DIR)) {
+if (!IS_SECOND_HUB && !existsSync(DEFAULT_PROJECTS_DIR) && existsSync(LEGACY_PROJECTS_DIR)) {
   try {
     cpSync(LEGACY_PROJECTS_DIR, DEFAULT_PROJECTS_DIR, { recursive: true });
     console.log(`[config] Migrated projects dir → ${DEFAULT_PROJECTS_DIR}`);
@@ -458,11 +468,14 @@ const config: AppConfig = {
   // dataDir in docker-compose). In test context, fall back under DATA_DIR
   // so a forgotten AGENT_HUB_PROJECTS_DIR cannot mkdir into the operator's
   // real projects tree — that leak filled the Docker bind-mount with ~32k
-  // leftover folders and made copy-template fail with EACCES.
+  // leftover folders and made copy-template fail with EACCES. A second Hub keeps
+  // them in its own data folder too.
   projectsDir: resolve(
     'AGENT_HUB_PROJECTS_DIR',
     'projectsDir',
-    isTestContext() ? path.join(DATA_DIR, 'projects') : path.join(HOME, '.agent-hub', 'projects'),
+    isTestContext() || IS_SECOND_HUB
+      ? path.join(DATA_DIR, 'projects')
+      : path.join(HOME, '.agent-hub', 'projects'),
   ) as string,
 
   // Models
@@ -1001,7 +1014,7 @@ export function buildSpawnEnv(
   cfg: AppConfig = config,
   opts: BuildSpawnEnvOptions = {},
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = childEnvFromHub(process.env, opts.sessionId);
   // Merge the login-shell PATH into the spawn env so newly-installed CLIs
   // (aws, gh, etc.) are visible without restarting the server. See
   // server/shell-path.ts for the full rationale.
@@ -1131,12 +1144,10 @@ export function buildSpawnEnv(
   } else {
     delete env.AGENT_HUB_API_KEY;
   }
-  // Pin the data dir so the spawn-creds file fallback in `ah-api.sh` reads
-  // the same directory the server writes to. Without this, deploys that
-  // override `dataDir` (vs the default `~/.agent-hub/data`) silently fall
-  // back to the home-dir path and miss the per-session creds file written by
-  // `/api/auth/setup` recovery.
-  env.AGENT_HUB_DATA_DIR = cfg.dataDir;
+  // Where `ah-api.sh` finds the per-session token written by `/api/auth/setup`
+  // recovery. The data folder itself is not handed over: a Hub started in the
+  // session would open it. `AGENT_HUB_DATA_DIR` is a scratch folder here.
+  env.AGENT_HUB_SPAWN_CREDS_DIR = path.join(cfg.dataDir, 'spawn-creds');
 
   // Per-user HOME — isolates `.cursor`, `.codex`, etc. CLI caches per
   // Hub user so each user's "Sign in with browser" / device-auth flow

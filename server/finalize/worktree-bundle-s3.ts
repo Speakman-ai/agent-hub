@@ -17,6 +17,7 @@ import { createWriteStream } from 'fs';
 import { mkdir } from 'fs/promises';
 import path from 'path';
 import type { BundleStore } from './worktree-bundle.js';
+import { assertLiveHub } from '../second-hub.js';
 
 export interface S3BundleStoreOptions {
   bucket: string;
@@ -40,6 +41,7 @@ export class S3BundleStore implements BundleStore {
   constructor(opts: S3BundleStoreOptions) {
     this.bucket = opts.bucket;
     this.presignTtlSeconds = opts.presignTtlSeconds ?? 3600;
+    if (!opts.client) assertLiveHub('The worktree bucket');
     this.client = opts.client ?? new S3Client(opts.region ? { region: opts.region } : {});
   }
 

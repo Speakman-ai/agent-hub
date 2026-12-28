@@ -10,6 +10,7 @@ import config from './config.js';
 import { startWorkflowRun } from './workflow-runner.js';
 import { wrapCronTick, defaultTickOptions, estimateIntervalSeconds } from './cron-tick.js';
 import type { Stmts, BroadcastFn, EnrichedAgent, Project, KanbanCardRow } from './types.js';
+import { scheduleHubJob } from './hub-jobs.js';
 
 /** Preset label → node-cron expression (server-authoritative). */
 export const CRON_PRESETS: Record<string, string> = {
@@ -146,7 +147,8 @@ function registerWorkflowCron(
     return;
   }
   clearWorkflowCronSchedule(workflowId);
-  const task = cron.schedule(
+  const task = scheduleHubJob(
+    'workflow-schedules',
     schedule,
     wrapCronTick(() => {
       const id = uuidv4();

@@ -114,6 +114,22 @@ delete process.env.AGENT_HUB_CONTAINER_MAC_PROJECTS_DIR;
 delete process.env.AGENT_HUB_ARTIFACTS_BUCKET;
 delete process.env.AGENT_HUB_ARTIFACTS_BUCKET_REGION;
 
+// Tests started from a session inherit what marks a second Hub, and would then see
+// jobs, buckets and folders switched off. Tests about second Hubs set these.
+delete process.env.AGENT_HUB_SESSION_ID;
+delete process.env.AGENT_HUB_SECOND_HUB;
+delete process.env.AGENT_HUB_DISABLE_DOCKER_FEATURES;
+delete process.env.AGENT_HUB_PREVIEW;
+delete process.env.AGENT_HUB_PREVIEW_FIXTURE;
+delete process.env.AGENT_HUB_SPAWN_CREDS_DIR;
+// The app under test starts its fleet scaler: with the runner's or the session's own
+// fleet settings it would call AWS. Tests about these set them.
+for (const name of Object.keys(process.env)) {
+  if (/^FINALIZE_(FLEET|RUNNER_FLEET)_|^FINALIZE_RUNNER_BACKEND$|_BUCKET(_REGION)?$/.test(name)) {
+    if (name !== 'FINALIZE_FLEET_IDLE_INSTANCE_REAP') delete process.env[name];
+  }
+}
+
 // Hard guard: tests must never spawn the real CLI binaries
 // History: tests that didn't mock `child_process` were spawning real `claude`
 // children that never got reaped — they reparented to init, accumulated to

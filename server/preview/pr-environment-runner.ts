@@ -83,7 +83,7 @@ import {
   type WorktreeRef,
 } from '../finalize/worktree-bundle.js';
 import { prepareDeploymentCheckout } from '../deploy/deployment-checkout.js';
-import { WORKSPACES_ROOT } from '../worktree.js';
+import { WORKSPACES_ROOT } from '../workspaces-root.js';
 
 const execFileAsync = promisify(execFile);
 

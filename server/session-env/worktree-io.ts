@@ -7,6 +7,7 @@ import { exec, execFile } from 'child_process';
 import { readFile, writeFile, readdir, stat, mkdir, copyFile } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
+import { childEnvFromHub } from '../child-env.js';
 
 const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
@@ -180,7 +181,7 @@ export class HostWorktreeIo implements SessionWorktreeIo {
         cwd,
         timeout: opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,
-        env: opts.env ? { ...process.env, ...opts.env } : process.env,
+        env: { ...childEnvFromHub(), ...opts.env },
       });
       result = { stdout, stderr, exitCode: 0 };
     } catch (err) {
@@ -208,7 +209,7 @@ export class HostWorktreeIo implements SessionWorktreeIo {
         cwd,
         timeout: opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,
-        env: opts.env ? { ...process.env, ...opts.env } : process.env,
+        env: { ...childEnvFromHub(), ...opts.env },
       });
       return { stdout, stderr, exitCode: 0 };
     } catch (err) {

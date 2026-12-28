@@ -40,7 +40,8 @@ describe('buildSpawnEnv — spawn-creds token in AGENT_HUB_API_KEY', () => {
     });
     expect(env.AGENT_HUB_API_KEY).toBeTruthy();
     expect(env.AGENT_HUB_API_KEY).toMatch(/^ahub_/);
-    expect(env.AGENT_HUB_DATA_DIR).toBe(dataDir);
+    expect(env.AGENT_HUB_SPAWN_CREDS_DIR).toBe(path.join(dataDir, 'spawn-creds'));
+    expect(env.AGENT_HUB_DATA_DIR).not.toBe(dataDir);
   });
 
   it('reuses an existing on-disk spawn token without reminting', () => {

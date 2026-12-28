@@ -19,6 +19,7 @@ import {
   type RepoVisibility,
   type RunnerResourceProfileName,
 } from './runner-resource-profile.js';
+import { withoutHubSettings } from '../child-env.js';
 
 const STEP_SHELL_ARGV = FINALIZE_STEP_SHELL.split(/\s+/u);
 export const RUNNER_USER = 'runner';
@@ -257,7 +258,7 @@ export function buildStartJobContainerArgv(opts: JobContainerOptions): string[] 
   // `baseEnvOnly` (deploy jobs) suppresses the process.env fallback so the
   // Hub/agent box env can never seed the container — not even when opts.env is
   // empty/undefined. Finalize keeps the fallback (trusted gate, host toolchain).
-  const envBase = opts.baseEnvOnly ? (opts.env ?? {}) : (opts.env ?? process.env);
+  const envBase = opts.baseEnvOnly ? (opts.env ?? {}) : (opts.env ?? withoutHubSettings());
   const env = finalizeRunnerEnv(envBase, {
     COMPOSE_PROJECT_NAME: opts.composeProjectName,
   });

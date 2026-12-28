@@ -63,6 +63,7 @@ import {
   fileLaunchTokens,
   probeWindowsJob,
 } from './shell-process-tree-windows.js';
+import { childEnvFromHub } from '../child-env.js';
 
 // Types & contracts
 
@@ -332,7 +333,7 @@ export class BackgroundShellRuntime {
   constructor(deps: BackgroundShellRuntimeDeps) {
     this.db = deps.db;
     this.spawn = deps.spawn;
-    this.buildEnv = deps.buildEnv ?? (() => ({ ...process.env }));
+    this.buildEnv = deps.buildEnv ?? (({ sessionId }) => childEnvFromHub(process.env, sessionId));
     this.logSink = deps.logSink;
     this.clock = deps.clock ?? systemClock;
     this.logTailLines = deps.config?.logTailLines ?? DEFAULT_LOG_TAIL_LINES;

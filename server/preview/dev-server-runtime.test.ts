@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
 /**
  * DevServerRuntime lifecycle tests.
  *
@@ -689,6 +692,62 @@ describe('DevServerRuntime lifecycle', () => {
 
       expect(h.runtime.getSessionUpstreamHost('session-shared')).toBeNull();
     });
+  });
+
+  it('starts a preview of Agent Hub in a home and data folder inside its worktree', async () => {
+    const worktree = mkdtempSync(path.join(os.tmpdir(), 'hub-worktree-'));
+    try {
+      const start = async () => {
+        const h = makeHarness();
+        const project = makeProject({
+          startCommand: 'npm run dev',
+          portMap: [{ internalPort: 5173, label: 'web', primary: true }],
+        });
+        await h.runtime.start('session-1', project, worktree);
+        return h.envs[0]!.spawnCalls[0]!.opts.env!;
+      };
+      expect((await start()).HOME).toBeUndefined();
+
+      mkdirSync(path.join(worktree, 'server'));
+      writeFileSync(path.join(worktree, 'server', 'index.ts'), '');
+      writeFileSync(path.join(worktree, 'package.json'), '{"name":"agent-hub"}');
+      const env = await start();
+      expect(env.HOME).toBe(path.join(worktree, '.agent-hub-preview', 'home'));
+      expect(existsSync(env.HOME!)).toBe(true);
+      expect(env.AGENT_HUB_DATA_DIR).toBe(path.join(worktree, '.agent-hub-preview', 'data'));
+      expect(env.AWS_EC2_METADATA_DISABLED).toBe('true');
+
+      // A saved configuration cannot undo it, not even through a secret. Names the
+      // configuration already refuses (HOME, AGENT_HUB_*) are in second-hub.test.ts.
+      const h = makeHarness();
+      h.loadProjectEnv.mockReturnValue({
+        AWS_SECRET_ACCESS_KEY: 'live-secret',
+        FINALIZE_RUNNER_FLEET_TOKEN: 'live-token',
+      });
+      const conflicting = makeProject({
+        startCommand: 'npm run dev',
+        portMap: [{ internalPort: 5173, label: 'web', primary: true }],
+        env: {
+          USERPROFILE: '/home/live',
+          AWS_PROFILE: 'prod',
+          MY_FLAG: 'kept',
+        },
+        secretKeys: ['AWS_SECRET_ACCESS_KEY', 'FINALIZE_RUNNER_FLEET_TOKEN'],
+      });
+      await h.runtime.start('session-2', conflicting, worktree);
+      const spawned = h.envs[0]!.spawnCalls[0]!.opts.env!;
+      expect(spawned).toMatchObject({
+        HOME: env.HOME,
+        USERPROFILE: env.HOME,
+        AGENT_HUB_DATA_DIR: env.AGENT_HUB_DATA_DIR,
+        AGENT_HUB_DISABLE_DOCKER_FEATURES: '1',
+        AGENT_HUB_SESSION_ID: 'session-2',
+        MY_FLAG: 'kept',
+      });
+      expect(Object.values(spawned).filter((v) => /live|prod/.test(String(v)))).toEqual([]);
+    } finally {
+      rmSync(worktree, { recursive: true, force: true });
+    }
   });
 
   it('injects the adapter-facing env port while persisting the host proxy port', async () => {

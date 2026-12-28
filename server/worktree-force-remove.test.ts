@@ -15,6 +15,9 @@ import path from 'path';
 import os from 'os';
 
 import { WORKSPACES_ROOT, forceRemoveWorkspaceTree } from './worktree.js';
+import { claimWorkspace, configureWorkspaceOwnership } from './workspace-ownership.js';
+
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => false });
 
 describe('forceRemoveWorkspaceTree', () => {
   const created: string[] = [];
@@ -34,6 +37,7 @@ describe('forceRemoveWorkspaceTree', () => {
       WORKSPACES_ROOT,
       `${name}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
     );
+    claimWorkspace(dir);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'README'), 'fixture\n');
     created.push(dir);

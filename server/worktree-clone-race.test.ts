@@ -22,7 +22,15 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execSync, execFileSync } from 'child_process';
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  readFileSync,
+  utimesSync,
+} from 'fs';
 import path from 'path';
 import os from 'os';
 import { homedir } from 'os';
@@ -32,7 +40,17 @@ vi.mock('./config.js', () => ({
   default: { defaultCwd: '/tmp' },
 }));
 
-const { ensureSessionWorkspace, removeWorkspace, __test } = await import('./worktree.js');
+const {
+  cleanupStaleWorkspaces,
+  ensureProjectCwdFromHostedRepo,
+  ensureSessionWorkspace,
+  getOrCreateProcessWorktree,
+  removeWorkspace,
+  __test,
+} = await import('./worktree.js');
+const { configureWorkspaceOwnership } = await import('./workspace-ownership.js');
+// The clones these tests make are this Hub's own.
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
 const { classifyWorktreeFailure } = await import('./worktree-failure-cause.js');
 
 const BUG_MESSAGE =
@@ -909,7 +927,7 @@ describe('ensureSessionWorkspace — concurrency and poisoned-dir recovery', () 
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');
@@ -1017,6 +1035,117 @@ describe('ensureSessionWorkspace — concurrency and poisoned-dir recovery', () 
       createdWorkspace = dir;
       expect(existsSync(path.join(dir, '.git', __test.CLONE_COMPLETE_MARKER))).toBe(false);
     }
+  });
+
+  it("a second Hub leaves the live Hub's clone and project folder alone", async () => {
+    // What a copied database lists: the live Hub's clone and its project folder.
+    const liveClone = path.join(tmpRoot, 'live-clone');
+    git(tmpRoot, `clone --quiet "${path.join(tmpRoot, 'origin.git')}" "${liveClone}"`);
+    writeFileSync(path.join(sourceRepo, 'README.md'), 'edited by hand\n');
+    vi.stubEnv('AGENT_HUB_PREVIEW', '1');
+    try {
+      const own = await ensureSessionWorkspace(
+        { ...makeSession(), worktree_path: liveClone },
+        sourceRepo,
+        'test-agent',
+        vi.fn(),
+        null,
+        undefined,
+        null,
+        'https://github.com/a/b',
+      );
+      createdWorkspace = own;
+      expect(own).not.toBe(liveClone);
+      expect(git(sourceRepo, 'status --porcelain')).toContain('README.md');
+      // A project folder it would otherwise clear to clone into.
+      const folder = path.join(tmpRoot, 'not-a-repo');
+      mkdirSync(folder);
+      await expect(
+        ensureProjectCwdFromHostedRepo(folder, path.join(tmpRoot, 'origin.git')),
+      ).rejects.toThrow(/not its folder/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not take over an unmarked clone of another Hub, for a session or a process', async () => {
+    const wsDir = path.dirname(expectedCloneDir());
+    const theirSession = expectedCloneDir();
+    const theirProcess = path.join(wsDir, 'bg-custom-x');
+    mkdirSync(wsDir, { recursive: true });
+    for (const clone of [theirSession, theirProcess]) {
+      git(tmpRoot, `clone --quiet "${path.join(tmpRoot, 'origin.git')}" "${clone}"`);
+      writeFileSync(path.join(clone, 'README.md'), 'work in progress\n');
+      const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      utimesSync(clone, old, old);
+    }
+    // Both Hubs are live and share the folder; this one's database knows neither clone.
+    configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => false });
+    try {
+      const reported = vi.fn();
+      const sessionPath = await ensureSessionWorkspace(
+        makeSession(),
+        sourceRepo,
+        'test-agent',
+        vi.fn(),
+        null,
+        reported,
+      );
+      expect(sessionPath).toBe(sourceRepo);
+      expect(String(reported.mock.calls[0]?.[1])).toMatch(/no record of making it/);
+
+      const ownProcess = await getOrCreateProcessWorktree(sourceRepo, 'bg-custom-x');
+      expect(ownProcess).toBe(path.join(wsDir, 'bg-custom-x-2'));
+      // The next run uses its own again.
+      expect(await getOrCreateProcessWorktree(sourceRepo, 'bg-custom-x')).toBe(ownProcess);
+
+      await cleanupStaleWorkspaces(sourceRepo, 24 * 60 * 60 * 1000, {
+        isSessionRecoverable: () => false,
+      });
+      for (const clone of [theirSession, theirProcess]) {
+        expect(removeWorkspace(clone)).toBe(false);
+        expect(readFileSync(path.join(clone, 'README.md'), 'utf8')).toBe('work in progress\n');
+      }
+    } finally {
+      configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
+    }
+  });
+
+  it("a second Hub does not repoint the origin of the live Hub's hosted project", async () => {
+    const liveRepo = path.join(tmpRoot, 'origin.git');
+    const ownRepo = path.join(tmpRoot, 'copied.git');
+    git(tmpRoot, `clone --quiet --bare "${liveRepo}" "${ownRepo}"`);
+    const open = () =>
+      ensureSessionWorkspace(
+        makeSession(),
+        sourceRepo,
+        'test-agent',
+        vi.fn(),
+        null,
+        undefined,
+        null,
+        null,
+        'p',
+        undefined,
+        null,
+        ownRepo,
+      );
+    const run = () =>
+      getOrCreateProcessWorktree(sourceRepo, 'bg', null, null, null, 'p', null, ownRepo);
+    vi.stubEnv('AGENT_HUB_PREVIEW', '1');
+    try {
+      for (const start of [open, run]) {
+        const clone = await start();
+        expect(git(sourceRepo, 'remote get-url origin')).toBe(liveRepo);
+        // What is committed in the clone goes to the second Hub's own repository.
+        expect(git(clone, 'remote get-url origin')).toBe(ownRepo);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // The live Hub still moves a project's checkout to its hosted repository.
+    await run();
+    expect(git(sourceRepo, 'remote get-url origin')).toBe(ownRepo);
   });
 
   it('marks the workspace complete once provisioning succeeds', async () => {

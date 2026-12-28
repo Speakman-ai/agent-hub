@@ -15,7 +15,8 @@
 #
 # Key resolution precedence (first non-empty wins):
 #   1. $AGENT_HUB_API_KEY env var
-#   2. Spawn-creds file at $AGENT_HUB_DATA_DIR/spawn-creds/$AGENT_HUB_SESSION_ID.token
+#   2. Spawn-creds file at $AGENT_HUB_SPAWN_CREDS_DIR/$AGENT_HUB_SESSION_ID.token
+#      (or under $AGENT_HUB_DATA_DIR/spawn-creds/)
 #      (when both env vars set) — written by the server on /api/auth/setup
 #      and at spawn time. Lets long-running agents recover from mid-flight
 #      auth changes without a session restart.
@@ -46,6 +47,9 @@ ah_resolve_key() {
   # that minted a key for this session is picked up without a restart.
   if [[ -n "${AGENT_HUB_SESSION_ID:-}" ]]; then
     local creds_candidates=()
+    if [[ -n "${AGENT_HUB_SPAWN_CREDS_DIR:-}" ]]; then
+      creds_candidates+=("$AGENT_HUB_SPAWN_CREDS_DIR/${AGENT_HUB_SESSION_ID}.token")
+    fi
     if [[ -n "${AGENT_HUB_DATA_DIR:-}" ]]; then
       creds_candidates+=("$AGENT_HUB_DATA_DIR/spawn-creds/${AGENT_HUB_SESSION_ID}.token")
     fi
@@ -130,7 +134,7 @@ _ah_api_emit_failure() {
       echo "ah_api: no API key was sent (AGENT_HUB_API_KEY empty and spawn-creds file missing)." >&2
       echo "ah_api: use scripts/kanban-create-card.sh or scripts/board.sh — not raw curl without auth." >&2
       if [[ -n "${AGENT_HUB_SESSION_ID:-}" ]]; then
-        echo "ah_api: expected spawn-creds at \$AGENT_HUB_DATA_DIR/spawn-creds/\$AGENT_HUB_SESSION_ID.token" >&2
+        echo "ah_api: expected spawn-creds at \$AGENT_HUB_SPAWN_CREDS_DIR/\$AGENT_HUB_SESSION_ID.token" >&2
       fi
     else
       echo "ah_api: API key was sent but rejected — token may be revoked or the Hub URL may point at the wrong host." >&2
@@ -214,7 +218,8 @@ usage: ah-api.sh <METHOD> <PATH> [curl args...]
 Proxies any HTTP call against the Agent Hub API with auth + JSON headers.
 Resolves the API key from (in order):
   1. $AGENT_HUB_API_KEY
-  2. $AGENT_HUB_DATA_DIR/spawn-creds/$AGENT_HUB_SESSION_ID.token
+  2. $AGENT_HUB_SPAWN_CREDS_DIR/$AGENT_HUB_SESSION_ID.token, or the same file
+     under $AGENT_HUB_DATA_DIR/spawn-creds/
   3. ~/.agent-hub/data/spawn-creds/$AGENT_HUB_SESSION_ID.token
   4. $AGENT_HUB_DATA_DIR/config.json  (apiKey field)
   5. ~/.agent-hub/data/config.json    (apiKey field)
@@ -225,6 +230,7 @@ Environment:
                         board/kanban/epic/wiki wrappers use it instead of
                         AGENT_HUB_URL (ah-api.sh itself does not)
   AGENT_HUB_API_KEY     optional; overrides file fallbacks
+  AGENT_HUB_SPAWN_CREDS_DIR  injected by server at spawn; where the token file is
   AGENT_HUB_DATA_DIR    optional alternate data dir
   AGENT_HUB_SESSION_ID  injected by server at spawn; enables spawn-creds lookup
 

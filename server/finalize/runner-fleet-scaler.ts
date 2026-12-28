@@ -51,7 +51,7 @@ import { spotReclaimDetail } from './spot-interruption.js';
 import { hubUnavailableDetail } from './hub-unavailable.js';
 import { runnerLostDetail } from './runner-lost.js';
 import { DEFAULT_FLEET_MAX_AGENTS, DEFAULT_FLEET_MIN_AGENTS } from './runner-fleet-constants.js';
-import { secondaryHubReason } from '../docker-availability.js';
+import { assertLiveHub, secondaryHubReason } from '../second-hub.js';
 import { reapIdleRunnerInstances } from './runner-instance-reaper.js';
 
 interface FleetScalerConfig {
@@ -350,6 +350,7 @@ export function __resetFleetScalerStateForTests(): void {
 }
 
 function ecs(cfg: FleetScalerConfig): ECSClient {
+  assertLiveHub('The runner fleet');
   if (!client) client = new ECSClient(cfg.region ? { region: cfg.region } : {});
   return client;
 }

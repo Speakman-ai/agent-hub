@@ -122,6 +122,9 @@ vi.mock('child_process', async () => {
 
 // Module under test (imported after all mocks are set up)
 const { ensureSessionWorkspace, removeWorkspace } = await import('./worktree.js');
+const { configureWorkspaceOwnership } = await import('./workspace-ownership.js');
+// The clones these tests make are this Hub's own.
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
 
 // Test helpers
 

@@ -71,6 +71,7 @@ import {
   type DeployScheduleNotice,
 } from './deploy-schedule-notice.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
+import { scheduleHubJob } from '../hub-jobs.js';
 
 /** How late a slot may still start. Older slots are reported, not deployed. */
 export const CATCH_UP_GRACE_MS = 15 * 60_000;
@@ -434,7 +435,7 @@ function registerSchedule(
   stopTask(row.id);
   if (row.enabled !== 1) return;
 
-  const scheduleFn = deps.scheduleFn ?? cron.schedule;
+  const scheduleFn = deps.scheduleFn ?? ((...args) => scheduleHubJob('deploy-schedules', ...args));
   const name = `deploy-schedule:${row.project_id}:${row.id}`;
   const task = scheduleFn(
     row.cron,

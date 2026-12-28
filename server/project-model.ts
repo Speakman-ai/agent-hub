@@ -37,6 +37,7 @@ import {
   qaAgentId,
 } from './qa-agent-prompt.js';
 import { isInternalSystemProject } from '../shared/utils/hub.js';
+import { mayChangeRecordedFolder } from './own-folders.js';
 export { deleteProjectSkillsDir, resolveProjectSkillsDir } from './project-skill-paths.js';
 
 // Mutable state
@@ -187,7 +188,7 @@ function migrateStaleMcpConfigFiles(): void {
   } catch {
     // Fresh/legacy databases may not have the sessions table yet.
   }
-  removeStaleMcpConfigFiles(cwds);
+  removeStaleMcpConfigFiles(cwds.filter(mayChangeRecordedFolder));
 }
 
 // Core accessors

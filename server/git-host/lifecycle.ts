@@ -23,6 +23,7 @@ import { promisify } from 'util';
 import { existsSync } from 'fs';
 import path from 'path';
 import config, { resolveAgentHubApiBaseForSpawn } from '../config.js';
+import { mayChangeRecordedFolder } from '../own-folders.js';
 import { getActualPort } from '../server-port.js';
 import type { Project } from '../types.js';
 import { classifyCloneUrl } from '../clone-url-auth.js';
@@ -75,6 +76,11 @@ async function git(args: string[], cwd: string): Promise<string> {
 /** Point `project.cwd`'s origin at the hosted bare repo (add or set-url). */
 async function rewriteCwdOrigin(projectCwd: string, target: string): Promise<void> {
   if (!projectCwd || !existsSync(path.join(projectCwd, '.git'))) return;
+  if (!mayChangeRecordedFolder(projectCwd)) {
+    // Not a second Hub's own folder: it may give it an origin, never replace one.
+    const origin = await git(['remote', 'get-url', 'origin'], projectCwd).catch(() => null);
+    if (origin) return;
+  }
   try {
     await git(['remote', 'set-url', 'origin', target], projectCwd);
   } catch {

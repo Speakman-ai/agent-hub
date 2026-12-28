@@ -49,6 +49,7 @@ import {
 } from '../finalize/finalize-setup-apply-target.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import type { RouteDeps, Project, SessionRow } from '../types.js';
+import { childEnvFromHub } from '../child-env.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -475,7 +476,7 @@ export default function createRumWizardRoutes(deps: RouteDeps): Router {
       // unchanged. `git commit -o` commits ONLY the listed paths so any
       // unrelated pre-staged work on the session index stays staged.
       const commitEnv = {
-        ...process.env,
+        ...childEnvFromHub(),
         GIT_AUTHOR_NAME: COMMIT_AUTHOR_NAME,
         GIT_AUTHOR_EMAIL: COMMIT_AUTHOR_EMAIL,
         GIT_COMMITTER_NAME: COMMIT_AUTHOR_NAME,

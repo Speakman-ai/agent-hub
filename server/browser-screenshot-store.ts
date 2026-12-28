@@ -53,7 +53,7 @@ export interface SavedBrowserScreenshot {
 /**
  * Data dir for captures. Read from the env rather than importing `config.js`
  * so this stays free of that module's load-time side effects; the server
- * exports `AGENT_HUB_DATA_DIR` to every spawn from the same resolved value.
+ * reads the same variable at boot.
  */
 export function resolveScreenshotDataDir(): string {
   return process.env.AGENT_HUB_DATA_DIR || path.join(os.homedir(), '.agent-hub', 'data');

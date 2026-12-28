@@ -32,6 +32,7 @@
  */
 
 import { statSync } from 'node:fs';
+import { secondaryHubReason } from './second-hub.js';
 
 /** Docker's compiled-in default unix socket path. */
 export const DEFAULT_DOCKER_SOCKET = '/var/run/docker.sock';
@@ -132,17 +133,6 @@ export function resolveDockerAvailability(deps: DockerAvailabilityDeps = {}): Do
       `docker socket ${socketPath} not found — finalize + compose-preview reapers disabled ` +
       `(set ${DISABLE_DOCKER_FEATURES_ENV}=0 to force on)`,
   };
-}
-
-/** Why this Hub runs beside the one that owns the docker host, or null when it does not. */
-export function secondaryHubReason(
-  env: Record<string, string | undefined> = process.env,
-): string | null {
-  const session = env.AGENT_HUB_SESSION_ID?.trim();
-  if (session) return `this Hub was started inside session ${session}`;
-  if (env.AGENT_HUB_PREVIEW_FIXTURE === '1') return 'this Hub runs the preview fixture';
-  if (env.AGENT_HUB_PREVIEW === '1') return 'this Hub is a preview';
-  return null;
 }
 
 /** Decide whether this Hub sweeps the docker host for leftovers. */

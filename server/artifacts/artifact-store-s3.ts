@@ -15,6 +15,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createReadStream } from 'fs';
 import type { Readable } from 'stream';
 import type { ArtifactStore, ByteRange, PresignGetOptions } from './artifact-store.js';
+import { assertLiveHub } from '../second-hub.js';
 
 export interface S3ArtifactStoreOptions {
   bucket: string;
@@ -42,6 +43,7 @@ export class S3ArtifactStore implements ArtifactStore {
   constructor(opts: S3ArtifactStoreOptions) {
     this.bucket = opts.bucket;
     this.presignTtlSeconds = opts.presignTtlSeconds ?? 15 * 60;
+    if (!opts.client) assertLiveHub('The artifacts bucket');
     this.client = opts.client ?? new S3Client(opts.region ? { region: opts.region } : {});
   }
 

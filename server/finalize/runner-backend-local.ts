@@ -10,6 +10,7 @@
  * shards race `python3 -m venv .venv` and `npm ci` on one
  * bind-mount and fail with EACCES.
  */
+import { existsSync } from 'fs';
 import { rm } from 'fs/promises';
 import {
   createJobScopedSpawnStep,
@@ -20,6 +21,7 @@ import {
 import { jobWorktreePath, materializeJobWorktree } from './job-worktree.js';
 import { FINALIZE_HUB_LABEL, FINALIZE_RUN_ID_LABEL } from './finalize-reaper.js';
 import { hubInstanceId } from '../hub-instance-id.js';
+import { claimWorkspace, forgetWorkspace, workspaceOwner } from '../workspace-ownership.js';
 import { finalizeSourceRoot } from './session-source.js';
 import type { JobClaimSpec, RunnerBackend, RunnerLease } from './runner-backend.js';
 import { timePhase, type JobStartupTimings } from './job-startup.js';
@@ -31,6 +33,13 @@ export interface LocalRunnerBackendOpts {
   startContainer?: typeof startJobContainer;
   now?: () => number;
   hubId?: () => string;
+}
+
+/** Only for a checkout `acquire` accepted. It can have changed hands since. */
+async function removeCheckout(dir: string): Promise<void> {
+  if (workspaceOwner(dir) === 'other') return;
+  await rm(dir, { recursive: true, force: true }).catch(() => {});
+  forgetWorkspace(dir);
 }
 
 export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): RunnerBackend {
@@ -55,6 +64,14 @@ export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): Run
       );
       const timings: JobStartupTimings = {};
       const hubLabel = { [FINALIZE_HUB_LABEL]: hubId() };
+      // Materializing clears the folder first, so it has to be ours, or not there yet.
+      const existed = existsSync(jobWt);
+      const owner = existed ? workspaceOwner(jobWt) : claimWorkspace(jobWt);
+      if (owner === 'other' || (existed && owner !== 'own')) {
+        throw new Error(
+          `Not using ${jobWt} for this job: ${owner === 'other' ? 'another Hub made it' : 'nothing says this Hub made it'}`,
+        );
+      }
       await timePhase(timings, 'worktree', () => materialize(spec.worktreePath, jobWt), now);
       try {
         await timePhase(
@@ -76,7 +93,7 @@ export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): Run
           now,
         );
       } catch (err) {
-        await rm(jobWt, { recursive: true, force: true }).catch(() => {});
+        await removeCheckout(jobWt);
         throw err;
       }
       return {
@@ -88,7 +105,7 @@ export function createLocalRunnerBackend(opts: LocalRunnerBackendOpts = {}): Run
         }),
         release: async () => {
           await stopJobContainer(containerName);
-          await rm(jobWt, { recursive: true, force: true }).catch(() => {});
+          await removeCheckout(jobWt);
         },
       };
     },

@@ -14,7 +14,7 @@ import { statSync } from 'fs';
 import type Database from 'better-sqlite3';
 import { resolveHostMountPath } from './finalize/runner-exec-args.js';
 import { getOrgsDb } from './orgs.js';
-import { WORKSPACES_ROOT } from './worktree.js';
+import { WORKSPACES_ROOT } from './workspaces-root.js';
 
 const cached = new WeakMap<Database.Database, string>();
 

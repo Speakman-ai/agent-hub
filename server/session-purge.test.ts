@@ -32,6 +32,7 @@ import {
   runWorkspacePurge,
   type PurgeDeps,
 } from './session-purge.js';
+import { claimWorkspace, configureWorkspaceOwnership } from './workspace-ownership.js';
 import { browserScreenshotDirForSession } from './browser-screenshot-store.js';
 import config from './config.js';
 import { getOrCreateBoard } from './routes/board.js';
@@ -130,10 +131,13 @@ function depsFor(projectCwd: string, overrides: Partial<PurgeDeps> = {}): PurgeD
     ],
     removeWorkspace,
     cleanupStaleWorkspaces,
-    secondaryHub: null,
     ...overrides,
   };
 }
+
+// The folders these tests make are this Hub's own.
+beforeEach(() => configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true }));
+afterEach(() => configureWorkspaceOwnership(null));
 
 describe('purgeExpiredArchivedSessions', () => {
   let fixture: ReturnType<typeof makeProjectFixture>;
@@ -336,6 +340,7 @@ describe('cleanupAllProjectWorkspaces', () => {
 
   it('reclaims non-session clones older than 24h', async () => {
     const cronDir = path.join(fixture.workspaceDir, 'cron-stale');
+    claimWorkspace(cronDir);
     mkdirSync(cronDir, { recursive: true });
     const old = Date.now() / 1000 - 25 * 60 * 60;
     utimesSync(cronDir, old, old);
@@ -399,13 +404,14 @@ describe('pruneOrphanedSessionEvents', () => {
   });
 
   it('leaves clones alone on a Hub that shares the folder with the real one', async () => {
-    // A worktree of the real Hub: this one has no row for it.
+    // A worktree of another Hub: this one has no row for it.
     const foreign = path.join(fixture.workspaceDir, 'session-0badcafe');
+    configureWorkspaceOwnership({ hubId: () => 'other-hub', ownsSession: () => false });
+    claimWorkspace(foreign);
     mkdirSync(foreign, { recursive: true });
-    await runWorkspacePurge(depsFor(fixture.projectCwd, { secondaryHub: 'this Hub is a preview' }));
-    expect(existsSync(foreign)).toBe(true);
+    configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
     await runWorkspacePurge(depsFor(fixture.projectCwd));
-    expect(existsSync(foreign)).toBe(false);
+    expect(existsSync(foreign)).toBe(true);
   });
 
   it('runWorkspacePurge cascades: archived-session delete then orphan sweep in one tick', async () => {
@@ -495,6 +501,7 @@ describe('removeWorkspace — WORKSPACES_ROOT safety check', () => {
       WORKSPACES_ROOT,
       `agent-hub-purge-inside-${process.pid}-${Math.random().toString(36).slice(2, 6)}`,
     );
+    claimWorkspace(inside);
     mkdirSync(inside, { recursive: true });
     writeFileSync(path.join(inside, 'sentinel'), 'remove me\n');
 

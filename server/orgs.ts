@@ -40,6 +40,7 @@ import { ORG_TODOS_SCHEMA } from './org-todos-schema.js';
 import { PROJECT_MEMBERS_SCHEMA } from './project-members-schema.js';
 import { NOTIFICATIONS_SCHEMA } from './notifications-schema.js';
 import { REMINDERS_SCHEMA, migrateReminderCalendarAccounts } from './reminders-schema.js';
+import { secondaryHubReason } from './second-hub.js';
 
 const HOME = process.env.HOME || '/home/' + (process.env.USER || 'user');
 
@@ -92,6 +93,9 @@ export function getOrgsDb(): Database.Database {
 
 export function orgDataDir(orgId: string): string {
   if (orgId === 'default') return config.dataDir;
+  // A copied orgs.db lists the live Hub's organizations, whose folders are in the
+  // shared home folder.
+  if (secondaryHubReason()) return path.join(config.dataDir, 'orgs', orgId);
   return path.join(HOME, '.agent-hub', 'orgs', orgId);
 }
 
@@ -644,7 +648,9 @@ export function initOrgsDb(): void {
 function seedOrgsFromDisk(): void {
   orgsStmts.insert.run('default', 'Default', 'local', '#6366f1', '', '', 0);
 
-  const orgsDir = path.join(HOME, '.agent-hub', 'orgs');
+  const orgsDir = secondaryHubReason()
+    ? path.join(config.dataDir, 'orgs')
+    : path.join(HOME, '.agent-hub', 'orgs');
   if (!existsSync(orgsDir)) return;
 
   let entries: Array<{ isDirectory(): boolean; name: string }>;

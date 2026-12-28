@@ -85,6 +85,7 @@ describe('reapFinalizeSourceCheckouts', () => {
     const reaped = await reapFinalizeSourceCheckouts({
       retainRunIds: () => new Set(['parked']),
       root,
+      ownerOf: () => 'own',
       logger: { warn: () => {} },
     });
 
@@ -102,6 +103,7 @@ describe('reapFinalizeSourceCheckouts', () => {
     const reaped = await reapFinalizeSourceCheckouts({
       retainRunIds: () => new Set(),
       root,
+      ownerOf: () => 'own',
       logger: { warn: () => {} },
     });
 
@@ -118,6 +120,7 @@ describe('reapFinalizeSourceCheckouts', () => {
     const reaped = await reapFinalizeSourceCheckouts({
       retainRunIds: () => new Set(['run-live']),
       root,
+      ownerOf: () => 'own',
       logger: { warn: () => {} },
     });
 
@@ -156,6 +159,7 @@ describe('reapFinalizeSourceCheckouts', () => {
     const reaped = await reapFinalizeSourceCheckouts({
       retainRunIds: () => selectRetainedFinalizeSourceIds(db),
       root,
+      ownerOf: () => 'own',
       logger: { warn: () => {} },
     });
     db.close();

@@ -69,6 +69,9 @@ vi.mock('child_process', async () => {
 });
 
 const { getOrCreateProcessWorktree, removeWorkspace } = await import('./worktree.js');
+const { configureWorkspaceOwnership } = await import('./workspace-ownership.js');
+// The clones these tests make are this Hub's own.
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
 const { execSync: realExecSync } =
   await vi.importActual<typeof import('child_process')>('child_process');
 
@@ -97,7 +100,7 @@ describe('getOrCreateProcessWorktree — heartbeat PAT injection', () => {
     mkdirSync(originBare, { recursive: true });
     realExecSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     realExecSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');

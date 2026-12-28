@@ -44,6 +44,7 @@ import { warmCursorAuthForHome } from './cursor-auth-warm.js';
 import { cursorSandboxArgs } from './cursor-sandbox-args.js';
 import type { SupportedEngine } from './engine-availability.js';
 import { resolveMuseSpawnModel } from './muse-cli.js';
+import { isolateCheckoutHome } from './child-env.js';
 
 export interface OneShotSpawnInput {
   engine: SupportedEngine;
@@ -340,9 +341,11 @@ export async function runOneShotPrompt(
     let stderr = '';
     let timedOut = false;
 
+    const env: NodeJS.ProcessEnv = { ...(input.env ?? process.env) };
+    isolateCheckoutHome(env, input.cwd);
     const proc: ChildProcess = spawn(bin, args, {
       cwd: input.cwd,
-      env: input.env,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });

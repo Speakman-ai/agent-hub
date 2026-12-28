@@ -13,6 +13,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { Stmts, BroadcastFn, IosBuildRow, IosBuildStatus } from './types.js';
+import { assertLiveHub } from './second-hub.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -241,6 +242,7 @@ async function startBuildPipeline(buildId: string): Promise<void> {
  * Terminate an EC2 Mac instance.
  */
 async function terminateVm(instanceId: string): Promise<void> {
+  assertLiveHub('The build machine');
   try {
     await execFileAsync('aws', ['ec2', 'terminate-instances', '--instance-ids', instanceId]);
   } catch (err) {

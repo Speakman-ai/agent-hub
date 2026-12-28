@@ -46,6 +46,9 @@ const {
   SESSION_DEPENDENCY_INSTALL_FAILURE_MARKER,
   WORKSPACES_ROOT,
 } = await import('./worktree.js');
+const { configureWorkspaceOwnership } = await import('./workspace-ownership.js');
+// The clones these tests make are this Hub's own.
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
 
 afterAll(() => {
   process.env.HOME = originalHome;

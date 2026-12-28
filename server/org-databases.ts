@@ -6,6 +6,7 @@
 import { existsSync } from 'fs';
 import path from 'path';
 import { currentDbHandle, openDbHandle, type DbHandle } from './db.js';
+import { markLiveHubDataDir } from './hub-data-owner.js';
 import { getActiveOrgId, getAllOrgs, orgDataDir } from './orgs.js';
 
 const DB_FILE = 'agent-hub.db';
@@ -51,6 +52,17 @@ export function openOrgDatabases(): OrgDatabase[] {
       .filter((org) => org.id !== activeId && org.mode !== 'remote')
       .map((org) => openOrg(org.id)),
   ];
+}
+
+/**
+ * Mark the data folder of every organization as the live Hub's, so that a second
+ * Hub refuses each of them, also those nobody has opened since the Hub started.
+ */
+export function markLiveOrgDataDirs(): void {
+  for (const org of getAllOrgs()) {
+    const dir = orgDataDir(org.id);
+    if (existsSync(dir)) markLiveHubDataDir(dir);
+  }
 }
 
 /** The org a handle belongs to, whichever org is active. */

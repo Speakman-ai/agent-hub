@@ -27,6 +27,7 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import type { DesktopHomeStore } from './desktop-home-store.js';
+import { assertLiveHub } from '../second-hub.js';
 
 export class S3DesktopHomeStore implements DesktopHomeStore {
   private readonly client: S3Client;
@@ -34,6 +35,7 @@ export class S3DesktopHomeStore implements DesktopHomeStore {
 
   constructor(opts: { bucket: string; region?: string; client?: S3Client }) {
     this.bucket = opts.bucket;
+    if (!opts.client) assertLiveHub('The desktop home bucket');
     this.client = opts.client ?? new S3Client(opts.region ? { region: opts.region } : {});
   }
 

@@ -63,6 +63,7 @@ import { isPersonRequest, type AuthenticatedRequest } from '../auth.js';
 import { skillDirFitsHost, skillFrontmatterFitsHost } from '../skill-host-gate.js';
 import config from '../config.js';
 import { isLocalBundledServer } from '../local-mode.js';
+import { secondaryHubReason } from '../second-hub.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SKILLS_DIR = path.join(__dirname, '..', 'default-skills');
@@ -129,7 +130,8 @@ export function syncSkillsToClaude(extraSkillDirs: string[] = []): void {
   // TODO(skill-gateway): remove after one release once no active sessions rely on the native Skill tool.
   // The local app's HOME is the user's own; skills reach agents through the
   // skill gateway, so the Hub leaves ~/.claude alone there.
-  if (isLocalBundledServer()) return;
+  // A second Hub shares the home folder with the live Hub.
+  if (isLocalBundledServer() || secondaryHubReason()) return;
   try {
     const home = process.env.HOME || process.env.USERPROFILE;
     if (!home) return;
@@ -173,7 +175,7 @@ export function syncSkillsToClaude(extraSkillDirs: string[] = []): void {
  */
 export function removeSkillFromClaude(skillId: string): void {
   // TODO(skill-gateway): remove after one release once no active sessions rely on the native Skill tool.
-  if (isLocalBundledServer()) return;
+  if (isLocalBundledServer() || secondaryHubReason()) return;
   try {
     const home = process.env.HOME || process.env.USERPROFILE;
     if (!home || !skillId || skillId !== path.basename(skillId)) return;

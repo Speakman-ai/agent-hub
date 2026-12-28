@@ -35,6 +35,7 @@ import { getChannel, listMembers } from './hub-chat-store.js';
 
 import type { PushEventType } from '../shared/utils/notificationCategories.js';
 import { PUSH_SERVER_URL_KEY, tagPushData } from '../shared/utils/pushServerTag.js';
+import { secondaryHubReason } from './second-hub.js';
 
 // Payload shape sent to Expo
 export interface ExpoPushMessage {
@@ -446,7 +447,8 @@ export async function sendExpoPush(
   messages: ExpoPushMessage[],
   deps?: PushDispatchDeps,
 ): Promise<number> {
-  if (!messages.length) return 0;
+  // A copied database holds real people's phones.
+  if (!messages.length || secondaryHubReason()) return 0;
   const { fetchFn, removeToken, log } = resolveDeps(deps);
 
   let sent = 0;

@@ -8,7 +8,9 @@
 import type { Dirent } from 'fs';
 import { readdir, rm, stat } from 'fs/promises';
 import path from 'path';
-import { WORKSPACES_ROOT } from '../worktree.js';
+import { WORKSPACES_ROOT } from '../workspaces-root.js';
+import { forgetWorkspace, workspaceOwner, type WorkspaceOwner } from '../workspace-ownership.js';
+import type { OrgDatabase } from '../org-databases.js';
 import { sessionWorktreeIoFor } from '../session-worktree-io.js';
 import type { SessionWorktreeIo } from '../session-env/worktree-io.js';
 
@@ -42,11 +44,16 @@ export interface ReapFinalizeSourcesArgs {
    */
   retainRunIds: () => Set<string>;
   root?: string;
+  /** Who made a checkout. Only this Hub's own are deleted. */
+  ownerOf?: (dir: string) => WorkspaceOwner;
   /** Skip checkouts younger than this, so a just-created one is never raced. */
   graceMs?: number;
   now?: () => number;
   logger?: { warn: (m: string) => void };
 }
+
+/** What the last sweep reported, so that a tick a minute does not repeat it. */
+let lastKeptNames = '';
 
 const DEFAULT_SOURCE_GRACE_MS = 5 * 60_000;
 
@@ -77,6 +84,18 @@ export function selectRetainedFinalizeSourceIds(db: RetainQueryDb): Set<string> 
     )
     .all() as Array<{ id: string }>;
   return new Set([...finalizeRows, ...deploymentRows].map((r) => r.id));
+}
+
+/**
+ * The same across every organization: they share one root. Throws when one cannot
+ * be read, since a run in it could still be using its checkout.
+ */
+export function retainedFinalizeSourceIdsOfAllOrgs(orgs: OrgDatabase[]): Set<string> {
+  const unreadable = orgs.find((org) => org.error !== null);
+  if (unreadable) throw new Error(`org ${unreadable.orgId}: ${unreadable.error}`);
+  return new Set(
+    orgs.flatMap((org) => (org.handle ? [...selectRetainedFinalizeSourceIds(org.handle.db)] : [])),
+  );
 }
 
 /**
@@ -112,19 +131,40 @@ export async function reapFinalizeSourceCheckouts(
     // No root yet: no job has ever run on this host.
     return [];
   }
+  const ownerOf = args.ownerOf ?? ((dir: string) => workspaceOwner(dir));
   const retain = args.retainRunIds();
+  const kept: string[] = [];
   const reaped: string[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory() || isRetainedFinalizeSourceName(entry.name, retain)) continue;
+    if (
+      entry.name.startsWith('.') ||
+      !entry.isDirectory() ||
+      isRetainedFinalizeSourceName(entry.name, retain)
+    )
+      continue;
     const dir = path.join(root, entry.name);
     try {
       const info = await stat(dir);
       if (now() - info.mtimeMs < graceMs) continue;
+      if (ownerOf(dir) !== 'own') {
+        kept.push(entry.name);
+        continue;
+      }
       await rm(dir, { recursive: true, force: true });
+      forgetWorkspace(dir);
       reaped.push(entry.name);
     } catch (err) {
       logger.warn(
         `[finalize-source] could not reap ${dir}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  const keptNames = kept.sort().join(', ');
+  if (keptNames !== lastKeptNames) {
+    lastKeptNames = keptNames;
+    if (keptNames) {
+      logger.warn(
+        `[finalize-source] kept ${kept.length} old checkout(s) that this Hub has no record of making: ${keptNames}`,
       );
     }
   }

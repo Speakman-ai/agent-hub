@@ -621,6 +621,7 @@ import { effectiveSessionPrBaseBranch, resolveSessionPrBaseBranch } from './kanb
 import { pendingRetargetBase, sessionTargetNoteFor } from './session-retarget.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
 import { resolveDefaultBranch } from './git-default-branch.js';
+import { isolateCheckoutHome } from './child-env.js';
 
 const stmts = _stmts!;
 const MAX_QUEUE_SIZE = 10;
@@ -6592,6 +6593,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // autonomous-dispatch for cross-hub cards). See `mergeAllowlistedExtraEnv`.
       mergeAllowlistedExtraEnv(spawnEnv, msg.extraEnv);
       if (extraChildEnv) Object.assign(spawnEnv, extraChildEnv);
+      isolateCheckoutHome(spawnEnv, effectiveCwd, sessionId);
 
       if (process.env.AGENT_HUB_DEBUG_CLAUDE_AUTH === '1' && engine === 'claude-code') {
         console.log('[chat] claude-code spawn auth:', {

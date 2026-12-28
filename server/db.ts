@@ -6,6 +6,8 @@ import config from './config.js';
 import { normalizeKanbanTitle } from './kanban-title.js';
 import { ensureProjectTransferTables } from './project-transfer-schema.js';
 import { assertSafeTestDataDir } from './db-safety.js';
+import { assertOwnDataDir, markLiveHubDataDir, settleDatabaseOrigin } from './hub-data-owner.js';
+import { secondaryHubReason } from './second-hub.js';
 import { registerCheckpointDb, unregisterCheckpointDb } from './db-checkpoint.js';
 import {
   VERIFICATION_EVIDENCE_TABLE_SQL,
@@ -174,6 +176,11 @@ function initDb(dataDir: string): void {
     initRumEventsDb(dataDir);
     return;
   }
+
+  // Before the file is opened: a second Hub's restart recovery would stop the
+  // processes and end the runs it lists. The live Hub marks each folder it opens.
+  assertOwnDataDir(dataDir);
+  if (!secondaryHubReason()) markLiveHubDataDir(dataDir);
 
   const dbPath = path.join(dataDir, 'agent-hub.db');
   db = new Database(dbPath);
@@ -5519,6 +5526,8 @@ function initDb(dataDir: string): void {
       );
     }
   }
+
+  settleDatabaseOrigin(db);
 
   // Widen kanban_cards.source_type for installs whose table predates newer
   // provenance values (the CHECK lives on an ALTER-added column, so neither the

@@ -23,6 +23,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { OrgDatabase } from '../org-databases.js';
+import { isCopiedDatabase } from '../hub-data-owner.js';
 import { parseDockerCreatedAt } from '../preview/docker-network-reclaim.js';
 
 const execFileAsync = promisify(execFile);
@@ -119,7 +120,13 @@ const LABEL_FIELDS =
   `"runId":{{json (.Label "${FINALIZE_RUN_ID_LABEL}")}},` +
   `"hub":{{json (.Label "${FINALIZE_HUB_LABEL}")}}`;
 
-/** A run's or a local deployment's state, in whichever organization has it. */
+/**
+ * A run's or a local deployment's state, in whichever organization has it.
+ *
+ * `ended` is taken as proof that this Hub made the run. An organization whose
+ * database was copied proves nothing: it lists the original Hub's runs, and
+ * `settleDatabaseOrigin` ended them there while they may still be going.
+ */
 export function lookupFinalizeRunState(runId: string, orgs: OrgDatabase[]): FinalizeRunState {
   let unreadable = false;
   let ended = false;
@@ -140,7 +147,7 @@ export function lookupFinalizeRunState(runId: string, orgs: OrgDatabase[]): Fina
           )
           .get(runId)) as { active: number } | undefined;
       if (row?.active) return 'active';
-      if (row) ended = true;
+      if (row && !isCopiedDatabase(db)) ended = true;
     } catch {
       unreadable = true;
     }

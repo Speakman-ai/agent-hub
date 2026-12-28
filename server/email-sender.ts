@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import config from './config.js';
 import type { SmtpConfig } from './types.js';
 import { isSmtpConfigured, normalizeSmtpConfig, smtpTransportOptions } from './smtp-config.js';
+import { assertLiveHub, secondaryHubReason } from './second-hub.js';
 
 export class EmailNotConfiguredError extends Error {
   code = 'smtp_not_configured';
@@ -59,10 +60,13 @@ export function getPasswordResetDeliveryStatus(smtp?: SmtpConfig | null) {
 }
 
 export function isSmtpDeliveryConfigured(smtp?: SmtpConfig | null): boolean {
+  if (secondaryHubReason()) return false;
   return isSmtpConfigured(normalizeSmtpConfig(smtp ?? config.smtp));
 }
 
 export async function sendEmail(input: SendEmailInput) {
+  // A copied database holds real people's addresses.
+  assertLiveHub('Sending email');
   const smtp = normalizeSmtpConfig(input.smtp ?? config.smtp);
   if (!isSmtpConfigured(smtp)) {
     throw new EmailNotConfiguredError();

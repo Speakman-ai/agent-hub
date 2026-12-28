@@ -30,6 +30,7 @@ import {
 } from './session-env.js';
 import { HostWorktreeIo, type SessionWorktreeIo } from './worktree-io.js';
 import { sanitizeSpawnPythonEnv } from '../spawn-python-env.js';
+import { checkoutChildEnv } from '../child-env.js';
 
 /**
  * Minimal `child_process.spawn`-shaped child. Keeps the adapter decoupled
@@ -96,7 +97,7 @@ export interface HostSessionEnvDeps {
   allocateHostPort?: (internalPort: number) => number | Promise<number>;
   /** Invoked once per mapping on dispose so pooled ports return to the pool. */
   releaseHostPort?: (mapping: SessionEnvPortMapping) => void;
-  /** Base env for spawned processes/PTYs. Default `process.env`. */
+  /** Base env for spawned processes/PTYs. Default: `checkoutChildEnv`. */
   baseEnv?: Record<string, string | undefined>;
   clock?: SessionEnvClock;
   /** Directory-exists probe for `mountWorktree`. Default `fs.stat`. */
@@ -164,7 +165,9 @@ export class HostSessionEnv implements SessionEnv {
     this.killFn = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
     this.allocateHostPort = deps.allocateHostPort ?? ((internalPort) => internalPort);
     this.releaseHostPort = deps.releaseHostPort ?? null;
-    this.baseEnv = sanitizeSpawnPythonEnv({ ...(deps.baseEnv ?? process.env) });
+    this.baseEnv = sanitizeSpawnPythonEnv({
+      ...(deps.baseEnv ?? checkoutChildEnv(deps.worktreePath, deps.sessionId)),
+    });
     this.clock = deps.clock ?? systemSessionEnvClock;
     this.isDirectory = deps.isDirectory ?? defaultIsDirectory;
     this.logger = deps.logger ?? { warn: (msg) => console.warn(msg) };

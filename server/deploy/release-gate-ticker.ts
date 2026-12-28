@@ -61,6 +61,7 @@ import {
 } from './release-gate-evaluator.js';
 import { buildDeployOrchestratorDeps } from './deploy-trigger-hook.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
+import { scheduleHubJob } from '../hub-jobs.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -262,7 +263,7 @@ export function initReleaseGates(deps: ReleaseGateTickerDeps): void {
     sweepTask.stop();
     sweepTask = null;
   }
-  const scheduleFn = deps.scheduleFn ?? cron.schedule;
+  const scheduleFn = deps.scheduleFn ?? ((...args) => scheduleHubJob('release-gates', ...args));
   const name = 'release-gate-sweep';
   sweepTask = scheduleFn(
     SWEEP_CRON,

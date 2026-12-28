@@ -16,6 +16,7 @@ import { claudePermissionModeForSpawn, disableNativeSkillToolArgs } from './clau
 import { appendCodexShellEnvironmentPolicyArgs } from './codex-exec-sandbox.js';
 import type { EnrichedAgent, Stmts, SlackMessageRow, SlackBotRow } from './types.js';
 import { decryptSecret } from './secret-crypto.js';
+import { isolateCheckoutHome } from './child-env.js';
 
 /**
  * Decrypt a stored secret, falling back to the raw stored value when the
@@ -288,6 +289,7 @@ function runAgent(
       if (promptArg !== undefined) args.push(promptArg);
     }
 
+    isolateCheckoutHome(spawnEnv, cwd);
     const proc = spawn(bin, args, {
       cwd,
       env: spawnEnv,

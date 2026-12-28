@@ -62,6 +62,7 @@ import {
 } from '../finalize/finalize-setup-apply-target.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import type { Project, RouteDeps, SessionRow } from '../types.js';
+import { childEnvFromHub } from '../child-env.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -513,7 +514,7 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
       // Author identity is a local fallback — push-time signing is
       // unchanged.
       const commitEnv = {
-        ...process.env,
+        ...childEnvFromHub(),
         GIT_AUTHOR_NAME: COMMIT_AUTHOR_NAME,
         GIT_AUTHOR_EMAIL: COMMIT_AUTHOR_EMAIL,
         GIT_COMMITTER_NAME: COMMIT_AUTHOR_NAME,

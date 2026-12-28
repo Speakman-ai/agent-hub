@@ -12,6 +12,9 @@ vi.mock('./config.js', () => ({
 
 const { ensureSessionWorkspace, removeWorkspace, computeGitExcludeContent } =
   await import('./worktree.js');
+const { configureWorkspaceOwnership } = await import('./workspace-ownership.js');
+// The clones these tests make are this Hub's own.
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
 
 describe('computeGitExcludeContent', () => {
   const managed = [
@@ -88,7 +91,7 @@ describe('ensureSessionWorkspace — Claude settings git exclude', () => {
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');

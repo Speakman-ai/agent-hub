@@ -94,6 +94,8 @@ import {
   blockerPlacementHazardById,
   type BlockerPlacementHazard,
 } from './kanban-blocker-placement.js';
+import { scheduleHubJob } from './hub-jobs.js';
+import { mayChangeRecordedFolder } from './own-folders.js';
 
 /** Placement check for the skip comment; a lookup failure must not block dispatch. */
 function safePlacementHazard(
@@ -304,7 +306,8 @@ export async function ensureOperatorBaseBranch(
   }
 
   const cwd = project.cwd;
-  if (!cwd) return 'skipped';
+  // Creating the branch pushes to this checkout's origin.
+  if (!cwd || !mayChangeRecordedFolder(cwd)) return 'skipped';
 
   // Debounce key — same scope as the failure signature map.
   const debounceKey = `${project.id}:${name}`;
@@ -2603,7 +2606,8 @@ export function scheduleAutonomousEpic(projectId: string, epic: KanbanEpicRow): 
   // and the fastest cron driving the slowest epic). Whole-board sweeps stay on
   // the event-driven / manual paths via `runAutonomousLoop`.
   const epicId = epic.id;
-  const task = cron.schedule(
+  const task = scheduleHubJob(
+    'autonomous-epics',
     '* * * * *',
     wrapCronTick(
       () =>
@@ -2646,7 +2650,8 @@ export function scheduleAutonomousPhase(projectId: string, phase: KanbanPhaseRow
 
   autonomousProjects.add(projectId);
   const phaseId = phase.id;
-  const task = cron.schedule(
+  const task = scheduleHubJob(
+    'autonomous-epics',
     '* * * * *',
     wrapCronTick(
       () =>

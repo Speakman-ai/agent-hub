@@ -48,13 +48,19 @@ import { CURSOR_HUB_SESSION_RULE_GLOB } from './spawn-prompt-payload.js';
 import { isExhaustionCode, isExhaustionOutput } from './transient-local-error.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 import { classifyWorktreeFailure } from './worktree-failure-cause.js';
+import { WORKSPACES_ROOT } from './workspaces-root.js';
+import { claimWorkspace, forgetWorkspace, workspaceOwner } from './workspace-ownership.js';
+import { childEnvFromHub } from './child-env.js';
+import { secondaryHubReason } from './second-hub.js';
+import { isPathInside } from './db-safety.js';
+import { mayChangeRecordedFolder } from './own-folders.js';
 
 /**
  * Root for all per-session / per-process git clones the workspace manager
  * creates. Exported so callers (session-purge, tests) can construct or assert
  * on paths inside this root without re-deriving it.
  */
-export const WORKSPACES_ROOT: string = path.join(homedir(), '.agent-hub', 'workspaces');
+export { WORKSPACES_ROOT };
 
 /**
  * Promisified `execFile` — used everywhere in this module instead of
@@ -133,6 +139,7 @@ export async function forceRemoveWorkspaceTree(fullPath: string): Promise<boolea
     return false;
   }
   if (!existsSync(fullPath)) return false;
+  if (!mayRemove(fullPath)) return false;
 
   // Stage 1: async `rm -rf` as the node user.
   try {
@@ -141,10 +148,14 @@ export async function forceRemoveWorkspaceTree(fullPath: string): Promise<boolea
     // Ignore — fall through to the existence check; a partial failure (EACCES on
     // a root-owned subpath) leaves the dir present and triggers escalation.
   }
-  if (!existsSync(fullPath)) return true;
+  if (!existsSync(fullPath)) {
+    forgetWorkspace(fullPath);
+    return true;
+  }
 
-  // Stage 2: privileged escalation for root-owned leftovers.
-  if (!FORCE_RM_DOCKER_DISABLED) {
+  // Stage 2: privileged escalation for root-owned leftovers. Not for a second Hub:
+  // the host folder this mounts is the live Hub's, whatever root this Hub uses.
+  if (!FORCE_RM_DOCKER_DISABLED && !secondaryHubReason()) {
     const rel = path.relative(WORKSPACES_ROOT, fullPath);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
       // Can't happen given the prefix guard above, but never hand docker a path
@@ -175,7 +186,18 @@ export async function forceRemoveWorkspaceTree(fullPath: string): Promise<boolea
     }
   }
 
+  forgetWorkspace(fullPath);
   return !existsSync(fullPath);
+}
+
+/** Only this Hub's own folders are removed, whoever asks and whatever its settings. */
+function mayRemove(folder: string): boolean {
+  const owner = workspaceOwner(folder);
+  if (owner === 'own') return true;
+  console.warn(
+    `[Workspace] Keeping ${folder}: ${owner === 'other' ? 'another Hub made it' : 'this Hub has no record of making it'}`,
+  );
+  return false;
 }
 
 /**
@@ -531,7 +553,7 @@ async function fetchWithRetry(
  * through pack-file fetch may have left a `.git` directory in place.
  */
 function cleanupPartialClone(cloneDir: string): void {
-  if (!existsSync(cloneDir)) return;
+  if (!existsSync(cloneDir) || workspaceOwner(cloneDir) === 'other') return;
   try {
     rmSync(cloneDir, { recursive: true, force: true });
   } catch (err: unknown) {
@@ -557,7 +579,7 @@ function cleanupPartialClone(cloneDir: string): void {
  */
 function gitEnv(): NodeJS.ProcessEnv {
   return {
-    ...process.env,
+    ...childEnvFromHub(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=5',
   };
@@ -743,7 +765,8 @@ async function getRemoteUrl(cwd: string): Promise<string | null> {
  * the old GitHub origin — without this, their pushes (auto-git "Create
  * PR", session commits) keep landing on GitHub. Called on every worktree
  * ensure/reuse for hosted projects; cheap no-op when origin already
- * matches. Best-effort: never throws, returns the redacted error or null.
+ * matches, and for a checkout a second Hub only knows from a copied database.
+ * Best-effort: never throws, returns the redacted error or null.
  */
 export async function ensureOriginPointsAtHostedRepo(
   dir: string,
@@ -751,7 +774,7 @@ export async function ensureOriginPointsAtHostedRepo(
 ): Promise<string | null> {
   try {
     const current = await getRemoteUrl(dir);
-    if (current === hostedBarePath) return null;
+    if (current === hostedBarePath || !mayChangeRecordedFolder(dir)) return null;
     await runGit(['remote', current ? 'set-url' : 'add', 'origin', hostedBarePath], { cwd: dir });
     console.log(`[Workspace] origin → hosted repo for ${dir} (was ${current ?? '(none)'})`);
     return null;
@@ -764,6 +787,29 @@ export async function ensureOriginPointsAtHostedRepo(
 
 function projectSlug(projectCwd: string): string {
   return path.basename(projectCwd).replace(/[^a-zA-Z0-9_-]/g, '-');
+}
+
+/**
+ * Folder under `WORKSPACES_ROOT` for a project's clones. Projects the Hub sets up
+ * itself all live in `<projects>/<id>/workspace`, the Hub's own project included,
+ * so for those the folder above names the project.
+ */
+function projectDirName(projectCwd: string): string {
+  const name = projectSlug(projectCwd);
+  const parent = projectSlug(path.dirname(path.resolve(projectCwd)));
+  return name === 'workspace' && parent ? `${parent}-workspace` : name;
+}
+
+/** The project's folder, and the one its clones went to when only the last part of the path counted. */
+function projectWorkspaceDirs(projectCwd: string): string[] {
+  const names = new Set([projectDirName(projectCwd), projectSlug(projectCwd)]);
+  return [...names].map((name) => path.join(WORKSPACES_ROOT, name));
+}
+
+/** Where a clone lives: where it already is, else in the project's folder. */
+function cloneDirFor(projectCwd: string, entry: string): string {
+  const candidates = projectWorkspaceDirs(projectCwd).map((dir) => path.join(dir, entry));
+  return candidates.find((dir) => existsSync(dir)) ?? candidates[0]!;
 }
 
 /**
@@ -894,8 +940,34 @@ async function copyGitUserConfig(sourceCwd: string, targetCwd: string): Promise<
   }
 }
 
+/** Claim a clone's folder. False when it is there already and is not this Hub's. */
+function claimCloneDir(cloneDir: string): boolean {
+  const existed = existsSync(cloneDir);
+  const owner = claimWorkspace(cloneDir);
+  return owner === 'own' || (owner === 'unknown' && !existed);
+}
+
+/**
+ * The folder for a process clone. These are reset on every use, so one that is
+ * not this Hub's is left alone and a numbered one is used instead.
+ */
+function claimProcessClone(projectCwd: string, safeName: string): string {
+  for (let n = 1; n <= 20; n++) {
+    const cloneDir = cloneDirFor(projectCwd, n === 1 ? safeName : `${safeName}-${n}`);
+    if (claimCloneDir(cloneDir)) return cloneDir;
+  }
+  throw new Error(`No folder for ${safeName}: this Hub made none of the existing ones`);
+}
+
+function assertMayChangeFolder(projectCwd: string): void {
+  if (mayChangeRecordedFolder(projectCwd)) return;
+  throw new Error(
+    `Not setting up ${projectCwd}: ${secondaryHubReason()}, and that is not its folder`,
+  );
+}
+
 function ensureWorkspaceDir(projectCwd: string): string {
-  const dir = path.join(WORKSPACES_ROOT, projectSlug(projectCwd));
+  const dir = path.join(WORKSPACES_ROOT, projectDirName(projectCwd));
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
@@ -1525,6 +1597,7 @@ export function sessionWorkspaceNeedsProvisionProgress(
 function removeZombieCloneDir(cloneDir: string): boolean {
   if (!existsSync(cloneDir)) return false;
   if (cloneLooksComplete(cloneDir)) return false;
+  if (workspaceOwner(cloneDir) === 'other') return false;
 
   // `lstatSync`, not `existsSync`: a dangling `.git` *symlink* still means
   // someone had a repository here, and `existsSync` follows the link and would
@@ -2768,7 +2841,7 @@ const installChildEnv: NodeJS.ProcessEnv = {
   // node-gyp can compile native addons during a cold host-worktree `npm ci`.
   // Session startup skips its own hooks on host, but this install can run before
   // any sanitized chat/HostSessionEnv spawn exists, so it must sanitize too.
-  ...sanitizeSpawnPythonEnv({ ...process.env }),
+  ...sanitizeSpawnPythonEnv(childEnvFromHub(process.env)),
   // Provisioning and some hosts run the server with NODE_ENV=production, which
   // would otherwise make npm omit devDependencies despite --include=dev in some paths.
   NODE_ENV: 'development',
@@ -3390,6 +3463,7 @@ export async function ensureProjectRepoCloned(
   const cloneUrl = token ? buildAuthenticatedUrl(parsed, token) : repoUrl;
   const authArgs = userToken ? gitAuthArgsForGithubPat(userToken) : [];
 
+  assertMayChangeFolder(projectCwd);
   // Existing zombie (path exists but not a git repo) → wipe before clone.
   if (existsSync(projectCwd)) {
     try {
@@ -3458,6 +3532,7 @@ export async function ensureProjectCwdFromHostedRepo(
     );
   }
 
+  assertMayChangeFolder(projectCwd);
   // Existing zombie (path exists but not a git repo) → wipe before clone.
   if (existsSync(projectCwd)) {
     rmSync(projectCwd, { recursive: true, force: true });
@@ -3523,6 +3598,9 @@ export async function updateProjectCloneToOrigin(
 ): Promise<ProjectCloneUpdateResult> {
   if (!existsSync(projectCwd) || !(await isGitRepo(projectCwd))) {
     return { status: 'skipped', reason: 'not-a-git-repo' };
+  }
+  if (!mayChangeRecordedFolder(projectCwd)) {
+    return { status: 'skipped', reason: 'folder-of-the-live-hub' };
   }
 
   let branch: string;
@@ -3677,9 +3755,9 @@ async function getOrCreateProcessWorktreeUnlocked(
     return projectCwd;
   }
 
-  const wsDir = ensureWorkspaceDir(projectCwd);
+  ensureWorkspaceDir(projectCwd);
   const safeName = processKey.replace(/[^a-zA-Z0-9_-]/g, '-');
-  const cloneDir = path.join(wsDir, safeName);
+  const cloneDir = claimProcessClone(projectCwd, safeName);
 
   if (cloneLooksComplete(cloneDir)) {
     if (hostedBarePath) {
@@ -3728,7 +3806,9 @@ async function getOrCreateProcessWorktreeUnlocked(
 
   let unfinishedClone = false;
   try {
-    const remoteUrl = await getRemoteUrl(projectCwd);
+    // The hosted repo itself, not what the project's checkout calls origin: in a
+    // second Hub that can be the live Hub's.
+    const remoteUrl = hostedBarePath || (await getRemoteUrl(projectCwd));
     if (remoteUrl) {
       let canonRemoteUrl = remoteUrl;
       try {
@@ -4382,7 +4462,8 @@ export function ensureSessionWorkspace(
   return withKeyedLock(`session:${session.id}`, async () => {
     // Looked up before provisioning: a clone this call makes is not yet the session's.
     const ownDir = sessionWorkspaceDir(projectCwd, session.id);
-    const discovered = cloneLooksComplete(ownDir) ? ownDir : null;
+    const discovered =
+      cloneLooksComplete(ownDir) && workspaceOwner(ownDir) === 'own' ? ownDir : null;
     const problems: string[] = [];
     const inner = [...args] as typeof args;
     inner[5] = (_id, message) => {
@@ -4394,7 +4475,7 @@ export function ensureSessionWorkspace(
       return dir;
     } catch (err: unknown) {
       const message = redactGitSecrets(err instanceof Error ? err.message : String(err));
-      const recorded = session.worktree_path;
+      const recorded = recordedClonePath(session);
       const existing = recorded && cloneLooksComplete(recorded) ? recorded : discovered;
       if (existing) {
         // Only a named setup failure leaves the worktree fit to work in.
@@ -4424,8 +4505,15 @@ function redactedError(err: unknown, message: string): unknown {
   return err instanceof Error && err.message === message ? err : new Error(message);
 }
 
+/** A second Hub's copied database records the live Hub's clones; it makes its own. */
+function recordedClonePath(session: SessionRow): string | null {
+  const recorded = session.worktree_path;
+  if (!recorded) return null;
+  return !secondaryHubReason() || isPathInside(recorded, WORKSPACES_ROOT) ? recorded : null;
+}
+
 function sessionWorkspaceDir(projectCwd: string, sessionId: string): string {
-  return path.join(WORKSPACES_ROOT, projectSlug(projectCwd), `session-${sessionId.slice(0, 8)}`);
+  return cloneDirFor(projectCwd, `session-${sessionId.slice(0, 8)}`);
 }
 
 function sessionBranchName(session: SessionRow, agentId: string): string {
@@ -4578,18 +4666,17 @@ async function ensureSessionWorkspaceUnlocked(
   // Persisted worktree_path (resume, kanban dispatch, webhook autofix, etc.).
   // Must refresh remotes on every ensure — previously this path returned early
   // without fetching, so origin/main stayed stale after merges landed.
-  if (session.worktree_path && existsSync(session.worktree_path)) {
+  const recorded = recordedClonePath(session);
+  const recordedClone = recorded && existsSync(recorded) ? recorded : null;
+  if (recordedClone) {
     if (hostedBarePath) {
       // Worktrees created before the project enabled Agent Hub hosting
       // still push to GitHub — repoint them at the hosted bare repo.
-      const originError = await ensureOriginPointsAtHostedRepo(
-        session.worktree_path,
-        hostedBarePath,
-      );
-      if (originError) reportFailure?.(session.id, originError, session.worktree_path);
+      const originError = await ensureOriginPointsAtHostedRepo(recordedClone, hostedBarePath);
+      if (originError) reportFailure?.(session.id, originError, recordedClone);
     }
     const refreshError = await refreshSessionCloneRemotes({
-      cloneDir: session.worktree_path,
+      cloneDir: recordedClone,
       projectCwd,
       sessionId: session.id,
       safeName,
@@ -4598,20 +4685,23 @@ async function ensureSessionWorkspaceUnlocked(
       prBaseBranch,
       onBaseBranchAdvanced,
     });
-    if (refreshError) reportFailure?.(session.id, refreshError, session.worktree_path);
+    if (refreshError) reportFailure?.(session.id, refreshError, recordedClone);
     try {
-      await setupDependencies(projectCwd, session.worktree_path, installCommand ?? null, {
+      await setupDependencies(projectCwd, recordedClone, installCommand ?? null, {
         ...sessionWorkspaceDependencyInstallOpts(),
       });
     } catch (err: unknown) {
       if (!(err instanceof SessionDependencyInstallError)) throw err;
       return fail(err.message);
     }
-    return session.worktree_path;
+    return recordedClone;
   }
 
-  const wsDir = ensureWorkspaceDir(projectCwd);
-  const cloneDir = path.join(wsDir, safeName);
+  ensureWorkspaceDir(projectCwd);
+  const cloneDir = cloneDirFor(projectCwd, safeName);
+  if (!claimCloneDir(cloneDir)) {
+    return fail(`${cloneDir} exists, and this Hub has no record of making it`);
+  }
   const branchName = sessionBranchName(session, agentId);
 
   if (cloneLooksComplete(cloneDir)) {
@@ -4936,13 +5026,15 @@ async function ensureSessionWorkspaceUnlocked(
 export function removeWorkspace(workspacePath: string): boolean {
   if (!workspacePath || !existsSync(workspacePath)) return false;
 
-  if (!workspacePath.startsWith(WORKSPACES_ROOT)) {
+  if (!workspacePath.startsWith(WORKSPACES_ROOT + path.sep)) {
     console.warn(`[Workspace] Refusing to remove path outside managed root: ${workspacePath}`);
     return false;
   }
+  if (!mayRemove(workspacePath)) return false;
 
   try {
     rmSync(workspacePath, { recursive: true, force: true });
+    forgetWorkspace(workspacePath);
     console.log(`[Workspace] Removed: ${workspacePath}`);
     return true;
   } catch (err: unknown) {
@@ -4967,6 +5059,19 @@ export interface CleanupStaleOpts {
   now?: number;
 }
 
+/** What each folder last reported, so an hourly sweep does not repeat itself. */
+const lastKept = new Map<string, string>();
+
+function reportKept(wsDir: string, kept: string[]): void {
+  const names = kept.sort().join(', ');
+  if ((lastKept.get(wsDir) ?? '') === names) return;
+  lastKept.set(wsDir, names);
+  if (!names) return;
+  console.warn(
+    `[Workspace] Kept ${kept.length} leftover folder(s) in ${wsDir} that this Hub has no record of making; remove them by hand if nobody uses them: ${names}`,
+  );
+}
+
 /**
  * Reclaim worktree clones inside `~/.agent-hub/workspaces/<projectSlug>/`.
  *
@@ -4981,6 +5086,9 @@ export interface CleanupStaleOpts {
  *   is removed without consulting mtime, since the recovery window is the
  *   contract, not the file's last-touched time.
  *
+ * Only folders this Hub made are removed (`workspace-ownership.ts`); the rest are
+ * listed in the log once.
+ *
  * Safety: every removed path is constructed inside `WORKSPACES_ROOT` via
  * `path.join`, so the implicit prefix check makes it impossible to escape.
  * The explicit `WORKSPACES_ROOT` guard remains in `removeWorkspace` for
@@ -4991,64 +5099,60 @@ export async function cleanupStaleWorkspaces(
   maxAgeMs: number = 24 * 60 * 60 * 1000,
   opts: CleanupStaleOpts = {},
 ): Promise<void> {
-  const wsDir = path.join(WORKSPACES_ROOT, projectSlug(projectCwd));
-  if (!existsSync(wsDir)) return;
-
   const isSessionRecoverable = opts.isSessionRecoverable;
   const now = opts.now ?? Date.now();
 
   // Phase 1 — decide what to remove. This is the only synchronous work, and it
-  // is cheap: one `readdir`, then a `statSync` + indexed DB prefix lookup per
-  // entry. The heavy `rm` I/O is deferred to phase 2 so it never blocks the
-  // event loop (the prior synchronous `rmSync` walk over a multi-GB orphan pile
-  // froze the loop for ~100s → node-cron missed-execution bursts → 504s).
+  // is cheap: a `readdir`, then a `statSync`, an owner record and an indexed DB
+  // prefix lookup per entry. The heavy `rm` I/O is deferred to phase 2 so it never
+  // blocks the event loop (the prior synchronous `rmSync` walk over a multi-GB
+  // orphan pile froze the loop for ~100s → node-cron missed-execution bursts → 504s).
   const toRemove: { path: string; label: string }[] = [];
-  try {
-    const entries = readdirSync(wsDir);
-    for (const entry of entries) {
-      const fullPath = path.join(wsDir, entry);
+  const consider = (fullPath: string, label: string, kept: string[]): void => {
+    if (workspaceOwner(fullPath) === 'own') toRemove.push({ path: fullPath, label });
+    else kept.push(path.basename(fullPath));
+  };
+  for (const wsDir of projectWorkspaceDirs(projectCwd)) {
+    if (!existsSync(wsDir)) continue;
+    const kept: string[] = [];
+    try {
+      for (const entry of readdirSync(wsDir)) {
+        const fullPath = path.join(wsDir, entry);
 
-      // Belt-and-braces: the join above already keeps us under WORKSPACES_ROOT,
-      // but a hostile entry (e.g. ".." surfaced by a broken filesystem) would
-      // be rejected here too. Cheap check — keep it.
-      if (!fullPath.startsWith(WORKSPACES_ROOT)) {
-        console.warn(`[Workspace] Skipping path outside managed root: ${fullPath}`);
-        continue;
-      }
-
-      try {
-        if (entry.startsWith('session-')) {
-          // Strip the `session-` prefix to get the id-prefix the DB row was
-          // sliced from (`session.id.slice(0, 8)` at create time).
-          //
-          // Default-preserve when the caller didn't pass a recoverability
-          // probe — the JSDoc on `CleanupStaleOpts.isSessionRecoverable`
-          // documents this as the legacy behaviour, and "fail closed on
-          // missing context" matches the rest of the purge module (e.g.
-          // `session-purge.ts` returns true on a DB-lookup error). A future
-          // caller without a DB handle would otherwise silently wipe live
-          // session worktrees on first run.
-          const idPrefix = entry.slice('session-'.length);
-          if (!isSessionRecoverable || isSessionRecoverable(idPrefix)) {
-            continue;
-          }
-          toRemove.push({ path: fullPath, label: `orphan session clone: ${entry}` });
+        // Belt-and-braces: the join above already keeps us under WORKSPACES_ROOT,
+        // but a hostile entry (e.g. ".." surfaced by a broken filesystem) would
+        // be rejected here too. Cheap check — keep it.
+        if (!fullPath.startsWith(WORKSPACES_ROOT)) {
+          console.warn(`[Workspace] Skipping path outside managed root: ${fullPath}`);
           continue;
         }
 
-        const stat = statSync(fullPath);
-        if (now - stat.mtimeMs > maxAgeMs) {
-          toRemove.push({ path: fullPath, label: `stale clone: ${entry}` });
+        try {
+          if (entry.startsWith('session-')) {
+            // The suffix is `session.id.slice(0, 8)`. Without a recoverability
+            // probe every session clone is preserved.
+            const idPrefix = entry.slice('session-'.length);
+            if (!isSessionRecoverable || isSessionRecoverable(idPrefix)) {
+              // Clones from before owners were recorded get theirs here.
+              if (workspaceOwner(fullPath) === 'own') claimWorkspace(fullPath);
+              continue;
+            }
+            consider(fullPath, `orphan session clone: ${entry}`, kept);
+            continue;
+          }
+
+          const stat = statSync(fullPath);
+          if (now - stat.mtimeMs > maxAgeMs) consider(fullPath, `stale clone: ${entry}`, kept);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(`[Workspace] Cleanup scan failed for ${entry}:`, message);
         }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(`[Workspace] Cleanup scan failed for ${entry}:`, message);
       }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('[Workspace] Cleanup scan failed:', message);
     }
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[Workspace] Cleanup scan failed:', message);
-    return;
+    reportKept(wsDir, kept);
   }
 
   // Phase 2 — remove off the event loop, a few at a time. `forceRemoveWorkspaceTree`

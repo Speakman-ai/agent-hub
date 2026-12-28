@@ -24,6 +24,7 @@
  * fleet and unit tests are unaffected.
  */
 import { ECSClient, UpdateTaskProtectionCommand } from '@aws-sdk/client-ecs';
+import { assertLiveHub } from '../second-hub.js';
 
 /**
  * Arm window. Deliberately generous (> any realistic shard, and > the
@@ -147,6 +148,7 @@ export function taskIdFromArn(arn: string | null | undefined): string | undefine
 
 let client: EcsSend | null = null;
 function ecsClient(region?: string): EcsSend {
+  assertLiveHub("The Hub's ECS task");
   if (!client) client = new ECSClient(region ? { region } : {}) as unknown as EcsSend;
   return client;
 }

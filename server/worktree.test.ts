@@ -18,6 +18,9 @@ const {
   cleanupStaleWorkspaces,
   __test,
 } = await import('./worktree.js');
+const { claimWorkspace, configureWorkspaceOwnership } = await import('./workspace-ownership.js');
+// The clones these tests make are this Hub's own.
+configureWorkspaceOwnership({ hubId: () => 'this-hub', ownsSession: () => true });
 
 describe('lsRemoteHasExactHead', () => {
   const sha = '1111111111111111111111111111111111111111';
@@ -83,7 +86,7 @@ describe('ensureSessionWorkspace — fetch on reuse', () => {
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
     // Source working repo (what the Agent Hub project points at as cwd)
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');
@@ -949,6 +952,7 @@ describe('cleanupStaleWorkspaces — omitted isSessionRecoverable callback', () 
     // Sanity: omitting the callback must not turn into "preserve everything";
     // `cron-*` / `heartbeat-*` clones should still get the mtime sweep.
     const cronDir = path.join(workspaceDir, 'cron-stale');
+    claimWorkspace(cronDir);
     mkdirSync(cronDir, { recursive: true });
     const oldEpoch = Date.now() / 1000 - 25 * 60 * 60;
     utimesSync(cronDir, oldEpoch, oldEpoch);
@@ -1003,7 +1007,7 @@ describe('ensureSessionWorkspace — base-branch drift on reuse', () => {
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');
@@ -1368,7 +1372,7 @@ describe('detectAndHandleBaseBranchDrift — unit (direct invocation)', () => {
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');
@@ -1457,7 +1461,7 @@ describe('detectAndHandleBaseBranchDrift — targeted feature branch transplant'
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    sourceRepo = path.join(tmpRoot, 'source');
+    sourceRepo = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${sourceRepo}"`, { stdio: 'pipe' });
     git(sourceRepo, 'config user.email "test@example.com"');
     git(sourceRepo, 'config user.name "Test"');
@@ -1546,7 +1550,7 @@ describe('deepenBaseForMergeBase — shallow feature-branch merge-base recovery'
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    const src = path.join(tmpRoot, 'source');
+    const src = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${src}"`, { stdio: 'pipe' });
     git(src, 'config user.email "t@t.t"');
     git(src, 'config user.name "T"');
@@ -1629,7 +1633,7 @@ describe('positionCloneOnExistingBranch — head keeps merge-base with base (Fin
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    const src = path.join(tmpRoot, 'source');
+    const src = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     // Cloning the bare repo (HEAD -> refs/heads/main) leaves `src` on the
     // unborn `main` branch, so the first commit creates it. Do NOT
     // `git checkout -b main` here — on some git versions that fails with
@@ -1732,7 +1736,7 @@ describe('ensureFeatureBaseBranchOnOrigin — auto-create epic base from default
     mkdirSync(originBare, { recursive: true });
     execSync('git init --bare --initial-branch=main', { cwd: originBare, stdio: 'pipe' });
 
-    const src = path.join(tmpRoot, 'source');
+    const src = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     execSync(`git clone --quiet "${originBare}" "${src}"`, { stdio: 'pipe' });
     git(src, 'config user.email "t@t.t"');
     git(src, 'config user.name "T"');
@@ -1771,7 +1775,7 @@ describe('ensureFeatureBaseBranchOnOrigin — auto-create epic base from default
 
   it('returns "existed" without pushing when the branch already exists', async () => {
     // Pre-create the branch on origin at a DIFFERENT commit.
-    const src2 = path.join(tmpRoot, 'source');
+    const src2 = path.join(tmpRoot, `source-${path.basename(tmpRoot)}`);
     writeFileSync(path.join(src2, 'x.txt'), 'x\n');
     git(src2, 'add x.txt');
     git(src2, 'commit -m "epic work"');

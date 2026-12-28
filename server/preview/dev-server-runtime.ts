@@ -78,6 +78,8 @@ import {
 } from './compose-stack-reaper.js';
 import type { DockerRunFn } from './docker-run.js';
 import type { PreviewPortEntry } from './preview-runtime-lookup.js';
+import { agentHubPreviewEnv, isAgentHubCheckout } from '../child-env.js';
+import { mkdir } from 'fs/promises';
 
 // Types & contracts
 
@@ -1501,13 +1503,28 @@ export class DevServerRuntime {
         );
       }
     }
-    const { env: spawnEnv, missingSecretKeys } = buildDevServerSpawnEnv({
+    const { env: configuredEnv, missingSecretKeys } = buildDevServerSpawnEnv({
       config: cfg,
       projectSecrets,
       envPort: primaryEnvPort,
       hostPort: primaryEntry.hostPort,
       composeProjectName: composeProjectNameForSession(sessionId),
     });
+    let spawnEnv = configuredEnv;
+    if (isAgentHubCheckout(worktreePath)) {
+      const own = agentHubPreviewEnv(worktreePath, sessionId, configuredEnv);
+      // An `undefined` value unsets the Hub's variable when the process starts.
+      spawnEnv = own.env as Record<string, string>;
+      if (own.ignored.length > 0) {
+        this.appendBootLine(
+          record,
+          BUILD_PROCESS_NAME,
+          `[preview] Ignoring configured variables that a preview of Agent Hub may not set: ${own.ignored.join(', ')}`,
+          'stderr',
+        );
+      }
+      await mkdir(own.env.HOME!, { recursive: true });
+    }
     if (missingSecretKeys.length > 0) {
       this.logger.warn(
         `[dev-server ${groupId}] secretKeys not found in project secrets: ${missingSecretKeys.join(', ')}`,

@@ -474,8 +474,12 @@ export function guardedReadDenials(
   const deny = new Set<string>();
   const secrets = new Set<string>();
   const codexHomes = [path.resolve(realCodexHome)];
-  if (env.AGENT_HUB_DATA_DIR) {
-    const dataDir = path.resolve(env.AGENT_HUB_DATA_DIR);
+  // A spawn names the Hub's data dir only through its token folder.
+  const hubDataDir = env.AGENT_HUB_SPAWN_CREDS_DIR
+    ? path.dirname(env.AGENT_HUB_SPAWN_CREDS_DIR)
+    : env.AGENT_HUB_DATA_DIR;
+  if (hubDataDir) {
+    const dataDir = path.resolve(hubDataDir);
     deny.add(dataDir);
     secrets.add(path.join(dataDir, 'config.json'));
     // Every user's per-user Codex home: their login files are secrets too.

@@ -382,8 +382,8 @@ input=$(cat) || deny "could not read the tool call"
 [ -n "$AGENT_HUB_URL" ] || deny "AGENT_HUB_URL is not set"
 command -v curl >/dev/null 2>&1 || deny "curl is not installed"
 key="$AGENT_HUB_API_KEY"
-if [ -z "$key" ] && [ -n "$AGENT_HUB_DATA_DIR" ] && [ -r "$AGENT_HUB_DATA_DIR/spawn-creds/${sessionId}.token" ]; then
-  key=$(cat "$AGENT_HUB_DATA_DIR/spawn-creds/${sessionId}.token")
+if [ -z "$key" ] && [ -n "$AGENT_HUB_SPAWN_CREDS_DIR" ] && [ -r "$AGENT_HUB_SPAWN_CREDS_DIR/${sessionId}.token" ]; then
+  key=$(cat "$AGENT_HUB_SPAWN_CREDS_DIR/${sessionId}.token")
 fi
 url="\${AGENT_HUB_URL%/}/api/sessions/${sessionId}/tool-approval"
 if [ -n "$key" ]; then

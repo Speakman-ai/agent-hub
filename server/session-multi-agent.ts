@@ -49,6 +49,7 @@ import {
   type LocalTurnSnapshot,
   type MultiAgentTurnSnapshot,
 } from './desktop-runner/turn-snapshot.js';
+import { isolateCheckoutHome } from './child-env.js';
 
 interface MultiAgentDeps {
   stmts: Stmts;
@@ -774,7 +775,8 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
       let spawnErrored = false;
 
       const childStdin: 'ignore' | 'pipe' = stdinPrompt !== null ? 'pipe' : 'ignore';
-      let childEnv = extraEnv ? { ...spawnEnv, ...extraEnv } : spawnEnv;
+      let childEnv: NodeJS.ProcessEnv = { ...spawnEnv, ...extraEnv };
+      isolateCheckoutHome(childEnv, cwd, sessionId);
       // Guarded: Codex's own sandbox is off, so the kernel (Landlock) keeps
       // the worktree read-only. Each turn gets its own scratch dir.
       if (codexGuarded) {
