@@ -316,6 +316,19 @@ describe('BackgroundShellRuntime exit handling', () => {
     expect(h.runtime.hasRunningForSession(START.sessionId)).toBe(false);
   });
 
+  it('counts a watched shell as armed until its wake is dispatched', () => {
+    const h = makeHarness();
+    h.runtime.start(START);
+    expect(h.runtime.hasArmedWatch(START.sessionId)).toBe(false);
+    const row = h.runtime.start({ ...START, watch: true });
+    expect(h.runtime.hasArmedWatch(START.sessionId)).toBe(true);
+    expect(h.runtime.hasArmedWatch('other-session')).toBe(false);
+    h.children[1].emitExit(0);
+    expect(h.runtime.hasArmedWatch(START.sessionId)).toBe(true);
+    h.runtime.clearWatch(row.id);
+    expect(h.runtime.hasArmedWatch(START.sessionId)).toBe(false);
+  });
+
   it('flips to failed on non-zero exit', () => {
     const h = makeHarness();
     const row = h.runtime.start(START);

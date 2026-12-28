@@ -853,6 +853,17 @@ export class BackgroundShellRuntime {
   }
 
   /**
+   * True while a watched shell of `sessionId` will still wake it: one that
+   * runs, or one that ended and whose wake was not dispatched yet.
+   */
+  hasArmedWatch(sessionId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 FROM background_shells WHERE session_id = ? AND watch = 1 LIMIT 1`)
+      .get(sessionId);
+    return row !== undefined;
+  }
+
+  /**
    * Stop every `running` shell for a session. Used by the session-delete /
    * archive hook. Returns the number of shells stopped.
    *

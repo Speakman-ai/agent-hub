@@ -5588,6 +5588,8 @@ export interface RouteDeps {
      * cannot wake a new agent process. Does not kill the process.
      */
     disarmSessionWatch?: (sessionId: string) => unknown;
+    /** True while a watched shell will still wake the session. */
+    hasArmedWatch?: (sessionId: string) => boolean;
   } | null;
   /**
    * The background-shell watch loop. Session teardown drops the session's

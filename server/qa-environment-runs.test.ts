@@ -5,6 +5,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentDbHandle, getDb, getStmts, initDb, openDbHandle } from './db.js';
+import { agentActivity, scheduleAgentTurn } from './devtools/agent-activity.js';
 import { createQaEnvironmentService } from './finalize/qa-environment.js';
 import { createQaEnvironmentSlots } from './finalize/qa-environment-slots.js';
 import { createQaEnvironmentStore } from './finalize/qa-environment-store.js';
@@ -27,9 +28,9 @@ import {
   createQaEnvironmentRunRecovery,
   onQaEnvironmentRunTurnEnd,
   waitForQaRun,
+  type QaEnvironmentRunDeps,
 } from './qa-environment-runs.js';
 import { fileQaFindingCards } from './qa-findings.js';
-import type { QaRunFinishedDeps } from './qa-run-finished.js';
 import { launchQaRun } from './qa-run-launch.js';
 import {
   qaEnvironmentRunAnswer,
@@ -48,6 +49,8 @@ import {
   recordQaResult,
   startQaRun,
 } from './qa-status.js';
+import { setActivePollerLookup } from './session-state.js';
+import { beginTurnTail, endTurnTail } from './session-turn-tail.js';
 import { __setSecretCryptoKeyFilePathForTests } from './secret-crypto.js';
 import type { Agent, ChatMessage, Project } from './types.js';
 
@@ -81,13 +84,17 @@ let runner: EnvironmentRunnerStatus;
 const handleChat = vi.fn(async (_ws: unknown, msg: ChatMessage) => {
   msg._onUserMessagePersisted?.(msg._acceptTurn?.({ busy: false }) ?? true);
 });
+const activeProcesses = new Map<string, unknown>();
+let shellArmed = false;
 const deps = {
   findProject: (id: string) => (id === 'proj' ? project : null),
   broadcast: vi.fn(),
   handleChat,
   getDevServerRuntime: () => null,
   config: {},
-} as unknown as QaRunFinishedDeps;
+  activeProcesses,
+  getBackgroundShellRuntime: () => ({ hasArmedWatch: () => shellArmed }),
+} as unknown as QaEnvironmentRunDeps;
 
 beforeAll(() => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ah-qa-env-runs-'));
@@ -454,18 +461,126 @@ describe('ending an unattended run', () => {
     expect(results.find((r) => r.case_id === caseIds[1])!.actual).toContain('was stopped');
   });
 
-  it('leaves a run alone when another turn picked it up', async () => {
+  const statusOf = (runId: string) => getStmts().getQaRun.get(runId)!.status;
+  const addMessage = (sessionId: string) =>
+    getDb()
+      .prepare("INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, 'system', 'x')")
+      .run(`m-${Math.random()}`, sessionId);
+
+  // Each starts one kind of work that saves no message, and returns what ends it.
+  it.each<[string, (sessionId: string) => () => void]>([
+    ['a turn or its tool actions run', (id) => agentActivity.begin(id)],
+    [
+      'a retry is scheduled',
+      (id) => {
+        let started = false;
+        scheduleAgentTurn(agentActivity, id, 10 * 60_000, () => (started = true));
+        return () => expect(started).toBe(true);
+      },
+    ],
+    [
+      'a CLI is registered',
+      (id) => {
+        activeProcesses.set(id, {});
+        return () => activeProcesses.delete(id);
+      },
+    ],
+    [
+      'the turn tail runs',
+      (id) => {
+        beginTurnTail(id);
+        return () => endTurnTail(id);
+      },
+    ],
+    [
+      'a message is queued',
+      (id) => {
+        getStmts().enqueueMessage.run(`q-${id}`, id, 'proj-qa', 'go on', null, 1, 0);
+        return () => getDb().prepare('DELETE FROM message_queue WHERE session_id = ?').run(id);
+      },
+    ],
+    [
+      'a watched background shell will wake it',
+      () => {
+        shellArmed = true;
+        return () => (shellArmed = false);
+      },
+    ],
+    [
+      'a poller will wake it',
+      (id) => {
+        setActivePollerLookup((s) => ({ hasActivePoller: s === id, nextRunAt: null }));
+        return () => setActivePollerLookup(null);
+      },
+    ],
+  ])('keeps the run open while %s, and ends it once that is over', async (_name, begin) => {
     vi.useFakeTimers();
     const { run, sessionId } = await launch();
     onQaEnvironmentRunTurnEnd(deps, sessionId);
-    getDb()
-      .prepare(
-        "INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, 'user', 'go on')",
-      )
-      .run(`m-${run.id}`, sessionId);
-    vi.advanceTimersByTime(QA_ENVIRONMENT_RUN_IDLE_MS);
-    expect(getStmts().getQaRun.get(run.id)!.status).toBe('running');
+    const end = begin(sessionId);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(statusOf(run.id)).toBe('running');
+    end();
+    // The whole quiet period counts from the end of the work.
+    vi.advanceTimersByTime(QA_ENVIRONMENT_RUN_IDLE_MS - 10_000);
+    expect(statusOf(run.id)).toBe('running');
+    vi.advanceTimersByTime(30_000);
+    expect(statusOf(run.id)).toBe('failed');
+    expect(getStmts().listQaResultsByRun.all(run.id)).toMatchObject([
+      { verdict: 'blocked', actual: 'The QA agent stopped before testing this case.' },
+      { verdict: 'blocked' },
+    ]);
   });
+
+  it('waits again after a new message, but still ends a run nobody goes on with', async () => {
+    vi.useFakeTimers();
+    const { run, sessionId } = await launch();
+    onQaEnvironmentRunTurnEnd(deps, sessionId);
+    vi.advanceTimersByTime(QA_ENVIRONMENT_RUN_IDLE_MS - 10_000);
+    addMessage(sessionId);
+    vi.advanceTimersByTime(QA_ENVIRONMENT_RUN_IDLE_MS - 10_000);
+    expect(statusOf(run.id)).toBe('running');
+    vi.advanceTimersByTime(20_000);
+    expect(statusOf(run.id)).toBe('failed');
+  });
+
+  it('does not let a stuck agent hold the run once its environment is gone', async () => {
+    vi.useFakeTimers();
+    const { run, sessionId } = await launch();
+    onQaEnvironmentRunTurnEnd(deps, sessionId);
+    const release = agentActivity.begin(sessionId);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(statusOf(run.id)).toBe('running');
+    await service().stop(ENV, 'deadline');
+    vi.advanceTimersByTime(QA_ENVIRONMENT_RUN_IDLE_MS + 5_000);
+    expect(statusOf(run.id)).toBe('failed');
+    expect(getStmts().listQaResultsByRun.all(run.id)[0]!.actual).toContain('was stopped');
+    release();
+  });
+
+  it.each([30_000, 3_000])(
+    'ends the run after its environment is gone despite messages and turn ends every %i ms',
+    async (everyMs) => {
+      vi.useFakeTimers();
+      const { run, sessionId } = await launch();
+      const retryFor = (ms: number) => {
+        for (let t = 0; t < ms; t += everyMs) {
+          agentActivity.begin(sessionId)();
+          addMessage(sessionId);
+          onQaEnvironmentRunTurnEnd(deps, sessionId);
+          vi.advanceTimersByTime(everyMs);
+        }
+      };
+      retryFor(5 * 60_000);
+      expect(statusOf(run.id)).toBe('running');
+      await service().stop(ENV, 'deadline');
+      retryFor(QA_ENVIRONMENT_RUN_IDLE_MS - 30_000);
+      expect(statusOf(run.id)).toBe('running');
+      retryFor(60_000);
+      expect(statusOf(run.id)).toBe('failed');
+      expect(getStmts().listQaResultsByRun.all(run.id)[0]!.actual).toContain('was stopped');
+    },
+  );
 
   it('ends runs a restart orphaned, and leaves URL runs to their own rules', async () => {
     const { run } = await launch();
