@@ -119,7 +119,7 @@ _ah_api_emit_failure() {
   # Hub gateway refusals (Hub offline, signed out) lead with the gateway's own
   # message so the reason is the first thing the agent reads.
   if [[ "${AH_BOARD_PROXY:-}" == "1" && -s "$body_file" ]] &&
-    grep -Eq '"code"[[:space:]]*:[[:space:]]*"(hub_offline|hub_auth|project_ambiguous)"' "$body_file"; then
+    grep -Eq '"code"[[:space:]]*:[[:space:]]*"(hub_offline|hub_slow|hub_auth|project_ambiguous)"' "$body_file"; then
     local proxy_msg
     proxy_msg="$(sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body_file" | head -n1)"
     [[ -n "$proxy_msg" ]] && echo "ah_api: ${proxy_msg}" >&2

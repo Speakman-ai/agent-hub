@@ -1766,11 +1766,12 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Provision session git worktree',
   description:
-    'Clones or reuses the per-session worktree so preview and file edits use the same checkout. Chat messages submitted during setup are queued and run automatically when the workspace and environment are ready. Idempotent when `worktree_path` is already set.',
+    'Clones or reuses the per-session worktree so preview and file edits use the same checkout. Chat messages submitted during setup are queued and run automatically when the workspace and environment are ready. Idempotent when `worktree_path` is already set. While Finalize holds an existing worktree it returns at once with `skipped: true`; the next chat turn starts the environment.',
   request: { params: sessionIdParams },
   responses: {
     200: {
-      description: 'Worktree ready (or skipped for workflow / wizard sessions).',
+      description:
+        'Worktree ready (or skipped for workflow / wizard sessions and during Finalize).',
       content: jsonContent(
         z.object({
           ok: z.literal(true),

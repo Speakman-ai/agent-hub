@@ -2949,6 +2949,93 @@ describe('hubGatewayFetch on a dropped connection', () => {
   });
 });
 
+describe('a request that outlasts the deadline', () => {
+  const ENSURE = '/api/sessions/s1/workspace/ensure';
+  let healthy: boolean;
+  let answerAfterMs: number;
+  const send = (slowLimitMs?: number) =>
+    hubGatewayFetch(
+      targetOf('local-a'),
+      ENSURE,
+      { method: 'POST', body: '{}' },
+      { timeoutMs: 60, slowLimitMs },
+    );
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    healthy = true;
+    answerAfterMs = 250;
+    fetchMock.mockImplementation((url: string, init: RequestInit) => {
+      if (url === `${HUB_A}/api/health`) {
+        expect(new Headers(init.headers).has('x-api-key')).toBe(false);
+        return Promise.resolve(json({}, healthy ? 200 : 502));
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(json({ ok: true })), answerAfterMs);
+        init.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('aborted'));
+        });
+      });
+    });
+  });
+
+  it('keeps waiting while the Hub answers its health check', async () => {
+    const { res, done } = await send(5_000);
+    await expect(res.json()).resolves.toEqual({ ok: true });
+    done();
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('ok');
+  });
+
+  it('keeps waiting for the retry after a new sign-in replaced a rejected key', async () => {
+    let hubId = 'old';
+    setRemoteHubBridge({
+      available: () => true,
+      request: (async (op: string, args: { url: string }) =>
+        op === 'getKey'
+          ? { url: args.url, hubId, key: `key-${hubId}` }
+          : {}) as RemoteHubBridge['request'],
+    });
+    const slowHub = fetchMock.getMockImplementation()!;
+    const keys: Array<string | null> = [];
+    fetchMock.mockImplementation((url: string, init: RequestInit) => {
+      if (url === `${HUB_A}/api/health`) return slowHub(url, init);
+      const key = new Headers(init.headers).get('x-api-key');
+      keys.push(key);
+      if (key === 'key-new') return slowHub(url, init);
+      hubId = 'new';
+      return Promise.resolve(json({ error: 'no' }, 401));
+    });
+    const { res, done } = await send(5_000);
+    await expect(res.json()).resolves.toEqual({ ok: true });
+    done();
+    expect(keys).toEqual(['key-old', 'key-new']);
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('ok');
+  });
+
+  it('waits for a slow request that came through the middleware', async () => {
+    const res = await request(makeApp({ timeoutMs: 60 })).get('/api/projects/local-a/board');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+  });
+
+  it('reports the Hub offline when the health check fails', async () => {
+    healthy = false;
+    await expect(send(5_000)).rejects.toMatchObject({ code: 'hub_offline', status: 502 });
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('offline');
+  });
+
+  it('gives up at the limit without calling the Hub offline', async () => {
+    answerAfterMs = 60_000;
+    await expect(send(150)).rejects.toMatchObject({ code: 'hub_slow', status: 504 });
+    expect(hubGatewayStatus(targetOf('local-a'))).toBe('ok');
+  });
+
+  it('keeps the deadline final for calls that do not opt in', async () => {
+    await expect(send()).rejects.toMatchObject({ code: 'hub_offline' });
+  });
+});
+
 describe('an API answer whose body does not arrive whole', () => {
   let hub: http.Server;
   let local: http.Server;

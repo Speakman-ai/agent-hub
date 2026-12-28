@@ -6,6 +6,8 @@ import createChatHandler, { type ChatHandlerDeps } from '../chat.js';
 import {
   getSessionWorktreeLockOwner,
   getSessionWorktreeLockWaiterCount,
+  releaseSessionWorktreeLock,
+  tryAcquireSessionWorktreeLock,
 } from '../session-worktree-lock.js';
 import type { ActiveChatProcess } from '../active-chat-process.js';
 
@@ -114,6 +116,22 @@ describe('POST /api/sessions/:sessionId/workspace/ensure', () => {
     expect(provisionSpy).toHaveBeenCalledWith(session.id);
     expect(ensureEnvSpy).toHaveBeenCalledWith(session.id);
     expect(order).toEqual(['provision', 'ensureEnv']);
+  });
+
+  it('answers at once while Finalize holds an existing checkout', async () => {
+    const session = (await createSession()) as { id: string };
+    const worktreePath = process.cwd();
+    routeDeps.stmts.updateSessionWorktreePath.run(worktreePath, 'agent-hub/test/fin', session.id);
+    const provision = vi.spyOn(routeDeps, 'provisionSessionWorkspace');
+    expect(tryAcquireSessionWorktreeLock(session.id, 'finalize')).toBe(true);
+    try {
+      const res = await request.post(`/api/sessions/${session.id}/workspace/ensure`).expect(200);
+      expect(res.body).toMatchObject({ ok: true, skipped: true, worktreePath });
+      expect(provision).not.toHaveBeenCalled();
+      expect(getSessionWorktreeLockOwner(session.id)).toBe('finalize');
+    } finally {
+      releaseSessionWorktreeLock(session.id, 'finalize');
+    }
   });
 
   it('queues an immediate chat while workspace setup owns the startup lock', async () => {

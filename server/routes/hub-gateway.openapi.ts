@@ -13,10 +13,12 @@ export const HubGatewayErrorSchema = registerComponent(
   z
     .object({
       error: z.string(),
-      code: z.enum(['hub_offline', 'hub_auth', 'project_ambiguous', 'session_unlinked']).openapi({
-        description:
-          '`hub_offline` (HTTP 502): the Hub did not answer within the remote timeout. `hub_auth` (HTTP 422): there is no saved sign-in for the Hub, or the Hub rejected it. `project_ambiguous` (HTTP 409): a session or message id belongs to several linked projects and the request has no `X-Agent-Hub-Project` header naming one of them. `session_unlinked` (HTTP 409): a Hub session this computer ran belongs to a local project that no longer links its Hub.',
-      }),
+      code: z
+        .enum(['hub_offline', 'hub_slow', 'hub_auth', 'project_ambiguous', 'session_unlinked'])
+        .openapi({
+          description:
+            '`hub_offline` (HTTP 502): the Hub did not answer within the remote timeout. `hub_slow` (HTTP 504): the Hub is up but did not finish the request within about 5 minutes; the project stays online. `hub_auth` (HTTP 422): there is no saved sign-in for the Hub, or the Hub rejected it. `project_ambiguous` (HTTP 409): a session or message id belongs to several linked projects and the request has no `X-Agent-Hub-Project` header naming one of them. `session_unlinked` (HTTP 409): a Hub session this computer ran belongs to a local project that no longer links its Hub.',
+        }),
       projectId: z
         .string()
         .nullable()

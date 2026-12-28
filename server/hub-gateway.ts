@@ -74,6 +74,7 @@ export const GATEWAY_PROJECT_HEADER = 'x-agent-hub-project';
 
 export type HubGatewayErrorCode =
   | 'hub_offline'
+  | 'hub_slow'
   | 'hub_auth'
   | 'project_ambiguous'
   | 'session_unlinked';
@@ -393,6 +394,18 @@ export function hubOffline(target: GatewayTarget): HubGatewayError {
   );
 }
 
+/** The Hub is up but did not finish this request; the project stays online. */
+function hubSlow(target: GatewayTarget): HubGatewayError {
+  const host = remoteHost(target.link.hubUrl);
+  return new HubGatewayError(
+    'hub_slow',
+    504,
+    target.project.id,
+    host,
+    `${host} is taking too long to finish this request. Try again in a moment.`,
+  );
+}
+
 // ── fetch ──────────────────────────────────────────────────────────────────
 
 function replayableBody(body: RequestInit['body']): boolean {
@@ -420,6 +433,13 @@ const NOT_SENT_CODES = new Set([
 const MAYBE_SENT_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET']);
 const RETRY_DELAYS_MS = [250, 1_000, 2_500];
 const STALL_MS = 5_000;
+const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+/**
+ * Longest wait for a Hub that is up but still working on a request. Below the
+ * 300s after which fetch gives up on response headers and the load balancer
+ * drops an idle connection.
+ */
+const SLOW_REQUEST_LIMIT_MS = 290_000;
 const REPEATABLE_POST_RE = /^\/api\/sessions\/[^/]+\/(?:workspace\/ensure|forward-check)$/;
 
 /** The system or undici code behind a failed `fetch`, which hides it in `cause`. */
@@ -446,6 +466,20 @@ function canResend(code: string | null, init: RequestInit, repeatable: boolean):
   if (!code || !replayableBody(init.body)) return false;
   if (NOT_SENT_CODES.has(code)) return true;
   return MAYBE_SENT_CODES.has(code) && repeatable;
+}
+
+/** Whether the Hub itself answers; a proxy's 502 in front of a dead one does not count. */
+async function hubAnswers(hubUrl: string, signal: AbortSignal, timeoutMs: number) {
+  try {
+    const res = await fetch(`${hubUrl.replace(/\/+$/, '')}/api/health`, {
+      redirect: 'manual',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    });
+    await res.body?.cancel().catch(() => {});
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 type HubAnswer = { res: globalThis.Response; hubId?: string };
@@ -493,6 +527,8 @@ async function sendWithBackup(
  * `done()`. A failed connection is retried briefly, so a short network drop
  * does not read as an offline Hub; a Hub already known offline fails at once.
  * A repeatable request that gets no answer is sent once more on a new connection.
+ * With `slowLimitMs`, a deadline that passes while the Hub still answers its
+ * health check is extended up to that limit: preparing a workspace takes minutes.
  * Throws `HubGatewayError` for a dead or missing sign-in and for network
  * failures, and records the project's status either way.
  */
@@ -508,6 +544,8 @@ export async function hubGatewayFetch(
     anonymous?: boolean;
     /** How long a repeatable request may go unanswered before a second copy is sent. */
     stallMs?: number;
+    /** Total wait for response headers while the Hub is up; without it the deadline is final. */
+    slowLimitMs?: number;
   } = {},
 ): Promise<{ res: globalThis.Response; done: () => void }> {
   let timeoutMs = opts.timeoutMs ?? REMOTE_PROXY_TIMEOUT_MS;
@@ -520,14 +558,48 @@ export async function hubGatewayFetch(
   const onAbort = () => ctrl.abort();
   opts.signal?.addEventListener('abort', onAbort, { once: true });
   let timer: NodeJS.Timeout | undefined;
+  let answered = false;
+  let finished = false;
+  let extended = false;
+  let checking = false;
+  let slow = false;
+  const slowUntil = Date.now() + (opts.slowLimitMs ?? 0);
+  let expire!: () => void;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
+    expire = () => {
       ctrl.abort();
       reject(Object.assign(new Error('timeout'), { code: 'timeout' }));
-    }, timeoutMs);
-    timer.unref?.();
+    };
   });
+  // An expiry while only the body is being read has no other listener.
+  deadline.catch(() => {});
+  const onDeadline = async () => {
+    if (answered || opts.slowLimitMs === undefined) return expire();
+    checking = true;
+    const alive = await hubAnswers(
+      target.link.hubUrl,
+      ctrl.signal,
+      Math.min(HEALTH_PROBE_TIMEOUT_MS, timeoutMs),
+    );
+    checking = false;
+    if (finished || ctrl.signal.aborted) return;
+    // The answer arrived during the check: its body gets a fresh deadline.
+    if (answered) return arm(timeoutMs);
+    const left = slowUntil - Date.now();
+    if (!alive || left <= 0) {
+      slow = alive;
+      return expire();
+    }
+    extended = true;
+    arm(Math.min(timeoutMs, left));
+  };
+  const arm = (ms: number) => {
+    timer = setTimeout(() => void onDeadline(), ms);
+    timer.unref?.();
+  };
+  arm(timeoutMs);
   const done = () => {
+    finished = true;
     clearTimeout(timer);
     opts.signal?.removeEventListener('abort', onAbort);
   };
@@ -559,6 +631,11 @@ export async function hubGatewayFetch(
       for (let retry = 0; ; retry += 1) {
         try {
           ({ res, hubId } = await Promise.race([call(), deadline]));
+          answered = true;
+          if (extended && !checking) {
+            clearTimeout(timer);
+            arm(timeoutMs);
+          }
           break;
         } catch (err) {
           const code = networkErrorCode(err);
@@ -591,8 +668,12 @@ export async function hubGatewayFetch(
         // Names only: an error message can quote a header value.
         const reason = lastNetworkCode ?? (err instanceof Error ? err.name : 'unknown');
         console.warn(
-          `[hub-gateway] ${init.method ?? 'GET'} ${path.split('?')[0]} did not reach ${remoteHost(target.link.hubUrl)}: ${reason}`,
+          `[hub-gateway] ${init.method ?? 'GET'} ${path.split('?')[0]} ${slow ? 'was not finished by' : 'did not reach'} ${remoteHost(target.link.hubUrl)}: ${reason}`,
         );
+      }
+      if (slow) {
+        setHubGatewayStatus(target, 'ok');
+        throw hubSlow(target);
       }
       setHubGatewayStatus(target, 'offline');
       throw hubOffline(target);
@@ -611,6 +692,8 @@ export async function hubGatewayFetch(
     }
     if (superseded && attempt === 0 && replayableBody(init.body)) {
       await res.body?.cancel().catch(() => {});
+      // The retry waits for its own answer, so it can be extended like the first.
+      answered = false;
       continue;
     }
     done();
@@ -2236,6 +2319,7 @@ async function forwardPreview(
     ({ res: upstream, done } = await hubGatewayFetch(target, `${route.path}${search}`, init, {
       signal: clientGone.signal,
       deadlineAt,
+      slowLimitMs: SLOW_REQUEST_LIMIT_MS,
       anonymous: true,
     }));
   } catch (err) {
@@ -2257,9 +2341,10 @@ async function forwardPreview(
 
 export function createHubGatewayMiddleware(
   deps: HubGatewayDeps,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; slowLimitMs?: number } = {},
 ) {
   const timeoutMs = opts.timeoutMs ?? REMOTE_PROXY_TIMEOUT_MS;
+  const slowLimitMs = opts.slowLimitMs ?? SLOW_REQUEST_LIMIT_MS;
   return async function hubGateway(req: Request, res: Response, next: NextFunction) {
     if (!isLocalBundledServer()) return next();
     const url = req.originalUrl || req.url;
@@ -2405,6 +2490,7 @@ export function createHubGatewayMiddleware(
           // only that answer can record the session it started.
           signal: hold ? undefined : clientGone.signal,
           deadlineAt,
+          slowLimitMs,
         }));
       } catch (err) {
         if (err instanceof HubGatewayError) return sendGatewayError(res, err);

@@ -1,4 +1,5 @@
 import { pendingStuckReview } from '../finalize/stuck-review.js';
+import { existsSync } from 'node:fs';
 import { localSessionFolderRefusal } from '../local-session-folder.js';
 import {
   postBranchSwitchNote,
@@ -267,10 +268,11 @@ import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
 import { resolveForwardRecipient } from '../session-forward-recipient.js';
 import { getUserById } from '../users-store.js';
 import {
-  acquireSessionWorktreeLock,
+  getSessionWorktreeLockOwner,
   isSessionWorktreeLocked,
   releaseSessionWorktreeLock,
   tryAcquireSessionWorktreeLock,
+  waitForSessionWorktreeLockRelease,
 } from '../session-worktree-lock.js';
 import {
   consumeSessionCredentialRequest,
@@ -3634,6 +3636,16 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         if (!deps.provisionSessionWorkspace) {
           return res.status(503).json({ error: 'Workspace provisioning is not available' });
         }
+        // Finalize holds the lock for its whole run, on a checkout that exists.
+        // Chats sent meanwhile are queued, and their turn starts the environment.
+        const finalizeOwnsCheckout = () => {
+          const current = stmts.getSession.get(sessionId) as SessionRow | undefined;
+          return getSessionWorktreeLockOwner(sessionId) === 'finalize' &&
+            current?.worktree_path &&
+            existsSync(current.worktree_path)
+            ? current
+            : null;
+        };
         // Reserve turn startup before provisioning. A chat submitted while
         // setup owns the lock is persisted as queued by handleChat; if chat
         // wins the first-render race, wait for its own worktree/env startup to
@@ -3642,7 +3654,19 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         // ensure requests so an early request cannot drain chat while a later
         // request is still provisioning.
         beginWorkspaceEnsure(sessionId);
-        await acquireSessionWorktreeLock(sessionId, 'workspace-setup');
+        while (!tryAcquireSessionWorktreeLock(sessionId, 'workspace-setup')) {
+          const finalizing = finalizeOwnsCheckout();
+          if (finalizing) {
+            finishWorkspaceEnsure(sessionId, true);
+            return res.json({
+              ok: true,
+              skipped: true,
+              worktreePath: finalizing.worktree_path,
+              session: enrichSessionForClient(finalizing, stmts),
+            });
+          }
+          await waitForSessionWorktreeLockRelease(sessionId);
+        }
         let workspaceSetupSucceeded = false;
         try {
           const worktreePath = await deps.provisionSessionWorkspace(sessionId);

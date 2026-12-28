@@ -11388,10 +11388,11 @@ components:
           type: string
           enum:
             - hub_offline
+            - hub_slow
             - hub_auth
             - project_ambiguous
             - session_unlinked
-          description: "`hub_offline` (HTTP 502): the Hub did not answer within the remote timeout. `hub_auth` (HTTP 422): there is no saved sign-in for the Hub, or the Hub rejected it. `project_ambiguous` (HTTP 409): a session or message id belongs to several linked projects and the request has no `X-Agent-Hub-Project` header naming one of them. `session_unlinked` (HTTP 409): a Hub session this computer ran belongs to a local project that no longer links its Hub."
+          description: "`hub_offline` (HTTP 502): the Hub did not answer within the remote timeout. `hub_slow` (HTTP 504): the Hub is up but did not finish the request within about 5 minutes; the project stays online. `hub_auth` (HTTP 422): there is no saved sign-in for the Hub, or the Hub rejected it. `project_ambiguous` (HTTP 409): a session or message id belongs to several linked projects and the request has no `X-Agent-Hub-Project` header naming one of them. `session_unlinked` (HTTP 409): a Hub session this computer ran belongs to a local project that no longer links its Hub."
         projectId:
           type: string
           nullable: true
@@ -36879,7 +36880,7 @@ paths:
       tags:
         - Sessions
       summary: Provision session git worktree
-      description: Clones or reuses the per-session worktree so preview and file edits use the same checkout. Chat messages submitted during setup are queued and run automatically when the workspace and environment are ready. Idempotent when `worktree_path` is already set.
+      description: "Clones or reuses the per-session worktree so preview and file edits use the same checkout. Chat messages submitted during setup are queued and run automatically when the workspace and environment are ready. Idempotent when `worktree_path` is already set. While Finalize holds an existing worktree it returns at once with `skipped: true`; the next chat turn starts the environment."
       parameters:
         - schema:
             type: string
@@ -36890,7 +36891,7 @@ paths:
           in: path
       responses:
         "200":
-          description: Worktree ready (or skipped for workflow / wizard sessions).
+          description: Worktree ready (or skipped for workflow / wizard sessions and during Finalize).
           content:
             application/json:
               schema:
