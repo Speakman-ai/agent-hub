@@ -1,15 +1,15 @@
 /**
- * Keep open native PRs current when their base moves onto their files
+ * Keep open native PRs current when their base collides with them
  * (`Project.baseDrift.autoUpdatePrs`).
  *
- * The merge-time drift gate (merge-drift.ts) refuses a PR whose base changed
- * the same ground since its checks ran. Waiting for someone to click Merge
+ * The merge-time drift gate (merge-drift.ts) refuses a PR whose base gained
+ * colliding changes since its checks ran. Waiting for someone to click Merge
  * before noticing means the fix starts late. This runs "Update branch" on
  * every such PR as soon as the base moves, so its checks re-run against the
  * new base right away. A red result then reaches auto-resolve through the
  * normal PR CI hooks, and a green one lets an armed auto-merge finish.
  *
- * PRs the base moved past without touching their files are left alone: an
+ * PRs that still merge cleanly outside hazard paths are left alone: an
  * update would only buy a full CI run for nothing. A conflicting update is
  * skipped; the conflict probe in auto-resolve owns that case.
  */
@@ -48,7 +48,7 @@ export function autoUpdatePrsEnabled(project: Project): boolean {
   return policy.mode !== 'off' && policy.autoUpdatePrs;
 }
 
-/** Update every open PR on `baseBranch` that the base moved onto. Never throws. */
+/** Update every open PR that `baseBranch` now collides with. Never throws. */
 export async function autoUpdateDriftedPrs(
   project: Project,
   baseBranch: string,
@@ -84,7 +84,7 @@ export async function autoUpdateDriftedPrs(
       if (res.ok) {
         result.updated.push(pr.number);
         console.log(
-          `[auto-update] ${project.id}#${pr.number}: ${baseBranch} moved onto ` +
+          `[auto-update] ${project.id}#${pr.number}: ${baseBranch} collides in ` +
             `${drift.overlap.slice(0, 3).join(', ')}; updated the branch to ${res.headSha.slice(0, 8)}`,
         );
       } else {

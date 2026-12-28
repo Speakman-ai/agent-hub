@@ -1,38 +1,29 @@
 /**
- * What Finalize does when the base-drift gate finds the base branch moved
- * onto ground this branch also touches (see base-drift.ts).
+ * What Finalize does when the base-drift gate finds that the moved base branch
+ * collides with this branch (see base-drift.ts for what a collision is).
  *
- * The gate's default answer, a full rebase + review + every ci.yaml job, is
- * correct but expensive: on a project with a 40-minute E2E suite, every
- * overlapping merge on main throws that whole pipeline away. Projects pick a
- * trade-off with `Project.baseDrift.mode`:
+ * `Project.baseDrift.mode` decides what a collision costs. What counts as one
+ * is the same in both re-running modes: a base that merges cleanly outside the
+ * hazard paths never re-runs anything.
  *
- *   - `full` (default): re-run everything. Same as before this setting existed.
- *   - `fast`: rebase and re-run the jobs the new base commits can affect. The
- *     rest keep their passing result from the previous round: `reuseJobs`, and
- *     what the repo's base-drift rules allow (base-drift-rules.ts). The approval
- *     is kept too when the rebase left the branch's own diff unchanged.
- *     Escalates to `full` when the overlap is the risky kind: the same file
- *     changed on both sides, or overlapping changes under a hazard path such as
- *     a migrations directory (two branches each adding a migration off the same
- *     parent is the failure that motivated the gate). Files the rules list as
- *     registries are not risky: overlap in them alone re-runs only the jobs
- *     that check them.
+ *   - `full` (default): re-run review and every job.
+ *   - `fast`: the same, except when registry files the Hub merged by itself
+ *     (base-drift-rules.ts) were all that conflicted. Then the approval stands
+ *     and only the jobs that check those files run again.
  *   - `off`: accept the risk and push without re-validating.
  *
- * The same overlap check guards native PR merges (native-pr/merge-drift.ts),
+ * The same check guards native PR merges (native-pr/merge-drift.ts),
  * because a PR can wait hours between push and merge. Two settings decide how
  * that clears without a human:
  *
  *   - `mergeCheckJobs`: ci.yaml jobs to run on the exact commit the merge
  *     would create (current base + PR). Passing them lets the merge proceed.
- *   - `autoUpdatePrs`: when the base moves onto an open PR's files, update
+ *   - `autoUpdatePrs`: when the moved base collides with an open PR, update
  *     the PR branch right away so its checks re-run against the new base.
  */
 
-import { overlappingGround, type BaseDriftOutcome } from './base-drift.js';
+import type { BaseDriftOutcome } from './base-drift.js';
 import { BASE_DRIFT_RULES_PATH, type BaseDriftRules } from './base-drift-rules.js';
-import { matchesAnyGlob } from './flake-recovery.js';
 
 export { jobInstanceKey } from './job-instance-key.js';
 
@@ -48,7 +39,6 @@ export const DEFAULT_BASE_DRIFT_HAZARD_PATHS: readonly string[] = [
 /** Project-level config as stored in projects.json. Every field is optional. */
 export interface BaseDriftSettings {
   mode?: BaseDriftMode;
-  reuseJobs?: string[];
   hazardPaths?: string[];
   mergeCheckJobs?: string[];
   autoUpdatePrs?: boolean;
@@ -56,7 +46,6 @@ export interface BaseDriftSettings {
 
 export interface BaseDriftPolicy {
   mode: BaseDriftMode;
-  reuseJobs: string[];
   hazardPaths: string[];
   mergeCheckJobs: string[];
   autoUpdatePrs: boolean;
@@ -71,13 +60,12 @@ export function resolveBaseDriftPolicy(
   settings: BaseDriftSettings | null | undefined,
 ): BaseDriftPolicy {
   const mode = isBaseDriftMode(settings?.mode) ? settings.mode : 'full';
-  const reuseJobs = cleanList(settings?.reuseJobs);
   const hazardPaths = Array.isArray(settings?.hazardPaths)
     ? cleanList(settings.hazardPaths)
     : [...DEFAULT_BASE_DRIFT_HAZARD_PATHS];
   const mergeCheckJobs = cleanList(settings?.mergeCheckJobs);
   const autoUpdatePrs = settings?.autoUpdatePrs === true;
-  return { mode, reuseJobs, hazardPaths, mergeCheckJobs, autoUpdatePrs };
+  return { mode, hazardPaths, mergeCheckJobs, autoUpdatePrs };
 }
 
 function cleanList(raw: unknown): string[] {
@@ -95,7 +83,7 @@ export type BaseDriftAction =
   | { kind: 'proceed'; detail: string }
   | {
       kind: 'rerun_full';
-      reason: 'policy_full' | 'same_file' | 'hazard_path' | 'rules_changed' | 'no_reuse_jobs';
+      reason: 'policy_full' | 'conflict' | 'hazard_path' | 'rules_changed';
       detail: string;
       /**
        * Why `fast` mode re-runs every job this time, worded for the timeline.
@@ -105,27 +93,12 @@ export type BaseDriftAction =
     }
   | {
       kind: 'rerun_fast';
-      /** May this job instance keep a passing result from the previous round? */
-      keeps: (jobId: string, matrix: Record<string, string>) => boolean;
+      /** May this job keep a passing result from the previous round? */
+      keeps: (jobId: string) => boolean;
       detail: string;
     };
 
-/** May the approval stand after this re-run's rebase, if the branch's diff did not change? */
-export function approvalMayStand(action: BaseDriftAction): boolean {
-  return (
-    action.kind === 'rerun_fast' ||
-    (action.kind === 'rerun_full' && action.reason === 'no_reuse_jobs')
-  );
-}
-
 type StaleOutcome = Extract<BaseDriftOutcome, { kind: 'stale' }>;
-
-/** Is `path` on ground listed in `overlap` (exact file, or under an overlapping directory)? */
-function onOverlap(path: string, overlap: ReadonlySet<string>): boolean {
-  if (overlap.has(path)) return true;
-  const i = path.lastIndexOf('/');
-  return i !== -1 && overlap.has(`${path.slice(0, i)}/`);
-}
 
 /** Decide how a stale base-drift outcome should be handled under `policy`. */
 export function decideBaseDriftAction(
@@ -151,85 +124,38 @@ export function decideBaseDriftAction(
     };
   }
 
-  const registries = rules?.registries ?? [];
-  const isCode = (path: string): boolean => !registries.some((r) => r.path === path);
-  const baseCode = outcome.basePaths.filter(isCode);
-  const branchCode = outcome.branchPaths.filter(isCode);
-  const codeOverlap =
-    registries.length > 0 ? overlappingGround(baseCode, branchCode) : outcome.overlap;
-
-  // Directory entries carry a trailing slash; anything else is a file both
-  // sides changed.
-  const sameFiles = codeOverlap.filter((entry) => !entry.endsWith('/'));
-  if (sameFiles.length > 0) {
-    return {
-      kind: 'rerun_full',
-      reason: 'same_file',
-      detail: `base and branch both changed ${sameFiles.slice(0, 5).join(', ')}; full re-run`,
-      fastFallbackNote: fastFallbackNote(
-        `the base branch and this branch both changed ${summarizePaths(sameFiles)}`,
-      ),
-    };
-  }
-
-  const overlap = new Set(codeOverlap);
-  const hazardHits = [...new Set([...baseCode, ...branchCode])]
-    .filter((path) => onOverlap(path, overlap))
-    .filter((path) => matchesAnyGlob(path, policy.hazardPaths))
-    .sort();
-  if (hazardHits.length > 0) {
+  if (outcome.cause === 'hazard_path') {
     return {
       kind: 'rerun_full',
       reason: 'hazard_path',
-      detail: `overlap touches hazard path ${hazardHits.slice(0, 5).join(', ')}; full re-run`,
+      detail: `both sides changed hazard path ${outcome.overlap.slice(0, 5).join(', ')}; full re-run`,
       fastFallbackNote: fastFallbackNote(
-        `the overlapping changes touch ${summarizePaths(hazardHits)}`,
+        `the base branch and this branch both changed ${summarizePaths(outcome.overlap)}`,
       ),
     };
   }
-
-  const touched = new Set([...outcome.basePaths, ...outcome.branchPaths]);
-  const registryJobs = new Set(
-    registries.filter((r) => touched.has(r.path)).flatMap((r) => r.jobs),
-  );
-  if (codeOverlap.length === 0) {
-    // The rest of what landed shares no ground with this branch, which on its
-    // own would not have re-run anything.
-    return {
-      kind: 'rerun_fast',
-      keeps: (jobId) => !registryJobs.has(jobId),
-      detail:
-        `base and branch overlap only in registry files; re-running only ` +
-        `${[...registryJobs].sort().join(', ')}`,
-    };
-  }
-
-  const unaffected = (rules?.jobs ?? []).filter(
-    (rule) => !baseCode.some((path) => matchesAnyGlob(path, rule.inputs)),
-  );
-  if (policy.reuseJobs.length === 0 && unaffected.length === 0) {
+  if (outcome.cause !== 'registry') {
     return {
       kind: 'rerun_full',
-      reason: 'no_reuse_jobs',
-      detail: 'no job can keep its result; full re-run',
+      reason: 'conflict',
+      detail: `base and branch conflict in ${outcome.overlap.slice(0, 5).join(', ')}; full re-run`,
       fastFallbackNote: fastFallbackNote(
-        rules?.jobs.length
-          ? 'the new base commits touch files every job reads'
-          : 'no jobs are set to keep their earlier result',
+        `the base branch and this branch conflict in ${summarizePaths(outcome.overlap)}`,
       ),
     };
   }
+
+  const jobs = new Set(
+    (rules?.registries ?? [])
+      .filter((r) => outcome.overlap.includes(r.path))
+      .flatMap((r) => r.jobs),
+  );
   return {
     kind: 'rerun_fast',
-    keeps: (jobId, matrix) =>
-      !registryJobs.has(jobId) &&
-      (policy.reuseJobs.includes(jobId) ||
-        unaffected.some(
-          (rule) =>
-            rule.job === jobId &&
-            Object.entries(rule.matrix ?? {}).every(([name, value]) => matrix[name] === value),
-        )),
-    detail: `${outcome.detail}; re-running the checks the new base commits can affect`,
+    keeps: (jobId) => !jobs.has(jobId),
+    detail:
+      'base and branch conflict only in registry files; re-running only ' +
+      `${[...jobs].sort().join(', ') || 'nothing'}`,
   };
 }
 
@@ -271,7 +197,7 @@ export function parseBaseDriftPatch(
     }
     next.autoUpdatePrs = body.autoUpdatePrs;
   }
-  for (const key of ['reuseJobs', 'hazardPaths', 'mergeCheckJobs'] as const) {
+  for (const key of ['hazardPaths', 'mergeCheckJobs'] as const) {
     const value = body[key];
     if (value === undefined) continue;
     if (

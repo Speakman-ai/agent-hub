@@ -6,16 +6,23 @@
  * compares: the base may have advanced again since the push gate looked, and a
  * conflict fix or a new commit may have changed the branch. So the whole base
  * movement goes through the policy, and nothing carries over unless the
- * branch's own diff came out of the rebase unchanged.
+ * rebased files are exactly the mechanical merge of what was validated and
+ * what the base gained.
  */
-import { branchChangedPaths, branchDiffId, evaluateBaseDrift } from './base-drift.js';
+import {
+  branchChangedPaths,
+  evaluateBaseDrift,
+  sharedHazardGround,
+  worktreeGitRunner,
+} from './base-drift.js';
 import {
   decideBaseDriftAction,
   fastFallbackNote,
   type BaseDriftAction,
   type BaseDriftPolicy,
 } from './base-drift-policy.js';
-import { loadBaseDriftRules } from './base-drift-rules.js';
+import { additivePathsOf, loadBaseDriftRules } from './base-drift-rules.js';
+import { withTrialMerger, type TrialMerge } from './trial-merge.js';
 
 export interface ValidatedCommit {
   /** Base commit the validation sat on. */
@@ -41,11 +48,8 @@ export async function judgeCarryOver(args: {
     kind: 'nothing',
     fastFallbackNote: fastFallbackNote(why),
   });
+  if (before.baseSha === now.baseSha) return nothing('the base branch moved back');
 
-  const diffBefore = await branchDiffId({ worktreePath, env, ...before });
-  if (diffBefore === null || diffBefore !== (await branchDiffId({ worktreePath, env, ...now }))) {
-    return nothing("this branch's own changes are not the same after the rebase");
-  }
   const basePaths = await branchChangedPaths({
     worktreePath,
     env,
@@ -55,14 +59,32 @@ export async function judgeCarryOver(args: {
   const branchPaths = await branchChangedPaths({ worktreePath, env, ...before });
   if (!basePaths || !branchPaths) return nothing('what the base branch changed could not be read');
 
-  const outcome = evaluateBaseDrift({
-    validatedBaseSha: before.baseSha,
-    // The gate saw drift, so equal bases would mean a base that moved back.
-    currentBaseSha: now.baseSha,
-    basePaths,
-    branchPaths,
-  });
-  if (outcome.kind !== 'stale') return nothing('the base branch moved back');
   const rules = await loadBaseDriftRules(worktreePath, args.onWarn);
-  return { kind: 'judged', action: decideBaseDriftAction(outcome, policy, rules) };
+  const { hazardPaths } = policy;
+  let merge: TrialMerge | null = null;
+  if (sharedHazardGround({ basePaths, branchPaths, hazardPaths }).length === 0) {
+    merge = await withTrialMerger(
+      { repoPath: worktreePath, env, additivePaths: additivePathsOf(rules) },
+      (run) => run(before.baseSha, now.baseSha, before.headSha),
+    );
+  }
+  const outcome = evaluateBaseDrift(
+    { validatedBaseSha: before.baseSha, currentBaseSha: now.baseSha, basePaths, branchPaths },
+    { hazardPaths, merge },
+  );
+  const action: BaseDriftAction =
+    outcome.kind === 'stale'
+      ? decideBaseDriftAction(outcome, policy, rules)
+      : { kind: 'rerun_fast', keeps: () => true, detail: outcome.detail };
+  if (action.kind !== 'rerun_fast') return { kind: 'judged', action };
+
+  const mechanical = merge && 'tree' in merge ? merge.tree : null;
+  const rebased = await worktreeGitRunner(
+    worktreePath,
+    env,
+  )(['rev-parse', `${now.headSha}^{tree}`]).catch(() => '');
+  if (mechanical === null || rebased.trim() !== mechanical) {
+    return nothing("this branch's own changes are not the same after the rebase");
+  }
+  return { kind: 'judged', action };
 }

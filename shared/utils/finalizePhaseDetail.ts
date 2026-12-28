@@ -72,7 +72,7 @@ export type FinalizePhaseDetail =
       /** ISO time the wait started. */
       since: string;
     }
-  /** Approved; other approved runs that change the same files land first. */
+  /** Approved; approved runs whose changes collide with this one's land first. */
   | {
       kind: 'waiting_for_landing_turn';
       runsAhead: number;
@@ -263,8 +263,8 @@ export function describeFinalizePhaseDetail(raw: unknown, status?: string | null
     case 'waiting_for_landing_turn':
       if (status && SETTLED_STATUSES.has(status)) return null;
       return detail.runsAhead === 1
-        ? 'Passed. Waiting for another run that changes the same files to land first'
-        : `Passed. Waiting for ${detail.runsAhead} other runs that change the same files to land first`;
+        ? 'Passed. Waiting for another run with conflicting changes to land first'
+        : `Passed. Waiting for ${detail.runsAhead} other runs with conflicting changes to land first`;
     case 'machine_hold_expired':
       return `${detail.machine} did not reconnect in time`;
     case 'machine_automation_off':

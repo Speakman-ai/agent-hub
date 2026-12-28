@@ -130,7 +130,7 @@ describe('merge checks on a drifted PR', () => {
     const { project, headSha, baseTip } = await seed(
       'training/migrations/0029_certificates.py',
       'training/migrations/0029_trainer_cleanup.py',
-      { mode: 'fast', reuseJobs: ['e2e'], mergeCheckJobs: ['backend-checks'] },
+      { mode: 'fast', mergeCheckJobs: ['backend-checks'] },
     );
     const startMergeCheck = vi.fn(async () => true);
     const service = createNativePrService({ stmts, broadcast: () => {}, startMergeCheck });
@@ -187,7 +187,7 @@ describe('merge checks on a drifted PR', () => {
     const { project, headSha } = await seed(
       'training/migrations/0029_optout.py',
       'training/migrations/0029_optout_base.py',
-      { mode: 'fast', reuseJobs: ['e2e'], mergeCheckJobs: ['backend-checks'] },
+      { mode: 'fast', mergeCheckJobs: ['backend-checks'] },
     );
     const startMergeCheck = vi.fn(async () => true);
     const service = createNativePrService({ stmts, broadcast: () => {}, startMergeCheck });

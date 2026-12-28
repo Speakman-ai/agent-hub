@@ -3,7 +3,12 @@ import { View, Text, TextInput, TouchableOpacity, Switch, StyleSheet } from 'rea
 import { colors } from '../../theme/colors';
 import {
   AUTO_UPDATE_HINT,
+  AUTO_UPDATE_LABEL,
+  BASE_DRIFT_INTRO,
   BASE_DRIFT_OPTIONS,
+  BASE_DRIFT_TITLE,
+  HAZARD_PATHS_HINT,
+  HAZARD_PATHS_LABEL,
   MERGE_CHECK_HINT,
   baseDriftFormDirty,
   baseDriftFormFromSettings,
@@ -44,11 +49,8 @@ export default function BaseDriftSection({ settings, onSave }: any) {
 
   return (
     <View style={styles.section}>
-      <Text style={styles.title}>When main changes the same files during checks</Text>
-      <Text style={styles.hint}>
-        Finalize normally rebases and re-runs review and every job, because the earlier results were
-        checked against older code. The same check runs again when a PR merges.
-      </Text>
+      <Text style={styles.title}>{BASE_DRIFT_TITLE}</Text>
+      <Text style={styles.hint}>{BASE_DRIFT_INTRO}</Text>
 
       <View style={styles.options}>
         {BASE_DRIFT_OPTIONS.map((opt) => {
@@ -75,40 +77,17 @@ export default function BaseDriftSection({ settings, onSave }: any) {
         </Text>
       ) : (
         <>
-          {mode === 'fast' ? (
-            <>
-              <Text style={styles.label}>Jobs that keep their earlier result</Text>
-              <TextInput
-                value={form.reuseText}
-                editable={!saving}
-                onChangeText={(text) => setForm((f) => ({ ...f, reuseText: text }))}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="e2e"
-                placeholderTextColor={colors.gray600}
-                style={styles.input}
-                accessibilityLabel="Jobs that keep their earlier result"
-              />
-              <Text style={styles.hint}>
-                Job ids from ci.yaml, comma separated. Jobs that .agent-hub/base-drift.yaml shows
-                main cannot affect are kept too.
-              </Text>
-              <Text style={styles.label}>Always re-run everything when these paths overlap</Text>
-              <TextInput
-                value={form.hazardText}
-                editable={!saving}
-                onChangeText={(text) => setForm((f) => ({ ...f, hazardText: text }))}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={styles.input}
-                accessibilityLabel="Hazard paths"
-              />
-              <Text style={styles.hint}>
-                Globs, comma separated. A file changed on both main and this branch also triggers a
-                full re-run.
-              </Text>
-            </>
-          ) : null}
+          <Text style={styles.label}>{HAZARD_PATHS_LABEL}</Text>
+          <TextInput
+            value={form.hazardText}
+            editable={!saving}
+            onChangeText={(text) => setForm((f) => ({ ...f, hazardText: text }))}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+            accessibilityLabel="Hazard paths"
+          />
+          <Text style={styles.hint}>{HAZARD_PATHS_HINT}</Text>
 
           <Text style={styles.label}>Merge checks</Text>
           <TextInput
@@ -135,14 +114,14 @@ export default function BaseDriftSection({ settings, onSave }: any) {
 
           <View style={[styles.row, styles.toggleRow]}>
             <View style={styles.flex}>
-              <Text style={styles.label}>Update open PRs when main changes their files</Text>
+              <Text style={styles.label}>{AUTO_UPDATE_LABEL}</Text>
               <Text style={styles.hint}>{AUTO_UPDATE_HINT}</Text>
             </View>
             <Switch
               value={autoUpdate}
               disabled={saving}
               onValueChange={() => save({ autoUpdatePrs: !autoUpdate })}
-              accessibilityLabel="Update open PRs when main changes their files"
+              accessibilityLabel={AUTO_UPDATE_LABEL}
             />
           </View>
         </>

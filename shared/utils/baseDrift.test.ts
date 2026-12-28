@@ -16,13 +16,11 @@ describe('baseDrift form helpers', () => {
   it('round-trips lists, defaulting hazard paths but honoring an explicit empty list', () => {
     const form = baseDriftFormFromSettings({ mergeCheckJobs: ['backend-checks'] });
     expect(form).toEqual({
-      reuseText: '',
       hazardText: '**/migrations/**, **/db/migrate/**',
       mergeCheckText: 'backend-checks',
     });
     expect(baseDriftFormFromSettings({ hazardPaths: [] }).hazardText).toBe('');
-    expect(baseDriftListsPatch({ ...form, mergeCheckText: 'a,\nb , ', reuseText: 'e2e' })).toEqual({
-      reuseJobs: ['e2e'],
+    expect(baseDriftListsPatch({ ...form, mergeCheckText: 'a,\nb , ' })).toEqual({
       hazardPaths: ['**/migrations/**', '**/db/migrate/**'],
       mergeCheckJobs: ['a', 'b'],
     });

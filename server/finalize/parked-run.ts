@@ -87,7 +87,7 @@ export function parkedNoticePosted(
 function refusalLabel(reason: string): string {
   return reason === 'head_sha_moved'
     ? 'the session committed after the run was validated'
-    : 'the base branch moved onto files this branch also changes';
+    : 'the base branch gained changes that collide with this branch';
 }
 
 export function writeSystemMessage(

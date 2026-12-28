@@ -4810,7 +4810,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           const cwd = path.resolve(__dirname, '..');
           const seeded = await seedPreviewFixture({ request, cwd });
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
-          await seedFixtureLandingRuns({ request, projectId: seeded.projectId });
+          await seedFixtureLandingRuns({ request, projectId: seeded.projectId, broadcast });
           seedFixtureForwardCards(seeded.projectId);
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });

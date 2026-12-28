@@ -127,24 +127,19 @@ const BaseDriftSettingsSchema = registerComponent(
     .object({
       mode: z.enum(['full', 'fast', 'off']).optional().openapi({
         description:
-          'What Finalize does when the base moves onto files the branch touches while checks run, and whether native PR merges re-check it. `full` (default) re-runs review and every job, `fast` keeps `reuseJobs` results unless the overlap is a same-file or `hazardPaths` collision, `off` skips both the push-time and merge-time checks. Unknown values read as `full`.',
+          'What Finalize does when the base gains changes that collide with the branch while checks run (a git conflict, or both sides changing a `hazardPaths` folder), and whether native PR merges re-check it. A base that merges cleanly outside `hazardPaths` re-runs nothing. `full` (default) re-runs review and every job, `fast` does too unless conflicts were only in registry files merged automatically (`.agent-hub/base-drift.yaml`), then only the jobs that check those, `off` skips both the push-time and merge-time checks. Unknown values read as `full`.',
       }),
-      reuseJobs: z
-        .array(z.string().max(200))
-        .max(50)
-        .optional()
-        .openapi({ description: '`fast` mode: job ids that keep their earlier passing result.' }),
       hazardPaths: z.array(z.string().max(200)).max(50).optional().openapi({
         description:
-          'Globs whose overlap always forces a full re-run. Defaults to migrations directories.',
+          'Globs where two changes collide as soon as they touch the same folder, even when git merges them cleanly. Defaults to migrations directories.',
       }),
       mergeCheckJobs: z.array(z.string().max(200)).max(50).optional().openapi({
         description:
-          "ci.yaml job ids run on the would-be merge commit (current base plus PR head) when a native PR's base moved onto its files since its checks ran. Passing lets the merge proceed, and a merge attempted while they run arms auto-merge. Empty means the PR must be updated first.",
+          "ci.yaml job ids run on the would-be merge commit (current base plus PR head) when a native PR's base gained colliding changes since its checks ran. Passing lets the merge proceed, and a merge attempted while they run arms auto-merge. Empty means the PR must be updated first.",
       }),
       autoUpdatePrs: z.boolean().optional().openapi({
         description:
-          'When the default branch moves onto files an open native PR changes, run Update branch on the PR so its checks re-run against the new base.',
+          'When the default branch gains changes that collide with an open native PR, run Update branch on the PR so its checks re-run against the new base.',
       }),
     })
     .openapi({ description: 'Base-drift policy for Finalize pushes and native PR merges.' }),

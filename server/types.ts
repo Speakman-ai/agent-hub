@@ -4064,19 +4064,18 @@ export interface Project {
     autoFixAgentId?: string | null;
   };
   /**
-   * What Finalize does when the base branch moves onto files this branch also
-   * touches while review and checks run. `full` (default) re-runs everything,
-   * `fast` re-runs review and every job except `reuseJobs` unless the overlap
-   * is a same-file or `hazardPaths` collision, `off` pushes without
-   * re-validating. See `server/finalize/base-drift-policy.ts`.
+   * What Finalize does when the base branch gains changes that collide with
+   * this branch while review and checks run: a git conflict, or both sides
+   * changing a `hazardPaths` folder. `full` (default) re-runs everything,
+   * `fast` only the jobs that check a registry file when conflicts in those
+   * were merged automatically, `off` pushes without re-validating. See `server/finalize/base-drift-policy.ts`.
    */
   baseDrift?: {
     mode?: 'full' | 'fast' | 'off';
-    reuseJobs?: string[];
     hazardPaths?: string[];
-    /** ci.yaml jobs run on the would-be merge commit when a PR's base drifted. */
+    /** ci.yaml jobs run on the would-be merge commit when a PR's base collides with it. */
     mergeCheckJobs?: string[];
-    /** Update open PR branches as soon as the base moves onto their files. */
+    /** Update open PR branches as soon as the base collides with them. */
     autoUpdatePrs?: boolean;
   };
   /**

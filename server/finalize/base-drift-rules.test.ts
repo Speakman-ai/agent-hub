@@ -3,8 +3,9 @@ import { execFileSync } from 'child_process';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { branchChangedPaths, branchDiffId } from './base-drift.js';
+import { branchChangedPaths } from './base-drift.js';
 import {
+  additivePathsOf,
   describeReusedJobs,
   loadBaseDriftRules,
   parseBaseDriftRules,
@@ -24,6 +25,24 @@ describe('parseBaseDriftRules', () => {
     expect(parseBaseDriftRules('version: 1\nregistry: []').ok).toBe(false);
     const empty = parseBaseDriftRules('version: 1\nregistries: [{ path: a.yaml, jobs: [] }]');
     expect(!empty.ok && empty.error).toContain('registries.0.jobs');
+  });
+
+  it('lets a YAML or JSON registry merge additively, with or without jobs', () => {
+    const parse = (entry: string) =>
+      parseBaseDriftRules(`version: 1\nregistries: [{ ${entry} }]\n`);
+    const alone = parse('path: a.yaml, merge: additive');
+    expect(alone.ok && additivePathsOf(alone.rules)).toEqual(['a.yaml']);
+    const plain = parse('path: a.yaml, jobs: [lint]');
+    expect(plain.ok && additivePathsOf(plain.rules)).toEqual([]);
+    const source = parse('path: a.ts, merge: additive');
+    expect(!source.ok && source.error).toContain('registries.0.merge');
+  });
+
+  it('accepts a file that still lists job inputs', () => {
+    expect(parseBaseDriftRules('version: 1\njobs: [{ job: test, inputs: [a/**] }]')).toEqual({
+      ok: true,
+      rules: { version: 1, registries: [] },
+    });
   });
 
   it('treats a missing file as no rules', async () => {
@@ -74,59 +93,21 @@ describe('reuseUnderConfig', () => {
   });
 });
 
-describe('branchDiffId', () => {
-  const git = (...args: string[]): string =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
-      cwd: dir,
-      encoding: 'utf8',
-    }).trim();
-  const lines = (over: Record<number, string> = {}): string =>
-    Array.from({ length: 40 }, (_, i) => `${over[i] ?? `line ${i}`}\n`).join('');
-  const commit = (content: string | Buffer): string => {
-    writeFileSync(path.join(dir, 'f'), content);
+describe('branchChangedPaths', () => {
+  it('lists both paths of a rename', async () => {
+    const git = (...args: string[]): string =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+      }).trim();
+    git('init', '-q');
+    writeFileSync(path.join(dir, 'f'), 'one\ntwo\nthree\n');
     git('add', '-A');
     git('commit', '-qm', 'c');
-    return git('rev-parse', 'HEAD');
-  };
-  const id = (baseSha: string, headSha: string) =>
-    branchDiffId({ worktreePath: dir, baseSha, headSha });
-
-  beforeEach(() => git('init', '-q'));
-
-  it('is the same when the base changed elsewhere in the file, even moving the lines', async () => {
-    const b1 = commit(lines());
-    const h1 = commit(lines({ 30: 'mine' }));
-    const b2 = commit(lines({ 2: 'theirs\nand more' }));
-    const h2 = commit(lines({ 2: 'theirs\nand more', 30: 'mine' }));
-    expect(await id(b2, h2)).toBe(await id(b1, h1));
-  });
-
-  it('differs when the change, its indentation or its surroundings differ', async () => {
-    const b1 = commit(lines());
-    const h1 = commit(lines({ 30: 'mine' }));
-    const h2 = commit(lines({ 30: '  mine' }));
-    const b2 = commit(lines({ 29: 'theirs' }));
-    const h3 = commit(lines({ 29: 'theirs', 30: 'mine' }));
-    const ids = [await id(b1, h1), await id(b1, h2), await id(b2, h3)];
-    expect(new Set(ids).size).toBe(3);
-  });
-
-  it('lists both paths of a rename, so a file taken from a job counts for it', async () => {
-    const b = commit(lines());
+    const baseSha = git('rev-parse', 'HEAD');
     git('mv', 'f', 'g');
     git('commit', '-qm', 'move');
-    const head = git('rev-parse', 'HEAD');
-    expect(await branchChangedPaths({ worktreePath: dir, baseSha: b, headSha: head })).toEqual([
-      'f',
-      'g',
-    ]);
-  });
-
-  it('sees binary content, and is null when git cannot answer', async () => {
-    const b = commit(Buffer.from([0, 1, 2]));
-    const h1 = commit(Buffer.from([0, 9, 9]));
-    const h2 = commit(Buffer.from([0, 8, 8]));
-    expect(await id(b, h1)).not.toBe(await id(b, h2));
-    expect(await id(b, 'missing')).toBeNull();
+    const headSha = git('rev-parse', 'HEAD');
+    expect(await branchChangedPaths({ worktreePath: dir, baseSha, headSha })).toEqual(['f', 'g']);
   });
 });

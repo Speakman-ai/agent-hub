@@ -37,8 +37,12 @@ vi.mock('./base-drift.js', async (importOriginal) => {
     inspectBaseDrift: vi.fn(actual.inspectBaseDrift),
     resolveBaseSha: vi.fn(actual.resolveBaseSha),
     branchChangedPaths: vi.fn(actual.branchChangedPaths),
-    branchDiffId: vi.fn(actual.branchDiffId),
   };
+});
+
+vi.mock('./drift-carry-over.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./drift-carry-over.js')>();
+  return { ...actual, judgeCarryOver: vi.fn(actual.judgeCarryOver) };
 });
 
 import type { FinalizeRunRow, KanbanCardRow, Project, ReviewerThreadRow } from '../types.js';
@@ -54,6 +58,8 @@ import {
   type PushAndCreatePrResult,
 } from './orchestrator.js';
 import type { CiConfigParseResult } from './ci-config.js';
+import { judgeCarryOver } from './drift-carry-over.js';
+import { runRebasePhase } from './rebase.js';
 import { FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './infra-retry.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { __resetFleetPrewarmForTests, fleetPrewarmDemand } from './runner-fleet-prewarm.js';
@@ -61,7 +67,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
-import { __resetLandingTurnsForTests, takeLandingTurn } from './landing-turn.js';
+import {
+  __resetLandingTurnsForTests,
+  releaseLandingTurn,
+  takeLandingTurn,
+} from './landing-turn.js';
 import type { RebasePhaseOutcome } from './rebase.js';
 import type { ReviewerDispatchOutcome } from './reviewer-dispatch.js';
 import type { StepRunResult } from './step-runner.js';
@@ -4589,10 +4599,11 @@ describe('runFinalize — step timeout retry', () => {
 describe('runFinalize — base drift policy', () => {
   const STALE = {
     kind: 'stale' as const,
-    overlap: ['app/views/'],
-    basePaths: ['app/views/a.py'],
-    branchPaths: ['app/views/b.py'],
-    detail: 'base moved base1 → base2 onto app/views/',
+    cause: 'registry' as const,
+    overlap: ['docs/list.yaml'],
+    basePaths: ['docs/list.yaml'],
+    branchPaths: ['docs/list.yaml'],
+    detail: 'base moved base1 → base2',
   };
 
   async function driftOnce() {
@@ -4602,10 +4613,10 @@ describe('runFinalize — base drift policy', () => {
       .mockResolvedValue({ kind: 'clear', reason: 'no_drift', detail: 'still at base2' });
     // Round 1 sits on base1; the rebase of round 2 lands on base2.
     vi.mocked(drift.resolveBaseSha).mockResolvedValueOnce('base1').mockResolvedValue('base2');
-    vi.mocked(drift.branchDiffId).mockResolvedValue('same');
-    vi.mocked(drift.branchChangedPaths).mockImplementation(async ({ headSha }) =>
-      headSha === 'base2' ? STALE.basePaths : STALE.branchPaths,
-    );
+    vi.mocked(judgeCarryOver).mockResolvedValue({
+      kind: 'judged',
+      action: { kind: 'rerun_fast', keeps: (jobId) => jobId === 'e2e', detail: '' },
+    });
   }
 
   afterEach(async () => {
@@ -4615,8 +4626,9 @@ describe('runFinalize — base drift policy', () => {
     const actual = await vi.importActual<typeof import('./base-drift.js')>('./base-drift.js');
     vi.mocked(drift.inspectBaseDrift).mockImplementation(actual.inspectBaseDrift);
     vi.mocked(drift.resolveBaseSha).mockImplementation(actual.resolveBaseSha);
-    vi.mocked(drift.branchChangedPaths).mockReset().mockImplementation(actual.branchChangedPaths);
-    vi.mocked(drift.branchDiffId).mockReset().mockImplementation(actual.branchDiffId);
+    const carry =
+      await vi.importActual<typeof import('./drift-carry-over.js')>('./drift-carry-over.js');
+    vi.mocked(judgeCarryOver).mockReset().mockImplementation(carry.judgeCarryOver);
   });
 
   function timelineMetas(stmts: ReturnType<typeof makeDeps>['stmts']) {
@@ -4647,8 +4659,9 @@ describe('runFinalize — base drift policy', () => {
     expect((steps as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].baseSha).toBe('base1');
   });
 
-  it('full (default) re-runs every job after overlapping drift', async () => {
+  it('full (default) re-runs every job after a collision', async () => {
     await driftOnce();
+    vi.mocked(judgeCarryOver).mockResolvedValue({ kind: 'nothing', fastFallbackNote: null });
     const steps = vi.fn().mockResolvedValue(STEPS_OK) as unknown as NonNullable<
       OrchestratorDeps['runJobPhase']
     >;
@@ -4675,7 +4688,7 @@ describe('runFinalize — base drift policy', () => {
       deps,
       baseOpts({
         mode: 'full',
-        project: { ...fakeProject, baseDrift: { mode: 'fast', reuseJobs: ['e2e'] } },
+        project: { ...fakeProject, baseDrift: { mode: 'fast' } },
       }),
     );
 
@@ -4728,7 +4741,7 @@ describe('runFinalize — base drift policy', () => {
       deps,
       baseOpts({
         mode: 'full',
-        project: { ...fakeProject, baseDrift: { mode: 'fast', reuseJobs: ['e2e'] } },
+        project: { ...fakeProject, baseDrift: { mode: 'fast' } },
       }),
     );
 
@@ -4783,6 +4796,7 @@ describe('runFinalize: approved runs landing together', () => {
     activeSecondsBilled: 1,
     failedStep: { index: 0, name: 'test', run: 'npm test', exitCode: 1, outputTail: ['red'] },
   };
+  const list = (...ids: string[]): string => ids.map((id) => `- id: ${id}\n`).join('');
   const rows = (over: Record<number, string> = {}): string =>
     Array.from({ length: 60 }, (_, i) => `${over[i] ?? `line ${i}`}\n`).join('');
 
@@ -4804,9 +4818,15 @@ describe('runFinalize: approved runs landing together', () => {
       },
     }).trim();
 
-  /** Moves main to the worktree's HEAD; refused unless it is a fast-forward. */
-  const land = (dir: string): string =>
-    gitIn(path.join(root, 'origin.git'), 'fetch', '-q', dir, 'HEAD:main');
+  /** Merges the session's HEAD into main, as merging its PR does. */
+  function land(dir: string): void {
+    const seed = path.join(root, 'seed');
+    if (dir !== seed) {
+      gitIn(seed, 'fetch', '-q', dir, 'HEAD');
+      gitIn(seed, 'merge', '-q', '--no-edit', 'FETCH_HEAD');
+    }
+    gitIn(path.join(root, 'origin.git'), 'fetch', '-q', seed, 'HEAD:main');
+  }
 
   function commit(dir: string, files: Record<string, string>): void {
     for (const [file, text] of Object.entries(files)) {
@@ -4824,10 +4844,11 @@ describe('runFinalize: approved runs landing together', () => {
     gitIn(root, 'clone', '-q', 'origin.git', 'seed');
     gitIn(path.join(root, 'seed'), 'checkout', '-qB', 'main');
     commit(path.join(root, 'seed'), {
-      'docs/list.yaml': rows(),
+      'docs/list.yaml': list('first'),
       'server/db.ts': rows(),
       '.agent-hub/base-drift.yaml':
-        'version: 1\nregistries:\n  - { path: docs/list.yaml, jobs: [registries] }\n',
+        'version: 1\nregistries:\n' +
+        '  - { path: docs/list.yaml, jobs: [registries], merge: additive }\n',
     });
     land(path.join(root, 'seed'));
     // Stands in for the automatic push and merge.
@@ -4869,7 +4890,10 @@ describe('runFinalize: approved runs landing together', () => {
     } = {},
   ) {
     const dir = path.join(root, id);
-    gitIn(root, 'clone', '-q', 'origin.git', id);
+    // Depth 1, as session worktrees are cloned.
+    gitIn(root, 'clone', '-q', '--depth', '1', `file://${root}/origin.git`, id);
+    gitIn(dir, 'config', 'user.name', 't');
+    gitIn(dir, 'config', 'user.email', 't@t');
     commit(dir, files);
     const review = vi.fn().mockResolvedValue(REVIEW_OK);
     /** Jobs each checks round ran. */
@@ -4879,14 +4903,13 @@ describe('runFinalize: approved runs landing together', () => {
     const { deps, stmts } = makeDeps({
       newId: () => `${id}-${++ids}`,
       resolveHeadSha: async () => gitIn(dir, 'rev-parse', 'HEAD'),
-      runRebasePhase: (async () => {
+      runRebasePhase: async (rebaseDeps, opts) => {
         rebases += 1;
         over.beforeRebase?.(rebases);
-        gitIn(dir, 'fetch', '-q', 'origin');
-        gitIn(dir, 'rebase', '-q', 'origin/main');
+        const outcome = await runRebasePhase(rebaseDeps, opts);
         over.onRebase?.(dir, rebases);
-        return REBASE_OK;
-      }) as never,
+        return outcome;
+      },
       loadCiConfigFromFile: fakeRunCi(CI),
       runReviewerDispatch: review as never,
       runJobPhase: (async (_deps: unknown, opts: { reuseInstances?: Set<string> }) => {
@@ -4899,7 +4922,11 @@ describe('runFinalize: approved runs landing together', () => {
         return FIX_TURN_ENDED;
       }) as never,
     });
+    const waitDetails: string[] = [];
     Object.assign(stmts.stmts, {
+      updateFinalizeRunPhaseDetail: {
+        run: (detail: string | null) => waitDetails.push(detail ?? ''),
+      },
       getSession: { get: () => ({ id, finalize_automation: over.level ?? 'merge' }) },
       listFinalizeRunJobsForRun: {
         all: () => JOBS.map((job_id) => ({ job_id, matrix_key: '', state: 'passed' })),
@@ -4910,37 +4937,98 @@ describe('runFinalize: approved runs landing together', () => {
         deps,
         baseOpts({ mode: 'full', sessionId: id, branch: id, worktreePath: dir, project: PROJECT }),
       );
-    return { run, review, ran, stmts };
+    return { run, review, ran, stmts, waitDetails };
   }
 
   const mainFile = (file: string): string =>
     gitIn(path.join(root, 'origin.git'), 'show', `main:${file}`);
 
-  it('re-runs only the registry check and keeps the approval when registries are all that overlaps', async () => {
-    const ready = together(2);
-    const all = [
-      session('s1', { 'docs/list.yaml': rows({ 5: 'one' }), 'a/x.ts': 'x' }, ready),
-      session('s2', { 'docs/list.yaml': rows({ 50: 'two' }), 'b/y.ts': 'y' }, ready),
-    ];
-    const results = await Promise.all(all.map((s) => s.run()));
-    expect(results.map((r) => r.kind)).toEqual(['ready_to_push', 'ready_to_push']);
-    await vi.waitFor(() => expect(landed).toHaveLength(2));
+  /** Resolves once `count` sessions landed. */
+  const afterLandings = (count: number) => () =>
+    vi.waitFor(() => expect(landed).toHaveLength(count), { timeout: 10_000 });
 
-    const second = all[landed[1] === 's1' ? 0 : 1];
-    const first = all[landed[1] === 's1' ? 1 : 0];
-    expect(first.ran).toEqual([JOBS]);
-    expect(second.ran).toEqual([JOBS, ['registries']]);
-    expect(first.review).toHaveBeenCalledTimes(1);
-    expect(second.review).toHaveBeenCalledTimes(1);
-    expect(mainFile('docs/list.yaml')).toContain('one');
-    expect(mainFile('docs/list.yaml')).toContain('two');
+  it('lands runs that share a folder and a file at once, each on its first round', async () => {
+    const ready = together(3);
+    const all = [10, 30, 50].map((line, i) =>
+      session(
+        `s${i + 1}`,
+        { 'server/db.ts': rows({ [line]: `change ${i + 1}` }), [`server/new${i}.ts`]: 'new\n' },
+        ready,
+      ),
+    );
+    await Promise.all(all.map((s) => s.run()));
+    await afterLandings(3)();
+
+    for (const s of all) {
+      expect(s.ran).toEqual([JOBS]);
+      expect(s.review).toHaveBeenCalledTimes(1);
+    }
+    for (const n of [1, 2, 3]) expect(mainFile('server/db.ts')).toContain(`change ${n}`);
+  });
+
+  it('merges registry entries by itself, re-running only their check and keeping the approval', async () => {
+    const s1 = session('s1', { 'docs/list.yaml': list('first', 'one') }, async () => {});
+    const s2 = session('s2', { 'docs/list.yaml': list('first', 'two') }, afterLandings(1));
+    await Promise.all([s1.run(), s2.run()]);
+    await afterLandings(2)();
+
+    expect(s1.ran).toEqual([JOBS]);
+    expect(s2.ran).toEqual([JOBS, ['registries']]);
+    expect(s2.review).toHaveBeenCalledTimes(1);
+    expect(`${mainFile('docs/list.yaml')}\n`).toBe(list('first', 'one', 'two'));
 
     const said = (
-      second.stmts.stmts.updateMessageContentAndMetadata.run as ReturnType<typeof vi.fn>
+      s2.stmts.stmts.updateMessageContentAndMetadata.run as ReturnType<typeof vi.fn>
     ).mock.calls.map((c) => String(c[0]));
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('keeping the earlier passing result for big, checks');
     expect(said[0]).toContain('keeping the approval');
+  });
+
+  it('does not wait behind an import conflict the rebase resolves, but does behind a real one', async () => {
+    const source = (name: string, body: string) =>
+      `import { ${name} } from './${name}';\nimport { z } from './z';\n\n${body}\n`;
+    mainGains({ 'server/i.ts': "import { z } from './z';\n\nrun();\n" });
+    // Holds its turn for as long as the test wants.
+    const holder = path.join(root, 'holder');
+    gitIn(root, 'clone', '-q', '--depth', '1', `file://${root}/origin.git`, 'holder');
+    const baseSha = gitIn(holder, 'rev-parse', 'HEAD');
+    commit(holder, { 'server/i.ts': source('a', 'run(1);') });
+    await takeLandingTurn({
+      scope: '/proj-1/main',
+      runId: 'holder',
+      change: {
+        ...{ worktreePath: holder, baseSha, paths: ['server/i.ts'] },
+        headSha: gitIn(holder, 'rev-parse', 'HEAD'),
+      },
+      collides: async () => true,
+    });
+
+    const real = session('s1', { 'server/i.ts': source('b', 'run(2);') }, async () => {});
+    const imports = session('s2', { 'server/i.ts': source('b', 'run();') }, async () => {});
+    const waiting = real.run();
+    await imports.run();
+    await afterLandings(1)();
+    expect(landed).toEqual(['s2']);
+    expect(imports.waitDetails).toEqual([]);
+    await vi.waitFor(() => expect(real.waitDetails[0]).toContain('"runsAhead":1'));
+    releaseLandingTurn('holder');
+    await waiting;
+    // Before the next test: its sessions reuse these names.
+    await afterLandings(2)();
+  });
+
+  it('resolves an import conflict by itself after the other run landed, and re-runs everything', async () => {
+    mainGains({ 'server/i.ts': "import { z } from './z';\n\nrun();\n" });
+    const added = (name: string) =>
+      `import { ${name} } from './${name}';\nimport { z } from './z';\n\nrun();\n`;
+    const s1 = session('s1', { 'server/i.ts': added('a') }, async () => {});
+    const s2 = session('s2', { 'server/i.ts': added('b') }, afterLandings(1));
+    await Promise.all([s1.run(), s2.run()]);
+    await afterLandings(2)();
+    expect(s2.ran).toEqual([JOBS, JOBS]);
+    expect(s2.review).toHaveBeenCalledTimes(2);
+    expect(mainFile('server/i.ts')).toMatch(/\{ a \}[\s\S]*\{ b \}[\s\S]*\{ z \}/);
   });
 
   /** Main gains `files` on top of what it has. */
@@ -4951,52 +5039,54 @@ describe('runFinalize: approved runs landing together', () => {
 
   // Both start from drift that, on its own, re-runs only the registry check.
   it('re-runs everything when the branch itself changed during the rebase', async () => {
-    const s = session('s1', { 'docs/list.yaml': rows({ 5: 'one' }) }, async () => {}, {
+    const s = session('s1', { 'docs/list.yaml': list('first', 'one') }, async () => {}, {
       onRebase: (dir, round) => {
         if (round === 2) commit(dir, { 'a/extra.ts': 'late' });
       },
       checks: (round) => {
-        if (round === 1) mainGains({ 'docs/list.yaml': rows({ 50: 'theirs' }) });
+        if (round === 1) mainGains({ 'docs/list.yaml': list('first', 'theirs') });
         return STEPS_OK;
       },
     });
     await s.run();
     // Before the next test: its sessions reuse these names.
-    await vi.waitFor(() => expect(landed).toEqual(['s1']));
+    await afterLandings(1)();
     expect(s.ran).toEqual([JOBS, JOBS]);
     expect(s.review).toHaveBeenCalledTimes(2);
   });
 
-  it('re-runs everything when main advances onto the same source file before the rebase', async () => {
-    const mine = { 'docs/list.yaml': rows({ 5: 'one' }), 'server/db.ts': rows({ 5: 'one' }) };
+  it('re-runs everything when main gains a sibling migration before the rebase', async () => {
+    const mine = { 'docs/list.yaml': list('first', 'one'), 'app/migrations/2_mine.py': 'mine' };
     const s = session('s1', mine, async () => {}, {
       beforeRebase: (round) => {
-        if (round === 2) mainGains({ 'server/db.ts': rows({ 50: 'theirs' }) });
+        if (round === 2) mainGains({ 'app/migrations/2_theirs.py': 'theirs' });
       },
       checks: (round) => {
-        if (round === 1) mainGains({ 'docs/list.yaml': rows({ 50: 'theirs' }) });
+        if (round === 1) mainGains({ 'docs/list.yaml': list('first', 'theirs') });
         return STEPS_OK;
       },
     });
     await s.run();
-    await vi.waitFor(() => expect(landed).toEqual(['s1']));
+    await afterLandings(1)();
     expect(s.ran).toEqual([JOBS, JOBS]);
     expect(s.review).toHaveBeenCalledTimes(2);
   });
 
-  it('lands runs that changed the same file in turn, with one full re-validation each', async () => {
+  it('lands runs adding to one migrations folder in turn, with one full re-validation each', async () => {
     const ready = together(3);
-    const all = [10, 30, 50].map((line, i) =>
-      session(`s${i + 1}`, { 'server/db.ts': rows({ [line]: `change ${i + 1}` }) }, ready),
+    const all = [1, 2, 3].map((n) =>
+      session(`s${n}`, { [`app/migrations/2_change${n}.py`]: `${n}` }, ready),
     );
     await Promise.all(all.map((s) => s.run()));
-    await vi.waitFor(() => expect(landed).toHaveLength(3));
+    await afterLandings(3)();
 
-    const rounds = landed.map((id) => all[Number(id.slice(1)) - 1].ran);
-    expect(rounds).toEqual([[JOBS], [JOBS, JOBS], [JOBS, JOBS]]);
-    const reviews = landed.map((id) => all[Number(id.slice(1)) - 1].review.mock.calls.length);
-    expect(reviews).toEqual([1, 2, 2]);
-    for (const n of [1, 2, 3]) expect(mainFile('server/db.ts')).toContain(`change ${n}`);
+    const inOrder = landed.map((id) => all[Number(id.slice(1)) - 1]);
+    expect(inOrder.map((s) => s.ran)).toEqual([[JOBS], [JOBS, JOBS], [JOBS, JOBS]]);
+    expect(inOrder.map((s) => s.review.mock.calls.length)).toEqual([1, 2, 2]);
+    const ahead = inOrder[2].waitDetails
+      .filter((detail) => detail.includes('waiting_for_landing_turn'))
+      .map((detail) => (JSON.parse(detail) as { runsAhead: number }).runsAhead);
+    expect(ahead).toEqual([2, 1]);
   });
 
   it('lets finished runs pass one that needs a fix', async () => {
@@ -5004,10 +5094,10 @@ describe('runFinalize: approved runs landing together', () => {
     const seed = path.join(root, 'seed');
     let s1Turn!: () => void;
     const s1HasTurn = new Promise<void>((r) => (s1Turn = r));
-    const s1 = session('s1', { 'server/db.ts': rows({ 10: 'one' }) }, async () => {}, {
+    const s1 = session('s1', { 'app/migrations/2_one.py': 'one' }, async () => {}, {
       checks: (round) => {
         if (round === 1) {
-          commit(seed, { 'server/db.ts': rows({ 50: 'theirs' }) });
+          commit(seed, { 'app/migrations/2_theirs.py': 'theirs' });
           land(seed);
         }
         if (round === 2) s1Turn();
@@ -5018,13 +5108,18 @@ describe('runFinalize: approved runs landing together', () => {
         commit(dir, { 'server/fix.ts': 'fixed' });
       },
     });
-    const s2 = session('s2', { 'server/db.ts': rows({ 30: 'two' }) }, () => s1HasTurn);
+    const s2 = session('s2', { 'app/migrations/2_two.py': 'two' }, () => s1HasTurn);
     await Promise.all([s1.run(), s2.run()]);
     await vi.waitFor(() => expect(landed).toEqual(['s2', 's1']));
   });
 
   it('does not hold up a run that parks for a person', async () => {
-    await takeLandingTurn({ scope: '/proj-1/main', runId: 'other', paths: ['server/db.ts'] });
+    await takeLandingTurn({
+      scope: '/proj-1/main',
+      runId: 'other',
+      change: { worktreePath: root, baseSha: 'b', headSha: 'h', paths: ['server/db.ts'] },
+      collides: async () => true,
+    });
     setReadyToPushAutomationHook(null);
     const s = session('s1', { 'server/db.ts': rows({ 10: 'one' }) }, async () => {}, {
       level: 'review',
@@ -5542,7 +5637,8 @@ describe('runFinalize — dynamic test selection', () => {
     vi.mocked(drift.inspectBaseDrift)
       .mockResolvedValueOnce({
         kind: 'stale',
-        overlap: ['app/'],
+        cause: 'conflict',
+        overlap: ['app/a.ts'],
         basePaths: ['app/a.ts'],
         branchPaths: ['app/b.ts'],
         detail: 'base moved',

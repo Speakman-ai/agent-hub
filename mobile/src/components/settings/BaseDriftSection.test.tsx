@@ -41,18 +41,12 @@ async function render(settings: unknown, onSave = vi.fn().mockResolvedValue(unde
 describe('BaseDriftSection', () => {
   it('saves merge-check jobs and toggles auto-update', async () => {
     const { r, onSave } = await render({});
-    // Full mode: no fast-only fields.
-    expect(
-      r.root.findAll(
-        (n) => (n.type as unknown) === 'TextInput' && n.props.accessibilityLabel === 'Hazard paths',
-      ),
-    ).toHaveLength(0);
+    expect(input(r, 'Hazard paths').props.value).toBe('**/migrations/**, **/db/migrate/**');
     await act(async () =>
       input(r, 'Merge checks').props.onChangeText('backend-checks, frontend-build'),
     );
     await act(async () => button(r, 'Save').props.onPress());
     expect(onSave).toHaveBeenCalledWith({
-      reuseJobs: [],
       hazardPaths: ['**/migrations/**', '**/db/migrate/**'],
       mergeCheckJobs: ['backend-checks', 'frontend-build'],
     });
@@ -60,9 +54,8 @@ describe('BaseDriftSection', () => {
     expect(onSave).toHaveBeenCalledWith({ autoUpdatePrs: true });
   });
 
-  it('switches mode and shows fast-only fields in fast mode', async () => {
-    const { r, onSave } = await render({ mode: 'fast', reuseJobs: ['e2e'] });
-    expect(input(r, 'Jobs that keep their earlier result').props.value).toBe('e2e');
+  it('switches mode', async () => {
+    const { r, onSave } = await render({ mode: 'fast' });
     await act(async () => button(r, 'Off: push without re-running').props.onPress());
     expect(onSave).toHaveBeenCalledWith({ mode: 'off' });
   });

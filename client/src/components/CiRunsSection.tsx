@@ -44,6 +44,11 @@ import {
 } from '@shared/utils/testSelection';
 import {
   AUTO_UPDATE_HINT,
+  AUTO_UPDATE_LABEL,
+  BASE_DRIFT_INTRO,
+  BASE_DRIFT_TITLE,
+  HAZARD_PATHS_HINT,
+  HAZARD_PATHS_LABEL,
   BASE_DRIFT_OPTIONS,
   MERGE_CHECK_HINT,
   baseDriftFormDirty,
@@ -717,7 +722,7 @@ export function RunRow({ projectId, run, onRerun = null, onStop = null }: any) {
 }
 
 /**
- * What Finalize does when main moves onto files this branch also touches
+ * What Finalize does when main gains changes that collide with this branch
  * while review and checks run, and how a PR that waited while main moved
  * clears the merge-time check. Mirrors `server/finalize/base-drift-policy.ts`.
  */
@@ -735,13 +740,8 @@ export function BaseDriftSettings({ value, onSave, saving }: any) {
   return (
     <div className="space-y-2" data-testid="base-drift-settings">
       <div>
-        <span className="text-sm text-gray-200">
-          When main changes the same files during checks
-        </span>
-        <p className="text-xs text-gray-500">
-          Finalize normally rebases and re-runs review and every job, because the earlier results
-          were checked against older code. The same check runs again when a PR merges.
-        </p>
+        <span className="text-sm text-gray-200">{BASE_DRIFT_TITLE}</span>
+        <p className="text-xs text-gray-500">{BASE_DRIFT_INTRO}</p>
       </div>
       <select
         value={mode}
@@ -764,43 +764,18 @@ export function BaseDriftSettings({ value, onSave, saving }: any) {
       )}
       {mode !== 'off' && (
         <div className="space-y-2">
-          {mode === 'fast' && (
-            <label className="block text-xs">
-              <span className="text-gray-300">Jobs that keep their earlier result</span>
-              <input
-                type="text"
-                value={form.reuseText}
-                disabled={saving}
-                onChange={(e) => setForm((f) => ({ ...f, reuseText: e.target.value }))}
-                placeholder="e2e"
-                data-testid="base-drift-reuse-jobs"
-                className="mt-1 w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-gray-200 disabled:opacity-50"
-              />
-              <span className="text-gray-500">
-                Job ids from ci.yaml, comma separated. Jobs that .agent-hub/base-drift.yaml shows
-                main cannot affect are kept too.
-              </span>
-            </label>
-          )}
-          {mode === 'fast' && (
-            <label className="block text-xs">
-              <span className="text-gray-300">
-                Always re-run everything when these paths overlap
-              </span>
-              <input
-                type="text"
-                value={form.hazardText}
-                disabled={saving}
-                onChange={(e) => setForm((f) => ({ ...f, hazardText: e.target.value }))}
-                data-testid="base-drift-hazard-paths"
-                className="mt-1 w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-gray-200 disabled:opacity-50"
-              />
-              <span className="text-gray-500">
-                Globs, comma separated. A file changed on both main and this branch also triggers a
-                full re-run.
-              </span>
-            </label>
-          )}
+          <label className="block text-xs">
+            <span className="text-gray-300">{HAZARD_PATHS_LABEL}</span>
+            <input
+              type="text"
+              value={form.hazardText}
+              disabled={saving}
+              onChange={(e) => setForm((f) => ({ ...f, hazardText: e.target.value }))}
+              data-testid="base-drift-hazard-paths"
+              className="mt-1 w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1 text-gray-200 disabled:opacity-50"
+            />
+            <span className="text-gray-500">{HAZARD_PATHS_HINT}</span>
+          </label>
           <label className="block text-xs">
             <span className="text-gray-300">Merge checks</span>
             <input
@@ -825,16 +800,14 @@ export function BaseDriftSettings({ value, onSave, saving }: any) {
           </button>
           <div className="flex items-center justify-between gap-3 pt-1">
             <div className="flex-1 min-w-0">
-              <span className="text-xs text-gray-300">
-                Update open PRs when main changes their files
-              </span>
+              <span className="text-xs text-gray-300">{AUTO_UPDATE_LABEL}</span>
               <p className="text-xs text-gray-500">{AUTO_UPDATE_HINT}</p>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={autoUpdate}
-              aria-label="Update open PRs when main changes their files"
+              aria-label={AUTO_UPDATE_LABEL}
               onClick={() => onSave({ autoUpdatePrs: !autoUpdate })}
               disabled={saving}
               data-testid="base-drift-auto-update"

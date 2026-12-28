@@ -1,35 +1,18 @@
-# Which Finalize checks a moved main can affect. Read by the base-drift gate
-# (server/finalize/base-drift-rules.ts) when main changed files next to this
-# branch's while its checks ran, and the project's base-drift mode is `fast`.
-#
-# The same file changed on both sides always re-runs everything, unless it is a
-# registry below. Checked by server/finalize/repo-base-drift.test.ts.
+# Registry files of this repo: most branches add an entry to them, so branches
+# keep conflicting there without disagreeing. Read by the Finalize rebase and
+# the base-drift gate (server/finalize/base-drift-rules.ts). Checked by
+# server/finalize/repo-base-drift.test.ts.
 version: 1
 
-# Files most branches add an entry to. Overlap in these alone re-runs only the
-# jobs listed, so list every job that checks the file's content.
+# `merge: additive` keeps both sides' entries when a conflict only adds some.
+# When registries are all that collided with main and the project's base-drift
+# mode is `fast`, only the jobs listed run again, so list every job that checks
+# the file's content.
+#
+# docs/api/openapi.yaml is generated and has to match the generator byte for
+# byte, and entries of ci.yaml can depend on each other, so neither is merged
+# this way.
 registries:
   - path: .agent-hub/features.yaml
+    merge: additive
     jobs: [registries]
-  - path: docs/api/openapi.yaml
-    jobs: [openapi]
-  # Jobs whose own definition changed always re-run, whatever is listed here.
-  - path: .agent-hub/ci.yaml
-    jobs: [registries]
-
-# What a job reads. It keeps its result when main changed none of it. A job not
-# listed here re-runs: build, lint, server tests, openapi, formal-verify and
-# secret-scan read (nearly) the whole tree, and the electron suite reads files
-# from most packages. `*` is the files in the repo root.
-jobs:
-  - job: test
-    matrix: { suite: client }
-    inputs: ['*', client/**, shared/**, mobile/**, electron/**, scripts/**]
-  - job: test
-    matrix: { suite: mobile }
-    inputs: ['*', mobile/**, shared/**, scripts/**]
-  - job: test
-    matrix: { suite: shared }
-    inputs: ['*', shared/**]
-  - job: editor-build
-    inputs: [editor-build/**]

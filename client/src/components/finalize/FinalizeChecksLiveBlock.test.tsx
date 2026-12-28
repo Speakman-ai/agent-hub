@@ -43,9 +43,7 @@ describe('FinalizeChecksLiveBlock', () => {
       (useFinalizeRun as any).mockReturnValue({ ...hook, run: { ...run, phase_detail } });
       const { unmount } = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
       expect(
-        screen.getByText(
-          'Passed. Waiting for another run that changes the same files to land first',
-        ),
+        screen.getByText('Passed. Waiting for another run with conflicting changes to land first'),
       ).toBeInTheDocument();
       expect(screen.queryByText('Running checks…')).toBeNull();
       unmount();

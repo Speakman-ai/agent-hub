@@ -506,26 +506,23 @@ describe('CiRunsSection', () => {
     render(<CiRunsSection project={{ id: 'proj-2', name: 'P2', gitHost: 'github' }} />);
     const mode = (await screen.findByTestId('base-drift-mode')) as HTMLSelectElement;
     expect(mode.value).toBe('full');
-    expect(screen.queryByTestId('base-drift-reuse-jobs')).toBeNull();
     fireEvent.change(mode, { target: { value: 'off' } });
     await waitFor(() =>
       expect(api.updateProject).toHaveBeenCalledWith('proj-2', { baseDrift: { mode: 'off' } }),
     );
   });
 
-  it('fast mode saves the reused jobs and hazard globs as lists', async () => {
+  it('saves hazard globs as a list in every re-running mode', async () => {
     (api.updateProject as any).mockResolvedValue({});
-    render(<CiRunsSection project={{ ...hostedProject, baseDrift: { mode: 'fast' } }} />);
-    const reuse = await screen.findByTestId('base-drift-reuse-jobs');
-    const hazard = screen.getByTestId('base-drift-hazard-paths') as HTMLInputElement;
+    render(<CiRunsSection project={hostedProject} />);
+    const hazard = (await screen.findByTestId('base-drift-hazard-paths')) as HTMLInputElement;
     expect(hazard.value).toBe('**/migrations/**, **/db/migrate/**');
-    fireEvent.change(reuse, { target: { value: 'e2e, smoke' } });
+    fireEvent.change(hazard, { target: { value: '**/migrations/**, db/seq/**' } });
     fireEvent.click(screen.getByTestId('base-drift-save'));
     await waitFor(() =>
       expect(api.updateProject).toHaveBeenCalledWith('proj-1', {
         baseDrift: {
-          reuseJobs: ['e2e', 'smoke'],
-          hazardPaths: ['**/migrations/**', '**/db/migrate/**'],
+          hazardPaths: ['**/migrations/**', 'db/seq/**'],
           mergeCheckJobs: [],
         },
       }),
@@ -536,8 +533,6 @@ describe('CiRunsSection', () => {
     (api.updateProject as any).mockResolvedValue({});
     render(<CiRunsSection project={hostedProject} />);
     const jobs = await screen.findByTestId('base-drift-merge-check-jobs');
-    // Full mode hides the fast-only fields.
-    expect(screen.queryByTestId('base-drift-reuse-jobs')).toBeNull();
     fireEvent.change(jobs, { target: { value: 'backend-checks, frontend-build' } });
     fireEvent.click(screen.getByTestId('base-drift-save'));
     await waitFor(() =>

@@ -25,8 +25,9 @@
  *           control and run an **inner per-commit loop**: list conflicted
  *           files (`git diff --name-only --diff-filter=U`), classify each
  *           via {@link classifyFileResolution}. If every file is
- *           trivially resolvable (whitespace / import-order / lockfile),
- *           apply the fixes, `git add`, `git rebase --continue`. If the
+ *           trivially resolvable (whitespace / import-order / lockfile, or
+ *           added entries in a registry file the repo lets the Hub merge,
+ *           see additive-merge.ts), apply the fixes, `git add`, `git rebase --continue`. If the
  *           `--continue` produces **another** conflict on the next commit
  *           in the series, the inner loop walks that one too — a feature
  *           branch with trivial conflicts on three commits gets resolved
@@ -66,6 +67,8 @@ import {
   rebaseDroppedAllChanges,
   worktreeHasChangesVsBase,
 } from './prerebase-backup.js';
+import { mergeAdditive } from './additive-merge.js';
+import { additivePathsOf, loadBaseDriftRules } from './base-drift-rules.js';
 import {
   classifyFileResolution,
   regenerateLockfile,
@@ -621,9 +624,11 @@ async function attemptInlineConflictFix(args: InlineFixArgs): Promise<InlineFixO
     }
 
     const unresolved: Array<{ path: string; hunks: ConflictHunk[] }> = [];
+    const additive = additivePathsOf(await loadBaseDriftRules(worktreePath));
 
     for (const rel of conflictedFiles) {
       const abs = path.join(worktreePath, rel);
+      if (additive.includes(rel) && (await mergeRegistryConflict(runGit, args, rel))) continue;
       let body = '';
       try {
         body = await fs.readFile(abs, 'utf8');
@@ -711,6 +716,34 @@ async function attemptInlineConflictFix(args: InlineFixArgs): Promise<InlineFixO
     detail: `inner conflict loop hit MAX_INNER_CONFLICT_PASSES=${MAX_INNER_CONFLICT_PASSES}`,
     innerPasses: pass,
   };
+}
+
+/**
+ * Merge a conflicted registry file by keeping both sides' entries and stage
+ * it. False leaves the file as git left it, for the caller to handle.
+ */
+async function mergeRegistryConflict(
+  runGit: RunGit,
+  { worktreePath: cwd, env }: InlineFixArgs,
+  rel: string,
+): Promise<boolean> {
+  try {
+    const stage = async (n: number): Promise<string> =>
+      (await runGit(['show', `:${n}:${rel}`], { cwd, env, timeoutMs: 30_000 })).stdout;
+    // Stage 2 is the base branch, 3 the commit being replayed.
+    const [base, ours, theirs] = [await stage(1), await stage(2), await stage(3)];
+    const merged = await mergeAdditive({ path: rel, base, ours, theirs });
+    if (!merged.ok) {
+      console.log(`[finalize-rebase] ${rel} was not merged automatically: ${merged.reason}`);
+      return false;
+    }
+    await fs.writeFile(path.join(cwd, rel), merged.text, 'utf8');
+    await runGit(['add', '--', rel], { cwd, env, timeoutMs: 30_000 });
+    return true;
+  } catch (err) {
+    console.warn(`[finalize-rebase] ${rel} was not merged automatically: ${formatGitError(err)}`);
+    return false;
+  }
 }
 
 /**

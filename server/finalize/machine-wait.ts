@@ -105,7 +105,7 @@ export function reportQaEnvironmentWait(
 
 /**
  * Show on an approved run that it waits for `runsAhead` other runs to land, or
- * with 0 that it no longer does. A no-op for callers with partial `stmts`.
+ * with 0 that it no longer does. A new count keeps the time the wait started. A no-op for callers with partial `stmts`.
  */
 export function reportLandingTurnWait(
   deps: {
@@ -117,12 +117,14 @@ export function reportLandingTurnWait(
 ): void {
   const { getFinalizeRun, updateFinalizeRunPhaseDetail } = deps.stmts;
   if (!getFinalizeRun || !updateFinalizeRunPhaseDetail) return;
+  const run = getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
+  const current = parseFinalizePhaseDetail(run?.phase_detail);
+  const since =
+    current?.kind === 'waiting_for_landing_turn' ? current.since : new Date().toISOString();
   setFinalizeRunPhaseDetail(
     { stmts: { getFinalizeRun, updateFinalizeRunPhaseDetail }, broadcast: deps.broadcast },
     runId,
-    runsAhead > 0
-      ? { kind: 'waiting_for_landing_turn', runsAhead, since: new Date().toISOString() }
-      : null,
+    runsAhead > 0 ? { kind: 'waiting_for_landing_turn', runsAhead, since } : null,
   );
 }
 

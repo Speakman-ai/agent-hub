@@ -1,7 +1,7 @@
 /**
  * What approved Finalize runs leave behind when main moves under them, in
  * sessions of the fixture's dev agent: one run waiting for another to land
- * first, and one round-2 "Rebase" block per way a round can re-run. The blocks
+ * first, three in a landing line of their own (collisions.ts), and one round-2 "Rebase" block per way a round can re-run. The blocks
  * go through the timeline writers and the drift policy a run uses, so they say
  * what a run says.
  */
@@ -11,7 +11,6 @@ import {
   resolveBaseDriftPolicy,
 } from '../finalize/base-drift-policy.js';
 import { evaluateBaseDrift } from '../finalize/base-drift.js';
-import type { BaseDriftRules } from '../finalize/base-drift-rules.js';
 import {
   annotateFinalizeRebaseReusedJobs,
   writeFinalizeRebaseResultTimeline,
@@ -20,30 +19,33 @@ import {
 } from '../finalize/timeline-message.js';
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import { getDb, getStmts } from '../db.js';
-import type { SessionRow } from '../types.js';
+import type { BroadcastFn, SessionRow } from '../types.js';
+import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.js';
 import { fixtureAgentId, type HubRequest } from './seed.js';
 
 const WAITING = 'Show board filters in the URL';
 const AHEAD = 'Paginate the board activity log';
+/** In the order they joined the line. */
+const LINE = [
+  'Raise the card limit per column',
+  'Fit one more card per column',
+  'Fit two more cards per column',
+];
 const RUN_SHA = 'a1b2'.repeat(10);
+/** The policy the notes below are written under. */
 const BASE_DRIFT = { mode: 'fast' } as const;
-const RULES: BaseDriftRules = {
-  version: 1,
-  registries: [],
-  jobs: [{ job: 'test', matrix: { suite: 'mobile' }, inputs: ['mobile/**', 'shared/**'] }],
-};
 
-/** The fallback note a run writes when main changed `base` and the branch `branch`. */
-function fallbackNote(base: string[], branch: string[]): string {
-  const outcome = evaluateBaseDrift({
-    validatedBaseSha: 'before',
-    currentBaseSha: 'after',
-    basePaths: base,
-    branchPaths: branch,
-  });
-  const action =
-    outcome.kind === 'stale' &&
-    decideBaseDriftAction(outcome, resolveBaseDriftPolicy(BASE_DRIFT), RULES);
+/** The fallback note a run writes when main and the branch conflict in `files`. */
+function fallbackNote(files: string[]): string {
+  const policy = resolveBaseDriftPolicy(BASE_DRIFT);
+  const outcome = evaluateBaseDrift(
+    {
+      ...{ validatedBaseSha: 'before', currentBaseSha: 'after' },
+      ...{ basePaths: files, branchPaths: files },
+    },
+    { hazardPaths: policy.hazardPaths, merge: { kind: 'conflict', files } },
+  );
+  const action = outcome.kind === 'stale' && decideBaseDriftAction(outcome, policy);
   if (!action || action.kind !== 'rerun_full' || !action.fastFallbackNote) {
     throw new Error('Preview fixture: expected drift that re-runs every job');
   }
@@ -57,14 +59,10 @@ const ROUNDS: Record<string, Partial<FinalizeRebaseResultArgs>> = {
     approvalKept: true,
   },
   'Log slow requests at startup': {
-    fullRerunNote: fallbackNote(['server/index.ts'], ['server/index.ts']),
+    fullRerunNote: fallbackNote(['server/index.ts']),
   },
   'Share the date formatter with mobile': {
-    fullRerunNote: fallbackNote(
-      ['shared/utils/time.ts', 'server/reminders.ts'],
-      ['shared/utils/dates.ts'],
-    ),
-    approvalKept: true,
+    fullRerunNote: fallbackNote(['shared/utils/dates.ts', 'shared/utils/time.ts']),
   },
   'Rename the wiki sidebar labels': {
     conflict: true,
@@ -76,16 +74,17 @@ const ROUNDS: Record<string, Partial<FinalizeRebaseResultArgs>> = {
 export async function seedFixtureLandingRuns(opts: {
   request: HubRequest;
   projectId: string;
+  broadcast?: BroadcastFn;
 }): Promise<void> {
-  const { request, projectId } = opts;
+  const { request, projectId, broadcast = () => {} } = opts;
   const db = getDb();
   const stmts = getStmts();
   const timeline = { stmts, broadcast: () => {} };
 
   const res = await request('PATCH', `/api/projects/${encodeURIComponent(projectId)}`, {
-    json: { baseDrift: BASE_DRIFT },
+    json: { baseDrift: { mode: 'full' }, branchProtection: { requiredChecks: true } },
   });
-  if (res.status !== 200) throw new Error(`Preview fixture: base drift setting: ${res.status}`);
+  if (res.status !== 200) throw new Error(`Preview fixture: merge settings: ${res.status}`);
 
   const sessionNamed = (name: string): SessionRow => {
     const row = db
@@ -139,9 +138,14 @@ export async function seedFixtureLandingRuns(opts: {
     if (!round2.approvalKept) review(2);
   }
 
-  const startRun = (name: string, minutesAgo: number, buildState: 'passed' | 'running'): string => {
+  const startRun = (
+    name: string,
+    key: string,
+    minutesAgo: number,
+    buildState: 'passed' | 'running',
+  ): string => {
     const session = sessionNamed(name);
-    const runId = `preview-fixture-${projectId}-${buildState === 'passed' ? 'waiting' : 'ahead'}`;
+    const runId = `preview-fixture-${projectId}-${key}`;
     const startedAt = Date.now() - minutesAgo * 60_000;
     // The boot sweep ends every active run, so the run starts over each time.
     for (const table of ['finalize_run_steps', 'finalize_run_jobs']) {
@@ -192,7 +196,7 @@ export async function seedFixtureLandingRuns(opts: {
   };
 
   // QA prepares next to the checks. The checks never end here, so it stays so.
-  writeFinalizeQaOutcome(db, startRun(AHEAD, 12, 'running'), {
+  writeFinalizeQaOutcome(db, startRun(AHEAD, 'ahead', 12, 'running'), {
     ...{ status: 'not_verified', mode: 'advisory', reasonCode: 'in_progress', round: 1 },
     ...{ headSha: RUN_SHA, testedHeadSha: RUN_SHA, testedBaseSha: null },
     ...{ reason: 'QA has not finished.', planId: null, qaRunId: null, environmentId: null },
@@ -204,6 +208,13 @@ export async function seedFixtureLandingRuns(opts: {
       runsAhead: 1,
       since: new Date(Date.now() - 4 * 60_000).toISOString(),
     }),
-    startRun(WAITING, 9, 'passed'),
+    startRun(WAITING, 'waiting', 9, 'passed'),
   );
+
+  await seedFixtureLandingLine({
+    projectId,
+    runIds: LINE.map((name, i) => startRun(name, `line-${i + 1}`, 8 - i, 'passed')),
+    broadcast,
+  });
+  await seedFixtureMovedPastPulls({ request, projectId });
 }

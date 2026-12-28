@@ -209,18 +209,24 @@ import { applyQuarantineToGate, describeExcused } from './quarantine.js';
 import { computeIdempotencyKey, DEFAULT_CI_CONFIG_RELATIVE_PATH } from './finalize-keys.js';
 import { branchChangedPaths, inspectBaseDrift, resolveBaseSha } from './base-drift.js';
 import {
+  additivePathsOf,
   describeReusedJobs,
-  matrixByInstance,
+  loadBaseDriftRules,
   reuseUnderConfig,
   type JobReuse,
 } from './base-drift-rules.js';
 import { judgeCarryOver, type ValidatedCommit } from './drift-carry-over.js';
-import { releaseLandingTurn, takeLandingTurn } from './landing-turn.js';
+import { landingsCollide } from './landing-collision.js';
+import {
+  inLandingLine,
+  releaseLandingTurn,
+  takeLandingTurn,
+  updateLandingChange,
+} from './landing-turn.js';
 import { resolveSessionFinalizeAutomation, shouldAutoPushAfterReady } from './automation.js';
 import { reportLandingTurnWait } from './machine-wait.js';
 import { inheritFinalizeRunAbort } from './run-abort-registry.js';
 import {
-  approvalMayStand,
   decideBaseDriftAction,
   fastFallbackNote,
   jobInstanceKey,
@@ -1864,6 +1870,24 @@ export async function runFinalize(
         );
       }
 
+      // Runs waiting behind this one are judged against what it lands now.
+      if (baseValidatedAgainst && inLandingLine(runId)) {
+        const paths = await branchChangedPaths({
+          worktreePath,
+          baseSha: baseValidatedAgainst,
+          headSha: headValidatedAgainst,
+          env: spawnEnv,
+        });
+        if (paths) {
+          updateLandingChange(runId, {
+            worktreePath,
+            baseSha: baseValidatedAgainst,
+            headSha: headValidatedAgainst,
+            paths,
+          });
+        }
+      }
+
       const carryOver =
         roundCarryOver && baseValidatedAgainst
           ? await judgeCarryOver({
@@ -1895,8 +1919,7 @@ export async function runFinalize(
       const previousReview = lastReviewerOutcome as ReviewerDispatchOutcome | null;
       const standingApproval: ReviewerDispatchOutcome | null =
         reviewRequired &&
-        carryAction !== null &&
-        approvalMayStand(carryAction) &&
+        carryAction?.kind === 'rerun_fast' &&
         previousReview?.kind === 'success' &&
         previousReview.verdict === 'approved' &&
         pendingDisputes.length === 0 &&
@@ -2952,7 +2975,7 @@ export async function runFinalize(
           qaResult = step.result;
         }
 
-        // Landing turn: wait for overlapping runs that are ahead before judging
+        // Landing turn: wait for colliding runs that are ahead before judging
         // the base, so this round re-validates once for all of them. Only runs
         // that push by themselves take part; a run parked for a person would
         // hold the line for as long as they take.
@@ -2967,10 +2990,23 @@ export async function runFinalize(
               })
             : null;
           if (paths) {
+            const additivePaths = additivePathsOf(await loadBaseDriftRules(worktreePath));
             const turn = await takeLandingTurn({
               scope: `${activeOrgIdOrUndefined() ?? ''}/${opts.project.id}/${opts.baseBranch}`,
               runId,
-              paths,
+              change: {
+                worktreePath,
+                baseSha: baseValidatedAgainst,
+                headSha: gateOutcome.validatedHeadSha,
+                paths,
+              },
+              collides: (ahead, behind) =>
+                landingsCollide(ahead, behind, {
+                  hazardPaths: baseDriftPolicy.hazardPaths,
+                  additivePaths,
+                  env: spawnEnv,
+                  onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
+                }),
               signal: opts.signal,
               onWait: (runsAhead) => {
                 trace('landing_turn', { round: loopCount, decision: 'wait', runsAhead });
@@ -2991,15 +3027,16 @@ export async function runFinalize(
 
         // Base-drift gate
         // HEAD held still, but the base may have moved while review +
-        // steps ran. Unrelated base movement is normal and passes; only
-        // movement onto ground this branch also changes invalidates the
-        // signals we just collected. Re-enter the loop so the next
+        // steps ran. That is normal and passes while the two still merge
+        // cleanly; only a collision (base-drift.ts) invalidates the signals
+        // we just collected. Re-enter the loop so the next
         // rebase picks up the new base and re-runs everything against it.
         const baseDrift = await inspectBaseDrift({
           worktreePath,
           baseBranch: opts.baseBranch,
           validatedBaseSha: baseValidatedAgainst,
           headSha: gateOutcome.validatedHeadSha,
+          hazardPaths: baseDriftPolicy.hazardPaths,
           env: spawnEnv,
           onWarn: (message) =>
             log(`[finalize-orchestrator] base drift check degraded for run=${runId}: ${message}`),
@@ -3770,7 +3807,7 @@ function orchestratorTimelineDeps(deps: OrchestratorDeps): TimelineMessageDeps {
 
 /**
  * Whether the push gate would send this round back to rebase as things stand:
- * HEAD moved, or the base did onto files the branch touches. Unknown is no;
+ * HEAD moved, or the base now collides with the branch. Unknown is no;
  * the gate itself decides.
  */
 async function roundIsStale(
@@ -3791,6 +3828,7 @@ async function roundIsStale(
       baseBranch: round.baseBranch,
       validatedBaseSha: round.baseSha,
       headSha: round.headSha,
+      hazardPaths: policy.hazardPaths,
       env: round.env,
     });
     return drift.kind === 'stale' && decideBaseDriftAction(drift, policy).kind !== 'proceed';
@@ -4971,7 +5009,7 @@ export type { ReviewerLocalDiffInputs };
 function collectJobReuse(
   stmts: Pick<Stmts, 'listFinalizeRunJobsForRun'>,
   runId: string,
-  keeps: (jobId: string, matrix: Record<string, string>) => boolean,
+  keeps: (jobId: string) => boolean,
   parsedCi: CiConfig | null,
 ): JobReuse | null {
   if (!parsedCi) return null;
@@ -4981,11 +5019,11 @@ function collectJobReuse(
   } catch {
     return null;
   }
-  const matrices = matrixByInstance(parsedCi);
   const keys = new Set<string>();
   for (const row of rows) {
-    const key = jobInstanceKey(row.job_id, row.matrix_key);
-    if (row.state === 'passed' && keeps(row.job_id, matrices.get(key) ?? {})) keys.add(key);
+    if (row.state === 'passed' && keeps(row.job_id)) {
+      keys.add(jobInstanceKey(row.job_id, row.matrix_key));
+    }
   }
   return keys.size > 0 ? { keys, config: parsedCi } : null;
 }

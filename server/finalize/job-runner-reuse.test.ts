@@ -50,6 +50,27 @@ jobs:
 `;
 
 describe('runJobPhase reuseInstances', () => {
+  it('passes without running anything when every job keeps its result', async () => {
+    const parsed = parseCiConfig(CONFIG);
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const spawnStep = vi.fn();
+    const one = { run: vi.fn(), get: vi.fn(), all: vi.fn(() => []) };
+    const result = await runJobPhase(
+      {
+        stmts: new Proxy({}, { get: () => one }) as StepRunnerDeps['stmts'],
+        broadcast: vi.fn(),
+        spawnStep,
+      },
+      {
+        ...{ runId: 'run-1', config: parsed.config, worktreePath: '/tmp/wt' },
+        ...{ sessionId: 'sess', branch: 'feature', headSha: 'abc' },
+        reuseInstances: new Set(['build', 'e2e', 'lint'].map((job) => jobInstanceKey(job, ''))),
+      },
+    );
+    expect(result.status).toBe('success');
+    expect(spawnStep).not.toHaveBeenCalled();
+  });
+
   it('skips reused instances without touching their job or step rows', async () => {
     const parsed = parseCiConfig(CONFIG);
     if (!parsed.ok) throw new Error(parsed.error.message);

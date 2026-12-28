@@ -11,6 +11,7 @@
  *   - Budget exhaustion → terminal `timed_out`.
  *   - Dispatch with `userMessagePersisted = false` → terminal `failed`.
  */
+import { execFileSync } from 'child_process';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -351,6 +352,71 @@ describe('runRebasePhase — trivial conflict auto-resolved', () => {
 
     expect(result.kind).toBe('success');
     expect(regen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('runRebasePhase: registry files, on real git', () => {
+  const entries = (...rows: string[]): string => rows.map((r) => `- ${r}\n`).join('');
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+
+  /** Main and a branch each change list.yaml, from `first`; returns the rebased branch. */
+  async function rebaseLists(main: string, branch: string[]) {
+    const seed = path.join(tmpRoot, 'seed');
+    const work = path.join(tmpRoot, 'work');
+    const write = async (dir: string, files: Record<string, string>): Promise<void> => {
+      for (const [file, text] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+        await fs.writeFile(path.join(dir, file), text);
+      }
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'change');
+    };
+    const identify = (dir: string): void => {
+      git(dir, 'config', 'user.name', 't');
+      git(dir, 'config', 'user.email', 't@t');
+    };
+    git(tmpRoot, 'init', '-q', '-b', 'main', 'seed');
+    identify(seed);
+    await write(seed, {
+      'list.yaml': entries('id: first'),
+      '.agent-hub/base-drift.yaml':
+        'version: 1\nregistries: [{ path: list.yaml, merge: additive }]\n',
+    });
+    git(tmpRoot, 'clone', '-q', '--depth', '1', `file://${seed}`, 'work');
+    identify(work);
+    git(work, 'switch', '-qc', 'feature');
+    for (const text of branch) await write(work, { 'list.yaml': text });
+    await write(seed, { 'list.yaml': main });
+
+    const dispatch = vi.fn().mockResolvedValue({ userMessagePersisted: false });
+    const outcome = await runRebasePhase(
+      { stmts: makeStmts() as never, broadcast: vi.fn(), dispatchAndWaitForTurnEnd: dispatch },
+      {
+        ...{ runId: 'run-1', worktreePath: work, baseBranch: 'main', featureBranch: 'feature' },
+        ...{ card: fakeCard, project: fakeProject },
+      },
+    );
+    return { outcome, dispatch, list: await fs.readFile(path.join(work, 'list.yaml'), 'utf8') };
+  }
+
+  it('keeps the entries of both sides, commit by commit, without asking the session', async () => {
+    const { outcome, dispatch, list } = await rebaseLists(entries('id: first', 'id: main'), [
+      entries('id: first', 'id: one'),
+      entries('id: first', 'id: one', 'id: two'),
+    ]);
+    expect(outcome).toMatchObject({ kind: 'success', conflictsDispatchedCount: 0 });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(list).toBe(entries('id: first', 'id: main', 'id: one', 'id: two'));
+  });
+
+  it('asks the session when keeping both would leave a duplicate', async () => {
+    const { dispatch, list } = await rebaseLists(entries('id: first', '{ id: same, by: main }'), [
+      entries('id: first', '{ id: same, by: branch }'),
+    ]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch.mock.calls[0][0].body).toContain('list.yaml');
+    expect(list).toBe(entries('id: first', '{ id: same, by: branch }'));
   });
 });
 

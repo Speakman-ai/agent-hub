@@ -9,7 +9,8 @@
  * migration graph with two leaves.
  *
  * So the merge re-asks the same question against the live repo: did commits
- * added to the base since this PR's merge-base touch ground the PR touches?
+ * added to the base since this PR's merge-base collide with the PR (a git
+ * conflict, or shared hazard-path ground such as a migrations folder)?
  * If the project's `baseDrift` policy would re-validate that push, the merge
  * needs fresh evidence first. Either the project's merge-check jobs pass on
  * the exact commit the merge would create, or the PR is updated and its checks
@@ -25,13 +26,14 @@
  */
 
 import { createHash } from 'crypto';
-import { evaluateBaseDrift } from '../finalize/base-drift.js';
+import { evaluateBaseDrift, sharedHazardGround } from '../finalize/base-drift.js';
 import {
   decideBaseDriftAction,
   resolveBaseDriftPolicy,
   type BaseDriftPolicy,
   type BaseDriftSettings,
 } from '../finalize/base-drift-policy.js';
+import { trialMerge, type TrialMerge } from '../finalize/trial-merge.js';
 import { git as bareGit } from './git-read.js';
 
 export type BareGitRunner = (args: string[]) => Promise<string>;
@@ -42,7 +44,7 @@ export type MergeDriftOutcome =
       kind: 'stale';
       /** Live tip of the base branch. */
       baseTip: string;
-      /** Directories (trailing slash) or files both sides changed. */
+      /** Conflicting files, or hazard directories (trailing slash) both sides changed. */
       overlap: string[];
       policy: BaseDriftPolicy;
     };
@@ -59,7 +61,7 @@ export function summarizeOverlap(paths: string[]): string {
   return paths.length > 3 ? `${shown} and ${paths.length - 3} more` : shown;
 }
 
-/** Did `baseBranch` move onto this PR's ground since `headSha` was built? */
+/** Did `baseBranch` gain changes that collide with this PR since `headSha` was built? */
 export async function inspectMergeBaseDrift(args: {
   repoPath: string;
   baseBranch: string;
@@ -93,12 +95,25 @@ export async function inspectMergeBaseDrift(args: {
     return { kind: 'clear' };
   }
 
-  const outcome = evaluateBaseDrift({
-    validatedBaseSha: mergeBase,
-    currentBaseSha: baseTip,
-    basePaths,
-    branchPaths,
-  });
+  const { hazardPaths } = policy;
+  let merge: TrialMerge | null = null;
+  if (sharedHazardGround({ basePaths, branchPaths, hazardPaths }).length === 0) {
+    // The hosted repo has full history, so this is the merge a click would do.
+    // Registry files are not merged here: only a Finalize rebase does that.
+    merge = await trialMerge({
+      repoPath: args.repoPath,
+      base: null,
+      ours: baseTip,
+      theirs: args.headSha,
+    });
+    if (merge.kind === 'unknown') {
+      args.onWarn?.(`trial merge failed, comparing changed files instead: ${merge.detail}`);
+    }
+  }
+  const outcome = evaluateBaseDrift(
+    { validatedBaseSha: mergeBase, currentBaseSha: baseTip, basePaths, branchPaths },
+    { hazardPaths, merge },
+  );
   if (outcome.kind !== 'stale') return { kind: 'clear' };
   if (decideBaseDriftAction(outcome, policy).kind === 'proceed') return { kind: 'clear' };
   return { kind: 'stale', baseTip, overlap: outcome.overlap, policy };
@@ -108,7 +123,7 @@ export async function inspectMergeBaseDrift(args: {
 export function updateBranchBlockReason(baseBranch: string, overlap: string[]): string {
   return (
     `Branch protection: since this PR's checks ran, ${baseBranch} changed ` +
-    `${summarizeOverlap(overlap)}, which this PR also changes. Update the branch so ` +
+    `${summarizeOverlap(overlap)} in a way that collides with this PR. Update the branch so ` +
     `checks run against the current ${baseBranch} before merging.`
   );
 }

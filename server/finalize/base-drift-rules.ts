@@ -1,16 +1,18 @@
 /**
- * `.agent-hub/base-drift.yaml`: what a repo knows about which ci.yaml jobs a
- * moved base branch can affect. Used by the base-drift `fast` policy
- * (base-drift-policy.ts) to re-run those jobs and keep the other results.
+ * `.agent-hub/base-drift.yaml`: the registry files of a repo, which most
+ * branches add an entry to and so keep conflicting in.
  *
  *   version: 1
- *   registries:            # files most branches add an entry to
- *     - path: docs/api/openapi.yaml
- *       jobs: [openapi]    # every job that checks this file's content
- *   jobs:                  # what a job reads; anything not listed always re-runs
- *     - job: test
- *       matrix: { suite: mobile }
- *       inputs: [mobile/**, shared/**]
+ *   registries:
+ *     - path: .agent-hub/features.yaml
+ *       merge: additive    # conflicts that only add entries resolve themselves
+ *       jobs: [registries] # jobs that check this file's content
+ *
+ * `merge: additive` lets the Finalize rebase keep both sides' entries
+ * (additive-merge.ts); YAML and JSON only, since the result has to be checked.
+ * When registry conflicts are all that collided, the `fast` policy re-runs
+ * just their `jobs`. Those may be left out for an additive registry no job
+ * checks.
  *
  * A sidecar like ci-mirror.yaml, not ci.yaml keys: the ci.yaml parser rejects
  * unknown keys, and the deployed Hub parses the file, so a Hub without support
@@ -20,34 +22,45 @@ import { readFile } from 'fs/promises';
 import path from 'path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { canMergeAdditively } from './additive-merge.js';
 import { expandJobInstances, type CiConfig } from './ci-config-jobs.js';
-import { jobInstanceKey } from './job-instance-key.js';
 
 export const BASE_DRIFT_RULES_PATH = '.agent-hub/base-drift.yaml';
 
-const names = z.array(z.string().trim().min(1)).min(1);
+const nonEmpty = z.string().trim().min(1);
+
+const registrySchema = z
+  .object({
+    path: nonEmpty,
+    jobs: z.array(nonEmpty).default([]),
+    merge: z.literal('additive').optional(),
+  })
+  .strict()
+  .refine((r) => r.merge === 'additive' || r.jobs.length > 0, {
+    path: ['jobs'],
+    message: 'name the jobs that check this file',
+  })
+  .refine((r) => r.merge !== 'additive' || canMergeAdditively(r.path), {
+    path: ['merge'],
+    message: 'only YAML and JSON files can merge additively',
+  });
 
 const rulesSchema = z
   .object({
     version: z.literal(1),
-    registries: z
-      .array(z.object({ path: z.string().trim().min(1), jobs: names }).strict())
-      .default([]),
-    jobs: z
-      .array(
-        z
-          .object({
-            job: z.string().trim().min(1),
-            matrix: z.record(z.string(), z.coerce.string()).optional(),
-            inputs: names,
-          })
-          .strict(),
-      )
-      .default([]),
+    registries: z.array(registrySchema).default([]),
+    // Accepted so files that still list job inputs stay valid; nothing reads it.
+    jobs: z.unknown().optional(),
   })
-  .strict();
+  .strict()
+  .transform(({ version, registries }) => ({ version, registries }));
 
 export type BaseDriftRules = z.infer<typeof rulesSchema>;
+
+/** Files whose conflicts the Hub merges by keeping both sides. */
+export function additivePathsOf(rules: BaseDriftRules | null): string[] {
+  return (rules?.registries ?? []).filter((r) => r.merge === 'additive').map((r) => r.path);
+}
 
 export function parseBaseDriftRules(
   text: string,
@@ -128,11 +141,4 @@ export function describeReusedJobs(keys: ReadonlySet<string>, config: CiConfig):
       return n < total ? `${jobId} (${n} of ${total})` : jobId;
     })
     .sort();
-}
-
-/** Matrix variables per instance key, for matching a rule's `matrix`. */
-export function matrixByInstance(config: CiConfig): Map<string, Record<string, string>> {
-  return new Map(
-    expandJobInstances(config, {}).map((i) => [jobInstanceKey(i.jobId, i.matrixKey), i.matrix]),
-  );
 }

@@ -16,9 +16,9 @@ function git(cwd: string, cmd: string): string {
   return execSync(`git ${cmd}`, { cwd, stdio: 'pipe' }).toString().trim();
 }
 
-function commitFile(repo: string, file: string, message: string): string {
+function commitFile(repo: string, file: string, message: string, text = `${file}\n`): string {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-  writeFileSync(path.join(repo, file), `${file}\n`);
+  writeFileSync(path.join(repo, file), text);
   git(repo, `add "${file}"`);
   git(repo, `commit -m "${message}"`);
   return git(repo, 'rev-parse HEAD');
@@ -61,7 +61,7 @@ describe('inspectMergeBaseDrift', () => {
     });
   });
 
-  it('fast mode still blocks a hazard-path overlap even with reusable jobs', async () => {
+  it('fast mode blocks a hazard-path overlap too', async () => {
     const { repo, headSha } = repoWithDrift(
       'training/migrations/0029_a.py',
       'training/migrations/0029_b.py',
@@ -70,7 +70,7 @@ describe('inspectMergeBaseDrift', () => {
       repoPath: repo,
       baseBranch: 'main',
       headSha,
-      baseDrift: { mode: 'fast', reuseJobs: ['e2e'] },
+      baseDrift: { mode: 'fast' },
     });
     expect(drift.kind).toBe('stale');
   });
@@ -85,6 +85,25 @@ describe('inspectMergeBaseDrift', () => {
         baseDrift: undefined,
       }),
     ).toEqual({ kind: 'clear' });
+  });
+
+  it('allows the merge when both changed the same folder and different parts of one file', async () => {
+    const lines = (over: Record<number, string>) =>
+      Array.from({ length: 40 }, (_, i) => `${over[i] ?? i}\n`).join('');
+    const { repo } = repoWithDrift('app/a.py', 'app/b.py');
+    commitFile(repo, 'app/shared.py', 'shared', lines({}));
+    git(repo, 'checkout -b second');
+    const headSha = commitFile(repo, 'app/shared.py', 'mine', lines({ 3: 'mine' }));
+    git(repo, 'checkout main');
+    commitFile(repo, 'app/shared.py', 'theirs', lines({ 35: 'theirs' }));
+    const check = { repoPath: repo, baseBranch: 'main', headSha, baseDrift: undefined };
+    expect(await inspectMergeBaseDrift(check)).toEqual({ kind: 'clear' });
+
+    commitFile(repo, 'app/shared.py', 'conflict', lines({ 3: 'other' }));
+    expect(await inspectMergeBaseDrift(check)).toMatchObject({
+      kind: 'stale',
+      overlap: ['app/shared.py'],
+    });
   });
 
   it('allows the merge when the base has not moved', async () => {

@@ -4,8 +4,18 @@ import {
   evaluateBaseDrift,
   resolveBaseSha,
   type BaseDriftFacts,
+  type CollisionInputs,
   type GitRunner,
 } from './base-drift.js';
+
+const HAZARDS = ['**/migrations/**'];
+/** Evaluated with a trial merge that came out as `merge`. */
+function evaluate(
+  f: BaseDriftFacts,
+  merge: CollisionInputs['merge'] = { kind: 'clean', tree: 't' },
+) {
+  return evaluateBaseDrift(f, { hazardPaths: HAZARDS, merge });
+}
 
 function facts(over: Partial<BaseDriftFacts> = {}): BaseDriftFacts {
   return {
@@ -19,77 +29,83 @@ function facts(over: Partial<BaseDriftFacts> = {}): BaseDriftFacts {
 
 describe('evaluateBaseDrift', () => {
   it('clears when the run has no recorded base sha', () => {
-    const out = evaluateBaseDrift(facts({ validatedBaseSha: null }));
+    const out = evaluate(facts({ validatedBaseSha: null }));
     expect(out).toMatchObject({ kind: 'clear', reason: 'unknown_base' });
   });
 
   it('clears when the current base sha could not be resolved', () => {
-    const out = evaluateBaseDrift(facts({ currentBaseSha: null }));
+    const out = evaluate(facts({ currentBaseSha: null }));
     expect(out).toMatchObject({ kind: 'clear', reason: 'unknown_base' });
   });
 
   it('clears when the base has not moved', () => {
-    const out = evaluateBaseDrift(facts({ currentBaseSha: 'base1' }));
+    const out = evaluate(facts({ currentBaseSha: 'base1' }));
     expect(out).toMatchObject({ kind: 'clear', reason: 'no_drift' });
   });
 
-  it('clears when the base moved somewhere this branch does not touch', () => {
-    const out = evaluateBaseDrift(
-      facts({
-        basePaths: ['frontend/src/App.tsx'],
-        branchPaths: ['backend/jobs/views.py'],
-      }),
-    );
-    expect(out).toMatchObject({ kind: 'clear', reason: 'no_overlap' });
+  it('clears when the branch still merges cleanly, whatever folders and files it shares', () => {
+    const paths = ['server/db.ts', 'server/a.ts'];
+    const out = evaluate(facts({ basePaths: paths, branchPaths: ['server/db.ts', 'server/b.ts'] }));
+    expect(out).toMatchObject({ kind: 'clear', reason: 'no_collision' });
   });
 
   // The failure this module exists for: two sequence-numbered files that
-  // never share a filename but cannot coexist.
-  it('goes stale when both sides add different files in the same directory', () => {
-    const out = evaluateBaseDrift(
+  // never share a filename, merge cleanly, and cannot coexist.
+  it('goes stale when both sides add different migrations to one folder', () => {
+    const out = evaluate(
       facts({
-        basePaths: ['backend/jobs/migrations/0088_bar.py'],
-        branchPaths: ['backend/jobs/migrations/0088_foo.py'],
+        basePaths: ['backend/jobs/migrations/0088_bar.py', 'backend/jobs/views.py'],
+        branchPaths: ['backend/jobs/migrations/0088_foo.py', 'backend/jobs/urls.py'],
       }),
     );
-    expect(out.kind).toBe('stale');
-    if (out.kind !== 'stale') return;
-    expect(out.overlap).toEqual(['backend/jobs/migrations/']);
+    expect(out).toMatchObject({
+      kind: 'stale',
+      cause: 'hazard_path',
+      overlap: ['backend/jobs/migrations/'],
+    });
     expect(out.detail).toContain('base moved base1 → base2');
   });
 
-  it('goes stale when both sides changed the same file', () => {
-    const out = evaluateBaseDrift(
-      facts({ basePaths: ['server/db.ts'], branchPaths: ['server/db.ts'] }),
+  it('clears when the sides add migrations to different folders', () => {
+    const out = evaluate(
+      facts({ basePaths: ['jobs/migrations/1.py'], branchPaths: ['billing/migrations/1.py'] }),
     );
-    expect(out.kind).toBe('stale');
-    if (out.kind !== 'stale') return;
-    expect(out.overlap).toContain('server/db.ts');
+    expect(out.kind).toBe('clear');
   });
 
-  // Root-level edits are the noisiest thing in any repo (version bumps,
-  // changelogs); matching them by directory would refuse constantly.
-  it('does not treat two unrelated repository-root files as overlapping', () => {
-    const out = evaluateBaseDrift(
-      facts({ basePaths: ['package.json'], branchPaths: ['README.md'] }),
-    );
-    expect(out).toMatchObject({ kind: 'clear', reason: 'no_overlap' });
+  it('goes stale on a conflict, and names a registry-only one as such', () => {
+    const both = facts({ basePaths: ['server/db.ts'], branchPaths: ['server/db.ts'] });
+    expect(evaluate(both, { kind: 'conflict', files: ['server/db.ts'] })).toMatchObject({
+      kind: 'stale',
+      cause: 'conflict',
+      overlap: ['server/db.ts'],
+    });
+    expect(evaluate(both, { kind: 'additive', tree: 't', files: ['list.yaml'] })).toMatchObject({
+      kind: 'stale',
+      cause: 'registry',
+      overlap: ['list.yaml'],
+    });
   });
 
-  it('still catches the same repository-root file on both sides', () => {
-    const out = evaluateBaseDrift(
-      facts({ basePaths: ['package.json'], branchPaths: ['package.json'] }),
-    );
-    expect(out.kind).toBe('stale');
+  it('falls back to files changed on both sides when the trial merge has no answer', () => {
+    const unknown = { kind: 'unknown', detail: 'bad object' } as const;
+    const same = facts({ basePaths: ['a/x.ts', 'a/y.ts'], branchPaths: ['a/x.ts'] });
+    expect(evaluate(same, unknown)).toMatchObject({
+      kind: 'stale',
+      cause: 'same_file',
+      overlap: ['a/x.ts'],
+    });
+    const folder = facts({ basePaths: ['a/y.ts'], branchPaths: ['a/x.ts'] });
+    expect(evaluate(folder, unknown).kind).toBe('clear');
   });
 
   it('truncates the overlap list in the detail string', () => {
-    const dirs = Array.from({ length: 7 }, (_, i) => `pkg/mod${i}/file.ts`);
-    const out = evaluateBaseDrift(facts({ basePaths: dirs, branchPaths: dirs }));
-    expect(out.kind).toBe('stale');
-    if (out.kind !== 'stale') return;
-    expect(out.detail).toContain('more');
-    expect(out.overlap.length).toBe(14);
+    const files = Array.from({ length: 7 }, (_, i) => `pkg/mod${i}/file.ts`);
+    const out = evaluate(facts({ basePaths: files, branchPaths: files }), {
+      kind: 'conflict',
+      files,
+    });
+    expect(out.detail).toContain('+2 more');
   });
 });
 
@@ -122,7 +138,7 @@ describe('collectBaseDriftFacts', () => {
     });
     expect(got.currentBaseSha).toBe('base1');
     expect(got.basePaths).toEqual([]);
-    expect(evaluateBaseDrift(got)).toMatchObject({ reason: 'no_drift' });
+    expect(evaluate(got)).toMatchObject({ reason: 'no_drift' });
   });
 
   it('diffs both sides against the recorded base when it moved', async () => {
@@ -143,7 +159,7 @@ describe('collectBaseDriftFacts', () => {
     expect(calls[0]).toEqual(['fetch', '--no-tags', 'origin', 'main']);
     expect(got.basePaths).toEqual(['a/one.py', 'a/two.py']);
     expect(got.branchPaths).toEqual(['a/three.py']);
-    expect(evaluateBaseDrift(got).kind).toBe('stale');
+    expect(evaluate(got).kind).toBe('clear');
   });
 
   it('fails open and warns when git throws', async () => {
@@ -159,7 +175,7 @@ describe('collectBaseDriftFacts', () => {
       onWarn,
     });
     expect(onWarn).toHaveBeenCalledOnce();
-    expect(evaluateBaseDrift(got)).toMatchObject({ kind: 'clear', reason: 'unknown_base' });
+    expect(evaluate(got)).toMatchObject({ kind: 'clear', reason: 'unknown_base' });
   });
 
   it('fails open when a diff throws after a successful fetch', async () => {
@@ -177,7 +193,7 @@ describe('collectBaseDriftFacts', () => {
       onWarn,
     });
     expect(onWarn).toHaveBeenCalledOnce();
-    expect(evaluateBaseDrift(got)).toMatchObject({ kind: 'clear', reason: 'unknown_base' });
+    expect(evaluate(got)).toMatchObject({ kind: 'clear', reason: 'unknown_base' });
   });
 });
 
@@ -262,7 +278,7 @@ describe('resolveBaseSha', () => {
 
     const sha = await resolveBaseSha({ worktreePath: '/tmp/wt', baseBranch: 'main', git });
     expect(sha).toBeNull();
-    expect(evaluateBaseDrift({ ...facts(), validatedBaseSha: sha })).toMatchObject({
+    expect(evaluate({ ...facts(), validatedBaseSha: sha })).toMatchObject({
       kind: 'clear',
       reason: 'unknown_base',
     });

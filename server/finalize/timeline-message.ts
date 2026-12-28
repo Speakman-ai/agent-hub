@@ -188,8 +188,8 @@ export function writeFinalizeRunStartedTimeline(
  * Why a fix-loop round re-entered rebase without any code change from the
  * session. Surfaced so a user watching Finalize does not read a fresh
  * rebase/review/checks round as unexplained churn:
- *   - `base_branch_moved` — the base branch advanced onto ground this branch
- *     also touches while review + checks ran, so the prior signals are stale.
+ *   - `base_branch_moved` — the base branch gained changes that collide with this
+ *     branch while review + checks ran, so the prior signals are stale.
  *   - `head_sha_moved` — a new commit landed on the feature branch between the
  *     post-rebase snapshot and the push gate, so we re-validate the new HEAD.
  */
@@ -578,7 +578,7 @@ export function writeFinalizeRunTerminalTimeline(
       ? bypassedGates
         ? baseDrifted
           ? 'Pushed to GitHub without running tests or review, over a base branch that ' +
-            'changed the same files'
+            'gained colliding changes'
           : 'Pushed to GitHub without running tests or review'
         : 'Finalize run pushed'
       : args.status === 'cancelled'

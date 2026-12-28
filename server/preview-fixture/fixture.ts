@@ -345,6 +345,33 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       ],
     },
     {
+      key: 'landing-line-1',
+      agent: 'dev',
+      name: 'Raise the card limit per column',
+      messages: [
+        { role: 'user', content: 'Allow 200 cards per column.', minutesAgo: 225 },
+        { role: 'assistant', content: 'Done, in `config/limits.yaml`.', minutesAgo: 215 },
+      ],
+    },
+    {
+      key: 'landing-line-2',
+      agent: 'dev',
+      name: 'Fit one more card per column',
+      messages: [
+        { role: 'user', content: 'Allow 201 cards per column.', minutesAgo: 215 },
+        { role: 'assistant', content: 'Done, in `config/limits.yaml`.', minutesAgo: 205 },
+      ],
+    },
+    {
+      key: 'landing-line-3',
+      agent: 'dev',
+      name: 'Fit two more cards per column',
+      messages: [
+        { role: 'user', content: 'Allow 202 cards per column.', minutesAgo: 205 },
+        { role: 'assistant', content: 'Done, in `config/limits.yaml`.', minutesAgo: 195 },
+      ],
+    },
+    {
       key: 'rebase-registry',
       agent: 'dev',
       name: 'Add a feature map entry for card templates',

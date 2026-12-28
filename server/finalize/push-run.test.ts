@@ -1225,7 +1225,7 @@ describe('runFinalizePush base drift', () => {
     expect(pushAndCreatePr).not.toHaveBeenCalled();
   });
 
-  it('pushes over overlapping base drift when the project policy is off', async () => {
+  it('pushes over colliding base drift when the project policy is off', async () => {
     const { deps } = makeDeps();
     const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/1' });
 
@@ -1237,14 +1237,14 @@ describe('runFinalizePush base drift', () => {
       session,
       resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
       pushAndCreatePr,
-      inspectBaseDriftGit: driftGit(['backend/jobs/views_a.py'], ['backend/jobs/views_b.py']),
+      inspectBaseDriftGit: driftGit(['backend/jobs/views.py'], ['backend/jobs/views.py']),
     });
 
     expect(outcome.ok).toBe(true);
     expect(pushAndCreatePr).toHaveBeenCalled();
   });
 
-  it('pushes when the base moved somewhere the branch does not touch', async () => {
+  it('pushes when the base moved on other files, even in the same folder', async () => {
     const { deps } = makeDeps();
     const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/1' });
 
@@ -1256,7 +1256,7 @@ describe('runFinalizePush base drift', () => {
       session,
       resolveHeadSha: vi.fn().mockResolvedValue('abc123'),
       pushAndCreatePr,
-      inspectBaseDriftGit: driftGit(['docs/readme.md'], ['backend/jobs/views.py']),
+      inspectBaseDriftGit: driftGit(['backend/jobs/urls.py'], ['backend/jobs/views.py']),
     });
 
     expect(outcome.ok).toBe(true);
@@ -1282,8 +1282,7 @@ describe('runFinalizePush base drift', () => {
     expect(git).not.toHaveBeenCalled();
   });
 
-  // Push Anyway has to stay an escape hatch — the overlap test is a
-  // directory-level heuristic — so a forced push is not blocked by drift.
+  // Push Anyway has to stay an escape hatch, so drift does not block it.
   // But the comparison still runs, and the stale landing is recorded in the
   // timeline instead of being visible only in server logs.
   it('lets a forced push through but records the drift in the timeline', async () => {

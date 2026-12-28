@@ -1055,28 +1055,29 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
     // The base can move between parking at ready_to_push and this push — that
     // window is minutes to hours, and two sessions landing in it is exactly
     // how a project ends up with two branches that were each green alone and
-    // broken together. Unrelated base movement passes; only movement onto
-    // ground this branch also changes is stale.
+    // broken together. A base that still merges cleanly passes; only one that
+    // collides with this branch (base-drift.ts) is stale.
     //
     // Evaluated on the forced path too. `force` means "I accept shipping
     // without review and checks", which is a statement about THIS branch;
     // whether the base moved underneath is a fact about the repository that
     // the operator still deserves to see. A forced push is not blocked by it
-    // (the overlap test is a directory-level heuristic, and Push Anyway has
-    // to remain an escape hatch), but it is logged and carried into the
+    // (Push Anyway has to remain an escape hatch), but it is logged and carried into the
     // timeline entry so the push is never silently stale.
+    const driftPolicy = resolveBaseDriftPolicy(project.baseDrift);
     const drift = await inspectBaseDrift({
       worktreePath: sourcePath,
       baseBranch: lockBaseBranch,
       validatedBaseSha: run.validated_base_sha ?? null,
       headSha: validatedHeadSha,
+      hazardPaths: driftPolicy.hazardPaths,
       git: args.inspectBaseDriftGit,
       onWarn: (message) =>
         console.warn(`[finalize-push] base drift check degraded run=${run.id}: ${message}`),
     });
     // A project whose base-drift policy is `off` has accepted shipping over
-    // overlapping base movement; treat it like a forced push for this check.
-    const driftAccepted = resolveBaseDriftPolicy(project.baseDrift).mode === 'off';
+    // colliding base movement; treat it like a forced push for this check.
+    const driftAccepted = driftPolicy.mode === 'off';
     if (drift.kind === 'stale') {
       if (!force && !driftAccepted) {
         console.warn(`[finalize-push] refused push run=${run.id}: ${drift.detail}`);

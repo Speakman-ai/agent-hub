@@ -11,6 +11,7 @@ import type { BroadcastFn, FinalizeRunRow } from '../types.js';
 import {
   finalizeRunIdOfTurnSource,
   heldFinalizeTurnPhaseDetail,
+  reportLandingTurnWait,
   setFinalizeRunPhaseDetail,
   waitingForMachine,
 } from './machine-wait.js';
@@ -141,5 +142,27 @@ describe('a client that connects mid-wait', () => {
     expect(buildFinalizeShipState(getDb(), stmts, sessionId).run?.phaseDetail).toBe(
       'Waiting for Ryans-MBP to reconnect',
     );
+  });
+});
+
+describe('a run waiting for its landing turn', () => {
+  it('sends each new count and keeps the time the wait started', () => {
+    const { runId } = seedRun('running', 'tasks');
+    const { deps: d, broadcast } = deps();
+    vi.useFakeTimers({ now: new Date('2026-12-28T10:00:00Z') });
+    try {
+      reportLandingTurnWait(d, runId, 2);
+      vi.setSystemTime(new Date('2026-12-28T10:20:00Z'));
+      reportLandingTurnWait(d, runId, 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    const since = '2026-12-28T10:00:00.000Z';
+    expect(broadcast.mock.calls.map(([event]) => event.phase_detail)).toEqual([
+      { kind: 'waiting_for_landing_turn', runsAhead: 2, since },
+      { kind: 'waiting_for_landing_turn', runsAhead: 1, since },
+    ]);
+    reportLandingTurnWait(d, runId, 0);
+    expect(row(runId).phase_detail).toBeNull();
   });
 });
