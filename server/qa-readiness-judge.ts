@@ -5,7 +5,12 @@
 import type { Project } from './types.js';
 import type { PreviewConfig } from './deploy/deploy-preview-config.js';
 import type { FinalizeQaBootFailure } from './finalize/qa-fix-findings.js';
-import type { ScreensAnswer, SignInAnswer } from './qa-readiness-answers.js';
+import type {
+  OtherAccountsAnswer,
+  ReadinessAccounts,
+  ScreensAnswer,
+  SignInAnswer,
+} from './qa-readiness-answers.js';
 import { diagnoseSignIn, type SignInEvidence } from './qa-sign-in-diagnosis.js';
 import {
   QA_READINESS_CHECK_IDS,
@@ -119,19 +124,33 @@ export interface QaReadinessFacts {
   seedSteps: readonly string[];
   /** A dev server without a seed command, so there is nothing to add records to yet. */
   needsSeedCommand: boolean;
+  accounts: ReadinessAccounts;
   signIn: SignInAnswer | null;
+  others: OtherAccountsAnswer | null;
   screens: ScreensAnswer | null;
+  /** What the browser had recorded when the main account was tried. */
   evidence: SignInEvidence | null;
+  /** The same, when the screens were opened. */
+  screensEvidence: SignInEvidence | null;
 }
 
+const ACCOUNTS_PLACE = 'the Finalize QA test accounts';
+const signedIn = (others: OtherAccountsAnswer | null) =>
+  (others?.accounts ?? []).filter((a) => a.result === 'signed_in');
+
 function judgeSignIn(facts: QaReadinessFacts, answer: SignInAnswer): QaReadinessCheckResult {
+  const { main } = facts.accounts;
   switch (answer.login) {
     case 'not_needed':
       return skipped('sign_in', 'The app has no login.');
     case 'signed_in':
       return passed(
         'sign_in',
-        answer.account ? `Signed in as ${answer.account}.` : 'A test account signed in.',
+        main
+          ? `Signed in as "${main.label}".`
+          : answer.account
+            ? `Signed in as ${answer.account}.`
+            : 'A test account signed in.',
       );
     case 'no_account':
       return {
@@ -144,9 +163,44 @@ function judgeSignIn(facts: QaReadinessFacts, answer: SignInAnswer): QaReadiness
       };
     case 'failed': {
       const { blocker, detail, nextStep } = diagnoseSignIn(facts.evidence, answer.message ?? null);
-      return { ...failed('sign_in', detail, nextStep), ...(blocker ? { blocker } : {}) };
+      const works = signedIn(facts.others).length > 0;
+      return {
+        ...failed(
+          'sign_in',
+          main ? `The main account "${main.label}" cannot sign in. ${detail}` : detail,
+          works
+            ? `${nextStep} Other accounts do sign in, so you can also mark one of them as the main account.`
+            : nextStep,
+        ),
+        ...(blocker ? { blocker } : {}),
+      };
     }
   }
+}
+
+/** Never fails: QA can test with the accounts that work. */
+function judgeOthers(facts: QaReadinessFacts, answer: SignInAnswer): QaReadinessCheckResult | null {
+  const { others: asked } = facts.accounts;
+  if (asked.length === 0) return skipped('other_accounts', 'There are no other test accounts.');
+  if (answer.login === 'not_needed') return skipped('other_accounts', 'The app has no login.');
+  const seen = facts.others?.accounts ?? [];
+  if (seen.length === 0) return null;
+  const label = (id: string) => `"${asked.find((a) => a.id === id)?.label ?? id}"`;
+  const bad = seen.filter((a) => a.result !== 'signed_in');
+  if (bad.length === 0) {
+    return passed(
+      'other_accounts',
+      `Tried ${seen.length}, and all signed in: ${seen.map((a) => label(a.id)).join(', ')}.`,
+    );
+  }
+  return {
+    id: 'other_accounts',
+    status: 'warning',
+    detail: `${bad.length} of ${seen.length} tried cannot sign in. ${bad
+      .map((a) => `${label(a.id)}: "${clip((a.message ?? '').replace(/\s+/g, ' ').trim(), 200)}"`)
+      .join('. ')}.`,
+    nextStep: `Correct the username or password of ${bad.map((a) => label(a.id)).join(', ')} in ${ACCOUNTS_PLACE}, have the seed create ${bad.length === 1 ? 'it' : 'them'}, or remove what is no longer used.`,
+  };
 }
 
 const names = (screens: readonly QaReadinessScreen[]) => screens.map((s) => s.name).join(', ');
@@ -221,9 +275,13 @@ export function judgeReadiness(facts: QaReadinessFacts): QaReadinessVerdict {
     facts.seedSteps.length > 0
       ? passed('seed', `Ran: ${facts.seedSteps.join(', ')}.`)
       : skipped('seed', 'No separate seed command. Data has to come from the app’s own start.'),
-    judgeSignIn(facts, facts.signIn),
   ];
-  const blockedBySignIn = checks[2]!.status === 'failed';
+  const signIn = judgeSignIn(facts, facts.signIn);
+  checks.push(signIn);
+  const blockedBySignIn = signIn.status === 'failed';
+  const others = judgeOthers(facts, facts.signIn);
+  if (others) checks.push(others);
+  else if (!blockedBySignIn) return { kind: 'incomplete' };
   const screens = (facts.screens?.screens ?? []).map(
     (s): QaReadinessScreen => ({
       name: s.name,
@@ -239,7 +297,7 @@ export function judgeReadiness(facts: QaReadinessFacts): QaReadinessVerdict {
   // Behind a login that does not work, screens fail for that reason alone.
   if (blockedBySignIn) return { kind: 'judged', checks: complete(checks, because), screens };
   if (!facts.screens) return { kind: 'incomplete' };
-  checks.push(judgeScreens(screens, facts.evidence));
+  checks.push(judgeScreens(screens, facts.screensEvidence));
   const loaded = screens.filter((s) => s.loaded);
   if (loaded.length > 0) checks.push(judgeData(loaded, facts.needsSeedCommand));
   return { kind: 'judged', checks: complete(checks, 'No main screen loaded.'), screens };

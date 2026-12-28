@@ -19,10 +19,14 @@
 #                        [--actual A] [--notes N] [--screenshot <artifactId>]...
 #                        [--finding-card <cardId>]
 #                        [--blocked-reason missing_test_data --missing-data D]
+#                        [--blocked-reason login_refused|login_broken --account <accountId>
+#                         [--all-remaining]]
 #                        (Finalize runs, with --verdict blocked)
+#   login <planId> <runId> --account <accountId> --result signed_in|refused|broken
+#                        [--message M]   (Finalize runs: report each account you try)
 #   env list                    (servers under test + test accounts; passwords masked)
 #
-# --steps / --expected / --actual / --notes / --goal / --missing-data accept "@path" to read the
+# --steps / --expected / --actual / --notes / --goal / --missing-data / --message accept "@path" to read the
 # value from a file, or "-" to read it from stdin.
 #
 # Environment: PROJECT_ID (required), AGENT_HUB_URL / API key via ah-api.sh.
@@ -34,7 +38,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/../../agent-hub/scripts/ah-api.sh"
 
 usage() {
-  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -248,8 +252,13 @@ cmd_result() {
   valid_id "$plan" planId
   valid_id "$run" runId
   shift 2
-  local case_id="" verdict="" reason="" missing="" shots=() s
+  local case_id="" verdict="" reason="" missing="" account="" all="" shots=() s
   while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --all-remaining ]]; then
+      all=1
+      shift
+      continue
+    fi
     need_value "$@"
     case "$1" in
       --case) case_id="$2" ;;
@@ -257,6 +266,7 @@ cmd_result() {
       --actual) set_text actual "$2" ;;
       --notes) set_text notes "$2" ;;
       --blocked-reason) reason="$2" ;;
+      --account) account="$2" ;;
       --missing-data) missing="$(read_text "$2")" || exit 2 ;;
       --screenshot)
         IFS=',' read -r -a parts <<<"$2"
@@ -279,11 +289,21 @@ cmd_result() {
   [[ "$verdict" =~ ^(pass|fail|needs_change|blocked)$ ]] ||
     die "--verdict must be pass, fail, needs_change, or blocked"
   if [[ -n "$reason" ]]; then
-    [[ "$reason" == missing_test_data ]] || die "--blocked-reason must be missing_test_data"
+    [[ "$reason" =~ ^(missing_test_data|login_refused|login_broken)$ ]] ||
+      die "--blocked-reason must be missing_test_data, login_refused, or login_broken"
     [[ "$verdict" == blocked ]] || die "--blocked-reason only goes with --verdict blocked"
+    set_str blockedReason "$reason"
+  fi
+  if [[ "$reason" == login_* ]]; then
+    valid_id "$account" "--account (the account you tried)"
+    set_str accountId "$account"
+    [[ -z "$all" ]] || set_json allRemaining true
+  elif [[ -n "$account$all" ]]; then
+    die "--account and --all-remaining need --blocked-reason login_refused or login_broken"
+  fi
+  if [[ "$reason" == missing_test_data ]]; then
     [[ "$missing" =~ [^[:space:]] ]] ||
       die "--blocked-reason missing_test_data needs --missing-data: which records, in what state, for which user"
-    set_str blockedReason "$reason"
     set_str missingData "$missing"
   elif [[ -n "$missing" ]]; then
     die "--missing-data needs --blocked-reason missing_test_data"
@@ -294,6 +314,30 @@ cmd_result() {
     set_json screenshotArtifactIds "$(printf '%s\n' ${shots[@]+"${shots[@]}"} | jq -R . | jq -cs .)"
   fi
   ah_api POST "$(plans_path)/$plan/runs/$run/results" -d "$(body)"
+}
+
+cmd_login() {
+  local plan="${1:-}" run="${2:-}"
+  valid_id "$plan" planId
+  valid_id "$run" runId
+  shift 2
+  local account="" result=""
+  while [[ $# -gt 0 ]]; do
+    need_value "$@"
+    case "$1" in
+      --account) account="$2" ;;
+      --result) result="$2" ;;
+      --message) set_text message "$2" ;;
+      *) die "login: unknown option $1" ;;
+    esac
+    shift 2
+  done
+  valid_id "$account" "--account"
+  [[ "$result" =~ ^(signed_in|refused|broken)$ ]] ||
+    die "--result must be signed_in, refused, or broken"
+  set_str accountId "$account"
+  set_str result "$result"
+  ah_api POST "$(plans_path)/$plan/runs/$run/sign-ins" -d "$(body)"
 }
 
 group="${1:-help}"
@@ -307,6 +351,7 @@ case "$group" in
   case) cmd_case "$@" ;;
   run) cmd_run "$@" ;;
   result) cmd_result "$@" ;;
+  login) cmd_login "$@" ;;
   env)
     [[ "${1:-}" == list ]] || die "usage: qa.sh env list"
     ah_api GET "/api/projects/$PROJECT_ID/qa/environments"

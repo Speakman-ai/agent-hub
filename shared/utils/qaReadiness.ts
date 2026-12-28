@@ -21,22 +21,38 @@ export const QA_READINESS_LEVEL_LABELS: Record<QaReadinessLevel, string> = {
 };
 
 /** In the order they are checked. */
-export const QA_READINESS_CHECK_IDS = ['boot', 'seed', 'sign_in', 'screens', 'data'] as const;
+export const QA_READINESS_CHECK_IDS = [
+  'boot',
+  'seed',
+  'sign_in',
+  'other_accounts',
+  'screens',
+  'data',
+] as const;
 export type QaReadinessCheckId = (typeof QA_READINESS_CHECK_IDS)[number];
 
 export const QA_READINESS_CHECK_LABELS: Record<QaReadinessCheckId, string> = {
   boot: 'The app starts',
   seed: 'The seed ran',
-  sign_in: 'A test account signs in',
+  sign_in: 'The main test account signs in',
+  other_accounts: 'Other test accounts sign in',
   screens: 'Main screens load',
   data: 'Main screens show data',
 };
 
 /**
  * `skipped`: does not apply to this project, which is fine. `not_checked`: an
- * earlier failure kept it from being tried.
+ * earlier failure kept it from being tried. `warning`: something to fix that does
+ * not keep QA from testing the project.
  */
-export type QaReadinessCheckStatus = 'passed' | 'failed' | 'skipped' | 'not_checked';
+export const QA_READINESS_CHECK_STATUSES = [
+  'passed',
+  'failed',
+  'warning',
+  'skipped',
+  'not_checked',
+] as const;
+export type QaReadinessCheckStatus = (typeof QA_READINESS_CHECK_STATUSES)[number];
 
 /** Why signing in failed, when what the browser recorded says so. */
 export type QaSignInBlocker = 'secure_cookie' | 'allow_list' | 'wrong_password' | 'no_account';
@@ -46,7 +62,7 @@ export interface QaReadinessCheckResult {
   status: QaReadinessCheckStatus;
   /** What was seen, as a sentence. */
   detail: string;
-  /** What to do about it. Set when `status` is `failed`. */
+  /** What to do about it. Set when `status` is `failed` or `warning`. */
   nextStep: string | null;
   /** Only on `sign_in`, or on `screens` when the app turned the browser away. */
   blocker?: QaSignInBlocker;
@@ -105,11 +121,25 @@ export interface QaReadinessGap {
   nextStep: string;
 }
 
+export interface QaBrokenLogin {
+  accountId: string;
+  label: string;
+  /** What the app said, as a sentence. */
+  detail: string;
+  /** Epoch ms. */
+  at: number;
+}
+
 export interface QaReadinessState {
   /** From `result`. Null when there is none. */
   level: QaReadinessLevel | null;
-  /** The environment, seed, test accounts or data setting changed since `result`. */
+  /**
+   * The environment, seed, test accounts or data setting changed since `result`,
+   * or a test account was refused since.
+   */
   outOfDate: boolean;
+  /** Accounts a QA run found refused after `result`, and that did not sign in since. */
+  brokenLogins?: QaBrokenLogin[];
   /** The newest finished check that counts: of the default branch, or of the session asked for. */
   result: QaReadinessCheck | null;
   /** The project's one running check, whatever it checks. */

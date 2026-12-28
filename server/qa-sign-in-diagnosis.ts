@@ -20,6 +20,8 @@ const BODY_LIMIT_MS = 3_000;
 
 /** One response of the app. No cookie values and no request bodies. */
 export interface SignInExchange {
+  /** The browser record it comes from; later ones are higher. */
+  id: number;
   method: string;
   /** Path only. */
   path: string;
@@ -28,6 +30,8 @@ export interface SignInExchange {
   /** Start of the body, for refusals only. */
   body: string;
 }
+
+const LOGIN_PATH_RE = /log-?in|log-?on|sign-?in|auth|session|token/i;
 
 export interface SignInEvidence {
   /** Cookies set as `Secure` over plain HTTP that no request carried. */
@@ -73,7 +77,7 @@ const cookieNames = (cookie: string): string[] =>
 export function readSignInTraffic(
   requests: readonly NetworkRecord[],
   origin: string,
-): Omit<SignInEvidence, 'consoleErrors'> & { refusedIds: number[] } {
+): Omit<SignInEvidence, 'consoleErrors'> {
   const own = requests.filter((r) => originOf(r.url) === origin);
   // Chromium keeps `Secure` cookies of a loopback address, plain HTTP or not.
   const drops = origin.startsWith('http:') && !isLoopbackHost(new URL(origin).hostname);
@@ -102,8 +106,8 @@ export function readSignInTraffic(
   return {
     droppedCookies,
     redirectedTo: [...redirectedTo],
-    refusedIds: refused.map((r) => r.id),
     refused: refused.map((r) => ({
+      id: r.id,
       method: r.method,
       path: pathOf(r.url),
       status: r.status,
@@ -113,21 +117,24 @@ export function readSignInTraffic(
   };
 }
 
-/** What the browser recorded so far. Null when it was not recorded. Never throws. */
+/**
+ * What the browser recorded, or only what came after the record `sinceId`. Null
+ * when it was not recorded. Never throws.
+ */
 export async function collectSignInEvidence(
   browserId: string,
   origin: string,
-): Promise<SignInEvidence | null> {
+  sinceId = 0,
+): Promise<(SignInEvidence & { lastId: number }) | null> {
   try {
     const traffic = recordedPreviewTraffic(browserId, origin);
     if (!traffic) return null;
-    const { refusedIds, ...read } = readSignInTraffic(traffic.requests, origin);
+    const requests = traffic.requests.filter((r) => r.id > sinceId);
+    const read = readSignInTraffic(requests, origin);
     const bodies = Promise.all(
-      refusedIds.map(async (id, i) => {
-        // The newest ones, which are about the sign-in that failed.
-        if (i < refusedIds.length - MAX_BODIES) return;
-        const body = await traffic.readBody(id, MAX_BODY_BYTES).catch(() => null);
-        read.refused[i]!.body = body ?? '';
+      // The newest ones, which are about the sign-in that failed.
+      read.refused.slice(-MAX_BODIES).map(async (r) => {
+        r.body = (await traffic.readBody(r.id, MAX_BODY_BYTES).catch(() => null)) ?? '';
       }),
     );
     let timer: NodeJS.Timeout | undefined;
@@ -136,7 +143,11 @@ export async function collectSignInEvidence(
       new Promise((resolve) => (timer = setTimeout(resolve, BODY_LIMIT_MS))),
     ]);
     clearTimeout(timer);
-    return { ...read, consoleErrors: traffic.consoleErrors };
+    return {
+      ...read,
+      consoleErrors: traffic.consoleErrors,
+      lastId: requests.reduce((max, r) => Math.max(max, r.id), sinceId),
+    };
   } catch (err) {
     console.warn(`[qa-readiness] reading the sign-in evidence of ${browserId} failed:`, err);
     return null;
@@ -147,6 +158,24 @@ const ALLOW_LIST_RE =
   /invalid host header|disallowed ?host|host(?:name)? .{0,80}(?:is )?not (?:allowed|permitted|in)|not an allowed host|blocked (?:hosts?|request)|allowed_?hosts|origin checking failed|(?:invalid|untrusted|disallowed|forbidden|unauthorized) origin|origin .{0,80}not (?:allowed|trusted|permitted)|not match any trusted origins|trusted_?origins|invalid server actions request/i;
 const CREDENTIALS_RE =
   /(?:invalid|incorrect|wrong|bad) (?:user ?name|email|login|password|credentials?)|password (?:is )?(?:incorrect|invalid|wrong)|(?:user|account|email)(?: \S+)? (?:not found|does not exist)|(?:no|unable to find an?) (?:such )?(?:user|account)|credentials do not match|unable to log in with provided credentials|please enter a correct|invalid_credentials|credentialssignin/i;
+
+/**
+ * How the app answered the newest sign-in: `refused` when it said no to the
+ * account, `server_error` when the login itself is broken or still starting.
+ * Null when the traffic does not show it; the word of the QA agent stands then.
+ */
+export function signInAnswer(
+  evidence: SignInEvidence | null,
+  message: string | null,
+): 'refused' | 'server_error' | null {
+  if (message && CREDENTIALS_RE.test(message)) return 'refused';
+  const last = evidence?.refused
+    .filter((r) => r.method !== 'GET' && LOGIN_PATH_RE.test(r.path))
+    .at(-1);
+  if (!last) return null;
+  if (CREDENTIALS_RE.test(last.body) || last.status === 401) return 'refused';
+  return (last.status ?? 0) >= 500 ? 'server_error' : null;
+}
 
 interface Hint {
   match: RegExp;

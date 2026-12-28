@@ -114,7 +114,9 @@ Run the seed twice against an empty local database, if you can, before you check
 ## 4. Test accounts
 
 One account per main role, usually an admin and a normal user. None if the app
-has no login.
+has no login. The administrator is the main account (a person can mark another
+one): the readiness check fails when it is refused. Up to four others are tried
+too, and one that is refused shows as a warning to fix.
 
 Never write a password into the chat, a file or a commit, and never print one.
 Choose for each account:

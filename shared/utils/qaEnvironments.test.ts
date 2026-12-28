@@ -3,6 +3,7 @@ import {
   draftFromQaEnvironment,
   emptyQaAccount,
   emptyQaEnvironment,
+  mainQaAccount,
   matchQaEnvironment,
   parseQaAutoDelay,
   selectableQaEnvironments,
@@ -117,5 +118,22 @@ describe('parseQaAutoDelay', () => {
   });
   it('rejects anything else', () => {
     for (const raw of ['', '-1', '1.5', 'abc', '241']) expect(parseQaAutoDelay(raw)).toBeNull();
+  });
+});
+
+describe('mainQaAccount', () => {
+  const of = (...accounts: Array<string | [string]>) =>
+    mainQaAccount(
+      accounts.map((a) => (typeof a === 'string' ? { label: a } : { label: a[0], main: true })),
+    )?.label;
+
+  it('is the marked one, else an administrator by label, else the first', () => {
+    expect(of('Admin', ['Clerk'])).toBe('Clerk');
+    expect(of('AR Admin', 'Clerk', 'Administrator (super user)')).toBe(
+      'Administrator (super user)',
+    );
+    expect(of('Administrative Assistant', 'Super user')).toBe('Super user');
+    expect(of('Clerk', 'Driver')).toBe('Clerk');
+    expect(of()).toBeUndefined();
   });
 });

@@ -163,4 +163,26 @@ describe('QaEnvironmentsSettings', () => {
       expect(updateQaSettings).toHaveBeenCalledWith('proj', { autoQaDelayMinutes: 20 }),
     );
   });
+
+  it('marks another account as the main one', async () => {
+    const [admin] = savedEnv.accounts;
+    const env = {
+      ...savedEnv,
+      baseUrl: '',
+      purpose: 'finalize',
+      accounts: [admin, { ...admin, id: 'acc_2', label: 'Clerk' }],
+    };
+    listQaEnvironments.mockResolvedValue({ environments: [env] });
+    updateQaEnvironment.mockResolvedValue({ environment: env });
+    render(<QaEnvironmentsSettings projectId="proj" onBack={() => {}} />);
+    const radio = (n: number) => screen.getByLabelText(`Account ${n} is the main account`);
+    await screen.findByTestId('qa-env-finalize');
+    expect(radio(1)).toBeChecked();
+    fireEvent.click(radio(2));
+    expect(radio(1)).not.toBeChecked();
+    fireEvent.click(screen.getByTestId('qa-env-save'));
+    await waitFor(() => expect(updateQaEnvironment).toHaveBeenCalled());
+    const { accounts } = updateQaEnvironment.mock.calls[0]![2];
+    expect(accounts.map((a: { main?: boolean }) => !!a.main)).toEqual([false, true]);
+  });
 });

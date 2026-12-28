@@ -15,6 +15,7 @@ import {
   QA_PLAN_STATUSES,
   QA_RUN_SCOPES,
   QA_RUN_STATUSES,
+  QA_SIGN_IN_RESULTS,
   QA_VERDICTS,
 } from '../qa-schema.js';
 
@@ -197,6 +198,9 @@ export const QaResultComponent = registerComponent(
     missingData: z.string().nullable().openapi({
       description: 'With `missing_test_data`: which records do not exist.',
     }),
+    blockedAccount: z.object({ id: z.string(), label: z.string() }).nullable().openapi({
+      description: 'With `login_refused` or `login_broken`: the test account that was tried.',
+    }),
     screenshotArtifactIds: z.array(z.string()).openapi({
       description:
         "Artifact ids uploaded by the run's session. Ids from any other session are refused (400, code `artifact_not_owned`).",
@@ -315,13 +319,32 @@ export const RecordQaResultRequestSchema = z.object({
   notes: z.string().optional(),
   blockedReason: BlockedReason.optional().openapi({
     description:
-      'Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create.',
+      'Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create. `login_refused`: the app did not accept any account that could do the case. `login_broken`: the login page or its API does not work; stored as `fail` when a login worked before, since the change is then the likely cause.',
   }),
   missingData: z.string().max(QA_MISSING_DATA_MAX).optional().openapi({
     description: 'Required with `missing_test_data`: which records, in what state, for which user.',
   }),
+  accountId: z.string().max(64).optional().openapi({
+    description:
+      'Required with `login_refused` and `login_broken`: a Finalize QA account whose sign-in was reported in this run.',
+  }),
+  allRemaining: z.boolean().optional().openapi({
+    description:
+      'Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included.',
+  }),
   screenshotArtifactIds: z.array(z.string()).optional(),
   findingCardId: z.string().min(1).nullable().optional(),
+});
+
+export const ReportQaSignInRequestSchema = z.object({
+  accountId: z.string().min(1).max(64),
+  result: z.enum(QA_SIGN_IN_RESULTS).openapi({
+    description:
+      '`refused`: the app answered and did not accept the account. `broken`: the login page or its API does not work.',
+  }),
+  message: z.string().max(2000).optional().openapi({
+    description: 'What the page showed, word for word, when it did not work.',
+  }),
 });
 
 export const OverrideQaResultRequestSchema = z.object({
@@ -682,6 +705,32 @@ registerPath({
     200: ok(
       'Stored result and the run, finished when this was the last in-scope case.',
       z.object({ result: QaResultComponent, run: QaRunComponent }),
+    ),
+    400: invalid,
+    404: notFound,
+    409: conflict,
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: `${BASE}/{planId}/runs/{runId}/sign-ins`,
+  tags: TAGS,
+  summary: 'Report whether a test account could sign in during a Finalize QA run',
+  description:
+    'The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed.',
+  request: { params: runParams, body: { content: json(ReportQaSignInRequestSchema) } },
+  responses: {
+    200: ok(
+      'The recorded sign-in.',
+      z.object({
+        signIn: z.object({
+          accountId: z.string(),
+          account: z.string(),
+          result: z.enum(QA_SIGN_IN_RESULTS),
+          detail: z.string(),
+        }),
+      }),
     ),
     400: invalid,
     404: notFound,

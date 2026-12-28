@@ -13,6 +13,7 @@ import type {
   FinalizeQaCaseReport,
   FinalizeQaReport,
 } from './qa-fix-findings.js';
+import { lacksFinalizeQaLogin } from '../../shared/utils/finalizeQa.js';
 import { describeTestDataSource, type QaTestDataSource } from './qa-test-data.js';
 
 export interface QaFixFindings {
@@ -142,8 +143,9 @@ export function composeQaFixBody(f: QaFixFindings): string {
   const lacking = report.cases.filter((c) => c.reasonCode === 'missing_test_data');
   const asked = f.testData ? lacking : [];
   const disputedData = report.cases.filter((c) => c.reasonCode === 'missing_data_disputed');
+  const noLogin = report.cases.filter(lacksFinalizeQaLogin);
   const unverified = by('not_verified').filter(
-    (c) => !lacking.includes(c) && !disputedData.includes(c),
+    (c) => !lacking.includes(c) && !disputedData.includes(c) && !noLogin.includes(c),
   );
   const untested = unverified.filter((c) => c.verdict === null);
   const passed = by('passed', 'withdrawn');
@@ -231,6 +233,10 @@ export function composeQaFixBody(f: QaFixFindings): string {
           lacking,
           true,
         )),
+    ...listed(
+      'Not tested because QA could not sign in with the test accounts. A person has to correct those, so there is nothing here for you to fix:',
+      noLogin,
+    ),
     ...listed(
       'Could not be tested, or failed only once. This is information, not a defect to fix:',
       unverified.filter((c) => c.verdict !== null),

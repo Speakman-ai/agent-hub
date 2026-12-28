@@ -249,6 +249,22 @@ export interface QaRunSeedArgs {
 const NO_ENVIRONMENT_ACCOUNTS =
   "No test accounts are defined for this environment. If the app asks for a login, use one the app shows on its own sign-in page or one given in the environment's notes. Accounts of deployed servers do not work here. If you cannot sign in, mark the cases that need it `blocked` and say so.";
 
+/** How to report sign-ins, and what to do when an account is refused. */
+function signInRules(planId: string, runId: string): string[] {
+  const login = `qa.sh login ${planId} ${runId} --account <accountId>`;
+  const post = `qa.sh result post ${planId} ${runId} --case <caseId> --verdict blocked`;
+  return [
+    'Use the account a case names, or one whose label or notes fit the role it needs. Without either, use the main account.',
+    '',
+    `- **Report every account you try**, once, right after you tried it: \`${login} --result signed_in|refused|broken --message "<word for word what the page showed>"\`. A refused account is reported to the people who look after the accounts, also when you then go on with another one.`,
+    '- **`refused`**: the app answered and did not accept the username or password, whatever words it uses ("user not found", "invalid credentials"). Sign in with another account that can do the same job and go on with the case. Only when none works:',
+    `  \`${post} --blocked-reason login_refused --account <accountId> --actual "<what you saw>" --screenshot <artifactId>\``,
+    '- **`broken`**: the login page does not open, or the sign-in answers with a server error or not at all. The app may still be starting: wait a minute and try again first. If it still does not work, report it and post the case the same way with `--blocked-reason login_broken`. The server decides whether that is a failure of the change.',
+    `- **Nobody can sign in:** when the first login of this run is refused, try the main account and up to two others with different roles. If all are refused, stop. Post one case and add \`--all-remaining\`, which records every other case the same way and ends the run.`,
+    '- A refused login is never a `fail` and never `missing_test_data`.',
+  ];
+}
+
 function buildEnvironmentRunSeed(args: QaRunSeedArgs, headSha: string): string {
   const { project, plan, run, cases } = args;
   const environments = args.environments ?? [];
@@ -274,7 +290,10 @@ function buildEnvironmentRunSeed(args: QaRunSeedArgs, headSha: string): string {
       .join('\n\n'),
     '',
     ...(envBlock ? [envBlock, ''] : []),
-    ...(hasAccounts ? [] : ['### Signing in', '', NO_ENVIRONMENT_ACCOUNTS, '']),
+    '### Signing in',
+    '',
+    ...(hasAccounts ? signInRules(plan.id, run.id) : [NO_ENVIRONMENT_ACCOUNTS]),
+    '',
     ...(args.note?.trim() ? [args.note.trim(), ''] : []),
     '### What to do',
     '',
@@ -284,7 +303,7 @@ function buildEnvironmentRunSeed(args: QaRunSeedArgs, headSha: string): string {
     '3. A case you could not reach or execute is `blocked`, never `pass`.',
     "4. **Missing test data.** When a case needs records that are not there, first try to create them through the app's own screens, if that is a reasonable part of the test. If the test account cannot create them (history, records of other users, results of background jobs), do not improvise and do not record `fail`. Post the case as `blocked` with this reason and name what is missing: which records, in what state, for which user. The agent that wrote the change is then asked to add them:",
     `   \`qa.sh result post ${plan.id} ${run.id} --case <caseId> --verdict blocked --blocked-reason missing_test_data --missing-data "<which records, in what state, for which user>" --actual "<what you saw>" --screenshot <artifactId>\``,
-    '   Use it only for data. A page that should list existing records and does not is a `fail`; a login, tool or environment problem is a plain `blocked`.',
+    `   Use it only for data. A page that should list existing records and does not is a \`fail\`; a tool or environment problem is a plain \`blocked\`${hasAccounts ? ', and a login problem goes as described under "Signing in"' : ', and so is a login problem'}.`,
     '5. Nobody is watching this session, so never wait for a person: no questions, no `agenthub:credential-request` card, no sign-in handoff. The `approval` tool is not needed for anything done inside the environment.',
     '6. For a `fail` or `needs_change`, look at `{"tool":"preview","op":"errors"}` and `{"tool":"preview","op":"network","status":"error"}` and put what matters in `--actual`. It goes back to the agent that wrote the change. No finding cards are filed.',
     '7. The server finishes the run once every case above has a result. Screenshot ids must be artifacts you uploaded in this session; any other id is refused.',

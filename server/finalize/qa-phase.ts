@@ -39,6 +39,7 @@ import { waitForQaRun } from '../qa-environment-runs.js';
 import { launchQaRun, type QaRunLaunchDeps } from '../qa-run-launch.js';
 import { finishQaRunVideos } from '../qa-run-video.js';
 import { isLocalBundledServer } from '../local-mode.js';
+import { qaLoginBlock } from '../qa-logins.js';
 import { qaMissingData } from '../qa-status.js';
 import type {
   FinalizeRunMode,
@@ -861,6 +862,7 @@ export function beginFinalizeQa(
             verdict: r?.verdict ?? null,
             actual: r?.actual ?? '',
             missingData: r ? qaMissingData(r) : null,
+            login: r ? qaLoginBlock(r) : null,
           });
         }
         return limit.signal.aborted && run.stop
@@ -922,6 +924,7 @@ export function beginFinalizeQa(
 function storedCase({
   actual: _actual,
   missingData: _missing,
+  login: _login,
   ...stored
 }: JudgedQaCase): FinalizeQaCaseOutcome {
   return stored;

@@ -16,6 +16,7 @@
  *   | blocked     | none needed      | either          | not_verified              |
  *   | no data     | none needed      | no              | not_verified, ask for it  |
  *   | no data     | none needed      | yes             | not_verified (below)      |
+ *   | no login    | none needed      | either          | not_verified (below)      |
  *   | not reached | none needed      | either          | not_verified              |
  *
  * "fail" is `fail` or `needs_change`. A second attempt that data left by the
@@ -29,11 +30,28 @@
  * Disputed and still missing is left to a person (`missing_data_disputed`), by
  * the rule that makes a disputed failure `upheld`, but does not end the run.
  *
+ * "no login" is `blocked` because no test account could do the case. Whose fault
+ * that is depends on how the app answered (`qa-logins.ts` checks it against the
+ * recorded traffic before a result is stored):
+ *
+ *   | the login                        | worked before | stored as | result              |
+ *   | -------------------------------- | ------------- | --------- | ------------------- |
+ *   | refused the username or password | either        | blocked   | `login_refused`     |
+ *   | server error or broken page      | no            | blocked   | `login_broken`      |
+ *   | server error or broken page      | yes           | fail      | like any other fail |
+ *
+ * A refusal is about the account and never goes to the session agent, also when
+ * the change is what removed the account: the app said no, which is not a crash.
+ * A login that worked before and now crashes is most likely the change, so it
+ * needs a second attempt and then gets a fix turn. Neither `login_*` result does.
+ * On a second attempt a login problem is `blocked` like any other.
+ *
  * A round (`judgeQaRound`) is `failed` with one failed or upheld case, else
  * `not_verified` with one unverified case, else `passed`. A round that failed
  * counts only if its environment outlived it (`judgeQaEnvironment`).
  */
 import { isQaFindingVerdict } from '../qa-findings.js';
+import type { QaLoginBlock } from '../qa-logins.js';
 import type { QaVerdict } from '../types.js';
 import type {
   FinalizeQaCaseOutcome,
@@ -41,7 +59,7 @@ import type {
   FinalizeQaMode,
   FinalizeQaOutcome,
 } from '../../shared/utils/finalizeQa.js';
-import { lacksFinalizeQaTestData } from '../../shared/utils/finalizeQa.js';
+import { lacksFinalizeQaLogin, lacksFinalizeQaTestData } from '../../shared/utils/finalizeQa.js';
 import { upholdsQaDispute, type QaDispute } from './qa-dispute.js';
 
 /** An environment lost to infrastructure is replaced once per round. */
@@ -64,6 +82,8 @@ export interface QaAttempt {
   actual: string;
   /** Set when it is `blocked` because records it needs do not exist. */
   missingData: string | null;
+  /** Set when it is `blocked` because no account could sign in. */
+  login?: QaLoginBlock | null;
 }
 
 export interface QaCaseFacts {
@@ -98,6 +118,8 @@ export interface JudgedQaCase extends FinalizeQaCaseOutcome {
   actual: string;
   /** Which records do not exist, when that is why it is not verified. */
   missingData: string | null;
+  /** Why no account could sign in, when that is why it is not verified. */
+  login?: QaLoginBlock | null;
 }
 
 const DISPUTE_TEXT_CHARS = 600;
@@ -137,6 +159,10 @@ export function judgeQaCase(facts: QaCaseFacts, headSha: string): JudgedQaCase {
     const disputed = isUpheld(facts, headSha, 'missing_data');
     return judged('not_verified', disputed ? 'missing_data_disputed' : 'missing_test_data');
   }
+  if (first.verdict === 'blocked' && first.login) {
+    const { login } = first;
+    return { ...judged('not_verified', login.reason), account: login.account, login };
+  }
   if (first.verdict === 'blocked') return judged('not_verified', 'blocked');
   if (!second?.verdict) return judged('not_verified', 'not_rechecked');
   if (second.verdict === 'pass') return judged('flaky');
@@ -173,6 +199,21 @@ function describeMissingData(cases: readonly JudgedQaCase[], setup: string | nul
   ];
 }
 
+/** Which accounts could not sign in, what the app said, and what that kept QA from. */
+function describeNoLogin(cases: readonly JudgedQaCase[], total: number): string[] {
+  const [first] = cases;
+  if (!first) return [];
+  const accounts = [...new Set(cases.map((c) => c.account).filter(Boolean))];
+  const refused = cases.some((c) => c.reasonCode === 'login_refused');
+  return [
+    `QA could not sign in as ${accounts.map((a) => `"${a}"`).join(', ')}, so ${cases.length} of ${total} cases were not tested.`,
+    oneLine(first.login?.detail ?? '', 300),
+    refused
+      ? "This is about the test account, not the change. An Admin can correct it under the project's Finalize QA test accounts."
+      : 'No account was ever seen signing in to this project, so this may be the environment and not the change.',
+  ].filter(Boolean);
+}
+
 export function judgeQaRound(
   cases: readonly JudgedQaCase[],
   stop: QaStop | null = null,
@@ -186,6 +227,8 @@ export function judgeQaRound(
 
   const noData = cases.filter(lacksFinalizeQaTestData);
   const missing = describeMissingData(noData, dataSetup);
+  const noLogin = cases.filter(lacksFinalizeQaLogin);
+  const login = describeNoLogin(noLogin, total);
   const upheld = by('upheld');
   const bad = by('failed', 'upheld');
   if (bad.length > 0) {
@@ -193,6 +236,7 @@ export function judgeQaRound(
       `${bad.length} of ${total} cases failed: ${titles(bad)}.`,
       upheld.length > 0 &&
         `The agent disputed this, and QA tested it again and upheld it: ${titles(upheld)}.`,
+      ...login,
       ...missing,
     ];
     return {
@@ -211,6 +255,7 @@ export function judgeQaRound(
     const why = blocked.find((c) => c.actual)?.actual;
     const reason = [
       stop?.reason,
+      ...login,
       `${total - open.length} of ${total} cases could be verified.`,
       unconfirmed.length > 0 &&
         `Failed once, and no second attempt confirmed it: ${titles(unconfirmed)}.`,
@@ -224,9 +269,11 @@ export function judgeQaRound(
         stop?.code ??
         (unconfirmed.length > 0
           ? 'failure_unconfirmed'
-          : noData.length > 0
-            ? 'missing_test_data'
-            : 'cases_blocked'),
+          : noLogin.length > 0
+            ? noLogin[0]!.reasonCode
+            : noData.length > 0
+              ? 'missing_test_data'
+              : 'cases_blocked'),
       reason: reason.filter(Boolean).join(' '),
     };
   }

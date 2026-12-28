@@ -21,7 +21,7 @@ let request: supertest.Agent;
 
 function hubRequest(): HubRequest {
   return async (method, path, body) => {
-    let req = request[method.toLowerCase() as 'get' | 'post' | 'put'](path);
+    let req = request[method.toLowerCase() as 'get' | 'post' | 'put' | 'patch'](path);
     if (body && 'json' in body) req = req.send(body.json as object);
     else if (body) req = req.set('content-type', TRANSFER_CONTENT_TYPE).send(body.ndjson);
     const res = await req;

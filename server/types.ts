@@ -2318,6 +2318,8 @@ export interface QaResultRow {
   evidence: string | null;
   /** What test data is missing. Read it with `qaMissingData`. */
   missing_data: string | null;
+  /** Why no account could sign in. Read it with `qaLoginBlock`. */
+  login_block: string | null;
   created_at: string;
   updated_at: string;
 }

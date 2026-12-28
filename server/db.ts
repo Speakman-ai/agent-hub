@@ -114,6 +114,7 @@ import { installStatsCompletionTimestamps } from './stats-completion.js';
 import type { Stmts } from './types.js';
 import { configureDbInstrumentation, instrumentStmts } from './db-instrumentation.js';
 import { reconcileSchema } from './schema-reconcile.js';
+import { QA_LOGIN_SCHEMA } from './qa-login-schema.js';
 import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
 import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-schema.js';
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
@@ -4987,6 +4988,7 @@ function initDb(dataDir: string): void {
   db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
   migrateFinalizeQaEnvironmentsColumns(db);
   db.exec(QA_READINESS_SCHEMA);
+  db.exec(QA_LOGIN_SCHEMA);
   db.exec(QA_SETUP_SCHEMA);
   db.exec(QA_RUN_VIDEO_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment

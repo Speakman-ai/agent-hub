@@ -11,9 +11,12 @@ import {
   View,
 } from 'react-native';
 import {
+  QA_MAIN_ACCOUNT_HINT,
+  QA_MAIN_ACCOUNT_LABEL,
   draftFromQaEnvironment,
   emptyQaAccount,
   emptyQaEnvironment,
+  mainQaAccount,
   parseQaAutoDelay,
   QA_AUTO_DELAY_MAX_MINUTES,
   qaEnvironmentDraftToInput,
@@ -146,6 +149,9 @@ export function QaEnvironmentEditor({
         onChangeText={(notes) => update({ notes })}
       />
       <Text style={styles.label}>Test accounts</Text>
+      {finalize && draft.accounts.length > 1 ? (
+        <Text style={styles.hint}>{QA_MAIN_ACCOUNT_HINT}</Text>
+      ) : null}
       {draft.accounts.map((a, i) => (
         <View key={a.key} style={styles.account} testID="qa-env-account">
           <View style={styles.accountHeader}>
@@ -200,6 +206,23 @@ export function QaEnvironmentEditor({
             value={a.notes}
             onChangeText={(notes) => updateAccount(a.key, { notes })}
           />
+          {finalize && draft.accounts.length > 1 ? (
+            <View style={styles.defaultRow}>
+              <Switch
+                accessibilityLabel={`Account ${i + 1} is the main account`}
+                disabled={saving}
+                value={a === mainQaAccount(draft.accounts)}
+                onValueChange={(on) => {
+                  // There is always one, so it changes by choosing another.
+                  if (!on) return;
+                  update({
+                    accounts: draft.accounts.map((x) => ({ ...x, main: x.key === a.key })),
+                  });
+                }}
+              />
+              <Text style={styles.defaultText}>{QA_MAIN_ACCOUNT_LABEL}</Text>
+            </View>
+          ) : null}
         </View>
       ))}
       <TouchableOpacity

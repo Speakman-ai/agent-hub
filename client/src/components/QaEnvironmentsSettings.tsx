@@ -2,9 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
 import { api, type QaEnvironmentWire } from '../utils/api';
 import {
+  QA_MAIN_ACCOUNT_HINT,
+  QA_MAIN_ACCOUNT_LABEL,
   draftFromQaEnvironment,
   emptyQaAccount,
   emptyQaEnvironment,
+  mainQaAccount,
   parseQaAutoDelay,
   QA_AUTO_DELAY_MAX_MINUTES,
   QA_PASSWORD_MASK,
@@ -25,11 +28,17 @@ function errorText(e: unknown): string {
 function AccountRow({
   account,
   index,
+  main,
+  onMakeMain,
   onChange,
   onRemove,
 }: {
   account: QaAccountDraft;
   index: number;
+  /** Whether it is the one Finalize QA signs in with first. */
+  main: boolean;
+  /** Absent where there is no main account. */
+  onMakeMain?: () => void;
   onChange: (patch: Partial<QaAccountDraft>) => void;
   onRemove: () => void;
 }) {
@@ -80,6 +89,18 @@ function AccountRow({
         value={account.notes}
         onChange={(e) => onChange({ notes: e.target.value })}
       />
+      {onMakeMain && (
+        <label className="inline-flex w-fit items-center gap-2 text-xs text-gray-300 md:col-span-3">
+          <input
+            type="radio"
+            aria-label={`Account ${index + 1} is the main account`}
+            checked={main}
+            onChange={onMakeMain}
+            className="h-3.5 w-3.5 accent-blue-500"
+          />
+          {QA_MAIN_ACCOUNT_LABEL}
+        </label>
+      )}
     </div>
   );
 }
@@ -194,11 +215,23 @@ export function QaEnvironmentEditor({
         </label>
         <div className="flex flex-col gap-2">
           <div className="text-xs text-gray-400">Test accounts</div>
+          {finalize && draft.accounts.length > 1 && (
+            <p className="text-xs text-gray-500">{QA_MAIN_ACCOUNT_HINT}</p>
+          )}
           {draft.accounts.map((a, i) => (
             <AccountRow
               key={a.key}
               account={a}
               index={i}
+              main={a === mainQaAccount(draft.accounts)}
+              onMakeMain={
+                finalize && draft.accounts.length > 1
+                  ? () =>
+                      update({
+                        accounts: draft.accounts.map((x) => ({ ...x, main: x.key === a.key })),
+                      })
+                  : undefined
+              }
               onChange={(patch) => updateAccount(a.key, patch)}
               onRemove={() => update({ accounts: draft.accounts.filter((x) => x.key !== a.key) })}
             />

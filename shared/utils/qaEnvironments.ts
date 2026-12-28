@@ -11,6 +11,8 @@ export interface QaEnvironmentAccountWire {
   password: string;
   hasPassword: boolean;
   notes: string;
+  /** Marked as the account Finalize QA signs in with first. */
+  main?: boolean;
 }
 
 export interface QaEnvironmentWire {
@@ -41,6 +43,7 @@ export interface QaEnvironmentInput {
     username: string;
     password?: string;
     notes: string;
+    main?: boolean;
   }>;
 }
 
@@ -74,7 +77,30 @@ export interface QaAccountDraft {
   /** The mask while the saved password is untouched, else what the user typed. */
   password: string;
   notes: string;
+  main?: boolean;
 }
+
+const ADMIN_LABEL_RE =
+  /^(?:the |qa[ -]?)?(?:(?:super|system|site) ?-?)?(?:admin(?:istrator)?|owner|root|super ?-?user)\b/i;
+
+/**
+ * The account Finalize QA relies on most: the one a person marked, else the first
+ * whose label reads as an administrator, else the first. Null without accounts.
+ */
+export function mainQaAccount<T extends { label: string; main?: boolean }>(
+  accounts: readonly T[],
+): T | null {
+  return (
+    accounts.find((a) => a.main) ??
+    accounts.find((a) => ADMIN_LABEL_RE.test(a.label.trim())) ??
+    accounts[0] ??
+    null
+  );
+}
+
+export const QA_MAIN_ACCOUNT_LABEL = 'Main account';
+export const QA_MAIN_ACCOUNT_HINT =
+  'Finalize QA signs in with the main account first, and cannot test the project when it is refused. Choose the one that may do the most.';
 
 export interface QaEnvironmentDraft {
   id?: string;
@@ -115,6 +141,7 @@ export function draftFromQaEnvironment(env: QaEnvironmentWire): QaEnvironmentDra
       username: a.username,
       password: a.hasPassword ? QA_PASSWORD_MASK : '',
       notes: a.notes,
+      main: !!a.main,
     })),
   };
 }
@@ -159,6 +186,7 @@ export function qaEnvironmentDraftToInput(d: QaEnvironmentDraft): QaEnvironmentI
         username: a.username.trim(),
         ...(a.password === QA_PASSWORD_MASK ? {} : { password: a.password }),
         notes: a.notes.trim(),
+        ...(a.main ? { main: true } : {}),
       })),
   };
 }

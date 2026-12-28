@@ -369,9 +369,13 @@ function noticesOf(input: QaSetupViewInput, next: QaNextStep): QaSetupNotice[] {
     notices.push({
       key: 'out_of_date',
       tone: 'warn',
-      text: known
-        ? `This result is out of date: "${QA_PRODUCTION_DATA_SWITCH}" was turned ${said ? 'on' : 'off'} since.`
-        : 'This result is out of date: the environment, the seed, the test accounts or a setting changed since.',
+      text: readiness.brokenLogins?.length
+        ? `This result is out of date: a QA run could not sign in as ${readiness.brokenLogins
+            .map((b) => `"${b.label}"`)
+            .join(', ')} since. ${readiness.brokenLogins[0]!.detail}`.trim()
+        : known
+          ? `This result is out of date: "${QA_PRODUCTION_DATA_SWITCH}" was turned ${said ? 'on' : 'off'} since.`
+          : 'This result is out of date: the environment, the seed, the test accounts or a setting changed since.',
       actions: [],
     });
   }
@@ -433,7 +437,9 @@ export function qaSetupView(input: QaSetupViewInput): QaSetupView {
     next,
     notices: noticesOf(input, next),
     failed: (result?.checks ?? []).filter(
-      (c) => c.status === 'failed' && !(failure?.check === c.id && named === failure.message),
+      (c) =>
+        c.status === 'warning' ||
+        (c.status === 'failed' && !(failure?.check === c.id && named === failure.message)),
     ),
     gaps: config.gaps
       .filter((gap) => gap.message !== named)

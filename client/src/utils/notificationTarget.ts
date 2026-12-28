@@ -100,11 +100,13 @@ export function notificationTarget(n: InboxNotification): NotificationTarget | n
       return { kind: 'route', route: { view: `settings:${RUNNING_ENVIRONMENTS_TAB}` } };
     case 'qa_attention':
       if (!projectId) return null;
-      // A turn-on after setup is about the Finalize settings, not a plan.
+      // These are about the Finalize settings, with the test accounts, not a plan.
       return {
         kind: 'route',
         route: {
-          view: data.type === 'qa_turn_on_result' ? `runners:${projectId}` : `qa:${projectId}`,
+          view: ['qa_turn_on_result', 'qa_health'].includes(String(data.type))
+            ? `runners:${projectId}`
+            : `qa:${projectId}`,
         },
       };
     default:

@@ -1870,7 +1870,7 @@ components:
                   reasonCode:
                     type: string
                     nullable: true
-                    description: "Why the case is `not_verified`: `blocked`, `missing_test_data`, `missing_data_disputed`, `not_tested`, `recheck_blocked` or `not_rechecked`. `null` for any other result."
+                    description: "Why the case is `not_verified`: `blocked`, `missing_test_data`, `missing_data_disputed`, `login_refused`, `login_broken`, `not_tested`, `recheck_blocked` or `not_rechecked`. `null` for any other result."
                   dispute:
                     type: object
                     nullable: true
@@ -1901,6 +1901,24 @@ components:
                     type: string
                     nullable: true
                     description: Which records do not exist, when that is why the case is `blocked`; `null` otherwise.
+                  login:
+                    type: object
+                    nullable: true
+                    properties:
+                      reason:
+                        type: string
+                      accountId:
+                        type: string
+                      account:
+                        type: string
+                      detail:
+                        type: string
+                    required:
+                      - reason
+                      - accountId
+                      - account
+                      - detail
+                    description: The test account that could not sign in and what the app said, when that is why the case is `blocked`.
                   notes:
                     type: string
                   evidence:
@@ -1956,6 +1974,24 @@ components:
                           type: string
                           nullable: true
                           description: Which records do not exist, when that is why the case is `blocked`; `null` otherwise.
+                        login:
+                          type: object
+                          nullable: true
+                          properties:
+                            reason:
+                              type: string
+                            accountId:
+                              type: string
+                            account:
+                              type: string
+                            detail:
+                              type: string
+                          required:
+                            - reason
+                            - accountId
+                            - account
+                            - detail
+                          description: The test account that could not sign in and what the app said, when that is why the case is `blocked`.
                         notes:
                           type: string
                         evidence:
@@ -19659,6 +19695,9 @@ components:
           type: boolean
         notes:
           type: string
+        main:
+          type: boolean
+          description: Marked by a person as the main account. With none marked, QA uses an administrator by label, else the first account.
       required:
         - id
         - label
@@ -19666,6 +19705,7 @@ components:
         - password
         - hasPassword
         - notes
+        - main
       description: A test account. The password is never returned.
     QaEnvironment:
       type: object
@@ -19774,6 +19814,7 @@ components:
                   - boot
                   - seed
                   - sign_in
+                  - other_accounts
                   - screens
                   - data
               status:
@@ -19781,14 +19822,16 @@ components:
                 enum:
                   - passed
                   - failed
+                  - warning
                   - skipped
                   - not_checked
+                description: "`warning`: something to fix that does not keep QA from testing the project, such as a test account other than the main one that is refused."
               detail:
                 type: string
               nextStep:
                 type: string
                 nullable: true
-                description: Set for a failed check.
+                description: Set for a failed check or a warning.
               blocker:
                 type: string
                 enum:
@@ -19802,7 +19845,7 @@ components:
               - status
               - detail
               - nextStep
-          description: All five checks in order, once finished. Empty before.
+          description: All checks in order, once finished. Empty before.
         screens:
           type: array
           items:
@@ -19888,7 +19931,26 @@ components:
             - null
         outOfDate:
           type: boolean
-          description: The environment, seed, test accounts or data setting changed since the result. A new commit alone does not count.
+          description: The environment, seed, test accounts or data setting changed since the result, or a QA run found a test account refused since. A new commit alone does not count.
+        brokenLogins:
+          type: array
+          items:
+            type: object
+            properties:
+              accountId:
+                type: string
+              label:
+                type: string
+              detail:
+                type: string
+              at:
+                type: number
+            required:
+              - accountId
+              - label
+              - detail
+              - at
+          description: Test accounts refused after the result, that have not signed in or been changed since.
         result:
           allOf:
             - $ref: "#/components/schemas/QaReadinessCheck"
@@ -19917,6 +19979,7 @@ components:
                 - boot
                 - seed
                 - sign_in
+                - other_accounts
                 - screens
                 - data
                 - null
@@ -20851,12 +20914,26 @@ components:
           nullable: true
           enum:
             - missing_test_data
+            - login_refused
+            - login_broken
             - null
           description: Set when the case is `blocked` for a reason Finalize can act on.
         missingData:
           type: string
           nullable: true
           description: "With `missing_test_data`: which records do not exist."
+        blockedAccount:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            label:
+              type: string
+          required:
+            - id
+            - label
+          description: "With `login_refused` or `login_broken`: the test account that was tried."
         screenshotArtifactIds:
           type: array
           items:
@@ -20917,6 +20994,7 @@ components:
         - notes
         - blockedReason
         - missingData
+        - blockedAccount
         - screenshotArtifactIds
         - screenshots
         - findingCardId
@@ -73125,6 +73203,9 @@ paths:
                       notes:
                         type: string
                         maxLength: 2000
+                      main:
+                        type: boolean
+                        description: The account Finalize QA signs in with first. Marking one clears the others; omit to keep what is stored.
                     required:
                       - label
                   maxItems: 50
@@ -73307,6 +73388,9 @@ paths:
                       notes:
                         type: string
                         maxLength: 2000
+                      main:
+                        type: boolean
+                        description: The account Finalize QA signs in with first. Marking one clears the others; omit to keep what is stored.
                     required:
                       - label
                   maxItems: 50
@@ -76387,11 +76471,20 @@ paths:
                   type: string
                   enum:
                     - missing_test_data
-                  description: "Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create."
+                    - login_refused
+                    - login_broken
+                  description: "Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create. `login_refused`: the app did not accept any account that could do the case. `login_broken`: the login page or its API does not work; stored as `fail` when a login worked before, since the change is then the likely cause."
                 missingData:
                   type: string
                   maxLength: 2000
                   description: "Required with `missing_test_data`: which records, in what state, for which user."
+                accountId:
+                  type: string
+                  maxLength: 64
+                  description: "Required with `login_refused` and `login_broken`: a Finalize QA account whose sign-in was reported in this run."
+                allRemaining:
+                  type: boolean
+                  description: "Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included."
                 screenshotArtifactIds:
                   type: array
                   items:
@@ -76418,6 +76511,99 @@ paths:
                 required:
                   - result
                   - run
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
+        "404":
+          description: Project, plan, case, or run not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
+        "409":
+          description: Refused by the plan or run lifecycle (see `code`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
+  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/sign-ins:
+    post:
+      tags: *a15
+      summary: Report whether a test account could sign in during a Finalize QA run
+      description: "The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: planId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accountId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                result:
+                  type: string
+                  enum:
+                    - signed_in
+                    - refused
+                    - broken
+                  description: "`refused`: the app answered and did not accept the account. `broken`: the login page or its API does not work."
+                message:
+                  type: string
+                  maxLength: 2000
+                  description: What the page showed, word for word, when it did not work.
+              required:
+                - accountId
+                - result
+      responses:
+        "200":
+          description: The recorded sign-in.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  signIn:
+                    type: object
+                    properties:
+                      accountId:
+                        type: string
+                      account:
+                        type: string
+                      result:
+                        type: string
+                        enum:
+                          - signed_in
+                          - refused
+                          - broken
+                      detail:
+                        type: string
+                    required:
+                      - accountId
+                      - account
+                      - result
+                      - detail
+                required:
+                  - signIn
         "400":
           description: Validation failed.
           content:

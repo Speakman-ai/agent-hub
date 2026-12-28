@@ -1,7 +1,8 @@
 /**
  * What the QA agent is asked during a readiness check, and how it answers.
  *
- * The check is a hidden QA plan of two cases: signing in, and the main screens.
+ * The check is a hidden QA plan: signing in with the main test account, the main
+ * screens, and with more accounts, signing in with a few of the others.
  * The answer to each is a JSON object in the result's `notes`, validated when it
  * is posted, so an unusable one goes straight back to the agent. The agent only
  * reports what it sees; `qa-readiness-judge.ts` decides what that comes to.
@@ -14,16 +15,58 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { getDb, getStmts, withDbHandle, type DbHandle } from './db.js';
 import type { FeatureEntry } from './feature-map.js';
+import { mainQaAccount } from '../shared/utils/qaEnvironments.js';
 import { previewBrowserSessionId, resolvePreviewDriveOrigin } from './preview/preview-react.js';
 import { resolveSessionPreviewTarget } from './qa-run-preview-target.js';
 import { collectSignInEvidence, type SignInEvidence } from './qa-sign-in-diagnosis.js';
+import { QA_SIGN_IN_RESULTS } from './qa-schema.js';
 import { approveQaPlan } from './qa-status.js';
+import type { QaEnvironmentAccountView } from './qa-environments.js';
 import type { QaCaseRow, QaPlanRow, QaRunRow } from './types.js';
 
 export const QA_READINESS_MAX_SCREENS = 6;
 
 /** Stored in `qa_cases.covers`. */
-export type QaReadinessCase = 'sign_in' | 'main_screens';
+export type QaReadinessCase = 'sign_in' | 'main_screens' | 'other_accounts';
+
+type Account = Pick<QaEnvironmentAccountView, 'id' | 'label' | 'username' | 'hasPassword'>;
+
+/** The accounts a check signs in with: the main one, and some of the others. */
+export interface ReadinessAccounts {
+  main: Account | null;
+  others: Account[];
+}
+
+export const QA_READINESS_MAX_OTHER_ACCOUNTS = 4;
+
+const words = (label: string) => label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * The main account and up to four others. Those that were refused last time come
+ * first, so that a repaired one is noticed. The rest is chosen by label, which
+ * usually names the role: each next one shares the fewest words with those before.
+ */
+export function pickReadinessAccounts(
+  accounts: readonly QaEnvironmentAccountView[],
+  refusedIds: readonly string[] = [],
+): ReadinessAccounts {
+  const main = mainQaAccount(accounts);
+  const left = accounts.filter((a) => a !== main && a.hasPassword);
+  const others = left.filter((a) => refusedIds.includes(a.id));
+  const seen = new Set([main, ...others].flatMap((a) => (a ? words(a.label) : [])));
+  const known = (a: Account) => {
+    const own = words(a.label);
+    return own.filter((w) => seen.has(w)).length / Math.max(1, own.length);
+  };
+  const rest = left.filter((a) => !others.includes(a));
+  while (rest.length > 0 && others.length < QA_READINESS_MAX_OTHER_ACCOUNTS) {
+    const next = rest.reduce((best, a) => (known(a) < known(best) ? a : best));
+    rest.splice(rest.indexOf(next), 1);
+    others.push(next);
+    for (const w of words(next.label)) seen.add(w);
+  }
+  return { main, others: others.slice(0, QA_READINESS_MAX_OTHER_ACCOUNTS) };
+}
 
 const text = (max: number) => z.string().trim().max(max);
 
@@ -33,6 +76,19 @@ export const SignInAnswerSchema = z.object({
   message: text(2_000).optional(),
 });
 export type SignInAnswer = z.infer<typeof SignInAnswerSchema>;
+
+export const OtherAccountsAnswerSchema = z.object({
+  accounts: z
+    .array(
+      z.object({
+        id: text(64).min(1),
+        result: z.enum(QA_SIGN_IN_RESULTS),
+        message: text(2_000).optional(),
+      }),
+    )
+    .max(QA_READINESS_MAX_OTHER_ACCOUNTS),
+});
+export type OtherAccountsAnswer = z.infer<typeof OtherAccountsAnswerSchema>;
 
 export const ScreensAnswerSchema = z.object({
   screens: z
@@ -66,7 +122,9 @@ export function mainScreenCandidates(features: readonly FeatureEntry[]): Feature
 interface OpenCheck {
   /** Routes the screens must come from. Null: the app's own navigation. */
   routes: ReadonlySet<string> | null;
-  evidence: Promise<SignInEvidence | null> | null;
+  accounts: ReadinessAccounts;
+  /** What the browser had recorded when each case was answered. */
+  evidence: Map<string, Promise<SignInEvidence | null>>;
 }
 
 /** Checks going on in this process, by plan id. */
@@ -76,9 +134,12 @@ export function closeReadinessPlan(planId: string): void {
   open.delete(planId);
 }
 
-/** What the browser had recorded when the agent last answered. */
-export async function readinessEvidence(planId: string): Promise<SignInEvidence | null> {
-  return (await open.get(planId)?.evidence) ?? null;
+/** What the browser had recorded when the agent answered the case, or the one before it. */
+export async function readinessEvidence(
+  planId: string,
+  forCase: QaReadinessCase,
+): Promise<SignInEvidence | null> {
+  return (await open.get(planId)?.evidence.get(forCase)) ?? null;
 }
 
 function parseNotes<T extends z.ZodTypeAny>(
@@ -102,6 +163,33 @@ export function readSignInAnswer(notes: string | null | undefined): SignInAnswer
   return parsed.ok ? parsed.value : null;
 }
 
+export function readOtherAccountsAnswer(
+  notes: string | null | undefined,
+): OtherAccountsAnswer | null {
+  const parsed = parseNotes(OtherAccountsAnswerSchema, notes);
+  return parsed.ok ? parsed.value : null;
+}
+
+function otherAccountsProblem(
+  notes: string | undefined,
+  asked: readonly Account[],
+  blocked: boolean,
+) {
+  const answer = parseNotes(OtherAccountsAnswerSchema, notes);
+  if (!answer.ok) return answer.problem;
+  const { accounts } = answer.value;
+  if (accounts.length === 0 && blocked) return null;
+  const listed = new Set(accounts.map((a) => a.id));
+  const left = asked.filter((a) => !listed.has(a.id));
+  if (left.length > 0 || listed.size !== accounts.length || listed.size > asked.length) {
+    return `--notes accounts: list each of these once: ${asked.map((a) => a.id).join(', ')}`;
+  }
+  const silent = accounts.find((a) => a.result !== 'signed_in' && !a.message);
+  return silent
+    ? `--notes accounts: say in "message" word for word what the page showed for ${silent.id}`
+    : null;
+}
+
 export function readScreensAnswer(notes: string | null | undefined): ScreensAnswer | null {
   const parsed = parseNotes(ScreensAnswerSchema, notes);
   return parsed.ok ? parsed.value : null;
@@ -118,9 +206,18 @@ export function readinessAnswerProblem(
   if (qaCase.covers === 'sign_in') {
     const answer = parseNotes(SignInAnswerSchema, body.notes);
     if (!answer.ok) return answer.problem;
-    return answer.value.login === 'failed' && !answer.value.message
-      ? '--notes message: say word for word what the page showed when signing in failed'
+    const { login, account, message } = answer.value;
+    if (login === 'failed' && !message) {
+      return '--notes message: say word for word what the page showed when signing in failed';
+    }
+    const main = open.get(qaCase.plan_id)?.accounts.main;
+    return main && (login === 'signed_in' || login === 'failed') && account !== main.id
+      ? `--notes account: this case is about ${main.id} ("${main.label}") only`
       : null;
+  }
+  if (qaCase.covers === 'other_accounts') {
+    const asked = open.get(qaCase.plan_id)?.accounts.others ?? [];
+    return otherAccountsProblem(body.notes, asked, body.verdict === 'blocked');
   }
   const answer = parseNotes(ScreensAnswerSchema, body.notes);
   if (!answer.ok) return answer.problem;
@@ -158,10 +255,14 @@ export function readinessAnswerProblem(
  * Read what the browser recorded, right after the agent posted a result and
  * before the run can end. Starts at once and never throws.
  */
-export function noteReadinessAnswer(run: Pick<QaRunRow, 'plan_id' | 'session_id'>): void {
+export function noteReadinessAnswer(
+  run: Pick<QaRunRow, 'plan_id' | 'session_id'>,
+  qaCase: Pick<QaCaseRow, 'covers'>,
+): void {
   const check = open.get(run.plan_id);
   if (!check || !run.session_id) return;
-  const earlier = check.evidence;
+  const forCase = qaCase.covers ?? '';
+  const earlier = check.evidence.get(forCase) ?? check.evidence.get('sign_in') ?? null;
   try {
     const target = resolveSessionPreviewTarget({
       stmts: getStmts(),
@@ -172,21 +273,49 @@ export function noteReadinessAnswer(run: Pick<QaRunRow, 'plan_id' | 'session_id'
     if (!pin.ok) return;
     const now = collectSignInEvidence(previewBrowserSessionId(run.session_id), pin.origin);
     // The browser may already be closing; what was read before still holds.
-    check.evidence = now.then((found) => found ?? earlier);
+    check.evidence.set(
+      forCase,
+      now.then((found) => found ?? earlier),
+    );
   } catch (err) {
     console.warn(`[qa-readiness] reading the browser of plan ${run.plan_id} failed:`, err);
   }
 }
 
-const SIGN_IN_STEPS = `1. Open \`/\`. See whether the app shows its content or asks for a login.
-2. If it asks for one, sign in with an account listed under Environments, or with one the app itself shows on its sign-in page.
+const RETRY_STEP =
+  'If the login page or the sign-in answers with a server error, or does not answer, the app may still be starting: wait a minute and try again, up to three times.';
+
+const signInSteps = (
+  main: Account | null,
+) => `1. Open \`/\`. See whether the app shows its content or asks for a login.
+2. If it asks for one, sign in with ${
+  main
+    ? `the main account, **${main.label}** (\`${main.id}\`), and no other. When the app refuses it, do not try another one here: that is the answer.`
+    : 'an account the app itself shows on its sign-in page.'
+} ${RETRY_STEP}
 3. After signing in, open another page of the app and reload it. You are signed in only if the app still knows you.
 
 Answer in \`--notes\` with one JSON object:
-\`{"login":"signed_in","account":"<label>","message":""}\`
+\`{"login":"signed_in","account":"${main ? main.id : '<label>'}","message":""}\`
 
 - \`login\` is \`not_needed\` when the app has no login, \`signed_in\` when step 3 worked, \`no_account\` when a login is needed and there is no account to use, and \`failed\` for anything else, including when the page does not open at all or you land back on the login page.
 - \`message\`: for \`failed\`, word for word what the page showed.`;
+
+const otherAccountsSteps = (
+  others: readonly Account[],
+) => `Find out whether these accounts can sign in. Only that: do not open or judge any screens with them.
+
+${others.map((a) => `- **${a.label}**: \`${a.id}\``).join('\n')}
+
+For each one: sign out (or open the login page), sign in, and see whether the app lets you in. Then go on to the next. ${RETRY_STEP}
+
+Answer in \`--notes\` with one JSON object, one entry per account:
+\`{"accounts":[{"id":"${others[0]!.id}","result":"signed_in","message":""}]}\`
+
+- \`result\` is \`signed_in\`, \`refused\` when the app did not accept the username or password, or \`broken\` when the login itself does not work.
+- \`message\`: unless it signed in, word for word what the page showed.
+
+If the app has no login, or it is broken, post \`blocked\` with \`{"accounts":[]}\`.`;
 
 const screensAnswer = `Open each screen, wait until it has loaded, and take one screenshot of it. Do not create any records: the question is what is there already.
 
@@ -199,7 +328,7 @@ Answer in \`--notes\` with one JSON object, one entry per screen:
 - \`missing\`: for a screen without data, the records it needs, as a short noun ("orders"). For one that did not load, what it showed instead.
 - \`screenshot\`: the artifact id. Pass every id with its own \`--screenshot\` too.
 
-If you could not sign in, still report the screens you can reach. If there are none, post \`blocked\` with \`{"screens":[]}\`.`;
+If you could not sign in, still report the screens you can reach without it. If there are none, post \`blocked\` with \`{"screens":[]}\`.`;
 
 function screenSteps(candidates: readonly FeatureEntry[]): string {
   const listed = candidates.map((f) => `- ${f.name}: \`${f.route}\``).join('\n');
@@ -217,17 +346,28 @@ export const READINESS_SEED_NOTE = `### This is a readiness check
 
 Nobody changed anything here. The question is whether this project can be tested at all: does the app let you in, and does it have data to look at. So:
 
-- Answer both cases in the JSON format each one describes, in \`--notes\`. A result without it is refused, and the error says what is wrong.
+- Answer every case in the JSON format each one describes, in \`--notes\`. A result without it is refused, and the error says what is wrong.
 - The verdict is \`pass\` when everything in the case is fine and \`fail\` when anything is not. Report what you see either way; a \`fail\` is a useful answer.
 - Post the sign-in result before you start on the screens.
+- The section "Signing in" does not apply: do not call \`qa.sh login\`. Report sign-ins in \`--notes\`, as each case says.
 - "Missing test data" under "What to do" does not apply: do not create records, and do not post \`missing_test_data\`. A screen without data is what this check looks for, so report it as \`"hasData":false\`.`;
 
 /** Create the check's hidden, server-approved plan. */
 export function createReadinessPlan(
   org: DbHandle,
-  args: { projectId: string; startedBy: string | null; candidates: readonly FeatureEntry[] },
+  args: {
+    projectId: string;
+    startedBy: string | null;
+    candidates: readonly FeatureEntry[];
+    accounts: ReadinessAccounts;
+  },
 ): { plan: QaPlanRow; cases: Record<QaReadinessCase, string> } {
-  const cases = { sign_in: randomUUID(), main_screens: randomUUID() };
+  const { main, others } = args.accounts;
+  const cases = {
+    sign_in: randomUUID(),
+    main_screens: randomUUID(),
+    other_accounts: randomUUID(),
+  };
   const plan = withDbHandle(org, () =>
     getDb().transaction(() => {
       const s = getStmts();
@@ -254,7 +394,7 @@ export function createReadinessPlan(
         'sign_in',
         0,
         'Sign in',
-        SIGN_IN_STEPS,
+        signInSteps(main),
         'The app has no login, or a test account stays signed in.',
       );
       add(
@@ -264,12 +404,23 @@ export function createReadinessPlan(
         screenSteps(args.candidates),
         'Every main screen loads and shows records.',
       );
+      // Last, because it ends the main account's session.
+      if (others.length > 0) {
+        add(
+          'other_accounts',
+          2,
+          'Other test accounts sign in',
+          otherAccountsSteps(others),
+          'Each of the accounts signs in.',
+        );
+      }
       return approveQaPlan(id, null, { byServer: true });
     })(),
   );
   open.set(plan.id, {
     routes: args.candidates.length ? new Set(args.candidates.map((f) => f.route!)) : null,
-    evidence: null,
+    accounts: args.accounts,
+    evidence: new Map(),
   });
   return { plan, cases };
 }

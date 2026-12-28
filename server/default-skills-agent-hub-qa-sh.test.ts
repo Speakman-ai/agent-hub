@@ -170,6 +170,16 @@ describe('qa.sh argument validation', () => {
       /invalid screenshot/,
     ],
     [['plan', 'get', '../x'], /invalid planId/],
+    [['login', 'p1', 'r1', '--result', 'refused'], /invalid --account/],
+    [['login', 'p1', 'r1', '--account', 'acc_1', '--result', 'no'], /--result must be/],
+    [
+      'result post p1 r1 --case c1 --verdict blocked --blocked-reason login_refused'.split(' '),
+      /invalid --account/,
+    ],
+    [
+      'result post p1 r1 --case c1 --verdict blocked --all-remaining'.split(' '),
+      /need --blocked-reason login_refused/,
+    ],
   ])('rejects %j', (args, message) => {
     const r = runSync(args);
     expect(r.status).toBe(2);
@@ -180,6 +190,30 @@ describe('qa.sh argument validation', () => {
     const r = runSync(['plan', 'list'], { PROJECT_ID: '' });
     expect(r.status).toBe(2);
     expect(r.stderr).toMatch(/PROJECT_ID/);
+  });
+});
+
+describe('qa.sh sign-ins', () => {
+  it('reports an account', async () => {
+    const message = 'User "x" not found';
+    const args = 'login p1 r1 --account acc_1 --result refused --message'.split(' ');
+    expect(await capture([...args, message])).toEqual({
+      method: 'POST',
+      url: `${PLANS}/p1/runs/r1/sign-ins`,
+      body: { accountId: 'acc_1', result: 'refused', message },
+    });
+  });
+
+  it('records every remaining case as blocked by the login', async () => {
+    const args =
+      'result post p1 r1 --case c1 --all-remaining --verdict blocked --blocked-reason login_refused --account acc_1';
+    expect((await capture(args.split(' '))).body).toEqual({
+      caseId: 'c1',
+      verdict: 'blocked',
+      blockedReason: 'login_refused',
+      accountId: 'acc_1',
+      allRemaining: true,
+    });
   });
 });
 

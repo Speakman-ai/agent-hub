@@ -34,6 +34,7 @@
  */
 import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 import { QA_ATTENTION_EVENT } from './qa-attention-event.js';
+import { QA_HEALTH_EVENT } from './qa-health-event.js';
 import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -896,6 +897,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       };
     }
 
+    case QA_HEALTH_EVENT:
     case QA_TURN_ON_EVENT: {
       const projectId = str(data.projectId);
       const title = str(data.title);
@@ -910,10 +912,12 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         deviceScope: 'recipients',
         title,
         body: str(data.message) ?? '',
-        data: { projectId, type: QA_TURN_ON_EVENT },
+        data: { projectId, type: data.type, page: 'finalize_settings' },
         projectId,
         sourceKey,
         recipients: notify.length ? { kind: 'users', userIds: notify } : { kind: 'project' },
+        // Sent again until it is in the inbox, so a push must not go first.
+        ...(data.type === QA_HEALTH_EVENT ? { pushAfterInbox: true } : {}),
       };
     }
 

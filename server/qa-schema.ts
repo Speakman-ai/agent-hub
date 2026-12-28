@@ -54,6 +54,8 @@
  * `overridden_at` say who changed it; all three are NULL when not overridden.
  * `missing_data` is set when a Finalize case is `blocked` only because records it
  * needs do not exist, and says which. NULL for every other result.
+ * `login_block` is set when it is `blocked` because no test account could sign in:
+ * JSON {reason, accountId, account, detail}. Read it with `qaLoginBlock`.
  * `evidence` is what the browser recorded while the case ran, captured by the
  * server (qa-case-evidence.ts); NULL when nothing was recorded.
  *
@@ -121,8 +123,13 @@ export const QA_RUN_SCOPES = ['full', 'failed_only'] as const;
 export const QA_RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'cancelled'] as const;
 export const QA_VERDICTS = ['pass', 'fail', 'needs_change', 'blocked'] as const;
 /** Why a case is `blocked`, when it is something Finalize can act on. */
-export const QA_BLOCKED_REASONS = ['missing_test_data'] as const;
+export const QA_BLOCKED_REASONS = ['missing_test_data', 'login_refused', 'login_broken'] as const;
 export type QaBlockedReason = (typeof QA_BLOCKED_REASONS)[number];
+/** The reasons that name a test account. */
+export type QaLoginBlockReason = Exclude<QaBlockedReason, 'missing_test_data'>;
+/** What the QA agent reports about signing in with one account (qa-logins.ts). */
+export const QA_SIGN_IN_RESULTS = ['signed_in', 'refused', 'broken'] as const;
+export type QaSignInResult = (typeof QA_SIGN_IN_RESULTS)[number];
 /** Limit of the description of what is missing. */
 export const QA_MISSING_DATA_MAX = 2000;
 export const QA_AUTO_RERUN_TRIGGERS = ['deployment', 'merge', 'fixes_merged'] as const;
@@ -161,6 +168,7 @@ export const QA_RESULT_ADDED_COLUMNS = [
   'overridden_at TEXT',
   'evidence TEXT CHECK (evidence IS NULL OR json_valid(evidence))',
   'missing_data TEXT',
+  'login_block TEXT CHECK (login_block IS NULL OR json_valid(login_block))',
 ];
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
@@ -254,6 +262,7 @@ export const QA_SCHEMA = `
     overridden_at           TEXT,
     evidence                TEXT CHECK (evidence IS NULL OR json_valid(evidence)),
     missing_data            TEXT,
+    login_block             TEXT CHECK (login_block IS NULL OR json_valid(login_block)),
     created_at              TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at              TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (run_id, case_id)

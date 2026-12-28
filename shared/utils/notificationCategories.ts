@@ -157,9 +157,9 @@ export const NOTIFICATION_SECTIONS = [
       },
       {
         id: 'qa_attention',
-        label: 'QA plan needs you',
+        label: 'QA needs you',
         description:
-          'Fixes for a QA plan landed and it needs a manual rerun, or its auto-rerun stopped',
+          'QA before push cannot sign in or stopped giving results, or a QA plan needs a manual rerun',
         defaults: QUIET,
       },
     ],

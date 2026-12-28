@@ -7,6 +7,7 @@ import type { DbHandle } from '../db.js';
 import { parseQaCaseEvidence, type QaCaseEvidence } from '../qa-case-evidence.js';
 import { loadQaProjectPasswords, redactQaSecrets } from '../qa-environments.js';
 import { parseQaArtifactIds, type QaScreenshot } from '../qa-results.js';
+import { qaLoginBlock, type QaLoginBlock } from '../qa-logins.js';
 import { qaMissingData, qaRunCaseIds } from '../qa-status.js';
 import {
   parseFinalizeQaOutcome,
@@ -26,6 +27,8 @@ export interface FinalizeQaAttemptReport {
   actual: string;
   /** Which records do not exist, when that is why the case is `blocked`. */
   missingData: string | null;
+  /** Which account could not sign in, when that is why the case is `blocked`. */
+  login?: QaLoginBlock | null;
   notes: string;
   /** Null when the browser was not recorded while the case ran. */
   evidence: QaCaseEvidence | null;
@@ -124,6 +127,7 @@ function attemptReport(
     verdict: r?.verdict ?? null,
     actual: r?.actual ?? '',
     missingData: r ? qaMissingData(r) : null,
+    login: r ? qaLoginBlock(r) : null,
     notes: r?.notes ?? '',
     evidence: parseQaCaseEvidence(r?.evidence),
     screenshots: r ? screenshotsOf(org, qaRun, r.screenshot_artifact_ids) : [],

@@ -31,6 +31,7 @@ const STEP_ICON: Record<QaStepState, [string, string]> = {
 const CHECK_STATUS: Record<QaReadinessCheckStatus, string> = {
   passed: 'Passed',
   failed: 'Failed',
+  warning: 'To fix',
   skipped: 'Does not apply',
   not_checked: 'Not checked',
 };

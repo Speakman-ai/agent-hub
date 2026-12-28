@@ -3,7 +3,11 @@
  * (`server/routes/qa-readiness.ts`).
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
-import { QA_READINESS_CHECK_IDS, QA_READINESS_LEVELS } from '../../shared/utils/qaReadiness.js';
+import {
+  QA_READINESS_CHECK_IDS,
+  QA_READINESS_CHECK_STATUSES,
+  QA_READINESS_LEVELS,
+} from '../../shared/utils/qaReadiness.js';
 
 const BASE = '/api/projects/{projectId}/qa/readiness';
 const TAGS = ['QA'];
@@ -47,16 +51,22 @@ const Check = registerComponent(
         .array(
           z.object({
             id: z.enum(QA_READINESS_CHECK_IDS),
-            status: z.enum(['passed', 'failed', 'skipped', 'not_checked']),
+            status: z.enum(QA_READINESS_CHECK_STATUSES).openapi({
+              description:
+                '`warning`: something to fix that does not keep QA from testing the project, such as a test account other than the main one that is refused.',
+            }),
             detail: z.string(),
-            nextStep: z.string().nullable().openapi({ description: 'Set for a failed check.' }),
+            nextStep: z
+              .string()
+              .nullable()
+              .openapi({ description: 'Set for a failed check or a warning.' }),
             blocker: z
               .enum(['secure_cookie', 'allow_list', 'wrong_password', 'no_account'])
               .optional()
               .openapi({ description: 'Why signing in failed, when the evidence shows it.' }),
           }),
         )
-        .openapi({ description: 'All five checks in order, once finished. Empty before.' }),
+        .openapi({ description: 'All checks in order, once finished. Empty before.' }),
       screens: z.array(
         z.object({
           name: z.string(),
@@ -89,8 +99,22 @@ const State = registerComponent(
       level: Level.nullable(),
       outOfDate: z.boolean().openapi({
         description:
-          'The environment, seed, test accounts or data setting changed since the result. A new commit alone does not count.',
+          'The environment, seed, test accounts or data setting changed since the result, or a QA run found a test account refused since. A new commit alone does not count.',
       }),
+      brokenLogins: z
+        .array(
+          z.object({
+            accountId: z.string(),
+            label: z.string(),
+            detail: z.string(),
+            at: z.number(),
+          }),
+        )
+        .optional()
+        .openapi({
+          description:
+            'Test accounts refused after the result, that have not signed in or been changed since.',
+        }),
       result: Check.nullable(),
       running: Check.nullable().openapi({
         description: "The project's one running check, whatever commit it is of.",

@@ -116,6 +116,7 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
+import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
@@ -718,6 +719,7 @@ import {
 } from './preview/preview-runtime-primitives.js';
 import { hubInstanceId } from './hub-instance-id.js';
 import { openOrgDatabases } from './org-databases.js';
+import { QA_HEALTH_ALERTS_CRON, createQaHealthAlerts } from './qa-health-alerts.js';
 import {
   ENVIRONMENT_CLEANUP_ALERTS_CRON,
   createEnvironmentCleanupAlerts,
@@ -2961,6 +2963,14 @@ const environmentCleanupAlerts = createEnvironmentCleanupAlerts({
   broadcast,
 });
 
+const qaHealthAlerts = createQaHealthAlerts({
+  projects: getProjects,
+  notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+  projectViewers: (id) => listProjectViewerUserIds(id, findProject),
+  countUnread: countUnreadNotifications,
+  broadcast,
+});
+
 /** Remove QA and PR environments that have no live owner. */
 async function sweepEnvironments(): Promise<void> {
   await environmentReaper.sweep().catch((err: unknown) => {
@@ -4796,6 +4806,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           const seeded = await seedPreviewFixture({ request, cwd });
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId });
+          await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           // Not waited for: it records a browser, and nothing else needs it.
           void seedFixtureQaVideos({ projectId: seeded.projectId }).catch((err: unknown) =>
             console.error('[preview-fixture] QA videos:', err),
@@ -4925,6 +4936,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       });
       cron.schedule(ENVIRONMENT_CLEANUP_ALERTS_CRON, () => void environmentCleanupAlerts.check(), {
         name: 'environment-cleanup-alerts',
+      });
+      cron.schedule(QA_HEALTH_ALERTS_CRON, () => void qaHealthAlerts.check(), {
+        name: 'qa-health-alerts',
       });
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is

@@ -18,7 +18,7 @@ import type {
   FinalizeQaMode,
   FinalizeQaOutcome,
 } from './finalizeQa.js';
-import { lacksFinalizeQaTestData } from './finalizeQa.js';
+import { lacksFinalizeQaLogin, lacksFinalizeQaTestData } from './finalizeQa.js';
 import type { QaRunVideoCaseItem } from './qaRunVideo.js';
 import { parseFinalizeTimelineMetadata } from './finalizeTimeline.js';
 
@@ -163,7 +163,7 @@ export interface FinalizeQaCaseText {
 
 /** What a judged case came to, in words. */
 export function describeFinalizeQaCase(
-  c: Pick<FinalizeQaCaseOutcome, 'result' | 'reasonCode'>,
+  c: Pick<FinalizeQaCaseOutcome, 'result' | 'reasonCode' | 'account'>,
 ): FinalizeQaCaseText {
   switch (c.result) {
     case 'passed':
@@ -182,6 +182,12 @@ export function describeFinalizeQaCase(
   switch (c.reasonCode) {
     case 'missing_test_data':
       return { tone: 'warn', label: 'Not tested: test data is missing' };
+    case 'login_refused':
+    case 'login_broken':
+      return {
+        tone: 'warn',
+        label: `Not tested: QA could not sign in${c.account ? ` as "${c.account}"` : ''}`,
+      };
     case 'missing_data_disputed':
       return {
         tone: 'warn',
@@ -391,7 +397,9 @@ export function finalizeQaHeadline(outcome: FinalizeQaOutcome): {
         text:
           outcome.reasonCode === 'missing_test_data'
             ? `Test data is missing for ${cases.filter(lacksFinalizeQaTestData).length} of ${plural(cases.length, 'case')}`
-            : 'QA could not check this change',
+            : outcome.reasonCode === 'login_refused' || outcome.reasonCode === 'login_broken'
+              ? `QA could not sign in: ${cases.filter(lacksFinalizeQaLogin).length} of ${plural(cases.length, 'case')} not tested`
+              : 'QA could not check this change',
       };
     case 'skipped':
       return { tone: 'idle', text: 'QA skipped' };

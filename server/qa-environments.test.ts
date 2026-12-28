@@ -261,6 +261,27 @@ describe('Finalize QA accounts', () => {
     expect(resolveQaPasswordPlaceholders('proj', depText, 'finalize').ok).toBe(false);
   });
 
+  it('keep at most one main account, and only record a mark', () => {
+    const fin = finalizeEnv();
+    const stored = () =>
+      (getDb().prepare('SELECT accounts FROM qa_environments').get() as { accounts: string })
+        .accounts;
+    expect(stored()).not.toContain('main');
+    const [admin] = fin.accounts;
+    const save = (...main: Array<boolean | undefined>) =>
+      updateQaEnvironment('proj', fin.id, {
+        accounts: [
+          { ...admin!, main: main[0] },
+          { label: 'Clerk', main: main[1] },
+        ],
+      }).accounts.map((a) => a.main);
+    expect(save(true, undefined)).toEqual([true, false]);
+    // A caller that does not know the field keeps the mark; marking another moves it.
+    expect(save(undefined, undefined)).toEqual([true, false]);
+    expect(save(undefined, true)).toEqual([false, true]);
+    expect(() => save(true, true)).toThrow(/Only one account/);
+  });
+
   it('have no URL, no default flag, and one entry per project', () => {
     const make = (over: object) => () =>
       createQaEnvironment('proj', { name: 'F', purpose: 'finalize', ...over });

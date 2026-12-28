@@ -110,6 +110,48 @@ describe('judgeQaCase', () => {
     });
   });
 
+  describe('a login that does not work', () => {
+    const attempt = (reason: 'login_refused' | 'login_broken') => ({
+      qaRunId: 'q',
+      verdict: 'blocked' as const,
+      actual: 'Seen.',
+      missingData: null,
+      login: { reason, accountId: 'acc_1', account: 'Admin', detail: 'It said: "user not found".' },
+    });
+    const of = (...attempts: Parameters<typeof judgeQaCase>[0]['attempts']) =>
+      judgeQaCase({ caseId: 'c', number: 1, title: 'Sorting', attempts }, HEAD);
+    const ask = { mode: 'required', fixRounds: 0, maxFixRounds: 3, canAddTestData: true } as const;
+
+    it.each(['login_refused', 'login_broken'] as const)(
+      '%s is not verified, needs no second attempt and no fix turn',
+      (reason) => {
+        const judged = of(attempt(reason));
+        expect(judged).toMatchObject({
+          result: 'not_verified',
+          reasonCode: reason,
+          account: 'Admin',
+        });
+        expect(qaCaseNeedsRecheck([attempt(reason)])).toBe(false);
+        const round = judgeQaRound([judged, judge(['pass'])]);
+        expect(round).toMatchObject({ status: 'not_verified', reasonCode: reason });
+        expect(round.reason).toContain('QA could not sign in as "Admin", so 1 of 2 cases');
+        expect(round.reason).toContain('user not found');
+        expect(decideQaFollowUp({ ...ask, outcome: { ...round, cases: [judged] } })).toBe('none');
+      },
+    );
+
+    it('says nothing on a second attempt', () => {
+      const failed = { ...attempt('login_refused'), verdict: 'fail' as const, login: null };
+      expect(of(failed, attempt('login_refused')).reasonCode).toBe('recheck_blocked');
+    });
+
+    it('stays on record next to a failure', () => {
+      const round = judgeQaRound([of(attempt('login_refused')), judge(['fail', 'fail'])]);
+      expect(round.status).toBe('failed');
+      expect(round.reason).toContain('QA could not sign in as "Admin"');
+    });
+  });
+
   it('asks for a second attempt after a failure, and only then', () => {
     const needs = (...v: Array<QaVerdict | null>) =>
       qaCaseNeedsRecheck(v.map((verdict) => ({ verdict })));

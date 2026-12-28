@@ -54,12 +54,24 @@ import {
 import { judgeQaEnvironment } from './finalize/qa-verdict-policy.js';
 import { openOrgDatabases, type OrgDatabase } from './org-databases.js';
 import { waitForQaRun } from './qa-environment-runs.js';
-import { loadQaProjectPasswords, redactQaSecrets } from './qa-environments.js';
+import {
+  listFinalizeQaAccounts,
+  loadQaProjectPasswords,
+  redactQaSecrets,
+} from './qa-environments.js';
+import {
+  describeRefusal,
+  noteAccountLogin,
+  refusedQaLogins,
+  type QaLoginObservation,
+} from './qa-logins.js';
 import {
   READINESS_SEED_NOTE,
   closeReadinessPlan,
   createReadinessPlan,
   mainScreenCandidates,
+  pickReadinessAccounts,
+  readOtherAccountsAnswer,
   readScreensAnswer,
   readSignInAnswer,
   readinessEvidence,
@@ -70,6 +82,7 @@ import {
   judgeReadiness,
   readinessLevel,
   seedStepNames,
+  type QaReadinessFacts,
 } from './qa-readiness-judge.js';
 import type { QaReadinessCheckRow } from './qa-readiness-schema.js';
 import { launchQaRun, type QaRunLaunchDeps } from './qa-run-launch.js';
@@ -85,8 +98,8 @@ import {
   type QaReadinessState,
 } from '../shared/utils/qaReadiness.js';
 
-/** The QA agent opens at most seven pages. */
-export const QA_READINESS_TIMEOUT_MINUTES = 20;
+/** The QA agent opens at most seven pages and signs in five times. */
+export const QA_READINESS_TIMEOUT_MINUTES = 25;
 const PROGRESS_INTERVAL_MS = 2_000;
 
 export type QaReadinessDeps = QaRunLaunchDeps & Pick<RouteDeps, 'broadcast' | 'handleCancel'>;
@@ -336,6 +349,8 @@ async function runCheck(
 
   let outcome: Outcome | 'cancelled';
   let qaRunId: string | null = null;
+  /** What the last visit saw of each account. */
+  let logins: QaLoginObservation[] = [];
   try {
     // The caller gets the row before anything else happens.
     await Promise.resolve();
@@ -375,6 +390,12 @@ async function runCheck(
         checks: JSON.stringify(outcome.checks),
         screens: JSON.stringify(outcome.screens),
         finished_at,
+      });
+      // The accounts of the project belong to its default branch. A session's own
+      // commit can lack one, or have one that is not there yet.
+      const known = args.sessionId ? logins.filter((l) => l.refused === null) : logins;
+      withDbHandle(org, () => {
+        for (const l of known) noteAccountLogin(project.id, l, { runId: qaRunId, at: finished_at });
       });
     }
   } catch (err) {
@@ -480,7 +501,8 @@ async function runCheck(
       const seen = await lookAround(env);
       if (seen.outcome.kind === 'finished') {
         // Everything was seen working, whatever became of the machine since.
-        if (!seen.outcome.checks.some((c) => c.status === 'failed')) return seen.outcome;
+        const bad = ['failed', 'warning'];
+        if (!seen.outcome.checks.some((c) => bad.includes(c.status))) return seen.outcome;
       }
       // Anything else only counts if the environment outlived the visit. If
       // not, the top of the loop decides, as for one that never came up.
@@ -490,7 +512,15 @@ async function runCheck(
 
     /** One QA run over a fresh plan. */
     async function lookAround(at: QaEnvironment): Promise<{ outcome: Outcome }> {
+      logins = [];
+      const accounts = withDbHandle(org, () =>
+        pickReadinessAccounts(
+          listFinalizeQaAccounts(project.id),
+          refusedQaLogins(project.id).map((l) => l.accountId),
+        ),
+      );
       const { plan, cases } = createReadinessPlan(org, {
+        accounts,
         projectId: project.id,
         startedBy: args.ownerUserId,
         candidates,
@@ -520,23 +550,32 @@ async function runCheck(
           onStarted: () => (clock = setTimeout(() => limit.abort(), use.timeoutMs)),
         });
         signal.throwIfAborted();
-        const evidence = await readinessEvidence(plan.id);
+        const evidence = await readinessEvidence(plan.id, 'sign_in');
+        const screensEvidence = await readinessEvidence(plan.id, 'main_screens');
         const notes = new Map(
           run.qaRunId
             ? org.stmts.listQaResultsByRun.all(run.qaRunId).map((r) => [r.case_id, r.notes])
             : [],
         );
-        const verdict = judgeReadiness(
-          redactDeep({
-            seedSteps,
-            needsSeedCommand: environment === 'dev_server' && seedSteps.length === 0,
-            signIn: readSignInAnswer(notes.get(cases.sign_in)),
-            screens: readScreensAnswer(notes.get(cases.main_screens)),
-            evidence,
-          }),
-        );
-        if (verdict.kind === 'judged')
+        const others = readOtherAccountsAnswer(notes.get(cases.other_accounts));
+        // Only what was written about them: a short password can be part of an id.
+        const facts: QaReadinessFacts = {
+          seedSteps,
+          needsSeedCommand: environment === 'dev_server' && seedSteps.length === 0,
+          accounts,
+          signIn: redactDeep(readSignInAnswer(notes.get(cases.sign_in))),
+          others: others && {
+            accounts: others.accounts.map((a) => ({ ...a, message: redactDeep(a.message) })),
+          },
+          screens: redactDeep(readScreensAnswer(notes.get(cases.main_screens))),
+          evidence: redactDeep(evidence),
+          screensEvidence: redactDeep(screensEvidence),
+        };
+        const verdict = judgeReadiness(facts);
+        if (verdict.kind === 'judged') {
+          logins = loginsSeen(facts, verdict.checks);
           return { outcome: finished(verdict.checks, verdict.screens) };
+        }
         if (limit.signal.aborted) {
           const minutes = Math.ceil(use.timeoutMs / 60_000);
           return {
@@ -570,6 +609,29 @@ async function runCheck(
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v)])) as T;
   }
+}
+
+/** Which accounts signed in and which the app refused. Broken logins say nothing about either. */
+function loginsSeen(
+  facts: QaReadinessFacts,
+  checks: readonly QaReadinessCheckResult[],
+): QaLoginObservation[] {
+  const { main } = facts.accounts;
+  const signIn = checks.find((c) => c.id === 'sign_in');
+  const own: QaLoginObservation[] = [];
+  if (main && signIn?.status === 'passed') own.push({ accountId: main.id, refused: null });
+  if (main && signIn?.blocker === 'wrong_password') {
+    const refused = describeRefusal(facts.evidence, facts.signIn?.message ?? null);
+    own.push({ accountId: main.id, refused });
+  }
+  return [
+    ...own,
+    ...(facts.others?.accounts ?? []).flatMap((a): QaLoginObservation[] => {
+      if (a.result === 'broken') return [];
+      const refused = a.result === 'refused' ? describeRefusal(null, a.message ?? null) : null;
+      return [{ accountId: a.id, refused }];
+    }),
+  ];
 }
 
 // --- Reading the result -----------------------------------------------------
@@ -652,9 +714,18 @@ export async function loadQaReadiness(
   const attempt = newest(`status != 'running' AND ${scope}`, params);
   const running = runningRow(org, project.id);
   const expected = session ? await fingerprintAt(session.commit) : current;
+  const brokenLogins = withDbHandle(org, () => refusedQaLogins(project.id)).filter(
+    (l) => !!result && l.at > result.finished_at!,
+  );
   return {
     level: result?.level ?? null,
-    outOfDate: !!result && result.fingerprint !== expected,
+    outOfDate: (!!result && result.fingerprint !== expected) || brokenLogins.length > 0,
+    brokenLogins: brokenLogins.map(({ accountId, label, detail, at }) => ({
+      accountId,
+      label,
+      detail,
+      at,
+    })),
     result: result ? viewCheck(org, result) : null,
     running: running ? viewCheck(org, running) : null,
     lastAttempt: attempt ? viewCheck(org, attempt) : null,

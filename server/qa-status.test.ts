@@ -95,8 +95,10 @@ describe('QA schema migration', () => {
         .all() as { name: string }[]
     ).map((r) => r.name);
     expect(tables.sort()).toEqual([
+      'qa_account_logins',
       'qa_cases',
       'qa_environments',
+      'qa_health_alerts',
       'qa_plans',
       'qa_project_settings',
       'qa_readiness_checks',
@@ -112,6 +114,7 @@ describe('QA schema migration', () => {
       'qa_setup',
       'qa_setup_offers',
       'qa_setup_previews',
+      'qa_sign_ins',
     ]);
 
     const indexedColumns = (table: string) =>

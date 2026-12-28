@@ -137,6 +137,7 @@ features:
       - Each QA round leaves its own "QA · round N" block; clicking a case shows its steps, expected and actual result for each try, with screenshots that open full size; "View start log" opens the app's start log, also after it failed to start; a round the CI checks ended reads "QA cancelled"
       - While a QA agent is testing, "Watch live" in the QA block shows its browser, view only; it moves to the second attempt's browser by itself
       - When QA fails, a "Fix round dispatched" block follows with the failing cases and the agent's fix is tested again; when it still fails or QA cannot check the commit, the QA block says whether the push was held back and what to do; a disputed finding shows both sides
+      - When the app refuses the test accounts, the QA block and the pull request read "QA could not sign in", with how many cases were not tested, and name the account; the agent is not asked to fix it, and the project's Admins get one notification that opens the Finalize settings
       - When QA lacks test data, the QA block reads "Test data is missing for N of M cases", the case says which data, and the agent is asked to extend the seed; it is never shown as a failed case
       - In an Auto Merge session, pressing Push on a run that is ready to push opens the PR and then merges it like the automatic push does; when it stays open, a chat note says why and how to turn auto-merge on
       - Approved Build and Push and Auto Merge runs that change the same files land one at a time; a waiting run's checks row reads "Passed. Waiting for another run that changes the same files to land first"
@@ -196,6 +197,10 @@ features:
       - The "This environment uses production-like data" switch is saved by itself and makes the last result out of date
       - Pressing "Turn on anyway" turns the chosen mode on; a project that already has QA on changes modes without a check
       - Advisory and Required also show three limits and "Test accounts (optional)"
+      - With two or more test accounts, one is selected as "Main account"; choosing another one and saving keeps it after a reload
+      - After a readiness check, "What the last check saw" names the main account that signed in and lists other accounts that were refused as "To fix"
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has this state in project Agent Hub, with the test account "Clerk" refused; the session "Keep card order after a drag" has the QA round, and the notification arrives within two minutes
+      - When a QA run finds a login refused after the last check, the settings say the result is out of date and name the account
       - The choice and saved limits are still there after a reload; a limit out of range is refused with a message
       - A project with no preview stack and no dev server shows "Set up QA" with links to Previews and Deployments
       - With "Browser tools" switched off for the QA agent on the Agents page, the section says so and links there
@@ -210,6 +215,10 @@ features:
       - server/finalize/qa-setup*.ts
       - server/qa-readiness*.ts
       - server/qa-sign-in-diagnosis.ts
+      - server/qa-login*.ts
+      - server/qa-health-*.ts
+      - server/preview-fixture/qa-logins.ts
+      - shared/utils/qaEnvironments.ts
       - server/routes/qa-readiness*.ts
       - client/src/components/QaSetupSummary.tsx
       - mobile/src/components/QaSetupSummary.tsx

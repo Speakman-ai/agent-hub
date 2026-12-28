@@ -8,11 +8,12 @@
  * @typedef {{ kind: 'infra', projectId: string, alertId: string | null }} InfraRoute
  * @typedef {{ kind: 'hubChat', channelId: string }} HubChatRoute
  * @typedef {{ kind: 'deployments', projectId: string }} DeploymentsRoute
+ * @typedef {{ kind: 'finalizeSettings', projectId: string }} FinalizeSettingsRoute
  * @typedef {{ kind: 'reminders' }} RemindersRoute
  * @typedef {{ kind: 'runningEnvironments' }} RunningEnvironmentsRoute
  * @typedef {{ kind: 'serverAgent' }} ServerAgentRoute
  * @typedef {{ kind: 'channel', channelId: string, messageId: string | null }} ChannelRoute
- * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
+ * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
  */
 import { RUNNING_ENVIRONMENTS_TAB } from '../../../shared/utils/runningEnvironments';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
@@ -154,6 +155,12 @@ export function routeNotificationTap(data: any, ctx: any = {}) {
     }
     case 'environment_cleanup':
       return { kind: 'runningEnvironments' as const };
+    case 'qa_attention': {
+      const projectId = typeof data.projectId === 'string' ? data.projectId : null;
+      return projectId && data.page === 'finalize_settings'
+        ? { kind: 'finalizeSettings' as const, projectId }
+        : null;
+    }
     case 'deploy_outcome': {
       const projectId = typeof data.projectId === 'string' ? data.projectId : null;
       if (!projectId) return null;
@@ -348,6 +355,8 @@ export function notificationRouteToNavigation(route: any) {
       return { screen: 'Hub', params: { tab: 'chat', channelId: route.channelId } };
     case 'deployments':
       return { screen: 'Deployments', params: { projectId: route.projectId } };
+    case 'finalizeSettings':
+      return { screen: 'Runners', params: { projectId: route.projectId } };
     case 'runningEnvironments':
       return { screen: 'Settings', params: { tab: RUNNING_ENVIRONMENTS_TAB } };
     case 'reminders':

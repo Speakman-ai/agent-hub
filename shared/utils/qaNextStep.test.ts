@@ -96,6 +96,43 @@ const view = (over: Partial<QaSetupViewInput> = {}) =>
 const on = { mode: 'advisory' } as const;
 const states = (v: ReturnType<typeof view>) => v.steps.map((s) => s.state);
 
+describe('a login that was refused after the check', () => {
+  it('is named as the reason the result is out of date', () => {
+    const brokenLogins = [{ accountId: 'a', label: 'Admin', detail: 'It said no.', at: 3 }];
+    const view = qaSetupView({
+      settings: { mode: 'advisory' },
+      readiness: at('testable', { outOfDate: true, brokenLogins }),
+      config: config(),
+      setup: { notApplicable: null, turnOn: null },
+      mayStart: true,
+      refused: null,
+    });
+    expect(view.next.kind).toBe('check_again');
+    expect(view.notices.find((n) => n.key === 'out_of_date')!.text).toBe(
+      'This result is out of date: a QA run could not sign in as "Admin" since. It said no.',
+    );
+  });
+
+  it('a warning is listed to fix and does not take the level away', () => {
+    const warning = {
+      id: 'other_accounts' as const,
+      status: 'warning' as const,
+      detail: '"Clerk" cannot sign in.',
+      nextStep: 'Correct it.',
+    };
+    const view = qaSetupView({
+      settings: { mode: 'advisory' },
+      readiness: at('testable', {}, [warning]),
+      config: config(),
+      setup: { notApplicable: null, turnOn: null },
+      mayStart: true,
+      refused: null,
+    });
+    expect(view.failed).toEqual([warning]);
+    expect(view.levelLine).toBe('Testable');
+  });
+});
+
 describe('the next step', () => {
   const broken = at('app_runs', {}, [failed('data')]);
   it.each<[string, Partial<QaSetupViewInput>, QaNextStepKind, string | null]>([
@@ -162,7 +199,7 @@ describe('the next step', () => {
 
   it('names the failed check, what to do, and leaves the other failures to the list', () => {
     const v = view({ readiness: at('app_runs', {}, [failed('sign_in'), failed('data')]) });
-    expect(v.next.text).toContain('"A test account signs in". sign_in is broken.');
+    expect(v.next.text).toContain('"The main test account signs in". sign_in is broken.');
     expect(v.next.detail).toBe('Fix sign_in.');
     expect(v.failed.map((c) => c.id)).toEqual(['data']);
     // When something else comes first, both are listed.

@@ -107,6 +107,9 @@ describe('notificationTarget', () => {
     expect(
       notificationTarget(row({ category: 'qa_attention', data: { type: 'qa_turn_on_result' } })),
     ).toEqual({ kind: 'route', route: { view: 'runners:acme' } });
+    expect(
+      notificationTarget(row({ category: 'qa_attention', data: { type: 'qa_health' } })),
+    ).toEqual({ kind: 'route', route: { view: 'runners:acme' } });
   });
 
   it('opens infra and deployments per project', () => {

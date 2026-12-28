@@ -370,6 +370,15 @@ describe('routeInboxNotification — bell inbox rows', () => {
     });
   });
 
+  it('opens the Finalize settings when QA cannot sign in', () => {
+    const route = routeInboxNotification(row('qa_attention', { page: 'finalize_settings' }));
+    expect(notificationRouteToNavigation(route)).toEqual({
+      screen: 'Runners',
+      params: { projectId: 'p1' },
+    });
+    expect(routeInboxNotification(row('qa_attention', { planId: 'pl1' }))).toBeNull();
+  });
+
   it('opens infra alerts on the Alerts tab', () => {
     expect(
       notificationRouteToNavigation(routeInboxNotification(row('environment_cleanup', {}))),

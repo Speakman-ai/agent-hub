@@ -107,13 +107,17 @@ export type FinalizeQaCaseResult = (typeof FINALIZE_QA_CASE_RESULTS)[number];
  * `not_tested`: QA ended first. `recheck_blocked` and `not_rechecked`: it failed
  * once, and the second attempt could not be carried out or did not happen.
  * `missing_test_data`: it needs records that do not exist, which is not a fault
- * in the change. `missing_data_disputed`: the session agent said the data is
+ * in the change. `login_refused`: the app accepted none of the test accounts that
+ * could do it. `login_broken`: the login page or its API did not work, in a
+ * project where no login was ever seen working. `missing_data_disputed`: the session agent said the data is
  * there, and QA looked again and still says it is not.
  */
 export type FinalizeQaCaseUnverifiedCode =
   | 'blocked'
   | 'missing_test_data'
   | 'missing_data_disputed'
+  | 'login_refused'
+  | 'login_broken'
   | 'not_tested'
   | 'recheck_blocked'
   | 'not_rechecked';
@@ -128,6 +132,11 @@ export interface FinalizeQaCaseAttempt {
 /** Whether test data is what kept QA from the case, disputed or not. */
 export function lacksFinalizeQaTestData(c: Pick<FinalizeQaCaseOutcome, 'reasonCode'>): boolean {
   return c.reasonCode === 'missing_test_data' || c.reasonCode === 'missing_data_disputed';
+}
+
+/** Whether QA could not sign in for the case. */
+export function lacksFinalizeQaLogin(c: Pick<FinalizeQaCaseOutcome, 'reasonCode'>): boolean {
+  return c.reasonCode === 'login_refused' || c.reasonCode === 'login_broken';
 }
 
 /** Both sides of a disputed finding, shortened. */
@@ -148,6 +157,8 @@ export interface FinalizeQaCaseOutcome {
   result: FinalizeQaCaseResult;
   /** Set when `result` is `not_verified`. */
   reasonCode: FinalizeQaCaseUnverifiedCode | null;
+  /** Label of the test account that could not sign in, with a `login_*` code. */
+  account?: string | null;
   /** Oldest first; a second one only after a failure. */
   attempts: FinalizeQaCaseAttempt[];
   dispute: FinalizeQaCaseDispute | null;

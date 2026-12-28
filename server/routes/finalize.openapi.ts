@@ -431,6 +431,19 @@ const FinalizeQaAttemptFields = {
     description:
       'Which records do not exist, when that is why the case is `blocked`; `null` otherwise.',
   }),
+  login: z
+    .object({
+      reason: z.string(),
+      accountId: z.string(),
+      account: z.string(),
+      detail: z.string(),
+    })
+    .nullable()
+    .optional()
+    .openapi({
+      description:
+        'The test account that could not sign in and what the app said, when that is why the case is `blocked`.',
+    }),
   notes: z.string(),
   evidence: z
     .object({
@@ -473,7 +486,7 @@ const FinalizeQaReportResponseSchema = registerComponent(
             }),
             reasonCode: z.string().nullable().openapi({
               description:
-                'Why the case is `not_verified`: `blocked`, `missing_test_data`, `missing_data_disputed`, `not_tested`, `recheck_blocked` or `not_rechecked`. `null` for any other result.',
+                'Why the case is `not_verified`: `blocked`, `missing_test_data`, `missing_data_disputed`, `login_refused`, `login_broken`, `not_tested`, `recheck_blocked` or `not_rechecked`. `null` for any other result.',
             }),
             dispute: z
               .object({ finding: z.string(), reason: z.string(), answer: z.string() })

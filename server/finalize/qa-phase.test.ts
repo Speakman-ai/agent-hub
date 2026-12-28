@@ -18,6 +18,13 @@ import { getDb, getStmts, initDb } from '../db.js';
 import { evaluateQaAutoRerun } from '../qa-auto-rerun.js';
 import { createQaEnvironmentRunRecovery, waitForQaRun } from '../qa-environment-runs.js';
 import { currentDbHandle } from '../db.js';
+import { createQaEnvironment, updateQaEnvironment } from '../qa-environments.js';
+import {
+  QA_LOGIN_RETRY_MS,
+  noteAccountLogin,
+  refusedQaLogins,
+  reportQaSignIn,
+} from '../qa-logins.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import type { QaRunFinishedDeps } from '../qa-run-finished.js';
 import { listVideoParts } from '../qa-run-video-store.js';
@@ -30,6 +37,7 @@ import {
   completeQaRunIfCovered,
   qaRunCaseIds,
   recordQaResult,
+  recordRemainingQaResults,
 } from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
@@ -82,7 +90,23 @@ import { createFinalizeRunSignal } from './run-abort-registry.js';
 import { runStuckRunReaper } from './stuck-run-reaper.js';
 import type { StepRunResult } from './step-runner.js';
 
-const holder = vi.hoisted(() => ({ service: null as unknown, drift: [] as unknown[] }));
+const holder = vi.hoisted(() => ({
+  service: null as unknown,
+  drift: [] as unknown[],
+  /** What the QA browser recorded: null when nothing was. */
+  requests: null as unknown[] | null,
+}));
+vi.mock('../browser-devtools.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../browser-devtools.js')>()),
+  recordedPreviewTraffic: () =>
+    holder.requests && {
+      requests: holder.requests,
+      consoleErrors: [],
+      readBody: async (id: number) =>
+        (holder.requests as Array<{ id: number; body?: string }>).find((r) => r.id === id)?.body ??
+        null,
+    },
+}));
 /** Every file of a run's video is complete before its environment goes. */
 const finishVideos = vi.hoisted(() => vi.fn(async (_ids: ReadonlyArray<string | null>) => {}));
 vi.mock('../qa-run-video.js', async (importOriginal) => ({
@@ -358,7 +382,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   getDb().exec(
-    `DELETE FROM finalize_qa_plans; DELETE FROM qa_plans; DELETE FROM finalize_qa_environments;
+    `DELETE FROM qa_environments; DELETE FROM qa_account_logins; DELETE FROM finalize_qa_plans; DELETE FROM qa_plans; DELETE FROM finalize_qa_environments;
      DELETE FROM finalize_run_steps; DELETE FROM finalize_run_jobs;
      DELETE FROM finalize_run_job_attempts; DELETE FROM finalize_runs; DELETE FROM sessions`,
   );
@@ -407,6 +431,7 @@ beforeEach(() => {
   bootLog = [];
   events = [];
   holder.drift = [];
+  holder.requests = null;
   holder.service = environmentService();
   qaAgent = (run) => answer(run, ['pass', 'pass']);
   dispatchFix.mockResolvedValue({ outcome: 'stalled_no_response', messageId: 'm' });
@@ -1896,5 +1921,283 @@ describe('what people see of a round', () => {
     const { qaOutcome } = emitRunSummary.mock.calls[0]![1];
     expect(qaOutcome).toMatchObject({ status: 'passed', headSha: HEAD });
     expect(qaOutcome.cases).toHaveLength(2);
+  });
+});
+
+describe('test accounts that cannot sign in', () => {
+  const PASSWORD = 'hunter2-secret';
+  let ids: Record<string, string>;
+  let environmentId: string;
+  const save = (...labels: string[]) => {
+    const env = createQaEnvironment('proj', {
+      name: 'Finalize QA',
+      purpose: 'finalize',
+      accounts: labels.map((label) => ({ label, username: `u-${label}`, password: PASSWORD })),
+    });
+    environmentId = env.id;
+    ids = Object.fromEntries(env.accounts.map((a) => [a.label, a.id]));
+    return env;
+  };
+  const casesOf = (run: QaRunRow) => getStmts().listQaCasesByPlan.all(run.plan_id);
+  const report = (
+    run: QaRunRow,
+    label: string,
+    result: 'signed_in' | 'refused' | 'broken',
+    now?: () => number,
+  ) =>
+    reportQaSignIn(
+      getStmts().getQaRun.get(run.id)!,
+      {
+        accountId: ids[label]!,
+        result,
+        ...(result === 'signed_in' ? {} : { message: `User not found (${PASSWORD})` }),
+      },
+      now,
+    );
+  const blocked = (label: string, reason: 'login_refused' | 'login_broken' = 'login_refused') => ({
+    verdict: 'blocked' as const,
+    actual: 'Stayed on the login page.',
+    blockedReason: reason,
+    accountId: ids[label]!,
+  });
+  /** A login answer in the QA browser's record. */
+  let recordId = 0;
+  const loginAnswers = (status: number, body = '') => {
+    recordId += 1;
+    holder.requests = [
+      ...(holder.requests ?? []),
+      {
+        id: recordId,
+        kind: 'network',
+        method: 'POST',
+        url: 'http://10.0.0.4:32111/api/login',
+        status,
+        requestHeaders: {},
+        responseHeaders: {},
+        redirects: [],
+        failure: null,
+        body,
+      },
+    ];
+  };
+  /** The QA agent's work; a rejection fails the test instead of hanging it. */
+  let trouble: unknown;
+  const agent = (work: (run: QaRunRow) => Promise<void>) => {
+    trouble = null;
+    qaAgent = (run) =>
+      void work(run).then(
+        () => completeQaRunIfCovered(run.id),
+        (err: unknown) => {
+          trouble = err;
+          cancelQaRun(run.id);
+        },
+      );
+  };
+  const noteText = () => qaPrNote(getStmts(), latest(), head)!;
+
+  it.each([
+    ['required', 0],
+    ['advisory', 1],
+  ] as const)(
+    '%s: all refused ends the run at once, and never asks the agent for a fix',
+    async (mode, pushes) => {
+      save('Admin', 'Clerk', 'Driver', 'Client');
+      agent(async (run) => {
+        loginAnswers(404, '{"error":"user not found"}');
+        for (const label of ['Admin', 'Clerk', 'Driver']) await report(run, label, 'refused');
+        recordRemainingQaResults(run.id, casesOf(run)[0]!.id, blocked('Admin'));
+      });
+      await finalize({ qa: { mode } });
+      expect(trouble).toBeNull();
+
+      expect(qaRuns()).toHaveLength(1);
+      expect(dispatchFix).not.toHaveBeenCalled();
+      expect(automationHook).toHaveBeenCalledTimes(pushes);
+      expect(latest().status).toBe('ready_to_push');
+      expect(outcome()).toMatchObject({
+        status: 'not_verified',
+        reasonCode: 'login_refused',
+        fixRounds: 0,
+        cases: [
+          { reasonCode: 'login_refused', account: 'Admin' },
+          { reasonCode: 'login_refused', account: 'Admin' },
+        ],
+      });
+      expect(noteText()).toContain('QA could not sign in: 2 of 2 cases not tested');
+      expect(noteText()).toContain('Add a card: Not tested: QA could not sign in as "Admin"');
+      const said = JSON.stringify(getStmts().getMessages.all(sessionId));
+      expect(said).toContain('QA could not sign in as');
+      expect(said + noteText() + latest().qa_outcome).not.toContain(PASSWORD);
+      expect(refusedQaLogins('proj').map((l) => l.label)).toEqual(['Admin', 'Clerk', 'Driver']);
+      expect(JSON.stringify(refusedQaLogins('proj'))).not.toContain(PASSWORD);
+      await expectNothingLeft();
+    },
+  );
+
+  it('goes on with another account, and still records the refusal', async () => {
+    save('Admin', 'Clerk');
+    agent(async (run) => {
+      await report(run, 'Admin', 'refused');
+      const [one, two] = casesOf(run);
+      expect(() => recordQaResult(run.id, one!.id, blocked('Admin'))).toThrow(/Try another one/);
+      expect(() =>
+        recordQaResult(run.id, one!.id, {
+          verdict: 'blocked',
+          blockedReason: 'missing_test_data',
+          missingData: 'The Admin user.',
+        }),
+      ).toThrow(/login_refused/);
+      await report(run, 'Clerk', 'signed_in');
+      recordQaResult(run.id, one!.id, { verdict: 'pass' });
+      expect(() => recordRemainingQaResults(run.id, two!.id, blocked('Admin'))).toThrow(
+        /An account signed in/,
+      );
+      recordQaResult(run.id, two!.id, blocked('Admin'));
+    });
+    await finalize();
+    expect(trouble).toBeNull();
+    expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'login_refused' });
+    expect(outcome()!.cases!.map((c) => c.result)).toEqual(['passed', 'not_verified']);
+    expect(outcome()!.reason).toContain('so 1 of 2 cases were not tested');
+    expect(refusedQaLogins('proj').map((l) => l.label)).toEqual(['Admin']);
+    expect(dispatchFix).not.toHaveBeenCalled();
+  });
+
+  it('refuses a report that names no account of the project, or none that was tried', async () => {
+    save('Admin');
+    const said: string[] = [];
+    agent(async (run) => {
+      const [one] = casesOf(run);
+      const attempt = (fn: () => unknown) => {
+        try {
+          fn();
+        } catch (err) {
+          said.push((err as { code: string }).code);
+        }
+      };
+      attempt(() => recordQaResult(run.id, one!.id, blocked('Admin')));
+      attempt(() =>
+        recordQaResult(run.id, one!.id, { ...blocked('Admin'), accountId: 'acc_other' }),
+      );
+      attempt(() => recordQaResult(run.id, one!.id, { ...blocked('Admin'), accountId: undefined }));
+      answer(run, ['pass', 'pass']);
+    });
+    await finalize();
+    expect(said).toEqual(['login_not_reported', 'unknown_account', 'unknown_account']);
+  });
+
+  it('is tried again while the app starts, and an account that works then is not blamed', async () => {
+    save('Admin');
+    agent(async (run) => {
+      loginAnswers(503);
+      await expect(
+        reportQaSignIn(getStmts().getQaRun.get(run.id)!, {
+          accountId: ids.Admin!,
+          result: 'refused',
+          message: 'Service unavailable',
+        }),
+      ).rejects.toMatchObject({ code: 'login_retry' });
+      await report(run, 'Admin', 'signed_in');
+      answer(run, ['pass', 'pass']);
+    });
+    await finalize();
+    expect(trouble).toBeNull();
+    expect(outcome()).toMatchObject({ status: 'passed' });
+    expect(refusedQaLogins('proj')).toEqual([]);
+  });
+
+  const breaks = () =>
+    agent(async (run) => {
+      const say = (now: number) =>
+        reportQaSignIn(
+          getStmts().getQaRun.get(run.id)!,
+          { accountId: ids.Admin!, result: 'broken', message: 'Internal Server Error' },
+          () => now,
+        );
+      loginAnswers(500);
+      await expect(say(0)).rejects.toMatchObject({ code: 'login_retry' });
+      await expect(say(1000)).rejects.toMatchObject({ code: 'login_retry' });
+      loginAnswers(500);
+      await say(QA_LOGIN_RETRY_MS);
+      const [first] = qaRunCaseIds(run);
+      recordRemainingQaResults(run.id, first!, blocked('Admin', 'login_broken'));
+    });
+
+  it('a login page that breaks where it worked before is a failure of the change', async () => {
+    save('Admin');
+    noteAccountLogin('proj', { accountId: ids.Admin!, refused: null }, { runId: null, at: 1 });
+    breaks();
+    await finalize();
+    expect(trouble).toBeNull();
+    // Confirmed by a second QA session, like any failure.
+    expect(qaRuns().map((r) => r.scope)).toEqual(['full', 'failed_only']);
+    expect(outcome()).toMatchObject({ status: 'failed', reasonCode: 'cases_failed' });
+    expect(dispatchFix).toHaveBeenCalledTimes(1);
+    const body = composeDispatchBody(dispatchFix.mock.calls[0]![1].trigger);
+    expect(body).toContain('POST /api/login answered 500');
+    expect(refusedQaLogins('proj')).toEqual([]);
+  });
+
+  it('a login page that never worked is not blamed on the change', async () => {
+    save('Admin');
+    breaks();
+    await finalize();
+    expect(trouble).toBeNull();
+    expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'login_broken' });
+    expect(outcome()!.reason).toContain('may be the environment');
+    expect(dispatchFix).not.toHaveBeenCalled();
+  });
+
+  it('does not take a refusal for a broken login', async () => {
+    save('Admin');
+    noteAccountLogin('proj', { accountId: ids.Admin!, refused: null }, { runId: null, at: 1 });
+    agent(async (run) => {
+      loginAnswers(401);
+      await expect(
+        reportQaSignIn(getStmts().getQaRun.get(run.id)!, {
+          accountId: ids.Admin!,
+          result: 'broken',
+          message: 'It does not work',
+        }),
+      ).rejects.toMatchObject({ code: 'login_was_refused' });
+      answer(run, ['pass', 'pass']);
+    });
+    await finalize();
+    expect(trouble).toBeNull();
+  });
+
+  it('forgets a refusal when the account signs in, or its login is changed', async () => {
+    save('Admin');
+    const [admin] = [ids.Admin!];
+    const refuse = () =>
+      noteAccountLogin('proj', { accountId: admin, refused: 'No.' }, { runId: null, at: 5 });
+    refuse();
+    expect(refusedQaLogins('proj')).toHaveLength(1);
+    agent(async (run) => {
+      await report(run, 'Admin', 'signed_in');
+      answer(run, ['pass', 'pass']);
+    });
+    await finalize();
+    expect(refusedQaLogins('proj')).toEqual([]);
+
+    refuse();
+    const edit = (patch: object) =>
+      updateQaEnvironment('proj', environmentId, {
+        accounts: [{ id: admin, label: 'Admin', username: 'u-Admin', ...patch }],
+      });
+    edit({ notes: 'The boss' });
+    expect(refusedQaLogins('proj')).toHaveLength(1);
+    edit({ username: 'admin@example.com' });
+    expect(refusedQaLogins('proj')).toEqual([]);
+  });
+
+  it('tells the agent how to report, and what is not a failure', async () => {
+    save('Admin', 'Clerk');
+    await finalize();
+    const seed = handleChat.mock.calls.at(-1)![1].content;
+    expect(seed).toContain(`**Admin** (main account), id \`${ids.Admin}\``);
+    expect(seed).toMatch(/qa\.sh login \S+ \S+ --account/);
+    expect(seed).toContain('--all-remaining');
+    expect(seed).not.toContain(PASSWORD);
   });
 });

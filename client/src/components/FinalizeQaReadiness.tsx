@@ -39,6 +39,7 @@ const STEP_ICON: Record<QaStepState, [typeof Circle, string]> = {
 const CHECK_STATUS: Record<QaReadinessCheckStatus, [typeof Circle, string, string]> = {
   passed: [CheckCircle2, 'text-emerald-400', 'Passed'],
   failed: [XCircle, 'text-red-400', 'Failed'],
+  warning: [AlertTriangle, 'text-amber-300', 'To fix'],
   skipped: [MinusCircle, 'text-gray-500', 'Does not apply'],
   not_checked: [CircleDashed, 'text-gray-500', 'Not checked'],
 };

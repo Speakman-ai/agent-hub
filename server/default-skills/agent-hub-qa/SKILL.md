@@ -12,7 +12,7 @@ description: >-
   Playwright specs) or on third-party test managers (TestRail, Zephyr,
   Xray).
 category: platform
-version: 1.2.0
+version: 1.3.0
 keep-coding-instructions: true
 ---
 
@@ -59,7 +59,11 @@ qa.sh run finish <planId> <runId>          # finish early; missing cases make it
 qa.sh result post <planId> <runId> --case <caseId> \
   --verdict pass|fail|needs_change|blocked \
   [--actual A] [--notes N] [--screenshot <artifactId>]... [--finding-card <cardId>] \
-  [--blocked-reason missing_test_data --missing-data D]   # Finalize runs only, see 4
+  [--blocked-reason missing_test_data --missing-data D] \   # Finalize runs only, see 4
+  [--blocked-reason login_refused|login_broken --account <accountId> [--all-remaining]]
+
+qa.sh login <planId> <runId> --account <accountId> \        # Finalize runs only, see 4
+  --result signed_in|refused|broken [--message M]
 ```
 
 Long text flags (`--steps`, `--expected`, `--actual`, `--notes`, `--goal`,
@@ -193,8 +197,34 @@ qa.sh result post "$PLAN" "$RUN" --case "$CASE" --verdict blocked \
 
 Finalize sends it to the agent that wrote the change, which extends the seed,
 and the case runs again. It is not for bugs: a page that should list existing
-records and does not is a `fail`. Login, tool and environment problems are a
-plain `blocked`.
+records and does not is a `fail`. Tool and environment problems are a plain
+`blocked`; for logins see below.
+
+### Signing in fails
+
+Only for a run whose seed names a **commit under test**. Report every account you
+try with `qa.sh login`, also one that works:
+
+```bash
+qa.sh login "$PLAN" "$RUN" --account acc_1a2b3c4d5e6f --result refused \
+  --message "User not found"
+```
+
+| Result      | Use when                                                      | Then                                                                                                                                                  |
+| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signed_in` | The app knows you after a reload.                             | Go on.                                                                                                                                                |
+| `refused`   | The app answered and did not accept the username or password. | Sign in with another account that can do the same job. Only when none works, post the case `blocked` with `--blocked-reason login_refused --account`. |
+| `broken`    | The login page does not open, or answers with a server error. | Wait a minute and try again before you report it: the app may still be starting. Still broken: post the case with `--blocked-reason login_broken`.    |
+
+- The server compares the report with the browser traffic. `409 login_retry` means
+  wait and try again; `409 login_was_refused` means it was a refusal.
+- When the first login of a run is refused, try the main account and up to two
+  others with different roles. If all are refused, stop: post one case with
+  `--blocked-reason login_refused --account <accountId> --all-remaining`, which
+  records the rest the same way.
+- A refused login is never a `fail` and never `missing_test_data`. It goes to the
+  people who look after the test accounts, not to the agent that wrote the change.
+  A login page that breaks where it worked before is stored as a `fail`.
 
 ## 5. Finding cards
 

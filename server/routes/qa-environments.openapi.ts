@@ -16,6 +16,10 @@ const AccountInput = z.object({
     description: 'New password. Omit or send the mask (••••••••) to keep it; send "" to clear it.',
   }),
   notes: z.string().max(QA_ENV_LIMITS.accountNotes).optional(),
+  main: z.boolean().optional().openapi({
+    description:
+      'The account Finalize QA signs in with first. Marking one clears the others; omit to keep what is stored.',
+  }),
 });
 
 const EnvironmentFields = {
@@ -56,6 +60,10 @@ const AccountComponent = registerComponent(
       password: z.string().openapi({ description: 'The mask when a password is saved, else "".' }),
       hasPassword: z.boolean(),
       notes: z.string(),
+      main: z.boolean().openapi({
+        description:
+          'Marked by a person as the main account. With none marked, QA uses an administrator by label, else the first account.',
+      }),
     })
     .openapi({ description: 'A test account. The password is never returned.' }),
 );

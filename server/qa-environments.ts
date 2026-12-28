@@ -20,6 +20,7 @@ import { createHash, randomBytes, randomUUID } from 'crypto';
 import { getDb } from './db.js';
 import { decryptSecret, encryptSecret, MASK } from './secret-crypto.js';
 import { QA_SESSION_DELAY_MAX, type QaEnvironmentPurpose } from './qa-schema.js';
+import { mainQaAccount } from '../shared/utils/qaEnvironments.js';
 
 export const QA_ENV_LIMITS = {
   name: 100,
@@ -39,6 +40,8 @@ interface StoredAccount {
   username: string;
   password_enc: string;
   notes: string;
+  /** Only present when true, so saving other fields leaves the stored text the same. */
+  main?: true;
 }
 
 interface QaEnvironmentRow {
@@ -63,6 +66,8 @@ export interface QaEnvironmentAccountView {
   password: string;
   hasPassword: boolean;
   notes: string;
+  /** A person marked it as the account QA signs in with first. */
+  main: boolean;
 }
 
 export interface QaEnvironmentView {
@@ -89,6 +94,8 @@ export interface QaEnvironmentAccountInput {
   /** Omitted or MASK keeps the stored password; '' clears it. */
   password?: string;
   notes?: string;
+  /** At most one per environment. Omitted keeps what is stored. */
+  main?: boolean;
 }
 
 export interface QaEnvironmentInput {
@@ -134,6 +141,7 @@ function toView(row: QaEnvironmentRow): QaEnvironmentView {
       password: a.password_enc ? MASK : '',
       hasPassword: !!a.password_enc,
       notes: a.notes,
+      main: a.main === true,
     })),
     isDefault: row.is_default === 1,
     purpose: row.purpose,
@@ -174,6 +182,29 @@ export function qaAccountsFingerprint(projectId: string, purpose: QaEnvironmentP
     .filter((r) => r.purpose === purpose)
     .map((r) => [r.notes, r.accounts]);
   return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+
+/** The test accounts Finalize QA signs in with, in display order. */
+export function listFinalizeQaAccounts(projectId: string): QaEnvironmentAccountView[] {
+  return listQaEnvironments(projectId, 'finalize').flatMap((e) => e.accounts);
+}
+
+/**
+ * Identifies the username and password of each Finalize QA account, by id. A
+ * password saved again counts as a new one.
+ */
+export function finalizeQaCredentials(projectId: string): Map<string, string> {
+  return new Map(
+    rows(projectId)
+      .filter((r) => r.purpose === 'finalize')
+      .flatMap((r) => parseAccounts(r.accounts))
+      .map((a) => [
+        a.id,
+        createHash('sha256')
+          .update(JSON.stringify([a.username, a.password_enc]))
+          .digest('hex'),
+      ]),
+  );
 }
 
 /** Every entry of either purpose, for the settings screen. */
@@ -245,6 +276,8 @@ function mergeAccounts(
   }
   const byId = new Map(existing.map((a) => [a.id, a]));
   const seen = new Set<string>();
+  const marked = input.filter((a) => a?.main === true).length;
+  if (marked > 1) throw new QaEnvironmentError('Only one account can be the main account');
   return input.map((a, i) => {
     const label = cleanText(a?.label, `accounts[${i}].label`, QA_ENV_LIMITS.label);
     if (!label) throw new QaEnvironmentError(`accounts[${i}].label is required`);
@@ -271,6 +304,7 @@ function mergeAccounts(
       username: cleanText(a.username, `accounts[${i}].username`, QA_ENV_LIMITS.username),
       password_enc,
       notes: cleanText(a.notes, `accounts[${i}].notes`, QA_ENV_LIMITS.accountNotes),
+      ...((marked ? a.main === true : a.main !== false && prior?.main) ? { main: true } : {}),
     };
   });
 }
@@ -564,8 +598,12 @@ export function buildQaEnvironmentsBlock(
       continue;
     }
     lines.push('- **Test accounts:**');
+    // Runs in Finalize's own environments report on accounts by id.
+    const reported = env.purpose === 'finalize';
+    const main = reported ? mainQaAccount(env.accounts) : null;
     for (const a of env.accounts) {
-      const parts = [`**${a.label}**`];
+      const parts = [`**${a.label}**${a === main ? ' (main account)' : ''}`];
+      if (reported) parts.push(`id \`${a.id}\``);
       parts.push(a.username ? `username \`${a.username}\`` : 'no username');
       parts.push(
         a.hasPassword ? `password \`${qaPasswordPlaceholder(a.id)}\`` : 'no password saved',

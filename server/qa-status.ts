@@ -29,6 +29,14 @@
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';
+import {
+  brokenLoginVerdict,
+  checkedLoginBlock,
+  nobodySignedIn,
+  qaLoginWorkedBefore,
+  type QaLoginBlock,
+} from './qa-logins.js';
+import { loadQaProjectPasswords, redactQaSecrets } from './qa-environments.js';
 import type { QaAutoRerunTrigger, QaBlockedReason } from './qa-schema.js';
 import { qaPlanManagedReason } from '../shared/utils/qaPlanKind.js';
 import type {
@@ -617,6 +625,8 @@ export interface QaResultInput {
   blockedReason?: QaBlockedReason;
   /** Which records are missing; required with `missing_test_data`. */
   missingData?: string;
+  /** The test account that was tried; required with `login_refused` and `login_broken`. */
+  accountId?: string;
   screenshotArtifactIds?: string[];
   findingCardId?: string | null;
 }
@@ -632,12 +642,17 @@ function checkedMissingData(run: QaRunRow, input: QaResultInput): string | null 
   const refuse = (message: string): never => {
     throw new QaStatusError('invalid_blocked_reason', message);
   };
-  if (!input.blockedReason) {
+  if (input.blockedReason !== 'missing_test_data') {
     return missing ? refuse('missingData needs blockedReason missing_test_data') : null;
   }
   if (input.verdict !== 'blocked') return refuse('blockedReason only goes with verdict blocked');
   if (!run.finalize_environment_id) {
     return refuse('missing_test_data is only for QA runs of Finalize; record a plain blocked');
+  }
+  if (nobodySignedIn(run.id)) {
+    return refuse(
+      'No account could sign in during this run, so this is not about data: use login_refused with the account',
+    );
   }
   return (
     missing ||
@@ -647,11 +662,40 @@ function checkedMissingData(run: QaRunRow, input: QaResultInput): string | null 
   );
 }
 
+/** The login that kept QA from the case. Throws when the report does not hold. */
+function loginBlockOf(
+  run: QaRunRow,
+  input: QaResultInput,
+  allRemaining: boolean,
+): QaLoginBlock | null {
+  const { blockedReason: reason, accountId } = input;
+  const refuse = (message: string): never => {
+    throw new QaStatusError('invalid_blocked_reason', message);
+  };
+  if (reason !== 'login_refused' && reason !== 'login_broken') {
+    return accountId ? refuse('accountId goes with login_refused or login_broken') : null;
+  }
+  if (input.verdict !== 'blocked') return refuse('blockedReason only goes with verdict blocked');
+  if (!run.finalize_environment_id) {
+    return refuse(`${reason} is only for QA runs of Finalize; record a plain blocked`);
+  }
+  return checkedLoginBlock(run, { reason, accountId, allRemaining });
+}
+
 /**
  * Record or replace a verdict while the run is running. Finished and
  * cancelled runs are immutable, so evidence behind a sign-off cannot change.
+ *
+ * A case blocked by a broken login is stored as `fail` where a login worked
+ * before (`brokenLoginVerdict`), so everything after this treats it as one.
  */
-export function recordQaResult(runId: string, caseId: string, input: QaResultInput): QaResultRow {
+export function recordQaResult(
+  runId: string,
+  caseId: string,
+  input: QaResultInput,
+  /** One of several recorded together by `recordRemainingQaResults`. */
+  allRemaining = false,
+): QaResultRow {
   return getDb().transaction(() => {
     const s = getStmts();
     const run = requireRun(runId);
@@ -670,6 +714,21 @@ export function recordQaResult(runId: string, caseId: string, input: QaResultInp
       throw new QaStatusError('stale_run', 'QA plan changed since this run started');
     }
     const missingData = checkedMissingData(run, input);
+    const login = loginBlockOf(run, input, allRemaining);
+    const verdict =
+      login?.reason === 'login_broken'
+        ? brokenLoginVerdict(qaLoginWorkedBefore(plan.project_id))
+        : input.verdict;
+    // The agent never sees a password, but a page can show one. The answers of a
+    // readiness check are JSON and redacted where they are read.
+    const secrets =
+      run.finalize_environment_id && plan.kind !== 'readiness'
+        ? loadQaProjectPasswords(plan.project_id)
+        : [];
+    const clean = (text: string) => redactQaSecrets(text, secrets);
+    const actual = [login?.reason === 'login_broken' ? login.detail : '', input.actual ?? '']
+      .filter(Boolean)
+      .join(' ');
     const screenshots = [...new Set(input.screenshotArtifactIds ?? [])];
     const unowned = unownedQaArtifactIds(screenshots, run.session_id);
     if (unowned.length > 0) {
@@ -683,14 +742,47 @@ export function recordQaResult(runId: string, caseId: string, input: QaResultInp
       randomUUID(),
       runId,
       caseId,
-      input.verdict,
-      input.actual ?? '',
-      input.notes ?? '',
+      verdict,
+      clean(actual),
+      clean(input.notes ?? ''),
       JSON.stringify(screenshots),
       input.findingCardId ?? null,
-      missingData,
+      missingData && clean(missingData),
     );
+    getDb()
+      .prepare('UPDATE qa_results SET login_block = ? WHERE run_id = ? AND case_id = ?')
+      .run(login && verdict === 'blocked' ? JSON.stringify(login) : null, runId, caseId);
     return s.listQaResultsByRun.all(runId).find((r) => r.case_id === caseId)!;
+  })();
+}
+
+/**
+ * Record `caseId` and every other in-scope case without a result as blocked by
+ * the same login, in one step. Only when the login fails for every account that
+ * was tried, so a run does not repeat the same failure case by case.
+ */
+export function recordRemainingQaResults(
+  runId: string,
+  caseId: string,
+  input: QaResultInput,
+): string[] {
+  return getDb().transaction(() => {
+    const run = requireRun(runId);
+    if (input.blockedReason !== 'login_refused' && input.blockedReason !== 'login_broken') {
+      throw new QaStatusError(
+        'invalid_blocked_reason',
+        'allRemaining only goes with blockedReason login_refused or login_broken',
+      );
+    }
+    const has = new Set(
+      getStmts()
+        .listQaResultsByRun.all(runId)
+        .map((r) => r.case_id),
+    );
+    const rest = qaRunCaseIds(run).filter((id) => id !== caseId && !has.has(id));
+    const ids = [caseId, ...rest];
+    for (const id of ids) recordQaResult(runId, id, input, true);
+    return ids;
   })();
 }
 

@@ -15,6 +15,7 @@ import {
   collectSignInEvidence,
   diagnoseSignIn,
   readSignInTraffic,
+  signInAnswer,
   type SignInEvidence,
 } from './qa-sign-in-diagnosis.js';
 
@@ -39,6 +40,7 @@ const evidence = (over: Partial<SignInEvidence> = {}): SignInEvidence => ({
   ...over,
 });
 const refusal = (body: string, over = {}) => ({
+  id: 1,
   method: 'POST',
   path: '/login',
   status: 403,
@@ -153,6 +155,34 @@ describe('diagnoseSignIn', () => {
     expect(d.blocker).toBeNull();
     expect(d.detail).toContain('"Oops"');
     expect(d.detail).toContain('POST /login answered 500');
+  });
+});
+
+describe('signInAnswer', () => {
+  const answer = (refused: ReturnType<typeof refusal>[], message: string | null = null) =>
+    signInAnswer(evidence({ refused }), message);
+
+  it.each([
+    [401, '', 'refused'],
+    [404, '{"error":"user not found"}', 'refused'],
+    [400, 'Incorrect password', 'refused'],
+    [500, 'TypeError: x is undefined', 'server_error'],
+    [503, '', 'server_error'],
+    [404, 'Cannot POST /login', null],
+  ])('POST /login answered %s %s: %s', (status, body, expected) => {
+    expect(answer([refusal(body, { status })])).toBe(expected);
+  });
+
+  it('goes by the newest sign-in, and by nothing else that failed', () => {
+    const starting = refusal('', { status: 503 });
+    const no = refusal('user not found', { status: 404 });
+    const metrics = refusal('', { status: 500, path: '/metrics' });
+    const page = refusal('', { status: 500, method: 'GET', path: '/login/logo.png' });
+    expect(answer([starting, no, metrics, page])).toBe('refused');
+    expect(answer([no, starting])).toBe('server_error');
+    expect(answer([metrics, page])).toBeNull();
+    expect(signInAnswer(null, 'User not found')).toBe('refused');
+    expect(signInAnswer(null, 'A blank page')).toBeNull();
   });
 });
 

@@ -26,6 +26,7 @@ import {
 import { captureQaCaseEvidence } from '../qa-case-evidence.js';
 import { noteQaVerdict } from '../qa-run-video.js';
 import { noteReadinessAnswer, readinessAnswerProblem } from '../qa-readiness-answers.js';
+import { QaLoginError, qaLoginBlock, reportQaSignIn } from '../qa-logins.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import { listQaEnvironments } from '../qa-environments.js';
 import { maybeArchiveQaRunSession } from '../qa-run-session-archive.js';
@@ -55,6 +56,7 @@ import {
   QaStatusError,
   qaMissingData,
   recordQaResult,
+  recordRemainingQaResults,
   removeQaCase,
   reorderQaCases,
   revokeQaPlanApproval,
@@ -76,6 +78,7 @@ import {
   ListQaPlansQuerySchema,
   OverrideQaResultRequestSchema,
   RecordQaResultRequestSchema,
+  ReportQaSignInRequestSchema,
   ReorderQaCasesRequestSchema,
   StartQaRunRequestSchema,
   UpdateQaCaseRequestSchema,
@@ -161,6 +164,7 @@ export function serializeQaRun(r: QaRunRow) {
 export function serializeQaResult(r: QaResultRow, screenshots?: Map<string, QaScreenshot>) {
   const ids = parseQaArtifactIds(r.screenshot_artifact_ids);
   const missingData = qaMissingData(r);
+  const login = qaLoginBlock(r);
   return {
     id: r.id,
     runId: r.run_id,
@@ -169,8 +173,9 @@ export function serializeQaResult(r: QaResultRow, screenshots?: Map<string, QaSc
     verdict: r.verdict,
     actual: r.actual,
     notes: r.notes,
-    blockedReason: missingData === null ? null : ('missing_test_data' as const),
+    blockedReason: missingData === null ? (login?.reason ?? null) : ('missing_test_data' as const),
     missingData,
+    blockedAccount: login ? { id: login.accountId, label: login.account } : null,
     screenshotArtifactIds: ids,
     screenshots: screenshots
       ? ids.map((id) => screenshots.get(id)).filter((x): x is QaScreenshot => !!x)
@@ -369,6 +374,10 @@ export default function createQaRoutes(deps: RouteDeps): Router {
       } catch (e) {
         if (e instanceof QaStatusError) {
           res.status(e.status).json({ ...e.details, error: e.message, code: e.code });
+          return;
+        }
+        if (e instanceof QaLoginError) {
+          res.status(e.status).json({ error: e.message, code: e.code });
           return;
         }
         console.error('[qa] route error:', e);
@@ -873,18 +882,25 @@ export default function createQaRoutes(deps: RouteDeps): Router {
       if (body.findingCardId && !cardInProject(body.findingCardId, plan.project_id)) {
         return void notFound(res, 'Card');
       }
-      const { caseId, ...input } = body;
+      const { caseId, allRemaining, ...input } = body;
       const readinessCase = plan.kind === 'readiness' ? getStmts().getQaCase.get(caseId) : null;
       if (readinessCase) {
         const problem = readinessAnswerProblem(readinessCase, input);
         if (problem) return void res.status(400).json({ error: problem, code: 'invalid_answer' });
       }
-      const result = recordQaResult(run.id, caseId, input);
+      const recorded = allRemaining
+        ? recordRemainingQaResults(run.id, caseId, input)
+        : [recordQaResult(run.id, caseId, input).case_id];
+      const result = getStmts()
+        .listQaResultsByRun.all(run.id)
+        .find((r) => r.case_id === caseId)!;
       // Before the run can finish, which closes its browser.
       captureQaCaseEvidence(run.id, caseId);
-      noteQaVerdict(run.id, caseId, result.verdict);
-      if (readinessCase) noteReadinessAnswer(run);
-      emit(plan.project_id, plan.id, { action: 'result_recorded', runId: run.id, caseId });
+      for (const id of recorded) {
+        noteQaVerdict(run.id, id, result.verdict);
+        emit(plan.project_id, plan.id, { action: 'result_recorded', runId: run.id, caseId: id });
+      }
+      if (readinessCase) noteReadinessAnswer(run, readinessCase);
       const finished = completeQaRunIfCovered(run.id);
       if (finished) {
         emit(plan.project_id, plan.id, { action: 'run_finished', runId: run.id });
@@ -899,6 +915,34 @@ export default function createQaRoutes(deps: RouteDeps): Router {
       });
     }),
   );
+
+  router.post(`${BASE}/:planId/runs/:runId/sign-ins`, async (req: Request, res: Response) => {
+    try {
+      const plan = loadPlan(req, res);
+      const run = plan && loadRun(req, res, plan);
+      if (!run) return;
+      const body = parse(ReportQaSignInRequestSchema, req.body, res);
+      if (!body) return;
+      if (run.status !== 'running') {
+        return void res
+          .status(409)
+          .json({ error: `QA run ${run.iteration} is ${run.status}`, code: 'run_not_running' });
+      }
+      if (plan.kind === 'readiness') {
+        return void res.status(400).json({
+          error: 'A readiness check reports sign-ins in the --notes of its cases instead.',
+          code: 'not_finalize_run',
+        });
+      }
+      res.json({ signIn: await reportQaSignIn(run, body) });
+    } catch (e) {
+      if (e instanceof QaLoginError) {
+        return void res.status(e.status).json({ error: e.message, code: e.code });
+      }
+      console.error('[qa] route error:', e);
+      if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
+    }
+  });
 
   /**
    * A person overrides one verdict of a finished run. A result that already

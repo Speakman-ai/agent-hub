@@ -43,6 +43,7 @@ import {
   type QaReadinessDeps,
   type QaReadinessSeams,
 } from './qa-readiness.js';
+import { noteAccountLogin, refusedQaLogins } from './qa-logins.js';
 import { cancelQaRun } from './qa-status.js';
 import createQaRoutes from './routes/qa.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
@@ -375,6 +376,7 @@ describe('levels', () => {
       ['boot', 'passed'],
       ['seed', 'passed'],
       ['sign_in', 'passed'],
+      ['other_accounts', 'skipped'],
       ['screens', 'passed'],
       ['data', 'passed'],
     ]);
@@ -537,15 +539,151 @@ describe('next steps', () => {
   });
 
   it('never repeats a test password', async () => {
-    createQaEnvironment('proj', {
+    const env = createQaEnvironment('proj', {
       name: 'Finalize',
       purpose: 'finalize',
       accounts: [{ label: 'Admin', username: 'a', password: 'hunter2' }],
     });
     failedSignIn('Wrong password hunter2');
+    Object.assign(answers.signIn, { account: env.accounts[0]!.id });
     const s = await check();
     expect(checkOf(s, 'sign_in').blocker).toBe('wrong_password');
     expect(JSON.stringify(s)).not.toContain('hunter2');
+  });
+});
+
+describe('test accounts', () => {
+  const ROLES = [
+    'Drafter Tech 1',
+    'Administrator (super user)',
+    'Drafter Tech 2',
+    'Drafter Tech 3',
+    'Accounting',
+    'Field Crew',
+    'Client',
+  ];
+  const save = (labels: string[] = ROLES) => {
+    const { accounts } = createQaEnvironment('proj', {
+      name: 'Finalize',
+      purpose: 'finalize',
+      accounts: labels.map((label) => ({ label, username: `u-${label}`, password: 'hunter2' })),
+    });
+    return new Map(accounts.map((a) => [a.label, a.id]));
+  };
+  const caseOf = (run: QaRunRow, covers: string) =>
+    getStmts()
+      .listQaCasesByPlan.all(run.plan_id)
+      .find((c) => c.covers === covers);
+  /** Accounts the last check was asked to try beside the main one, by label. */
+  let asked: string[];
+  /** An agent for which `refused` accounts get "user not found". */
+  const agent = (ids: Map<string, string>, main: string, refused: string[]) => {
+    qaAgent = async (run) => {
+      const no = refused.includes(main);
+      answers.signIn = {
+        login: no ? 'failed' : 'signed_in',
+        account: ids.get(main),
+        message: no ? 'User not found' : '',
+      };
+      answers.screens = { screens: no ? [] : [screen()] };
+      asked = [];
+      const others = caseOf(run, 'other_accounts');
+      if (!others) return answerBoth(run);
+      asked = [...ids].filter(([, id]) => others.steps.includes(id)).map(([label]) => label);
+      const accounts = asked.map((label) => ({
+        id: ids.get(label),
+        ...(refused.includes(label)
+          ? { result: 'refused', message: 'User not found' }
+          : { result: 'signed_in' }),
+      }));
+      await answerBoth(run);
+      await post(run, 'other_accounts', { accounts }).expect(200);
+    };
+  };
+
+  it('tries the administrator, and at most four others with different roles', async () => {
+    agent(save(), 'Administrator (super user)', []);
+    const s = await check();
+    expect(s.level).toBe('testable');
+    expect(checkOf(s, 'sign_in').detail).toBe('Signed in as "Administrator (super user)".');
+    expect(asked).toEqual(['Drafter Tech 1', 'Accounting', 'Field Crew', 'Client']);
+    expect(checkOf(s, 'other_accounts')).toMatchObject({ status: 'passed' });
+  });
+
+  it('tries the account a person marked instead', async () => {
+    const ids = save(['Admin', 'Clerk']);
+    const [env] = listQaEnvironments('proj', 'finalize');
+    updateQaEnvironment('proj', env!.id, {
+      accounts: env!.accounts.map((a) => ({ ...a, main: a.label === 'Clerk' })),
+    });
+    agent(ids, 'Clerk', []);
+    expect(checkOf(await check(), 'sign_in').detail).toBe('Signed in as "Clerk".');
+    expect(asked).toEqual(['Admin']);
+  });
+
+  it('is not testable when the main account is refused, and says which one', async () => {
+    agent(save(['Admin', 'Clerk']), 'Admin', ['Admin']);
+    const s = await check();
+    expect(s).toMatchObject({ level: 'app_runs', canTurnOn: false, gap: { check: 'sign_in' } });
+    expect(checkOf(s, 'sign_in')).toMatchObject({ status: 'failed', blocker: 'wrong_password' });
+    expect(checkOf(s, 'sign_in').detail).toContain('The main account "Admin" cannot sign in');
+    expect(checkOf(s, 'sign_in').detail).toContain('User not found');
+    expect(checkOf(s, 'sign_in').nextStep).toContain('mark one of them as the main account');
+    expect(checkOf(s, 'other_accounts').status).toBe('passed');
+  });
+
+  it('stays testable with one broken account among several, and names it until it is repaired', async () => {
+    const ids = save();
+    agent(ids, 'Administrator (super user)', ['Client']);
+    const s = await check();
+    expect(s).toMatchObject({ level: 'testable', canTurnOn: true, outOfDate: false });
+    expect(checkOf(s, 'other_accounts')).toMatchObject({ status: 'warning' });
+    expect(checkOf(s, 'other_accounts').detail).toContain('1 of 4 tried cannot sign in. "Client"');
+    expect(checkOf(s, 'other_accounts').nextStep).toContain('"Client"');
+    expect(refusedQaLogins('proj').map((l) => l.label)).toEqual(['Client']);
+
+    // It comes first the next time, so that its repair is noticed.
+    agent(ids, 'Administrator (super user)', []);
+    await check();
+    expect(asked).toContain('Client');
+    expect(refusedQaLogins('proj')).toEqual([]);
+  });
+
+  it('is out of date once a later run finds a login refused, until it works or is changed', async () => {
+    const ids = save(['Admin']);
+    agent(ids, 'Admin', []);
+    expect((await check()).outOfDate).toBe(false);
+    const accountId = ids.get('Admin')!;
+    const at = { runId: null, at: Date.now() + 1000 };
+    noteAccountLogin('proj', { accountId, refused: 'It said no.' }, at);
+    expect(await state()).toMatchObject({
+      outOfDate: true,
+      level: 'testable',
+      brokenLogins: [{ label: 'Admin', detail: 'It said no.' }],
+    });
+    noteAccountLogin('proj', { accountId, refused: null }, at);
+    expect(await state()).toMatchObject({ outOfDate: false, brokenLogins: [] });
+  });
+
+  it('sends an answer about the wrong accounts back', async () => {
+    const ids = save(['Admin', 'Clerk']);
+    const problems: string[] = [];
+    agent(ids, 'Admin', []);
+    const answer = qaAgent;
+    qaAgent = async (run) => {
+      for (const [covers, notes] of [
+        ['sign_in', { login: 'signed_in', account: ids.get('Clerk') }],
+        ['other_accounts', { accounts: [] }],
+        ['other_accounts', { accounts: [{ id: ids.get('Clerk'), result: 'refused' }] }],
+      ] as const) {
+        problems.push((await post(run, covers, notes).expect(400)).body.error);
+      }
+      await answer(run);
+    };
+    expect((await check()).level).toBe('testable');
+    expect(problems[0]).toContain('("Admin") only');
+    expect(problems[1]).toContain('list each of these once');
+    expect(problems[2]).toContain('word for word');
   });
 });
 
