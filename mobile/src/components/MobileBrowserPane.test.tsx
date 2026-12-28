@@ -20,7 +20,6 @@ vi.mock('lucide-react-native', () => ({
   Wand2: 'Wand2',
   X: 'X',
 }));
-vi.mock('./MobileRoutineDialog', () => ({ default: 'MobileRoutineDialog' }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 vi.mock('../utils/config', () => ({
   getBrowserWsUrl: (id: string) => `wss://hub.test/api/sessions/${id}/browser/ws`,
@@ -133,47 +132,7 @@ describe('MobileBrowserPane', () => {
     expect(socket.sent.at(-1)).toEqual({ type: 'input', input: { kind: 'text', text: 'hello' } });
   });
 
-  it('shows the desktop as view-only PNG frames with no input controls', async () => {
-    const { renderer, socket } = await mount();
-    act(() =>
-      socket.receive({
-        type: 'state',
-        status: 'live',
-        url: null,
-        viewport: { width: 1280, height: 800 },
-        surface: 'desktop',
-      }),
-    );
-    const viewportView = renderer.root
-      .findAllByType('View' as any)
-      .find((n) => typeof n.props.onLayout === 'function')!;
-    act(() =>
-      viewportView.props.onLayout({ nativeEvent: { layout: { width: 320, height: 300 } } }),
-    );
-    act(() =>
-      socket.receive({
-        type: 'frame',
-        data: 'UE5H',
-        mime: 'image/png',
-        width: 1280,
-        height: 800,
-        viewportWidth: 1280,
-        viewportHeight: 800,
-        url: null,
-      }),
-    );
-    const badge = renderer.root.findByProps({ testID: 'mobile-browser-surface' });
-    expect(badge.props.children).toBe('desktop');
-    const frame = renderer.root.findByProps({ testID: 'mobile-browser-frame' });
-    expect(frame.type).toBe('Image');
-    expect(frame.props.onPress).toBeUndefined();
-    expect(frame.props.source).toEqual({ uri: 'data:image/png;base64,UE5H' });
-    expect(renderer.root.findAllByProps({ testID: 'mobile-browser-type' })).toHaveLength(0);
-    expect(renderer.root.findAllByProps({ testID: 'mobile-browser-url' })).toHaveLength(0);
-    renderer.root.findByProps({ testID: 'mobile-browser-view-only' });
-  });
-
-  it('drops the browser frame when the pane switches to the desktop, before its first PNG', async () => {
+  it('drops the browser frame when the pane switches surface, before the next frame', async () => {
     const { renderer, socket } = await mount();
     act(() =>
       socket.receive({
@@ -209,11 +168,11 @@ describe('MobileBrowserPane', () => {
         status: 'live',
         url: null,
         viewport: { width: 1280, height: 800 },
-        surface: 'desktop',
+        surface: 'preview',
       }),
     );
     const badge = renderer.root.findByProps({ testID: 'mobile-browser-surface' });
-    expect(badge.props.children).toBe('desktop');
+    expect(badge.props.children).toBe('preview');
     expect(renderer.root.findAllByProps({ testID: 'mobile-browser-frame' })).toHaveLength(0);
     const images = renderer.root.findAllByType('Image' as any);
     expect(images.some((i) => String(i.props.source?.uri).includes('SlBFRw=='))).toBe(false);
@@ -280,20 +239,17 @@ describe('MobileBrowserPane', () => {
     });
     expect(JSON.stringify(renderer.toJSON())).toContain('Recording saved to Artifacts (3 steps).');
     expect(renderer.root.findAllByProps({ testID: 'mobile-browser-record-stop' })).toHaveLength(0);
-    expect(
-      renderer.root.findAllByProps({ testID: 'mobile-browser-make-routine' }).length,
-    ).toBeGreaterThan(0);
   });
 
-  describe('session desktops', () => {
-    const desktopState = {
+  describe('switching chats', () => {
+    const liveState = {
       type: 'state',
       status: 'live',
       url: null,
       viewport: { width: 1280, height: 800 },
-      surface: 'desktop',
+      surface: 'preview',
     };
-    const desktopFrame = (data: string) => ({
+    const pngFrame = (data: string) => ({
       type: 'frame',
       data,
       mime: 'image/png',
@@ -306,7 +262,7 @@ describe('MobileBrowserPane', () => {
     const has = (renderer: ReactTestRenderer, testID: string) =>
       renderer.root.findAllByProps({ testID }).length > 0;
 
-    it('never shows the previous desktop after switching chats', () => {
+    it('never shows the previous browser after switching chats', () => {
       let renderer!: ReactTestRenderer;
       act(() => {
         renderer = TestRenderer.create(<MobileBrowserPane sessionId="desk-a" />);
@@ -320,8 +276,8 @@ describe('MobileBrowserPane', () => {
         viewportView.props.onLayout({ nativeEvent: { layout: { width: 320, height: 300 } } }),
       );
       act(() => {
-        first.receive(desktopState);
-        first.receive(desktopFrame('T1JHLUE='));
+        first.receive(liveState);
+        first.receive(pngFrame('T1JHLUE='));
       });
       expect(has(renderer, 'mobile-browser-frame')).toBe(true);
 
@@ -330,11 +286,11 @@ describe('MobileBrowserPane', () => {
       const second = FakeSocket.instances[1];
       expect(second.url).toBe('wss://hub.test/api/sessions/desk-b/browser/ws');
       expect(has(renderer, 'mobile-browser-frame')).toBe(false);
-      act(() => first.receive(desktopFrame('T1JHLUE=')));
+      act(() => first.receive(pngFrame('T1JHLUE=')));
       expect(has(renderer, 'mobile-browser-frame')).toBe(false);
     });
 
-    it('reattaches to the same session desktop when the chat is reopened', () => {
+    it('reattaches to the same session when the chat is reopened', () => {
       let renderer!: ReactTestRenderer;
       act(() => {
         renderer = TestRenderer.create(<MobileBrowserPane sessionId="desk-a" />);

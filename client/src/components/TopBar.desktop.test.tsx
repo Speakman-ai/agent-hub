@@ -44,8 +44,6 @@ function header(overrides: Record<string, any> = {}) {
     onEngineChange: vi.fn(),
     onModelChange: vi.fn(),
     onReasoningEffortChange: vi.fn(),
-    onComputerToolChange: vi.fn(),
-    computerToolSetting: { overridden: true, source: 'session' },
     onToggleSidebar: vi.fn(),
     onOpenForward: vi.fn(),
     onNewSession: vi.fn(),
@@ -191,8 +189,6 @@ describe('desktop session title bar', () => {
     expect(within(bar).queryByTestId('finalize-automation-select')).toBeNull();
     expect(menu.queryByTestId('finalize-automation-select')).toBeNull();
     expect(menu.getByTitle('Model: GPT-6 Astra')).toBeTruthy();
-    expect(menu.getByTestId('session-computer-tool-toggle')).toBeTruthy();
-    expect(menu.getByTestId('session-computer-tool-reset')).toBeTruthy();
     fireEvent.click(menu.getByTitle('Export conversation'));
     for (const name of [
       'Copy Raw',

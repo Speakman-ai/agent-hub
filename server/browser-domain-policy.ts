@@ -26,7 +26,7 @@ import {
   type ApprovalDeps,
 } from './approval-requests.js';
 import { getOrgsDb } from './orgs.js';
-import { activeServerProfileKey } from './desktop/server-profile-scope.js';
+import { activeServerProfileKey } from './server-profile-scope.js';
 
 export const BROWSER_DOMAIN_POLICIES = ['allow', 'ask', 'block'] as const;
 export type BrowserDomainPolicy = (typeof BROWSER_DOMAIN_POLICIES)[number];

@@ -19,17 +19,17 @@
  * merge trigger with no environment or branch set sends an inbox notice
  * instead of rerunning.
  *
- * `kind` is `manual` for plans people write and approve, `release_sweep` for
- * the plan a release sweep generates from the feature map after a deploy (see
- * qa-release-sweep.ts). Sweep plans are approved by the server, hidden from
- * the plan list, and refuse human edits, approval, and sign-off. `finalize`
- * plans check one unmerged change (see finalize/qa-plan-source.ts) and follow
- * the same rules. Their `target_url` is empty: they only run against the
- * environment a Finalize run boots.
+ * `kind` is `manual` for plans people write and approve, `finalize` for
+ * plans that check one unmerged change (see finalize/qa-plan-source.ts), and
+ * `readiness` for a QA readiness check. Those are approved by the server, hidden
+ * from the plan list, and refuse human edits, approval, and sign-off.
+ * `finalize` plans have an empty `target_url`: they only run against the
+ * environment a Finalize run boots. `release_sweep` only appears on rows kept
+ * from an earlier version.
  *
  * qa_cases: the ordered case list. `version` bumps when an approved case is
  * edited, which also clears plan approval. `feature_id` is the feature-map
- * entry a release-sweep case checks; NULL on cases people wrote. `covers` names
+ * entry the case checks; NULL on cases people wrote. `covers` names
  * the acceptance criterion or changed behavior a drafted Finalize case proves.
  * `screen_size` is the screen the host gives the browser for the case, one of
  * QA_SCREEN_SIZES; read it with `qaScreenSizeOf`.
@@ -95,18 +95,8 @@
  * answer only holds for the diff it was given for. `drafting_session_id` has no
  * foreign key, because the purge deletes that session and the record stays.
  *
- * qa_release_sweep_settings: per-project sweep options. `auto_fix` assigns
- * sweep finding cards to the dev agent (off by default); `feature_cap` and
- * `token_budget` bound one sweep run.
- *
- * qa_release_sweep_targets: per deploy environment, whether a successful
- * deploy starts a sweep (`enabled`) and the URL it walks (`target_url`).
- *
- * qa_release_sweeps: one row per deployment that started a sweep
- * (`deployment_id` is unique, so a repeated success broadcast starts one).
- * `skipped` is a JSON array of { featureId, name, reason } for features the
- * sweep left out before it ran; per-feature verdicts live in the run's
- * qa_results. `budget_exhausted` is 1 when the token budget ended the run.
+ * qa_release_sweep_settings, qa_release_sweep_targets, qa_release_sweeps:
+ * unused; nothing reads or writes them.
  *
  * Kanban / session links are ON DELETE SET NULL: deleting a card or session
  * must not erase QA history. Timestamps use `datetime('now')` like the kanban

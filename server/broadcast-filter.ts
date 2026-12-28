@@ -98,12 +98,7 @@ const SESSION_OWNER_ONLY_EVENT_TYPES = new Set([
   CHROME_CONNECT_REQUESTED_EVENT,
   CHROME_CONNECT_RESOLVED_EVENT,
 ]);
-const GOOGLE_CHAT_USER_EVENT_TYPES = new Set([
-  'google_chat_message',
-  'google_chat_unread',
-  'google_chat_events_status',
-  'google_chat_mutes',
-]);
+const GOOGLE_CHAT_USER_EVENT_TYPES = new Set(['google_chat_mutes']);
 /** Bell inbox events: owner-only, and a missing owner denies. */
 const INBOX_EVENT_TYPES = new Set([
   // Server Agent proactive offers: the owner's own, same as the inbox.
@@ -221,7 +216,7 @@ export function shouldDeliverBroadcast(
     return !!data.ownerUserId && stamp.userId === data.ownerUserId;
   }
 
-  // 3b-chat. Google Chat push events belong to one Hub user's Google account,
+  // 3b-chat. Google Chat mute events belong to one Hub user's Google account,
   //    and bell inbox events belong to one Hub user. No admin override, and
   //    unlike todos a missing owner denies: these are never meant to fan out.
   if (

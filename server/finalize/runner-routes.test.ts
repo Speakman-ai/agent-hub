@@ -534,6 +534,39 @@ describe('runner-routes (HTTP control plane)', () => {
     removeJobChannel(jobId);
   });
 
+  it('hands out no desktop job, and tells a runner still holding one to discard its home', async () => {
+    const base = { orgId: 'orgA', projectId: 'p', runId: 'desk', jobId: 'desktop', image: 'img' };
+    enqueueRunnerJob({
+      ...base,
+      id: 'desk-1',
+      matrixKey: 'desktop',
+      kind: 'desktop',
+      specJson: '{}',
+      now: 1,
+    });
+    const token = await register();
+    const auth = { Authorization: `Bearer ${token}` };
+    expect((await request(app).post('/api/runners/claim').set(auth).send({})).status).toBe(204);
+
+    // As an older agent left it: claimed, then cancelled by the cleanup.
+    const id = verifyAgentToken(token)!.agentId;
+    getOrgsDb()
+      .prepare("UPDATE runner_jobs SET state='claimed', claimed_by=? WHERE id='desk-1'")
+      .run(id);
+    cancelRunnerJob({ jobId: 'desk-1', detail: 'desktop removed', now: 2 });
+
+    const home = '/api/runners/jobs/desk-1/desktop-home';
+    const put = await request(app)
+      .put(home)
+      .set(auth)
+      .set('content-type', 'application/gzip')
+      .send(Buffer.alloc(256 * 1024));
+    expect(put.status).toBe(410);
+    const decision = await request(app).get(`${home}-decision`).set(auth);
+    expect(decision.body).toEqual({ decision: 'discard' });
+    expect((await request(app).get(`${home}-decision`)).status).toBe(401);
+  });
+
   it('heartbeat answers 410 once the job is terminal so the agent stops its step', async () => {
     const token = await register();
     enqueueRunnerJob({

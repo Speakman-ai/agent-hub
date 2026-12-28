@@ -8,7 +8,6 @@ export interface ShownProjectInput {
   settingsProjectId: string | null;
   /** Project named by the current view's route (`kanban:<id>`, ...). */
   routedProjectId: string | null;
-  workflowProjectId: string | null;
   routeProjectId: string | null;
   activeAgentId: string | null | undefined;
   /** The project shown before this view. */
@@ -28,7 +27,6 @@ export function resolveShownProjectId(input: ShownProjectInput): string | null {
     return input.settingsProjectId;
   }
   if (input.routedProjectId) return input.routedProjectId;
-  if (input.workflowProjectId) return input.workflowProjectId;
   if (input.routeProjectId) return input.routeProjectId;
   if (isHubRoute(currentView) && exists(input.lastShownProjectId)) {
     return input.lastShownProjectId;

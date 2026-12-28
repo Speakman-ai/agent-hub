@@ -31,21 +31,14 @@ import { ensureSpawnCredsForSession } from './spawn-creds-mint.js';
 import { resolvePersonalOAuthConfig } from './personal-oauth-config.js';
 import { resolveGithubAppConfig } from './github-app-config.js';
 import { resolveGoogleOAuthConfig } from './google-oauth-config.js';
-import { resolveGoogleChatEventsConfig } from './google-chat-events-config.js';
 import { normalizeSmtpConfig } from './smtp-config.js';
-import { coerceDesktopRuntimeMode } from './desktop/desktop-runtime.js';
 import { coerceReviewerSandboxMode } from './finalize/reviewer-read-access.js';
-import { coerceExecApprovalPatterns } from './desktop/computer-exec-patterns.js';
 import { CODEX_CAPABILITY_MODELS, CODEX_DEFAULT_MODEL } from './codex-model-capability.js';
 import { CODEX_AUTO_MODEL } from './codex-auth.js';
 import { MUSE_DEFAULT_MODEL, MUSE_MODELS, applyMuseSpawnEnv } from './muse-cli.js';
 import { sanitizeSpawnPythonEnv } from './spawn-python-env.js';
 import { resolveDedupThreshold } from './skill-lessons.js';
 import { resolveMaxRetireShare } from './memory-entries.js';
-import {
-  resolveLessonEvalDailyCap,
-  resolveSkillEvalHistoryLimit,
-} from './skill-eval-history-schema.js';
 import { deriveLocalDockerPreviewSubdomainBase } from './preview/preview-routing-mode.js';
 
 /** Epic workers one desktop machine runs at once when its app reports no cap. */
@@ -600,12 +593,6 @@ const config: AppConfig = {
   // Server-global Google OAuth app credentials for the per-user "Connect
   // Google" flow. Null when unset. See server/google-oauth-config.ts.
   googleOAuth: resolveGoogleOAuthConfig(fileConfig),
-  // Google Chat push via the Workspace Events API. Null = Chat pane polls.
-  // See server/google-chat-events-config.ts.
-  googleChatEvents: resolveGoogleChatEventsConfig(
-    fileConfig,
-    resolve('AGENT_HUB_PUBLIC_URL', 'publicUrl', null),
-  ),
 
   // Auth
   apiKey: resolve('AGENT_HUB_API_KEY', 'apiKey', null),
@@ -720,19 +707,6 @@ const config: AppConfig = {
     resolve('AGENT_HUB_ASK_MODE_SANDBOX', 'askModeSandboxMode', 'auto'),
   ),
 
-  // Backend for agent desktops (the `computer` tool). Desktops always run in
-  // containers; see server/desktop/desktop-runtime-selection.ts.
-  desktopRuntime: coerceDesktopRuntimeMode(
-    resolve('AGENT_HUB_DESKTOP_RUNTIME', 'desktopRuntime', 'auto'),
-  ),
-
-  // Regexes for computer-tool exec commands that always need the human's
-  // approval. Unset uses DEFAULT_DESKTOP_EXEC_APPROVAL_PATTERNS; a list
-  // replaces it (an empty list turns the deny list off).
-  desktopExecApprovalPatterns: coerceExecApprovalPatterns(
-    resolve('AGENT_HUB_DESKTOP_EXEC_APPROVAL_PATTERNS', 'desktopExecApprovalPatterns', null),
-  ),
-
   // Card → Done on push. Default false: a successful GitHub push parks the
   // linked kanban card in Review and only the PR-merge moves it to Done
   // ("Done means merged, not pushed"). Opt in to the legacy "pushed = shipped"
@@ -824,12 +798,6 @@ const config: AppConfig = {
   ),
   memoryMaxRetireShare: resolveMaxRetireShare(
     process.env.AGENT_HUB_MEMORY_MAX_RETIRE_SHARE ?? fileConfig.memoryMaxRetireShare,
-  ),
-  skillEvalHistoryLimit: resolveSkillEvalHistoryLimit(
-    process.env.AGENT_HUB_SKILL_EVAL_HISTORY_LIMIT ?? fileConfig.skillEvalHistoryLimit,
-  ),
-  lessonEvalDailyCap: resolveLessonEvalDailyCap(
-    process.env.AGENT_HUB_LESSON_EVAL_DAILY_CAP ?? fileConfig.lessonEvalDailyCap,
   ),
   desktopWorkerSessionCap: resolveDesktopWorkerSessionCap(
     process.env.AGENT_HUB_DESKTOP_WORKER_SESSION_CAP ?? fileConfig.desktopWorkerSessionCap,

@@ -1,7 +1,7 @@
 /**
  * Checkpoint-worker body, run via `new Worker(src, { eval: true })` so there is
- * no separate file for tsx / vitest to resolve (mirrors `reader-worker-source.ts`
- * and `skill-evals.ts`). Authored as CommonJS: `require` is available in the
+ * no separate file for tsx / vitest to resolve (mirrors
+ * `reader-worker-source.ts`). Authored as CommonJS: `require` is available in the
  * worker-eval context, `import` is not.
  *
  * ## Why a worker at all

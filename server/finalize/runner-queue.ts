@@ -311,8 +311,6 @@ export function claimRunnerJob(args: {
   canRunEnvironments?: boolean;
   /** False for agents that can boot compose environments only. */
   canRunDevServerEnvironments?: boolean;
-  /** False for agents that did not declare the desktop capability. */
-  canRunDesktops?: boolean;
   leaseMs: number;
   now: number;
 }): ClaimedRunnerJob | null {
@@ -324,7 +322,8 @@ export function claimRunnerJob(args: {
                THEN json_extract(spec_json, '$.environment.kind') IS NOT 'dev_server'
                ELSE 1 END`
       : '',
-    args.canRunDesktops === false ? "AND kind != 'desktop'" : '',
+    // No runner takes desktop jobs; one left in the queue is never handed out.
+    "AND kind != 'desktop'",
   ].join(' ');
   const row = getOrgsDb()
     .prepare(

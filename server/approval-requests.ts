@@ -31,7 +31,7 @@ import {
   type ApprovalRequest,
   type ApprovalRule,
 } from './approvals-store.js';
-import { activeServerProfileKey } from './desktop/server-profile-scope.js';
+import { activeServerProfileKey } from './server-profile-scope.js';
 import {
   CHROME_SESSION_APPROVAL_ACTION,
   type ApprovalRememberScope,

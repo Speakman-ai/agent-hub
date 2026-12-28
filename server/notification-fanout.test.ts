@@ -230,13 +230,13 @@ describe('handleBroadcastForNotifications: inbox + live event', () => {
   it('writes one row per recipient and emits notification_created to that user', async () => {
     const h = harness({ tokens: [], projectUsers: ['u1', 'u2'] });
     const res = await handleBroadcastForNotifications(
-      { type: 'escalation_created', escalation: { id: 'e1', project_id: 'p1', title: 'Blocked' } },
+      { type: 'deployment_update', projectId: 'p1', deployment: { id: 'e1', status: 'error' } },
       h.deps,
     );
     expect(res.recipients).toEqual(['u1', 'u2']);
     expect(h.inserted.map((r) => [r.userId, r.category, r.sourceKey])).toEqual([
-      ['u1', 'escalation', 'escalation:e1'],
-      ['u2', 'escalation', 'escalation:e1'],
+      ['u1', 'deploy_outcome', 'deploy:e1:error'],
+      ['u2', 'deploy_outcome', 'deploy:e1:error'],
     ]);
     expect(h.broadcasts.map((b) => [b.type, b.ownerUserId, b.desktop])).toEqual([
       ['notification_created', 'u1', false],
@@ -246,7 +246,11 @@ describe('handleBroadcastForNotifications: inbox + live event', () => {
 
   it('dedupes a repeated broadcast by source key', async () => {
     const h = harness({ tokens: [], projectUsers: ['u1'] });
-    const ev = { type: 'escalation_created', escalation: { id: 'e1', project_id: 'p1' } };
+    const ev = {
+      type: 'deployment_update',
+      projectId: 'p1',
+      deployment: { id: 'e1', status: 'error' },
+    };
     await handleBroadcastForNotifications(ev, h.deps);
     await handleBroadcastForNotifications(ev, h.deps);
     expect(h.inserted).toHaveLength(1);
@@ -259,8 +263,8 @@ describe('handleBroadcastForNotifications: inbox + live event', () => {
       tokens: [token('u3-phone', 'u3')],
       projectUsers: ['u1', 'u2', 'u3', 'u4'],
       prefs: {
-        u2: { escalation: off },
-        u3: { escalation: { in_app: true, desktop: false, push: true, isDefault: false } },
+        u2: { deploy_outcome: off },
+        u3: { deploy_outcome: { in_app: true, desktop: false, push: true, isDefault: false } },
       },
     });
     const { insert, getPrefs } = h.deps;
@@ -276,7 +280,11 @@ describe('handleBroadcastForNotifications: inbox + live event', () => {
     h.deps.countUnread = () => {
       throw new Error('database is locked');
     };
-    const ev = { type: 'escalation_created', escalation: { id: 'e1', project_id: 'p1' } };
+    const ev = {
+      type: 'deployment_update',
+      projectId: 'p1',
+      deployment: { id: 'e1', status: 'error' },
+    };
     const first = await handleBroadcastForNotifications(ev, h.deps);
     expect(first.recipients).toEqual(['u1', 'u2', 'u3', 'u4']);
     expect(first.settled.sort()).toEqual(['u1', 'u2']);
@@ -368,7 +376,12 @@ describe('handleBroadcastForNotifications: inbox + live event', () => {
     const h = harness({ tokens: [], projectUsers: ['u1'] });
     await handleBroadcastForNotifications({ type: 'kanban_update', projectId: 'p1' }, h.deps);
     await handleBroadcastForNotifications(
-      { type: 'escalation_created', escalation: { id: 'e1' }, suppressPush: true },
+      {
+        type: 'deployment_update',
+        projectId: 'p1',
+        deployment: { id: 'e1', status: 'error' },
+        suppressPush: true,
+      },
       h.deps,
     );
     expect(h.inserted).toHaveLength(0);
@@ -1076,12 +1089,12 @@ describe('handleBroadcastForNotifications: devices with no user id', () => {
       projectUsers: ['u1'],
       prefs: {
         u1: {
-          escalation: { in_app: true, desktop: false, push: true, isDefault: false },
+          deploy_outcome: { in_app: true, desktop: false, push: true, isDefault: false },
         },
       },
     });
     await handleBroadcastForNotifications(
-      { type: 'escalation_created', escalation: { id: 'e1', project_id: 'p1' } },
+      { type: 'deployment_update', projectId: 'p1', deployment: { id: 'e1', status: 'error' } },
       h.deps,
     );
     expect(h.sentTo()).toEqual(['u1-phone']);

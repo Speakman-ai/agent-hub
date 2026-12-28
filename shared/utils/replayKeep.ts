@@ -1,5 +1,5 @@
 /**
- * Keep (extended retention) state for replay players and playlists, shared by web and mobile. Whether a Keep is active
+ * Keep (extended retention) state for replay players, shared by web and mobile. Whether a Keep is active
  * depends on the clock, not just on the stored timestamp: a `retainedUntil` that
  * has passed protects nothing. So the state is always computed for a given
  * `nowMs` (at render, at click time, and when the expiry timer fires) instead of
@@ -21,14 +21,6 @@ export function keepStateAt(
   const until = parseSqliteUtc(retainedUntil);
   if (!Number.isFinite(until) || until <= nowMs) return 'off';
   return relocationPending ? 'pending' : 'kept';
-}
-
-/** Whether a playlist's Keep is active at `nowMs`. */
-export function isPlaylistKept(
-  pl: { extendedRetention?: boolean; retainedUntil?: string | null } | null | undefined,
-  nowMs: number,
-): boolean {
-  return Boolean(pl?.extendedRetention) && keepStateAt(pl?.retainedUntil, false, nowMs) === 'kept';
 }
 
 /** setTimeout clamps delays above 2^31-1 ms (~24.8 days) to 1 ms. */

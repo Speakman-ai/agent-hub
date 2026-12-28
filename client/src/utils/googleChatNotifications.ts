@@ -5,26 +5,19 @@ import {
   type ChatMessage,
   type ChatSpace,
 } from '@shared/utils/googleChat';
-import { spaceIdFromName } from './googleChatPush';
 
 /**
  * New-message notifications for the signed-in user's Google Chat.
  *
  * Scope. Every read goes through the Hub's Chat proxy, which answers with the
  * caller's own Google connection, so polled data is always the signed-in
- * user's. Push events are already delivered only to their owner
- * (broadcast-filter.ts); the notifier still drops any event stamped for a
- * different Hub user, or with no owner at all, so a filter regression can't
- * leak another account's chat into this tab. Messages the user sent
+ * user's. Messages the user sent
  * themselves never notify.
  *
- * Sources. With push active, `google_chat_message` events name the new
- * message and the notifier reads it back for the sender and text. Without
- * push, `poll()` lists the user's spaces and reads messages newer than the
+ * Source. `poll()` lists the user's spaces and reads messages newer than the
  * last activity it saw in each space. The first poll only records where
- * every space stands, so opening the Hub never replays history. Both paths
- * share one record per space (see SpaceState), so a message is announced at
- * most once.
+ * every space stands, so opening the Hub never replays history. Each
+ * space has one record (see SpaceState), so a message is announced at most once.
  */
 
 export interface ChatNotification {
@@ -47,8 +40,6 @@ export interface ChatNotifierApi {
 
 export interface ChatNotifierDeps {
   api: ChatNotifierApi;
-  /** The signed-in Hub user's id; null in single-user local mode. */
-  getMyUserId: () => string | null;
   /** True while the user is looking at this space, so a notice would be noise. */
   isViewingSpace?: (spaceId: string) => boolean;
   /** True when the user muted this space. Its messages are tracked but never announced. */
@@ -73,20 +64,8 @@ export function previewText(message: Pick<ChatMessage, 'text' | 'attachmentCount
   return message.attachmentCount > 0 ? 'Sent an attachment' : 'New message';
 }
 
-/**
- * Whether a push event may notify this client: it must name its owner, and
- * that owner must be the signed-in user. Without a local user id (single-user
- * local mode) the server's per-owner delivery is the only gate.
- */
-export function isChatEventForMe(event: any, myUserId: string | null): boolean {
-  const owner = typeof event?.ownerUserId === 'string' ? event.ownerUserId : null;
-  if (!owner) return false;
-  return !myUserId || owner === myUserId;
-}
-
 export interface ChatNotifier {
   poll: () => Promise<void>;
-  handleEvent: (event: any) => Promise<void>;
   /** Stop for good: requests still in flight never notify. */
   dispose: () => void;
   /** Spaces known so far, for labels (tests). */
@@ -138,9 +117,6 @@ export function createChatNotifier(deps: ChatNotifierDeps): ChatNotifier {
     }
     return st;
   };
-
-  /** A space's cursor, or the start time for one never listed. */
-  const cursorOf = (spaceId: string): string => state.get(spaceId)?.cursor ?? startedAt;
 
   const isAfter = (time: string | null | undefined, cursor: string) =>
     !!time && compareRfc3339(time, cursor) > 0;
@@ -279,45 +255,11 @@ export function createChatNotifier(deps: ChatNotifierDeps): ChatNotifier {
     return polling;
   };
 
-  const handleEvent = async (event: any) => {
-    if (!event || event.type !== 'google_chat_message' || event.kind !== 'created') return;
-    if (event.own) return;
-    if (!isChatEventForMe(event, deps.getMyUserId())) return;
-    const messageName = typeof event.messageName === 'string' ? event.messageName : null;
-    const spaceId = spaceIdFromName(event.spaceName);
-    const createTime = typeof event.createTime === 'string' ? event.createTime : null;
-    if (!messageName || !spaceId || !createTime) return;
-    // At or before the cursor: history, or a poll already handled it.
-    if (!isAfter(createTime, cursorOf(spaceId))) return;
-    if (state.get(spaceId)?.announced.has(messageName)) return;
-    try {
-      if (!spaces.has(spaceId)) await listSpaces().catch(() => []);
-      // One page from the message's own time: it is the first or among the
-      // first. If it is not found, the next poll's range read still covers it.
-      const body = await deps.api.listGoogleChatMessages(spaceId, {
-        since: createTime,
-        order: 'asc',
-        pageSize: MESSAGE_PAGE,
-      });
-      if (disposed) return;
-      if (typeof body?.selfUserName === 'string') selfUserName = body.selfUserName;
-      const messages: ChatMessage[] = Array.isArray(body?.messages) ? body.messages : [];
-      const match = messages.find((m) => m?.name === messageName);
-      if (!match) return;
-      // The cursor stays put: the poll's range read still reaches earlier
-      // messages whose events never arrived, and skips this one via
-      // `announced`.
-      announce(spaceId, stateFor(spaceId, startedAt), [match]);
-    } catch {
-      /* the badge still shows it */
-    }
-  };
-
   const dispose = () => {
     disposed = true;
   };
 
-  return { poll, handleEvent, dispose, knownSpaces: () => spaces };
+  return { poll, dispose, knownSpaces: () => spaces };
 }
 
 // Which conversation the Chat pane shows, and a pending "open this space"

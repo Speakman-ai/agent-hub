@@ -1,5 +1,6 @@
 /**
- * SQLite DDL for Hub workflow builder (MVP).
+ * SQLite DDL for the workflow builder tables. Unused: nothing reads or writes
+ * them; an instance backup still exports them.
  *
  * `parallel_group` is reserved for future parallel steps; the engine ignores it in MVP.
  * `condition_expr` is a nullable stub for future conditional branching.

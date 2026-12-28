@@ -84,9 +84,10 @@ function harness(getPrefs?: FanoutDeps['getPrefs']) {
   return { deps, sent, inserted, live };
 }
 
-const escalation = {
-  type: 'escalation_created',
-  escalation: { id: 'e1', project_id: 'p1', title: 'Secret project problem' },
+const deployFailed = {
+  type: 'deployment_update',
+  projectId: 'p1',
+  deployment: { id: 'e1', status: 'error', error: 'Secret project problem' },
 };
 const cardReview = {
   type: 'card_moved',
@@ -107,13 +108,13 @@ beforeEach(() => {
 describe('notification fan-out fails closed', () => {
   it('a restricted project reaches only its assigned members', async () => {
     const h = harness();
-    await handleBroadcastForNotifications(escalation, h.deps);
+    await handleBroadcastForNotifications(deployFailed, h.deps);
     expect(h.inserted).toEqual(['member']);
     expect(h.live.map((e) => e.ownerUserId)).toEqual(['member']);
     expect(h.sent).toEqual(['member-phone']);
   });
 
-  for (const ev of [escalation, cardReview]) {
+  for (const ev of [deployFailed, cardReview]) {
     it(`${ev.type}: failed restriction lookup sends no inbox row, live event or push`, async () => {
       acl.restricted = () => {
         throw new Error('orgs.db locked');
@@ -132,7 +133,7 @@ describe('notification fan-out fails closed', () => {
       throw new Error('orgs.db locked');
     };
     const h = harness();
-    await handleBroadcastForNotifications(escalation, h.deps);
+    await handleBroadcastForNotifications(deployFailed, h.deps);
     expect([h.inserted, h.live, h.sent]).toEqual([[], [], []]);
   });
 
@@ -151,7 +152,7 @@ describe('notification fan-out fails closed', () => {
   it('an unknown project id notifies no one', async () => {
     const h = harness();
     await handleBroadcastForNotifications(
-      { type: 'escalation_created', escalation: { id: 'e2', project_id: 'gone' } },
+      { type: 'deployment_update', projectId: 'gone', deployment: { id: 'e2', status: 'error' } },
       h.deps,
     );
     expect([h.inserted, h.live, h.sent]).toEqual([[], [], []]);

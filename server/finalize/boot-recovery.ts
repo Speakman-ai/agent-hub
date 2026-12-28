@@ -12,7 +12,7 @@
  * by definition orphaned. Mark them `infra_error` (a terminal status that the UI
  * already surfaces with a retrigger affordance) and their unfinished steps
  * `skipped`, so an interrupted run fails cleanly and immediately instead of
- * hanging. Mirrors `failStuckWorkflowRunsOnBoot` (server/workflow-runner.ts).
+ * hanging.
  *
  * Because the work product (the branch + its commits) is durable in git, the
  * interrupted runs are *also* snapshotted and returned so the caller can

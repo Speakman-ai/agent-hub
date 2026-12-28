@@ -98,7 +98,6 @@ import {
 } from './desktop-runner/session-move.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
-import { sessionDesktopComputerIdentity } from './session-computer-access.js';
 import { spawn, execSync } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import { readFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
@@ -494,7 +493,6 @@ import {
   type WikiRagIndicator,
 } from './wiki-rag.js';
 import { MAX_REACT_CONTROL_BLOCK_JSON_BYTES } from './agenthub-control-limits.js';
-import { runCodeRagForUserTurn, MAX_CODE_RAG_CALLS_PER_SESSION } from './code-rag.js';
 import { runWebSearchForQuery } from './web-search.js';
 import {
   planTurnSessionTitle,
@@ -587,21 +585,10 @@ import {
 } from './terminal/terminal-react.js';
 import {
   effectiveBrowserToolsEnabled,
-  effectiveComputerToolEnabled,
   resolveBrowserSessionOptions,
   withBrowserProfile,
 } from './browser-agent-settings.js';
 import { applyScriptBrowserSpawnEnv, scriptBrowserPromptParagraph } from './script-browser.js';
-import type { DesktopOp } from './desktop/control-daemon.js';
-import {
-  COMPUTER_TOOL_DISABLED_MARKDOWN,
-  COMPUTER_TOOL_PROMPT_LINE,
-  COMPUTER_TOOL_REMINDER,
-  parseComputerReactAction,
-  runComputerReActStep,
-} from './desktop/computer-react.js';
-import { getActiveDesktopRuntime } from './desktop/desktop-runtime-setup.js';
-import { createComputerApprovalGate } from './desktop/computer-approval-gate.js';
 import {
   buildBrowserActivityEndedEvent,
   buildBrowserActivityEndedThrowEvent,
@@ -699,8 +686,6 @@ interface BuildEnrichedPromptOptions {
    * the owner of `sessionId`; tests pass it directly.
    */
   onePasswordConnected?: boolean;
-  /** `sessions.computer_tool_enabled`; NULL/absent inherits the agent default. */
-  sessionComputerToolEnabled?: number | null;
   /** Outer PAV — `sessions.orchestration_phase` / `orchestration_meta`. */
   orchestrationPhase?: string | null;
   orchestrationMetaJson?: string | null;
@@ -1110,7 +1095,6 @@ type ReActTool =
   | 'google'
   | 'design'
   | 'approval'
-  | 'computer'
   | 'devtools'
   | 'editor'
   | 'chrome'
@@ -1131,8 +1115,6 @@ interface ReActAction {
    * server/browser-devtools.ts.
    */
   inspect?: DevtoolsAction | { op: string };
-  /** computer — validated desktop op; see server/desktop/computer-react.ts */
-  computer?: DesktopOp;
   query?: string;
   name?: string;
   /** browser — see server/browser-tools.ts; preview — see server/preview/preview-react.ts */
@@ -1520,9 +1502,6 @@ ${skillsList.join('\n')}`;
 
   const previewEnabledForPrompt = isDevServerConfigured(project.prEnv?.devServer);
   const terminalToolOn = options.terminalAvailable ?? isHostedTerminalEnabled();
-  const computerToolOn = effectiveComputerToolEnabled(agent as Agent, {
-    computer_tool_enabled: options.sessionComputerToolEnabled ?? null,
-  });
   if (isFirstMessage) {
     const inspectLine = (tool: 'browser' | 'preview') =>
       `\n  Inspect (\`${tool}\`): the page is recorded from the moment the browser opens. \`{"tool":"${tool}","op":"errors"}\` (uncaught exceptions with stacks), \`{"op":"console","level":["error","warning"],"text":"…"}\`, \`{"op":"network","status":["4xx","5xx","failed"],"type":["Fetch","XHR"],"url":"/api/*"}\` then \`{"op":"network_detail","id":42,"body":"response|request|none"}\` (headers, timing, body; \`maxBytes\` to read more), \`{"op":"dom","selector":"#app","styles":["display"],"rules":true}\` (outer HTML, box model, computed styles), \`{"op":"accessibility","selector":"form"}\`, \`{"op":"storage","kind":["cookies","local","session","indexeddb"]}\`. List ops take \`limit\` and \`since\` (a record id, \`"5m"\`). Credential headers, cookie values and secret-looking storage values are masked.${tool === 'browser' ? ' Storage and body reads on a site the human set to ask wait for their approval.' : ''} Request interception, the JavaScript debugger, performance and memory exist only in the desktop app's debug browser. Start with \`errors\` and \`network\` (\`"status":"error"\`) when a page is blank or broken.`;
@@ -1536,7 +1515,6 @@ ${skillsList.join('\n')}`;
     const previewToolLines = previewEnabledForPrompt
       ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\` such as \`Escape\` or \`Shift+F10\`, optional \`target\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
       : '';
-    const computerToolLines = computerToolOn ? `\n${COMPUTER_TOOL_PROMPT_LINE}` : '';
     const terminalToolLines = !terminalToolOn
       ? ''
       : `\n- \`terminal\` — co-observe and take a turn on **this session's shared terminal** the human opened (field: \`op\`). \`state\` — is a shell running, is it at an idle prompt. \`read\` — the current terminal screen + scrollback. \`inject\` (\`command\`) — run ONE command line at an idle prompt through the shared single-writer queue; it lands only when the shell is output-quiet and no human keystrokes are in flight (turn-taking), otherwise it's deferred with a retryable reason. The command is one line (no embedded newlines; the trailing newline is added for you). You cannot open or kill the shell — if none is running, ask the human to open the **Terminal** tab. This is for deliberate co-observation, not your primary command path — use your normal Bash tool for scripted work.`;
@@ -1555,7 +1533,7 @@ Supported tools:
 - \`features\` — this project's feature map (\`.agent-hub/features.yaml\`): \`{"tool":"features","op":"lookup","query":"kanban board"}\` returns one feature's route, user steps and proof it works (fuzzy by name, alias or id); \`{"op":"list"}\` returns names only. Look up the feature you are changing instead of guessing how a user reaches it, and update the file when you add or change one.
 - \`approval\` — ask the human before an irreversible action: \`{"tool":"approval","op":"request","action":"send","target":"https://mail.example.com","details":"Reply to Ana confirming the Friday booking"}\`. **Required before you send, submit, delete, purchase or publish anything** (fields: \`action\` verb, \`target\` URL or thing affected, optional \`details\`, optional \`domain\`). The turn pauses until the human answers Allow once, Always allow or Deny (24h, then denied); the observation tells you which. Never act on a denied, timed-out or cancelled request, and never answer an approval yourself through the API.
 - \`design\` — render HTML/CSS/JS (a chart, graph, mockup, diagram, or small self-contained app) inline: \`{"tool":"design","op":"render","html":"<the document — full page or a body fragment>","title":"optional"}\`. The host renders it in a headless browser and streams the image straight into the chat, and saves it as a viewable artifact. **You always have this ability on every engine and every session** — when a user says "show me a chart of this" / "mock up a page" / "draw a diagram", emit a \`design\` render (a chart library from a public CDN works). No design mode required.
-${browserToolLines}${previewToolLines}${computerToolLines}${terminalToolLines}
+${browserToolLines}${previewToolLines}${terminalToolLines}
 The host executes actions, appends a compact observation + loaded context, and may auto-continue the same turn within budget caps.`;
   } else {
     // Follow-up turns drop the full section to save tokens, but the capability
@@ -1580,7 +1558,6 @@ The host executes actions, appends a compact observation + loaded context, and m
     ];
     if (browserToolsOn) toolNames.push('`browser`');
     if (previewEnabledForPrompt) toolNames.push('`preview`');
-    if (computerToolOn) toolNames.push('`computer`');
     if (terminalToolOn) toolNames.push('`terminal`');
     const exampleAction = browserToolsOn
       ? '{"tool":"browser","op":"navigate","url":"https://example.com"}'
@@ -1603,7 +1580,7 @@ The host executes actions, appends a compact observation + loaded context, and m
     const humanStartedLine = `${previewStartLine}${terminalLine}`;
     const designReminder = `\n\`design\` renders HTML/CSS/JS inline — \`{"tool":"design","op":"render","html":"…"}\` — whenever the user asks for a chart/graph/mockup/diagram. Always available, no design mode needed.\n\`approval\` — \`{"tool":"approval","op":"request","action":"send","target":"…","details":"…"}\` is required before any send, submit, delete, purchase or publish; the turn pauses for the human's answer. Never act on a denial.`;
     prompt += `\n\n## ReAct Loop (host tools)
-Still available mid-answer: emit a naked \`<agenthub:react>{"actions":[${exampleAction}]}</agenthub:react>\` block (valid JSON, never inside a code fence). Tools: ${toolNames.join(', ')}.${browserReminder}${computerToolOn ? COMPUTER_TOOL_REMINDER : ''}${humanStartedLine}${designReminder}`;
+Still available mid-answer: emit a naked \`<agenthub:react>{"actions":[${exampleAction}]}</agenthub:react>\` block (valid JSON, never inside a code fence). Tools: ${toolNames.join(', ')}.${browserReminder}${humanStartedLine}${designReminder}`;
   }
 
   {
@@ -2649,12 +2626,6 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       actions.push({ tool: 'chrome', op: parsedChrome.action.op, chrome: parsedChrome.action });
       continue;
     }
-    if (a.tool === 'computer') {
-      const parsedComputer = parseComputerReactAction(a);
-      if (!parsedComputer.ok) return { error: 'malformed', detail: parsedComputer.detail };
-      actions.push({ tool: 'computer', op: parsedComputer.op.op, computer: parsedComputer.op });
-      continue;
-    }
     if (a.tool === 'google') {
       const surface = typeof a.surface === 'string' ? a.surface.trim().toLowerCase() : '';
       if (!isGoogleReactSurface(surface)) {
@@ -2685,7 +2656,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
     return {
       error: 'malformed',
       detail:
-        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "computer", "devtools", "editor", "chrome", "features", or "rule"',
+        'Unsupported action.tool; expected "wiki", "skill", "web", "browser", "preview", "terminal", "google", "design", "approval", "devtools", "editor", "chrome", "features", or "rule"',
     };
   }
   return { actions };
@@ -4587,7 +4558,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           isFirstMessage: isFirstMessage || !engineResumesAcrossTurns(engine),
           sessionId,
           serverAgentSkills,
-          sessionComputerToolEnabled: session!.computer_tool_enabled ?? null,
           terminalAvailable: isHostedTerminalEnabled() || desktopRunnerTarget(session) !== null,
           orchestrationPhase: session!.orchestration_phase ?? null,
           orchestrationMetaJson: session!.orchestration_meta ?? null,
@@ -4970,29 +4940,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       let wikiRagIndicator: WikiRagIndicator | null = null;
 
       if (projectId && !isAutoContinuation) {
-        // Wiki-RAG and code-RAG each issue an independent query-embedding round
-        // trip to Gemini and touch disjoint tables, so run them concurrently
-        // instead of back-to-back. Side effects (prompt suffix, budget
-        // accounting) are applied sequentially after both settle.
-        const [wikiRag, codeRag] = await Promise.all([
-          runWikiHybridRagForUserTurn(projectId, content, {
-            wikiHybridRagUsedCount: effectiveWikiHybridRagUsedCount(
-              session!.wiki_hybrid_rag_consumed,
-              session!.wiki_hybrid_rag_budget_version,
-              maxWikiSession,
-            ),
-            maxCallsPerSession: maxWikiSession,
-            slashSkillActive: !!slashResult,
-          }),
-          // Code-RAG: hybrid retrieval over the project's indexed source. No-ops
-          // (no embedding call) unless the project has been indexed and budget
-          // remains. Mirrors the wiki-RAG consumption accounting.
-          runCodeRagForUserTurn(projectId, content, {
-            codeRagUsedCount: session!.code_rag_consumed ?? 0,
-            maxCallsPerSession: MAX_CODE_RAG_CALLS_PER_SESSION,
-            slashSkillActive: !!slashResult,
-          }),
-        ]);
+        const wikiRag = await runWikiHybridRagForUserTurn(projectId, content, {
+          wikiHybridRagUsedCount: effectiveWikiHybridRagUsedCount(
+            session!.wiki_hybrid_rag_consumed,
+            session!.wiki_hybrid_rag_budget_version,
+            maxWikiSession,
+          ),
+          maxCallsPerSession: maxWikiSession,
+          slashSkillActive: !!slashResult,
+        });
         if (wikiRag.promptSuffix) {
           enrichedPrompt += wikiRag.promptSuffix;
         }
@@ -5019,28 +4975,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           } catch (err: unknown) {
             const m = err instanceof Error ? err.message : String(err);
             console.error(`[wiki-rag] failed to persist consumption flag: ${m}`);
-          }
-        }
-
-        if (codeRag.promptSuffix) {
-          enrichedPrompt += codeRag.promptSuffix;
-        }
-        if (codeRag.logWarning) {
-          console.warn(
-            `[code-rag] retrieval failed for session ${sessionId}: ${codeRag.logWarning}`,
-          );
-        }
-        if (codeRag.shouldIncrementCodeRagUsage) {
-          try {
-            const nextCount = Math.min(
-              (session!.code_rag_consumed ?? 0) + 1,
-              MAX_CODE_RAG_CALLS_PER_SESSION,
-            );
-            stmts.updateSessionCodeRagConsumed.run(nextCount, sessionId);
-            session!.code_rag_consumed = nextCount;
-          } catch (err: unknown) {
-            const m = err instanceof Error ? err.message : String(err);
-            console.error(`[code-rag] failed to persist consumption counter: ${m}`);
           }
         }
       }
@@ -8127,19 +8061,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             // to this session's preview, which every engine must be able to
             // verify. Only the public-web `browser` tool is gated.
           }
-          if (!effectiveComputerToolEnabled(agent, session)) {
-            const removed = boundedActions.filter((a) => a.tool === 'computer').length;
-            if (removed > 0) {
-              boundedActions = boundedActions.filter((a) => a.tool !== 'computer');
-              reactObservations.push(
-                `- ${removed} computer action(s) skipped: the computer tool is off for this session (agent "${agent.id}").`,
-              );
-              const gateMsg = COMPUTER_TOOL_DISABLED_MARKDOWN;
-              assistantContextToAppend = assistantContextToAppend
-                ? `${assistantContextToAppend}\n\n${gateMsg}`
-                : gateMsg;
-            }
-          }
           // Set when an action must stop the rest of the batch: an approval
           // that was not granted guards whatever the model queued after it.
           let haltRemainingActions: string | null = null;
@@ -8503,50 +8424,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   : c.markdown;
                 reactObservations.push(
                   `- chrome(${action.op}) host step finished (exit ${c.hostExit}).`,
-                );
-                if (c.haltRemaining) haltRemainingActions = c.haltRemaining;
-                hostExit = c.hostExit;
-                hostDetail = c.hostDetail;
-                continue;
-              }
-
-              if (action.tool === 'computer' && action.computer) {
-                const identity = sessionDesktopComputerIdentity(
-                  session!.owner_user_id,
-                  agent.id,
-                  project,
-                );
-                const c = await runComputerReActStep(
-                  action.computer,
-                  {
-                    sessionId,
-                    ownerUserId: session!.owner_user_id ?? null,
-                    agentId: agent.id,
-                    projectId: project?.id ?? null,
-                    key: identity.ok ? identity.key : null,
-                    ...(identity.ok ? {} : { keyRefusal: identity.reason }),
-                  },
-                  {
-                    resolveRuntime: getActiveDesktopRuntime,
-                    gate: createComputerApprovalGate(
-                      {
-                        sessionId,
-                        ownerUserId: session!.owner_user_id ?? null,
-                        agentId: agent.id,
-                        agentName: agent.name,
-                        projectId: project?.id ?? null,
-                        sessionName: session!.name ?? null,
-                      },
-                      { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
-                      { execApprovalPatterns: config.desktopExecApprovalPatterns },
-                    ),
-                  },
-                );
-                assistantContextToAppend = assistantContextToAppend
-                  ? `${assistantContextToAppend}\n\n${c.markdown}`
-                  : c.markdown;
-                reactObservations.push(
-                  `- computer(${action.op}) host step finished (exit ${c.hostExit}).`,
                 );
                 if (c.haltRemaining) haltRemainingActions = c.haltRemaining;
                 hostExit = c.hostExit;

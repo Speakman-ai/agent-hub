@@ -1,7 +1,7 @@
 /**
  * Reader-worker body, run via `new Worker(src, { eval: true })` so there is no
  * separate file for tsx / vitest to resolve (mirrors the pattern in
- * `skill-evals.ts`). It is authored as CommonJS: `require` is available in the
+ * `db-checkpoint-worker-source.ts`). It is authored as CommonJS: `require` is available in the
  * worker-eval context, `import` is not.
  *
  * `better-sqlite3` is required by ABSOLUTE path (passed in `workerData`) rather

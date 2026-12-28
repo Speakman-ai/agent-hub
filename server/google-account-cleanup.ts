@@ -17,7 +17,6 @@
  * in the main DB and is cleared best effort.
  */
 import type Database from 'better-sqlite3';
-import { clearChatEventState } from './google-chat-events-store.js';
 
 export interface RemovedGoogleAccount {
   id: string;
@@ -38,7 +37,7 @@ function hasColumn(db: Database.Database, table: string, column: string): boolea
 export function releaseGoogleAccountWork(
   db: Database.Database,
   account: RemovedGoogleAccount,
-): { chatCleared: boolean } {
+): void {
   const { id, user_id: userId } = account;
   if (tableExists(db, 'gmail_importance_settings')) {
     db.prepare('DELETE FROM gmail_importance_threads WHERE user_id = ? AND account_id = ?').run(
@@ -63,21 +62,4 @@ export function releaseGoogleAccountWork(
       id,
     );
   }
-
-  let chatCleared = false;
-  const binding = db
-    .prepare('SELECT google_sub FROM google_chat_accounts WHERE user_id = ?')
-    .get(userId) as { google_sub: string } | undefined;
-  if (binding?.google_sub === account.google_sub) {
-    try {
-      clearChatEventState(userId);
-      chatCleared = true;
-    } catch (err) {
-      // The maintenance loop clears it on its next pass (access is gone).
-      console.warn(
-        `[google-accounts] Could not clear Chat push state for user ${userId}: ${(err as Error).message}`,
-      );
-    }
-  }
-  return { chatCleared };
 }

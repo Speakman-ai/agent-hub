@@ -23,7 +23,6 @@ const HeadlineCounts = z.object({
   activeSessions: z.number().int(),
   openCards: z.number().int(),
   openPRs: z.number().int(),
-  escalations: z.number().int(),
 });
 
 const KanbanByColumn = z.object({ columnName: z.string(), count: z.number().int() });
@@ -90,7 +89,7 @@ const OpenPrEntry = z.object({
 });
 
 const ActivityEntry = z.object({
-  type: z.enum(['card_created', 'card_updated', 'session_created', 'escalation', 'pr_created']),
+  type: z.enum(['card_created', 'card_updated', 'session_created', 'pr_created']),
   id: z.string(),
   title: z.string(),
   timestamp: z.string(),

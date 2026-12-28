@@ -87,7 +87,7 @@ describe('worktree — fail-fast git env contract', () => {
   });
 
   it('returns a real Promise from getOrCreateProcessWorktree (not a sync string)', () => {
-    // Regression guard: callers in heartbeat.ts / workflow-runner.ts /
+    // Regression guard: callers in heartbeat.ts /
     // chat.ts now `await` this. A future drop back to a sync return
     // would mask the event-loop-stall fix without breaking those
     // callers immediately. The shape contract here pins it.

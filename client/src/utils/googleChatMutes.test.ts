@@ -137,33 +137,30 @@ describe('chat mute store', () => {
 describe('chatBadgeCount', () => {
   const loaded = (muted: string[] = []) => ({ loaded: true, spaceIds: new Set(muted) });
 
-  it('uses announced messages when push is off, and push counts when it is on', () => {
+  it('counts announced messages', () => {
     const announced = addAnnouncement(addAnnouncement({}, { spaceId: 'A', count: 2 }), {
       spaceId: 'B',
       count: 1,
     });
-    expect(chatBadgeCount(false, {}, announced, loaded())).toBe(3);
-    expect(chatBadgeCount(true, { 'spaces/A': { count: 5 } }, announced, loaded())).toBe(5);
+    expect(chatBadgeCount(announced, loaded())).toBe(3);
   });
 
   it('counts unread-dot spaces once each, without double counting announced ones', () => {
     const announced = addAnnouncement({}, { spaceId: 'A', count: 2 });
-    expect(chatBadgeCount(false, {}, announced, loaded(), ['A', 'B', 'C'])).toBe(4);
-    expect(chatBadgeCount(false, {}, {}, loaded(['C']), ['A', 'B', 'C'])).toBe(2);
-    expect(chatBadgeCount(true, { 'spaces/A': { count: 1 } }, {}, loaded(), ['B'])).toBe(1);
+    expect(chatBadgeCount(announced, loaded(), ['A', 'B', 'C'])).toBe(4);
+    expect(chatBadgeCount({}, loaded(['C']), ['A', 'B', 'C'])).toBe(2);
   });
 
-  it('a mute from another tab removes what the space already added to the fallback badge', () => {
+  it('a mute from another tab removes what the space already added to the badge', () => {
     const store = createChatMuteStore(makeApi());
     store.applyEvent({ spaceIds: [], revision: 1 });
     let announced: Record<string, number> = {};
     announced = addAnnouncement(announced, { spaceId: 'A', count: 2 });
     announced = addAnnouncement(announced, { spaceId: 'B', count: 1 });
-    expect(chatBadgeCount(false, {}, announced, store.getState())).toBe(3);
+    expect(chatBadgeCount(announced, store.getState())).toBe(3);
 
     store.applyEvent({ spaceIds: ['A'], revision: 2 });
-    expect(chatBadgeCount(false, {}, announced, store.getState())).toBe(1);
-    expect(chatBadgeCount(true, { 'spaces/A': { count: 4 } }, announced, store.getState())).toBe(0);
+    expect(chatBadgeCount(announced, store.getState())).toBe(1);
   });
 
   it('isSpaceQuiet holds every space quiet until the list loads', () => {
@@ -173,9 +170,7 @@ describe('chatBadgeCount', () => {
   });
 
   it('stays at zero until the mute list loads', () => {
-    expect(
-      chatBadgeCount(false, {}, { A: 2 }, { loaded: false, spaceIds: new Set<string>() }),
-    ).toBe(0);
+    expect(chatBadgeCount({ A: 2 }, { loaded: false, spaceIds: new Set<string>() })).toBe(0);
   });
 });
 

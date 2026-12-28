@@ -112,8 +112,6 @@ default model, workspace `cwd`, and context-file paths. Endpoints under
 `agent-hub-sessions` builds on; kanban cards reference sessions via
 `session_id`, not via the agent-session API. Spawn identity (`owner_user_id`),
 workspace resolution, and the reviewer-lock contract live in the reference.
-Sessions with the computer tool on drive a persistent 1280x800 Linux desktop via
-`{"tool":"computer","op":"screenshot"}`: **[references/computer.md](references/computer.md)**.
 
 ## Errors — self-reporting & common failure modes
 

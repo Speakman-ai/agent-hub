@@ -548,7 +548,6 @@ describe('a copied database', () => {
     expect(stmts.getAllActiveTasks.all()).toEqual([]);
     expect(db.prepare('SELECT status FROM deployments').get()).toEqual({ status: 'cancelled' });
     // A hung build's machine is terminated by id; the copy no longer has one.
-    expect(stmts.getRunningIosBuilds.all()).toEqual([]);
     expect(db.prepare('SELECT vm_instance_id AS vm FROM ios_builds').get()).toEqual({ vm: null });
     // Its Docker resources stay the live Hub's.
     expect(db.prepare('SELECT hub FROM session_docker_owners').get()).toEqual({

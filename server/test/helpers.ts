@@ -148,30 +148,6 @@ export async function createWikiPage(
   return res.body as Record<string, unknown>;
 }
 
-interface EscalationOverrides {
-  type?: string;
-  title?: string;
-  description?: string;
-  [key: string]: unknown;
-}
-
-export async function createEscalationHelper(
-  projectId: string,
-  overrides: EscalationOverrides = {},
-): Promise<Record<string, unknown>> {
-  const request = await getRequest();
-  const res = await request
-    .post(`/api/projects/${projectId}/escalations`)
-    .send({
-      type: overrides.type ?? 'blocker',
-      title: overrides.title ?? `Test Escalation ${uid('esc')}`,
-      description: overrides.description ?? 'Test escalation description',
-      ...overrides,
-    })
-    .expect(201);
-  return res.body as Record<string, unknown>;
-}
-
 interface NoteOverrides {
   title?: string;
   content?: string;

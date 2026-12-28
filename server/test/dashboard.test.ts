@@ -64,7 +64,6 @@ interface DashboardBody {
     activeSessions: number;
     openCards: number;
     openPRs: number;
-    escalations: number;
   };
   kanban: {
     totalBoards: number;
@@ -104,7 +103,7 @@ interface DashboardBody {
     reviewStatus: string | null;
   }>;
   recentActivity: Array<{
-    type: 'card_created' | 'card_updated' | 'session_created' | 'escalation' | 'pr_created';
+    type: 'card_created' | 'card_updated' | 'session_created' | 'pr_created';
     id: string;
     title: string;
     timestamp: string;
@@ -149,7 +148,6 @@ describe('GET /api/orgs/:id/dashboard', () => {
     // Shape checks
     expect(typeof body.headline.activeSessions).toBe('number');
     expect(typeof body.headline.openPRs).toBe('number');
-    expect(typeof body.headline.escalations).toBe('number');
 
     expect(body.kanban.totalBoards).toBeGreaterThanOrEqual(1);
     expect(body.kanban.totalCards).toBeGreaterThanOrEqual(2);
@@ -193,9 +191,6 @@ describe('GET /api/orgs/:id/dashboard', () => {
       }
       if (entry.type === 'session_created') {
         expect(entry.meta?.agentId).toBeTruthy();
-      }
-      if (entry.type === 'escalation') {
-        expect(entry.meta?.projectId).toBeTruthy();
       }
     }
   });

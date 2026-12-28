@@ -24,7 +24,6 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'PUT /api/sessions/:sessionId/ask-mode': 'hub',
   // Same as the chat socket's cancel frame, which a runner row forwards to the Hub.
   'POST /api/sessions/:sessionId/cancel': 'hub',
-  'PUT /api/sessions/:sessionId/computer-tool': 'hub',
   'PATCH /api/sessions/:sessionId/correction-check': 'hub',
   'PUT /api/sessions/:sessionId/engine': 'hub',
   'PUT /api/sessions/:sessionId/folder': 'hub',
@@ -72,7 +71,6 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'GET /api/sessions/:sessionId/epic-close-impact': 'hub',
   'POST /api/sessions/:sessionId/start-epic': 'hub',
   'POST /api/sessions/:sessionId/extract-skill': 'hub',
-  'POST /api/sessions/:sessionId/routines/draft': 'hub',
   'GET /api/sessions/:sessionId/orchestrate-launch': 'hub',
   'PUT /api/sessions/:sessionId/orchestrate-launch': 'hub',
   'POST /api/sessions/:sessionId/orchestrate-launch/cancel': 'hub',

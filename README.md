@@ -181,8 +181,7 @@ Outside of projects, the **Hub** is a team workspace:
   profiles are encrypted at rest.
 - **Design Studio**: a session mode where the agent builds HTML/CSS/JS mockups
   that render live beside the chat.
-- **Skills**: project and global skills, a Skill Builder session mode with eval runs,
-  and routines drafted from a recorded browser demo.
+- **Skills**: project and global skills, and a Skill Builder session mode.
 - **Background agents and session pollers**: project-scoped background agents,
   and recurring checks scheduled from inside a session.
 - **Stats**: per-project charts for PRs merged, tickets, epics, model usage, and

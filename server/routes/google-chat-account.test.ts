@@ -1,7 +1,7 @@
 /**
  * Google Chat stays single-account: one explicit Chat account per user that
- * survives default switches, can only be a Workspace account, and tears the
- * old account's push subscription and pending drafts down when it changes.
+ * survives default switches, can only be a Workspace account, and discards
+ * the old account's pending drafts when it changes.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express, { type Request } from 'express';
@@ -28,13 +28,10 @@ const { __resetSecretCryptoForTests } = await import('../secret-crypto.js');
 const { upsertGoogleConnection, setDefaultGoogleConnection, deleteGoogleConnection } =
   await import('../google-connections-store.js');
 const chatAccount = await import('../google-chat-account.js');
-const { upsertChatSubscription, getChatSubscription, recordUnreadMessage, listUnread } =
-  await import('../google-chat-events-store.js');
 const { createChatDraft, getChatDraft, claimChatDraftForSend } =
   await import('../google-chat-drafts-store.js');
 const { hostedDomainFromUserInfo } = await import('../google-oauth.js');
 const { default: createGoogleChatAccountRoutes } = await import('./google-chat-account.js');
-const { ensureChatSubscription } = await import('../google-chat-events.js');
 
 const CHAT_READ = 'https://www.googleapis.com/auth/chat.messages.readonly';
 const CHAT_SEND = 'https://www.googleapis.com/auth/chat.messages.create';
@@ -59,22 +56,7 @@ function link(
   });
 }
 
-function eventsClientSpy() {
-  const deleted: Array<{ token: string; name: string }> = [];
-  const eventsClient = (token: string) =>
-    ({
-      subscriptions: {
-        delete: async ({ name }: { name: string }) => {
-          deleted.push({ token, name });
-          return { data: { done: true } };
-        },
-      },
-      operations: { get: async () => ({ data: { done: true } }) },
-    }) as never;
-  return { deleted, eventsClient };
-}
-
-function makeApp(eventsClient?: (token: string) => never) {
+function makeApp() {
   const deps = {
     config: { googleOAuth: { clientId: 'id', clientSecret: 'secret' } },
     stmts: {},
@@ -86,9 +68,7 @@ function makeApp(eventsClient?: (token: string) => never) {
     (req as Request & { authUserId?: string }).authUserId = userId;
     next();
   });
-  app.use(
-    createGoogleChatAccountRoutes(deps, { eventsDeps: eventsClient ? { eventsClient } : {} }),
-  );
+  app.use(createGoogleChatAccountRoutes(deps));
   return app;
 }
 
@@ -135,40 +115,19 @@ describe('Chat account binding', () => {
     expect(missing.status).toBe(404);
   });
 
-  it('switching tears down the old subscription, unread state, and pending drafts', async () => {
+  it('switching moves Chat to the new account and discards pending drafts', async () => {
     const work = link('sub-w', 'me@work.example');
     const second = link('sub-2', 'me@second.example');
     expect(chatAccount.getChatAccount(userId)?.accountId).toBe(work);
-    upsertChatSubscription({
-      userId,
-      subscriptionName: 'subscriptions/old-sub',
-      authority: 'users/sub-w',
-      state: 'ACTIVE',
-      expireTime: new Date(Date.now() + 3_600_000).toISOString(),
-    });
-    recordUnreadMessage({
-      userId,
-      spaceName: 'spaces/AAA',
-      messageName: 'spaces/AAA/messages/m1',
-      createTime: new Date().toISOString(),
-    });
     const draft = createChatDraft({ userId, sessionId: 's1', spaceId: 'AAA', text: 'hi' });
-    const spy = eventsClientSpy();
 
-    const res = await request(makeApp(spy.eventsClient))
+    const res = await request(makeApp())
       .put('/api/google/chat/account')
       .send({ accountId: second });
 
     expect(res.status).toBe(200);
     expect(res.body.account).toEqual({ accountId: second, email: 'me@second.example' });
-    // Deleted at Google with the OLD account's token.
-    expect(spy.deleted).toEqual([{ token: 'token-sub-w', name: 'subscriptions/old-sub' }]);
-    expect(getChatSubscription(userId)).toBeNull();
-    expect(listUnread(userId)).toEqual([]);
     expect(getChatDraft(draft.id, userId)?.status).toBe('discarded');
-    expect(broadcast).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'google_chat_events_status', subscription: null }),
-    );
     expect(await chatAccount.getChatAccessToken(userId, null)).toBe('token-sub-2');
     expect(chatAccount.getChatAccountSub(userId)).toBe('sub-2');
   });
@@ -176,37 +135,17 @@ describe('Chat account binding', () => {
   it('picking the current account again changes nothing', async () => {
     const work = link('sub-w', 'me@work.example');
     chatAccount.getChatAccount(userId);
-    upsertChatSubscription({
-      userId,
-      subscriptionName: 'subscriptions/keep',
-      authority: 'users/sub-w',
-      state: 'ACTIVE',
-      expireTime: null,
-    });
-    const spy = eventsClientSpy();
-    const res = await request(makeApp(spy.eventsClient))
-      .put('/api/google/chat/account')
-      .send({ accountId: work });
+    const res = await request(makeApp()).put('/api/google/chat/account').send({ accountId: work });
     expect(res.status).toBe(200);
-    expect(spy.deleted).toEqual([]);
-    expect(getChatSubscription(userId)?.subscriptionName).toBe('subscriptions/keep');
   });
 
-  it('removing the Chat account clears its push state and never moves Chat on its own', () => {
+  it('removing the Chat account never moves Chat on its own', () => {
     link('sub-w', 'me@work.example');
     const second = link('sub-2', 'me@second.example');
     const work = chatAccount.getChatAccount(userId)!.accountId;
-    upsertChatSubscription({
-      userId,
-      subscriptionName: 'subscriptions/w',
-      authority: 'users/sub-w',
-      state: 'ACTIVE',
-      expireTime: null,
-    });
 
     deleteGoogleConnection(userId, { accountId: work });
 
-    expect(getChatSubscription(userId)).toBeNull();
     expect(chatAccount.getChatAccountBinding(userId)).toEqual({
       account: null,
       boundEmail: 'me@work.example',
@@ -286,17 +225,10 @@ describe('Chat account binding', () => {
     expect(claim.ok).toBe(false);
   });
 
-  it('invalidates old held replies before the slow teardown, so approval during it fails', async () => {
+  it('invalidates old held replies, so approving one after the switch fails', async () => {
     link('sub-w', 'me@work.example');
     const second = link('sub-2', 'me@second.example');
     chatAccount.getChatAccount(userId);
-    upsertChatSubscription({
-      userId,
-      subscriptionName: 'subscriptions/old',
-      authority: 'users/sub-w',
-      state: 'ACTIVE',
-      expireTime: null,
-    });
     const pending = createChatDraft({
       userId,
       sessionId: 's1',
@@ -317,29 +249,13 @@ describe('Chat account binding', () => {
       )
       .run(retrying.id);
 
-    let releaseDelete: () => void = () => {};
-    let markStarted: () => void = () => {};
-    const deleteStarted = new Promise<void>((r) => (markStarted = r));
-    const eventsClient = () =>
-      ({
-        subscriptions: {
-          delete: () =>
-            new Promise((resolve) => {
-              releaseDelete = () => resolve({ data: { done: true } });
-              markStarted();
-            }),
-        },
-        operations: { get: async () => ({ data: { done: true } }) },
-      }) as never;
-    const switching = request(makeApp(eventsClient))
+    const switched = await request(makeApp())
       .put('/api/google/chat/account')
-      .send({ accountId: second })
-      .then((r) => r);
-
-    await deleteStarted;
-    // Teardown is paused at Google. The new identity is live, the pending
-    // reply is already discarded, and an approval with the new account's
-    // token is refused for the reply that survived (unconfirmed).
+      .send({ accountId: second });
+    expect(switched.status).toBe(200);
+    // The new identity is live, the pending reply is discarded, and an approval
+    // with the new account's token is refused for the reply that survived
+    // (unconfirmed).
     expect(chatAccount.getChatAccountSub(userId)).toBe('sub-2');
     expect(getChatDraft(pending.id, userId)?.status).toBe('discarded');
     for (const id of [pending.id, retrying.id]) {
@@ -351,9 +267,6 @@ describe('Chat account binding', () => {
       expect(claim.ok).toBe(false);
     }
     expect(getChatDraft(retrying.id, userId)?.status).toBe('unconfirmed');
-
-    releaseDelete();
-    expect((await switching).status).toBe(200);
   });
 
   it('reports the Chat account (or the account to enable Chat on) for consent checks', () => {
@@ -375,56 +288,5 @@ describe('Chat account binding', () => {
       grantedScopes: [CHAT_READ],
       bound: true,
     });
-  });
-
-  it('a reconcile paused at Google saves nothing once its account is removed', async () => {
-    for (const outcome of ['created', 'failed'] as const) {
-      // A fresh user each round: a removed bound account stays bound.
-      userId = createUser({ username: `paused-${outcome}`, passwordHash: 'x' }).id;
-      const work = link(`sub-${outcome}`, `${outcome}@work.example`);
-      expect(chatAccount.getChatAccount(userId)?.accountId).toBe(work);
-      let finish: () => void = () => {};
-      let markStarted: () => void = () => {};
-      const started = new Promise<void>((r) => (markStarted = r));
-      const eventsClient = () =>
-        ({
-          subscriptions: {
-            create: () =>
-              new Promise((resolve, reject) => {
-                finish = () =>
-                  outcome === 'created'
-                    ? resolve({
-                        data: {
-                          done: true,
-                          response: {
-                            name: `subscriptions/${outcome}`,
-                            state: 'ACTIVE',
-                            expireTime: new Date(Date.now() + 3_600_000).toISOString(),
-                          },
-                        },
-                      })
-                    : reject(Object.assign(new Error('backend error'), { code: 500 }));
-                markStarted();
-              }),
-          },
-        }) as never;
-      const reconcile = ensureChatSubscription(userId, {
-        config: {
-          googleOAuth: { clientId: 'id', clientSecret: 'secret' },
-          googleChatEvents: { pubsubTopic: 'projects/p/topics/t' },
-        } as never,
-        broadcast,
-        getAccessToken: async () => 'token',
-        eventsClient,
-      });
-      await started;
-
-      deleteGoogleConnection(userId, { accountId: work });
-      finish();
-
-      await expect(reconcile).rejects.toBeTruthy();
-      // Neither the subscription Google returned nor an error row came back.
-      expect(getChatSubscription(userId)).toBeNull();
-    }
   });
 });

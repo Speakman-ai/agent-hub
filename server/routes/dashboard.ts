@@ -67,14 +67,6 @@ interface SessionActivityRow {
   created_at: string;
 }
 
-interface EscalationActivityRow {
-  id: string;
-  project_id: string;
-  type: string;
-  title: string;
-  created_at: string;
-}
-
 interface PrCreationActivityRow {
   id: string;
   project_id: string;
@@ -509,10 +501,6 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       },
     );
 
-    const escalations = (
-      stmts.getAllActiveEscalations.all() as Array<{ project_id: string }>
-    ).filter((e) => !hiddenProjectIds.includes(e.project_id)).length;
-
     // Kanban breakdown
     const totalBoards =
       (
@@ -568,7 +556,7 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       }
     }
 
-    // Recent activity (union of card/session/escalation/PR sources, sorted by timestamp)
+    // Recent activity (union of card/session/PR sources, sorted by timestamp)
     const ACTIVITY_LIMIT = 20;
 
     const recentCards = db
@@ -593,15 +581,6 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       )
       .all(excludedAgentIdsJson, ACTIVITY_LIMIT) as SessionActivityRow[];
 
-    const recentEscalations = db
-      .prepare(
-        `SELECT id, project_id, type, title, created_at FROM escalations
-         WHERE project_id NOT IN (SELECT value FROM json_each(?))
-         ORDER BY created_at DESC
-         LIMIT ?`,
-      )
-      .all(hiddenProjectIdsJson, ACTIVITY_LIMIT) as EscalationActivityRow[];
-
     const recentPrCreations = db
       .prepare(
         `SELECT id, project_id, card_id, session_id, pr_url, pr_number, pr_title, author_agent, created_at
@@ -613,7 +592,7 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
       .all(hiddenProjectIdsJson, ACTIVITY_LIMIT) as PrCreationActivityRow[];
 
     type ActivityEntry = {
-      type: 'card_created' | 'card_updated' | 'session_created' | 'escalation' | 'pr_created';
+      type: 'card_created' | 'card_updated' | 'session_created' | 'pr_created';
       id: string;
       title: string;
       timestamp: string;
@@ -648,15 +627,6 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
         meta: { agentId: s.agent_id },
       });
     }
-    for (const e of recentEscalations) {
-      activity.push({
-        type: 'escalation',
-        id: e.id,
-        title: e.title,
-        timestamp: e.created_at,
-        meta: { projectId: e.project_id, escalationType: e.type },
-      });
-    }
     for (const p of recentPrCreations) {
       activity.push({
         type: 'pr_created',
@@ -688,7 +658,6 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
         activeSessions,
         openCards,
         openPRs,
-        escalations,
       },
       kanban: {
         totalBoards,

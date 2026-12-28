@@ -156,11 +156,6 @@ export interface SessionRow {
   ask_mode: number;
   react_loop_enabled?: number;
   /**
-   * Per-session `computer` tool switch: 1 on, 0 off, NULL inherits the
-   * agent's `computerToolEnabled` (off when unset).
-   */
-  computer_tool_enabled?: number | null;
-  /**
    * Session mode — the user-selectable "what is this session for" dimension
    * ('chat' | 'design'). NULL/absent on legacy rows → treated as 'chat'. See
    * `server/session-mode.ts`. A 'design' session loads the design skill and
@@ -187,8 +182,6 @@ export interface SessionRow {
   wiki_hybrid_rag_budget_version?: number | null;
   /** Host ReAct `web` tool: number of Serper calls consumed this session. */
   web_search_calls_used?: number | null;
-  /** Number of code-RAG retrieval calls consumed this session (hard budget). */
-  code_rag_consumed?: number | null;
   cron_id: number | null;
   created_at: string;
   updated_at: string;
@@ -426,47 +419,6 @@ export interface SessionReplayRow {
   retention_flagged_at: string | null;
   /** JSON-encoded ingest context (trigger, url, …); NULL when absent. */
   meta: string | null;
-}
-
-/**
- * A named, project-scoped group of saved replay captures (Datadog "playlist").
- * The whole playlist can be flagged for extended retention, reusing the
- * per-session two-tier model: flagging stamps an absolute `retained_until`
- * (enable-time + window) and fans the same flag onto every member capture's
- * `session_replays` row. See server/replays/replay-playlist-store.ts.
- */
-export interface ReplayPlaylistRow {
-  id: string;
-  project_id: string;
-  name: string;
-  description: string | null;
-  /** 0/1 extended-retention flag. When 1, `retained_until` is set and members
-   *  added to the playlist inherit the flag. */
-  extended_retention: number;
-  /** Absolute SQLite-UTC instant the playlist (and its members) are retained
-   *  until, or NULL when not flagged. Mirrors `session_replays.retained_until`. */
-  retained_until: string | null;
-  /** When the extended-retention flag was enabled (SQLite-UTC), or NULL. */
-  retention_flagged_at: string | null;
-  created_at: string;
-  created_by: string | null;
-  updated_at: string;
-}
-
-/** A `listReplayPlaylistsByProject` row: the playlist plus its member count. */
-export interface ReplayPlaylistWithCountRow extends ReplayPlaylistRow {
-  item_count: number;
-}
-
-/**
- * One playlist membership joined to its capture's `session_replays` row
- * (`listReplayPlaylistItems`). Carries the join columns (`replay_id`,
- * `position`, `added_at`) alongside every `SessionReplayRow` field.
- */
-export interface ReplayPlaylistItemRow extends SessionReplayRow {
-  replay_id: string;
-  position: number;
-  added_at: string;
 }
 
 /**
@@ -1591,20 +1543,6 @@ export interface NoteProcessingRow {
   completed_at: string | null;
 }
 
-export interface EscalationRow {
-  id: string;
-  project_id: string;
-  type: 'merge_conflict' | 'ci_failure' | 'review_needed' | 'blocker';
-  title: string;
-  description: string;
-  pr_number: number | null;
-  pr_url: string | null;
-  card_id: string | null;
-  source: string | null;
-  acknowledged: number;
-  created_at: string;
-}
-
 export interface NoteRow {
   id: string;
   project_id: string;
@@ -1742,61 +1680,6 @@ export interface SupportTicketCommentRow {
   display_name: string | null;
   source: SupportTicketCommentSource;
   hidden_at: string | null;
-  created_at: string;
-}
-
-// iOS Build Types
-
-export type IosBuildStatus =
-  | 'queued'
-  | 'provisioning'
-  | 'building'
-  | 'archiving'
-  | 'uploading'
-  | 'ready'
-  | 'error'
-  | 'cancelled';
-
-export interface IosBuildRow {
-  id: string;
-  project_id: string;
-  pr_number: number;
-  pr_url: string | null;
-  branch: string;
-  commit_sha: string | null;
-  repo_url: string;
-  status: IosBuildStatus;
-  error_message: string | null;
-  build_log: string | null;
-  /** EC2 Mac instance ID (e.g. i-0abc123) */
-  vm_instance_id: string | null;
-  /** URL to the .ipa artifact once built */
-  ipa_url: string | null;
-  /** TestFlight / internal install link */
-  install_url: string | null;
-  /** URL to simulator recording (MP4) */
-  simulator_recording_url: string | null;
-  /** QR code data URL for install link */
-  qr_code_url: string | null;
-  /** Build duration in seconds */
-  duration_seconds: number | null;
-  /** Xcode version used */
-  xcode_version: string | null;
-  /** iOS SDK version */
-  ios_sdk_version: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface IosBuildArtifactRow {
-  id: string;
-  build_id: string;
-  type: 'ipa' | 'simulator_recording' | 'screenshot' | 'log';
-  name: string;
-  label: string;
-  filename: string;
-  file_path: string;
-  file_size: number;
   created_at: string;
 }
 
@@ -2265,7 +2148,7 @@ export interface QaCaseRow {
   version: number;
   /** Acceptance criterion or changed behavior a drafted Finalize case proves. */
   covers: string | null;
-  /** Feature-map entry a release-sweep case checks; null on cases people wrote. */
+  /** Feature-map entry the case checks; null on cases people wrote. */
   feature_id: string | null;
   /** One of QA_SCREEN_SIZES; read it with `qaScreenSizeOf`. */
   screen_size: string;
@@ -2470,28 +2353,6 @@ export interface Stmts {
   flagSessionReplayRetention: Stmt;
   /** Clear a replay's extended-retention flag. Params: (id). */
   clearSessionReplayRetention: Stmt;
-  // replay_playlists — named groups of saved captures (replay-playlist-store.ts)
-  insertReplayPlaylist: Stmt;
-  getReplayPlaylist: Stmt;
-  listReplayPlaylistsByProject: Stmt;
-  updateReplayPlaylist: Stmt;
-  deleteReplayPlaylist: Stmt;
-  /** Flag a playlist for extended retention. Params:
-   *  (retained_until, retention_flagged_at, id). */
-  flagReplayPlaylistRetention: Stmt;
-  /** Clear a playlist's extended-retention flag. Params: (id). */
-  clearReplayPlaylistRetention: Stmt;
-  insertReplayPlaylistItem: Stmt;
-  getReplayPlaylistItem: Stmt;
-  listReplayPlaylistItems: Stmt;
-  /** Count of members whose capture still exists (inner-join to session_replays).
-   *  Params: (playlistId). */
-  countReplayPlaylistItems: Stmt;
-  listReplayPlaylistItemIds: Stmt;
-  deleteReplayPlaylistItem: Stmt;
-  /** Reap all playlist memberships for a hard-deleted capture. Params: (replayId). */
-  deleteReplayPlaylistItemsByReplay: Stmt;
-  maxReplayPlaylistItemPosition: Stmt;
   // rum_segments — append-only segment manifest (segment-store.ts)
   insertRumSegment: Stmt;
   getRumSegment: Stmt;
@@ -2660,7 +2521,6 @@ export interface Stmts {
   updateSessionGitWorktreeDetected: Stmt;
   updateSessionAskMode: Stmt;
   updateSessionReactLoop: Stmt;
-  updateSessionComputerTool: Stmt;
   updateSessionMode: Stmt;
   setSessionEpicPlanning: Stmt;
   getLatestEpicPlanningSession: Stmt;
@@ -2686,7 +2546,6 @@ export interface Stmts {
   updateSessionWikiHybridRagConsumed: Stmt;
   updateSessionWikiHybridRagBudget: Stmt;
   updateSessionWebSearchCallsUsed: Stmt;
-  updateSessionCodeRagConsumed: Stmt;
   updateSessionTaskState: Stmt;
   updateSessionOrchestration: Stmt;
   clearSessionChangesReady: Stmt;
@@ -3014,17 +2873,6 @@ export interface Stmts {
   upsertWikiEmbedding: Stmt;
   countWikiEmbeddingsByPage: Stmt;
 
-  // Code embeddings (code-RAG)
-  getCodeChunkRowidsByFile: Stmt;
-  deleteCodeChunksByFile: Stmt;
-  deleteCodeFtsByRowid: Stmt;
-  insertCodeChunk: Stmt;
-  insertCodeFts: Stmt;
-  getCodeEmbeddingsByProject: Stmt;
-  getCodeFileHashes: Stmt;
-  getDistinctCodeFiles: Stmt;
-  countCodeChunksByProject: Stmt;
-
   // Skill registry
   getSkillRegistry: Stmt;
   getSkillRegistryByCategory: Stmt;
@@ -3042,16 +2890,6 @@ export interface Stmts {
   getProjectDefaultSkills: Stmt;
   addProjectDefaultSkill: Stmt;
   deleteProjectDefaultSkill: Stmt;
-
-  // Escalations
-  getEscalationsByProject: Stmt;
-  getActiveEscalationsByProject: Stmt;
-  getAllActiveEscalations: Stmt;
-  getEscalation: Stmt;
-  createEscalation: Stmt;
-  acknowledgeEscalation: Stmt;
-  deleteEscalation: Stmt;
-  deleteEscalationsByProject: Stmt;
 
   // Support tickets
   createSupportTicket: Stmt;
@@ -3095,15 +2933,12 @@ export interface Stmts {
   deleteWikiPagesByProject: Stmt;
   deleteWikiEmbeddingsByProject: Stmt;
   deleteBoardsByProject: Stmt;
-  deleteWorkflowsByProject: Stmt;
   deleteSessionAgentsByAgent: Stmt;
   deleteSessionsByAgent: Stmt;
   deleteHeartbeatLogsByAgent: Stmt;
   deleteSlackMessagesByAgent: Stmt;
   deleteActiveTasksByAgent: Stmt;
   deleteAgentSkillOverridesByAgent: Stmt;
-  getRecentEscalationByTypeAndPr: Stmt;
-  getAnyRecentEscalationByTypeAndPr: Stmt;
 
   createPrCreationLog: Stmt;
   getPrCreationLogsByProject: Stmt;
@@ -3130,22 +2965,6 @@ export interface Stmts {
   getNoteProcessingsByDate: Stmt;
   getNoteProcessingBySession: Stmt;
 
-  // iOS builds
-  getIosBuilds: Stmt;
-  getIosBuildsByProject: Stmt;
-  getIosBuild: Stmt;
-  createIosBuild: Stmt;
-  updateIosBuild: Stmt;
-  updateIosBuildStatus: Stmt;
-  deleteIosBuild: Stmt;
-  getRunningIosBuilds: Stmt;
-  appendIosBuildLog: Stmt;
-
-  // iOS build artifacts
-  getIosBuildArtifacts: Stmt;
-  createIosBuildArtifact: Stmt;
-  deleteIosBuildArtifacts: Stmt;
-
   // Notes (from notes tables)
   getNotes: Stmt;
   getNote: Stmt;
@@ -3153,32 +2972,6 @@ export interface Stmts {
   updateNote: Stmt;
   deleteNote: Stmt;
   setNoteShared: Stmt;
-
-  // Workflows (Hub workflow builder — see workflows-schema.ts)
-  getWorkflowsByProject: Stmt;
-  getWorkflow: Stmt;
-  createWorkflow: Stmt;
-  updateWorkflow: Stmt;
-  updateWorkflowCronNextRun: Stmt;
-  updateWorkflowWebhookSecret: Stmt;
-  getWorkflowByWebhookToken: Stmt;
-  getWorkflowsWithCronExpr: Stmt;
-  getWorkflowsByKanbanTriggerColumn: Stmt;
-  deleteWorkflow: Stmt;
-  getWorkflowSteps: Stmt;
-  getWorkflowStepsByProject: Stmt;
-  deleteWorkflowStepsByWorkflow: Stmt;
-  createWorkflowStep: Stmt;
-  createWorkflowRun: Stmt;
-  getWorkflowRun: Stmt;
-  getWorkflowRunsLimited: Stmt;
-  updateWorkflowRunToRunning: Stmt;
-  updateWorkflowRunTerminal: Stmt;
-  createWorkflowStepRunStart: Stmt;
-  updateWorkflowStepRunComplete: Stmt;
-  resetWorkflowStepRunForRetry: Stmt;
-  failStuckRunningWorkflowRuns: Stmt;
-  failStuckRunningWorkflowStepRuns: Stmt;
   selectStuckActiveFinalizeRunsOnBoot: Stmt;
   countInterruptedFinalizeRunsForSessionHead: Stmt;
   getLatestCiRunForBranch: Stmt;
@@ -3190,10 +2983,6 @@ export interface Stmts {
   failRuntimeStuckFinalizeRun: Stmt;
   failRuntimeStuckFinalizeRunSteps: Stmt;
   markFinalizeRunSupersededByBootRetrigger: Stmt;
-  getWorkflowStepRun: Stmt;
-  getWorkflowRunScoped: Stmt;
-  cancelWorkflowRunIfPending: Stmt;
-  getWorkflowStepRunsForRun: Stmt;
 
   // Provisioning jobs — see server/provisioning/orchestrator.ts.
   createProvisioningJob: Stmt;
@@ -3671,12 +3460,6 @@ export interface Agent {
    * `browserToolsDefaultEnabled` applies (then global default on).
    */
   browserToolsEnabled?: boolean;
-  /**
-   * Default for the host `computer` ReAct tool (the agent's persistent Linux
-   * desktop) in sessions that have not set `computer_tool_enabled`
-   * themselves. Off when omitted.
-   */
-  computerToolEnabled?: boolean;
   /** Optional Chromium viewport width — falls back to project then server default. */
   browserViewportWidth?: number;
   /** Optional Chromium viewport height — falls back to project then server default. */
@@ -4556,18 +4339,6 @@ export interface GoogleOAuthConfig {
   clientSecret: string;
 }
 
-/**
- * Push delivery for Google Chat via the Workspace Events API. Google publishes
- * each user's message events to `pubsubTopic`; a Pub/Sub push subscription
- * forwards them to `pushAudience` with an OIDC token minted for
- * `pushServiceAccountEmail`. See server/google-chat-events-config.ts.
- */
-export interface GoogleChatEventsConfig {
-  pubsubTopic: string;
-  pushAudience: string;
-  pushServiceAccountEmail: string;
-}
-
 /** Embedding backend setting for wiki and code semantic search. */
 export type EmbeddingProviderSetting = 'auto' | 'local' | 'gemini' | 'off';
 
@@ -4704,11 +4475,6 @@ export interface AppConfig {
    * returns 503.
    */
   googleOAuth: GoogleOAuthConfig | null;
-  /**
-   * Google Chat push (Workspace Events API → Pub/Sub → Hub). Null = not set
-   * up; the Chat pane falls back to polling.
-   */
-  googleChatEvents: GoogleChatEventsConfig | null;
   apiKey: string | null;
   /**
    * First-party SMTP email delivery configuration. Stored in
@@ -4832,20 +4598,6 @@ export interface AppConfig {
    */
   askModeSandboxMode?: 'auto' | 'sandbox' | 'guarded';
   /**
-   * Backend for agent desktops. Desktops always run in containers, so `auto`
-   * and `container` behave the same. Configure via `desktopRuntime` in
-   * config.json or env `AGENT_HUB_DESKTOP_RUNTIME`.
-   */
-  desktopRuntime: 'auto' | 'container';
-  /**
-   * Regexes (case-insensitive) for computer-tool `exec` commands that always
-   * need the session owner's approval. Null uses the built-in defaults; an
-   * array replaces them. Configure via `desktopExecApprovalPatterns` in
-   * config.json or env `AGENT_HUB_DESKTOP_EXEC_APPROVAL_PATTERNS` (JSON array
-   * or newline-separated).
-   */
-  desktopExecApprovalPatterns: string[] | null;
-  /**
    * When false (the default), a successful push to GitHub parks the linked
    * kanban card in **Review**; only the PR-merge moves it to **Done**. This is
    * the merge-gated §15 Finalize flow (push → Review, merge → Done) and encodes
@@ -4925,18 +4677,6 @@ export interface AppConfig {
    * Default 0.2.
    */
   memoryMaxRetireShare?: number;
-  /**
-   * Skill eval runs kept per skill (and, separately, candidate runs per skill).
-   * Env: `AGENT_HUB_SKILL_EVAL_HISTORY_LIMIT`; config.json:
-   * `skillEvalHistoryLimit`. Default 50.
-   */
-  skillEvalHistoryLimit?: number;
-  /**
-   * Lesson eval runs (a pending lesson tried against its skill's evals)
-   * allowed per project per UTC day. Env: `AGENT_HUB_LESSON_EVAL_DAILY_CAP`;
-   * config.json: `lessonEvalDailyCap`. Default 10.
-   */
-  lessonEvalDailyCap?: number;
   /**
    * Epic worker sessions one desktop machine runs at once, across every epic,
    * when the desktop app reports no cap of its own. Env:

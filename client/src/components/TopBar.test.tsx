@@ -340,53 +340,6 @@ describe('<TopBar /> accent color', () => {
   });
 });
 
-describe('<TopBar /> computer tool switch', () => {
-  it('shows the session state and asks to flip it', () => {
-    const onComputerToolChange = vi.fn();
-    const { rerender, props } = renderTopBar({ computerToolOn: false, onComputerToolChange });
-    const toggle = screen.getByTestId('session-computer-tool-toggle');
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
-    expect(toggle.textContent).toContain('Off');
-    fireEvent.click(toggle);
-    expect(onComputerToolChange).toHaveBeenCalledWith(true);
-
-    rerender(<TopBar {...props} computerToolOn onComputerToolChange={onComputerToolChange} />);
-    fireEvent.click(screen.getByTestId('session-computer-tool-toggle'));
-    expect(onComputerToolChange).toHaveBeenLastCalledWith(false);
-  });
-
-  it('is hidden when no handler is wired', () => {
-    renderTopBar();
-    expect(screen.queryByTestId('session-computer-tool-toggle')).toBeNull();
-  });
-  it('marks an inherited value and offers a reset only for a session override', () => {
-    const onComputerToolChange = vi.fn();
-    const inherited = { enabled: true, overridden: false, agentDefault: true };
-    const { rerender, props } = renderTopBar({
-      computerToolOn: true,
-      computerToolSetting: inherited,
-      onComputerToolChange,
-    });
-    expect(screen.getByTestId('session-computer-tool-source').textContent).toBe('· default');
-    expect(screen.queryByTestId('session-computer-tool-reset')).toBeNull();
-
-    const override = { enabled: false, overridden: true, agentDefault: true };
-    rerender(
-      <TopBar
-        {...props}
-        computerToolOn={false}
-        computerToolSetting={override}
-        onComputerToolChange={onComputerToolChange}
-      />,
-    );
-    expect(screen.getByTestId('session-computer-tool-source').textContent).toBe('· this chat');
-    const reset = screen.getByTestId('session-computer-tool-reset');
-    expect(reset.textContent).toBe('Use agent default (On)');
-    fireEvent.click(reset);
-    expect(onComputerToolChange).toHaveBeenLastCalledWith(null);
-  });
-});
-
 describe('<TopBar /> Code mode', () => {
   it('offers no editor for a Hub session this computer runs', () => {
     const previous = window.electronAPI;

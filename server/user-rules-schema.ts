@@ -5,7 +5,7 @@
  *
  * One row per personal rule. `project_id` NULL means every project of the
  * user; otherwise it is the Server-scoped project id (see
- * `desktop/server-profile-scope.ts`), so the same project id on two Servers
+ * `server-profile-scope.ts`), so the same project id on two Servers
  * of one desktop install never shares rules. `globs_json` is a JSON array of
  * strings. Names are unique per (user, project); SQLite treats NULLs as
  * distinct in a plain UNIQUE, hence the IFNULL expression index.

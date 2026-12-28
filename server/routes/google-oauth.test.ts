@@ -44,9 +44,6 @@ const userInfoMock = vi.mocked(googleOAuth.fetchGoogleUserInfo);
 const revokeMock = vi.mocked(googleOAuth.revokeGoogleToken);
 const createGoogleOAuthRoutes = (await import('./google-oauth.js')).default;
 const { initDb } = await import('../db.js');
-const { getOrgsDb } = await import('../orgs.js');
-const { upsertChatSubscription, getChatSubscription } =
-  await import('../google-chat-events-store.js');
 const { getChatAccountSub } = await import('../google-chat-account.js');
 
 const STATE_PURPOSE = 'google-oauth';
@@ -725,8 +722,8 @@ describe('OAuth callback and the Chat account', () => {
       .query({ code: 'c', state: mintState(userId) });
 
   it('keeps a legacy default that already runs Chat when another account consents first', async () => {
-    // Linked before hd was recorded, holds Chat scopes, has a live
-    // subscription, and no binding row exists yet.
+    // Linked before hd was recorded, holds Chat scopes, and no
+    // binding row exists yet.
     upsertGoogleConnection({
       userId,
       googleSub: 'legacy-sub',
@@ -736,42 +733,9 @@ describe('OAuth callback and the Chat account', () => {
       refreshToken: 'r1',
       grantedScopes: CHAT_SCOPES,
     });
-    upsertChatSubscription({
-      userId,
-      subscriptionName: 'subscriptions/legacy',
-      authority: 'users/legacy-sub',
-      state: 'ACTIVE',
-      expireTime: null,
-    });
 
     expect((await callback()).status).toBe(200);
 
     expect(getChatAccountSub(userId)).toBe('legacy-sub');
-    expect(getChatSubscription(userId)?.subscriptionName).toBe('subscriptions/legacy');
-  });
-
-  it('tears down push state owned by another identity when the callback moves Chat', async () => {
-    // Chat was bound to an account that is no longer linked, and its
-    // subscription row was left behind.
-    getOrgsDb()
-      .prepare(
-        `INSERT INTO google_chat_accounts (user_id, google_sub, google_email) VALUES (?, ?, ?)`,
-      )
-      .run(userId, 'gone-sub', 'gone@work.example');
-    upsertChatSubscription({
-      userId,
-      subscriptionName: 'subscriptions/gone',
-      authority: 'users/gone-sub',
-      state: 'ACTIVE',
-      expireTime: null,
-    });
-
-    expect((await callback()).status).toBe(200);
-
-    expect(getChatAccountSub(userId)).toBe('second-sub');
-    expect(getChatSubscription(userId)).toBeNull();
-    expect(broadcast).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'google_chat_events_status', subscription: null }),
-    );
   });
 });

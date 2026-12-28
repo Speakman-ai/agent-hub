@@ -1,8 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { randomUUID } from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
 import config from './config.js';
 import { getStmts } from './db.js';
 import {
@@ -18,7 +15,6 @@ import {
   whenEmbedsIdle,
   type EmbedClient,
 } from './wiki-embeddings.js';
-import { indexProjectCode, searchCode } from './code-embeddings.js';
 import { LOCAL_MODEL_TAG } from './local-embeddings.js';
 import { deletePage, syncWikiPageFts } from './wiki.js';
 
@@ -171,49 +167,6 @@ describe('embedding provider integration', () => {
   });
 });
 
-describe('code index after a provider switch', () => {
-  const projectId = `emb-code-${randomUUID()}`;
-  let root: string;
-  let prevKey: string | undefined;
-  let prevCfg: MutableConfig;
-
-  beforeEach(() => {
-    prevKey = process.env.GEMINI_API_KEY;
-    prevCfg = { geminiApiKey: cfg.geminiApiKey, embeddingProvider: cfg.embeddingProvider };
-    cfg.geminiApiKey = null;
-    cfg.embeddingProvider = 'auto';
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'emb-code-'));
-    fs.writeFileSync(path.join(root, 'deploy.ts'), 'export const deploy = () => "deploy";\n');
-    fs.writeFileSync(path.join(root, 'wiki.ts'), 'export const wiki = () => "wiki search";\n');
-  });
-
-  afterEach(() => {
-    setEmbedClient(null);
-    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
-    else process.env.GEMINI_API_KEY = prevKey;
-    cfg.geminiApiKey = prevCfg.geminiApiKey;
-    cfg.embeddingProvider = prevCfg.embeddingProvider;
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  it('re-embeds unchanged files that were embedded by another model', async () => {
-    process.env.GEMINI_API_KEY = 'test-key';
-    setEmbedClient(fakeClient(8));
-    const first = await indexProjectCode(projectId, root);
-    expect(first).toMatchObject({ indexed: 2, embeddingProvider: 'gemini' });
-    const again = await indexProjectCode(projectId, root);
-    expect(again.indexed).toBe(0);
-
-    delete process.env.GEMINI_API_KEY;
-    setEmbedClient(fakeClient(384));
-    const switched = await indexProjectCode(projectId, root);
-    expect(switched).toMatchObject({ indexed: 2, embeddingProvider: 'local' });
-
-    const hits = await searchCode(projectId, 'wiki search', { mode: 'semantic', limit: 5 });
-    expect(hits[0]?.filePath).toBe('wiki.ts');
-  });
-});
-
 describe('provider switch while an embed is awaiting', () => {
   const projectId = `emb-switch-${randomUUID()}`;
   let prevKey: string | undefined;
@@ -273,21 +226,6 @@ describe('provider switch while an embed is awaiting', () => {
     } finally {
       getStmts().deleteWikiEmbeddingsByPage.run(id);
       deletePage(projectId, slug);
-    }
-  });
-
-  it('indexes every file of a run with the provider it started on', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'emb-switch-'));
-    fs.writeFileSync(path.join(root, 'a.ts'), 'export const a = 1;\n');
-    fs.writeFileSync(path.join(root, 'b.ts'), 'export const b = 2;\n');
-    try {
-      const r = await indexProjectCode(projectId, root);
-      expect(fetchCalls).toBe(2);
-      expect(r).toMatchObject({ indexed: 2, embeddingProvider: 'gemini', errors: [] });
-      const rows = getStmts().getCodeEmbeddingsByProject.all(projectId, DEFAULT_MODEL) as unknown[];
-      expect(rows.length).toBe(r.chunks);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

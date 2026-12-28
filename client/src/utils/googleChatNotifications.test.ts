@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createChatNotifier,
-  isChatEventForMe,
   previewText,
   requestOpenChatSpace,
   takePendingOpenChatSpace,
@@ -57,7 +56,6 @@ function setup(
   const onNotify = vi.fn();
   const notifier = createChatNotifier({
     api,
-    getMyUserId: () => (opts.myUserId === undefined ? 'u1' : opts.myUserId),
     isViewingSpace: (id) => id === opts.viewing,
     isMutedSpace: (id) => !!opts.muted?.has(id),
     onNotify,
@@ -137,15 +135,6 @@ describe('createChatNotifier polling', () => {
 
     muted.clear();
     await t.notifier.poll();
-    expect(t.onNotify).not.toHaveBeenCalled();
-    await t.notifier.handleEvent({
-      type: 'google_chat_message',
-      kind: 'created',
-      ownerUserId: 'u1',
-      messageName: 'spaces/A/messages/new',
-      spaceName: 'spaces/A',
-      createTime: '2026-10-09T10:05:00Z',
-    });
     expect(t.onNotify).not.toHaveBeenCalled();
   });
 
@@ -263,40 +252,6 @@ describe('createChatNotifier same-timestamp boundary', () => {
     expect(t.api.listGoogleChatMessages).not.toHaveBeenCalled();
     expect(t.onNotify).toHaveBeenCalledTimes(2);
   });
-
-  it('a push for a message at an open cursor timestamp that the poll has not read still notifies', async () => {
-    const t = setup();
-    await t.notifier.poll();
-    const T = '2026-10-09T10:05:00Z';
-    const all = [1, 2, 3, 4, 5].map((i) => msg('A', `m${i}`, T, 'users/alice', `msg ${i}`));
-    t.setSpaces([space('A', T)]);
-    t.api.listGoogleChatMessages.mockImplementation(async (_id: string, opts: any = {}) => {
-      const range = all.filter((m) => m.createTime >= opts.since);
-      const at = Number(opts.pageToken ?? 0);
-      const next = at + 1 < range.length ? String(at + 1) : null;
-      return { messages: range.slice(at, at + 1), nextPageToken: next, selfUserName: SELF };
-    });
-    await t.notifier.poll();
-    expect(t.onNotify).toHaveBeenCalledTimes(1);
-    t.api.listGoogleChatMessages.mockImplementationOnce(async () => ({
-      messages: [all[4]],
-      selfUserName: SELF,
-    }));
-    await t.notifier.handleEvent({
-      type: 'google_chat_message',
-      ownerUserId: 'u1',
-      kind: 'created',
-      spaceName: 'spaces/A',
-      messageName: all[4].name,
-      createTime: T,
-      own: false,
-    });
-    expect(t.onNotify).toHaveBeenCalledTimes(2);
-    expect(t.onNotify.mock.calls[1][0]).toMatchObject({ text: 'msg 5' });
-    // The poll that finishes the range does not repeat it.
-    await t.notifier.poll();
-    expect(t.onNotify).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe('createChatNotifier forward progress', () => {
@@ -360,110 +315,7 @@ describe('createChatNotifier forward progress', () => {
   });
 });
 
-describe('createChatNotifier push events', () => {
-  const event = (over: Record<string, unknown> = {}) => ({
-    type: 'google_chat_message',
-    ownerUserId: 'u1',
-    kind: 'created',
-    spaceName: 'spaces/A',
-    messageName: 'spaces/A/messages/new',
-    createTime: '2026-10-09T10:05:00Z',
-    own: false,
-    ...over,
-  });
-
-  it('notifies for an event addressed to the signed-in user and does not repeat it on poll', async () => {
-    const t = setup();
-    await t.notifier.poll();
-    t.setMessages({ A: [msg('A', 'new', '2026-10-09T10:05:00Z', 'users/alice', 'ping')] });
-    await t.notifier.handleEvent(event());
-    expect(t.onNotify).toHaveBeenCalledTimes(1);
-    expect(t.onNotify.mock.calls[0][0]).toMatchObject({ spaceId: 'A', text: 'ping' });
-
-    t.setSpaces([space('A', '2026-10-09T10:05:00Z')]);
-    await t.notifier.poll();
-    expect(t.onNotify).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores events for another Hub user's chats", async () => {
-    const t = setup();
-    await t.notifier.poll();
-    t.setMessages({ A: [msg('A', 'new', '2026-10-09T10:05:00Z', 'users/alice')] });
-    await t.notifier.handleEvent(event({ ownerUserId: 'someone-else' }));
-    await t.notifier.handleEvent(event({ ownerUserId: undefined }));
-    expect(t.onNotify).not.toHaveBeenCalled();
-    expect(t.api.listGoogleChatMessages).not.toHaveBeenCalled();
-  });
-
-  it('does not announce a late event for a message from before the notifier started', async () => {
-    const t = setup();
-    await t.notifier.poll();
-    t.setMessages({ A: [msg('A', 'old', '2026-10-09T09:59:00Z', 'users/alice')] });
-    await t.notifier.handleEvent(
-      event({ messageName: 'spaces/A/messages/old', createTime: '2026-10-09T09:59:00Z' }),
-    );
-    expect(t.onNotify).not.toHaveBeenCalled();
-    expect(t.api.listGoogleChatMessages).not.toHaveBeenCalled();
-  });
-
-  it('a later push does not hide an earlier message whose event was lost', async () => {
-    const t = setup();
-    await t.notifier.poll();
-    const m1 = msg('A', 'm1', '2026-10-09T10:02:00Z', 'users/alice', 'first');
-    const m2 = msg('A', 'm2', '2026-10-09T10:05:00Z', 'users/alice', 'second');
-    // Only M2's event arrives.
-    t.setMessages({ A: [m2] });
-    await t.notifier.handleEvent(event({ messageName: m2.name, createTime: m2.createTime }));
-    expect(t.onNotify).toHaveBeenCalledTimes(1);
-    expect(t.onNotify.mock.calls[0][0]).toMatchObject({ text: 'second' });
-
-    // Backup poll recovers M1 and does not repeat M2.
-    t.setSpaces([space('A', '2026-10-09T10:05:00Z')]);
-    t.setMessages({ A: [m1, m2] });
-    await t.notifier.poll();
-    expect(t.onNotify).toHaveBeenCalledTimes(2);
-    expect(t.onNotify.mock.calls[1][0]).toMatchObject({ text: 'first', count: 1 });
-  });
-
-  it('ignores own, deleted, and non-message events', async () => {
-    const t = setup();
-    t.setMessages({ A: [msg('A', 'new', '2026-10-09T10:05:00Z', 'users/alice')] });
-    await t.notifier.handleEvent(event({ own: true }));
-    await t.notifier.handleEvent(event({ kind: 'deleted' }));
-    await t.notifier.handleEvent(event({ type: 'google_chat_unread' }));
-    expect(t.onNotify).not.toHaveBeenCalled();
-  });
-});
-
 describe('createChatNotifier dedup and scheduling', () => {
-  it('does not re-announce on the backup poll after more than 500 pushed messages', async () => {
-    const t = setup();
-    await t.notifier.poll();
-    const pushed = Array.from({ length: 520 }, (_, i) => {
-      const ms = String(i).padStart(3, '0');
-      return msg('A', `p${i}`, `2026-10-09T10:01:00.${ms}Z`, 'users/alice', `m${i}`);
-    });
-    for (const m of pushed) {
-      t.setMessages({ A: [m] });
-      await t.notifier.handleEvent({
-        type: 'google_chat_message',
-        ownerUserId: 'u1',
-        kind: 'created',
-        spaceName: 'spaces/A',
-        messageName: m.name,
-        createTime: m.createTime,
-        own: false,
-      });
-    }
-    expect(t.onNotify).toHaveBeenCalledTimes(520);
-
-    // Backup poll reads the whole range in one page: nothing is new.
-    t.setSpaces([space('A', pushed[519].createTime)]);
-    t.setMessages({ A: pushed });
-    await t.notifier.poll();
-    expect(t.onNotify).toHaveBeenCalledTimes(520);
-  });
-
   it('reads a sixth changed space even while the first five stay busy', async () => {
     const t = setup();
     const ids = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -526,17 +378,6 @@ describe('createChatNotifier dispose', () => {
     });
     await pending;
     expect(t.onNotify).not.toHaveBeenCalled();
-  });
-});
-
-describe('isChatEventForMe', () => {
-  it('requires an owner and a matching user when the client knows its id', () => {
-    expect(isChatEventForMe({ ownerUserId: 'u1' }, 'u1')).toBe(true);
-    expect(isChatEventForMe({ ownerUserId: 'u2' }, 'u1')).toBe(false);
-    expect(isChatEventForMe({}, 'u1')).toBe(false);
-    expect(isChatEventForMe({}, null)).toBe(false);
-    // Single-user local mode: the server's per-owner delivery is the gate.
-    expect(isChatEventForMe({ ownerUserId: 'u1' }, null)).toBe(true);
   });
 });
 

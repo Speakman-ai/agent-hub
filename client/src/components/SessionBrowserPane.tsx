@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, PointerEvent, WheelEvent } from 'react';
-import { Circle, Globe, KeyRound, Loader2, RotateCw, Square, Wand2, X } from 'lucide-react';
+import { Circle, Globe, KeyRound, Loader2, RotateCw, Square, X } from 'lucide-react';
 import { getBrowserWsUrl, getServerBase } from '../utils/connection';
 import { chromeConnectHubUrl, chromeConnectSteps } from '@shared/utils/chromeConnect';
 import {
@@ -33,13 +33,10 @@ import {
 import {
   BROWSER_PANE_RECORDING_IDLE,
   browserPaneRecordingSavedNotice,
-  browserPaneSavedRecordingId,
   formatRecordingRemaining,
   parseBrowserPaneRecording,
   type BrowserPaneRecording,
 } from '@shared/utils/browserPaneRecording';
-
-const RoutineFromRecordingDialog = lazy(() => import('./RoutineFromRecordingDialog'));
 
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000];
 const POINTER_MOVE_MIN_INTERVAL_MS = 40;
@@ -47,8 +44,8 @@ const defaultWebSocketFactory = (url: string) => new WebSocket(url);
 
 /**
  * Live view of what the agent is driving: its public-web Chromium (`browser`
- * tool), the origin-pinned preview drive (`preview` tool), or its Linux
- * desktop computer (`computer` tool; no URL bar). Distinct from the
+ * tool), the origin-pinned preview drive (`preview` tool), or the
+ * browser its own scripts run in (no URL bar). Distinct from the
  * iframe preview pane: that is the human's own view of the running app; this
  * is a screencast of the agent's Playwright session so you can watch it
  * click, screenshot, and verify. The pane follows whichever surface is
@@ -99,9 +96,6 @@ export default function SessionBrowserPane({
   const [loginAnswering, setLoginAnswering] = useState(false);
   const [recording, setRecording] = useState<BrowserPaneRecording>(BROWSER_PANE_RECORDING_IDLE);
   const [recordingPending, setRecordingPending] = useState(false);
-  // The last recording saved from this pane, offered to Make routine.
-  const [savedRecordingId, setSavedRecordingId] = useState<string | null>(null);
-  const [routineOpen, setRoutineOpen] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
 
   const showNotice = useCallback((text: string, ms = 2_500) => {
@@ -165,7 +159,6 @@ export default function SessionBrowserPane({
     setUrlDirty(false);
     // Nothing from the previous session's surface may linger on this one.
     setLoginRequest(null);
-    setSavedRecordingId(null);
     setNotice('');
 
     const scheduleReconnect = () => {
@@ -266,7 +259,6 @@ export default function SessionBrowserPane({
         }
         if (msg.type === 'recording_saved') {
           setRecordingPending(false);
-          setSavedRecordingId(browserPaneSavedRecordingId(msg));
           showNotice(browserPaneRecordingSavedNotice(msg), 6_000);
           return;
         }
@@ -415,7 +407,6 @@ export default function SessionBrowserPane({
   const live = status === 'live';
   const statusText = browserPaneStatusLabel(status);
   const surfaceBadge = browserPaneSurfaceBadge(surface);
-  const isDesktop = surface === 'desktop';
   const canRecord = live && browserPaneHasUrlBar(surface);
 
   return (
@@ -483,19 +474,6 @@ export default function SessionBrowserPane({
             Record
           </button>
         ) : null}
-        {savedRecordingId && !recording.active && (
-          <button
-            type="button"
-            onClick={() => setRoutineOpen(true)}
-            className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded text-sky-200 hover:text-sky-100 hover:bg-sky-900/40 border border-sky-800/70"
-            title="Have the agent turn your last recording into a skill you can schedule"
-            aria-label="Make routine from the last recording"
-            data-testid="session-browser-make-routine"
-          >
-            <Wand2 size={11} aria-hidden />
-            Make routine
-          </button>
-        )}
         <button
           type="button"
           onClick={reconnectNow}
@@ -650,9 +628,7 @@ export default function SessionBrowserPane({
           <img
             ref={imgRef}
             src={browserPaneFrameSrc(frame)}
-            alt={
-              isDesktop ? "Live view of the agent's desktop" : "Live view of the agent's browser"
-            }
+            alt="Live view of the agent's browser"
             draggable={false}
             width={rendered.width || undefined}
             height={rendered.height || undefined}
@@ -679,19 +655,8 @@ export default function SessionBrowserPane({
       <div className="px-3 py-1 border-t border-gray-800 text-[10px] text-gray-600 truncate">
         {recording.active
           ? `Recording your clicks, typing and page changes (${recording.steps} step${recording.steps === 1 ? '' : 's'}). Password fields are masked.`
-          : isDesktop
-            ? "Click, scroll, or type here to use the agent's desktop. Input is held while the agent is acting."
-            : "Click, scroll, or type here to act in the agent's browser. Input is held while the agent is driving."}
+          : "Click, scroll, or type here to act in the agent's browser. Input is held while the agent is driving."}
       </div>
-      {routineOpen && savedRecordingId && (
-        <Suspense fallback={null}>
-          <RoutineFromRecordingDialog
-            sessionId={sessionId}
-            artifactId={savedRecordingId}
-            onClose={() => setRoutineOpen(false)}
-          />
-        </Suspense>
-      )}
     </aside>
   );
 }

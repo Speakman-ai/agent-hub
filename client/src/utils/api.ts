@@ -44,10 +44,6 @@ import type {
   ProactiveOfferStatus,
   ServerAgentProactivePrefs,
 } from '@shared/utils/serverAgentProactive';
-import {
-  ROUTINE_DRAFT_TIMEOUT_MS,
-  type RoutineDraftWire,
-} from '@shared/utils/routineFromRecording';
 import type { ChatDigestSaveRequest } from '@shared/utils/chatDigest';
 import type { QaEnvironmentInput, QaEnvironmentWire } from '@shared/utils/qaEnvironments';
 import type { FinalizeQaSetupWire } from '@shared/utils/finalizeQa';
@@ -2059,15 +2055,6 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ lastReadTime }),
     }),
-  // Chat push (Workspace Events API) and per-user unread state.
-  ensureGoogleChatSubscription: () =>
-    fetchJSON('/google/chat/events/subscription', { method: 'POST' }),
-  listGoogleChatUnread: () => fetchJSON('/google/chat/unread'),
-  markGoogleChatSpaceRead: (spaceId: string, readThrough?: string | null) =>
-    fetchJSON(`/google/chat/spaces/${encodeURIComponent(spaceId)}/read`, {
-      method: 'POST',
-      body: JSON.stringify(readThrough ? { readThrough } : {}),
-    }),
   listGoogleChatMessageLinks: (spaceId: string) =>
     fetchJSON(`/google/chat/spaces/${encodeURIComponent(spaceId)}/message-links`),
   createGoogleChatMessageLink: (
@@ -2526,27 +2513,6 @@ export const api = {
       if (!res.ok) throw new Error(`API error: ${res.status}`);
       return null;
     }),
-  // Hub workflows (manual runs — MVP)
-  getProjectWorkflows: (projectId: any) => fetchJSON(`/projects/${projectId}/workflows`),
-  getProjectWorkflow: (projectId: any, workflowId: any) =>
-    fetchJSON(`/projects/${projectId}/workflows/${workflowId}`),
-  startWorkflowRun: (projectId: any, workflowId: any, runPayload?: any) =>
-    fetchJSON(`/projects/${projectId}/workflows/${workflowId}/runs`, {
-      method: 'POST',
-      body: JSON.stringify(runPayload === undefined ? {} : { payload: runPayload }),
-      timeout: null,
-    }),
-  getWorkflowRuns: (projectId: any, workflowId: any, { limit }: any = {}) => {
-    const q = limit != null ? `?limit=${encodeURIComponent(String(limit))}` : '';
-    return fetchJSON(`/projects/${projectId}/workflows/${workflowId}/runs${q}`);
-  },
-  getWorkflowRunDetail: (projectId: any, workflowId: any, runId: any) =>
-    fetchJSON(`/projects/${projectId}/workflows/${workflowId}/runs/${runId}`),
-  cancelWorkflowRun: (projectId: any, workflowId: any, runId: any) =>
-    fetchJSON(`/projects/${projectId}/workflows/${workflowId}/runs/${runId}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
   // Deployment Module - deploy.yaml environments + run actions.
   getDeployConfig: (projectId: any) => fetchJSON(`/projects/${projectId}/deploy/config`),
   // Editable deploy environments (steps, approval, runner, timeout, origin).
@@ -2840,21 +2806,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
       timeout: 90000,
-    }),
-  createProjectWorkflow: (projectId: any, body: any) =>
-    fetchJSON(`/projects/${projectId}/workflows`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  updateProjectWorkflow: (projectId: any, workflowId: any, body: any) =>
-    fetchJSON(`/projects/${projectId}/workflows/${workflowId}`, {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    }),
-  rotateWorkflowWebhookSecret: (projectId: any, workflowId: any) =>
-    fetchJSON(`/projects/${projectId}/workflows/${workflowId}/webhook/rotate`, {
-      method: 'POST',
-      body: JSON.stringify({}),
     }),
 
   // Agents & Sessions
@@ -3764,15 +3715,6 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ mode }),
     }),
-  /** Which desktop backend this Server runs agent Computers on, and whether it is usable. */
-  getDesktopRuntime: (): Promise<{ available: boolean; reason?: string }> =>
-    fetchJSON('/desktop/runtime'),
-  /** Per-session computer tool switch; `null` returns to the agent default. */
-  setSessionComputerTool: (sessionId: string, enabled: boolean | null) =>
-    fetchJSON(`/sessions/${sessionId}/computer-tool`, {
-      method: 'PUT',
-      body: JSON.stringify({ enabled }),
-    }),
   /** Codex reasoning ("thinking") level: 'high' (default) or 'pro' (→ xhigh). */
   setSessionReasoningEffort: (sessionId: any, effort: any) =>
     fetchJSON(`/sessions/${sessionId}/reasoning-effort`, {
@@ -3900,17 +3842,6 @@ export const api = {
         expectedPrevious === undefined ? { content } : { content, expectedPrevious },
       ),
     }),
-
-  draftRoutineFromRecording: (
-    sessionId: string,
-    body: { artifactId: string; goal?: string },
-  ): Promise<RoutineDraftWire> =>
-    fetchJSON(`/sessions/${encodeURIComponent(sessionId)}/routines/draft`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-      // The server answers after one model call (up to 3 minutes).
-      timeout: ROUTINE_DRAFT_TIMEOUT_MS,
-    }),
   createProjectSkill: (projectId: any, body: any) =>
     fetchJSON(`/projects/${projectId}/skills`, {
       method: 'POST',
@@ -3977,30 +3908,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(reason ? { reason } : {}),
     }),
-  // Run the skill's evals with and without a pending lesson (Admin+). 202 while
-  // it runs; the evidence arrives on the record via skill_improvement_update.
-  runSkillImprovementEvals: (
-    projectId: string,
-    skillId: string,
-    improvementId: string,
-    mergeIntoLessonId: string | null,
-  ) =>
-    fetchJSON(
-      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/improvements/${encodeURIComponent(improvementId)}/evals/run`,
-      { method: 'POST', body: JSON.stringify({ mergeIntoLessonId }) },
-    ),
   // Stored learned lessons (active + retired) with counters. Retire/restore
   // require Admin+; a retired lesson leaves SKILL.md but stays recoverable.
   getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),
-  // Stored skill eval runs, newest first, and a run compared with the previous one.
-  getSkillEvalRuns: (projectId: string, skillId: string, limit = 10, offset = 0) =>
-    fetchJSON(
-      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/evals/runs?limit=${limit}&offset=${offset}`,
-    ),
-  compareSkillEvalRun: (projectId: string, skillId: string, runId: string) =>
-    fetchJSON(
-      `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/evals/runs/${encodeURIComponent(runId)}/compare`,
-    ),
   retireSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
     fetchJSON(
       `/projects/${projectId}/skills/${encodeURIComponent(skillId)}/lessons/${encodeURIComponent(lessonId)}/retire`,
@@ -5094,50 +5004,6 @@ export const api = {
   unlinkReplay: (projectId: any, replayId: any) =>
     fetchJSON(`/projects/${projectId}/replays/${replayId}/link`, { method: 'DELETE' }),
 
-  // Replay playlists (Datadog "playlist")
-  // Named, project-scoped groups of saved captures + playlist-level extended
-  // retention. Backend: server/routes/replay-playlists.ts.
-  // Returns { playlists: PlaylistView[] } (each carries itemCount).
-  listReplayPlaylists: (projectId: any) => fetchJSON(`/projects/${projectId}/replay-playlists`),
-  // Returns a PlaylistView plus { items: PlaylistItemView[] }.
-  getReplayPlaylist: (projectId: any, playlistId: any) =>
-    fetchJSON(`/projects/${projectId}/replay-playlists/${playlistId}`),
-  // Create a playlist. Returns the new PlaylistView (itemCount 0). An empty /
-  // blank description is omitted (the form always sends a trimmed string) so the
-  // server stores null rather than "".
-  createReplayPlaylist: (projectId: any, { name, description }: any = {}) =>
-    fetchJSON(`/projects/${projectId}/replay-playlists`, {
-      method: 'POST',
-      body: JSON.stringify({ name, ...(description ? { description } : {}) }),
-    }),
-  // Rename / edit a playlist. Only the provided fields change. Returns PlaylistView.
-  updateReplayPlaylist: (projectId: any, playlistId: any, patch: any = {}) =>
-    fetchJSON(`/projects/${projectId}/replay-playlists/${playlistId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
-  // Delete a playlist (items cascade; member captures are untouched). 204.
-  deleteReplayPlaylist: (projectId: any, playlistId: any) =>
-    fetchJSON(`/projects/${projectId}/replay-playlists/${playlistId}`, { method: 'DELETE' }),
-  // Add a capture to a playlist. Returns { added, ...PlaylistView, items }.
-  addReplayPlaylistItem: (projectId: any, playlistId: any, replayId: any) =>
-    fetchJSON(`/projects/${projectId}/replay-playlists/${playlistId}/items`, {
-      method: 'POST',
-      body: JSON.stringify({ replayId }),
-    }),
-  // Remove a capture from a playlist. 204 on success, 404 when not a member.
-  removeReplayPlaylistItem: (projectId: any, playlistId: any, replayId: any) =>
-    fetchJSON(
-      `/projects/${projectId}/replay-playlists/${playlistId}/items/${encodeURIComponent(replayId)}`,
-      { method: 'DELETE' },
-    ),
-  // Flag / unflag a whole playlist for extended retention. Returns PlaylistView.
-  setReplayPlaylistRetention: (projectId: any, playlistId: any, extend: boolean) =>
-    fetchJSON(`/projects/${projectId}/replay-playlists/${playlistId}/retention`, {
-      method: 'POST',
-      body: JSON.stringify({ extend: !!extend }),
-    }),
-
   // Notes
   getNotes: (projectId: any, query?: any, limit?: any) => {
     const params = new URLSearchParams();
@@ -5228,32 +5094,6 @@ export const api = {
       method: 'POST',
       timeout: 30000,
     }),
-
-  // iOS Builds
-  getIosBuildStatus: () => fetchJSON('/ios-builds/status'),
-  getProjectIosBuilds: (projectId: any) => fetchJSON(`/projects/${projectId}/ios-builds`),
-  createIosBuild: (projectId: any, data: any) =>
-    fetchJSON(`/projects/${projectId}/ios-builds`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-      timeout: 30000,
-    }),
-  getIosBuild: (projectId: any, buildId: any) =>
-    fetchJSON(`/projects/${projectId}/ios-builds/${buildId}`),
-  cancelIosBuild: (projectId: any, buildId: any) =>
-    fetchJSON(`/projects/${projectId}/ios-builds/${buildId}/cancel`, {
-      method: 'POST',
-      timeout: 30000,
-    }),
-  getIosBuildLogs: (projectId: any, buildId: any) =>
-    fetchJSON(`/projects/${projectId}/ios-builds/${buildId}/logs`),
-  deleteIosBuild: (projectId: any, buildId: any) =>
-    fetchJSON(`/projects/${projectId}/ios-builds/${buildId}`, {
-      method: 'DELETE',
-      timeout: 30000,
-    }),
-  getIosBuildArtifacts: (projectId: any, buildId: any) =>
-    fetchJSON(`/projects/${projectId}/ios-builds/${buildId}/artifacts`),
 
   // Pull Requests (read-only viewer) — project-scoped
   getProjectPulls: (projectId: any, { state = 'open', limit = 30, page = 1 }: any = {}) => {

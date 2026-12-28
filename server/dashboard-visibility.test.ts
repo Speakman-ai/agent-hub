@@ -59,9 +59,6 @@ function seedProjectRows(projectId: string, agentId: string, sessionId: string, 
      VALUES (?, ?, ?, ?, 'urgent')`,
   ).run(`${projectId}-card`, `${projectId}-col`, `${projectId}-board`, `${tag} card`);
   db.prepare(
-    `INSERT INTO escalations (id, project_id, type, title) VALUES (?, ?, 'blocker', ?)`,
-  ).run(`${projectId}-esc`, projectId, `${tag} escalation`);
-  db.prepare(
     `INSERT INTO pr_creation_logs (id, project_id, pr_url, pr_title, author_agent)
      VALUES (?, ?, ?, ?, ?)`,
   ).run(`${projectId}-prlog`, projectId, `https://x/${projectId}/1`, `${tag} pr`, agentId);
@@ -96,7 +93,6 @@ beforeEach(() => {
     'kanban_cards',
     'kanban_columns',
     'kanban_boards',
-    'escalations',
     'pr_creation_logs',
     'active_tasks',
   ]) {
@@ -149,7 +145,6 @@ describe('GET /api/orgs/:id/dashboard project visibility', () => {
       sessions: 1,
       activeSessions: 1,
       openCards: 1,
-      escalations: 1,
     });
     expect(body.kanban).toMatchObject({ totalBoards: 1, totalCards: 1 });
     expect(body.kanban.byPriority.urgent).toBe(1);

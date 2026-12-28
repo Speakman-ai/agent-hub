@@ -28,7 +28,7 @@ import { devtoolsKindIsControl } from '../../shared/utils/devtoolsTool.js';
 import type { SessionRow } from '../types.js';
 import { createBrowserDomainGate, listBrowserDomainPolicies } from '../browser-domain-policy.js';
 import { getBrowserProfile } from '../browser-profiles-store.js';
-import { activeServerProfileKey } from '../desktop/server-profile-scope.js';
+import { activeServerProfileKey } from '../server-profile-scope.js';
 import { cancelApprovalRequest, type ApprovalContext } from '../approval-requests.js';
 import { logBrowserToolAudit } from '../browser-tool-audit.js';
 import { authorizeWithGate } from '../devtools/devtools-site-policy.js';

@@ -54,7 +54,6 @@ import {
   visibleGroupSpaces,
   SPACE_GROUP_LIMIT,
   type SpaceGroupKey,
-  bumpSpaceActivity,
   filterSpaces,
   reconcileRange,
   oldestCreateTime,
@@ -104,12 +103,6 @@ import {
   takePendingOpenChatSpace,
 } from '../utils/googleChatNotifications';
 import {
-  chatPushStore,
-  formatUnreadCount,
-  spaceIdFromName,
-  useGoogleChatPush,
-} from '../utils/googleChatPush';
-import {
   isSpaceUnread,
   laterOf,
   loadGoogleRead,
@@ -132,19 +125,11 @@ import { chatConsentAccountId } from '@shared/utils/googleChatAccount';
 
 type GoogleStatus = NonNullable<GoogleStatusLike>;
 
-// With Chat push active (Workspace Events API), the open space refreshes when
-// the server relays a created, updated, or deleted message. Polling is the
-// fallback for Hubs without push, or while push is down (socket closed,
-// subscription suspended or expired). Push still keeps a slow re-read: Pub/Sub
-// can drop a delivery, and nothing else would ever correct the view.
-// Without push, the conversation list is polled too so new DMs and activity
-// reordering show up without a manual Refresh. Each open tab costs about 16
+// The open space and the conversation list are polled, so new messages, new DMs
+// and activity reordering show up without a manual Refresh. Each open tab costs about 16
 // Chat API reads a minute against the per-project quota of 3,000.
 export const POLL_MS = 5_000;
 export const SPACES_POLL_MS = 15_000;
-const PUSH_RECONCILE_MS = 5 * 60_000;
-// Bursts of events (a busy thread) collapse into one re-read.
-const PUSH_REFRESH_DEBOUNCE_MS = 300;
 const MESSAGE_PAGE = 50;
 const SPACE_PAGE = 1000;
 // Google read-state reads in flight at once for the list's unread dots.
@@ -478,9 +463,6 @@ export default function GoogleChatPage({
     setOpenChatSpace(selectedId);
     return () => setOpenChatSpace(null);
   }, [selectedId]);
-  const push = useGoogleChatPush();
-  // Derived in the store from connectivity, subscription state, and expiry.
-  const pushActive = push.pushActive;
   // Every capability gate and enable action below derives from this one value.
   const consent = chatConsent(status);
   const { canRead, canSend } = consent;
@@ -638,9 +620,6 @@ export default function GoogleChatPage({
       if (!isCurrent()) return;
       setStatus(nextStatus);
       if (nextStatus.connected && chatConsent(nextStatus).canRead) {
-        // Access may have been granted after the app started; subscribe now
-        // rather than waiting for a reload. No-op once subscribed.
-        void chatPushStore().start();
         const list: ChatSpace[] = [];
         let pageToken: string | undefined;
         for (let page = 0; page < MAX_SPACE_PAGES; page++) {
@@ -848,15 +827,13 @@ export default function GoogleChatPage({
     loadSpaces();
   }, [loadSpaces]);
 
-  // Push reloads the list itself when a message lands in an unlisted space.
   useEffect(() => {
-    if (pushActive) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       void loadSpaces({ background: true });
     }, SPACES_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [pushActive, loadSpaces]);
+  }, [loadSpaces]);
 
   useEffect(() => {
     if (!canRead) return;
@@ -919,74 +896,17 @@ export default function GoogleChatPage({
 
   useEffect(() => {
     if (!selectedId) return;
-    const timer = window.setInterval(
-      () => {
-        if (document.visibilityState !== 'visible') return;
-        loadMessages(selectedId);
-        loadLinks(selectedId);
-      },
-      pushActive ? PUSH_RECONCILE_MS : POLL_MS,
-    );
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      loadMessages(selectedId);
+      loadLinks(selectedId);
+    }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [selectedId, pushActive, loadMessages, loadLinks]);
+  }, [selectedId, loadMessages, loadLinks]);
 
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
-  const spacesRef = useRef(spaces);
-  spacesRef.current = spaces;
 
-  // Push: any message change (new, edited, deleted) re-reads the open space.
-  // A new message also moves its conversation up the list, and one in a space
-  // we haven't listed (a new DM) reloads the list.
-  useEffect(() => {
-    let refreshTimer: number | null = null;
-    let reloadTimer: number | null = null;
-    const refreshOpen = () => {
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null;
-        const open = selectedIdRef.current;
-        if (!open) return;
-        loadMessages(open);
-        loadLinks(open);
-      }, PUSH_REFRESH_DEBOUNCE_MS);
-    };
-    const onMessage = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      const spaceId = spaceIdFromName(detail?.spaceName);
-      if (!spaceId) return;
-      if (spaceId === selectedIdRef.current) refreshOpen();
-      if ((detail?.kind ?? 'created') !== 'created') return;
-      // Membership decides whether to reload the list; the ref is enough for
-      // that (a reload is cheap and debounced).
-      if (!spacesRef.current.some((sp) => sp.id === spaceId)) {
-        if (reloadTimer === null) {
-          reloadTimer = window.setTimeout(() => {
-            reloadTimer = null;
-            loadSpaces();
-          }, PUSH_REFRESH_DEBOUNCE_MS);
-        }
-        return;
-      }
-      // The bump itself must compose: several events can land before React
-      // renders, so each applies to the latest list, not the rendered one.
-      const createTime = detail?.createTime;
-      setSpaces((prev) => bumpSpaceActivity(prev, spaceId, createTime).spaces);
-    };
-    window.addEventListener('google_chat_message', onMessage);
-    // Events sent while the socket was down are not replayed.
-    window.addEventListener('agenthub:ws_reconnected', refreshOpen);
-    return () => {
-      window.removeEventListener('google_chat_message', onMessage);
-      window.removeEventListener('agenthub:ws_reconnected', refreshOpen);
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
-      if (reloadTimer !== null) window.clearTimeout(reloadTimer);
-    };
-  }, [loadMessages, loadLinks, loadSpaces]);
-
-  // Reading the open space clears its unread count, up to the newest message
-  // actually loaded (a message that arrived after the last read stays unread
-  // until the refresh shows it).
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
   );
@@ -995,15 +915,7 @@ export default function GoogleChatPage({
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
-  // Report what the user has seen whenever the newest loaded message moves
-  // forward, badge or not: a message shown before its push event arrives
-  // must not count as unread when the event lands. The store sends a
-  // boundary once and owns retries.
   const newestLoadedTime = newestCreateTime(view.messages);
-  useEffect(() => {
-    if (!selectedId || !view.loaded || !pageVisible || !newestLoadedTime) return;
-    void chatPushStore().markRead(selectedId, newestLoadedTime);
-  }, [selectedId, newestLoadedTime, view.loaded, pageVisible]);
 
   // Fetch where the user had read up to in Google Chat each time a space is
   // opened. Leaving the space drops it, so coming back starts fresh.
@@ -1555,11 +1467,9 @@ export default function GoogleChatPage({
     // Muted spaces never call for attention, and none do until the
     // mute list loads.
     const quiet = !space.id || isSpaceQuiet(mutes, space.id);
-    const unreadCount = quiet ? 0 : (push.unread[`spaces/${space.id}`]?.count ?? 0);
     // The open space is being read, so it never shows a dot.
     const hasDot =
       !quiet &&
-      !unreadCount &&
       space.id !== selectedId &&
       isSpaceUnread(space, { google: googleRead, seen, useGoogle: canReadState });
     return (
@@ -1573,11 +1483,7 @@ export default function GoogleChatPage({
         }`}
       >
         <span className="flex items-center gap-2">
-          <span
-            className={`min-w-0 flex-1 truncate ${
-              unreadCount || hasDot ? 'font-semibold text-white' : ''
-            }`}
-          >
+          <span className={`min-w-0 flex-1 truncate ${hasDot ? 'font-semibold text-white' : ''}`}>
             {chatSpaceLabel(space)}
           </span>
           {muted && (
@@ -1587,15 +1493,6 @@ export default function GoogleChatPage({
               aria-label="Muted"
               className="shrink-0 text-gray-500"
             />
-          )}
-          {!!unreadCount && (
-            <span
-              data-testid={`chat-space-unread-${space.id}`}
-              aria-label={`${unreadCount} unread`}
-              className="shrink-0 rounded-full bg-blue-600 px-1.5 text-[10px] font-semibold leading-4 text-white"
-            >
-              {formatUnreadCount(unreadCount)}
-            </span>
           )}
           {hasDot && (
             <span

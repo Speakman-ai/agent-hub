@@ -23,10 +23,9 @@
  *
  * Server frames:
  *   - `{type:'state', status:'waiting'|'live'|'closed', url, viewport, surface}`
- *     (`surface`: 'web' | 'preview' | 'desktop'; the desktop comes from the
- *     feed host in agent-pane-screencast.ts)
+ *     (`surface`: 'web' | 'preview' | 'script')
  *   - `{type:'frame', data(base64), mime?, width, height, viewportWidth, viewportHeight, url}`
- *     (JPEG unless `mime` is 'image/png', which the desktop sends)
+ *     (JPEG unless `mime` says otherwise)
  *   - `{type:'input_result', ok, code?, message?}`
  *   - `{type:'navigated', ok, url?, code?, message?}`
  *   - `{type:'detached'}`

@@ -59,7 +59,6 @@ Global service keys moved out of Account into Hub admin / Global API Keys. The r
 | `personalOAuth`                    | Hub admin     |
 | `githubApp`                        | Hub admin     |
 | `googleOAuth`                      | Hub admin     |
-| `googleChatEvents`                 | Hub admin     |
 | `apiKey`                           | Hub admin     |
 | `smtp`                             | Hub admin     |
 | `emailLogoEnabled`                 | Hub admin     |
@@ -74,8 +73,6 @@ Global service keys moved out of Account into Hub admin / Global API Keys. The r
 | `cursorSandboxBypass`              | This computer |
 | `reviewerSandboxMode`              | Hub admin     |
 | `askModeSandboxMode`               | This computer |
-| `desktopRuntime`                   | Hub admin     |
-| `desktopExecApprovalPatterns`      | Hub admin     |
 | `cardDoneOnPush`                   | Hub admin     |
 | `slackWebhookUrl`                  | Hub admin     |
 | `browserMaxConcurrentContexts`     | Hub admin     |
@@ -90,8 +87,6 @@ Global service keys moved out of Account into Hub admin / Global API Keys. The r
 | `qaVideoRetentionDays`             | Hub admin     |
 | `skillLessonDedupThreshold`        | Hub admin     |
 | `memoryMaxRetireShare`             | Hub admin     |
-| `skillEvalHistoryLimit`            | Hub admin     |
-| `lessonEvalDailyCap`               | Hub admin     |
 | `desktopWorkerSessionCap`          | Hub admin     |
 | `dbInstrumentation`                | Hub admin     |
 | `dbReaderPool`                     | Hub admin     |

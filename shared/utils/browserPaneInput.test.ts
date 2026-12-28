@@ -111,19 +111,17 @@ describe('browserPaneSurfaceBadge', () => {
     expect(browserPaneSurfaceBadge('preview')).toBe('preview');
     expect(browserPaneSurfaceBadge('web')).toBe('public web');
     expect(browserPaneSurfaceBadge(null)).toBeNull();
-    expect(parseBrowserPaneSurface('desktop')).toBe('desktop');
-    expect(browserPaneSurfaceBadge('desktop')).toBe('desktop');
+    expect(parseBrowserPaneSurface('desktop')).toBeNull();
     expect(parseBrowserPaneSurface('script')).toBe('script');
     expect(browserPaneSurfaceBadge('script')).toBe('script');
   });
 
-  it('builds frame sources per mime and hides the URL bar for the desktop', () => {
+  it('builds frame sources per mime and hides the URL bar for the script browser', () => {
     expect(browserPaneFrameSrc({ data: 'AA' })).toBe('data:image/jpeg;base64,AA');
     expect(browserPaneFrameSrc({ data: 'AA', mime: 'image/png' })).toBe('data:image/png;base64,AA');
     expect(browserPaneFrameSrc({ data: 'AA', mime: 'text/html' })).toBe(
       'data:image/jpeg;base64,AA',
     );
-    expect(browserPaneHasUrlBar('desktop')).toBe(false);
     expect(browserPaneHasUrlBar('script')).toBe(false);
     expect(browserPaneHasUrlBar('web')).toBe(true);
     expect(browserPaneHasUrlBar(null)).toBe(true);
@@ -172,9 +170,6 @@ describe('parseBrowserPaneLoginRequest', () => {
 describe('browserPaneStateKeepsFrame', () => {
   it('keeps the frame only while live on the same surface', () => {
     expect(browserPaneStateKeepsFrame('web', 'live', 'web')).toBe(true);
-    expect(browserPaneStateKeepsFrame('desktop', 'live', 'desktop')).toBe(true);
-    expect(browserPaneStateKeepsFrame('web', 'live', 'desktop')).toBe(false);
-    expect(browserPaneStateKeepsFrame('desktop', 'live', 'web')).toBe(false);
     expect(browserPaneStateKeepsFrame('web', 'live', 'preview')).toBe(false);
     expect(browserPaneStateKeepsFrame('web', 'waiting', 'web')).toBe(false);
     expect(browserPaneStateKeepsFrame('web', 'closed', null)).toBe(false);

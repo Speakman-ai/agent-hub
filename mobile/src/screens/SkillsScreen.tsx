@@ -30,8 +30,6 @@ import {
 import { colors } from '../theme/colors';
 import ReflectorEvidence from '../components/ReflectorEvidence';
 import PendingMemoryChanges from '../components/PendingMemoryChanges';
-import LessonEvalEvidence from '../components/LessonEvalEvidence';
-import SkillEvalHistory from '../components/SkillEvalHistory';
 import { palette, withAlpha } from '@shared/designTokens';
 
 /**
@@ -112,13 +110,7 @@ function CategoryBadge({ category }: any) {
  * (server-enforced; the client gate is a UX hint — local/bundled installs
  * have no cached role and are treated as admin-equivalent, matching web).
  */
-export function PendingLessonsSection({
-  projectId,
-  improvements,
-  onReviewed,
-  onOpenSession,
-  onAddEvals,
-}: any) {
+export function PendingLessonsSection({ projectId, improvements, onReviewed, onOpenSession }: any) {
   const canReview = isAdminPlus();
   const [busyId, setBusyId] = useState<any>(null);
   const [error, setError] = useState<any>(null);
@@ -262,13 +254,6 @@ export function PendingLessonsSection({
               ))}
             </View>
           ) : null}
-          <LessonEvalEvidence
-            projectId={projectId}
-            imp={imp}
-            canReview={canReview}
-            onAddEvals={onAddEvals}
-            onChanged={onReviewed}
-          />
           {canReview ? (
             <View style={styles.lessonActions}>
               <TouchableOpacity
@@ -925,9 +910,6 @@ export function SkillCard({
               <ScrollView style={styles.cardScroll} nestedScrollEnabled>
                 <Markdown style={markdownStyles as any}>{fullContent || ''}</Markdown>
               </ScrollView>
-              {skill.source === 'project' && projectId ? (
-                <SkillEvalHistory projectId={projectId} skillId={skill.id} />
-              ) : null}
               {onToggleDefault && skill.source === 'project' ? (
                 <TouchableOpacity
                   style={styles.defaultToggleRow}
@@ -1371,7 +1353,6 @@ export default function SkillsScreen() {
                 loadLessons();
               }}
               onOpenSession={openLessonSession}
-              onAddEvals={handleStartSkillBuilderMode ? startSkillBuilder : undefined}
             />
             <PendingMemoryChanges
               projectId={activeProjectId}

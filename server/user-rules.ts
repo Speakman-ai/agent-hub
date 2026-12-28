@@ -19,10 +19,7 @@ import {
   normalizeRuleGlobs as normalizeGlobs,
   normalizeRuleName as normalizeName,
 } from './rule-fields.js';
-import {
-  describeProfileProjectId,
-  serverScopedProfileProjectId,
-} from './desktop/server-profile-scope.js';
+import { describeProfileProjectId, serverScopedProfileProjectId } from './server-profile-scope.js';
 import {
   PERSONAL_RULE_MAX_BODY_BYTES,
   PERSONAL_RULE_PREFIX,

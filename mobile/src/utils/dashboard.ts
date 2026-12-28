@@ -9,14 +9,12 @@ export const HEADLINE_TILES = [
   { key: 'activeSessions', label: 'Active sessions' },
   { key: 'openCards', label: 'Open cards' },
   { key: 'openPRs', label: 'Open PRs' },
-  { key: 'escalations', label: 'Escalations' },
 ];
 export const PRIORITY_KEYS = ['urgent', 'high', 'medium', 'low'];
 export const ACTIVITY_LABELS: Record<string, any> = {
   card_created: 'Card created',
   card_updated: 'Card updated',
   session_created: 'Session started',
-  escalation: 'Escalation',
   pr_created: 'PR opened',
 };
 /**
@@ -69,13 +67,7 @@ export function activityLabel(type: any) {
  * dashboards both render filter chips against this list so a newly-
  * arriving event type still has a chip after a live refetch.
  */
-export const ACTIVITY_TYPE_KEYS = [
-  'card_created',
-  'card_updated',
-  'session_created',
-  'escalation',
-  'pr_created',
-];
+export const ACTIVITY_TYPE_KEYS = ['card_created', 'card_updated', 'session_created', 'pr_created'];
 /**
  * Narrow an activity list to only the types in `activeTypes`.
  *
@@ -137,9 +129,6 @@ export function resolveActivityTarget(item: any) {
     if (native) return { kind: 'pulls', projectId: native.projectId, prNumber: native.number };
     if (prUrl && !parseLocalShipUrl(prUrl)) return { kind: 'external', url: prUrl };
     if (meta.projectId) return { kind: 'pulls', projectId: String(meta.projectId) };
-  }
-  if (item.type === 'escalation' && meta.projectId) {
-    return { kind: 'kanban', projectId: String(meta.projectId) };
   }
   return null;
 }

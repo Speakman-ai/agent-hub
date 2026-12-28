@@ -9,7 +9,8 @@ import { readFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { DESKTOP_CHROMIUM_CDP_PORT } from './desktop-runtime.js';
+
+const DESKTOP_CHROMIUM_CDP_PORT = 9222;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const installer = path.join(here, 'image', 'install-desktop.sh');

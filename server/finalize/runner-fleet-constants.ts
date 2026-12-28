@@ -53,12 +53,6 @@ export function resolveFleetNativePlatforms(
 export const ENVIRONMENT_CAPABILITY = 'environment';
 
 /**
- * Capability for agent desktop jobs (the agent runs the desktop image and
- * snapshots its home). Same gating rule as environments.
- */
-export const DESKTOP_CAPABILITY = 'desktop';
-
-/**
  * Capability for environment jobs that boot a dev-server config. An agent
  * without it knows only compose stacks: it would run the wrong commands and
  * report the failure as the app's. The job stays queued for a newer agent
@@ -69,7 +63,6 @@ export const DEV_SERVER_ENVIRONMENT_CAPABILITY = 'dev-server-environment';
 const KNOWN_AGENT_CAPABILITIES: readonly string[] = [
   ENVIRONMENT_CAPABILITY,
   DEV_SERVER_ENVIRONMENT_CAPABILITY,
-  DESKTOP_CAPABILITY,
 ];
 
 /** Keep only known capability names from an untrusted register body. */

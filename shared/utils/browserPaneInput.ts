@@ -8,8 +8,8 @@
 
 export type BrowserPaneStatus = 'connecting' | 'waiting' | 'live' | 'closed' | 'error';
 
-/** What the live pane is mirroring: one of the agent's Chromiums, or its desktop computer. */
-export type BrowserPaneSurface = 'web' | 'preview' | 'script' | 'desktop';
+/** What the live pane is mirroring: one of the agent's Chromiums. */
+export type BrowserPaneSurface = 'web' | 'preview' | 'script';
 
 export interface BrowserPaneFrame {
   data: string;
@@ -153,13 +153,13 @@ export function browserPaneStatusLabel(status: BrowserPaneStatus): string {
 }
 
 export function parseBrowserPaneSurface(raw: unknown): BrowserPaneSurface | null {
-  return raw === 'preview' || raw === 'web' || raw === 'script' || raw === 'desktop' ? raw : null;
+  return raw === 'preview' || raw === 'web' || raw === 'script' ? raw : null;
 }
 
 /**
  * Whether the frame on screen may stay up after a `state` message. Only when
  * the pane is still live on the same surface: on a switch (say browser to
- * desktop) the old image would sit under the new badge until the first frame
+ * preview) the old image would sit under the new badge until the first frame
  * of the new surface arrives, which can take a whole agent op.
  */
 export function browserPaneStateKeepsFrame(
@@ -175,7 +175,6 @@ export function browserPaneSurfaceBadge(surface: BrowserPaneSurface | null): str
   if (surface === 'preview') return 'preview';
   if (surface === 'web') return 'public web';
   if (surface === 'script') return 'script';
-  if (surface === 'desktop') return 'desktop';
   return null;
 }
 
@@ -184,16 +183,12 @@ export function browserPaneSurfaceDescription(surface: BrowserPaneSurface | null
   if (surface === 'preview') return "The agent's preview-drive browser, pinned to the running app";
   if (surface === 'web') return "The agent's public-internet browser, not the iframe preview";
   if (surface === 'script') return "The browser the agent's own Playwright scripts run in";
-  if (surface === 'desktop') return "The agent's Linux desktop computer";
   return null;
 }
 
-/**
- * The desktop has no page URL, and the agent's script decides where the
- * script browser goes, so neither gets a URL bar.
- */
+/** The agent's script decides where the script browser goes, so it gets no URL bar. */
 export function browserPaneHasUrlBar(surface: BrowserPaneSurface | null): boolean {
-  return surface !== 'desktop' && surface !== 'script';
+  return surface !== 'script';
 }
 
 /** `src` for a frame image; JPEG unless the server said otherwise. */

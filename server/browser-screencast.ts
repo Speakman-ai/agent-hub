@@ -62,7 +62,7 @@ export const SCREENCAST_MAX_DIMENSION = 2560;
 export type ScreencastStatus = 'waiting' | 'live' | 'closed';
 
 /** What the Agent browser pane is mirroring: one of the session's Chromiums, or its desktop. */
-export type ScreencastSurface = BrowserScreencastSurface | 'desktop';
+export type ScreencastSurface = BrowserScreencastSurface;
 
 export interface ScreencastState {
   status: ScreencastStatus;

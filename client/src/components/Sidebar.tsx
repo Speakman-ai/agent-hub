@@ -51,7 +51,6 @@ import {
   type SessionFolderWire,
 } from '@shared/utils/sessionFolders';
 import { FolderNameInput, MoveToFolderMenu, SessionFolderGroup } from './SessionFolderControls';
-import { formatUnreadCount } from '../utils/googleChatPush';
 import { getServerBase } from '../utils/connection';
 import { useClientBuildVersion } from '../hooks/useClientBuildVersion';
 import { isElectron } from '../utils/isElectron';
@@ -157,7 +156,6 @@ export default function Sidebar({
    * pages.
    */
   onOpenPrDetail,
-  workflowBadgeByProject = {},
   activeReviews = {},
   subagentsBySession = {},
   /**
@@ -614,7 +612,7 @@ export default function Sidebar({
                       aria-label={`${unread} unread`}
                       className="ml-auto min-w-[1.25rem] rounded-full bg-blue-600 px-1.5 text-center text-[11px] font-semibold leading-5 text-white"
                     >
-                      {formatUnreadCount(unread)}
+                      {unread > 99 ? '99+' : unread}
                     </span>
                   )}
                 </button>

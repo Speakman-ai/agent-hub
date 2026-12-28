@@ -9,11 +9,6 @@
  * run, while the card filed for it earlier is not Done, gets a comment on that
  * card instead of a duplicate. A Done card means the fix landed and did not
  * hold, so the case gets a fresh card.
- *
- * Release-sweep plans are generated per deploy, so their cards are matched by
- * feature id and environment across every sweep plan of the project instead
- * of by case: a feature that still fails on the next deploy comments on the
- * open card from the earlier sweep.
  */
 import { v4 as uuidv4 } from 'uuid';
 import { qaCaseScreenLabel } from '../shared/utils/qaScreenSize.js';
@@ -63,23 +58,19 @@ function screenshotLines(
 
 /** Title and markdown body for a new finding card. Pure. */
 export function buildQaFindingCard(args: {
-  plan: Pick<QaPlanRow, 'id' | 'project_id' | 'title' | 'target_url'> &
-    Partial<Pick<QaPlanRow, 'kind' | 'deploy_environment'>>;
+  plan: Pick<QaPlanRow, 'id' | 'project_id' | 'title' | 'target_url'>;
   run: Pick<QaRunRow, 'id' | 'iteration' | 'session_id'>;
   qaCase: Pick<QaCaseRow, 'title' | 'steps' | 'expected' | 'version'> &
-    Partial<Pick<QaCaseRow, 'feature_id' | 'screen_size'>>;
+    Partial<Pick<QaCaseRow, 'screen_size'>>;
   result: Pick<QaResultRow, 'verdict' | 'actual' | 'notes' | 'screenshot_artifact_ids'>;
   screenshots: Map<string, QaScreenshot>;
 }): { title: string; description: string } {
   const { plan, run, qaCase, result, screenshots } = args;
   const verdict = VERDICT_TEXT[result.verdict as keyof typeof VERDICT_TEXT] ?? result.verdict;
   const planPath = `/api/projects/${encodeURIComponent(plan.project_id)}/qa/plans/${encodeURIComponent(plan.id)}`;
-  const sweep = plan.kind === 'release_sweep';
   const screen = qaCaseScreenLabel(qaCase.screen_size);
   const lines = [
-    sweep
-      ? `Feature **${qaCase.title}**${qaCase.feature_id ? ` (\`${qaCase.feature_id}\`)` : ''} got verdict **${verdict}** in the release sweep after a deploy to **${plan.deploy_environment ?? 'unknown'}**.`
-      : `QA case **${qaCase.title}** got verdict **${verdict}** in run #${run.iteration} of the QA plan **${plan.title}**.`,
+    `QA case **${qaCase.title}** got verdict **${verdict}** in run #${run.iteration} of the QA plan **${plan.title}**.`,
     '',
     `Target: ${plan.target_url}`,
     ...(screen ? [`Screen: ${screen}`] : []),
@@ -102,15 +93,9 @@ export function buildQaFindingCard(args: {
     '## QA plan',
     `Plan \`${plan.id}\` (case version ${qaCase.version}, run \`${run.id}\`): [${plan.title}](${planPath}). Open it from the project's QA page.`,
     '',
-    sweep
-      ? 'Fix the behavior so the expected result holds. The next release sweep of this environment checks the feature again and comments here if it still fails.'
-      : 'Fix the behavior so the expected result holds. The QA agent reruns the case once the fix reaches the target.',
+    'Fix the behavior so the expected result holds. The QA agent reruns the case once the fix reaches the target.',
   );
-  const title =
-    sweep && plan.deploy_environment
-      ? `QA: ${qaCase.title} (${plan.deploy_environment})`
-      : `QA: ${qaCase.title}`;
-  return { title: title.slice(0, 200), description: lines.join('\n') };
+  return { title: `QA: ${qaCase.title}`.slice(0, 200), description: lines.join('\n') };
 }
 
 /** Comment posted on an open finding card when its case fails again. Pure. */
@@ -118,15 +103,11 @@ export function buildQaFindingRepeatComment(args: {
   run: Pick<QaRunRow, 'id' | 'iteration' | 'session_id'>;
   result: Pick<QaResultRow, 'verdict' | 'actual' | 'notes' | 'screenshot_artifact_ids'>;
   screenshots: Map<string, QaScreenshot>;
-  /** Set for release sweeps: the environment the new deploy went to. */
-  sweepEnvironment?: string | null;
 }): string {
   const { run, result, screenshots } = args;
   const verdict = VERDICT_TEXT[result.verdict as keyof typeof VERDICT_TEXT] ?? result.verdict;
   const lines = [
-    args.sweepEnvironment !== undefined
-      ? `Still failing in the release sweep after the latest deploy to ${args.sweepEnvironment ?? 'unknown'} (verdict: ${verdict}).`
-      : `Still failing in QA run #${run.iteration} (verdict: ${verdict}).`,
+    `Still failing in QA run #${run.iteration} (verdict: ${verdict}).`,
     '',
     `**Actual:** ${result.actual.trim() || '_not recorded_'}`,
   ];
@@ -182,31 +163,15 @@ function openFindingCardForCase(
   qaCase: QaCaseRow,
   excludeRunId: string,
 ): KanbanCardRow | null {
-  const rows =
-    plan.kind === 'release_sweep' && qaCase.feature_id
-      ? (getDb()
-          .prepare(
-            `SELECT res.finding_card_id AS card_id FROM qa_results res
-               JOIN qa_cases qc ON qc.id = res.case_id
-               JOIN qa_runs r ON r.id = res.run_id
-               JOIN qa_plans p ON p.id = r.plan_id
-              WHERE p.project_id = ? AND p.kind = 'release_sweep'
-                AND p.deploy_environment IS ? AND qc.feature_id = ?
-                AND res.run_id != ? AND res.finding_card_id IS NOT NULL
-              ORDER BY res.created_at DESC`,
-          )
-          .all(plan.project_id, plan.deploy_environment, qaCase.feature_id, excludeRunId) as Array<{
-          card_id: string;
-        }>)
-      : (getDb()
-          .prepare(
-            `SELECT res.finding_card_id AS card_id FROM qa_results res
+  const rows = getDb()
+    .prepare(
+      `SELECT res.finding_card_id AS card_id FROM qa_results res
                JOIN qa_runs r ON r.id = res.run_id
               WHERE r.plan_id = ? AND res.case_id = ? AND res.run_id != ?
                 AND res.finding_card_id IS NOT NULL
               ORDER BY r.iteration DESC`,
-          )
-          .all(plan.id, qaCase.id, excludeRunId) as Array<{ card_id: string }>);
+    )
+    .all(plan.id, qaCase.id, excludeRunId) as Array<{ card_id: string }>;
   return firstOpenCard(plan.project_id, rows);
 }
 
@@ -283,7 +248,6 @@ export async function fileQaFindingCards(
             run,
             result,
             screenshots,
-            ...(plan.kind === 'release_sweep' ? { sweepEnvironment: plan.deploy_environment } : {}),
           }),
         );
         outcomes.push({ caseId: result.case_id, action: 'commented', cardId: open.id });

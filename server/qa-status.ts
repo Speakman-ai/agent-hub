@@ -25,7 +25,7 @@
  * Approval is not a status. Any case-list change revokes it and an edit bumps
  * the case version. Sign-off needs current approval, a passed latest run
  * started under that approval, and a pass on every case's current version. Only
- * `manual` plans are signed off: the others belong to a sweep or Finalize run.
+ * `manual` plans are signed off: the server runs the others itself.
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';

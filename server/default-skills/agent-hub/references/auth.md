@@ -609,7 +609,6 @@ and any per-account AI engine spawn hard-fails.
 | Chat auto-summarize (long reply)                                   | `server/chat.ts` → `summarizeTranscript`                                   | Interactive session owner (`ownerId` in chat)                                      |
 | Design Studio chat                                                 | `server/design-chat.ts`                                                    | WebSocket user (`getWsAuthUserId`); `null` when absent                             |
 | Heartbeats                                                         | `server/heartbeat.ts` (`runClaude` `skillCredentialMerge`)                 | `null` — no human in-context (per-account AI hard-fails; only host Gemini can run) |
-| Workflows                                                          | `server/workflow-runner.ts`                                                | `null` — workflow steps carry no human attribution                                 |
 | Slack bot replies                                                  | `server/slack.ts`                                                          | `null` — no human in-context                                                       |
 
 Saved secrets follow the `user_id` column, not the agent. System spawns

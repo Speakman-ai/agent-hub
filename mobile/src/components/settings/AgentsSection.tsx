@@ -88,26 +88,6 @@ function DevToggle({ value, onChange, locked = false, lockedOn = false, fallback
     </>
   );
 }
-function ComputerToolToggle({ value, onChange }: any) {
-  const on = value === true;
-  return (
-    <>
-      <Text style={styles.fieldLabel}>Computer tool (session default)</Text>
-      <TouchableOpacity
-        testID="agent-computer-tool-toggle"
-        style={[styles.chip, on && styles.chipActive]}
-        onPress={() => onChange(!on)}
-      >
-        <Text style={[styles.chipText, on && styles.chipTextActive]}>{on ? 'ON' : 'OFF'}</Text>
-      </TouchableOpacity>
-      <Text style={styles.helpText}>
-        Default for this agent&apos;s sessions: when ON, sessions can drive its own Linux desktop
-        (screenshots, mouse, keyboard and shell commands). Each session can still switch it on or
-        off from the chat header. Off by default.
-      </Text>
-    </>
-  );
-}
 function BrowserToolsToggle({ on, onChange }: { on: boolean; onChange: (next: boolean) => void }) {
   return (
     <>
@@ -369,7 +349,6 @@ export default function AgentsSection({ projectId: filterProjectId, hideBulk = f
       // effective eligibility via DevToggle's `fallbackOn`.
       isDev: agent.isDev,
       browserToolsEnabled: agent.browserToolsEnabled,
-      computerToolEnabled: agent.computerToolEnabled === true,
     });
   };
   const saveModelOverride = async (agentId: any, model: any) => {
@@ -747,12 +726,6 @@ export default function AgentsSection({ projectId: filterProjectId, hideBulk = f
                         )}
                         onChange={(browserToolsEnabled) =>
                           setEditForm({ ...editForm, browserToolsEnabled })
-                        }
-                      />
-                      <ComputerToolToggle
-                        value={editForm.computerToolEnabled}
-                        onChange={(computerToolEnabled: boolean) =>
-                          setEditForm({ ...editForm, computerToolEnabled })
                         }
                       />
                       <View style={styles.actionRow}>

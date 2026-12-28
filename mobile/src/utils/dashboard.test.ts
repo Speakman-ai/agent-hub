@@ -24,14 +24,12 @@ describe('formatHeadlineTiles', () => {
       activeSessions: 2,
       openCards: 17,
       openPRs: 3,
-      escalations: 1,
     });
     expect(tiles).toHaveLength(HEADLINE_TILES.length);
     expect(tiles.map((t: any) => t.key)).toEqual(HEADLINE_TILES.map((t: any) => t.key));
     const byKey = Object.fromEntries(tiles.map((t: any) => [t.key, t.value]));
     expect(byKey.projects).toBe(4);
     expect(byKey.openPRs).toBe(3);
-    expect(byKey.escalations).toBe(1);
   });
   it('defaults missing keys to 0', () => {
     const tiles = formatHeadlineTiles({});
@@ -89,7 +87,6 @@ describe('activityLabel', () => {
     expect(activityLabel('card_created')).toBe('Card created');
     expect(activityLabel('card_updated')).toBe('Card updated');
     expect(activityLabel('session_created')).toBe('Session started');
-    expect(activityLabel('escalation')).toBe('Escalation');
     expect(activityLabel('pr_created')).toBe('PR opened');
   });
   it('falls back to a generic label for unknown types', () => {
@@ -102,7 +99,6 @@ const SAMPLE_ACTIVITY = [
   { type: 'card_updated', id: 'c2' },
   { type: 'card_created', id: 'c3' },
   { type: 'session_created', id: 's1' },
-  { type: 'escalation', id: 'e1' },
   { type: 'pr_created', id: 'p1' },
 ];
 describe('filterActivity', () => {
@@ -117,8 +113,8 @@ describe('filterActivity', () => {
     expect(result.map((i: any) => i.id)).toEqual(['c1', 'c3']);
   });
   it('narrows the list across multiple selected types', () => {
-    const result = filterActivity(SAMPLE_ACTIVITY, ['session_created', 'escalation']);
-    expect(result.map((i: any) => i.id)).toEqual(['s1', 'e1']);
+    const result = filterActivity(SAMPLE_ACTIVITY, ['session_created', 'pr_created']);
+    expect(result.map((i: any) => i.id)).toEqual(['s1', 'p1']);
   });
   it('returns an empty list when filter matches nothing', () => {
     const result = filterActivity(SAMPLE_ACTIVITY, new Set(['nope']));
@@ -139,7 +135,6 @@ describe('countByType', () => {
       card_created: 2,
       card_updated: 1,
       session_created: 1,
-      escalation: 1,
       pr_created: 1,
     });
   });
@@ -160,7 +155,6 @@ describe('ACTIVITY_TYPE_KEYS', () => {
       'card_created',
       'card_updated',
       'session_created',
-      'escalation',
       'pr_created',
     ]);
   });
@@ -198,15 +192,6 @@ describe('resolveActivityTarget', () => {
         },
       }),
     ).toEqual({ kind: 'external', url: 'https://github.com/o/r/pull/9' });
-  });
-  it('routes escalation rows to kanban', () => {
-    expect(
-      resolveActivityTarget({
-        type: 'escalation',
-        id: 'e1',
-        meta: { projectId: 'proj-2' },
-      }),
-    ).toEqual({ kind: 'kanban', projectId: 'proj-2' });
   });
   it('returns null for pr_created (not actionable on web)', () => {
     expect(

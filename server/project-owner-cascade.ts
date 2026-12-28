@@ -65,7 +65,6 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   removeAllProjectMembers(project.id);
   deleteProjectSkillsDir(project);
   deleteProjectBrandingDir(project.id);
-  stmts.deleteEscalationsByProject.run(project.id);
   stmts.deleteSupportTicketsByProject.run(project.id);
   stmts.deleteNotesByProject.run(project.id);
   stmts.deleteWikiPagesByProject.run(project.id);
@@ -103,7 +102,6 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteProjectTransferImports(getDb(), project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.
   deleteProjectGroupLabelsForProject(project.id);
-  stmts.deleteWorkflowsByProject.run(project.id);
   for (const agent of project.agents ?? []) {
     queueDesktopWorktreeCleanupsForAgent(agent.id);
     stmts.deleteSessionsByAgent.run(agent.id);

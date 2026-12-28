@@ -190,7 +190,6 @@ import { publicCorsErrorHandler } from './public-cors-error-handler.js';
 import { jsonBodyErrorHandler } from './json-body-error-handler.js';
 import createNoteRoutes from './routes/notes.js';
 import createWikiRoutes from './routes/wiki.js';
-import createCodeRagRoutes from './routes/code-rag.js';
 import createLogSourceRoutes from './routes/log-sources.js';
 import createLogMetricsRoutes from './routes/log-metrics.js';
 import createLogIngestRoutes from './routes/log-ingest.js';
@@ -202,7 +201,6 @@ import createToolErrorRoutes from './routes/tool-errors.js';
 import createDesignRoutes from './routes/designs.js';
 import createSkillRoutes, { DEFAULT_SKILLS_DIR, syncSkillsToClaude } from './routes/skills.js';
 import { resolveGlobalSkillsDir } from './global-skills-dir.js';
-import createSkillEvalRoutes from './routes/skill-evals.js';
 import createBackgroundAgentRoutes from './routes/background-agents.js';
 import createSessionDispatchRoutes, {
   dispatchProjectSession,
@@ -277,7 +275,6 @@ import createUploadRoutes from './routes/uploads.js';
 import createArtifactRoutes from './routes/artifacts.js';
 import createVerificationEvidenceRoutes from './routes/verification-evidence.js';
 import createPullIntentRoutes from './routes/pull-intent.js';
-import createRoutineRoutes from './routes/routines.js';
 import createBackgroundShellRoutes from './routes/background-shells.js';
 import createScriptBrowserRoutes from './routes/script-browser.js';
 import createSessionPollerRoutes from './routes/session-pollers.js';
@@ -304,8 +301,6 @@ import createToolApprovalRoutes from './routes/tool-approval.js';
 import createGeminiAuthRoutes from './routes/gemini-auth.js';
 import createPerUserEngineAuthRoutes from './routes/per-user-engine-auth.js';
 import createPerUserMuseAuthRoutes from './routes/per-user-muse-auth.js';
-import createWorkflowRoutes from './routes/workflows.js';
-import { failStuckWorkflowRunsOnBoot } from './workflow-runner.js';
 import { failStuckFinalizeRunsOnBoot } from './finalize/boot-recovery.js';
 import {
   finalizeQaEnvironments,
@@ -318,9 +313,7 @@ import {
   retriggerInterruptedFinalizeRunsOnBoot,
   type InterruptedFinalizeRun,
 } from './finalize/boot-retrigger.js';
-import { createWorkflowIncomingRouter, refreshWorkflowCronSchedules } from './workflow-triggers.js';
 import createSlackRoutes from './routes/slack.js';
-import createEscalationRoutes from './routes/escalations.js';
 import createSupportTicketRoutes from './routes/support-tickets.js';
 import createSupportTicketsOverviewRoutes from './routes/support-tickets-overview.js';
 import createFinalizeRoutes from './routes/finalize.js';
@@ -367,8 +360,6 @@ import { saveEnvironmentBoot } from './finalize/environment-boot-metrics.js';
 import { createEnvironmentLayerCacheStore } from './finalize/environment-layer-cache-store.js';
 import { reconcileFleetCapacity, startFleetScaler } from './finalize/runner-fleet-scaler.js';
 import createInstanceBackupRoutes from './routes/instance-backup.js';
-import createIosBuildRoutes from './routes/ios-builds.js';
-import { initIosBuildEngine } from './ios-build-engine.js';
 import createPrActionRoutes from './routes/pr-actions.js';
 import createPrListRoutes from './routes/pr-list.js';
 import createPrResolveRoutes from './routes/pr-resolve.js';
@@ -377,7 +368,6 @@ import createPrDiscussRoutes from './routes/pr-discuss.js';
 import createBugReportRoutes from './routes/bug-reports.js';
 import createReplayRoutes from './routes/replays.js';
 import createReplaysDashboardRoutes from './routes/replays-dashboard.js';
-import createReplayPlaylistRoutes from './routes/replay-playlists.js';
 import createRumSessionsRoutes from './routes/rum-sessions.js';
 import createAuthRoutes from './routes/auth.js';
 import createMeTodosRoutes from './routes/me-todos.js';
@@ -401,12 +391,6 @@ import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
-import createQaReleaseSweepRoutes from './routes/qa-release-sweeps.js';
-import {
-  initReleaseSweeps,
-  observeBroadcastForReleaseSweep,
-  reconcileReleaseSweepsOnBoot,
-} from './qa-release-sweep.js';
 import createHubChatRoutes from './routes/hub-chat.js';
 import createProjectChatTriggerRoutes from './routes/project-chat-triggers.js';
 import createMeDashboardRoutes from './routes/me-dashboard.js';
@@ -569,7 +553,6 @@ import { holdLocalForward } from './local-forward-hold.js';
 import { createHubUploadFallback } from './hub-gateway-uploads.js';
 import { confirmDevServerCommand, setRemoteHubsChangedNotifier } from './remote-hubs.js';
 import { createDevServerCommandApproval } from './desktop-runner/dev-server-approval.js';
-import createDesktopRuntimeRoutes from './routes/desktop-runtime.js';
 import createProjectTransferRoutes from './routes/project-transfer.js';
 import createLocalSessionImportRoutes from './routes/local-session-import.js';
 import createLocalSessionMoveRoutes from './routes/local-session-move.js';
@@ -586,11 +569,6 @@ import {
   resolveLocalBindHost,
 } from '../shared/utils/localNetwork.js';
 import createLocalRunningTurnsRoutes from './routes/local-running-turns.js';
-import {
-  getLiveViewDesktopRuntime,
-  registerContainerDesktopRuntimeOnBoot,
-  startDesktopHomeJanitor,
-} from './desktop/desktop-runtime-setup.js';
 import { cancelOrphanedApprovalRequests } from './approvals-store.js';
 import createGithubOAuthRoutes from './routes/github-oauth.js';
 import createOnePasswordRoutes from './routes/onepassword.js';
@@ -604,9 +582,7 @@ import createGoogleDriveRoutes from './routes/google-drive.js';
 import createGoogleAccountsRoutes from './routes/google-accounts.js';
 import createGoogleChatRoutes from './routes/google-chat.js';
 import createSlackInboxRoutes from './routes/slack-inbox.js';
-import createGoogleChatEventsRoutes from './routes/google-chat-events.js';
 import createGoogleChatAccountRoutes from './routes/google-chat-account.js';
-import { startChatSubscriptionMaintenance } from './google-chat-events.js';
 import type { AddressInfo } from 'net';
 import { getActualPort, setActualPort } from './server-port.js';
 
@@ -686,9 +662,9 @@ import { isFinalizeQaRunSession, watchableQaSession } from './finalize/qa-progre
 import { installCloudCapture } from './browser-devtools.js';
 import { browserDemoRecorder, demoRecordingFilename } from './browser-demo-recorder.js';
 import { saveSessionArtifact } from './artifacts/save-session-artifact.js';
-import { createAgentPaneFeedHost, defaultAgentPaneBrowserSource } from './agent-pane-screencast.js';
-import { sessionDesktopComputerIdentity } from './session-computer-access.js';
-import { createDesktopScreencastHub } from './desktop/desktop-screencast.js';
+import { defaultAgentPaneBrowserSource } from './agent-pane-screencast.js';
+import { startStoredDesktopCleanup } from './desktop/stored-desktop-cleanup.js';
+import { resolveDesktopHomeStore } from './desktop/desktop-home-store.js';
 import { effectiveBrowserToolsEnabled } from './browser-agent-settings.js';
 import { parsePreviewSubdomainHost } from './preview/preview-subdomain-host.js';
 import {
@@ -1299,12 +1275,6 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForQaAutoRerun(data);
   } catch (err) {
     console.error('[qa] auto-rerun observer failed:', (err as Error).message);
-  }
-  // Opted-in environments get a release sweep after each successful deploy.
-  try {
-    observeBroadcastForReleaseSweep(data);
-  } catch (err) {
-    console.error('[qa] release sweep observer failed:', (err as Error).message);
   }
   // A session's "Run QA Tests" fires once its work merges.
   try {
@@ -1925,15 +1895,6 @@ initAutonomous({
       drainQueue,
     }),
 } as Parameters<typeof initAutonomous>[0]);
-
-app.use(
-  createWorkflowIncomingRouter({
-    stmts: stmts!,
-    broadcast,
-    getEnrichedAgent,
-    findProject,
-  }),
-);
 
 // (Preview proxy removed — session previews use preview-runtime instead)
 
@@ -3303,7 +3264,6 @@ app.use(createMemoryProposalRoutes(routeDeps));
 app.use(createToolErrorRoutes());
 app.use(createNoteRoutes(routeDeps));
 app.use(createWikiRoutes(routeDeps));
-app.use(createCodeRagRoutes(routeDeps));
 app.use(createLogSourceRoutes(routeDeps));
 app.use(createLogMetricsRoutes(routeDeps));
 app.use(createLogQueryRoutes(routeDeps));
@@ -3317,7 +3277,6 @@ app.use(createLogIngestRoutes(routeDeps));
 app.use(createInfraHealthIngestRoutes(routeDeps));
 app.use(createDesignRoutes({ ...routeDeps, getDesignsRoot }));
 app.use(createSkillRoutes(routeDeps));
-app.use(createSkillEvalRoutes(routeDeps));
 app.use(createBackgroundAgentRoutes(routeDeps));
 app.use(createSessionDispatchRoutes(routeDeps));
 app.use(
@@ -3333,7 +3292,6 @@ app.use(createSessionContextUsageRoutes(routeDeps));
 app.use(createArtifactRoutes(routeDeps));
 app.use(createVerificationEvidenceRoutes(routeDeps));
 app.use(createPullIntentRoutes(routeDeps));
-app.use(createRoutineRoutes(routeDeps));
 app.use(
   createBackgroundShellRoutes({
     ...routeDeps,
@@ -3486,12 +3444,9 @@ app.use(createToolApprovalRoutes(routeDeps));
 app.use(createGeminiAuthRoutes(routeDeps));
 app.use(createPerUserEngineAuthRoutes(routeDeps));
 app.use(createPerUserMuseAuthRoutes(routeDeps));
-app.use(createWorkflowRoutes(routeDeps));
-app.use(createEscalationRoutes(routeDeps));
 app.use(createSupportTicketRoutes(routeDeps));
 app.use(createSupportTicketsOverviewRoutes(routeDeps));
 app.use(createInstanceBackupRoutes(routeDeps));
-app.use(createIosBuildRoutes(routeDeps));
 app.use(createPrActionRoutes(routeDeps));
 app.use(createPrListRoutes(routeDeps));
 app.use(createPrResolveRoutes(routeDeps));
@@ -3500,7 +3455,6 @@ app.use(createPrDiscussRoutes(routeDeps));
 app.use(createBugReportRoutes(routeDeps));
 app.use(createReplayRoutes(routeDeps));
 app.use(createReplaysDashboardRoutes(routeDeps));
-app.use(createReplayPlaylistRoutes(routeDeps));
 app.use(createRumSessionsRoutes(routeDeps));
 app.use(
   createAuthRoutes({
@@ -3548,7 +3502,6 @@ app.use(createQaHistoryRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
-app.use(createQaReleaseSweepRoutes(routeDeps));
 app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createHighlightRoutes());
@@ -3612,7 +3565,6 @@ app.use(
 app.use(createLocalProjectLinkRoutes(routeDeps));
 app.use(createHubGatewayRoutes(routeDeps));
 setRemoteHubsChangedNotifier(() => broadcast({ type: 'remote_hubs_updated' }));
-app.use(createDesktopRuntimeRoutes());
 app.use(createProjectTransferRoutes(routeDeps));
 app.use(createLocalSessionImportRoutes(routeDeps));
 app.use(
@@ -3673,7 +3625,6 @@ app.use(createGoogleSheetsRoutes(routeDeps));
 app.use(createGoogleDriveRoutes(routeDeps));
 app.use(createGoogleAccountsRoutes(routeDeps));
 app.use(createGoogleChatRoutes(routeDeps));
-app.use(createGoogleChatEventsRoutes(routeDeps));
 app.use(createSlackInboxRoutes(routeDeps));
 app.use(createGoogleChatAccountRoutes(routeDeps));
 
@@ -4099,12 +4050,6 @@ createDesktopWorkspaceHub({
   postNote: (sessionId, note) =>
     persistWatchSystemMessage(sessionId, note, { kind: 'desktop_runner_workspace' }),
 });
-
-// Live mirror of what the agent is driving (its `browser` / `preview` Chromium
-// or its desktop computer) for the Agent browser pane. Same auth + ownership
-// handshake as the terminal. A desktop-run session's preview window streams
-// from its machine instead.
-const desktopScreencastHub = createDesktopScreencastHub({ runtime: getLiveViewDesktopRuntime });
 const desktopPreviewScreencast = createDesktopPreviewScreencast({
   registry: desktopRunnerRegistry,
   getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
@@ -4114,25 +4059,10 @@ const desktopPreviewScreencast = createDesktopPreviewScreencast({
     return session ? (findAgent(session.agent_id)?.project?.id ?? null) : null;
   },
 });
-const agentPaneFeedHost = createAgentPaneFeedHost({
-  browser: routeDesktopRunBrowserSource(defaultAgentPaneBrowserSource, desktopPreviewScreencast),
-  desktop: {
-    hub: desktopScreencastHub,
-    runtime: getLiveViewDesktopRuntime,
-    resolveKey: (sessionId) => {
-      const session = stmts!.getSession.get(sessionId) as SessionRow | undefined;
-      const found = session ? findAgent(session.agent_id) : null;
-      // Same scope as the browser profile: no owner, no computer.
-      if (!session || !found) return null;
-      const identity = sessionDesktopComputerIdentity(
-        session.owner_user_id,
-        session.agent_id,
-        found.project,
-      );
-      return identity.ok ? identity.key : null;
-    },
-  },
-});
+const agentPaneFeedHost = routeDesktopRunBrowserSource(
+  defaultAgentPaneBrowserSource,
+  desktopPreviewScreencast,
+);
 browserDemoRecorder.configure({
   save: async (recording) => {
     const view = await saveSessionArtifact(routeDeps, {
@@ -4796,8 +4726,6 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       browserScreencastWebSocket.close();
       qaWatchWebSocket.close();
       hubGatewayBrowserWs?.close();
-      agentPaneFeedHost.dispose();
-      desktopScreencastHub.dispose();
       ptyHost.disposeAll();
       void sessionEnvManager.disposeAll().catch((err: unknown) => {
         console.warn(
@@ -4882,10 +4810,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         }),
       );
     }
-    // Container desktops: registers the backend when selected (or when
-    // container desktops already exist) and re-attaches ones left running.
-    void runHubJob('container-desktops', () => registerContainerDesktopRuntimeOnBoot());
-    runHubJob('desktop-home-janitor', () => startDesktopHomeJanitor());
+    runHubJob('stored-desktop-cleanup', () =>
+      startStoredDesktopCleanup({
+        homeStore: () => resolveDesktopHomeStore(process.env, config.dataDir),
+        dataDir: config.dataDir,
+      }),
+    );
 
     // Wiki pages with no vectors under the active embedding model (first run
     // without a Gemini key, or a provider switch) re-embed in the background.
@@ -4989,12 +4919,6 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     }
 
     scheduleAll(allAgents());
-
-    try {
-      runHubJob('workflow-run-recovery', () => failStuckWorkflowRunsOnBoot(stmts!));
-    } catch (e) {
-      console.error('[workflow] failStuckWorkflowRunsOnBoot', (e as Error).message);
-    }
 
     let interruptedFinalizeRuns: InterruptedFinalizeRun[] = [];
     try {
@@ -5111,15 +5035,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       },
     });
     initQaTurnOns(routeDeps);
-    initReleaseSweeps(routeDeps);
     initQaEnvironmentRuns(routeDeps);
     // Catch up on card / deployment events that landed while the server was down.
     if (process.env.NODE_ENV !== 'test') {
-      try {
-        runHubJob('qa-recovery', () => reconcileReleaseSweepsOnBoot(routeDeps));
-      } catch (e) {
-        console.error('[qa] release sweep boot reconcile', (e as Error).message);
-      }
       const recoverQaEnvironmentRuns = createQaEnvironmentRunRecovery(routeDeps);
       const recoverTick = () => {
         try {
@@ -5152,17 +5070,6 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           console.error('[qa] session request boot sweep', (e as Error).message),
         ),
       );
-    }
-
-    try {
-      runHubJob('workflow-schedules', () =>
-        refreshWorkflowCronSchedules(
-          { stmts: stmts!, broadcast, getEnrichedAgent, findProject },
-          null,
-        ),
-      );
-    } catch (e) {
-      console.error('[workflow-cron] refresh on boot', (e as Error).message);
     }
 
     runHubJob('autonomous-epics', () => restoreAutonomousCrons());
@@ -5327,14 +5234,6 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         setInterval(reconcileLifecycle, RETENTION_SWEEP_INTERVAL_MS).unref?.();
       });
     }
-
-    runHubJob('ios-builds', () => initIosBuildEngine({ stmts: stmts!, broadcast }));
-
-    // Renew Google Chat push subscriptions before their 4h expiry. No-op when
-    // googleChatEvents is not configured.
-    runHubJob('google-chat-subscriptions', () =>
-      startChatSubscriptionMaintenance({ config, broadcast }),
-    );
 
     runHubJob('orphaned-task-recovery', () =>
       scheduleOrphanResumes(sessionsToResume, {

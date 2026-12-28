@@ -61,7 +61,6 @@ describe('jobs in a second Hub', () => {
   it('keeps everything that reaches people, AWS, git hosts or deployments for the live Hub', () => {
     for (const name of [
       'slack',
-      'google-chat-subscriptions',
       'gmail-importance-auto-scan',
       'reminder-calendar-sync',
       'release-notification-outbox-worker',
@@ -73,7 +72,6 @@ describe('jobs in a second Hub', () => {
       'release-gates',
       'deployment-recovery',
       'finalize-reaper',
-      'ios-builds',
       'scheduled-security-scan',
       'docker-leftover-sweep',
     ] as const) {

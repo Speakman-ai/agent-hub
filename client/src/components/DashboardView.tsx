@@ -658,20 +658,13 @@ const ACTIVITY_ICONS = {
   card_created: { Icon: Plus, color: 'text-emerald-400', label: 'Card created' },
   card_updated: { Icon: Pencil, color: 'text-amber-400', label: 'Card updated' },
   session_created: { Icon: Sparkles, color: 'text-blue-400', label: 'Session started' },
-  escalation: { Icon: AlertTriangle, color: 'text-rose-400', label: 'Escalation' },
   pr_created: { Icon: GitPullRequest, color: 'text-violet-400', label: 'PR opened' },
 } as Record<string, any>;
 
 // Canonical chip order for the type filter. Listed explicitly (rather
 // than derived from `items`) so a newly-arriving event type still has a
 // chip after a live refetch.
-const ACTIVITY_TYPE_KEYS = [
-  'card_created',
-  'card_updated',
-  'session_created',
-  'escalation',
-  'pr_created',
-];
+const ACTIVITY_TYPE_KEYS = ['card_created', 'card_updated', 'session_created', 'pr_created'];
 
 const FILTER_STORAGE_KEY = 'dashboard.activityFilter.v1';
 
@@ -732,10 +725,6 @@ function RecentActivity({
         return;
       }
     }
-    if (item.type === 'escalation' && meta.projectId && onOpenKanban) {
-      onOpenKanban(String(meta.projectId));
-      return;
-    }
     if (meta.projectId && onOpenPulls) {
       onOpenPulls(String(meta.projectId));
     }
@@ -751,7 +740,6 @@ function RecentActivity({
         (meta.projectId && onOpenPulls),
       );
     }
-    if (item.type === 'escalation') return Boolean(meta.projectId && onOpenKanban);
     return false;
   };
 

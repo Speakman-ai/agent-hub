@@ -505,11 +505,8 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_google_chat_session_posts_session
       ON google_chat_session_posts(session_id, space_name, created_at);
 
-    -- Workspace Events API subscription per Hub user (target
-    -- //chat.googleapis.com/spaces/-, i.e. every space the user is in). Events
-    -- arrive by Pub/Sub push carrying the subscription name, which maps them
-    -- back to the user. authority is the Google user (users/{id}) that
-    -- authorized it, used to skip the user's own messages.
+    -- google_chat_event_subscriptions through google_chat_unread_versions: unused;
+    -- nothing reads or writes them.
     CREATE TABLE IF NOT EXISTS google_chat_event_subscriptions (
       user_id TEXT PRIMARY KEY,
       subscription_name TEXT UNIQUE,
@@ -522,8 +519,6 @@ function initDb(dataDir: string): void {
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
 
-    -- Unread Chat messages per Hub user, one row per message so Pub/Sub's
-    -- at-least-once redelivery can't double count.
     CREATE TABLE IF NOT EXISTS google_chat_unread_messages (
       user_id TEXT NOT NULL,
       message_name TEXT NOT NULL,
@@ -534,8 +529,6 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_google_chat_unread_messages_space
       ON google_chat_unread_messages(user_id, space_name);
 
-    -- Read marker per (user, space): events for messages created at or before
-    -- read_through are not unread (late redelivery after the user read them).
     CREATE TABLE IF NOT EXISTS google_chat_space_reads (
       user_id TEXT NOT NULL,
       space_name TEXT NOT NULL,
@@ -543,12 +536,6 @@ function initDb(dataDir: string): void {
       PRIMARY KEY (user_id, space_name)
     );
 
-    -- Every Workspace subscription name a Hub user has owned. Routing a push
-    -- uses this, not just the current row: Pub/Sub can deliver a message
-    -- event after its subscription expired or was replaced (no ordering, 7-day
-    -- retention), and it still belongs to that user. retired_at is set when
-    -- the name stops being current; retired rows are pruned after the
-    -- retention window, and all of a user's rows go when access is lost.
     CREATE TABLE IF NOT EXISTS google_chat_subscription_owners (
       subscription_name TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -558,10 +545,6 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_google_chat_subscription_owners_user
       ON google_chat_subscription_owners(user_id);
 
-    -- Push deliveries for a Workspace subscription the Hub hasn't registered
-    -- yet. Google can deliver as soon as a subscription exists, before the
-    -- create operation returns and its name is saved; these are replayed
-    -- when it is. Unclaimed rows are pruned after an hour and capped.
     CREATE TABLE IF NOT EXISTS google_chat_unrouted_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       subscription_name TEXT NOT NULL,
@@ -571,10 +554,6 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_google_chat_unrouted_events_name
       ON google_chat_unrouted_events(subscription_name, id);
 
-    -- Messages deleted in Chat, per user. Pub/Sub doesn't order deliveries, so
-    -- a created event can arrive after (or be redelivered after) the deleted
-    -- one; this marker keeps it from becoming a phantom unread. Pruned once
-    -- older than Pub/Sub's retention window.
     CREATE TABLE IF NOT EXISTS google_chat_deleted_messages (
       user_id TEXT NOT NULL,
       message_name TEXT NOT NULL,
@@ -582,17 +561,11 @@ function initDb(dataDir: string): void {
       PRIMARY KEY (user_id, message_name)
     );
 
-    -- Per-user sequence for Google Chat push state. Every change to a user's
-    -- unread counts or subscription takes the next number, and every payload
-    -- about that state (WebSocket events, HTTP responses, snapshots) carries
-    -- one, so clients order them by number instead of arrival. Never deleted,
-    -- so numbers never repeat.
     CREATE TABLE IF NOT EXISTS google_chat_user_seq (
       user_id TEXT PRIMARY KEY,
       seq INTEGER NOT NULL
     );
 
-    -- Sequence number of the last change to each (user, space) unread state.
     CREATE TABLE IF NOT EXISTS google_chat_unread_versions (
       user_id TEXT NOT NULL,
       space_name TEXT NOT NULL,
@@ -766,16 +739,7 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_project_rum_clients_prefix
       ON project_rum_clients(prefix);
 
-    -- replay_playlists: named, project-scoped groups of saved replay captures
-    -- (Datadog "playlist"). A whole playlist can be flagged for extended
-    -- retention, reusing the per-session two-tier model: flagging stamps an
-    -- absolute retained_until (enable-time + the tenant's extension window) on
-    -- the playlist AND fans the same flag out onto every member capture's
-    -- session_replays row, so the retention sweeper skips them until the window
-    -- lapses. extended_retention is the 0/1 flag; retained_until /
-    -- retention_flagged_at mirror session_replays' columns (SQLite-UTC instants,
-    -- both NULL = not flagged). See server/replays/replay-playlist-store.ts +
-    -- server/routes/replay-playlists.ts.
+    -- replay_playlists, replay_playlist_items: unused; nothing reads or writes them.
     CREATE TABLE IF NOT EXISTS replay_playlists (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,
@@ -791,12 +755,6 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_replay_playlists_project
       ON replay_playlists(project_id, created_at DESC);
 
-    -- replay_playlist_items: membership join. A playlist references saved
-    -- monolithic session_replays captures (the rows that carry retained_until —
-    -- the same grain the per-session retention flag operates on). ON DELETE
-    -- CASCADE removes items when the playlist is dropped. position orders the
-    -- playlist; added_at records when the capture joined. The composite PK makes
-    -- re-adding the same capture idempotent (INSERT OR IGNORE).
     CREATE TABLE IF NOT EXISTS replay_playlist_items (
       playlist_id TEXT NOT NULL,
       replay_id TEXT NOT NULL,
@@ -2876,7 +2834,7 @@ function initDb(dataDir: string): void {
     /* already exists */
   }
 
-  // NULL inherits the agent's computerToolEnabled default (itself off).
+  // Unused: nothing reads or writes sessions.computer_tool_enabled.
   try {
     db.exec('ALTER TABLE sessions ADD COLUMN computer_tool_enabled INTEGER');
   } catch (_e) {
@@ -4889,11 +4847,7 @@ function initDb(dataDir: string): void {
     db.exec('ALTER TABLE wiki_embeddings ADD COLUMN source_hash TEXT');
   }
 
-  // Code embeddings — chunk-level vectors for semantic/hybrid search over a
-  // project's source tree (code-RAG). One row per (project, file, chunk). The
-  // `embedding` BLOB is a raw Float32Array; `file_hash` is the SHA-1 of the file
-  // content so re-indexing can skip unchanged files. `start_line`/`end_line`
-  // carry the 1-based citation range. Owned by `server/code-embeddings.ts`.
+  // Unused. Nothing reads or writes the code_chunks tables.
   db.exec(`
     CREATE TABLE IF NOT EXISTS code_chunks (
       project_id TEXT NOT NULL,
@@ -4912,9 +4866,6 @@ function initDb(dataDir: string): void {
     CREATE INDEX IF NOT EXISTS idx_code_chunks_file ON code_chunks(project_id, file_path);
   `);
 
-  // FTS5 keyword index for code chunks. Rowid is kept aligned with
-  // code_chunks.rowid (same trick as wiki_pages_fts) and maintained manually
-  // from `server/code-embeddings.ts` inside the per-file replace transaction.
   try {
     db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS code_chunks_fts USING fts5(
@@ -4923,11 +4874,13 @@ function initDb(dataDir: string): void {
       );
     `);
   } catch (e: unknown) {
-    console.warn('[code-rag] FTS5 creation failed (may already exist):', (e as Error).message);
+    console.warn(
+      '[db] code_chunks FTS5 creation failed (may already exist):',
+      (e as Error).message,
+    );
   }
 
-  // Workflow builder (MVP): definitions, steps, and execution rows. DDL is
-  // shared with workflows-schema.test.ts via workflows-schema.ts.
+  // Unused. Nothing reads or writes the workflow builder tables.
   db.exec(WORKFLOWS_SCHEMA);
 
   // Background job queue (in-house, SQLite). Owned by `server/jobs/`; DDL is
@@ -5864,89 +5817,6 @@ function initDb(dataDir: string): void {
           SET retained_until = NULL, retention_flagged_at = NULL
         WHERE id = ?`,
     ),
-    // replay_playlists — named groups of saved captures (replay-playlist-store.ts).
-    insertReplayPlaylist: db.prepare(
-      `INSERT INTO replay_playlists (id, project_id, name, description, created_by)
-       VALUES (?, ?, ?, ?, ?)`,
-    ),
-    getReplayPlaylist: db.prepare('SELECT * FROM replay_playlists WHERE id = ?'),
-    // item_count counts only members whose capture STILL EXISTS: the LEFT JOIN to
-    // session_replays drops membership rows orphaned by a capture hard-delete
-    // (COUNT(r.id) ignores the NULL side), so the LIST count matches the GET
-    // count (items.length, which uses the same inner join) even before the
-    // orphan membership row is reaped.
-    listReplayPlaylistsByProject: db.prepare(
-      `SELECT p.*, COUNT(r.id) AS item_count
-         FROM replay_playlists p
-         LEFT JOIN replay_playlist_items i ON i.playlist_id = p.id
-         LEFT JOIN session_replays r ON r.id = i.replay_id
-        WHERE p.project_id = ?
-        GROUP BY p.id
-        ORDER BY p.created_at DESC`,
-    ),
-    updateReplayPlaylist: db.prepare(
-      `UPDATE replay_playlists
-          SET name = ?, description = ?, updated_at = datetime('now')
-        WHERE id = ?`,
-    ),
-    deleteReplayPlaylist: db.prepare('DELETE FROM replay_playlists WHERE id = ?'),
-    // Flag / clear a playlist's extended-retention state (mirrors the per-session
-    // flag columns). Params (flag): (retained_until, retention_flagged_at, id).
-    flagReplayPlaylistRetention: db.prepare(
-      `UPDATE replay_playlists
-          SET extended_retention = 1, retained_until = ?, retention_flagged_at = ?,
-              updated_at = datetime('now')
-        WHERE id = ?`,
-    ),
-    clearReplayPlaylistRetention: db.prepare(
-      `UPDATE replay_playlists
-          SET extended_retention = 0, retained_until = NULL, retention_flagged_at = NULL,
-              updated_at = datetime('now')
-        WHERE id = ?`,
-    ),
-    // replay_playlist_items — membership join (replay-playlist-store.ts). Re-add is
-    // idempotent (composite PK + INSERT OR IGNORE). Item read joins the capture's
-    // session_replays row for dashboard metadata; missing (deleted) captures fall
-    // out of the join, so a playlist never resurrects an expired capture.
-    insertReplayPlaylistItem: db.prepare(
-      `INSERT OR IGNORE INTO replay_playlist_items (playlist_id, replay_id, position)
-       VALUES (?, ?, ?)`,
-    ),
-    getReplayPlaylistItem: db.prepare(
-      'SELECT * FROM replay_playlist_items WHERE playlist_id = ? AND replay_id = ?',
-    ),
-    listReplayPlaylistItems: db.prepare(
-      `SELECT i.replay_id, i.position, i.added_at, r.*
-         FROM replay_playlist_items i
-         JOIN session_replays r ON r.id = i.replay_id
-        WHERE i.playlist_id = ?
-        ORDER BY i.position ASC, i.added_at ASC`,
-    ),
-    // Count of members whose capture still exists (same inner-join semantics as
-    // listReplayPlaylistItems) — used where only the count is needed, so the
-    // metadata join isn't materialized just to read `.length`.
-    countReplayPlaylistItems: db.prepare(
-      `SELECT COUNT(*) AS n
-         FROM replay_playlist_items i
-         JOIN session_replays r ON r.id = i.replay_id
-        WHERE i.playlist_id = ?`,
-    ),
-    listReplayPlaylistItemIds: db.prepare(
-      'SELECT replay_id FROM replay_playlist_items WHERE playlist_id = ? ORDER BY position ASC',
-    ),
-    deleteReplayPlaylistItem: db.prepare(
-      'DELETE FROM replay_playlist_items WHERE playlist_id = ? AND replay_id = ?',
-    ),
-    // Reap every playlist membership for a capture being hard-deleted. Called at
-    // each deleteSessionReplay site (retention sweeper + replay-store delete) so
-    // orphan membership rows can't accumulate unbounded. Seeks via
-    // idx_replay_playlist_items_replay.
-    deleteReplayPlaylistItemsByReplay: db.prepare(
-      'DELETE FROM replay_playlist_items WHERE replay_id = ?',
-    ),
-    maxReplayPlaylistItemPosition: db.prepare(
-      'SELECT COALESCE(MAX(position), -1) AS max_pos FROM replay_playlist_items WHERE playlist_id = ?',
-    ),
     // rum_segments — append-only segment manifest (server/replays/segment-store.ts).
     // The INSERT is the O(1) append's row-claim: the UNIQUE (session_id, view_id,
     // index_in_view) index makes a reused slot throw instead of clobbering a
@@ -6846,9 +6716,6 @@ function initDb(dataDir: string): void {
     updateSessionReactLoop: db.prepare(
       "UPDATE sessions SET react_loop_enabled = ?, updated_at = datetime('now') WHERE id = ?",
     ),
-    updateSessionComputerTool: db.prepare(
-      "UPDATE sessions SET computer_tool_enabled = ?, updated_at = datetime('now') WHERE id = ?",
-    ),
     // Live SideBar child for a parent session (at most one by contract).
     getLiveSidebarSession: db.prepare(
       'SELECT * FROM sessions WHERE sidebar_parent_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1',
@@ -6998,9 +6865,6 @@ function initDb(dataDir: string): void {
     ),
     updateSessionWebSearchCallsUsed: db.prepare(
       "UPDATE sessions SET web_search_calls_used = ?, updated_at = datetime('now') WHERE id = ?",
-    ),
-    updateSessionCodeRagConsumed: db.prepare(
-      "UPDATE sessions SET code_rag_consumed = ?, updated_at = datetime('now') WHERE id = ?",
     ),
     updateSessionOrchestration: db.prepare(
       "UPDATE sessions SET orchestration_phase = ?, orchestration_meta = ?, updated_at = datetime('now') WHERE id = ?",
@@ -8173,37 +8037,6 @@ function initDb(dataDir: string): void {
       'SELECT COUNT(*) as n FROM wiki_embeddings WHERE page_id = ?',
     ),
 
-    // Code embeddings (code-RAG). Rowid alignment with code_chunks_fts is
-    // maintained in code-embeddings.ts via the rowids returned here.
-    getCodeChunkRowidsByFile: db.prepare(
-      'SELECT rowid FROM code_chunks WHERE project_id = ? AND file_path = ?',
-    ),
-    deleteCodeChunksByFile: db.prepare(
-      'DELETE FROM code_chunks WHERE project_id = ? AND file_path = ?',
-    ),
-    deleteCodeFtsByRowid: db.prepare('DELETE FROM code_chunks_fts WHERE rowid = ?'),
-    insertCodeChunk: db.prepare(
-      `INSERT INTO code_chunks
-         (project_id, file_path, chunk_idx, chunk_text, start_line, end_line, file_hash, embedding, model)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    insertCodeFts: db.prepare(
-      'INSERT INTO code_chunks_fts (rowid, file_path, chunk_text, project_id) VALUES (?, ?, ?, ?)',
-    ),
-    getCodeEmbeddingsByProject: db.prepare(
-      `SELECT rowid, file_path, chunk_idx, chunk_text, start_line, end_line, embedding, model
-       FROM code_chunks WHERE project_id = ? AND model = ?`,
-    ),
-    getCodeFileHashes: db.prepare(
-      'SELECT file_path, file_hash, model FROM code_chunks WHERE project_id = ? GROUP BY file_path',
-    ),
-    getDistinctCodeFiles: db.prepare(
-      'SELECT DISTINCT file_path FROM code_chunks WHERE project_id = ?',
-    ),
-    countCodeChunksByProject: db.prepare(
-      'SELECT COUNT(*) as n FROM code_chunks WHERE project_id = ?',
-    ),
-
     // Skill registry
     getSkillRegistry: db.prepare(
       'SELECT * FROM skill_registry ORDER BY install_count DESC, name ASC',
@@ -8246,25 +8079,6 @@ function initDb(dataDir: string): void {
     deleteProjectDefaultSkill: db.prepare(
       'DELETE FROM project_default_skills WHERE project_id = ? AND skill_id = ?',
     ),
-
-    // Escalations
-    getEscalationsByProject: db.prepare(
-      'SELECT * FROM escalations WHERE project_id = ? ORDER BY created_at DESC',
-    ),
-    getActiveEscalationsByProject: db.prepare(
-      'SELECT * FROM escalations WHERE project_id = ? AND acknowledged = 0 ORDER BY created_at DESC',
-    ),
-    getAllActiveEscalations: db.prepare(
-      'SELECT * FROM escalations WHERE acknowledged = 0 ORDER BY created_at DESC',
-    ),
-    getEscalation: db.prepare('SELECT * FROM escalations WHERE id = ?'),
-    createEscalation: db.prepare(
-      `INSERT INTO escalations (id, project_id, type, title, description, pr_number, pr_url, card_id, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    acknowledgeEscalation: db.prepare('UPDATE escalations SET acknowledged = 1 WHERE id = ?'),
-    deleteEscalation: db.prepare('DELETE FROM escalations WHERE id = ?'),
-    deleteEscalationsByProject: db.prepare('DELETE FROM escalations WHERE project_id = ?'),
 
     // Support tickets. List queries order by severity (most severe first) then
     // newest, via a CASE rank since SQLite has no native enum ordering.
@@ -8485,89 +8299,6 @@ function initDb(dataDir: string): void {
          AND (t.approval_status IS NULL OR t.approval_status != 'denied')
        ORDER BY COALESCE(v.score, 0) DESC, t.created_at DESC, t.rowid DESC`,
     ),
-
-    // Workflows
-    getWorkflowsByProject: db.prepare(
-      'SELECT * FROM workflows WHERE project_id = ? ORDER BY name ASC, created_at ASC',
-    ),
-    getWorkflow: db.prepare('SELECT * FROM workflows WHERE id = ?'),
-    createWorkflow: db.prepare(
-      `INSERT INTO workflows (id, project_id, name, trigger_type, default_payload, cron_expr, cron_next_run_at, webhook_path_token, webhook_signing_secret, trigger_column_id)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-    ),
-    updateWorkflow: db.prepare(
-      `UPDATE workflows SET name = ?, trigger_type = ?, default_payload = ?, cron_expr = ?, webhook_path_token = ?, webhook_signing_secret = ?, trigger_column_id = ?, updated_at = datetime('now')
-       WHERE id = ? AND project_id = ?`,
-    ),
-    updateWorkflowCronNextRun: db.prepare(
-      `UPDATE workflows SET cron_next_run_at = ? WHERE id = ? AND project_id = ?`,
-    ),
-    updateWorkflowWebhookSecret: db.prepare(
-      `UPDATE workflows SET webhook_signing_secret = ?, updated_at = datetime('now') WHERE id = ? AND project_id = ?`,
-    ),
-    getWorkflowByWebhookToken: db.prepare(
-      'SELECT * FROM workflows WHERE webhook_path_token = ? LIMIT 1',
-    ),
-    getWorkflowsWithCronExpr: db.prepare(
-      `SELECT * FROM workflows WHERE cron_expr IS NOT NULL AND length(trim(cron_expr)) > 0`,
-    ),
-    getWorkflowsByKanbanTriggerColumn: db.prepare(
-      `SELECT * FROM workflows WHERE project_id = ? AND trigger_column_id = ?`,
-    ),
-    deleteWorkflow: db.prepare('DELETE FROM workflows WHERE id = ? AND project_id = ?'),
-    getWorkflowSteps: db.prepare(
-      'SELECT * FROM workflow_steps WHERE workflow_id = ? ORDER BY step_order ASC, id ASC',
-    ),
-    getWorkflowStepsByProject: db.prepare(
-      `SELECT s.* FROM workflow_steps s
-       INNER JOIN workflows w ON s.workflow_id = w.id
-       WHERE w.project_id = ?
-       ORDER BY s.workflow_id, s.step_order ASC, s.id ASC`,
-    ),
-    deleteWorkflowStepsByWorkflow: db.prepare('DELETE FROM workflow_steps WHERE workflow_id = ?'),
-    createWorkflowStep: db.prepare(
-      `INSERT INTO workflow_steps
-        (id, workflow_id, agent_id, title, role_prompt, step_order, timeout_ms, on_failure, condition_expr, parallel_group, step_project_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    createWorkflowRun: db.prepare(
-      `INSERT INTO workflow_runs (id, workflow_id, status, run_payload) VALUES (?, ?, ?, ?)`,
-    ),
-    getWorkflowRun: db.prepare('SELECT * FROM workflow_runs WHERE id = ?'),
-    getWorkflowRunsLimited: db.prepare(
-      'SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?',
-    ),
-    updateWorkflowRunToRunning: db.prepare(
-      `UPDATE workflow_runs SET status = 'running', updated_at = datetime('now') WHERE id = ?`,
-    ),
-    updateWorkflowRunTerminal: db.prepare(
-      `UPDATE workflow_runs SET status = ?, error = ?, completed_at = datetime('now'),
-       updated_at = datetime('now') WHERE id = ?`,
-    ),
-    createWorkflowStepRunStart: db.prepare(
-      `INSERT INTO workflow_step_runs (id, workflow_run_id, workflow_step_id, status, started_at)
-       VALUES (?, ?, ?, 'running', datetime('now'))`,
-    ),
-    updateWorkflowStepRunComplete: db.prepare(
-      `UPDATE workflow_step_runs SET status = ?, output = ?, error = ?,
-        completed_at = datetime('now') WHERE id = ?`,
-    ),
-    resetWorkflowStepRunForRetry: db.prepare(
-      `UPDATE workflow_step_runs SET status = 'running', output = NULL, error = NULL,
-        started_at = datetime('now'), completed_at = NULL WHERE id = ?`,
-    ),
-    failStuckRunningWorkflowRuns: db.prepare(
-      `UPDATE workflow_runs
-       SET status = 'error', error = 'Workflow run interrupted (server restart or crash)',
-           completed_at = datetime('now'), updated_at = datetime('now')
-       WHERE status = 'running'`,
-    ),
-    failStuckRunningWorkflowStepRuns: db.prepare(
-      `UPDATE workflow_step_runs
-       SET status = 'error', error = 'Step run interrupted (server restart or crash)',
-           completed_at = datetime('now')
-       WHERE status = 'running'`,
-    ),
     // Snapshot of the in-flight runs *before* the boot sweep marks them
     // infra_error — captured so the Hub can RE-TRIGGER a fresh run per session
     // (boot-retrigger.ts) instead of leaving the work stranded. Same predicate
@@ -8598,7 +8329,7 @@ function initDb(dataDir: string): void {
     // process; a restart/crash leaves the run row non-terminal with no live
     // handle, so it hangs forever showing "running". On boot, mark every
     // in-flight run as infra_error so it surfaces a clean failure + retrigger
-    // instead. Mirrors failStuckRunningWorkflowRuns. Terminal set kept in sync
+    // instead. Terminal set kept in sync
     // with FINALIZE_TERMINAL_STATUSES (server/finalize/budget.ts).
     failStuckActiveFinalizeRunsOnBoot: db.prepare(
       `UPDATE finalize_runs
@@ -8732,24 +8463,6 @@ function initDb(dataDir: string): void {
           AND status = 'infra_error'
           AND failure_reason = 'Finalize run interrupted (server restart or crash)'`,
     ),
-    getWorkflowStepRun: db.prepare('SELECT * FROM workflow_step_runs WHERE id = ?'),
-    getWorkflowRunScoped: db.prepare(
-      `SELECT r.* FROM workflow_runs r
-       INNER JOIN workflows w ON w.id = r.workflow_id AND w.project_id = ?
-       WHERE r.id = ? AND r.workflow_id = ?`,
-    ),
-    cancelWorkflowRunIfPending: db.prepare(
-      `UPDATE workflow_runs
-       SET status = 'cancelled', error = ?, completed_at = datetime('now'), updated_at = datetime('now')
-       WHERE id = ? AND workflow_id = ? AND status = 'pending'`,
-    ),
-    getWorkflowStepRunsForRun: db.prepare(
-      `SELECT sr.*, st.title AS step_title, st.step_order AS step_def_order
-       FROM workflow_step_runs sr
-       LEFT JOIN workflow_steps st ON st.id = sr.workflow_step_id
-       WHERE sr.workflow_run_id = ?
-       ORDER BY COALESCE(st.step_order, 999999) ASC, sr.id ASC`,
-    ),
 
     // Notes
     getNotes: db.prepare(
@@ -8770,7 +8483,6 @@ function initDb(dataDir: string): void {
     deleteWikiPagesByProject: db.prepare('DELETE FROM wiki_pages WHERE project_id = ?'),
     deleteWikiEmbeddingsByProject: db.prepare('DELETE FROM wiki_embeddings WHERE project_id = ?'),
     deleteBoardsByProject: db.prepare('DELETE FROM kanban_boards WHERE project_id = ?'),
-    deleteWorkflowsByProject: db.prepare('DELETE FROM workflows WHERE project_id = ?'),
     deleteSessionAgentsByAgent: db.prepare('DELETE FROM session_agents WHERE agent_id = ?'),
     deleteSessionsByAgent: db.prepare('DELETE FROM sessions WHERE agent_id = ?'),
     // Hard-delete: agent is not a DB table, so each child row store needs an
@@ -8781,14 +8493,6 @@ function initDb(dataDir: string): void {
     deleteActiveTasksByAgent: db.prepare('DELETE FROM active_tasks WHERE agent_id = ?'),
     deleteAgentSkillOverridesByAgent: db.prepare(
       'DELETE FROM agent_skill_overrides WHERE agent_id = ?',
-    ),
-    getRecentEscalationByTypeAndPr: db.prepare(
-      `SELECT * FROM escalations WHERE project_id = ? AND type = ? AND pr_number = ? AND acknowledged = 0
-       ORDER BY created_at DESC LIMIT 1`,
-    ),
-    getAnyRecentEscalationByTypeAndPr: db.prepare(
-      `SELECT * FROM escalations WHERE project_id = ? AND type = ? AND pr_number = ?
-       ORDER BY created_at DESC LIMIT 1`,
     ),
 
     // Note processings
@@ -8808,43 +8512,6 @@ function initDb(dataDir: string): void {
       'SELECT * FROM note_processings WHERE project_id = ? AND note_date = ? ORDER BY created_at DESC',
     ),
     getNoteProcessingBySession: db.prepare('SELECT * FROM note_processings WHERE session_id = ?'),
-
-    // iOS builds
-    getIosBuilds: db.prepare('SELECT * FROM ios_builds ORDER BY created_at DESC'),
-    getIosBuildsByProject: db.prepare(
-      'SELECT * FROM ios_builds WHERE project_id = ? ORDER BY created_at DESC',
-    ),
-    getIosBuild: db.prepare('SELECT * FROM ios_builds WHERE id = ?'),
-    createIosBuild: db.prepare(
-      `INSERT INTO ios_builds (id, project_id, pr_number, pr_url, branch, commit_sha, repo_url, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    updateIosBuild: db.prepare(
-      `UPDATE ios_builds SET status = ?, error_message = ?, build_log = ?,
-       vm_instance_id = ?, ipa_url = ?, install_url = ?, simulator_recording_url = ?,
-       qr_code_url = ?, duration_seconds = ?, xcode_version = ?, ios_sdk_version = ?,
-       updated_at = datetime('now') WHERE id = ?`,
-    ),
-    updateIosBuildStatus: db.prepare(
-      `UPDATE ios_builds SET status = ?, error_message = ?, updated_at = datetime('now') WHERE id = ?`,
-    ),
-    deleteIosBuild: db.prepare('DELETE FROM ios_builds WHERE id = ?'),
-    appendIosBuildLog: db.prepare(
-      `UPDATE ios_builds SET build_log = COALESCE(build_log, '') || ?, updated_at = datetime('now') WHERE id = ?`,
-    ),
-    getRunningIosBuilds: db.prepare(
-      `SELECT * FROM ios_builds WHERE status IN ('queued', 'provisioning', 'building', 'archiving', 'uploading')`,
-    ),
-
-    // iOS build artifacts
-    getIosBuildArtifacts: db.prepare(
-      'SELECT * FROM ios_build_artifacts WHERE build_id = ? ORDER BY type, name',
-    ),
-    createIosBuildArtifact: db.prepare(
-      `INSERT INTO ios_build_artifacts (id, build_id, type, name, label, filename, file_path, file_size)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    deleteIosBuildArtifacts: db.prepare('DELETE FROM ios_build_artifacts WHERE build_id = ?'),
 
     // Provisioning jobs
     createProvisioningJob: db.prepare(

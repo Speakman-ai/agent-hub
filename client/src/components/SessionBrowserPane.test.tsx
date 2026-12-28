@@ -122,7 +122,7 @@ describe('SessionBrowserPane', () => {
     expect(screen.queryByText('public web')).toBeNull();
   });
 
-  it('drops the browser frame when the pane switches to the desktop, before its first PNG', () => {
+  it('drops the browser frame when the pane switches surface, before the next frame', () => {
     const { socket } = mountAndOpen();
     act(() =>
       socket.receive({
@@ -153,10 +153,10 @@ describe('SessionBrowserPane', () => {
         status: 'live',
         url: null,
         viewport: { width: 1280, height: 800 },
-        surface: 'desktop',
+        surface: 'preview',
       }),
     );
-    expect(screen.getByTestId('session-browser-surface').textContent).toBe('desktop');
+    expect(screen.getByTestId('session-browser-surface').textContent).toBe('preview');
     expect(screen.queryByTestId('session-browser-frame')).toBeNull();
     expect(screen.getByText(/Waiting for the first frame/)).toBeInTheDocument();
   });
@@ -184,53 +184,6 @@ describe('SessionBrowserPane', () => {
     );
     act(() => socket.receive({ ...webState, url: 'https://example.com/next' }));
     expect(screen.getByTestId('session-browser-frame')).toBeInTheDocument();
-  });
-
-  it('shows the desktop surface with PNG frames, no URL bar, and takes pointer input', () => {
-    const { socket } = mountAndOpen();
-    act(() =>
-      socket.receive({
-        type: 'state',
-        status: 'live',
-        url: null,
-        viewport: { width: 1280, height: 800 },
-        surface: 'desktop',
-      }),
-    );
-    act(() =>
-      socket.receive({
-        type: 'frame',
-        data: 'UE5H',
-        mime: 'image/png',
-        width: 1280,
-        height: 800,
-        viewportWidth: 1280,
-        viewportHeight: 800,
-        url: null,
-      }),
-    );
-    expect(screen.getByTestId('session-browser-surface').textContent).toBe('desktop');
-    const img = screen.getByTestId('session-browser-frame') as HTMLImageElement;
-    expect(img.getAttribute('src')).toBe('data:image/png;base64,UE5H');
-    expect(img.getAttribute('alt')).toMatch(/desktop/);
-    expect(screen.queryByTestId('session-browser-url')).toBeNull();
-    expect(screen.getByText(/use the agent's desktop/)).toBeInTheDocument();
-
-    const viewport = screen.getByTestId('session-browser-viewport');
-    fireEvent.keyDown(viewport, { key: 'Enter' });
-    expect(socket.sent.at(-1)).toEqual({
-      type: 'input',
-      input: { kind: 'key', type: 'press', key: 'Enter' },
-    });
-    act(() =>
-      socket.receive({
-        type: 'input_result',
-        ok: false,
-        code: 'agent_busy',
-        message: 'The agent is using the desktop right now. Wait for its step to finish.',
-      }),
-    );
-    expect(screen.getByTestId('session-browser-notice').textContent).toMatch(/using the desktop/);
   });
 
   it('forwards URL-bar submissions as navigate frames and surfaces refusals', () => {
@@ -413,55 +366,17 @@ describe('SessionBrowserPane', () => {
       'Recording saved to Artifacts (2 steps).',
     );
     expect(screen.getByTestId('session-browser-record')).toBeInTheDocument();
-    expect(screen.getByTestId('session-browser-make-routine')).toBeInTheDocument();
   });
 
-  it('offers Make routine only after a recording is saved', () => {
-    const { socket } = mountAndOpen();
-    act(() =>
-      socket.receive({
-        type: 'state',
-        status: 'live',
-        url: 'https://example.com/',
-        viewport: { width: 1280, height: 720 },
-        surface: 'web',
-      }),
-    );
-    expect(screen.queryByTestId('session-browser-make-routine')).toBeNull();
-    act(() =>
-      socket.receive({
-        type: 'recording_saved',
-        artifact: { id: 'art-9', filename: 'browser-demo.json', url: '/x' },
-        steps: 3,
-        stopReason: 'stopped',
-      }),
-    );
-    expect(screen.getByTestId('session-browser-make-routine')).toBeInTheDocument();
-  });
-
-  it('hides Record on the desktop surface', () => {
-    const { socket } = mountAndOpen();
-    act(() =>
-      socket.receive({
-        type: 'state',
-        status: 'live',
-        url: null,
-        viewport: null,
-        surface: 'desktop',
-      }),
-    );
-    expect(screen.queryByTestId('session-browser-record')).toBeNull();
-  });
-
-  describe('desktop surface', () => {
-    const desktopState = {
+  describe('switching chats', () => {
+    const liveState = {
       type: 'state',
       status: 'live',
       url: null,
       viewport: { width: 1280, height: 800 },
-      surface: 'desktop',
+      surface: 'preview',
     };
-    const desktopFrame = (data: string) => ({
+    const pngFrame = (data: string) => ({
       type: 'frame',
       data,
       mime: 'image/png',
@@ -472,47 +387,39 @@ describe('SessionBrowserPane', () => {
       url: null,
     });
 
-    it('never shows the previous desktop after switching chats', () => {
+    it('never shows the previous browser after switching chats', () => {
       const { rerender } = render(
         <SessionBrowserPane sessionId="chat-a" webSocketFactory={factory} />,
       );
       const first = FakeSocket.instances[0];
       act(() => first.open());
       act(() => {
-        first.receive(desktopState);
-        first.receive(desktopFrame('T1JHLUE='));
-        first.receive({
-          type: 'recording_saved',
-          artifact: { id: 'rec-a', filename: 'demo.json', url: '/x' },
-          steps: 1,
-          stopReason: 'stopped',
-        });
+        first.receive(liveState);
+        first.receive(pngFrame('T1JHLUE='));
       });
       expect(screen.getByTestId('session-browser-frame')).toBeInTheDocument();
-      expect(screen.getByTestId('session-browser-make-routine')).toBeInTheDocument();
 
       rerender(<SessionBrowserPane sessionId="chat-b" webSocketFactory={factory} />);
       expect(first.closed).toBeGreaterThan(0);
       const second = FakeSocket.instances[1];
       expect(second.url).toBe('wss://hub.test/api/sessions/chat-b/browser/ws');
       expect(screen.queryByTestId('session-browser-frame')).toBeNull();
-      expect(screen.queryByTestId('session-browser-make-routine')).toBeNull();
 
-      // A late frame from the old desktop's socket is ignored.
-      act(() => first.receive(desktopFrame('T1JHLUE=')));
+      // A late frame from the old socket is ignored.
+      act(() => first.receive(pngFrame('T1JHLUE=')));
       expect(screen.queryByTestId('session-browser-frame')).toBeNull();
 
       act(() => second.open());
       act(() => {
-        second.receive(desktopState);
-        second.receive(desktopFrame('T1JHLUI='));
+        second.receive(liveState);
+        second.receive(pngFrame('T1JHLUI='));
       });
       expect(
         (screen.getByTestId('session-browser-frame') as HTMLImageElement).getAttribute('src'),
       ).toBe('data:image/png;base64,T1JHLUI=');
     });
 
-    it('reattaches to the same session desktop when the chat is reopened', () => {
+    it('reattaches to the same session when the chat is reopened', () => {
       const first = render(<SessionBrowserPane sessionId="chat-a" webSocketFactory={factory} />);
       first.unmount();
       render(<SessionBrowserPane sessionId="chat-a" webSocketFactory={factory} />);

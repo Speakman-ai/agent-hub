@@ -14,7 +14,6 @@ const SAMPLE = {
     activeSessions: 2,
     openCards: 17,
     openPRs: 3,
-    escalations: 1,
   },
   kanban: {
     totalBoards: 4,
@@ -108,13 +107,6 @@ const SAMPLE = {
       title: 'Hub Frontend session',
       timestamp: new Date(Date.now() - 30 * 60_000).toISOString(),
       meta: { agentId: 'a1' },
-    },
-    {
-      type: 'escalation',
-      id: 'e1',
-      title: 'PR stuck in review',
-      timestamp: new Date(Date.now() - 2 * 3600_000).toISOString(),
-      meta: { projectId: 'p1', escalationType: 'pr_stuck' },
     },
     {
       type: 'pr_created',
@@ -381,12 +373,10 @@ describe('DashboardView', () => {
     const feed = screen.getByTestId('recent-activity');
     expect(feed!).toHaveTextContent('Add dashboard view');
     expect(feed!).toHaveTextContent('Hub Frontend session');
-    expect(feed!).toHaveTextContent('PR stuck in review');
     expect(feed!).toHaveTextContent('PR #501: Ship activity feed');
     // Per-type label
     expect(feed!).toHaveTextContent('Card created');
     expect(feed!).toHaveTextContent('Session started');
-    expect(feed!).toHaveTextContent('Escalation');
     expect(feed!).toHaveTextContent('PR opened');
   });
 
@@ -440,18 +430,12 @@ describe('DashboardView', () => {
     expect(allChip!).toHaveAttribute('aria-pressed', 'true');
 
     // Every canonical type has a chip and a count badge.
-    for (const key of [
-      'card_created',
-      'card_updated',
-      'session_created',
-      'escalation',
-      'pr_created',
-    ]) {
+    for (const key of ['card_created', 'card_updated', 'session_created', 'pr_created']) {
       expect(screen.getByTestId(`recent-activity-filter-${key}`)).toBeInTheDocument();
     }
 
     // Sample data contains 1 of each of card_created, session_created,
-    // escalation, pr_created. Verify the count badges render.
+    // pr_created. Verify the count badges render.
     const cardCreatedChip = screen.getByTestId('recent-activity-filter-card_created');
     expect(cardCreatedChip!).toHaveTextContent('1');
     const cardUpdatedChip = screen.getByTestId('recent-activity-filter-card_updated');
@@ -473,7 +457,6 @@ describe('DashboardView', () => {
     expect(feed!).toHaveTextContent('Hub Frontend session');
     // Other types are filtered out.
     expect(feed!).not.toHaveTextContent('Add dashboard view');
-    expect(feed!).not.toHaveTextContent('PR stuck in review');
     expect(feed!).not.toHaveTextContent('PR #501: Ship activity feed');
     // The "All" chip is no longer pressed.
     expect(screen.getByTestId('recent-activity-filter-all')).toHaveAttribute(
@@ -490,13 +473,12 @@ describe('DashboardView', () => {
     });
 
     fireEvent.click(screen.getByTestId('recent-activity-filter-session_created' as any) as any);
-    fireEvent.click(screen.getByTestId('recent-activity-filter-escalation' as any) as any);
+    fireEvent.click(screen.getByTestId('recent-activity-filter-pr_created' as any) as any);
 
     const feed = screen.getByTestId('recent-activity');
     expect(feed!).toHaveTextContent('Hub Frontend session');
-    expect(feed!).toHaveTextContent('PR stuck in review');
     expect(feed!).not.toHaveTextContent('Add dashboard view');
-    expect(feed!).not.toHaveTextContent('PR #501: Ship activity feed');
+    expect(feed!).toHaveTextContent('PR #501: Ship activity feed');
 
     // Clicking "All" clears the narrowing.
     fireEvent.click(screen.getByTestId('recent-activity-filter-all' as any) as any);

@@ -434,7 +434,7 @@ describe('the preview tool in an environment run', () => {
 
   it('answers approvals itself and refuses every other browser', () => {
     expect(qaEnvironmentRunAnswer('approval')).toMatchObject({ hostExit: 0 });
-    for (const tool of ['browser', 'chrome', 'computer', 'devtools']) {
+    for (const tool of ['browser', 'chrome', 'devtools']) {
       expect(qaEnvironmentRunAnswer(tool)).toMatchObject({ hostExit: 2 });
     }
     expect(qaEnvironmentRunAnswer('preview')).toBeNull();

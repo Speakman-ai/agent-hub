@@ -213,7 +213,7 @@ export function chatNotifyGate(
   };
 }
 
-/** Count one notice toward the fallback badge, under its space. */
+/** Count one notice toward the badge, under its space. */
 export function addAnnouncement(
   bySpace: Record<string, number>,
   notice: { spaceId: string; count: number },
@@ -222,12 +222,9 @@ export function addAnnouncement(
 }
 
 /**
- * Unread count for Chat badges. With push active the push store tracks real
- * unread counts per space (keyed `spaces/{id}`); without it, fall back to the
- * messages the notifier announced per space since the user last opened the
- * Chat pane, plus one for each other space that shows an unread dot in the
- * Google Chat list. Never sum push with either: the notifier also announces
- * pushed messages.
+ * Unread count for Chat badges: the messages the notifier announced per space
+ * since the user last opened the Chat pane, plus one for each other space that
+ * shows an unread dot in the Google Chat list.
  *
  * Both sources are filtered by the current mute list at read time, so muting
  * a space (here or in another tab) removes what it already contributed. Until
@@ -235,19 +232,11 @@ export function addAnnouncement(
  * also waits for it.
  */
 export function chatBadgeCount(
-  pushActive: boolean,
-  pushUnread: Record<string, { count: number }>,
   announcedBySpace: Record<string, number>,
   mutes: ChatMuteState,
   unreadSpaces: Iterable<string> = [],
 ): number {
   let total = 0;
-  if (pushActive) {
-    for (const [name, s] of Object.entries(pushUnread)) {
-      if (!isSpaceQuiet(mutes, name.replace(/^spaces\//, ''))) total += s.count;
-    }
-    return total;
-  }
   for (const [spaceId, n] of Object.entries(announcedBySpace)) {
     if (!isSpaceQuiet(mutes, spaceId)) total += n;
   }

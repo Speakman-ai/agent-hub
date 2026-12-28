@@ -744,38 +744,6 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       };
     }
 
-    case 'escalation_created': {
-      const esc = (data.escalation ?? {}) as {
-        id?: unknown;
-        project_id?: unknown;
-        type?: unknown;
-        title?: unknown;
-        card_id?: unknown;
-        pr_number?: unknown;
-      };
-      const id = str(esc.id);
-      if (!id) return null;
-      const projectId = str(esc.project_id) ?? null;
-      const kind = str(esc.type)?.replace(/_/g, ' ');
-      return {
-        category: 'escalation',
-        pushEvent: null,
-        deviceScope: 'recipients',
-        title: kind ? `Escalation: ${kind}` : 'Escalation',
-        body: str(esc.title) ?? 'Needs human attention',
-        data: {
-          projectId,
-          escalationId: id,
-          cardId: esc.card_id ?? undefined,
-          prNumber: esc.pr_number ?? undefined,
-          type: 'escalation',
-        },
-        projectId,
-        sourceKey: `escalation:${id}`,
-        recipients: { kind: 'project' },
-      };
-    }
-
     case 'deployment_update': {
       const dep = (data.deployment ?? {}) as Record<string, unknown>;
       const id = str(dep.id);

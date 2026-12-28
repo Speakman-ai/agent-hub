@@ -243,7 +243,7 @@ export async function runEnvironmentPreviewStep(
 }
 
 /** Tools that would leave the environment or wait for a person. */
-const OTHER_SURFACES: ReadonlySet<string> = new Set(['browser', 'chrome', 'computer', 'devtools']);
+const OTHER_SURFACES: ReadonlySet<string> = new Set(['browser', 'chrome', 'devtools']);
 
 /**
  * The host's answer to an action that has no place in an unattended run bound

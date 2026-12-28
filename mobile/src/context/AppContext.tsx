@@ -20,10 +20,6 @@ import {
 import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
 import { createUseEngineFallbackMigration } from '@shared/hooks/useEngineFallbackMigration';
 import { createUseSessionPickerSync } from '@shared/hooks/useSessionPickerSync';
-import {
-  describeComputerToolSetting,
-  resolveComputerToolEnabled,
-} from '@shared/utils/computerTool';
 import { epicCloseConfirmMessage } from '@shared/utils/epicCloseConfirm';
 import {
   createNavigationIntent,
@@ -2527,29 +2523,6 @@ export function AppProvider({ children }: any) {
       Alert.alert('Hub model', err?.message || 'Failed to save Hub model');
     }
   }, []);
-  // Optimistically persist the Codex reasoning preset ('high' | 'pro'); reverts
-  // on server error. Mirrors handleAskModeChange.
-  const sessionComputerToolOn = resolveComputerToolEnabled(
-    activeAgent?.computerToolEnabled,
-    activeSession?.computer_tool_enabled,
-  );
-  const sessionComputerToolSetting = describeComputerToolSetting(
-    activeAgent?.computerToolEnabled,
-    activeSession?.computer_tool_enabled,
-  );
-  // Persist the per-session computer tool switch; the server row is the
-  // source of truth, so local state only changes once the PUT succeeds. `null`
-  // drops the session override so the agent default applies.
-  const handleComputerToolChange = useCallback(async (enabled: boolean | null) => {
-    const sid = activeSessionIdRef.current;
-    if (!sid) return;
-    const updated = await api.setSessionComputerTool(sid, enabled);
-    setSessions((list: any) =>
-      list.map((s: any) =>
-        s.id === updated.id ? { ...s, computer_tool_enabled: updated.computer_tool_enabled } : s,
-      ),
-    );
-  }, []);
   const handleReasoningEffortChange = useCallback(async (effort: any) => {
     let prev = 'high';
     setSessionReasoningEffort((cur: any) => {
@@ -3126,9 +3099,6 @@ export function AppProvider({ children }: any) {
     setSessionModel,
     sessionReasoningEffort,
     handleReasoningEffortChange,
-    sessionComputerToolOn,
-    sessionComputerToolSetting,
-    handleComputerToolChange,
     modelConfig,
     sessionConsultMode,
     handleConsultModeChange,

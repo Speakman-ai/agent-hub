@@ -11,7 +11,7 @@ description: >-
   loading an existing skill (`<agenthub:skill>`), browsing the Settings skills
   list, or general coding work that merely mentions the word "skill".
 category: platform
-version: 1.1.0
+version: 1.2.0
 keep-coding-instructions: true
 ---
 
@@ -68,9 +68,8 @@ otherwise just ask in prose.
    real phrases. These become the heart of the `description`.
 3. **Inputs / outputs** — what does the agent receive, and what should it
    produce (format, shape, side effects)? One worked example beats a paragraph.
-4. **Success criteria** — how do you know the skill did its job? (Used later
-   for Phase 3 eval tests; capture it now even though this skill does not run
-   evals.)
+4. **Success criteria** — how do you know the skill did its job? It
+   becomes the checks in step 6.
 5. **Authentication / standing configuration** — when the skill calls an
    external service, ask what reusable login shape it needs (API key, token,
    username/password, or none). Declare each reusable secret as a POSIX env-var
@@ -176,49 +175,14 @@ automatically when its `description` triggers, or on demand via the skill
 loader. Then offer to **test** it (step 6) — proving the skill changes behavior
 is what separates a real skill from a plausible-looking one.
 
-### 6. Test (eval loop — with-skill vs baseline)
+### 6. Test
 
-A skill is only worth saving if it actually changes the agent's behavior. Prove
-it: write 2-3 realistic test prompts, run each one twice — once with the skill
-loaded (with-skill) and once without (baseline) — and compare. The platform does
-the running and grading; you author the prompts and read the results.
-
-1. **Write the evals.** Turn the success criteria you captured in the interview
-   into 2-3 prompts a user would really ask. For objective skills add
-   `assertions` (substring / regex checks) so the run grades itself; for
-   subjective skills (tone, style) leave assertions off and judge the
-   side-by-side diff. Save them:
-
-   ```bash
-   ah-api.sh PUT "/api/projects/$PROJECT_ID/skills/<skill-id>/evals" -d '{
-     "evals": [
-       { "id": "happy-path", "prompt": "How do I run only the tests for the file I just changed?",
-         "assertions": [ { "type": "contains", "value": "npx vitest" } ] }
-     ]
-   }'
-   ```
-
-2. **Run them.** The runner spawns a throwaway run per variant and returns a
-   structured summary plus a rendered Markdown report:
-
-   ```bash
-   ah-api.sh POST "/api/projects/$PROJECT_ID/skills/<skill-id>/evals/run" -d '{}'
-   ```
-
-   Read `withSkillPassed` / `baselinePassed` / `improvedCount`, then surface the
-   `markdown` field to the user (paste it, or upload it as an artifact with
-   `artifacts.sh put report.md "eval results"`).
-
-3. **Iterate.** If a prompt failed with-skill, or didn't improve over baseline,
-   the skill text is the problem, not the eval. Tighten the SKILL.md body (or the
-   description), PUT the updated skill, and re-run. Repeat until the prompts pass
-   with-skill _and_ improve over baseline — or until two rounds make no progress,
-   in which case tell the user the skill plateaued and show them the diff.
-
-Acceptance for a good skill: the objective evals pass with-skill, and at least
-one prompt goes baseline-fail → with-skill-pass (proving the skill is what made
-the difference). The full eval/assertion format and run options are in
-`references/eval-loop.md`.
+A skill is only worth saving if it changes the agent's behavior. Take one or two
+prompts a user would really ask, from the success criteria you captured. Ask the
+user to try them in a new session with an agent that has the skill, or answer
+them yourself following the saved text, and compare the result with the success
+criteria. If it falls short, tighten the SKILL.md body (or the description when
+the skill did not trigger), PUT the update, and try again.
 
 ## Authoring rules you enforce (the "why" matters)
 
@@ -278,10 +242,5 @@ the user correct the draft.
 - This flow writes **`SKILL.md` only**. Bundling `scripts/` or `references/`
   files is a separate capability (tracked as a follow-up); when a skill needs
   them, write the `SKILL.md` now and tell the user the extra files come next.
-- The eval loop (step 6) runs **saved** project skills: PUT the skill via the
-  write API first, then PUT its evals and run them. You cannot eval a skill that
-  only exists as draft text in the chat — save it (the user can delete it later
-  if the evals are damning). Capture success criteria during the interview so
-  the evals have something concrete to assert against.
 - You can only write **project** skills. Bundled default skills (the ones
   shipped with Agent Hub) are read-only; the API rejects shadowing them.

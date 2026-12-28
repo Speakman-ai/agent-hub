@@ -10,8 +10,7 @@ import {
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from 'react-native';
-import { Circle, Globe, KeyRound, RotateCw, Square, Wand2, X } from 'lucide-react-native';
-import MobileRoutineDialog from './MobileRoutineDialog';
+import { Circle, Globe, KeyRound, RotateCw, Square, X } from 'lucide-react-native';
 import { colors } from '../theme/colors';
 import { getBrowserWsUrl, getServerBaseUrl, serverAssetSource } from '../utils/config';
 import { chromeConnectHubUrl, chromeConnectSteps } from '@shared/utils/chromeConnect';
@@ -43,7 +42,6 @@ import {
 import {
   BROWSER_PANE_RECORDING_IDLE,
   browserPaneRecordingSavedNotice,
-  browserPaneSavedRecordingId,
   formatRecordingRemaining,
   parseBrowserPaneRecording,
   type BrowserPaneRecording,
@@ -90,9 +88,6 @@ export default function MobileBrowserPane({
   const [loginAnswering, setLoginAnswering] = useState(false);
   const [recording, setRecording] = useState<BrowserPaneRecording>(BROWSER_PANE_RECORDING_IDLE);
   const [recordingPending, setRecordingPending] = useState(false);
-  // The last recording saved from this pane, offered to Make routine.
-  const [savedRecordingId, setSavedRecordingId] = useState<string | null>(null);
-  const [routineOpen, setRoutineOpen] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
 
   const showNotice = useCallback((text: string, ms = 2500) => {
@@ -141,7 +136,6 @@ export default function MobileBrowserPane({
     setUrlDirty(false);
     // Nothing from the previous session's surface may linger on this one.
     setLoginRequest(null);
-    setSavedRecordingId(null);
     setNotice('');
 
     const connect = () => {
@@ -224,7 +218,6 @@ export default function MobileBrowserPane({
           setRecordingPending(false);
         } else if (msg.type === 'recording_saved') {
           setRecordingPending(false);
-          setSavedRecordingId(browserPaneSavedRecordingId(msg));
           showNotice(browserPaneRecordingSavedNotice(msg), 6000);
         } else if (msg.type === 'recording_error') {
           setRecordingPending(false);
@@ -323,18 +316,9 @@ export default function MobileBrowserPane({
   const live = status === 'live';
   const canRecord = live && browserPaneHasUrlBar(surface);
   const surfaceBadge = browserPaneSurfaceBadge(surface);
-  // The desktop is view-only on mobile: taps and typing go through the web pane.
-  const viewOnly = surface === 'desktop';
 
   return (
     <View style={styles.container} testID="mobile-browser-pane">
-      {routineOpen && savedRecordingId ? (
-        <MobileRoutineDialog
-          sessionId={sessionId}
-          artifactId={savedRecordingId}
-          onClose={() => setRoutineOpen(false)}
-        />
-      ) : null}
       <View style={styles.header}>
         <Globe size={15} color={colors.sky400} />
         <Text style={styles.title}>Agent browser</Text>
@@ -369,17 +353,6 @@ export default function MobileBrowserPane({
           >
             <Circle size={9} color={colors.rose400} fill={colors.rose400} />
             <Text style={styles.recordText}>Record</Text>
-          </TouchableOpacity>
-        ) : null}
-        {savedRecordingId && !recording.active ? (
-          <TouchableOpacity
-            onPress={() => setRoutineOpen(true)}
-            style={styles.recordBtn}
-            accessibilityLabel="Make routine from the last recording"
-            testID="mobile-browser-make-routine"
-          >
-            <Wand2 size={10} color={colors.sky300} />
-            <Text style={styles.recordText}>Routine</Text>
           </TouchableOpacity>
         ) : null}
         <TouchableOpacity onPress={reconnectNow} accessibilityLabel="Reconnect agent browser">
@@ -493,15 +466,7 @@ export default function MobileBrowserPane({
           setBox({ width: Math.floor(width), height: Math.floor(height) });
         }}
       >
-        {live && frame && rendered.width > 0 && viewOnly ? (
-          <Image
-            source={serverAssetSource(browserPaneFrameSrc(frame))}
-            style={{ width: rendered.width, height: rendered.height }}
-            resizeMode="contain"
-            accessibilityLabel="Live view of the agent's desktop"
-            testID="mobile-browser-frame"
-          />
-        ) : live && frame && rendered.width > 0 ? (
+        {live && frame && rendered.width > 0 ? (
           <Pressable
             onPress={onTap}
             accessibilityLabel="Agent browser viewport — tap to click"
@@ -523,56 +488,48 @@ export default function MobileBrowserPane({
           </View>
         )}
       </View>
-      {viewOnly ? (
-        <Text style={styles.notice} testID="mobile-browser-view-only">
-          View only. Use Agent Hub on the web to take over the desktop.
-        </Text>
-      ) : (
-        <View style={styles.inputRow}>
-          <TextInput
-            style={styles.typeInput}
-            value={typed}
-            onChangeText={setTyped}
-            onSubmitEditing={sendTyped}
-            editable={live}
-            secureTextEntry={!!loginRequest}
-            placeholder={
-              loginRequest
-                ? 'Type here (hidden while signing in)…'
-                : "Type into the agent's browser…"
-            }
-            placeholderTextColor={colors.gray600}
-            autoCapitalize="none"
-            autoCorrect={false}
-            accessibilityLabel="Text to type into the agent browser"
-            testID="mobile-browser-type"
-          />
-          <TouchableOpacity
-            onPress={sendTyped}
-            disabled={!live}
-            style={[styles.key, !live && styles.disabled]}
-            accessibilityLabel="Send text"
-          >
-            <Text style={styles.keyText}>Send</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => sendKey('Enter')}
-            disabled={!live}
-            style={[styles.key, !live && styles.disabled]}
-            accessibilityLabel="Send Enter"
-          >
-            <Text style={styles.keyText}>⏎</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => sendKey('Tab')}
-            disabled={!live}
-            style={[styles.key, !live && styles.disabled]}
-            accessibilityLabel="Send Tab"
-          >
-            <Text style={styles.keyText}>Tab</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      <View style={styles.inputRow}>
+        <TextInput
+          style={styles.typeInput}
+          value={typed}
+          onChangeText={setTyped}
+          onSubmitEditing={sendTyped}
+          editable={live}
+          secureTextEntry={!!loginRequest}
+          placeholder={
+            loginRequest ? 'Type here (hidden while signing in)…' : "Type into the agent's browser…"
+          }
+          placeholderTextColor={colors.gray600}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel="Text to type into the agent browser"
+          testID="mobile-browser-type"
+        />
+        <TouchableOpacity
+          onPress={sendTyped}
+          disabled={!live}
+          style={[styles.key, !live && styles.disabled]}
+          accessibilityLabel="Send text"
+        >
+          <Text style={styles.keyText}>Send</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => sendKey('Enter')}
+          disabled={!live}
+          style={[styles.key, !live && styles.disabled]}
+          accessibilityLabel="Send Enter"
+        >
+          <Text style={styles.keyText}>⏎</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => sendKey('Tab')}
+          disabled={!live}
+          style={[styles.key, !live && styles.disabled]}
+          accessibilityLabel="Send Tab"
+        >
+          <Text style={styles.keyText}>Tab</Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 }

@@ -242,11 +242,6 @@ import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
 import { createUseEngineFallbackMigration } from '@shared/hooks/useEngineFallbackMigration';
 import { createUseSessionPickerSync } from '@shared/hooks/useSessionPickerSync';
 import { promoteQueuedMessage } from '@shared/utils/promoteQueuedMessage';
-import {
-  computerToolErrorMessage,
-  describeComputerToolSetting,
-  resolveComputerToolEnabled,
-} from '@shared/utils/computerTool';
 import KanbanBoard from './components/KanbanBoard';
 import EpicView from './components/EpicView';
 import KanbanCardTemplatesView from './components/KanbanCardTemplatesView';
@@ -263,7 +258,6 @@ import HubChatPage from './components/HubChatPage';
 import { ServerAgentPage, ServerAgentSettingsPage } from './components/ServerAgentPage';
 import { serverAgentDisplayName, useServerAgentSettings } from './utils/serverAgentSettings';
 import { HubChatRefOpenContext, type HubChatRefOpenHandler } from './components/HubChatRefs';
-import { useGoogleChatPush, useGoogleChatPushBootstrap } from './utils/googleChatPush';
 import TodosPage from './components/TodosPage';
 import RemindersPage from './components/RemindersPage';
 import PersonalDashboard from './components/PersonalDashboard';
@@ -316,8 +310,6 @@ import NoteRecordingWidget from './components/NoteRecordingWidget';
 import PullRequestsPage from './components/PullRequestsPage';
 import RepositoryPage from './components/RepositoryPage';
 import { isHubHostedProject } from './components/github/githubRepoIdentity';
-import ProjectWorkflowsPage from './components/ProjectWorkflowsPage';
-import ProjectWorkflowBuilder from './components/ProjectWorkflowBuilder';
 import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 import FinalizeSettingsSection from './components/FinalizeSettingsSection';
 import ProjectStatsView from './components/ProjectStatsView';
@@ -396,7 +388,6 @@ import {
   isPersistedUploadAttachment,
 } from '@shared/utils/queuedMessageAttachments';
 import { attachTailPinResizeObserver } from './utils/chatScrollResizeObserver';
-import { parseWorkflowEditView } from './utils/workflowEditView';
 import { pruneSessionScopedMap } from './utils/pruneSessionScopedMap';
 import {
   applyBackgroundShellSnapshot,
@@ -1038,12 +1029,6 @@ function HubApp({
   const [pullsListRefreshNonce, setPullsListRefreshNonce] = useState(0);
   /** Open pull request counts per project, used by the Pulls sidebar badge. */
   const [openPullCounts, setOpenPullCounts] = useState<Record<string, any>>({});
-  /** Cleared when user opens the Workflows view — set by workflow WebSocket activity. */
-  const [workflowSidebarBadgeByProject, setWorkflowSidebarBadgeByProject] = useState<
-    Record<string, any>
-  >({});
-  /** Deep-link from Workflows → Settings → GitHub: expand this project row (cleared when leaving Settings). */
-  const [settingsGithubExpandProjectId, setSettingsGithubExpandProjectId] = useState<any>(null);
   // Customer Support page state
   const [supportProjectId, setSupportProjectId] = useState<any>(
     initialNavigation.view === 'support' ? initialNavigation.projectId || null : null,
@@ -1916,8 +1901,6 @@ function HubApp({
     agents.find((a: any) => a.id === activeAgentId) ||
     (hubAgent && hubAgent.id === activeAgentId ? hubAgent : undefined);
 
-  const workflowEditRoute = useMemo(() => parseWorkflowEditView(currentView), [currentView]);
-
   const projectMenuRoute = useMemo(() => {
     if (currentView.startsWith('project-agents:')) {
       return { tab: 'agents', projectId: currentView.slice('project-agents:'.length) };
@@ -1935,37 +1918,10 @@ function HubApp({
     return null;
   }, [currentView]);
 
-  useEffect(() => {
-    const projectId = currentView.startsWith('workflows:')
-      ? currentView.slice('workflows:'.length)
-      : workflowEditRoute?.projectId;
-    if (!projectId) return;
-    setWorkflowSidebarBadgeByProject((prev: any) => {
-      if (!prev[projectId]) return prev;
-      const next = { ...prev };
-      delete next[projectId];
-      return next;
-    });
-  }, [currentView, workflowEditRoute]);
-
-  useEffect(() => {
-    if (!currentView.startsWith('settings')) {
-      setSettingsGithubExpandProjectId(null);
-    }
-  }, [currentView]);
-
   // Legacy `/skills` route — global skills moved to Settings → Global Skills.
   useEffect(() => {
     if (currentView === 'skills') setCurrentView('settings:global-skills');
   }, [currentView]);
-
-  const navigateFromProjectWorkflows = useCallback((view: any, extra: any) => {
-    if (extra?.expandProjectId) {
-      setCurrentView(`project-settings:${extra.expandProjectId}`);
-      return;
-    }
-    setCurrentView(view);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -3752,14 +3708,6 @@ function HubApp({
         case 'deploy_wizard_started':
           window.dispatchEvent(new CustomEvent('agenthub:deploy_wizard_started', { detail: data }));
           break;
-        case 'workflow_run':
-        case 'workflow_run_status':
-        case 'workflow_update':
-          if (data.projectId) {
-            setWorkflowSidebarBadgeByProject((prev: any) => ({ ...prev, [data.projectId]: true }));
-            window.dispatchEvent(new CustomEvent('agenthub-workflow-ws', { detail: data }));
-          }
-          break;
         case 'task_complete': {
           const taskStatus = data.status === 'done' ? 'success' : 'error';
           const taskMsg =
@@ -4108,9 +4056,6 @@ function HubApp({
           window.dispatchEvent(new CustomEvent('org_todo_update', { detail: data }));
           break;
 
-        // Google Chat push (Workspace Events API). The server sends these only
-        // to the user whose Google account they belong to. Bridged so the
-        // unread store and the open Chat pane react without a WS dependency.
         // Agent Hub chat. The server sends these only to channel members.
         case 'hub_chat_message':
         case 'hub_chat_message_update':
@@ -4121,9 +4066,7 @@ function HubApp({
           window.dispatchEvent(new CustomEvent(data.type, { detail: data }));
           break;
 
-        case 'google_chat_message':
-        case 'google_chat_unread':
-        case 'google_chat_events_status':
+        // Sent only to the user whose Google account the mutes belong to.
         case 'google_chat_mutes':
           window.dispatchEvent(new CustomEvent(data.type, { detail: data }));
           break;
@@ -4617,18 +4560,15 @@ function HubApp({
   // Reconcile streamed-only state (e.g. the finalize run in `useFinalizeRun`)
   // after a mid-session WS drop by fanning out `agenthub:ws_reconnected`.
   useWsReconnectBroadcast(connected);
-  useGoogleChatPushBootstrap(connected, undefined, hubScope);
-  const googleChatPush = useGoogleChatPush();
   // New Google Chat messages for the signed-in user only: the proxy reads with
-  // the caller's own Google connection, and pushed events for any other Hub
-  // user are dropped inside the notifier.
+  // the caller's own Google connection.
   const chatPaneOpen =
     currentView === 'hub' && (hubPane === 'google-chat' || hubMobileTab === 'google-chat');
   const chatPaneOpenRef = useRef(chatPaneOpen);
   chatPaneOpenRef.current = chatPaneOpen;
   // Messages announced since the Chat pane was last open, per space, so a later
   // mute drops what that space already contributed. Drives the sidebar and Hub
-  // tab badges when push is not active.
+  // tab badges.
   // Kept per Hub scope: another Hub's announcements are not this one's unread.
   const [chatAnnouncedEntry, setChatAnnouncedEntry] = useState<HubScoped<
     Record<string, number>
@@ -4645,15 +4585,12 @@ function HubApp({
   const chatCacheUserKey = hubScopedUserKey(chatUserId, hubScope);
   const googleUnreadSpaces = useGoogleChatUnreadSpaces(chatCacheUserKey);
   const googleChatBadge = chatBadgeCount(
-    googleChatPush.pushActive,
-    googleChatPush.unread,
     chatAnnouncedSinceOpen,
     chatMutes,
     chatEnabled ? googleUnreadSpaces : [],
   );
   useGoogleChatNotifications({
     ...chatNotifyGate(chatEnabled, chatMutes),
-    pushActive: googleChatPush.pushActive,
     userId: chatUserId,
     isViewingSpace: (spaceId) =>
       chatPaneOpenRef.current &&
@@ -6549,25 +6486,6 @@ function HubApp({
     void persistHubModel(sessionEngine, model);
   };
 
-  // Throws on failure so each surface can report it its own way; `null` drops the override.
-  const persistComputerTool = async (enabled: boolean | null) => {
-    if (!activeSessionId) return;
-    const updated = await api.setSessionComputerTool(activeSessionId, enabled);
-    setSessions((prev: any) =>
-      prev.map((s: any) =>
-        s.id === updated.id ? { ...s, computer_tool_enabled: updated.computer_tool_enabled } : s,
-      ),
-    );
-  };
-
-  const handleComputerToolChange = async (enabled: boolean | null) => {
-    try {
-      await persistComputerTool(enabled);
-    } catch (err: any) {
-      showToast(computerToolErrorMessage(err), 'error', 5000);
-    }
-  };
-
   const handleReasoningEffortChange = async (effort: any) => {
     setSessionReasoningEffort(effort);
     if (activeSessionId) {
@@ -7594,20 +7512,11 @@ function HubApp({
         projects,
         settingsProjectId,
         routedProjectId: projectIdFromRoute(currentView) ?? null,
-        workflowProjectId: workflowEditRoute?.projectId ?? null,
         routeProjectId,
         activeAgentId,
         lastShownProjectId,
       }),
-    [
-      currentView,
-      workflowEditRoute,
-      routeProjectId,
-      projects,
-      activeAgentId,
-      settingsProjectId,
-      lastShownProjectId,
-    ],
+    [currentView, routeProjectId, projects, activeAgentId, settingsProjectId, lastShownProjectId],
   );
   // Any other change of the shown project is the person's choice.
   expectAutomatedProjectChangeRef.current = useProjectChoiceObserver(currentProjectId);
@@ -8870,15 +8779,6 @@ function HubApp({
       onModelChange={handleModelChange}
       sessionReasoningEffort={sessionReasoningEffort}
       onReasoningEffortChange={handleReasoningEffortChange}
-      computerToolOn={resolveComputerToolEnabled(
-        chatAgent?.computerToolEnabled,
-        activeSession?.computer_tool_enabled,
-      )}
-      computerToolSetting={describeComputerToolSetting(
-        chatAgent?.computerToolEnabled,
-        activeSession?.computer_tool_enabled,
-      )}
-      onComputerToolChange={handleComputerToolChange}
       modelConfig={modelConfig}
       messages={messages}
       activeSessionId={activeSessionId}
@@ -8887,10 +8787,7 @@ function HubApp({
       backgroundShellWatch={
         activeSessionId ? deriveWatchIndicator(backgroundShellsBySession[activeSessionId]) : null
       }
-      projectId={
-        workflowEditRoute?.projectId ||
-        projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.id
-      }
+      projectId={projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.id}
       remoteLink={
         projects.find((p: any) => p.agents?.some((a: any) => a.id === activeAgentId))?.remoteLink ??
         null
@@ -9142,7 +9039,6 @@ function HubApp({
                 googleCalendarNavVisible={googleCalendarNavVisible}
                 googleGmailNavVisible={googleGmailNavVisible}
                 onOpenPrDetail={handleOpenPrDetail}
-                workflowBadgeByProject={workflowSidebarBadgeByProject}
                 activeReviews={activeReviews}
                 electronSuppressHealthFetch={isElectron}
                 electronHealthSnapshot={electronDesktopHealth}
@@ -9342,26 +9238,6 @@ function HubApp({
                     }}
                   />
                 </ActiveTaskSessionsProvider>
-              ) : workflowEditRoute ? (
-                <ProjectWorkflowBuilder
-                  projectId={workflowEditRoute.projectId}
-                  workflowId={workflowEditRoute.workflowId}
-                  project={projects.find((p: any) => p.id === workflowEditRoute.projectId)}
-                  projects={projects}
-                  agents={agents}
-                  onNavigate={navigateFromProjectWorkflows}
-                  showToast={showToast}
-                />
-              ) : currentView.startsWith('workflows:') ? (
-                <ProjectWorkflowsPage
-                  projectId={currentView.slice('workflows:'.length)}
-                  project={projects.find(
-                    (p: any) => p.id === currentView.slice('workflows:'.length),
-                  )}
-                  onNavigate={navigateFromProjectWorkflows}
-                  onSelectAgent={setActiveAgentId}
-                  showToast={showToast}
-                />
               ) : projectMenuRoute ? (
                 <ProjectMenuPage
                   projectId={projectMenuRoute.projectId}
@@ -9533,7 +9409,6 @@ function HubApp({
                   onAgentsChange={refreshAgents}
                   initialTab={currentView.includes(':') ? currentView.split(':')[1] : undefined}
                   initialSection={currentView.split(':')[2]}
-                  initialGithubExpandedProjectId={settingsGithubExpandProjectId}
                   onNavigate={(view: any, extra: any) => {
                     setCurrentView(view);
                     if (view === 'deployments' && extra) setDeploymentsProjectId(extra);

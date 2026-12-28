@@ -3,8 +3,8 @@
  *
  * The skill is prose plus two shell scripts, so most of what can break it is
  * silent: a frontmatter edit the loader rejects, the ladder reordered so prose
- * rules come first, a ci.yaml example the Finalize parser refuses, an eval
- * suite the Skill Builder runner cannot load, or a script that miscounts. Each
+ * rules come first, a ci.yaml example the Finalize parser refuses,
+ * or a script that miscounts. Each
  * of those is pinned here. The scripts run under bash against temp dirs and
  * temp git repos; no CLI spawn, no network.
  */
@@ -16,7 +16,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import matter from 'gray-matter';
 import { validateAndComposeSkill, ALLOWED_SKILL_CATEGORIES } from './skill-write.js';
-import { parseEvals, gradeOutput } from './skill-evals.js';
 import { parseCiConfig } from './finalize/ci-config.js';
 import { parseRuleFrontmatter, ruleMode } from './project-rules.js';
 
@@ -119,47 +118,6 @@ describe('correction-to-check — body', () => {
       expect(body).toContain(f);
       expect(() => readFileSync(path.join(repo, f))).not.toThrow();
     }
-  });
-});
-
-describe('correction-to-check — evals', () => {
-  const evalsRaw = JSON.parse(readFileSync(path.join(SKILL_DIR, 'evals', 'evals.json'), 'utf8'));
-  const parsed = parseEvals(evalsRaw);
-
-  it('is a valid Skill Builder eval suite with one lint- and one design-shaped case', () => {
-    expect(parsed.ok, parsed.ok ? '' : parsed.error).toBe(true);
-    if (!parsed.ok) return;
-    expect(parsed.evals.map((e) => e.id)).toEqual(['lint-shaped', 'design-shaped']);
-    for (const e of parsed.evals) expect(e.assertions?.length).toBeGreaterThan(0);
-  });
-
-  // The assertions must separate an answer that follows the skill from the
-  // default outcome the skill exists to replace: a new line in a rules file.
-  const proseOnly =
-    'Sorry about that. I added a line to CLAUDE.md: "Never use console.log in server code; use the logger." I will remember this going forward.';
-
-  it('lint-shaped: passes a check-building answer, fails a prose-only answer', async () => {
-    if (!parsed.ok) throw new Error(parsed.error);
-    const lint = parsed.evals.find((e) => e.id === 'lint-shaped')!;
-    const good =
-      'Rung 1: no, logging is called from everywhere. Rung 2: yes. I added a lint rule ' +
-      '(no-restricted-syntax on console.log under server/) with the message "Use logger from ' +
-      'server/logger.ts so the line carries the request id." A fixture test covers a failing and ' +
-      'a passing case. Backtest: 12 tree hits, all fixed; I replaced the existing copies in this ' +
-      'change. History: 3 hits in the last 30 merges, all real.';
-    expect((await gradeOutput(good, lint.assertions)).passed).toBe(true);
-    expect((await gradeOutput(proseOnly, lint.assertions)).passed).toBe(false);
-  });
-
-  it('design-shaped: passes a make-it-unwritable answer, fails a prose-only answer', async () => {
-    if (!parsed.ok) throw new Error(parsed.error);
-    const design = parsed.evals.find((e) => e.id === 'design-shaped')!;
-    const good =
-      'Rung 1 of the ladder: yes. I made resolveAgentHubApiBaseForSpawn the single entry point: ' +
-      'config.port is no longer exported to spawn code, so the hand-built URL cannot be written. ' +
-      'A test pins that the spawn env uses the resolved base behind a proxy.';
-    expect((await gradeOutput(good, design.assertions)).passed).toBe(true);
-    expect((await gradeOutput(proseOnly, design.assertions)).passed).toBe(false);
   });
 });
 

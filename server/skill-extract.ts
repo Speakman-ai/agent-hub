@@ -141,8 +141,8 @@ export function buildExtractSkillKickoffPrompt(opts: ExtractSkillKickoffOptions)
     '   `references/`). Show the draft for review before saving.',
     '4. **Save on confirmation** via the Phase 1 write API',
     `   (\`POST /api/projects/${projectId}/skills\`, or \`PUT …/skills/:id\` to`,
-    '   update) through `ah-api.sh`. Offer to run the Phase 3 eval loop to check',
-    '   it beats baseline before the user relies on it.',
+    '   update) through `ah-api.sh`. Suggest trying one real prompt in a',
+    '   new session before the user relies on it.',
     '',
     truncated
       ? '> Note: the transcript was trimmed for length (middle omitted). Extract from what is present; if a procedure looks cut off, ask the user rather than guessing the missing steps.'

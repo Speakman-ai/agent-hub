@@ -102,7 +102,7 @@ vi.mock('../db.js', () => ({
     prepare: () => ({ get: dbGetSession }),
   }),
   // Downstream modules now reachable in this test's import graph (e.g.
-  // heartbeat.ts via workflow-runner.ts) read the `db`/`stmts` singletons
+  // heartbeat.ts) read the `db`/`stmts` singletons
   // at module load; provide inert stand-ins so the module graph resolves.
   db: {},
   stmts: {},

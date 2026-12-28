@@ -10,7 +10,6 @@ const base: ShownProjectInput = {
   projects,
   settingsProjectId: null,
   routedProjectId: null,
-  workflowProjectId: null,
   routeProjectId: null,
   activeAgentId: 'dev-a',
   lastShownProjectId: null,

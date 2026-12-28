@@ -38,7 +38,6 @@ import { QA_VERDICTS } from '../qa-schema.js';
 import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { qaPlanManagedReason } from '../../shared/utils/qaPlanKind.js';
 import { fileQaFindingCards, isQaFindingVerdict, noteQaVerdictOverride } from '../qa-findings.js';
-import { enforceReleaseSweepBudget, noteReleaseSweepRunEnded } from '../qa-release-sweep.js';
 import { afterQaRunFinished } from '../qa-run-finished.js';
 import { startQaTroubleshootSession } from '../qa-troubleshoot.js';
 import { parseQaArtifactIds, qaScreenshotsBySession, type QaScreenshot } from '../qa-results.js';
@@ -403,8 +402,8 @@ export default function createQaRoutes(deps: RouteDeps): Router {
   };
 
   /**
-   * `loadPlan` for routes that change a plan or start its runs. Release-sweep
-   * and Finalize plans are generated and run by the server, so people cannot
+   * `loadPlan` for routes that change a plan or start its runs.
+   * Finalize and readiness plans are generated and run by the server, so people cannot
    * edit, approve, sign off, delete, or rerun them; they read them and override
    * verdicts.
    */
@@ -868,7 +867,6 @@ export default function createQaRoutes(deps: RouteDeps): Router {
   runAction('cancel', 'run_cancelled', (runId) => {
     const cancelled = cancelQaRun(runId);
     if (cancelled.session_id) stopRunSession(cancelled.session_id);
-    noteReleaseSweepRunEnded(deps, runId);
     return cancelled;
   });
 
@@ -907,9 +905,6 @@ export default function createQaRoutes(deps: RouteDeps): Router {
       if (finished) {
         emit(plan.project_id, plan.id, { action: 'run_finished', runId: run.id });
         afterRunFinished(plan, run.id);
-      } else if (plan.kind === 'release_sweep') {
-        // A sweep is checked against its token budget after every result.
-        enforceReleaseSweepBudget(deps, run.id);
       }
       res.json({
         result: serializeQaRunResults(finished ?? run).find((r) => r.id === result.id)!,

@@ -31,9 +31,6 @@ export default function TopBar({ onOpenChatChannel }: TopBarProps = {}) {
     sessionModel,
     sessionReasoningEffort,
     handleReasoningEffortChange,
-    sessionComputerToolOn,
-    sessionComputerToolSetting,
-    handleComputerToolChange,
     modelConfig,
     sessionConsultMode,
     handleEngineChange,
@@ -319,9 +316,6 @@ export default function TopBar({ onOpenChatChannel }: TopBarProps = {}) {
         onSelectEngine={handleEngineChange}
         onSelectModel={handleModelChange}
         onSelectReasoningEffort={handleReasoningEffortChange}
-        computerToolOn={sessionComputerToolOn}
-        computerToolSetting={sessionComputerToolSetting}
-        onToggleComputerTool={handleComputerToolChange}
       />
     </View>
   );

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../utils/auth', () => ({ getAuthRecord: () => null }));
 
-import { useGoogleChatNotifications } from './useGoogleChatNotifications';
+import { CHAT_NOTIFY_POLL_MS, useGoogleChatNotifications } from './useGoogleChatNotifications';
 import {
   chatNotifyGate,
   createChatMuteStore,
@@ -37,7 +37,6 @@ describe('useGoogleChatNotifications', () => {
       ({ userId }) =>
         useGoogleChatNotifications({
           enabled: true,
-          pushActive: false,
           userId,
           onNotify,
           chatApi,
@@ -83,7 +82,6 @@ describe('useGoogleChatNotifications with mutes', () => {
     const mutes = useChatMutes(store);
     useGoogleChatNotifications({
       ...chatNotifyGate(true, mutes),
-      pushActive: true,
       userId: 'u1',
       onNotify,
       chatApi,
@@ -98,20 +96,6 @@ describe('useGoogleChatNotifications with mutes', () => {
     attachmentCount: 0,
     sender: { name: 'users/alice', displayName: 'Alice', type: 'HUMAN' },
   });
-  const pushEvent = (space: string, id: string, createTime: string) =>
-    window.dispatchEvent(
-      new CustomEvent('google_chat_message', {
-        detail: {
-          type: 'google_chat_message',
-          kind: 'created',
-          ownerUserId: 'u1',
-          spaceName: `spaces/${space}`,
-          messageName: `spaces/${space}/messages/${id}`,
-          createTime,
-        },
-      }),
-    );
-
   it('never notifies for a muted space while the mute list is still loading, then retries the load', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-09T10:30:00Z'));
@@ -124,6 +108,7 @@ describe('useGoogleChatNotifications with mutes', () => {
     };
     const store = createChatMuteStore(muteApi);
     let messages: Record<string, any[]> = {};
+    let moved = false;
     const chatApi = {
       listGoogleChatSpaces: vi.fn(async () => ({
         spaces: [
@@ -131,13 +116,13 @@ describe('useGoogleChatNotifications with mutes', () => {
             id: 'A',
             name: 'spaces/A',
             displayName: 'Room A',
-            lastActiveTime: '2026-10-09T10:00:00Z',
+            lastActiveTime: moved ? '2026-10-09T10:32:00Z' : '2026-10-09T10:00:00Z',
           },
           {
             id: 'B',
             name: 'spaces/B',
             displayName: 'Room B',
-            lastActiveTime: '2026-10-09T10:00:00Z',
+            lastActiveTime: moved ? '2026-10-09T10:32:00Z' : '2026-10-09T10:00:00Z',
           },
         ],
       })),
@@ -154,7 +139,7 @@ describe('useGoogleChatNotifications with mutes', () => {
     expect(store.getState().loaded).toBe(false);
     messages = { A: [message('A', 'm1', '2026-10-09T10:31:00Z')] };
     await act(async () => {
-      pushEvent('A', 'm1', '2026-10-09T10:31:00Z');
+      vi.advanceTimersByTime(100);
       await flush();
     });
     expect(onNotify).not.toHaveBeenCalled();
@@ -172,8 +157,8 @@ describe('useGoogleChatNotifications with mutes', () => {
       B: [message('B', 'm3', '2026-10-09T10:32:00Z')],
     };
     await act(async () => {
-      pushEvent('A', 'm2', '2026-10-09T10:32:00Z');
-      pushEvent('B', 'm3', '2026-10-09T10:32:00Z');
+      moved = true;
+      vi.advanceTimersByTime(CHAT_NOTIFY_POLL_MS);
       await flush();
     });
     expect(onNotify).toHaveBeenCalledTimes(1);

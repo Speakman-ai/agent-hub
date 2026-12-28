@@ -31,8 +31,7 @@ hiding in it:
   words. These become the heart of the pushy `description` — use the real
   phrasing, not a sanitized paraphrase.
 - **Success criteria.** What "done/correct" looked like in the transcript. Keep
-  it for the eval loop (Phase 3) even though extraction itself does not run
-  evals.
+  it for testing the saved skill.
 
 ## When NOT to make a skill
 
@@ -61,9 +60,8 @@ Tell the user what you looked for and why nothing repeatable surfaced.
    (`POST /api/projects/$PROJECT_ID/skills`, or `PUT …/skills/:id` to update an
    existing slug) through `ah-api.sh`. Same response handling as the normal save
    step (201/200 saved, 409 duplicate/shadow, 400 validation).
-5. **Offer to test it.** Suggest the Phase 3 eval loop (with-skill vs. baseline)
-   so the user sees the extracted skill actually changes behavior before relying
-   on it, and refine the `description` if it under- or over-fires.
+5. **Offer to test it.** Suggest trying one real prompt in a new session
+   so the user sees the extracted skill change behavior before relying on it, and refine the `description` if it under- or over-fires.
 
 ## Truncated transcripts
 

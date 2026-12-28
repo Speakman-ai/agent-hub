@@ -23,29 +23,32 @@ describe('notification fan-out against the real stores', () => {
   it('writes inbox rows for project members who keep in_app on', async () => {
     const on = member('on');
     const off = member('off');
-    updateUserNotificationPrefs(off, { escalation: { in_app: false } });
+    updateUserNotificationPrefs(off, { deploy_outcome: { in_app: false } });
     const live: Record<string, unknown>[] = [];
-    const escId = `esc-${Date.now()}`;
+    const deployId = `deploy-${Date.now()}`;
 
     const res = await handleBroadcastForNotifications(
       {
-        type: 'escalation_created',
-        escalation: { id: escId, project_id: projectId, type: 'blocker', title: 'Stuck' },
+        type: 'deployment_update',
+        projectId,
+        deployment: { id: deployId, status: 'error' },
       },
       { broadcast: (e) => live.push(e), getAllTokens: () => [], log: () => {} },
     );
 
     expect(res.recipients).toEqual(expect.arrayContaining([on, off]));
-    const rows = listNotifications(on).items.filter((n) => n.sourceKey === `escalation:${escId}`);
+    const rows = listNotifications(on).items.filter(
+      (n) => n.sourceKey === `deploy:${deployId}:error`,
+    );
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      category: 'escalation',
+      category: 'deploy_outcome',
       projectId,
-      title: 'Escalation: blocker',
+      title: 'Deploy failed',
     });
-    expect(listNotifications(off).items.some((n) => n.sourceKey === `escalation:${escId}`)).toBe(
-      false,
-    );
+    expect(
+      listNotifications(off).items.some((n) => n.sourceKey === `deploy:${deployId}:error`),
+    ).toBe(false);
     expect(live.filter((e) => e.ownerUserId === on)).toEqual([
       expect.objectContaining({ type: 'notification_created', unreadCount: 1 }),
     ]);

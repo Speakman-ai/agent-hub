@@ -48,7 +48,6 @@ function makeStmts(
   // the keys listed in `deleteProjectRow`.
   const noop = { run: vi.fn() };
   const all = {
-    deleteEscalationsByProject: noop,
     deleteSupportTicketsByProject: noop,
     deleteNotesByProject: noop,
     deleteWikiPagesByProject: noop,
@@ -58,7 +57,6 @@ function makeStmts(
     deleteQaProjectSettingsByProject: noop,
     deleteQaSessionRequestsByProject: noop,
     deleteFinalizeQaPlansByProject: noop,
-    deleteWorkflowsByProject: noop,
     deleteRoomsByProject: noop,
     deleteSessionsByAgent: noop,
     ...overrides,

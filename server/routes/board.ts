@@ -85,7 +85,6 @@ import {
   validateKanbanAssignModelForEngine,
 } from '../kanban-assign-model.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
-import { maybeStartKanbanColumnWorkflowRuns } from '../workflow-triggers.js';
 import {
   localAutomationOwner,
   setSessionOwner,
@@ -824,7 +823,6 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
   const {
     findProject,
     findAgent,
-    getEnrichedAgent,
     broadcast,
     stmts,
     handleChat,
@@ -1740,21 +1738,6 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
           // gate is waiting on — nudge an off-cadence sweep (minute sweep is the
           // backstop). No-op when deployments/release gates aren't configured.
           requestReleaseGateSweep('kanban-card-moved');
-          maybeStartKanbanColumnWorkflowRuns(
-            {
-              stmts,
-              broadcast,
-              getEnrichedAgent,
-              findProject,
-            },
-            {
-              projectId: req.params.projectId as string,
-              destinationColumnId: columnId,
-              previousColumnId,
-              destinationColumnName: String(col.name || ''),
-              card: updatedCard,
-            },
-          );
         }
         // Note: PR review is now triggered by the GitHub webhook handler
         // (pull_request.opened/synchronize) rather than by a card moving into

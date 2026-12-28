@@ -10,14 +10,13 @@
 import { Router, type Request, type Response } from 'express';
 import type { RouteDeps } from '../types.js';
 import { resolveGoogleConnectionUserId } from '../google-connection-user.js';
-import { getActiveAccessToken, listGoogleConnections } from '../google-connections-store.js';
+import { listGoogleConnections } from '../google-connections-store.js';
 import {
   getChatAccountBinding,
   isWorkspaceAccount,
   setChatAccount,
 } from '../google-chat-account.js';
 import { hasChatMessagesCreateScope, hasChatMessagesReadScope } from '../google-scopes.js';
-import { teardownChatSubscription, type ChatEventsDeps } from '../google-chat-events.js';
 import { broadcastDraft } from './google-chat.js';
 import { registerComponent, registerPath, z } from '../openapi/registry.js';
 
@@ -115,14 +114,7 @@ export function chatAccountState(userId: string) {
   };
 }
 
-export interface GoogleChatAccountRouteOptions {
-  eventsDeps?: Partial<ChatEventsDeps>;
-}
-
-export default function createGoogleChatAccountRoutes(
-  deps: RouteDeps,
-  opts: GoogleChatAccountRouteOptions = {},
-): Router {
+export default function createGoogleChatAccountRoutes(deps: RouteDeps): Router {
   const router = Router();
 
   router.get('/api/google/chat/account', (req: Request, res: Response) => {
@@ -151,27 +143,9 @@ export default function createGoogleChatAccountRoutes(
           );
     }
 
-    // The switch and the discard of old held replies committed together; tell
-    // clients now, before the slower Google teardown.
+    // The switch and the discard of old held replies committed together.
     for (const draft of result.discarded) broadcastDraft(deps, draft);
 
-    if (result.changed) {
-      let previousToken: string | null = null;
-      if (result.previous) {
-        try {
-          previousToken = await getActiveAccessToken(uid, deps.config.googleOAuth ?? null, {
-            account: { accountId: result.previous.accountId },
-          });
-        } catch {
-          previousToken = null;
-        }
-      }
-      await teardownChatSubscription(
-        uid,
-        { config: deps.config, broadcast: deps.broadcast, ...opts.eventsDeps },
-        previousToken,
-      );
-    }
     res.json(chatAccountState(uid));
   });
 

@@ -7,7 +7,6 @@ const PROJECT_ROUTE_HEADS = new Set([
   'kanban',
   'epics',
   'epic',
-  'workflows',
   'project-agents',
   'project-background-agents',
   'project-settings',

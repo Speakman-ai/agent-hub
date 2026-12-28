@@ -383,7 +383,7 @@ export function deleteGoogleConnection(userId: string, selector?: GoogleAccountS
 
 /**
  * Delete one account row and stop the background work it owned (importance
- * scans, reminder calendar sync, Chat push). Other accounts are untouched.
+ * scans, reminder calendar sync). Other accounts are untouched.
  * Call inside a transaction.
  */
 function removeConnectionRow(row: RawGoogleRow): void {

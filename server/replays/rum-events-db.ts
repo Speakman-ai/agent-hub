@@ -17,8 +17,7 @@
  * request reading/writing `agent-hub.db`, and retention keeps the file small.
  *
  * What stays in the primary DB: `session_replays` (record-on-error monolithic
- * index, JOINed with `support_tickets` and the playlist tables), the playlist
- * tables, and `project_rum_clients` (low-churn ingest credentials). Those are
+ * index, JOINed with `support_tickets`) and `project_rum_clients` (low-churn ingest credentials). Those are
  * cross-table-JOINed and low-churn, so they are NOT eligible to move — the
  * ingest event tables here are only ever queried single-table (or self-JOINed
  * `rum_segments`↔`rum_sessions`), never across the file boundary.

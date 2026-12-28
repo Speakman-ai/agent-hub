@@ -1,7 +1,7 @@
 /**
- * Server partition of a persistent desktop Computer and browser profile.
+ * Server partition of a persistent browser profile.
  *
- * Both are keyed by (user, agent, project). Project ids are only unique inside
+ * Profiles are keyed by (user, agent, project). Project ids are only unique inside
  * one Server's registry, so a regular project's key carries a Server tag:
  * the stored project id becomes `__server_<tag>__<projectId>`. Every resource
  * name derived from the key (container rows, profile rows)
@@ -9,7 +9,7 @@
  * prefix cannot collide with a real project id.
  *
  * The `default` Server keeps the plain id. It is the original data partition,
- * so every existing desktop and saved login there keeps working unchanged.
+ * so every existing saved login there keeps working unchanged.
  *
  * Legacy rows written before this scoping record no Server, so they stay with
  * the default Server and are never moved to another one. Which projects exist
@@ -18,7 +18,7 @@
  * identical. Rows written from now on carry their Server in the key itself.
  */
 import { createHash } from 'node:crypto';
-import { getActiveOrgId } from '../orgs.js';
+import { getActiveOrgId } from './orgs.js';
 
 export const DEFAULT_SERVER_ID = 'default';
 export const SERVER_PROFILE_PREFIX = '__server_';
@@ -35,7 +35,7 @@ export function isServerScopedProfileProjectId(projectId: string): boolean {
   return projectId.startsWith(SERVER_PROFILE_PREFIX);
 }
 
-/** The project id a (user, agent, project) desktop or browser profile is stored under. */
+/** The project id a (user, agent, project) browser profile is stored under. */
 export function serverScopedProfileProjectId(serverId: string, projectId: string): string {
   if (serverId === DEFAULT_SERVER_ID || isServerScopedProfileProjectId(projectId)) return projectId;
   return `${SERVER_PROFILE_PREFIX}${serverProfileTag(serverId)}__${projectId}`;

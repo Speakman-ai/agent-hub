@@ -35,8 +35,6 @@ import {
 } from 'lucide-react';
 import ReflectorEvidence from './ReflectorEvidence';
 import PendingMemoryChanges from './PendingMemoryChanges';
-import LessonEvalEvidence from './LessonEvalEvidence';
-import SkillEvalHistory from './SkillEvalHistory';
 import { palette } from '@shared/designTokens';
 
 /**
@@ -339,13 +337,7 @@ export function SkillEditor({
  *     when promoting text into standing instructions.
  */
 
-export function PendingLessonsSection({
-  projectId,
-  improvements,
-  onReviewed,
-  onOpenSession,
-  onAddEvals,
-}: any) {
+export function PendingLessonsSection({ projectId, improvements, onReviewed, onOpenSession }: any) {
   const canReview = hasRole('Admin') || isLocalBundledDeployment();
   const [busyId, setBusyId] = useState<any>(null);
   const [error, setError] = useState<any>(null);
@@ -521,13 +513,6 @@ export function PendingLessonsSection({
                 ))}
               </div>
             ) : null}
-            <LessonEvalEvidence
-              projectId={projectId}
-              imp={imp}
-              canReview={canReview}
-              onAddEvals={onAddEvals}
-              onChanged={onReviewed}
-            />
             {canReview ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
@@ -1022,9 +1007,6 @@ export function SkillCard({
                   {fullContent || ''}
                 </ReactMarkdown>
               </div>
-              {skill.source === 'project' && projectId ? (
-                <SkillEvalHistory projectId={projectId} skillId={skill.id} />
-              ) : null}
               {skill.source === 'project' && credentialSchema.length === 0 && (
                 <div
                   className="mt-5 rounded-lg border border-amber-800/50 bg-amber-950/15 p-3"
@@ -1658,11 +1640,6 @@ export default function SkillsPage({
                   loadLessons();
                 }}
                 onOpenSession={onOpenSession}
-                onAddEvals={
-                  onStartSkillBuilderMode && hasDevAgent
-                    ? () => onStartSkillBuilderMode(activeProjectId)
-                    : undefined
-                }
               />
               <PendingMemoryChanges
                 projectId={activeProjectId}
