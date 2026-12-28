@@ -104,7 +104,6 @@ describe('FinalizeQaSection', () => {
   it('is off by default, without limits or accounts, and says how it differs from Run QA Tests', async () => {
     await show();
     expect(screen.getByLabelText(/^Off/)).toBeChecked();
-    expect(screen.getByText(/"Run QA Tests" on a session is separate/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Advisory \(suggested start\)/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Fix rounds')).toBeNull();
     expect(screen.queryByTestId('finalize-qa-accounts')).toBeNull();

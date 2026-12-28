@@ -15,46 +15,40 @@
  * Does nothing when the project has Finalize QA accounts already.
  */
 import { randomUUID } from 'crypto';
-import {
-  finalizeQaRoundText,
-  type FinalizeQaProgress,
-} from '../../shared/utils/finalizeQaProgress.js';
-import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import { currentDbHandle } from '../db.js';
-import { createQaEnvironmentStore } from '../finalize/qa-environment-store.js';
-import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
-import { loadFinalizeQaProgress } from '../finalize/qa-progress.js';
 import {
   defaultBranchCommit,
   qaSetupFingerprint,
   readFinalizeQaSetup,
 } from '../finalize/qa-setup.js';
-import { judgeQaCase, judgeQaRound } from '../finalize/qa-verdict-policy.js';
-import { getActiveOrgId } from '../orgs.js';
 import {
   createQaEnvironment,
   finalizeQaCredentials,
   listFinalizeQaAccounts,
   updateQaEnvironment,
 } from '../qa-environments.js';
-import { noteAccountLogin, qaLoginBlock, reportQaSignIn } from '../qa-logins.js';
+import { noteAccountLogin, reportQaSignIn } from '../qa-logins.js';
 import { startQaRunCredentials } from '../qa-run-credentials.js';
 import { judgeReadiness, readinessLevel } from '../qa-readiness-judge.js';
 import {
-  addQaCase,
-  approveQaPlan,
   completeQaRunIfCovered,
   markQaRunRunning,
   recordQaResult,
   startQaRun,
 } from '../qa-status.js';
-import type { FinalizeRunRow, Project, SessionRow } from '../types.js';
+import type { Project, SessionRow } from '../types.js';
+import {
+  finishFixtureRound,
+  insertFixtureEnvironment,
+  insertFixturePlan,
+  insertFixtureRun,
+  MINUTE,
+} from './qa-rows.js';
 import { fixtureAgentId, type HubRequest } from './seed.js';
 
 const SESSION_NAME = 'Keep card order after a drag';
 const HEAD_SHA = 'c1e4'.repeat(10);
 const REFUSAL = 'User not found';
-const MINUTE = 60_000;
 /** Minutes before now: the check is older than the round that finds Clerk refused. */
 const CHECK_ENDED = 180;
 const ROUND_ENDED = 45;
@@ -181,75 +175,28 @@ export async function seedFixtureQaLogins(opts: {
   }
 
   async function seedRound(endedAt: number): Promise<void> {
-    const { db, stmts: s } = org;
-    const runId = randomUUID();
-    const card = db
-      .prepare('SELECT id FROM kanban_cards WHERE session_id = ? LIMIT 1')
-      .get(session!.id) as { id: string } | undefined;
-    // Ended by a person after QA: a pushed or parked run would lock the session
-    // or be picked up by automation.
-    s.insertFinalizeRun.run(
-      ...[runId, card?.id ?? '', session!.id, projectId, 'fix/card-order', HEAD_SHA, runId],
-      ...['cancelled', 'qa', 'ui_button', null, session!.owner_user_id ?? '', 'Agent Hub Dev'],
-      ...['dev@agent-hub.invalid', null, endedAt - 20 * MINUTE, 'full'],
-    );
-    db.prepare('UPDATE finalize_runs SET ended_at = ?, failure_reason = ? WHERE id = ?').run(
-      endedAt,
-      'Stopped by a person.',
-      runId,
-    );
-
-    const environments = createQaEnvironmentStore(db);
-    const environmentId = randomUUID();
-    const bootedAt = endedAt - 14 * MINUTE;
-    environments.insert({
-      id: environmentId,
-      runId,
-      sessionId: session!.id,
-      projectId,
-      orgId: getActiveOrgId(),
-      headSha: HEAD_SHA,
-      attempt: 1,
-      source: 'dev_server',
-      runnerKind: 'local',
-      runnerRef: `fixture-${environmentId}`,
-      waitingReason: null,
-      deadlineAt: endedAt,
-      createdAt: bootedAt,
-    });
-    db.prepare('UPDATE finalize_qa_environments SET launched_at = ? WHERE id = ?').run(
-      bootedAt,
-      environmentId,
-    );
-    environments.markReady(environmentId, { host: '127.0.0.1', port: 9 }, bootedAt + 2 * MINUTE);
-    environments.end({
-      id: environmentId,
-      status: 'stopped',
-      detail: null,
-      reason: 'qa_finished',
-      now: endedAt,
-    });
-    // There never was a container, so there is nothing to remove.
-    environments.cleanupDone(environmentId, endedAt);
-
-    const planId = randomUUID();
+    const { stmts: s } = org;
     const owner = session!.owner_user_id ?? null;
-    s.insertQaPlan.run(
-      ...[planId, projectId, 'Card order, before push', 'A card stays where it was dropped.'],
-      ...['', null, null, null, 0, 5, owner],
-    );
-    const cases = CASES.map(({ covers, ...input }) => {
-      const added = addQaCase(planId, input);
-      db.prepare('UPDATE qa_cases SET covers = ? WHERE id = ?').run(covers, added.id);
-      return added;
+    const finalizeRun = insertFixtureRun({
+      projectId,
+      sessionId: session!.id,
+      ownerId: owner,
+      headSha: HEAD_SHA,
+      branch: 'fix/card-order',
+      startedAt: endedAt - 20 * MINUTE,
+      endedAt,
     });
-    approveQaPlan(planId, null, { byServer: true });
-    db.prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(planId);
-    db.prepare(
-      `INSERT INTO finalize_qa_plans
-         (family_run_id, project_id, session_id, status, source, plan_id, head_sha)
-       VALUES (?, ?, ?, 'plan', 'agent', ?, ?)`,
-    ).run(runId, projectId, session!.id, planId, HEAD_SHA);
+    const environmentId = insertFixtureEnvironment(finalizeRun, {
+      attempt: 1,
+      bootedAt: endedAt - 14 * MINUTE,
+      endedAt,
+    });
+    const plan = insertFixturePlan(finalizeRun, {
+      title: 'Card order, before push',
+      goal: 'A card stays where it was dropped.',
+      cases: CASES,
+    });
+    const { id: planId, cases } = plan;
 
     const { run } = startQaRun(planId, { startedBy: owner });
     s.setQaRunFinalizeEnvironment.run(environmentId, HEAD_SHA, run.id);
@@ -286,46 +233,15 @@ export async function seedFixtureQaLogins(opts: {
     }
     completeQaRunIfCovered(run.id);
 
-    const results = new Map(s.listQaResultsByRun.all(run.id).map((r) => [r.case_id, r]));
-    const judged = cases.map((c, i) => {
-      const r = results.get(c.id)!;
-      const attempt = {
-        qaRunId: run.id,
-        verdict: r.verdict,
-        actual: r.actual,
-        missingData: null,
-        login: qaLoginBlock(r),
-      };
-      return judgeQaCase(
-        { caseId: c.id, number: i + 1, title: c.title, attempts: [attempt] },
-        HEAD_SHA,
-      );
-    });
-    const outcome: FinalizeQaOutcome = {
-      ...judgeQaRound(judged),
-      mode: 'advisory',
-      headSha: HEAD_SHA,
-      testedHeadSha: HEAD_SHA,
-      testedBaseSha: null,
-      planId,
-      qaRunId: run.id,
-      recheckQaRunId: null,
+    finishFixtureRound(finalizeRun, {
+      plan,
       environmentId,
-      cases: judged.map(
-        ({ actual: _actual, missingData: _missing, login: _login, ...stored }) => stored,
-      ),
+      qaRunIds: [run.id],
       round: 1,
       fixRounds: 0,
-      recordedAt: endedAt,
-    };
-    writeFinalizeQaOutcome(db, runId, outcome);
-    const stored = loadFinalizeQaProgress(org, s.getFinalizeRun.get(runId) as FinalizeRunRow);
-    if (!stored) throw new Error('Preview fixture: the QA round has no progress');
-    const progress: FinalizeQaProgress = { ...stored, followUp: { kind: 'exhausted' } };
-    s.addMessageWithCreatedAt.run(
-      ...[randomUUID(), session!.id, 'system', finalizeQaRoundText(progress), null, null, null],
-      JSON.stringify({ kind: 'finalize_qa_round', runId, round: 1, progress }),
-      ...[null, null, null, new Date(endedAt).toISOString().replace('T', ' ').slice(0, 19)],
-    );
+      endedAt,
+      followUp: { kind: 'exhausted' },
+      inTimeline: true,
+    });
   }
 }

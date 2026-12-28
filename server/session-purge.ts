@@ -19,7 +19,7 @@
  *    dirs whose backing row is missing or already past the recovery window.
  *    The decision is delegated to `cleanupStaleWorkspaces` via an
  *    `isSessionRecoverable` callback so `worktree.ts` stays free of DB
- *    handles.
+ *    handles. Skipped on a preview Hub, or one started inside a session.
  *
  * 3. **Browser-screenshot store sweep.** Captures are written per session by
  *    `browser-screenshot-store.ts`, which caps files *within* a session but
@@ -48,6 +48,7 @@ import {
 } from './browser-screenshot-store.js';
 import { removeTerminalSandbox } from './terminal/terminal-sandbox.js';
 import config from './config.js';
+import { secondaryHubReason } from './docker-availability.js';
 import type { BroadcastFn, Project, SessionRow, Stmts } from './types.js';
 import { queueDesktopWorktreeCleanup } from './desktop-runner/worktree-cleanup.js';
 import { syncLinkedCardToSessionStatus } from './session-card-status.js';
@@ -69,6 +70,8 @@ export interface PurgeDeps {
    */
   removeWorkspace: (workspacePath: string) => boolean | Promise<boolean>;
   cleanupStaleWorkspaces: typeof defaultCleanupStaleWorkspaces;
+  /** Why this Hub runs beside the one that owns the workspaces, or null. */
+  secondaryHub: string | null;
   /** Board update fan-out for the linked-card sync. Defaults to a no-op. */
   broadcast?: BroadcastFn;
 }
@@ -87,6 +90,7 @@ function defaultDeps(): PurgeDeps {
     getProjects: defaultGetProjects,
     removeWorkspace: defaultRemoveWorkspace,
     cleanupStaleWorkspaces: defaultCleanupStaleWorkspaces,
+    secondaryHub: secondaryHubReason(),
   };
 }
 
@@ -249,7 +253,9 @@ export async function runWorkspacePurge(deps: PurgeDeps = defaultDeps()): Promis
     console.error('[Purge] Archived-session purge threw:', message);
   }
   try {
-    await cleanupAllProjectWorkspaces(deps);
+    // Clones are told apart from leftovers by this Hub's own sessions, and the
+    // folder is shared: a preview would delete the worktrees of the real Hub.
+    if (!deps.secondaryHub) await cleanupAllProjectWorkspaces(deps);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('[Purge] Stale-clone sweep threw:', message);

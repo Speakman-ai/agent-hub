@@ -756,6 +756,10 @@ describe('on-demand deploy pool (per-class scaling)', () => {
     'FINALIZE_FLEET_MIN_AGENTS',
     'FINALIZE_FLEET_MAX_AGENTS',
     'FINALIZE_FLEET_DYNAMIC_SCALE_DOWN',
+    // Set where agents run the tests, and they mark this process as a second Hub.
+    'AGENT_HUB_SESSION_ID',
+    'AGENT_HUB_PREVIEW',
+    'AGENT_HUB_PREVIEW_FIXTURE',
   ] as const;
   const saved: Record<string, string | undefined> = {};
   let sent: Array<{ service?: string; desiredCount?: number }>;
@@ -815,6 +819,17 @@ describe('on-demand deploy pool (per-class scaling)', () => {
       ['ondemand', 'hub-finalize-runner', 'hub-finalize-runner-agent-ondemand', 2],
     ]);
   });
+
+  it.each(['AGENT_HUB_PREVIEW', 'AGENT_HUB_SESSION_ID'])(
+    'leaves the fleet of the real Hub alone with %s set',
+    async (marker) => {
+      process.env[marker] = '1';
+      enq('lint');
+      await reconcileFleetCapacity(5_000);
+      expect(readFleetPools()).toEqual([]);
+      expect(sent).toEqual([]);
+    },
+  );
 
   it('a queued deploy scales only the on-demand service, never the Spot one', async () => {
     enq('production', 'ondemand');

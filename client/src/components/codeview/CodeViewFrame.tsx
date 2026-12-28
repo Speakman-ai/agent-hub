@@ -56,7 +56,6 @@ export interface CodeViewEpicProps {
   activeTasks?: Record<string, unknown>;
   onNavigateToSession?: (agentId: string, sessionId: string) => void;
   onOpenPull?: (projectId: string, prNumber: number) => void;
-  onOpenQaPlan?: (projectId: string, planId: string) => void;
 }
 
 /**
@@ -462,7 +461,6 @@ export default function CodeViewFrame({
                   onOpenEpic={(epicId: string) =>
                     controller.setColumn({ tab: 'epic', epicId: epicId || null })
                   }
-                  onOpenQaPlan={(planId: string) => epic.onOpenQaPlan?.(session.projectId, planId)}
                   onOpenPull={(prNumber: number) => epic.onOpenPull?.(session.projectId, prNumber)}
                 />
               </ActiveTaskSessionsProvider>

@@ -72,7 +72,7 @@ registerPath({
   tags: TAGS,
   summary: 'Read the video of a QA run',
   description:
-    'Readable by whoever may read the screenshots of the run: the owner of its session, readers of the session whose Finalize run it tested, and for a readiness check everyone in the project. A `qa_update` event with action `video_updated` is sent when `state` changes.',
+    'Readable by whoever may read the screenshots of the run: the owner of its session, readers of the session whose Finalize run it tested (when that session is gone, whoever started the run, and Admins), and for a readiness check everyone in the project. A `qa_update` event with action `video_updated` is sent when `state` changes.',
   request: { params },
   responses: {
     200: { description: 'The video, or why there is none.', content: json(QaRunVideoSchema) },

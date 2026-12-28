@@ -84,6 +84,7 @@ import { finalizeQaEnvironments } from './qa-environment-setup.js';
 import type { QaEnvironment, QaEnvironmentService } from './qa-environment.js';
 import { loadFinalizeQaReport, type FinalizeQaReport } from './qa-fix-findings.js';
 import type { QaFixFindings } from './qa-fix-message.js';
+import { saveFinalizeQaRound } from './qa-history.js';
 import { decideFinalizeQa, resolveFinalizeQaPolicy } from './qa-gate-policy.js';
 import { writeFinalizeQaOutcome } from './qa-outcome.js';
 import { createFinalizeQaProgressPublisher, loadFinalizeQaProgress } from './qa-progress.js';
@@ -191,7 +192,7 @@ export interface FinalizeQaStage {
    * came to, or null when none was open. Safe to repeat.
    */
   endRound(): Promise<FinalizeQaRoundResult | null>;
-  /** The newest round as people see it, for its timeline message. */
+  /** The newest round as people see it, for its timeline message. Also keeps it for the QA page. */
   describeRound(
     result: FinalizeQaRoundResult,
     followUp: FinalizeQaFollowUp,
@@ -463,12 +464,14 @@ export function beginFinalizeQa(
             row &&
             loadFinalizeQaProgress(org, { ...row, qa_outcome: JSON.stringify(result.outcome) });
           if (!progress) return null;
-          return {
+          const described: FinalizeQaProgress = {
             ...progress,
             followUp,
             withheld: result.withholdsAutomation,
             ...(retest ? { retest } : {}),
           };
+          saveFinalizeQaRound(org, described);
+          return described;
         } catch (err) {
           console.error(`[finalize-qa] run=${run.runId}: describing the round failed:`, err);
           return null;

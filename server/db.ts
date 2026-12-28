@@ -117,6 +117,7 @@ import { reconcileSchema } from './schema-reconcile.js';
 import { QA_LOGIN_SCHEMA } from './qa-login-schema.js';
 import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
 import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-schema.js';
+import { FINALIZE_QA_HISTORY_SCHEMA } from './finalize/qa-history-schema.js';
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
@@ -5045,6 +5046,7 @@ function initDb(dataDir: string): void {
       /* column already present */
     }
   }
+  db.exec(FINALIZE_QA_HISTORY_SCHEMA);
   // What the auto-rerun trigger already did about this run.
   try {
     db.exec('ALTER TABLE qa_runs ADD COLUMN auto_rerun_state TEXT');

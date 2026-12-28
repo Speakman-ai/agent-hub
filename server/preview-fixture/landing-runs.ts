@@ -18,12 +18,14 @@ import {
   writeFinalizeReviewRoundTimeline,
   type FinalizeRebaseResultArgs,
 } from '../finalize/timeline-message.js';
+import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import { getDb, getStmts } from '../db.js';
 import type { SessionRow } from '../types.js';
 import { fixtureAgentId, type HubRequest } from './seed.js';
 
 const WAITING = 'Show board filters in the URL';
 const AHEAD = 'Paginate the board activity log';
+const RUN_SHA = 'a1b2'.repeat(10);
 const BASE_DRIFT = { mode: 'fast' } as const;
 const RULES: BaseDriftRules = {
   version: 1,
@@ -154,7 +156,7 @@ export async function seedFixtureLandingRuns(opts: {
       session.id,
       projectId,
       `fixture/${runId}`,
-      'a1b2'.repeat(10),
+      RUN_SHA,
       runId,
       'running',
       'tasks',
@@ -189,7 +191,13 @@ export async function seedFixtureLandingRuns(opts: {
     return runId;
   };
 
-  startRun(AHEAD, 12, 'running');
+  // QA prepares next to the checks. The checks never end here, so it stays so.
+  writeFinalizeQaOutcome(db, startRun(AHEAD, 12, 'running'), {
+    ...{ status: 'not_verified', mode: 'advisory', reasonCode: 'in_progress', round: 1 },
+    ...{ headSha: RUN_SHA, testedHeadSha: RUN_SHA, testedBaseSha: null },
+    ...{ reason: 'QA has not finished.', planId: null, qaRunId: null, environmentId: null },
+    recordedAt: Date.now(),
+  });
   stmts.updateFinalizeRunPhaseDetail.run(
     JSON.stringify({
       kind: 'waiting_for_landing_turn',

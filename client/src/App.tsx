@@ -202,7 +202,6 @@ import type { DiscardResult } from './components/finalize/DiscardChangesButton';
 import { markSessionDiscarded, withoutChangesReady } from './utils/sessionDiscardState';
 import FinalizeAutomationSelect from './components/finalize/FinalizeAutomationSelect';
 import EpicPlanningToggle from './components/EpicPlanningToggle';
-import SessionQaControl from './components/finalize/SessionQaControl';
 import FinalizeChecksLiveBlock from './components/finalize/FinalizeChecksLiveBlock';
 import FinalizeQaLiveBlock from './components/finalize/FinalizeQaLiveBlock';
 import FinalizeStepLogModal from './components/finalize/FinalizeStepLogModal';
@@ -1190,15 +1189,9 @@ function HubApp({
   // A card another surface asked the board to open (e.g. the card a support
   // ticket was converted into, or a pasted `/projects/<id>/board?card=<id>`
   // deep link). Cleared once the board consumes it.
-  // QA plan to open when a badge on an epic or card navigates to the QA page.
-  const [qaFocusPlanId, setQaFocusPlanId] = useState<string | null>(
-    initialNavigation.qaPlanId ?? null,
-  );
-  const [qaFocusVideo, setQaFocusVideo] = useState(initialNavigation.qaVideo ?? null);
-  const clearQaFocusPlan = useCallback(() => {
-    setQaFocusPlanId(null);
-    setQaFocusVideo(null);
-  }, []);
+  // The QA result a `/projects/<id>/qa?plan=&run=` link names, for the QA page to open.
+  const [qaLink, setQaLink] = useState(initialNavigation.qaLink ?? null);
+  const clearQaLink = useCallback(() => setQaLink(null), []);
   const [kanbanFocusCardId, setKanbanFocusCardId] = useState<string | null>(
     typeof initialNavigation.view === 'string' && initialNavigation.view.startsWith('kanban:')
       ? initialNavigation.cardId || null
@@ -1544,10 +1537,7 @@ function HubApp({
     if (view === 'deployments') setDeploymentsProjectId(route?.projectId || null);
     if (view === 'replays') setReplaysProjectId(route?.projectId || null);
     if (view === 'security') setSecurityProjectId(route?.projectId || null);
-    if (route?.qaPlanId) {
-      setQaFocusPlanId(route.qaPlanId);
-      setQaFocusVideo(route.qaVideo ?? null);
-    }
+    if (route?.qaLink) setQaLink(route.qaLink);
     if (view === 'design') setActiveDesignId(route?.designId || null);
     setSidebarOpen(false);
   }, []);
@@ -3893,22 +3883,6 @@ function HubApp({
             setPullsListRefreshNonce((n: any) => n + 1);
           }
           if (data.projectId) refreshOpenPullCount(data.projectId);
-          if (data.action === 'merged') {
-            // A merge decides whether a session's "Run QA Tests" is a checkbox or a button.
-            window.dispatchEvent(
-              new CustomEvent('qa_update', {
-                detail: { projectId: data.projectId ?? null, action: 'pr_merged' },
-              }),
-            );
-          }
-          break;
-
-        case 'webhook_pr_merged':
-          window.dispatchEvent(
-            new CustomEvent('qa_update', {
-              detail: { projectId: data.projectId ?? null, action: 'pr_merged' },
-            }),
-          );
           break;
 
         case 'hub_gateway_status':
@@ -8791,7 +8765,7 @@ function HubApp({
         onError={(msg: any) => showToast(msg, 'error', 8000)}
       />
     ) : null;
-  // Branch, automation, planning, Finalize and QA controls of the composer row.
+  // Branch, automation, planning and Finalize controls of the composer row.
   const renderComposerShipControls = (variant: 'toolbar' | 'menu') => (
     <>
       {!chatProjectIsWorkflow && !sessionShipControlsHidden && (
@@ -8829,25 +8803,6 @@ function HubApp({
           />
           {!desktopSessionBar &&
             renderSessionFinalizeAction(variant === 'menu' ? 'menu' : 'default')}
-          {/* Not gated on Consult: a shipped session flips to Consult,
-              which is when the post-merge button is needed. */}
-          {!chatProjectIsWorkflow &&
-            activeSession?.session_mode !== 'qa' &&
-            !!activeSession &&
-            isSessionWorktreeEnabled(activeSession) && (
-              <SessionQaControl
-                variant={variant}
-                sessionId={activeSessionId}
-                sessionState={activeSession?.state ?? null}
-                disabled={!connected}
-                onOpenPlan={(planId: string) => {
-                  setQaFocusPlanId(planId);
-                  setCurrentView(`qa:${activeChatProject.id}`);
-                  setSidebarOpen(false);
-                }}
-                onError={(msg: string) => showToast(msg, 'error', 8000)}
-              />
-            )}
         </>
       ) : null}
     </>
@@ -9303,11 +9258,6 @@ function HubApp({
                   }}
                   focusCardId={kanbanFocusCardId}
                   onFocusCardConsumed={() => setKanbanFocusCardId(null)}
-                  onOpenQaPlan={(planId: string) => {
-                    const projectId = currentView.split(':')[1];
-                    setQaFocusPlanId(planId);
-                    setCurrentView(`qa:${projectId}`);
-                  }}
                   showToast={showToast}
                   onProjectsRefresh={() => {
                     // Re-pull the project list so derived flags reflect any
@@ -9383,13 +9333,6 @@ function HubApp({
                         ? currentView.slice('epics:'.length)
                         : currentView.split(':')[1];
                       setCurrentView(`epic:${projectId}:${epicId}`);
-                    }}
-                    onOpenQaPlan={(planId: string) => {
-                      const projectId = currentView.startsWith('epics:')
-                        ? currentView.slice('epics:'.length)
-                        : currentView.split(':')[1];
-                      setQaFocusPlanId(planId);
-                      setCurrentView(`qa:${projectId}`);
                     }}
                     onOpenPull={(prNumber: any) => {
                       const projectId = currentView.startsWith('epics:')
@@ -9527,21 +9470,12 @@ function HubApp({
                           projectName={qaProject?.name}
                           finalizeQa={qaProject?.finalizeQa}
                           onOpenSetup={() => navigateTo(`runners:${qaProjectId}`)}
-                          initialPlanId={qaFocusPlanId}
-                          initialVideo={qaFocusVideo}
-                          onInitialPlanConsumed={clearQaFocusPlan}
-                          onOpenEpic={(epicId: string) => {
-                            setCurrentView(`epic:${qaProjectId}:${epicId}`);
-                            setSidebarOpen(false);
-                          }}
-                          onOpenCard={(cardId: string) => {
-                            setKanbanFocusCardId(cardId);
-                            setCurrentView(`kanban:${qaProjectId}`);
-                            setSidebarOpen(false);
-                          }}
-                          onOpenSession={(agentId: string | null, sessionId: string) =>
-                            focusAgentSession(agentId, sessionId)
+                          link={qaLink}
+                          onLinkConsumed={clearQaLink}
+                          onOpenPull={(prNumber: number) =>
+                            handleOpenPrDetail(qaProjectId, prNumber)
                           }
+                          onOpenSession={focusAgentSession}
                         />
                       </div>
                     </div>
@@ -10006,10 +9940,6 @@ function HubApp({
                     activeTasks,
                     onNavigateToSession: focusAgentSession,
                     onOpenPull: handleOpenPrDetail,
-                    onOpenQaPlan: (projectId, planId) => {
-                      setQaFocusPlanId(planId);
-                      setCurrentView(`qa:${projectId}`);
-                    },
                   }}
                 >
                   {activeSessionId && (

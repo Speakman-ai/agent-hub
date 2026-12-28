@@ -355,13 +355,12 @@ describe('path deep links', () => {
     window.history.replaceState(null, '', qaRunVideoPath('my app', to));
     const target = {
       view: 'qa:my app',
-      qaPlanId: 'p1',
-      qaVideo: { runId: 'r1', caseId: 'c1' },
+      qaLink: { planId: 'p1', runId: 'r1', caseId: 'c1' },
     };
     expect(getInitialNavigation()).toMatchObject(target);
     expect(parseNavigationHash('#/qa%3Amy%20app?plan=p1&run=r1&case=c1')).toMatchObject(target);
     const plain = parseNavigationHash('#/qa%3Aapp?run=r1');
-    expect(plain).not.toHaveProperty('qaVideo');
+    expect(plain).not.toHaveProperty('qaLink');
     expect(buildNavigationHash(getInitialNavigation())).toBe('#/qa%3Amy%20app');
   });
 

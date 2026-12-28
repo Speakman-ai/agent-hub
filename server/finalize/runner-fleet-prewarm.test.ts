@@ -157,6 +157,8 @@ describe('fleet scaler with a prewarm reservation', () => {
     'FINALIZE_FLEET_MIN_AGENTS',
     'FINALIZE_FLEET_MAX_AGENTS',
     'FINALIZE_FLEET_DYNAMIC_SCALE_DOWN',
+    // Set where agents run the tests, and a second Hub scales nothing.
+    'AGENT_HUB_SESSION_ID',
   ] as const;
   const saved: Record<string, string | undefined> = {};
 

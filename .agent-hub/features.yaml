@@ -1,7 +1,7 @@
 # Feature map: what a user can do in Agent Hub, how they get there, and what
 # proves it works. Agents look entries up with the `features` ReAct action
-# ({"tool":"features","op":"lookup","query":"kanban board"}); QA plans can seed
-# cases from them. Keep entries accurate rather than exhaustive.
+# ({"tool":"features","op":"lookup","query":"kanban board"}); Finalize QA
+# writes its cases with them. Keep entries accurate rather than exhaustive.
 #
 # Routes are what the preview tool navigates to. The web client routes on the
 # URL hash; `/projects/<id>/<view>` path links are rewritten to the hash form
@@ -459,26 +459,41 @@ features:
       - server/local-embeddings*.ts
       - server/code-embeddings.ts
 
-  - id: qa-plans
-    name: QA plans
-    aliases: [qa, test plan, qa run]
-    description: Ordered test cases a human approves, the QA agent runs against a URL, and a human signs off.
+  - id: qa-results
+    name: QA page
+    aliases: [qa, qa results, qa history, what did qa test, qa plans]
+    description: >-
+      Read-only list of what Finalize QA tested in the project, one row per change, with every round, case, screenshot
+      and video behind it. Cases are written and run by Finalize; nothing is started or approved here.
     route: /#/qa%3Aagent-hub
     steps:
       - In the sidebar click QA
-      - Click "New QA plan" and describe what to test
-      - Open the plan, add cases (or "Add from feature map"), then approve and run it
+      - Pick a result in the "Result" list, or type part of a change's name in "Search by change"
+      - Click a change, then a case, to see its steps, what was expected and what QA saw
     proof:
-      - A new plan shows status "Not run"
-      - After a run each case has a verdict and a screenshot
-      - The "Screen" choice of a case (Desktop, Tablet, Phone) is shown under its title unless it is Desktop; the case is then tested, filmed and shown live at that size with touch, and the next case at its own
+      - The first line says how ready the project's QA is and what to do next, with "Open settings"
+      - Rows are newest first, with the result, cases passed, fix rounds, time, video length and links to the pull request and the session; runs still going are on top under "In progress" and change by themselves
+      - Runs with nothing to test or without QA only show under "Nothing to test", "Skipped" or "Everything"
+      - Scrolling to the end loads older results
+      - A change shows its rounds newest first, in the same blocks as the session's chat, also after its session was archived and deleted
+      - A case tested on a tablet or phone names its "Screen" when it is opened; it is tested, filmed and shown live at that size with touch, and the next case at its own
+      - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>`, as pull request notes have it, opens the result with its video; a link to a hand-written plan says that those were removed'
+      - People see results of their own sessions; Admins see all of them
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has one of each kind, and 65 older ones under "Everything" where QA was skipped, "Show card counts per column" being the one whose session is gone; `/projects/agent-hub/qa?plan=fixture-hand-written-plan` is a link to a removed plan
     paths:
       - client/src/components/QaPage.tsx
-      - client/src/components/QaPlanDetail.tsx
-      - client/src/components/NewQaPlanDialog.tsx
-      - server/qa-*.ts
-      - server/routes/qa*.ts
+      - client/src/components/QaHistoryDetail.tsx
+      - client/src/components/QaScreenshotGallery.tsx
+      - client/src/utils/qaHistorySource.ts
+      - shared/hooks/useQaHistory.ts
+      - shared/utils/qaHistory.ts
+      - server/finalize/qa-history*.ts
+      - server/finalize/qa-read-access.ts
       - server/finalize/qa-plan-*.ts
+      - server/routes/qa-history*.ts
+      - server/preview-fixture/qa-videos.ts
+      - server/preview-fixture/qa-rows.ts
+      - server/preview-fixture/record-qa-media.ts
       - server/browser-screen.ts
       - shared/utils/qaScreenSize.ts
 
@@ -488,20 +503,20 @@ features:
     description: The recording of what the QA agent did in the browser during one QA run, kept for a limited time, with its cases beside the player.
     route: /#/qa%3Aagent-hub
     steps:
-      - Open a QA plan that has a finished run, or the "QA" block of a Finalize run in its session's chat
-      - Click "Watch video" on the run or in the QA result line
+      - Open a change on the QA page, or the "QA" block of a Finalize run in its session's chat
+      - Click "Watch video" in the QA result line
       - Press play, then click a case in the list to jump to it
     proof:
       - Nothing is loaded before play is pressed; the video then goes on over all its parts as one timeline
       - Stretches without activity are skipped with a short "Skipped" note, unless "Skip pauses" is switched off; speed and that switch are remembered on the device
       - Space plays and pauses, the arrow keys move 5 seconds, Escape closes the player
       - The files can be downloaded; several parts are listed separately
-      - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>` opens the plan with the player on that run, after signing in'
+      - '`/projects/<project-id>/qa?plan=<plan-id>&run=<run-id>` opens the result with the player on that run, after signing in'
       - Someone who may not see the run's session gets a message instead of the video
       - On mobile the same button, case links and player are in the Finalize QA round and summary, on the QA screen's runs and under "What the last check saw" in the QA settings; a tap on the picture plays and pauses
       - The mobile player fills the screen and is the only place where a phone turns to landscape; turning goes on playing at the same place, and leaving the app pauses it
       - When a phone cannot play the video, the mobile player says so; each file can be downloaded, which opens the system's share sheet
-      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs within a minute, in the session "Keep card order after a drag" and the QA plan "Cards keep their order", whose second case is recorded at tablet size
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs, in the session "Keep card order after a drag" and on the QA page; the second case of that change is recorded at tablet size
     paths:
       - client/src/components/QaRunVideo.tsx
       - mobile/src/components/QaRunVideo*.tsx
@@ -511,28 +526,6 @@ features:
       - shared/utils/qaRunVideo*.ts
       - server/qa-run-video*.ts
       - server/routes/qa-run-video*.ts
-
-  - id: qa-release-sweep
-    name: QA release sweep
-    aliases: [release sweep, post-deploy qa, sweep]
-    description: After each successful deploy to an opted-in environment, the QA agent walks this feature map against the deployed URL and files a finding card per failure.
-    route: /#/qa%3Aagent-hub
-    # Read-only on purpose: a release sweep walks these steps, so they must not
-    # change settings or start another sweep.
-    steps:
-      - In the sidebar click QA
-      - Find the "Release sweeps" section above the plan list and expand the newest row
-      - Click Settings and scroll to the "Release sweep" section, without changing anything
-    proof:
-      - The QA page shows a "Release sweeps" section, with checked, passed, failed and skipped counts on each row
-      - An expanded row lists failed features with their finding cards and skipped features with a reason
-      - QA settings show a "Release sweep" section with a toggle and target URL per environment
-    paths:
-      - server/qa-release-sweep.ts
-      - server/routes/qa-release-sweeps*.ts
-      - shared/utils/qaReleaseSweep.ts
-      - client/src/components/QaReleaseSweep*.tsx
-      - mobile/src/components/QaReleaseSweep*.tsx
 
   - id: feature-map
     name: Feature map
@@ -551,7 +544,6 @@ features:
       - server/routes/feature-map*.ts
       - shared/utils/featureMap.ts
       - client/src/components/FeatureMapSettingsSection.tsx
-      - client/src/components/QaFeatureMapPicker.tsx
       - mobile/src/components/settings/FeatureMapSection.tsx
       - mobile/src/components/FeatureMapPicker.tsx
 

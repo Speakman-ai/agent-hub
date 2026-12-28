@@ -12,7 +12,6 @@ import {
   FINALIZE_QA_LIMIT_FIELDS,
   FINALIZE_QA_MERGE_QUEUE_NOTE,
   FINALIZE_QA_MODE_OPTIONS,
-  FINALIZE_QA_VS_RUN_QA,
   finalizeQaLimitsDirty,
   finalizeQaLimitsForm,
   finalizeQaLimitsPatch,
@@ -29,13 +28,13 @@ import { finalizeQaRefusal } from '@shared/utils/qaReadiness';
 import { api } from '../utils/api';
 import { subscribeQaUpdates } from '../utils/qaUpdates';
 import FinalizeQaReadiness from './FinalizeQaReadiness';
-import { QaEnvironmentEditor } from './QaEnvironmentsSettings';
+import FinalizeQaAccountsEditor from './FinalizeQaAccountsEditor';
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** The logins for the app Finalize starts, edited with the QA settings editor. */
+/** The logins for the app Finalize starts, edited in place. */
 function FinalizeQaAccounts({ projectId }: { projectId: string }) {
   const [saved, setSaved] = useState<QaEnvironmentWire | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
@@ -81,10 +80,9 @@ function FinalizeQaAccounts({ projectId }: { projectId: string }) {
         </p>
       )}
       {open && (
-        <QaEnvironmentEditor
+        <FinalizeQaAccountsEditor
           projectId={projectId}
           initial={saved ? draftFromQaEnvironment(saved) : emptyFinalizeQaEnvironment()}
-          finalize
           onSaved={setSaved}
           onDeleted={() => {
             setSaved(null);
@@ -173,7 +171,6 @@ export default function FinalizeQaSection({
           QA before push
         </h4>
         <p className="text-xs text-gray-500 max-w-2xl">{FINALIZE_QA_INTRO}</p>
-        <p className="text-xs text-gray-500 max-w-2xl mt-1">{FINALIZE_QA_VS_RUN_QA}</p>
       </div>
 
       <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0 space-y-1.5">

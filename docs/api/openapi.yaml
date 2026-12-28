@@ -19775,6 +19775,102 @@ components:
       required:
         - projectId
         - autoQaDelayMinutes
+    QaHistoryEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Id of the first Finalize run of the family.
+        name:
+          type: string
+        open:
+          type: boolean
+          description: The Finalize run is still going.
+        result:
+          type: string
+          enum:
+            - running
+            - passed
+            - failed
+            - not_verified
+            - cancelled
+            - nothing_to_test
+            - skipped
+        tone:
+          type: string
+          enum:
+            - ok
+            - bad
+            - warn
+            - active
+            - idle
+        headline:
+          type: string
+        reason:
+          type: string
+          nullable: true
+        mode:
+          type: string
+          enum:
+            - advisory
+            - required
+        casesPassed:
+          type: integer
+        casesTotal:
+          type: integer
+        fixRounds:
+          type: integer
+        at:
+          type: number
+          description: "Epoch ms: when the result came in; for an open run, when it started."
+        headSha:
+          type: string
+        videoMs:
+          type: number
+          nullable: true
+          description: Length of the videos of the newest round. Null when there is none to watch.
+        pullRequest:
+          type: object
+          nullable: true
+          properties:
+            url:
+              type: string
+            number:
+              type: integer
+              nullable: true
+          required:
+            - url
+            - number
+        session:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            agentId:
+              type: string
+          required:
+            - id
+            - agentId
+          description: Null when it was archived or deleted, or is not the caller's to open.
+      required:
+        - id
+        - name
+        - open
+        - result
+        - tone
+        - headline
+        - reason
+        - mode
+        - casesPassed
+        - casesTotal
+        - fixRounds
+        - at
+        - headSha
+        - videoMs
+        - pullRequest
+        - session
+      description: "What Finalize QA said about one change: a Finalize run with its automatic retries and fix rounds."
     QaReadinessCheck:
       type: object
       properties:
@@ -73772,9 +73868,366 @@ paths:
                         - message
                 required:
                   - error
-  /api/projects/{projectId}/qa/readiness:
+  /api/projects/{projectId}/qa/history:
     get:
       tags: &a10
+        - QA
+      summary: List what Finalize QA tested
+      description: Newest first, one entry per change. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - tested
+              - passed
+              - failed
+              - not_verified
+              - cancelled
+              - nothing_to_test
+              - skipped
+              - all
+            default: tested
+            description: "`tested` leaves out runs that had nothing to test or skipped QA."
+          required: false
+          description: "`tested` leaves out runs that had nothing to test or skipped QA."
+          name: result
+          in: query
+        - schema:
+            type: string
+            maxLength: 200
+            description: Part of the name of the change.
+          required: false
+          description: Part of the name of the change.
+          name: q
+          in: query
+        - schema:
+            type: string
+            maxLength: 200
+            description: "`nextCursor` of the page before."
+          required: false
+          description: "`nextCursor` of the page before."
+          name: cursor
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+          required: false
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: One page. `open` has the runs still going, only on the first page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  open:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/QaHistoryEntry"
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/QaHistoryEntry"
+                  nextCursor:
+                    type: string
+                    nullable: true
+                required:
+                  - open
+                  - entries
+                  - nextCursor
+        "400":
+          description: Invalid query.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/history-link:
+    get:
+      tags: *a10
+      summary: Find the entry a QA link points at
+      description: "For `/projects/<id>/qa?plan=&run=` links, as pull request notes have them. `removed_plan`: a plan of the removed QA module. `not_found` also covers entries the caller may not read."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            maxLength: 200
+          required: false
+          name: plan
+          in: query
+        - schema:
+            type: string
+            maxLength: 200
+          required: false
+          name: run
+          in: query
+      responses:
+        "200":
+          description: What it points at.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind:
+                    type: string
+                    enum:
+                      - entry
+                      - removed_plan
+                      - not_found
+                  id:
+                    type: string
+                    description: Set for `entry`.
+                required:
+                  - kind
+        "400":
+          description: Invalid query.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/history/{entryId}:
+    get:
+      tags: *a10
+      summary: Read one QA result with its rounds
+      description: Rounds are newest first, each as in a `finalize_qa_round` timeline message. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: entryId
+          in: path
+      responses:
+        "200":
+          description: The entry and its rounds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entry:
+                    $ref: "#/components/schemas/QaHistoryEntry"
+                  rounds:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        at:
+                          type: number
+                        progress:
+                          $ref: "#/components/schemas/FinalizeQaProgress"
+                      required:
+                        - key
+                        - at
+                        - progress
+                required:
+                  - entry
+                  - rounds
+        "404":
+          description: QA result not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/runs/{runId}/evidence:
+    get:
+      tags: *a10
+      summary: What QA saw in the round a QA run belongs to
+      description: The same report as `GET /api/sessions/{sessionId}/finalize-qa?qaRunId=`, without needing the session. Only for QA runs of Finalize. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
+          in: path
+      responses:
+        "200":
+          description: Every case with its attempts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeQaReportResponse"
+        "404":
+          description: QA run not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/runs/{runId}/screenshots/{artifactId}:
+    get:
+      tags: *a10
+      summary: Download a screenshot of a QA run
+      description: Only images attached to a result of a QA run of Finalize. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: artifactId
+          in: path
+      responses:
+        "200":
+          description: The image.
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Screenshot not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "503":
+          description: The artifact storage is unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/run-environments/{environmentId}/log:
+    get:
+      tags: *a10
+      summary: Start log of an environment QA tested in
+      description: What the app printed while it was brought up, known passwords removed. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: environmentId
+          in: path
+      responses:
+        "200":
+          description: The log, oldest line first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - pending
+                      - starting
+                      - ready
+                      - failed
+                      - lost
+                      - stopped
+                  detail:
+                    type: string
+                    nullable: true
+                  lines:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - status
+                  - detail
+                  - lines
+        "404":
+          description: QA environment not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/readiness:
+    get:
+      tags: &a11
         - QA
       summary: Read how ready a project is for Finalize QA
       description: The newest finished check of the default branch, or with `sessionId` of that session's own commit. A session's result counts for the project once its work is merged.
@@ -73837,7 +74290,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a10
+      tags: *a11
       summary: Start a QA readiness check
       description: "Boots the QA environment and has the QA agent sign in and open the main screens. It takes minutes and runs in the background: read the state, or listen for `qa_update` events with action `readiness_updated`. A project has one check at a time; a second request joins it (200, `joined: true`), so compare `headSha` and `sessionId`."
       parameters:
@@ -73948,7 +74401,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness/cancel:
     post:
-      tags: *a10
+      tags: *a11
       summary: Cancel the running QA readiness check
       parameters:
         - schema:
@@ -73996,7 +74449,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness/{checkId}/screenshots/{artifactId}:
     get:
-      tags: *a10
+      tags: *a11
       summary: Read a screenshot of a QA readiness check
       parameters:
         - schema:
@@ -74050,7 +74503,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps:
     get:
-      tags: &a11
+      tags: &a12
         - QA
       summary: List the project's recent release sweeps, newest first
       parameters:
@@ -74094,7 +74547,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a11
+      tags: *a12
       summary: Start a release sweep of an environment now
       description: Walks the feature map against the environment's target URL, labelled with its latest successful deploy. The environment must be opted in.
       parameters:
@@ -74181,7 +74634,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps/settings:
     get:
-      tags: *a11
+      tags: *a12
       summary: Get the project's release sweep settings
       parameters:
         - schema:
@@ -74215,7 +74668,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a11
+      tags: *a12
       summary: Update the project's release sweep settings
       parameters:
         - schema:
@@ -74318,7 +74771,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/release-sweeps/{sweepId}:
     get:
-      tags: *a11
+      tags: *a12
       summary: Get one release sweep
       parameters:
         - schema:
@@ -74358,10 +74811,10 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/video:
     get:
-      tags: &a12
+      tags: &a13
         - QA
       summary: Read the video of a QA run
-      description: "Readable by whoever may read the screenshots of the run: the owner of its session, readers of the session whose Finalize run it tested, and for a readiness check everyone in the project. A `qa_update` event with action `video_updated` is sent when `state` changes."
+      description: "Readable by whoever may read the screenshots of the run: the owner of its session, readers of the session whose Finalize run it tested (when that session is gone, whoever started the run, and Admins), and for a readiness check everyone in the project. A `qa_update` event with action `video_updated` is sent when `state` changes."
       parameters:
         - schema:
             type: string
@@ -74393,7 +74846,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/video/parts/{index}:
     get:
-      tags: *a12
+      tags: *a13
       summary: Download a file of a QA run video
       description: Supports a single byte range.
       parameters:
@@ -74471,7 +74924,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request:
     get:
-      tags: &a13
+      tags: &a14
         - QA
       summary: Read the session's "Run QA Tests" state
       parameters:
@@ -74533,7 +74986,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a13
+      tags: *a14
       summary: Tick or untick "Run QA Tests" before the session merges
       parameters:
         - schema:
@@ -74632,7 +75085,7 @@ paths:
                   - error
   /api/sessions/{sessionId}/qa-request/run:
     post:
-      tags: *a13
+      tags: *a14
       summary: Run QA tests for the session now
       description: Creates a plan from the session's context, lets the QA agent draft its cases, approves it, and runs it on the default QA environment once the project's delay after the merge has passed. Auto-rerun and auto-fix stay off.
       parameters:
@@ -74708,7 +75161,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup:
     get:
-      tags: &a14
+      tags: &a15
         - QA
       summary: Read what guided QA setup recorded for a project
       parameters:
@@ -74738,7 +75191,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a14
+      tags: *a15
       summary: Forget what guided QA setup recorded
       description: Undoes "QA does not apply", or cancels a turn-on that waits for a merge. Admin.
       parameters:
@@ -74782,7 +75235,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/offer:
     get:
-      tags: *a14
+      tags: *a15
       summary: Read whether to offer QA setup for a newly added project
       description: Null for people who may not start it, for projects without a web interface, and for projects that were not just added. An app without code is offered it once its dev-server preview first became ready. Scans the repository on the first call.
       parameters:
@@ -74823,7 +75276,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a14
+      tags: *a15
       summary: Dismiss the offer of QA setup for good
       description: Setup can still be started from settings. Admin.
       parameters:
@@ -74878,7 +75331,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/link:
     get:
-      tags: *a14
+      tags: *a15
       summary: Read whether to offer guided QA setup in session timelines
       parameters:
         - schema:
@@ -74907,7 +75360,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a14
+      tags: *a15
       summary: Hide or show the offer of guided QA setup in session timelines
       description: For everyone in the project. Admin.
       parameters:
@@ -74976,7 +75429,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/draft:
     get:
-      tags: *a14
+      tags: *a15
       summary: Read what a QA setup session would start from
       description: Scans the repository and the saved settings. Admin.
       parameters:
@@ -75038,7 +75491,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/wizard:
     post:
-      tags: *a14
+      tags: *a15
       summary: Start the guided QA setup session
       description: Opens a worktree session with the `qa-setup` skill and the draft in its first message. Admin.
       parameters:
@@ -75122,7 +75575,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/accounts:
     post:
-      tags: *a14
+      tags: *a15
       summary: Save test accounts for the QA environment
       description: Adds or updates logins of the project’s Finalize QA environment. The answer never holds a password. Admin; adding a secret to the dev server follows the rules of its commands.
       parameters:
@@ -75280,7 +75733,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/complete:
     post:
-      tags: *a14
+      tags: *a15
       summary: End the guided QA setup session
       description: "Refused until the readiness check passed at the session’s commit, unless QA does not apply. With `turnOn`, QA is turned on once that commit is on the default branch: at once when it is, else after the merge. Admin; the caller must own the session."
       parameters:
@@ -75397,7 +75850,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/plans:
     get:
-      tags: &a15
+      tags: &a16
         - QA
       summary: List the project's QA plans
       parameters:
@@ -75456,7 +75909,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     post:
-      tags: *a15
+      tags: *a16
       summary: Create a draft QA plan
       parameters:
         - schema:
@@ -75540,7 +75993,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}:
     get:
-      tags: *a15
+      tags: *a16
       summary: Get a QA plan with cases, latest verdicts, and runs
       parameters:
         - schema:
@@ -75647,7 +76100,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     patch:
-      tags: *a15
+      tags: *a16
       summary: Update a QA plan
       parameters:
         - schema:
@@ -75739,7 +76192,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a15
+      tags: *a16
       summary: Delete a QA plan and its history
       description: A queued or running run is cancelled and its session stopped first.
       parameters:
@@ -75773,7 +76226,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases:
     post:
-      tags: *a15
+      tags: *a16
       summary: Append a case (revokes approval)
       parameters:
         - schema:
@@ -75843,7 +76296,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/{caseId}:
     patch:
-      tags: *a15
+      tags: *a16
       summary: Edit a case (bumps its version, revokes approval)
       parameters:
         - schema:
@@ -75932,7 +76385,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/QaErrorResponse"
     delete:
-      tags: *a15
+      tags: *a16
       summary: Remove a case (revokes approval)
       parameters:
         - schema:
@@ -75979,7 +76432,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/cases/reorder:
     post:
-      tags: *a15
+      tags: *a16
       summary: Reorder the case list (keeps approval)
       parameters:
         - schema:
@@ -76039,7 +76492,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/approve:
     post:
-      tags: *a15
+      tags: *a16
       summary: Approve the case list
       parameters:
         - schema:
@@ -76078,7 +76531,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/authoring-session:
     post:
-      tags: *a15
+      tags: *a16
       summary: Open the plan's authoring session with the project's QA agent
       description: "The first call creates a QA-mode session seeded with the plan id, target URL, goal, and the linked epic / card descriptions, and records it on the plan. Later calls return that session while it is live (200, `created: false`)."
       parameters:
@@ -76147,7 +76600,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/revoke-approval:
     post:
-      tags: *a15
+      tags: *a16
       summary: Return the plan to draft
       parameters:
         - schema:
@@ -76186,7 +76639,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/sign-off:
     post:
-      tags: *a15
+      tags: *a16
       summary: "Human sign-off: moves an all-pass plan to done"
       parameters:
         - schema:
@@ -76225,7 +76678,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs:
     post:
-      tags: *a15
+      tags: *a16
       summary: Start a run in a new QA agent session
       description: Queues the run, opens a QA session seeded with the in-scope cases, target URL, and the tool to drive it with (`preview` for loopback, private, or session-preview targets, `browser` otherwise), and marks it running. 409 when unapproved, a run is active, the project has no QA agent (`no_qa_agent`), a preview-routed target is not served by a session preview in this project (`target_unreachable`), or a failed_only run has nothing to rerun (`nothing_to_rerun`). If the session cannot start, the run is cancelled and the route answers 502.
       parameters:
@@ -76304,7 +76757,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: *a15
+      tags: *a16
       summary: Get a run with its results
       parameters:
         - schema:
@@ -76347,7 +76800,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/begin:
     post:
-      tags: *a15
+      tags: *a16
       summary: Mark a queued run as running (no-op when already running)
       parameters:
         - schema:
@@ -76391,7 +76844,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a15
+      tags: *a16
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -76435,7 +76888,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/cancel:
     post:
-      tags: *a15
+      tags: *a16
       summary: Cancel a queued or running run and stop its session
       parameters:
         - schema:
@@ -76479,7 +76932,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a15
+      tags: *a16
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
       parameters:
@@ -76590,7 +77043,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/sign-ins:
     post:
-      tags: *a15
+      tags: *a16
       summary: Report whether a test account could sign in during a Finalize QA run
       description: "The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed."
       parameters:
@@ -76683,7 +77136,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/override:
     post:
-      tags: *a15
+      tags: *a16
       summary: Override the verdict of one result in a finished run
       description: For a person who judges the agent's verdict wrong. The agent's verdict is kept in `override.originalVerdict`; overriding back to it clears the override. The run's passed/failed status is re-derived, so overriding a run's only failure to `pass` makes the run passed. Overriding to `fail` or `needs_change` files a finding card; overriding to `pass` comments on an existing finding card. 409 `run_not_finished` for a queued, running, or cancelled run; 409 `plan_done` on a signed-off plan.
       parameters:
@@ -76757,7 +77210,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/troubleshoot:
     post:
-      tags: *a15
+      tags: *a16
       summary: Open a dev-agent session to troubleshoot one failed or blocked result
       description: Creates a session on the project's main dev agent seeded with the case steps, expected and actual results, QA notes, screenshot artifact ids, the run session to read, and any finding card. Only `fail`, `needs_change`, and `blocked` results qualify. Every call opens a new session.
       parameters:

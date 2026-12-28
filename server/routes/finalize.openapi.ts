@@ -257,7 +257,7 @@ export const InheritedFailuresComponent = registerComponent(
     }),
 );
 
-const FinalizeQaProgressComponent = registerComponent(
+export const FinalizeQaProgressComponent = registerComponent(
   'FinalizeQaProgress',
   z
     .object({
@@ -460,7 +460,13 @@ const FinalizeQaAttemptFields = {
   screenshots: z.array(z.object({ id: z.string(), filename: z.string(), contentType: z.string() })),
 };
 
-const FinalizeQaReportResponseSchema = registerComponent(
+export const FinalizeQaEnvironmentLogSchema = z.object({
+  status: z.enum(['pending', 'starting', 'ready', 'failed', 'lost', 'stopped']),
+  detail: z.string().nullable(),
+  lines: z.array(z.string()),
+});
+
+export const FinalizeQaReportResponseSchema = registerComponent(
   'FinalizeQaReportResponse',
   z.object({
     runId: z.string().nullable(),
@@ -557,13 +563,7 @@ registerPath({
   responses: {
     200: {
       description: 'The log, oldest line first.',
-      content: jsonContent(
-        z.object({
-          status: z.enum(['pending', 'starting', 'ready', 'failed', 'lost', 'stopped']),
-          detail: z.string().nullable(),
-          lines: z.array(z.string()),
-        }),
-      ),
+      content: jsonContent(FinalizeQaEnvironmentLogSchema),
     },
     404: errorResponse("Session not found, or not an environment of this session's Finalize runs."),
   },

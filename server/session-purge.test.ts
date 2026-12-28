@@ -130,6 +130,7 @@ function depsFor(projectCwd: string, overrides: Partial<PurgeDeps> = {}): PurgeD
     ],
     removeWorkspace,
     cleanupStaleWorkspaces,
+    secondaryHub: null,
     ...overrides,
   };
 }
@@ -395,6 +396,16 @@ describe('pruneOrphanedSessionEvents', () => {
       parent_id: string;
     }[];
     expect(remaining.map((r) => r.parent_id)).toEqual([liveMsgId, liveMsgId]);
+  });
+
+  it('leaves clones alone on a Hub that shares the folder with the real one', async () => {
+    // A worktree of the real Hub: this one has no row for it.
+    const foreign = path.join(fixture.workspaceDir, 'session-0badcafe');
+    mkdirSync(foreign, { recursive: true });
+    await runWorkspacePurge(depsFor(fixture.projectCwd, { secondaryHub: 'this Hub is a preview' }));
+    expect(existsSync(foreign)).toBe(true);
+    await runWorkspacePurge(depsFor(fixture.projectCwd));
+    expect(existsSync(foreign)).toBe(false);
   });
 
   it('runWorkspacePurge cascades: archived-session delete then orphan sweep in one tick', async () => {

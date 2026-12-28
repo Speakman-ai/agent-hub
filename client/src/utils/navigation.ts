@@ -30,6 +30,12 @@ const PROJECT_SCOPED_VIEWS = new Set([
 
 const REMOVED_GLOBAL_VIEWS = new Set(['sheets', 'drive', 'autopilot', 'threads', 'organizations']);
 
+export interface QaLinkTarget {
+  planId: string;
+  runId: string | null;
+  caseId: string | null;
+}
+
 export type NavigationState = {
   view: string;
   projectId?: string | null;
@@ -41,9 +47,8 @@ export type NavigationState = {
   cardId?: string | null;
   /** Wiki only: a page to open (`page=` in the hash, or a trailing path segment). */
   wikiSlug?: string | null;
-  /** QA page only: a plan to open, and the run of it whose video to play. */
-  qaPlanId?: string | null;
-  qaVideo?: { runId: string; caseId: string | null } | null;
+  /** QA page only: the result a link names, and the run of it whose video to play. */
+  qaLink?: QaLinkTarget | null;
   /** Hub workspace pane when `view` is `hub`. */
   hubPane?: HubWorkspacePane | null;
   /**
@@ -92,14 +97,11 @@ function splitHash(hash: any) {
 }
 
 /** Read once and never written back, so a refresh does not reopen the player. */
-function parseQaTarget(params: URLSearchParams): Pick<NavigationState, 'qaPlanId' | 'qaVideo'> {
-  const qaPlanId = cleanSegment(params.get('plan'));
-  if (!qaPlanId) return {};
+function parseQaTarget(params: URLSearchParams): Pick<NavigationState, 'qaLink'> {
+  const planId = cleanSegment(params.get('plan'));
+  if (!planId) return {};
   const runId = cleanSegment(params.get('run'));
-  return {
-    qaPlanId,
-    ...(runId ? { qaVideo: { runId, caseId: cleanSegment(params.get('case')) } } : {}),
-  };
+  return { qaLink: { planId, runId, caseId: runId && cleanSegment(params.get('case')) } };
 }
 
 export function parseNavigationHash(hash?: any): NavigationState | null {

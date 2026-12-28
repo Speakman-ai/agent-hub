@@ -706,6 +706,7 @@ it('adds the new columns to a database from before them, keeping its rows', () =
   getDb().exec(`VACUUM INTO '${oldPath}'`);
   const old = new Database(oldPath);
   old.exec(`
+    DROP INDEX idx_qa_runs_finalize_environment;
     ALTER TABLE qa_runs DROP COLUMN finalize_environment_id;
     ALTER TABLE qa_runs DROP COLUMN head_sha;
     ALTER TABLE qa_sign_ins DROP COLUMN credentials;

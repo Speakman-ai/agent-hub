@@ -1,347 +1,302 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
-import type { QaPlanListItemWire, QaPlanListWire } from '../utils/api';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FinalizeQaProgress } from '@shared/utils/finalizeQaProgress';
+import type { QaHistoryEntry, QaHistoryPage } from '@shared/utils/qaHistory';
 
-const listQaPlans = vi.fn<(projectId: string) => Promise<QaPlanListWire>>();
-const getQaPlan = vi.fn();
-const createQaPlan = vi.fn();
-const openQaAuthoringSession = vi.fn();
-const listQaReleaseSweeps = vi.fn();
-vi.mock('../utils/api', () => ({
-  api: {
-    listQaPlans: (id: string) => listQaPlans(id),
-    getQaPlan: (projectId: string, planId: string) => getQaPlan(projectId, planId),
-    createQaPlan: (...a: unknown[]) => createQaPlan(...a),
-    openQaAuthoringSession: (...a: unknown[]) => openQaAuthoringSession(...a),
-    getEpics: () => Promise.resolve([]),
-    getBoardCards: () => Promise.resolve([]),
-    listQaEnvironments: () => Promise.resolve({ environments: [] }),
-    listQaReleaseSweeps: (...a: unknown[]) => listQaReleaseSweeps(...a),
-    getQaReadiness: () =>
-      Promise.resolve({ level: null, outOfDate: false, result: null, running: null }),
-    getFinalizeQaSetup: () =>
-      Promise.resolve({ branch: 'main', environment: 'preview', gaps: [], configError: null }),
-    getQaSetup: () => Promise.resolve({ notApplicable: null, turnOn: null }),
-    getQaSetupLink: () => Promise.resolve({ mayStart: true, hidden: false, offered: false }),
-  },
+const api = vi.hoisted(() => ({
+  listQaHistory: vi.fn(),
+  getQaHistoryEntry: vi.fn(),
+  resolveQaHistoryLink: vi.fn(),
+  getQaRunEvidence: vi.fn(),
+  getQaRunEnvironmentLog: vi.fn(),
+  fetchQaRunScreenshot: vi.fn(),
+  getQaRunVideo: vi.fn(),
+  getFinalizeQaRound: vi.fn(),
+  getQaReadiness: vi.fn(),
+  getFinalizeQaSetup: vi.fn(),
+  getQaSetup: vi.fn(),
+  getQaSetupLink: vi.fn(),
 }));
+vi.mock('../utils/api', () => ({ api }));
 
-import QaPage, { groupPlansByStatus, latestRunLabel, targetHost } from './QaPage';
+import QaPage, { type QaPageProps } from './QaPage';
 
-function plan(
-  id: string,
-  status: QaPlanListItemWire['status'],
-  summary: Partial<QaPlanListItemWire['summary']> = {},
-): QaPlanListItemWire {
-  return {
-    id,
-    projectId: 'proj',
-    title: `Plan ${id}`,
-    goal: '',
-    targetUrl: `https://${id}.example.com/app?x=1`,
-    epicId: summary.epic?.id ?? null,
-    cardId: summary.card?.id ?? null,
-    status,
-    approved: true,
-    signedOffAt: null,
-    createdAt: '2026-10-26 00:00:00',
-    updatedAt: '2026-10-26 00:00:00',
-    summary: { caseCount: 2, latestRun: null, epic: null, card: null, ...summary },
-  };
-}
-
-const PLANS: QaPlanListItemWire[] = [
-  plan('a', 'new', { epic: { id: 'e1', name: 'Checkout epic' } }),
-  plan('b', 'in_progress', {
-    card: { id: 'c1', title: 'Fix login' },
-    latestRun: {
-      id: 'r2',
-      iteration: 2,
-      status: 'failed',
-      scope: 'full',
-      finishedAt: '2026-10-26 01:00:00',
-      verdicts: { pass: 1, fail: 1, needs_change: 0, blocked: 0 },
+const entry = (id: string, over: Partial<QaHistoryEntry> = {}): QaHistoryEntry => ({
+  id,
+  name: `Change ${id}`,
+  open: false,
+  result: 'passed',
+  tone: 'ok',
+  headline: 'All 2 cases passed',
+  reason: null,
+  mode: 'advisory',
+  casesPassed: 2,
+  casesTotal: 2,
+  fixRounds: 0,
+  at: Date.now() - 60_000,
+  headSha: 'a'.repeat(40),
+  videoMs: null,
+  pullRequest: null,
+  session: null,
+  ...over,
+});
+const page = (over: Partial<QaHistoryPage> = {}): QaHistoryPage => ({
+  open: [],
+  entries: [],
+  nextCursor: null,
+  ...over,
+});
+const round = (qaRunId: string): FinalizeQaProgress =>
+  ({
+    ...{ runId: 'f1', round: 1, headSha: 'a', mode: 'advisory', active: false },
+    ...{ waitingForChecks: false, environment: null, plan: null, recheckQaRunId: null, qaRunId },
+    ...{ watchable: false, followUp: null, withheld: false },
+    cases: [
+      {
+        ...{ caseId: 'c1', number: 1, title: 'Pay', steps: 'Click Pay', expected: 'A receipt' },
+        attempts: [{ qaRunId, verdict: 'pass' }],
+      },
+    ],
+    outcome: {
+      ...{ status: 'passed', mode: 'advisory', headSha: 'a', reasonCode: null, reason: null },
+      ...{ qaRunId, cases: [{ caseId: 'c1', result: 'passed' }] },
     },
-  }),
-  plan('c', 'in_progress'),
-  plan('d', 'done'),
-];
+  }) as unknown as FinalizeQaProgress;
 
-function respond(plans = PLANS) {
-  const counts = { new: 0, in_progress: 0, done: 0 };
-  for (const p of plans) counts[p.status] += 1;
-  listQaPlans.mockResolvedValue({ plans, counts });
-}
+const show = (props: Partial<QaPageProps> = {}) => {
+  const all: QaPageProps = {
+    projectId: 'proj',
+    projectName: 'Shop',
+    finalizeQa: { mode: 'advisory' },
+    onOpenSetup: vi.fn(),
+    onOpenSession: vi.fn(),
+    onOpenPull: vi.fn(),
+    ...props,
+  };
+  const view = render(<QaPage {...all} />);
+  return { ...all, rerender: (next: object) => view.rerender(<QaPage {...all} {...next} />) };
+};
+const rows = async () => {
+  await screen.findAllByTestId('qa-entry');
+  return screen.getAllByTestId('qa-entry');
+};
 
 beforeEach(() => {
-  listQaReleaseSweeps.mockReset();
-  listQaReleaseSweeps.mockResolvedValue({ sweeps: [] });
-  listQaPlans.mockReset();
-  getQaPlan.mockReset();
-  localStorage.clear();
-  respond();
+  vi.resetAllMocks();
+  api.listQaHistory.mockResolvedValue(page());
+  api.getQaRunVideo.mockReturnValue(new Promise(() => {}));
+  api.getQaReadiness.mockResolvedValue({
+    ...{ level: null, canTurnOn: false, outOfDate: false, result: null, running: null },
+  });
+  api.getFinalizeQaSetup.mockResolvedValue({
+    ...{ branch: 'main', environment: 'preview', gaps: [], configError: null },
+  });
+  api.getQaSetup.mockResolvedValue({ notApplicable: null, turnOn: null });
+  api.getQaSetupLink.mockResolvedValue({ mayStart: true, hidden: false, offered: false });
 });
 
-describe('QaPage helpers', () => {
-  it('groups plans by status, keeping order', () => {
-    const g = groupPlansByStatus(PLANS);
-    expect(g.new.map((p) => p.id)).toEqual(['a']);
-    expect(g.in_progress.map((p) => p.id)).toEqual(['b', 'c']);
-    expect(g.done.map((p) => p.id)).toEqual(['d']);
+describe('the list', () => {
+  it('shows result, cases, fix rounds, video and links of each change', async () => {
+    api.listQaHistory.mockResolvedValue(
+      page({
+        open: [
+          entry('now', { open: true, result: 'running', tone: 'active', headline: 'Testing' }),
+        ],
+        entries: [
+          entry('1', {
+            result: 'failed',
+            tone: 'bad',
+            headline: '1 of 2 cases failed',
+            casesPassed: 1,
+            fixRounds: 3,
+            videoMs: 65_000,
+            pullRequest: { url: '/projects/proj/pulls/7', number: 7 },
+            session: { id: 's1', agentId: 'dev' },
+          }),
+          entry('2'),
+        ],
+      }),
+    );
+    const { onOpenPull, onOpenSession } = show();
+    const [now, failed, passed] = await rows();
+    expect(screen.getByTestId('qa-open')).toContainElement(now!);
+    expect(failed).toHaveTextContent('1 of 2 cases failed');
+    expect(failed).toHaveTextContent('1 of 2 cases passed');
+    expect(failed).toHaveTextContent('3 fix rounds');
+    expect(failed).toHaveTextContent('Video 1:05');
+    fireEvent.click(within(failed!).getByText('Pull request #7'));
+    expect(onOpenPull).toHaveBeenCalledWith(7);
+    fireEvent.click(within(failed!).getByText('Session'));
+    expect(onOpenSession).toHaveBeenCalledWith('dev', 's1');
+    expect(within(passed!).queryByText('Session')).toBeNull();
   });
 
-  it('extracts the target host and falls back to the raw string', () => {
-    expect(targetHost('https://app.example.com:8080/x')).toBe('app.example.com:8080');
-    expect(targetHost('not a url')).toBe('not a url');
+  it('asks the server to filter and search', async () => {
+    show();
+    expect(await screen.findByText(/Nothing has been tested yet/)).toBeInTheDocument();
+    expect(api.listQaHistory).toHaveBeenLastCalledWith('proj', { result: 'tested', q: '' });
+    fireEvent.change(screen.getByLabelText('Result'), { target: { value: 'nothing_to_test' } });
+    fireEvent.change(screen.getByLabelText('Search by change'), { target: { value: ' pay ' } });
+    await waitFor(() =>
+      expect(api.listQaHistory).toHaveBeenLastCalledWith('proj', {
+        result: 'nothing_to_test',
+        q: 'pay',
+      }),
+    );
+    expect(await screen.findByText('No results match.')).toBeInTheDocument();
   });
 
-  it('summarizes the latest run', () => {
-    expect(latestRunLabel(PLANS[0])).toBe('Not run');
-    expect(latestRunLabel(PLANS[1])).toBe('Run 2 failed · 1 pass, 1 fail');
+  it('loads older results behind the ones there, and keeps them over a refresh', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const at = (n: number) => ({ at: 1_700_000_000_000 - n * 1000 });
+      api.listQaHistory.mockResolvedValueOnce(
+        page({ entries: [entry('1', at(1)), entry('2', at(2))], nextCursor: 'c2' }),
+      );
+      show();
+      await rows();
+      api.listQaHistory.mockResolvedValueOnce(page({ entries: [entry('3', at(3))] }));
+      fireEvent.click(screen.getByText('Older results'));
+      await waitFor(() => expect(screen.getAllByTestId('qa-entry')).toHaveLength(3));
+      expect(api.listQaHistory.mock.calls[1]![1]).toMatchObject({ cursor: 'c2' });
+      expect(screen.queryByText('Older results')).toBeNull();
+
+      api.listQaHistory.mockResolvedValueOnce(
+        page({ entries: [entry('0', at(0)), entry('1', at(1))], nextCursor: 'c1' }),
+      );
+      const detail = { type: 'finalize_run_completed', project_id: 'proj' };
+      window.dispatchEvent(new CustomEvent('finalize_run_completed', { detail }));
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      const names = screen
+        .getAllByTestId('qa-entry')
+        .map((r) => r.querySelector('button')!.textContent);
+      expect(names).toEqual(['Change 0', 'Change 1', 'Change 2', 'Change 3']);
+
+      window.dispatchEvent(
+        new CustomEvent('finalize_run_completed', { detail: { ...detail, project_id: 'other' } }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(api.listQaHistory).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops an answer that comes after another project was opened', async () => {
+    let late!: (p: QaHistoryPage) => void;
+    api.listQaHistory.mockReturnValueOnce(new Promise((r) => (late = r)));
+    const { rerender } = show();
+    api.listQaHistory.mockResolvedValue(page({ entries: [entry('new')] }));
+    rerender({ projectId: 'other' });
+    await rows();
+    await act(async () => late(page({ entries: [entry('old')] })));
+    expect(screen.queryByText('Change old')).toBeNull();
+  });
+
+  it('says so when it cannot be read, and tries again', async () => {
+    api.listQaHistory.mockRejectedValueOnce(new Error('x'));
+    show();
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
+    api.listQaHistory.mockResolvedValue(page({ entries: [entry('1')] }));
+    fireEvent.click(screen.getByText('Try again'));
+    await rows();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the setup level and the next step on top', async () => {
+    const { onOpenSetup } = show({ finalizeQa: { mode: 'off' } });
+    const line = await screen.findByTestId('qa-setup-summary');
+    fireEvent.click(within(line).getByText('Open settings'));
+    expect(onOpenSetup).toHaveBeenCalled();
   });
 });
 
-describe('QaPage', () => {
-  it('shows counts on tabs and filters rows by the selected tab', async () => {
-    render(<QaPage projectId="proj" />);
-    await screen.findByTestId('qa-plan-row-a');
-    expect(screen.getByTestId('qa-tab-new')).toHaveTextContent('New1');
-    expect(screen.getByTestId('qa-tab-in_progress')).toHaveTextContent('In progress2');
-    expect(screen.getByTestId('qa-tab-done')).toHaveTextContent('Done1');
-    expect(screen.queryByTestId('qa-plan-row-b')).toBeNull();
+describe('one result', () => {
+  const detail = { entry: entry('1'), rounds: [{ key: 'k', at: 1, progress: round('q1') }] };
 
-    fireEvent.click(screen.getByTestId('qa-tab-in_progress'));
-    expect(screen.getByTestId('qa-tab-in_progress')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('qa-plan-row-b')).toBeInTheDocument();
-    expect(screen.getByTestId('qa-plan-row-c')).toBeInTheDocument();
-    expect(screen.queryByTestId('qa-plan-row-a')).toBeNull();
-
-    const row = screen.getByTestId('qa-plan-row-b');
-    expect(row).toHaveTextContent('Plan b');
-    expect(row).toHaveTextContent('b.example.com');
-    expect(row).toHaveTextContent('Run 2 failed');
-    expect(row).toHaveTextContent('1 fail');
-    expect(within(row).getByTitle('Card: Fix login')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('qa-tab-done'));
-    expect(screen.getByTestId('qa-plan-row-d')).toBeInTheDocument();
-  });
-
-  it('groups plans into three read-only board columns', async () => {
-    render(<QaPage projectId="proj" />);
-    await screen.findByTestId('qa-plan-row-a');
-    fireEvent.click(screen.getByTestId('qa-view-board'));
-
-    const col = (k: string) => screen.getByTestId(`qa-column-${k}`);
-    expect(within(col('new')).getByTestId('qa-plan-card-a')).toBeInTheDocument();
-    expect(within(col('in_progress')).getByTestId('qa-plan-card-b')).toBeInTheDocument();
-    expect(within(col('in_progress')).getByTestId('qa-plan-card-c')).toBeInTheDocument();
-    expect(within(col('done')).getByTestId('qa-plan-card-d')).toBeInTheDocument();
-    expect(col('in_progress')).toHaveTextContent('In progress2');
-    expect(screen.getByTestId('qa-plan-card-a')).not.toHaveAttribute('draggable', 'true');
-    expect(localStorage.getItem('agenthub.qa.viewMode')).toBe('board');
-  });
-
-  it('opens linked epic and card from the chips', async () => {
-    const onOpenEpic = vi.fn();
-    const onOpenCard = vi.fn();
-    render(<QaPage projectId="proj" onOpenEpic={onOpenEpic} onOpenCard={onOpenCard} />);
-    fireEvent.click(await screen.findByTitle('Epic: Checkout epic'));
-    expect(onOpenEpic).toHaveBeenCalledWith('e1');
-    fireEvent.click(screen.getByTestId('qa-tab-in_progress'));
-    fireEvent.click(screen.getByTitle('Card: Fix login'));
-    expect(onOpenCard).toHaveBeenCalledWith('c1');
-  });
-
-  it('opens a plan from its row or board card and returns to the list', async () => {
-    getQaPlan.mockImplementation((_p: string, planId: string) => {
-      const p = PLANS.find((x) => x.id === planId)!;
-      return Promise.resolve({
-        plan: {
-          ...p,
-          deployEnvironment: null,
-          approvedAt: null,
-          approvedBy: null,
-          approvalSeq: 1,
-          signedOffBy: null,
-          autoRerun: true,
-          maxIterations: 5,
-          createdBy: null,
-        },
-        links: { epic: p.summary.epic, card: p.summary.card },
-        cases: [],
-        runs: [],
-        signOffBlocker: null,
-      });
-    });
-    render(<QaPage projectId="proj" />);
-    fireEvent.click(await screen.findByTestId('qa-plan-open-a'));
-    await screen.findByTestId('qa-plan-detail');
-    expect(getQaPlan).toHaveBeenLastCalledWith('proj', 'a');
-    expect(await screen.findByText('Plan a')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('qa-detail-back'));
-    expect(await screen.findByTestId('qa-plan-row-a')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('qa-view-board'));
-    fireEvent.click(screen.getByTestId('qa-plan-open-d'));
-    await screen.findByTestId('qa-plan-detail');
-    expect(getQaPlan).toHaveBeenLastCalledWith('proj', 'd');
-  });
-
-  it('opens straight into the plan passed by an epic or card badge', async () => {
-    getQaPlan.mockResolvedValue({
-      plan: {
-        ...PLANS[1],
-        deployEnvironment: null,
-        approvalSeq: 1,
-        autoRerun: true,
-        maxIterations: 5,
+  it('shows each case with what QA saw, without the session', async () => {
+    api.listQaHistory.mockResolvedValue(page({ entries: [entry('1')] }));
+    api.getQaHistoryEntry.mockResolvedValue(detail);
+    api.getQaRunEvidence.mockResolvedValue({
+      report: {
+        cases: [
+          {
+            number: 1,
+            attempts: [
+              {
+                ...{ qaRunId: 'q1', verdict: 'pass', actual: 'It showed one', notes: '' },
+                ...{ evidence: null, screenshots: [] },
+              },
+            ],
+          },
+        ],
       },
-      links: { epic: null, card: PLANS[1].summary.card },
-      cases: [],
-      runs: [],
-      signOffBlocker: null,
     });
-    const consumed = vi.fn();
-    render(
-      <QaPage
-        projectId="proj"
-        initialPlanId="b"
-        initialVideo={{ runId: 'gone', caseId: null }}
-        onInitialPlanConsumed={consumed}
-      />,
-    );
-    await screen.findByTestId('qa-plan-detail');
-    expect(getQaPlan).toHaveBeenLastCalledWith('proj', 'b');
-    expect(consumed).toHaveBeenCalled();
-    expect(await screen.findByTestId('qa-video-run-gone')).toBeInTheDocument();
-    expect(screen.queryByTestId('qa-page')).toBeNull();
+    show();
+    fireEvent.click(within((await rows())[0]!).getByText('Change 1'));
+    fireEvent.click(await screen.findByText('1. Pay'));
+    expect(screen.getByText('Click Pay')).toBeInTheDocument();
+    expect(screen.getByText('A receipt')).toBeInTheDocument();
+    expect(await screen.findByText('It showed one')).toBeInTheDocument();
+    expect(screen.getByText('Its session is no longer available.')).toBeInTheDocument();
+    expect(api.getQaRunEvidence).toHaveBeenCalledWith('proj', 'q1', expect.anything());
+    expect(api.getFinalizeQaRound).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('All results'));
+    expect(await screen.findByTestId('qa-page')).toBeInTheDocument();
   });
 
-  it('refetches on qa_update for this project only', async () => {
-    render(<QaPage projectId="proj" />);
-    await screen.findByTestId('qa-plan-row-a');
-    expect(listQaPlans).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent('qa_update', { detail: { projectId: 'other' } }));
-    });
-    expect(listQaPlans).toHaveBeenCalledTimes(1);
-
-    respond([...PLANS, plan('e', 'new')]);
-    act(() => {
-      window.dispatchEvent(new CustomEvent('qa_update', { detail: { projectId: 'proj' } }));
-    });
-    await screen.findByTestId('qa-plan-row-e');
-    expect(listQaPlans).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(screen.getByTestId('qa-tab-new')).toHaveTextContent('New2'));
+  it('opens from a pull request link, with its video', async () => {
+    api.resolveQaHistoryLink.mockResolvedValue({ kind: 'entry', id: '1' });
+    api.getQaHistoryEntry.mockResolvedValue(detail);
+    const onLinkConsumed = vi.fn();
+    const link = { planId: 'p1', runId: 'q1', caseId: null };
+    show({ link, onLinkConsumed });
+    expect(await screen.findByTestId('qa-video-dialog')).toBeInTheDocument();
+    expect(api.resolveQaHistoryLink).toHaveBeenCalledWith('proj', link);
+    expect(api.getQaRunVideo).toHaveBeenCalledWith('proj', 'q1');
+    expect(onLinkConsumed).toHaveBeenCalled();
   });
 
-  it('ignores a stale response for the previous project', async () => {
-    const deferred = () => {
-      let resolve!: (v: QaPlanListWire) => void;
-      const promise = new Promise<QaPlanListWire>((r) => (resolve = r));
-      return { promise, resolve };
-    };
-    const a = deferred();
-    const b = deferred();
-    listQaPlans.mockImplementation((id) => (id === 'proj-a' ? a.promise : b.promise));
-
-    const { rerender } = render(<QaPage projectId="proj-a" />);
-    rerender(<QaPage projectId="proj-b" />);
-
-    const one = (p: QaPlanListItemWire): QaPlanListWire => ({
-      plans: [p],
-      counts: { new: 1, in_progress: 0, done: 0 },
+  it('opens one player when a later round kept the pass of the linked run', async () => {
+    api.resolveQaHistoryLink.mockResolvedValue({ kind: 'entry', id: '1' });
+    api.getQaHistoryEntry.mockResolvedValue({
+      entry: entry('1'),
+      rounds: [
+        { key: 'kept', at: 2, progress: { ...round('q1'), round: 2 } },
+        { key: 'tested', at: 1, progress: round('q1') },
+      ],
     });
-    await act(async () => b.resolve(one({ ...plan('bee', 'new'), projectId: 'proj-b' })));
-    await screen.findByTestId('qa-plan-row-bee');
-    await act(async () => a.resolve(one({ ...plan('ay', 'new'), projectId: 'proj-a' })));
-
-    expect(screen.getByTestId('qa-plan-row-bee')).toBeInTheDocument();
-    expect(screen.queryByTestId('qa-plan-row-ay')).toBeNull();
+    show({ link: { planId: 'p1', runId: 'q1', caseId: null } });
+    // `findBy` fails on two.
+    expect(await screen.findByTestId('qa-video-dialog')).toHaveTextContent('QA · round 1');
+    fireEvent.click(screen.getByLabelText('Close video'));
+    expect(screen.queryByTestId('qa-video-dialog')).toBeNull();
+    expect(screen.getAllByTestId('qa-detail-round')).toHaveLength(2);
   });
 
-  it('keeps the newest qa_update refresh when an older one resolves last', async () => {
-    render(<QaPage projectId="proj" />);
-    await screen.findByTestId('qa-plan-row-a');
-
-    let resolveOld!: (v: QaPlanListWire) => void;
-    listQaPlans.mockImplementationOnce(() => new Promise((r) => (resolveOld = r)));
-    act(() => {
-      window.dispatchEvent(new CustomEvent('qa_update', { detail: { projectId: 'proj' } }));
-    });
-    respond([plan('fresh', 'new')]);
-    act(() => {
-      window.dispatchEvent(new CustomEvent('qa_update', { detail: { projectId: 'proj' } }));
-    });
-    await screen.findByTestId('qa-plan-row-fresh');
-    await act(async () =>
-      resolveOld({ plans: [plan('old', 'new')], counts: { new: 1, in_progress: 0, done: 0 } }),
-    );
-    expect(screen.getByTestId('qa-plan-row-fresh')).toBeInTheDocument();
-    expect(screen.queryByTestId('qa-plan-row-old')).toBeNull();
-  });
-});
-
-it('says in one line how ready the project is, and opens the settings', async () => {
-  respond();
-  const onOpenSetup = vi.fn();
-  render(<QaPage projectId="proj" finalizeQa={{ mode: 'advisory' }} onOpenSetup={onOpenSetup} />);
-  expect(await screen.findByTestId('qa-setup-summary')).toHaveTextContent(
-    'QA before push: Advisory · Level: Not checked yet · Next: run the readiness check',
-  );
-  fireEvent.click(screen.getByText('Open settings'));
-  expect(onOpenSetup).toHaveBeenCalled();
-});
-
-describe('QaPage new plan', () => {
-  const fillAndSubmit = async () => {
-    fireEvent.click(await screen.findByTestId('qa-new-plan'));
-    fireEvent.change(screen.getByTestId('qa-new-title'), { target: { value: 'Signup' } });
-    fireEvent.change(screen.getByTestId('qa-new-target'), {
-      target: { value: 'https://staging.example.com' },
-    });
-    fireEvent.click(screen.getByTestId('qa-new-submit'));
-  };
-
-  beforeEach(() => {
-    respond();
-    createQaPlan.mockReset().mockResolvedValue({ plan: { id: 'new-1' } });
-    openQaAuthoringSession.mockReset();
-    getQaPlan.mockReset().mockReturnValue(new Promise(() => {}));
+  it('drops an older page that arrives after the list started over', async () => {
+    let late!: (p: QaHistoryPage) => void;
+    api.listQaHistory
+      .mockResolvedValueOnce(page({ entries: [entry('3', { at: 3 })], nextCursor: 'c3' }))
+      .mockReturnValueOnce(new Promise((r) => (late = r)))
+      .mockResolvedValueOnce(page({ entries: [entry('7', { at: 7 })], nextCursor: 'c7' }));
+    show();
+    await rows();
+    fireEvent.click(screen.getByText('Older results'));
+    window.dispatchEvent(new Event('agenthub:ws_reconnected'));
+    await screen.findByText('Change 7');
+    await act(async () => late(page({ entries: [entry('2', { at: 2 })] })));
+    expect(screen.queryByText('Change 2')).toBeNull();
+    expect(screen.getByText('Older results')).toBeEnabled();
   });
 
-  it('creates the plan, opens its detail, and opens the seeded QA chat', async () => {
-    openQaAuthoringSession.mockResolvedValue({
-      sessionId: 's1',
-      agentId: 'proj-qa',
-      created: true,
-    });
-    const onOpenSession = vi.fn();
-    render(<QaPage projectId="proj" onOpenSession={onOpenSession} />);
-    await fillAndSubmit();
-    await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith('proj-qa', 's1'));
-    expect(createQaPlan).toHaveBeenCalledWith('proj', {
-      title: 'Signup',
-      targetUrl: 'https://staging.example.com',
-      goal: '',
-      epicId: null,
-      cardId: null,
-    });
-    expect(openQaAuthoringSession).toHaveBeenCalledWith('proj', 'new-1');
-    expect(screen.getByTestId('qa-plan-detail')).toBeInTheDocument();
-    expect(screen.queryByTestId('qa-new-plan-dialog')).not.toBeInTheDocument();
-  });
-
-  it('keeps the new plan open with a notice when the chat cannot open', async () => {
-    openQaAuthoringSession.mockRejectedValue(new Error('This project has no QA agent.'));
-    render(<QaPage projectId="proj" onOpenSession={vi.fn()} />);
-    await fillAndSubmit();
-    expect(
-      await screen.findByText(/did not open: This project has no QA agent/),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId('qa-plan-detail')).toBeInTheDocument();
+  it.each([
+    ['removed_plan', /hand-written QA plan/],
+    ['not_found', /does not exist/],
+  ])('explains a link that leads nowhere: %s', async (kind, text) => {
+    api.resolveQaHistoryLink.mockResolvedValue({ kind });
+    show({ link: { planId: 'p1', runId: null, caseId: null } });
+    expect(await screen.findByTestId('qa-link-notice')).toHaveTextContent(text);
+    expect(screen.getByTestId('qa-page')).toBeInTheDocument();
   });
 });

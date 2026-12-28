@@ -28,6 +28,8 @@ function git(cwd: string, args: string[], input?: string): Promise<string> {
     const child = execFile('git', args, { cwd, timeout: 60_000 }, (err, stdout) =>
       err ? reject(err) : resolve(stdout.trim()),
     );
+    // git may exit before it reads its input; the exit code says how it went.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input ?? '');
   });
 }

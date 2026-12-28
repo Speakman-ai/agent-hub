@@ -51,6 +51,7 @@ import { spotReclaimDetail } from './spot-interruption.js';
 import { hubUnavailableDetail } from './hub-unavailable.js';
 import { runnerLostDetail } from './runner-lost.js';
 import { DEFAULT_FLEET_MAX_AGENTS, DEFAULT_FLEET_MIN_AGENTS } from './runner-fleet-constants.js';
+import { secondaryHubReason } from '../docker-availability.js';
 import { reapIdleRunnerInstances } from './runner-instance-reaper.js';
 
 interface FleetScalerConfig {
@@ -88,8 +89,13 @@ function boolEnv(name: string): boolean {
  * (FINALIZE_FLEET_ONDEMAND_ECS_SERVICE, same cluster unless
  * FINALIZE_FLEET_ONDEMAND_ECS_CLUSTER is set) serves only `ondemand`, so a
  * queued deploy scales on-demand capacity and never a Spot instance.
+ *
+ * None on a preview Hub or one started inside a session. It inherits these
+ * settings, but its own queue is empty, so it would scale away the fleet the
+ * real Hub is using and terminate the idle instances.
  */
 export function readFleetPools(): FleetScalerConfig[] {
+  if (secondaryHubReason()) return [];
   const pools: FleetScalerConfig[] = [];
   const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
   const dynamicScaleDown = boolEnv('FINALIZE_FLEET_DYNAMIC_SCALE_DOWN');

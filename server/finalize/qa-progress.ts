@@ -60,7 +60,7 @@ function planOf(row: PlanRow | undefined, headSha: string): FinalizeQaProgressPl
   };
 }
 
-const environmentRuns = (org: DbHandle, environmentId: string): QaRunRow[] =>
+export const environmentRuns = (org: DbHandle, environmentId: string): QaRunRow[] =>
   org.db
     .prepare('SELECT * FROM qa_runs WHERE finalize_environment_id = ? ORDER BY iteration')
     .all(environmentId) as QaRunRow[];
@@ -222,17 +222,17 @@ export function isFinalizeQaRunSession(org: DbHandle, sessionId: string): boolea
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
-/** The start log of an environment of one of this session's Finalize runs, or null. */
+/** The start log of an environment of a Finalize run the caller may read, or null. */
 export function readFinalizeQaEnvironmentLog(
   org: DbHandle,
-  sessionId: string,
+  mayRead: (run: FinalizeRunRow) => boolean,
   environmentId: string,
 ): { status: QaEnvironment['status']; detail: string | null; lines: string[] } | null {
   const store = createQaEnvironmentStore(org.db);
   const env = store.get(environmentId);
   if (!env) return null;
   const run = org.stmts.getFinalizeRun.get(env.runId) as FinalizeRunRow | undefined;
-  if (run?.session_id !== sessionId) return null;
+  if (!run || !mayRead(run)) return null;
   const log = redactQaSecrets(store.readLog(env.id), loadQaProjectPasswords(env.projectId));
   return {
     status: env.status,

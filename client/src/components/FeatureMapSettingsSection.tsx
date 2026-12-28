@@ -129,7 +129,7 @@ export default function FeatureMapSettingsSection({ projectId }: { projectId: st
           Features named from the user&apos;s point of view, each with the route to open, the steps
           a user takes, and the proof that it works. Stored in the repo at{' '}
           <code className="font-mono">{FEATURE_MAP_RELATIVE_PATH}</code>. Agents look entries up by
-          name when asked to check or test a feature, and QA plans can seed cases from it.
+          name when asked to check or test a feature, and Finalize QA reads it to write its cases.
         </p>
       </div>
 

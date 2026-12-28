@@ -11,6 +11,7 @@ import { sendStoredObject } from '../artifacts/send-stored-object.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { getAuthRecord } from '../auth-store.js';
 import { currentDbHandle, type DbHandle } from '../db.js';
+import { mayReadFinalizeQaRun, qaReaderOf } from '../finalize/qa-read-access.js';
 import type { PairedRequest } from '../local-network.js';
 import {
   mintPairedQaVideoTicket,
@@ -18,7 +19,7 @@ import {
   QA_VIDEO_TICKET_TTL_MS,
 } from '../qa-run-video-ticket.js';
 import { listVideoParts, readVideoRow, viewQaRunVideo } from '../qa-run-video-store.js';
-import { userCanReadSession, userOwnsSession } from '../session-ownership.js';
+import { userOwnsSession } from '../session-ownership.js';
 import type { QaRunRow, RouteDeps } from '../types.js';
 import { getUserById } from '../users-store.js';
 import './qa-run-video.openapi.js';
@@ -32,12 +33,9 @@ function mayRead(req: Request, org: DbHandle, run: QaRunRow, planKind: string): 
   if (run.session_id && userOwnsSession(caller, run.session_id)) return true;
   if (!run.finalize_environment_id) return false;
   const tested = org.db
-    .prepare(
-      `SELECT f.session_id FROM finalize_qa_environments e JOIN finalize_runs f ON f.id = e.run_id
-        WHERE e.id = ?`,
-    )
-    .get(run.finalize_environment_id) as { session_id: string | null } | undefined;
-  return !!tested?.session_id && userCanReadSession(caller, tested.session_id);
+    .prepare('SELECT run_id AS id FROM finalize_qa_environments WHERE id = ?')
+    .get(run.finalize_environment_id) as { id: string } | undefined;
+  return !!tested && mayReadFinalizeQaRun(org, qaReaderOf(caller), tested.id);
 }
 
 export default function createQaRunVideoRoutes(

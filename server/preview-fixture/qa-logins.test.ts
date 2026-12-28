@@ -91,7 +91,11 @@ it('leaves a project whose QA could not sign in as Clerk, once', async () => {
     'Not tested: QA could not sign in as "Clerk"',
   ]);
   // Opening a case shows what QA saw.
-  const report = loadFinalizeQaRunReport(currentDbHandle(), session.id, round!.qaRunId!);
+  const report = loadFinalizeQaRunReport(
+    currentDbHandle(),
+    (run) => run.session_id === session.id,
+    round!.qaRunId!,
+  );
   expect(report!.report.cases[1]!.actual).toContain('User not found');
 
   // What the alert check goes by: one refused account, whose run is over, and no

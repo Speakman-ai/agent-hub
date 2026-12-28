@@ -77,6 +77,11 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   // qa_plans has no FK to the project; a reused id must not inherit plans.
   stmts.deleteFinalizeQaPlansByProject.run(project.id);
   deleteQaPlansOfProject(project.id);
+  // Nor what Finalize QA recorded about its runs.
+  getDb().prepare('DELETE FROM finalize_qa_rounds WHERE project_id = ?').run(project.id);
+  getDb()
+    .prepare('UPDATE finalize_runs SET qa_outcome = NULL WHERE project_id = ?')
+    .run(project.id);
   // One that is still running loses its row, which ends its environment.
   getDb().prepare('DELETE FROM qa_readiness_checks WHERE project_id = ?').run(project.id);
   getDb().prepare('DELETE FROM qa_account_logins WHERE project_id = ?').run(project.id);

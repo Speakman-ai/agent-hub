@@ -5,40 +5,78 @@ import {
   parseFinalizeQaRoundMetadata,
   finalizeQaRoundView,
 } from '../../shared/utils/finalizeQaProgress.js';
-import { launchBrowserSession } from '../browser.js';
-import { getDb, getStmts } from '../db.js';
+import { currentDbHandle, getStmts } from '../db.js';
 import { openVideoTestDb } from '../qa-run-video.testkit.js';
 
-vi.mock('../browser.js', async (original) => ({
+vi.mock('../orgs.js', async (original) => ({
   ...(await original<object>()),
-  launchBrowserSession: vi.fn(async () => ({ page: { setContent: vi.fn() } })),
-  closeBrowserSession: vi.fn(),
+  getActiveOrgId: () => 'org',
 }));
 
-import { seedFixtureQaVideos } from './qa-videos.js';
+import { loadFinalizeQaRunReport } from '../finalize/qa-fix-findings.js';
+import { listQaHistory, resolveQaHistoryLink } from '../finalize/qa-history.js';
+import { REMOVED_PLAN_ID, seedFixtureQaVideos } from './qa-videos.js';
 import { fixtureAgentId } from './seed.js';
 
-it('leaves a round that failed twice and one that passed, once', async () => {
+const NAMES = [
+  'Keep card order after a drag',
+  'Share the date formatter with mobile',
+  'Paginate the board activity log',
+  'Log slow requests at startup',
+];
+
+it('leaves a history with each kind of result, once', async () => {
   openVideoTestDb();
-  const sessionId = randomUUID();
-  const [agent, name] = [fixtureAgentId('proj', 'dev'), 'Keep card order after a drag'];
-  getStmts().createSession.run(sessionId, agent, name, 'claude-code', 'sonnet', 0, 0, 1);
+  const [sessionId] = NAMES.map((name) => {
+    const id = randomUUID();
+    getStmts().createSession.run(
+      ...([id, fixtureAgentId('proj', 'dev'), name, 'claude-code', 'sonnet', 0, 0, 1] as const),
+    );
+    return id;
+  });
 
-  // Interrupted at its first browser, the next start records everything again.
-  vi.mocked(launchBrowserSession).mockRejectedValueOnce(new Error('no browser'));
-  await expect(seedFixtureQaVideos({ projectId: 'proj', beatMs: 0 })).rejects.toThrow('no browser');
-  expect(getStmts().getMessages.all(sessionId)).toHaveLength(0);
-  expect(await seedFixtureQaVideos({ projectId: 'proj', beatMs: 0 })).toBe(true);
-  expect(await seedFixtureQaVideos({ projectId: 'proj', beatMs: 0 })).toBe(false);
+  expect(await seedFixtureQaVideos({ projectId: 'proj' })).toBe(true);
+  expect(await seedFixtureQaVideos({ projectId: 'proj' })).toBe(false);
+  // The plan comes last, so without it the start before was interrupted.
+  getStmts().deleteQaPlan.run(REMOVED_PLAN_ID);
+  expect(await seedFixtureQaVideos({ projectId: 'proj' })).toBe(true);
 
-  const statuses = getDb().prepare('SELECT status FROM qa_runs ORDER BY iteration').pluck().all();
-  expect(statuses).toEqual(['failed', 'failed', 'passed']);
-  const messages = getStmts().getMessages.all(sessionId) as Array<{ metadata: string }>;
+  const org = currentDbHandle();
+  const reader = { all: true, userId: null };
+  const { entries } = listQaHistory(org, reader, { projectId: 'proj', filter: 'all', limit: 100 });
+  const older = entries.splice(5);
+  expect(older.length).toBeGreaterThan(30);
+  expect(new Set(older.map((e) => e.name)).size).toBe(older.length);
+  expect(new Set(older.map((e) => e.result))).toEqual(new Set(['skipped']));
+  expect(entries.map((e) => [e.name, e.headline, e.fixRounds, !!e.session])).toEqual([
+    [NAMES[0], 'All 2 cases passed', 1, true],
+    [NAMES[1], 'The only case passed', 0, true],
+    [NAMES[2], 'Test data is missing for 1 of 2 cases', 0, true],
+    [NAMES[3], 'Nothing to test', 0, true],
+    ['Show card counts per column', 'The only case passed', 0, false],
+  ]);
+  expect(entries.map((e) => e.videoMs)).toEqual([
+    expect.any(Number),
+    expect.any(Number),
+    expect.any(Number),
+    null,
+    expect.any(Number),
+  ]);
+  const link = { planId: REMOVED_PLAN_ID, runId: null };
+  expect(resolveQaHistoryLink(org, reader, 'proj', link)).toEqual({ kind: 'removed_plan' });
+
+  const messages = getStmts().getMessages.all(sessionId!) as Array<{ metadata: string }>;
   const rounds = messages.map((m) => parseFinalizeQaRoundMetadata(m.metadata)).filter((p) => !!p);
   expect(rounds.map((p) => finalizeQaRoundView(p).headline)).toEqual([
     '1 of 2 cases failed',
     'All 2 cases passed',
   ]);
   expect(rounds[0]).toMatchObject({ recheckQaRunId: expect.any(String) });
+  expect(finalizeQaRoundView(rounds[0]!).cases.map((c) => c.screen)).toEqual([
+    null,
+    'Tablet, portrait (744x1133)',
+  ]);
+  const report = loadFinalizeQaRunReport(org, () => true, rounds[0]!.qaRunId!);
+  expect(report!.report.cases[1]!.screenshots).toMatchObject([{ filename: 'after.png' }]);
   expect(messages).toHaveLength(3);
 });

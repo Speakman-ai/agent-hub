@@ -384,6 +384,7 @@ import createOrgTodosRoutes from './routes/org-todos.js';
 import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRoutes from './routes/qa.js';
+import createQaHistoryRoutes from './routes/qa-history.js';
 import createQaRunVideoRoutes from './routes/qa-run-video.js';
 import { installQaRunVideo, startQaRunVideoSweeps } from './qa-run-video.js';
 import createQaEnvironmentRoutes from './routes/qa-environments.js';
@@ -3493,6 +3494,7 @@ app.use(createMeRemindersRoutes(routeDeps));
 app.use(createNotificationsRoutes(routeDeps));
 app.use(createQaRoutes(routeDeps));
 app.use(createQaRunVideoRoutes(routeDeps));
+app.use(createQaHistoryRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
@@ -4811,10 +4813,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId });
           seedFixtureForwardCards(seeded.projectId);
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
-          // Not waited for: it records a browser, and nothing else needs it.
-          void seedFixtureQaVideos({ projectId: seeded.projectId }).catch((err: unknown) =>
-            console.error('[preview-fixture] QA videos:', err),
-          );
+          await seedFixtureQaVideos({ projectId: seeded.projectId });
           return seeded;
         }),
       );

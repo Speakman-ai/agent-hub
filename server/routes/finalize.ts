@@ -123,10 +123,7 @@ import {
   loadFinalizeQaRunReport,
 } from '../finalize/qa-fix-findings.js';
 import { loadFinalizeQaProgress, readFinalizeQaEnvironmentLog } from '../finalize/qa-progress.js';
-import {
-  ArtifactStoreUnavailableError,
-  getArtifactStoreForLocation,
-} from '../artifacts/artifact-store.js';
+import { sendQaScreenshot } from '../finalize/send-qa-screenshot.js';
 import {
   listEarlierRepliedFindings,
   listFindingReplies,
@@ -383,6 +380,8 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     },
   );
 
+  const ofSession = (sessionId: string) => (run: FinalizeRunRow) => run.session_id === sessionId;
+
   // GET /api/sessions/:sessionId/finalize-qa
   router.get('/api/sessions/:sessionId/finalize-qa', (req: Request, res: Response) => {
     const sessionId = req.params.sessionId as string;
@@ -391,7 +390,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     }
     const { qaRunId } = req.query;
     if (typeof qaRunId === 'string' && qaRunId) {
-      const found = loadFinalizeQaRunReport({ db: getDb(), stmts }, sessionId, qaRunId);
+      const found = loadFinalizeQaRunReport({ db: getDb(), stmts }, ofSession(sessionId), qaRunId);
       if (!found) return res.status(404).json({ error: 'QA run not found' });
       return res.json({ runId: found.run.id, runStatus: found.run.status, report: found.report });
     }
@@ -409,7 +408,11 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
         return res.status(404).json({ error: 'Session not found' });
       }
-      const log = readFinalizeQaEnvironmentLog({ db: getDb(), stmts }, sessionId, environmentId);
+      const log = readFinalizeQaEnvironmentLog(
+        { db: getDb(), stmts },
+        ofSession(sessionId),
+        environmentId,
+      );
       return log ? res.json(log) : res.status(404).json({ error: 'QA environment not found' });
     },
   );
@@ -422,23 +425,13 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       if (!userCanReadSession(req as AuthenticatedRequest, sessionId)) {
         return res.status(404).json({ error: 'Session not found' });
       }
-      const row = findFinalizeQaScreenshot({ db: getDb(), stmts }, sessionId, qaRunId, artifactId);
-      // The QA agent uploaded it, so its type is checked before it is served.
-      if (!row || !/^image\/(png|jpeg|webp|gif)$/.test(row.content_type)) {
-        return res.status(404).json({ error: 'Screenshot not found' });
-      }
-      try {
-        const body = await getArtifactStoreForLocation(row, deps.config).getBuffer(row.storage_key);
-        res.setHeader('Content-Type', row.content_type);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        return res.send(body);
-      } catch (err) {
-        if (err instanceof ArtifactStoreUnavailableError) {
-          return res.status(503).json({ error: err.message });
-        }
-        console.error(`[finalize-qa] reading screenshot ${artifactId} failed:`, err);
-        return res.status(500).json({ error: 'Failed to read screenshot' });
-      }
+      const row = findFinalizeQaScreenshot(
+        { db: getDb(), stmts },
+        ofSession(sessionId),
+        qaRunId,
+        artifactId,
+      );
+      return sendQaScreenshot(res, row, deps.config);
     },
   );
 

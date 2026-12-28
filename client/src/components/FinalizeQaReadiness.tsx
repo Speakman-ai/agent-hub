@@ -29,7 +29,7 @@ import {
 import { QA_SETUP_LINK_TEXT } from '@shared/utils/qaSetup';
 import { api } from '../utils/api';
 import { QaRunVideoButton } from './QaRunVideo';
-import { QaScreenshotGallery } from './QaRunResults';
+import QaScreenshotGallery from './QaScreenshotGallery';
 
 const STEP_ICON: Record<QaStepState, [typeof Circle, string]> = {
   done: [CheckCircle2, 'text-emerald-400'],
