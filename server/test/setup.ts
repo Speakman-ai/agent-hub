@@ -236,6 +236,24 @@ vi.mock('../local-embeddings.js', async (importOriginal) => {
 const { setReadFacadeForTesting, syncReadFacade } = await import('../db-async/read-facade.js');
 setReadFacadeForTesting(syncReadFacade);
 
+// Test databases never need to survive a crash, and switching each new one to WAL
+// waits on several disk syncs. A test about sync cost can set the pragma itself.
+const sqliteProto = requireCjs('better-sqlite3').prototype;
+const sqlitePragma = sqliteProto.pragma;
+sqliteProto.pragma = function (this: unknown, source: string, options?: unknown) {
+  if (/^\s*journal_mode\s*=\s*wal/i.test(source)) sqlitePragma.call(this, 'synchronous = OFF');
+  return sqlitePragma.call(this, source, options);
+};
+
+// Files run side by side, so one can lose the CPU for longer than vitest's 1 s
+// default. A wait that succeeds still returns as soon as it does.
+const WAIT_TIMEOUT_MS = 10_000;
+const { waitFor, waitUntil } = vi;
+vi.waitFor = (callback, options) =>
+  waitFor(callback, options === undefined ? { timeout: WAIT_TIMEOUT_MS } : options);
+vi.waitUntil = (callback, options) =>
+  waitUntil(callback, options === undefined ? { timeout: WAIT_TIMEOUT_MS } : options);
+
 mkdirSync(TEST_DATA_DIR, { recursive: true });
 writeFileSync(path.join(TEST_DATA_DIR, 'projects.json'), '[]');
 

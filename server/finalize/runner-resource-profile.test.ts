@@ -161,6 +161,12 @@ describe('resolveRunnerResourceProfile — repo visibility', () => {
     expect(p.memoryBytes).toBe(8 * GiB);
   });
 
+  it('gives a Hub-hosted repo the full 4 vCPU machine (no GitHub run to match)', () => {
+    const p = resolveRunnerResourceProfile({}, { visibility: 'hub-hosted' });
+    expect(p.cpus).toBe(4);
+    expect(p.memoryBytes).toBe(16 * GiB);
+  });
+
   it('keeps the stricter default for unknown visibility (detection miss can never run faster than GitHub)', () => {
     const p = resolveRunnerResourceProfile({}, { visibility: 'unknown' });
     expect(p.name).toBe('ubuntu-private');

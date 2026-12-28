@@ -30,7 +30,7 @@ import {
   validateReleaseGateDraft,
   withSelectedReleaseGateOptions,
   type DeployReleaseGate,
-} from '../../utils/deployReleaseGates';
+} from '@shared/utils/deployReleaseGates';
 
 export interface ReleaseGatePickOption {
   id: string;

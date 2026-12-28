@@ -17,7 +17,7 @@ import {
   securityAutofixMode,
   SECURITY_AUTOFIX_OPTIONS,
   type SecurityAutofixConfig,
-} from '../../utils/securityAutofix';
+} from '@shared/utils/securityAutofix';
 
 /**
  * Dependency scan automation: cadence, on push, and auto-fix. Only Hub-hosted

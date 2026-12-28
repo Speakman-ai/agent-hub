@@ -24,7 +24,7 @@ import {
   recipientStatusLabel,
   recipientTypeLabel,
   summarizeRecipientCounts,
-} from '../utils/deployRecipients';
+} from '@shared/utils/deployRecipients';
 import { buildNavigationHash } from '../utils/navigation';
 import EnvironmentsManagementSection from './EnvironmentsManagementSection';
 import DeploySettingsEditor from './DeploySettingsEditor';

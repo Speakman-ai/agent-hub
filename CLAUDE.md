@@ -437,7 +437,7 @@ ci.yaml jobs with `runs-on: ubuntu-24.04` execute inside **privileged DinD runne
 
 ### Runner resource caps
 
-Each job container gets `--cpus`, `--memory` and `--memory-swap` (equal to `--memory`, so no swap headroom), resolved in `server/finalize/runner-resource-profile.ts` and applied in the shared `buildStartJobContainerArgv` so local and remote runners cap the same way. The default tier comes from the repo's GitHub visibility (`server/finalize/runner-repo-visibility.ts`): public gets 4 vCPU / 16 GB, private or unknown gets 2 vCPU / 8 GB. The cap limits CPU count, not CPU speed; shard wall time depends mostly on the fleet instance type.
+Each job container gets `--cpus`, `--memory` and `--memory-swap` (equal to `--memory`, so no swap headroom), resolved in `server/finalize/runner-resource-profile.ts` and applied in the shared `buildStartJobContainerArgv` so local and remote runners cap the same way. The default tier comes from where the repo lives (`server/finalize/runner-repo-visibility.ts`): hosted on this Hub or public on GitHub gets 4 vCPU / 16 GB, private on GitHub or unknown gets 2 vCPU / 8 GB. Vitest sizes its worker count from this cap. The cap limits CPU count, not CPU speed; shard wall time depends mostly on the fleet instance type.
 
 - `FINALIZE_RUNNER_RESOURCE_PROFILE`: `ubuntu-public`, `ubuntu-private`, `ubuntu-slim`, or `unconstrained` (no caps). Wins over visibility detection; unknown names fall back to the derived tier.
 - `FINALIZE_RUNNER_CPUS`, `FINALIZE_RUNNER_MEMORY` (bytes or docker suffix like `16g`): override the profile.

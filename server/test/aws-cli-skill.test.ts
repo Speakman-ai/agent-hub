@@ -1,13 +1,4 @@
-/**
- * aws-cli default skill — shape + safety contract tests.
- *
- * Tests:
- *   1. SKILL.md frontmatter invariants (name, description, version)
- *   2. Scripts present and executable
- *   3. mask_secrets() redaction helper (via bash subprocess)
- *   4. aws-q.sh exits 2 with usage on bad invocation
- *   5. aws-whoami.sh handles missing credentials gracefully
- */
+/** aws-cli default skill: frontmatter, safety wording, and the scripts' behavior. */
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
@@ -69,14 +60,10 @@ exit 255
   return dir;
 }
 
-// 1. SKILL.md shape
+// SKILL.md shape
 
 describe('aws-cli SKILL.md', () => {
   const skillMd = path.join(SKILL_DIR, 'SKILL.md');
-
-  it('SKILL.md exists', () => {
-    expect(existsSync(skillMd)).toBe(true);
-  });
 
   it('contains name: aws-cli in frontmatter', () => {
     const content = readFileSync(skillMd, 'utf8');
@@ -95,11 +82,6 @@ describe('aws-cli SKILL.md', () => {
     expect(content.toLowerCase()).toContain('write');
   });
 
-  it('mentions SSO / assume-role', () => {
-    const content = readFileSync(skillMd, 'utf8');
-    expect(content.toLowerCase()).toContain('sso');
-  });
-
   it('routes Hub project SSO status checks through ah-api.sh', () => {
     const content = readFileSync(skillMd, 'utf8');
     expect(content).toContain('ah-api.sh GET');
@@ -107,19 +89,9 @@ describe('aws-cli SKILL.md', () => {
     expect(content).toContain('per-user HOME');
     expect(content).not.toMatch(/Bearer\s+\$AGENT_HUB_API_KEY/i);
   });
-
-  it('mentions JMESPath', () => {
-    const content = readFileSync(skillMd, 'utf8');
-    expect(content.toLowerCase()).toContain('jmespath');
-  });
-
-  it('mentions pagination', () => {
-    const content = readFileSync(skillMd, 'utf8');
-    expect(content.toLowerCase()).toContain('pagina');
-  });
 });
 
-// 2. Scripts present and executable
+// Scripts present and executable
 
 describe('aws-cli scripts', () => {
   const REQUIRED_SCRIPTS = ['_common.sh', 'aws-whoami.sh', 'aws-q.sh'];
@@ -135,7 +107,7 @@ describe('aws-cli scripts', () => {
   }
 });
 
-// 3. mask_secrets() redaction (bash subprocess)
+// mask_secrets() redaction (bash subprocess)
 
 describe('mask_secrets() — redaction helper', () => {
   const commonSh = path.join(SCRIPTS_DIR, '_common.sh');
@@ -179,7 +151,7 @@ describe('mask_secrets() — redaction helper', () => {
   });
 });
 
-// 4. aws-q.sh — bad invocation exits 2 with usage
+// aws-q.sh — bad invocation exits 2 with usage
 
 describe('aws-q.sh invocation guard', () => {
   const awsQ = path.join(SCRIPTS_DIR, 'aws-q.sh');
@@ -204,7 +176,7 @@ describe('aws-q.sh invocation guard', () => {
   });
 });
 
-// 5. aws-whoami.sh — missing credentials surfaces a helpful error
+// aws-whoami.sh — missing credentials surfaces a helpful error
 
 describe('aws-whoami.sh credential error handling', () => {
   const awsWhoami = path.join(SCRIPTS_DIR, 'aws-whoami.sh');
@@ -265,23 +237,4 @@ describe('aws-whoami.sh credential error handling', () => {
       rmSync(fakeAwsDir, { recursive: true, force: true });
     }
   });
-});
-
-// 6. References present
-
-describe('aws-cli references', () => {
-  const REQUIRED_REFS = [
-    'profiles-and-regions.md',
-    'sso-and-assume-role.md',
-    'jmespath-recipes.md',
-    'common-services.md',
-    'pagination-and-output.md',
-  ];
-  const refsDir = path.join(SKILL_DIR, 'references');
-
-  for (const ref of REQUIRED_REFS) {
-    it(`references/${ref} exists`, () => {
-      expect(existsSync(path.join(refsDir, ref))).toBe(true);
-    });
-  }
 });

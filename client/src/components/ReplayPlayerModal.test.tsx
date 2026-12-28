@@ -18,6 +18,12 @@ import { api } from '../utils/api';
   },
 }));
 
+// The real bundle is large and is URL-encoded on every mount; its contents are
+// checked in utils/replayPlayerBundle.test.ts.
+vi.mock('../../node_modules/rrweb-player/dist/rrweb-player.umd.min.cjs?raw', () => ({
+  default: 'window.rrwebPlayer = function () {};',
+}));
+
 // A two-view segmented session manifest for the session-grouped player mode.
 function twoViewManifest() {
   return {

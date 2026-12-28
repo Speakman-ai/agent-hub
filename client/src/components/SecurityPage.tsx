@@ -28,7 +28,7 @@ import {
   securityAutofixMode,
   SECURITY_AUTOFIX_OPTIONS,
   type SecurityAutofixConfig,
-} from '../utils/securityAutofix';
+} from '@shared/utils/securityAutofix';
 import {
   autofixControl,
   autofixStartedMessage,

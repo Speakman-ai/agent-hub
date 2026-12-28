@@ -147,6 +147,7 @@ function makeDeps(bin: string, activeProcesses: Map<string, ActiveChatProcess>):
     drainQueue: vi.fn(),
     autoCommitAndPR: vi.fn(async () => undefined),
     tryAutonomousDispatch: vi.fn(),
+    worktreeSettleMs: 0,
   };
 }
 

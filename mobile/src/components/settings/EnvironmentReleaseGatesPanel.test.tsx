@@ -33,7 +33,7 @@ import {
   EnvironmentReleaseGatesPanelContent,
   type ReleaseGatePickOption,
 } from './EnvironmentReleaseGatesPanel';
-import type { DeployReleaseGate } from '../../utils/deployReleaseGates';
+import type { DeployReleaseGate } from '@shared/utils/deployReleaseGates';
 
 function gate(over: Partial<DeployReleaseGate> = {}): DeployReleaseGate {
   return {

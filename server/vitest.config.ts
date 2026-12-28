@@ -17,6 +17,7 @@ export default defineConfig({
     // devDependencies, not the server's). Keep them out of the server
     // test run.
     exclude: ['**/node_modules/**', 'provisioning/templates/*/files/**'],
+    globalSetup: ['./test/global-setup.ts'],
     setupFiles: ['./test/setup.ts'],
     // File-level parallelism is ON. Each test file gets a fresh random subdir
     // under TEST_DATA_DIR (set in test/setup.ts before any server module

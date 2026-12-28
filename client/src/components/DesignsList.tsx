@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Palette, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../utils/api';
 import { relativeTime } from '../utils/time';
-import { isDesignMigrated } from '../utils/designRedirect';
+import { isDesignMigrated } from '@shared/utils/designRedirect';
 
 /**
  * DesignsList — top-level list of Claude Designs with a "New Design" modal.

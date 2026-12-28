@@ -17,7 +17,7 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
-import { resolveDesignRedirect, isDesignMigrated } from '../utils/designRedirect';
+import { resolveDesignRedirect, isDesignMigrated } from '@shared/utils/designRedirect';
 import { useApp } from '../context/AppContext';
 export default function DesignsListScreen({ navigation }: any) {
   const { setActiveAgentId, setActiveSessionId } = useApp();

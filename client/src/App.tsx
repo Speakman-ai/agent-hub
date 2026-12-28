@@ -471,8 +471,8 @@ import {
   type PressedLocalForward,
 } from './utils/codeMode';
 import CodeModeFallbackBanner from './components/CodeModeFallbackBanner';
-import { extractSubmittedAskIds } from './utils/askAnswers';
-import { resolveDesignRedirect } from './utils/designRedirect';
+import { extractSubmittedAskIds } from '@shared/utils/askAnswers';
+import { resolveDesignRedirect } from '@shared/utils/designRedirect';
 import {
   applyDiffCountWsEffect,
   createDiffFileCountRefresher,

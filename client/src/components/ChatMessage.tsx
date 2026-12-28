@@ -17,9 +17,9 @@ import {
   parsePrFailedMetadata,
   describePrFailureCode,
   shortSha,
-} from '../utils/prMessage';
-import { parseShipRequestedMetadata, shipRequestedCopy } from '../utils/shipRequestedMessage';
-import { stripAskAnswerBlocks } from '../utils/askAnswers';
+} from '@shared/utils/prMessage';
+import { parseShipRequestedMetadata, shipRequestedCopy } from '@shared/utils/shipRequestedMessage';
+import { stripAskAnswerBlocks } from '@shared/utils/askAnswers';
 import {
   isFinalizeStepOutputMessage,
   parseRawReviewVerdictContent,

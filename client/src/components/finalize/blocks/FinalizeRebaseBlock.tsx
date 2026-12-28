@@ -4,7 +4,7 @@ import {
   finalizeRanOnLabel,
   parseFinalizeRebaseMetadata,
 } from '../../../utils/finalizeTimeline';
-import { shortSha } from '../../../utils/prMessage';
+import { shortSha } from '@shared/utils/prMessage';
 import { relativeTime } from '../../../utils/time';
 
 export default function FinalizeRebaseBlock({ message }: any) {

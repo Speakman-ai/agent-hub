@@ -1,4 +1,9 @@
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync } from 'fs';
+import os from 'os';
+import path from 'path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { gitHostRepoPath } from '../git-host/repo-store.js';
 import {
   detectRepoVisibility,
   parseVisibility,
@@ -66,6 +71,31 @@ describe('detectRepoVisibility', () => {
     });
     expect(v).toBe('unknown');
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('returns hub-hosted when the origin is this Hub, without calling gh', async () => {
+    const exec = vi.fn();
+    const isHubHosted = vi.fn().mockResolvedValue(true);
+    const args = { worktreePath: '/wt', projectId: 'proj', env: {}, exec, isHubHosted };
+    expect(await detectRepoVisibility({ ...args, getRepoOwner: async () => null })).toBe(
+      'hub-hosted',
+    );
+    expect(isHubHosted).toHaveBeenCalledWith('/wt', 'proj');
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('recognizes the hosted bare repo from a real origin, and only for its own project', async () => {
+    const wt = mkdtempSync(path.join(os.tmpdir(), 'repo-visibility-'));
+    try {
+      execFileSync('git', ['init', '-q', wt]);
+      execFileSync('git', ['-C', wt, 'remote', 'add', 'origin', gitHostRepoPath('proj')]);
+      const detect = (projectId: string) =>
+        detectRepoVisibility({ worktreePath: wt, projectId, env: {}, exec: vi.fn() });
+      expect(await detect('proj')).toBe('hub-hosted');
+      expect(await detect('other')).toBe('unknown');
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
   });
 
   it('returns unknown when gh fails (missing, unauth, 404, timeout)', async () => {

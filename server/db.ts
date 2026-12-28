@@ -5,7 +5,7 @@ import path from 'path';
 import config from './config.js';
 import { normalizeKanbanTitle } from './kanban-title.js';
 import { ensureProjectTransferTables } from './project-transfer-schema.js';
-import { assertSafeTestDataDir } from './db-safety.js';
+import { assertSafeTestDataDir, seedTestDbFromTemplate } from './db-safety.js';
 import { assertOwnDataDir, markLiveHubDataDir, settleDatabaseOrigin } from './hub-data-owner.js';
 import { secondaryHubReason } from './second-hub.js';
 import { registerCheckpointDb, unregisterCheckpointDb } from './db-checkpoint.js';
@@ -183,6 +183,7 @@ function initDb(dataDir: string): void {
   if (!secondaryHubReason()) markLiveHubDataDir(dataDir);
 
   const dbPath = path.join(dataDir, 'agent-hub.db');
+  seedTestDbFromTemplate(dbPath);
   db = new Database(dbPath);
 
   db.pragma('journal_mode = WAL');

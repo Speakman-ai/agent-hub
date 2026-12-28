@@ -7,7 +7,7 @@ import {
   routingDefaultLabel,
   summarizeRouting,
   type NotificationRouting,
-} from '../../utils/deployNotificationRouting';
+} from '@shared/utils/deployNotificationRouting';
 
 /**
  * Per-environment notification-routing editor body.

@@ -20,7 +20,7 @@ vi.mock('lucide-react-native', () => ({
 vi.mock('../../utils/api', () => ({ api: {} }));
 
 import { EnvironmentNotificationRoutingPanelContent } from './EnvironmentNotificationRoutingPanel';
-import type { NotificationRouting } from '../../utils/deployNotificationRouting';
+import type { NotificationRouting } from '@shared/utils/deployNotificationRouting';
 
 function routing(over: Partial<NotificationRouting> = {}): NotificationRouting {
   return {

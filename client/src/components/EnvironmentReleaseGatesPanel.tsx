@@ -24,7 +24,7 @@ import {
   withSelectedReleaseGateOptions,
   type DeployReleaseGate,
   type ReleaseGateSelectionState,
-} from '../utils/deployReleaseGates';
+} from '@shared/utils/deployReleaseGates';
 
 interface PickOption {
   id: string;

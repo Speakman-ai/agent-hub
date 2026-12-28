@@ -24,7 +24,7 @@ import {
   type DashboardGoogleLike,
   type GoogleDashboardSurface,
   type GooglePaneState,
-} from '../utils/dashboardPanes';
+} from '@shared/utils/dashboardPanes';
 import { googleAccountColor } from '@shared/utils/googleAccounts';
 import { mailSenderName, formatMailDate, type DashboardMailMessage } from '../utils/mail';
 import { SuggestedForYouStrip } from '../components/ServerAgentOffers';

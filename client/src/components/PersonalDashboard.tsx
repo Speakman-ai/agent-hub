@@ -25,7 +25,7 @@ import {
   paneAccountNoticeText,
   type GoogleDashboardSurface,
   type GooglePaneState,
-} from '../utils/dashboardPanes';
+} from '@shared/utils/dashboardPanes';
 import { googleAccountColor } from '@shared/utils/googleAccounts';
 import { dueLabel, dueState, todoDoDate } from '../utils/todos';
 import { mailSenderName, formatMailDate } from '../utils/mail';

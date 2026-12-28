@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSessionModelPicker } from '@shared/utils/sessionModelChange';
+import { createSessionModelPicker } from './sessionModelChange';
 
 // The selection handlers as this app's session context builds them: refs for
 // the live session id and picker values, a session list, and the API calls.

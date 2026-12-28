@@ -3,7 +3,7 @@ import {
   finalizeRanOnLabel,
   parseFinalizeRunStartedMetadata,
 } from '../../../utils/finalizeTimeline';
-import { shortSha } from '../../../utils/prMessage';
+import { shortSha } from '@shared/utils/prMessage';
 import { relativeTime } from '../../../utils/time';
 
 function describeTriggerSource(source: any) {

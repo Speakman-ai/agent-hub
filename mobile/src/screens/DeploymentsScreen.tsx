@@ -40,7 +40,7 @@ import {
   recipientStatusLabel,
   recipientTypeLabel,
   summarizeRecipientCounts,
-} from '../utils/deployRecipients';
+} from '@shared/utils/deployRecipients';
 import {
   applyReleaseNotificationEvent,
   deploymentEventFromSnapshot,

@@ -106,6 +106,24 @@ export function assertSafeTestDataDir(
 }
 
 /**
+ * Start a test's fresh database from the prebuilt one that
+ * `test/global-setup.ts` makes once per run. Building the schema takes several
+ * hundred statements, and suites that open a database per test repeated all of
+ * them. `initDb` still runs in full on the copy. Does nothing outside a test
+ * run or when the directory already has a database (legacy-schema tests).
+ */
+export function seedTestDbFromTemplate(
+  dbPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const template = env.AGENT_HUB_TEST_DB_TEMPLATE;
+  if (!template || !isTestContext(env) || !isScratchPath(dbPath)) return false;
+  if (fs.existsSync(dbPath) || !fs.existsSync(template)) return false;
+  fs.copyFileSync(template, dbPath);
+  return true;
+}
+
+/**
  * Fail-closed gate for destructive statements against an already-open
  * SQLite handle. Unlike `assertSafeTestDataDir` it does not require test
  * context — bulk table wipes have no legitimate non-scratch target from

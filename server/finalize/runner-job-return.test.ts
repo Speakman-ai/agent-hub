@@ -377,6 +377,8 @@ describe('a runner returns a claimed job before it started', () => {
       try {
         await fn((server.address() as { port: number }).port);
       } finally {
+        // The aborted fetch leaves a keep-alive socket that close() would wait out.
+        server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     };

@@ -961,6 +961,8 @@ export interface ChatHandlerDeps {
     options?: { allowFinalizeAutoStart?: boolean },
   ) => Promise<void>;
   tryAutonomousDispatch: () => void;
+  /** Pause before a Claude worktree turn's auto-commit, for the CLI's last writes. Default 1200. */
+  worktreeSettleMs?: number;
   /** A desktop-run turn ended; epic workers on a machine act on how. */
   // Each worker hook gets what started the turn: Finalize and review turns
   // neither take nor free a worker's machine slot.
@@ -3065,6 +3067,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     renderDesign,
     autoCommitAndPR,
     tryAutonomousDispatch,
+    worktreeSettleMs = 1200,
     noteDesktopWorkerTurn,
     noteDesktopWorkerTurnStart,
     desktopWorkerTurnRefusal,
@@ -9728,7 +9731,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         ): Promise<void> => {
           const worktreeClaude = engine === 'claude-code' && effectiveCwd !== project.cwd;
           if (worktreeClaude) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 1200));
+            await new Promise<void>((resolve) => setTimeout(resolve, worktreeSettleMs));
           }
           // The cwd is the parent's worktree; committing from here would ship
           // the parent's work under the SideBar's session.

@@ -30,9 +30,10 @@ export type RunnerResourceProfileName =
 /**
  * The gated repo's GitHub visibility, detected from its `origin` remote (see
  * runner-repo-visibility.ts). `'unknown'` means detection failed, the remote is
- * not GitHub, or no token was available — we then keep the stricter default.
+ * not recognized, or no token was available — we then keep the stricter default.
+ * `'hub-hosted'` is a repo on this Hub's own git host, which GitHub never runs.
  */
-export type RepoVisibility = 'public' | 'private' | 'unknown';
+export type RepoVisibility = 'public' | 'private' | 'hub-hosted' | 'unknown';
 
 export interface RunnerResourceProfile {
   name: RunnerResourceProfileName;
@@ -93,6 +94,8 @@ function isProfileName(value: string): value is RunnerResourceProfileName {
  * Map a detected repo visibility to the GitHub-parity profile name:
  *   - public  -> ubuntu-public  (4 vCPU / 16 GB, exact GitHub parity)
  *   - private -> ubuntu-private (2 vCPU /  8 GB, exact GitHub parity)
+ *   - hub-hosted -> ubuntu-public: no GitHub run exists to disagree with, and
+ *     2 vCPU would leave half of each fleet machine idle
  *   - unknown -> the stricter default (ubuntu-private)
  *
  * Note the safe direction: an unknown visibility never picks the beefier tier,
@@ -102,7 +105,7 @@ function isProfileName(value: string): value is RunnerResourceProfileName {
 export function profileNameForVisibility(
   visibility: RepoVisibility | undefined,
 ): RunnerResourceProfileName {
-  if (visibility === 'public') return 'ubuntu-public';
+  if (visibility === 'public' || visibility === 'hub-hosted') return 'ubuntu-public';
   if (visibility === 'private') return 'ubuntu-private';
   return DEFAULT_RESOURCE_PROFILE_NAME;
 }

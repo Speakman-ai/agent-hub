@@ -765,14 +765,19 @@ async function runJobInstance(
     // (public -> ubuntu-public, private -> ubuntu-private) so public repos get
     // exact parity without manual config. Skip the probe entirely when an
     // operator already pinned a valid profile — the override wins regardless,
-    // so the gh call would be wasted. Detection failures resolve to 'unknown',
+    // so the gh call would be wasted. A Hub-hosted repo has no GitHub run to
+    // match and gets the larger tier. Detection failures resolve to 'unknown',
     // which keeps the stricter default tier (the safe direction).
     // Resource caps (visibility -> GitHub-parity tier) apply only to CONTAINER
     // jobs — a native macOS job is not a Docker container, so skip the probe.
     let visibility: RepoVisibility | undefined;
     if (isContainerRunsOn(instance.runsOn) && !hasExplicitResourceProfile()) {
       const visibilityStartedAt = now();
-      visibility = await detectRepoVisibility({ worktreePath, env: process.env });
+      visibility = await detectRepoVisibility({
+        worktreePath,
+        projectId: opts.projectId ?? undefined,
+        env: process.env,
+      });
       startupTimings.repo_visibility = now() - visibilityStartedAt;
     }
     try {

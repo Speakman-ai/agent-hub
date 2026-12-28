@@ -54,7 +54,7 @@ import { Alert } from 'react-native';
 import { mergeProjectFields } from '../utils/projectRecord';
 import { api } from '../utils/api';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { extractSubmittedAskIds } from '../utils/askAnswers';
+import { extractSubmittedAskIds } from '@shared/utils/askAnswers';
 import { loadOrgs, migrateFromLegacy, getOrgs, getActiveOrg } from '../utils/orgs';
 import { createOrgDataGeneration, shouldLoadOrgData } from '../utils/orgDataLoad';
 import { applyPreviewEvent } from '../utils/previewEvents';

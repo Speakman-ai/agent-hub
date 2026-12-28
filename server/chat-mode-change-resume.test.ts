@@ -149,6 +149,7 @@ function handler(beginLocalTurnSnapshot?: ChatHandlerDeps['beginLocalTurnSnapsho
     drainQueue: vi.fn(),
     autoCommitAndPR: vi.fn(async () => undefined),
     tryAutonomousDispatch: vi.fn(),
+    worktreeSettleMs: 0,
   };
   return { activeProcesses, handleChat: createChatHandler(deps).handleChat };
 }
