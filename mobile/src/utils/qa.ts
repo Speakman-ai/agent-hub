@@ -7,6 +7,7 @@
  */
 import { isEpicDone } from '@shared/utils/epicPicker';
 import { qaPlanManagedReason, type QaPlanKind } from '@shared/utils/qaPlanKind';
+import { qaScreenSizeOf, type QaScreenSize } from '@shared/utils/qaScreenSize';
 import { colors } from '../theme/colors';
 import { parseDate } from './time';
 
@@ -107,6 +108,8 @@ export interface QaCase {
   version: number;
   /** What a drafted Finalize case proves; null on other cases. */
   covers?: string | null;
+  /** Absent from a Hub that does not store it, which tests everything at the default. */
+  screenSize?: QaScreenSize;
   latestVerdict?: {
     verdict: QaVerdict;
     caseVersion: number;
@@ -370,6 +373,8 @@ export interface QaCaseDraft {
   title: string;
   steps: string;
   expected: string;
+  /** Left out: the default size. */
+  screenSize?: QaScreenSize;
 }
 
 /**
@@ -390,6 +395,11 @@ export function caseEditPatch(
       patch[field] = value;
       expectedBase[field] = base[field];
     }
+  }
+  const [screen, baseScreen] = [qaScreenSizeOf(values.screenSize), qaScreenSizeOf(base.screenSize)];
+  if (screen !== baseScreen) {
+    patch.screenSize = screen;
+    expectedBase.screenSize = baseScreen;
   }
   return Object.keys(patch).length > 0 ? { patch, expectedBase } : null;
 }

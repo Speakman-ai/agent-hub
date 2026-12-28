@@ -9,7 +9,17 @@ describe('parseQaCasesAnswer', () => {
   it('reads cases, joining steps given as a list', () => {
     expect(parseQaCasesAnswer(block({ cases: [{ ...c, steps: ['1. a', '2. b'] }] }))).toEqual({
       kind: 'cases',
-      cases: [{ ...c, steps: '1. a\n2. b' }],
+      cases: [{ ...c, steps: '1. a\n2. b', screenSize: 'desktop' }],
+    });
+  });
+
+  it('reads the screen size of a case, and names the sizes when it is unknown', () => {
+    expect(parseQaCasesAnswer(block({ cases: [{ ...c, screenSize: 'tablet' }] }))).toMatchObject({
+      cases: [{ screenSize: 'tablet' }],
+    });
+    expect(parseQaCasesAnswer(block({ cases: [c, { ...c, screenSize: 'watch' }] }))).toEqual({
+      kind: 'invalid',
+      problem: 'case 2 has an unknown screenSize; use desktop, tablet, phone, or leave it out',
     });
   });
 

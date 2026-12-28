@@ -48,6 +48,12 @@ import { useQaRunVideos } from './QaRunVideo';
 import { QA_VERDICT_TONE } from '@shared/utils/qaRunVideo';
 import FeatureMapPicker from './FeatureMapPicker';
 import { QA_FINALIZE_TARGET_LABEL, qaPlanManagedReason } from '@shared/utils/qaPlanKind';
+import {
+  qaCaseScreenLabel,
+  qaScreenSizeLabel,
+  qaScreenSizeOf,
+  QA_SCREEN_SIZES,
+} from '@shared/utils/qaScreenSize';
 import { featureToQaCase, type FeatureEntry } from '@shared/utils/featureMap';
 
 export interface QaLinkHandlers {
@@ -188,6 +194,27 @@ function CaseForm({
         editable={!busy}
         onChangeText={(v) => set('expected', v)}
       />
+      <Text style={styles.muted}>Screen</Text>
+      <View style={styles.row} accessibilityRole="radiogroup" accessibilityLabel="Screen">
+        {QA_SCREEN_SIZES.map((size) => {
+          const selected = qaScreenSizeOf(values.screenSize) === size;
+          return (
+            <TouchableOpacity
+              key={size}
+              testID={`qa-case-screen-${size}`}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: selected, disabled: busy }}
+              disabled={busy}
+              onPress={() => setValues((cur) => ({ ...cur, screenSize: size }))}
+              style={[styles.button, selected && styles.buttonPrimary]}
+            >
+              <Text style={[styles.buttonText, selected && styles.buttonTextStrong]}>
+                {qaScreenSizeLabel(size)}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
       <View style={styles.row}>
         <Button
           label={submitLabel}
@@ -311,6 +338,12 @@ function CaseRow({
         <Text style={styles.muted}>Expected: </Text>
         {qaCase.expected || 'None given'}
       </Text>
+      {qaCaseScreenLabel(qaCase.screenSize) ? (
+        <Text style={styles.caseExpected} testID="qa-case-screen">
+          <Text style={styles.muted}>Screen: </Text>
+          {qaCaseScreenLabel(qaCase.screenSize)}
+        </Text>
+      ) : null}
       {qaCase.covers ? (
         <Text style={styles.caseExpected} testID="qa-case-covers">
           <Text style={styles.muted}>Covers: </Text>
@@ -1058,7 +1091,12 @@ export default function QaPlanDetailView({
             editingId === c.id ? (
               <CaseForm
                 key={c.id}
-                initial={{ title: c.title, steps: c.steps, expected: c.expected }}
+                initial={{
+                  title: c.title,
+                  steps: c.steps,
+                  expected: c.expected,
+                  screenSize: qaScreenSizeOf(c.screenSize),
+                }}
                 submitLabel="Save"
                 busy={busy}
                 onSubmit={(values, base) => editCase(c, values, base)}

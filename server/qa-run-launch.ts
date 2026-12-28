@@ -181,6 +181,7 @@ export async function launchQaRun(
   const started = startQaRun(plan.id, {
     scope: opts.scope,
     caseIds: opts.caseIds,
+    firstCaseIds: opts.firstCaseIds,
     startedBy: opts.startedBy,
   });
   if (opts.environmentId !== undefined && routing.tool === 'environment') {
@@ -192,16 +193,15 @@ export async function launchQaRun(
   inFlightLaunches.add(run.id);
   try {
     opts.onRunCreated?.(run);
-    const inScope = new Set(qaRunCaseIds(run));
-    const first = new Set(opts.firstCaseIds ?? []);
-    const cases = s.listQaCasesByPlan.all(plan.id).filter((c) => inScope.has(c.id));
+    const byId = new Map(s.listQaCasesByPlan.all(plan.id).map((c) => [c.id, c]));
+    const cases = qaRunCaseIds(run).flatMap((id) => byId.get(id) ?? []);
     // In the same step as the seed, which gives the agent the usernames.
     if (routing.tool === 'environment') startQaRunCredentials(run.id, project.id);
     const seed = buildQaRunSeed({
       project,
       plan: started.plan,
       run,
-      cases: [...cases.filter((c) => first.has(c.id)), ...cases.filter((c) => !first.has(c.id))],
+      cases,
       routing,
       environments: listQaEnvironments(
         project.id,

@@ -23,6 +23,7 @@
  * when it launches the run (`launchQaRun`'s `environmentId`), and the seed
  * then ignores the plan's own target URL.
  */
+import { qaCaseScreenLabel } from '../shared/utils/qaScreenSize.js';
 import { isLoopbackHost } from './loopback-host.js';
 import { buildQaEnvironmentsBlock, type QaEnvironmentView } from './qa-environments.js';
 import { matchPreviewProxyPath } from './preview-auth.js';
@@ -212,11 +213,27 @@ export function resolveQaTarget(targetUrl: string, ctx: QaTargetContext): QaTarg
   );
 }
 
-function caseBlock(c: Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected'>, n: number): string {
+type SeedCase = Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected'> &
+  Partial<Pick<QaCaseRow, 'screen_size'>>;
+
+/** Only when a case needs it, so other runs read as before. */
+function screenRule(cases: readonly SeedCase[]): string[] {
+  if (!cases.some((c) => qaCaseScreenLabel(c.screen_size))) return [];
+  return [
+    '### Screen sizes',
+    '',
+    "Some cases name a screen. The host sets it: every `browser` or `preview` step runs at the size of the first case that has no result yet, and cases without a screen run at the browser's own size. On tablet and phone screens a click is a finger touch. So finish and post each case before you start the next, in the order above. A result for a case tested out of turn at another size is refused (`409`, code `wrong_screen_size`). When the size changes, the open page is loaded again.",
+    '',
+  ];
+}
+
+function caseBlock(c: SeedCase, n: number): string {
+  const screen = qaCaseScreenLabel(c.screen_size);
   return [
     `#### ${n}. ${c.title}`,
     '',
     `- **Case id:** \`${c.id}\``,
+    ...(screen ? [`- **Screen:** ${screen}`] : []),
     `- **Steps:**`,
     '',
     c.steps.trim() || '_No steps written. Work them out from the title and say so in notes._',
@@ -236,7 +253,7 @@ export interface QaRunSeedArgs {
   plan: Pick<QaPlanRow, 'id' | 'title' | 'goal' | 'target_url'>;
   run: Pick<QaRunRow, 'id' | 'iteration' | 'scope'>;
   /** In-scope cases, in run order. */
-  cases: Array<Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected'>>;
+  cases: SeedCase[];
   routing: QaRunRouting;
   /** The QA environments whose accounts this run may use (server notes + test accounts). */
   environments?: readonly QaEnvironmentView[];
@@ -290,6 +307,7 @@ function buildEnvironmentRunSeed(args: QaRunSeedArgs, headSha: string): string {
       .map((c, i) => [caseBlock(c, i + 1), args.caseNotes?.get(c.id)].filter(Boolean).join('\n'))
       .join('\n\n'),
     '',
+    ...screenRule(cases),
     ...(envBlock ? [envBlock, ''] : []),
     '### Signing in',
     '',
@@ -336,6 +354,7 @@ export function buildQaRunSeed(args: QaRunSeedArgs): string {
     '',
     cases.map((c, i) => caseBlock(c, i + 1)).join('\n\n'),
     '',
+    ...screenRule(cases),
     ...(envBlock ? [envBlock, ''] : []),
     ...(args.note?.trim() ? [args.note.trim(), ''] : []),
     '### What to do',

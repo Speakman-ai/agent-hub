@@ -40,6 +40,13 @@ import { QA_VERDICT_TONE } from '@shared/utils/qaRunVideo';
 import { useQaRunVideos } from './QaRunVideo';
 import QaRunResults, { orderRunResults } from './QaRunResults';
 import QaFeatureMapPicker from './QaFeatureMapPicker';
+import {
+  DEFAULT_QA_SCREEN_SIZE,
+  QA_SCREEN_SIZES,
+  qaCaseScreenLabel,
+  qaScreenSizeLabel,
+  qaScreenSizeOf,
+} from '@shared/utils/qaScreenSize';
 import type { FeatureQaCaseDraft } from '@shared/utils/featureMap';
 
 type LatestVerdict = QaCaseWire['latestVerdict'];
@@ -230,14 +237,15 @@ export function applyCaseFieldEdit(
  * `caseEditExpectedBase`) and is the only judge of a conflict.
  */
 export function planCaseSave(edits: CaseFieldEdits): QaCaseInput | null {
-  const patch: QaCaseInput = {};
+  const patch: Partial<Record<CaseField, string>> = {};
   for (const field of Object.keys(edits) as CaseField[]) {
     const edit = edits[field];
     if (!edit) continue;
     const value = field === 'title' ? edit.value.trim() : edit.value;
     if (value !== edit.base) patch[field] = value;
   }
-  return Object.keys(patch).length > 0 ? patch : null;
+  // A select is the only way to change `screenSize`, so it is one of the sizes.
+  return Object.keys(patch).length > 0 ? (patch as QaCaseInput) : null;
 }
 
 /**
@@ -276,17 +284,22 @@ export function editConflictCase(err: unknown): CaseDraft | null {
   ) {
     return null;
   }
-  return { title: c.title, steps: c.steps, expected: c.expected };
+  return {
+    title: c.title,
+    steps: c.steps,
+    expected: c.expected,
+    screenSize: qaScreenSizeOf(c.screenSize),
+  };
 }
 
 /** The base text of each field in `patch`, sent as the server-side precondition. */
 export function caseEditExpectedBase(edits: CaseFieldEdits, patch: QaCaseInput): QaCaseInput {
-  const base: QaCaseInput = {};
+  const base: Partial<Record<CaseField, string>> = {};
   for (const field of Object.keys(patch) as CaseField[]) {
     const edit = edits[field];
     if (edit) base[field] = edit.base;
   }
-  return base;
+  return base as QaCaseInput;
 }
 
 const fieldClass =
@@ -314,11 +327,12 @@ function CaseForm({
   // form, so anything typed meanwhile would be lost; a refused one is rebased
   // from exactly what was sent.
   const [submitting, setSubmitting] = useState(false);
-  const values: CaseDraft = { ...initial };
+  const shown: Record<CaseField, string> = { ...initial };
   for (const field of Object.keys(edits) as CaseField[]) {
     const edit = edits[field];
-    if (edit) values[field] = edit.value;
+    if (edit) shown[field] = edit.value;
   }
+  const values: CaseDraft = { ...shown, screenSize: qaScreenSizeOf(shown.screenSize) };
   const edit = (field: CaseField, value: string) =>
     setEdits((e) => applyCaseFieldEdit(e, field, value, values));
   return (
@@ -370,6 +384,21 @@ function CaseForm({
           value={values.expected}
           onChange={(e) => edit('expected', e.target.value)}
         />
+        <label className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+          Screen
+          <select
+            data-testid="qa-case-form-screen"
+            className="rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-gray-100 focus:border-blue-500 focus:outline-none"
+            value={values.screenSize}
+            onChange={(e) => edit('screenSize', e.target.value)}
+          >
+            {QA_SCREEN_SIZES.map((size) => (
+              <option key={size} value={size}>
+                {qaScreenSizeLabel(size)}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="flex gap-2">
           <button
             type="submit"
@@ -552,7 +581,7 @@ function CaseTable({
     <div className="rounded-lg border border-gray-800 p-3">
       <CaseForm
         testId="qa-case-add-form"
-        initial={{ title: '', steps: '', expected: '' }}
+        initial={{ title: '', steps: '', expected: '', screenSize: DEFAULT_QA_SCREEN_SIZE }}
         submitLabel="Add case"
         busy={busy}
         onSubmit={async (_edits, values) => {
@@ -607,7 +636,12 @@ function CaseTable({
                   <td colSpan={editable ? 4 : 3} className="px-3 py-2">
                     <CaseForm
                       testId="qa-case-edit-form"
-                      initial={{ title: c.title, steps: c.steps, expected: c.expected }}
+                      initial={{
+                        title: c.title,
+                        steps: c.steps,
+                        expected: c.expected,
+                        screenSize: qaScreenSizeOf(c.screenSize),
+                      }}
                       submitLabel="Save"
                       busy={busy}
                       onSubmit={async (edits) => {
@@ -638,6 +672,11 @@ function CaseTable({
                     {c.steps && (
                       <div className="mt-0.5 whitespace-pre-wrap text-xs text-gray-500">
                         {c.steps}
+                      </div>
+                    )}
+                    {qaCaseScreenLabel(c.screenSize) && (
+                      <div data-testid="qa-case-screen" className="mt-1 text-xs text-gray-400">
+                        Screen: {qaCaseScreenLabel(c.screenSize)}
                       </div>
                     )}
                     {c.covers && (

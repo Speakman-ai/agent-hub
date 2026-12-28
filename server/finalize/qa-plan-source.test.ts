@@ -173,7 +173,12 @@ function cardPlan(
     'person',
   );
   for (let i = 1; i <= cases; i++) {
-    addQaCase(id, { title: `Human ${i}`, steps: '1. Go', expected: 'Ok' });
+    addQaCase(id, {
+      title: `Human ${i}`,
+      steps: '1. Go',
+      expected: 'Ok',
+      ...(i === 2 && { screenSize: 'tablet' }),
+    });
   }
   if (cases > 0) approveQaPlan(id, approvedBy, { byServer });
   return id;
@@ -210,6 +215,18 @@ beforeEach(() => {
 afterEach(() => initDb(orgA));
 
 describe('drafting', () => {
+  it('keeps the screen size the agent chose, and tells it when to choose one', async () => {
+    let seed = '';
+    agentTurn = (id, content) => {
+      seed = content;
+      reply(id, answer({ cases: [qaCase(1), { ...qaCase(2), screenSize: 'tablet' }] }));
+    };
+    const out = await prepareFinalizeQaPlan(deps, request());
+    if (out.kind !== 'plan') throw new Error(JSON.stringify(out));
+    expect(out.cases.map((c) => c.screen_size)).toEqual(['desktop', 'tablet']);
+    expect(seed).toContain('only when the behavior belongs to such a device');
+  });
+
   it('returns an approved finalize plan and archives the hidden session', async () => {
     const req = request();
     const out = await prepareFinalizeQaPlan(deps, req);
@@ -419,6 +436,7 @@ describe("copying the card's approved plan", () => {
     if (out.kind !== 'plan') return;
     expect(out.plan.id).not.toBe(newer);
     expect(out.cases.map((c) => c.title)).toEqual(['Human 1', 'Human 2', 'Human 3']);
+    expect(out.cases.map((c) => c.screen_size)).toEqual(['desktop', 'tablet', 'desktop']);
     expect(getStmts().getQaPlan.get(newer)).toEqual(before);
     expect(getStmts().listQaCasesByPlan.all(newer)).toHaveLength(4);
     expect(handleChat).not.toHaveBeenCalled();

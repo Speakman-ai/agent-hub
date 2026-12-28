@@ -31,10 +31,12 @@
  * edited, which also clears plan approval. `feature_id` is the feature-map
  * entry a release-sweep case checks; NULL on cases people wrote. `covers` names
  * the acceptance criterion or changed behavior a drafted Finalize case proves.
+ * `screen_size` is the screen the host gives the browser for the case, one of
+ * QA_SCREEN_SIZES; read it with `qaScreenSizeOf`.
  *
  * qa_runs: one row per execution. `iteration` is 1-based and unique per plan.
- * `case_ids` is the JSON array of case ids in scope, fixed when the run is
- * queued; NULL on rows from before scope was recorded. `preview_session_id`
+ * `case_ids` is the JSON array of case ids in scope, in the order they are
+ * tested, fixed when the run is queued; NULL on rows from before scope was recorded. `preview_session_id`
  * is the session whose preview the run drives when the target is a Hub
  * session preview (or a loopback port one serves). `finalize_environment_id`
  * and `head_sha` are set together when the run drives a Finalize QA environment
@@ -220,6 +222,7 @@ export const QA_SCHEMA = `
     version    INTEGER NOT NULL DEFAULT 1,
     feature_id TEXT,
     covers     TEXT,
+    screen_size TEXT NOT NULL DEFAULT 'desktop',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );

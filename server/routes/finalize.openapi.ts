@@ -17,6 +17,7 @@ import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
 import { QA_VERDICTS } from '../qa-schema.js';
 import { FINALIZE_QA_CASE_RESULTS } from '../../shared/utils/finalizeQa.js';
+import { QA_SCREEN_SIZES } from '../../shared/utils/qaScreenSize.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
 
 const FINALIZE_RUN_STATUSES = [
@@ -300,6 +301,7 @@ const FinalizeQaProgressComponent = registerComponent(
           title: z.string(),
           steps: z.string(),
           expected: z.string(),
+          screenSize: z.enum(QA_SCREEN_SIZES),
           attempts: z.array(
             z.object({ qaRunId: z.string(), verdict: z.enum(QA_VERDICTS).nullable() }),
           ),
@@ -480,6 +482,7 @@ const FinalizeQaReportResponseSchema = registerComponent(
             title: z.string(),
             steps: z.string(),
             expected: z.string(),
+            screenSize: z.enum(QA_SCREEN_SIZES),
             result: z.enum(FINALIZE_QA_CASE_RESULTS).openapi({
               description:
                 'What the case came to. A failure counts (`failed`) only after a second attempt failed too; `flaky` passed the second time. `withdrawn` and `upheld` are findings the session agent disputed.',

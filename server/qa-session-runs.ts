@@ -32,7 +32,7 @@ import {
   githubMergedAtForSession,
   reconcileGithubMergesForBranch,
 } from './github-pr-merges.js';
-import { findProjectQaAgent } from './qa-authoring.js';
+import { findProjectQaAgent, QA_SCREEN_GUIDE } from './qa-authoring.js';
 import {
   buildQaEnvironmentsBlock,
   getDefaultQaEnvironment,
@@ -342,7 +342,7 @@ export function buildQaSessionAuthoringSeed(args: {
     '',
     '### What to do',
     '',
-    `1. Add cases with \`qa.sh case add ${plan.id}\` in run order. Cover the behavior a user can see change after this work, plus one check that the surrounding feature still works. One behavior per case, numbered steps, an observable expected result. When a step logs in, name the test account by its label from Environments.`,
+    `1. Add cases with \`qa.sh case add ${plan.id}\` in run order. Cover the behavior a user can see change after this work, plus one check that the surrounding feature still works. One behavior per case, numbered steps, an observable expected result. When a step logs in, name the test account by its label from Environments. ${QA_SCREEN_GUIDE}`,
     '2. Skip anything a browser cannot observe on the target (internal refactors, tests, docs). If nothing user-visible changed, add one smoke case for the area the session touched.',
     '3. End your turn with one line listing the cases. When your turn ends the server approves the plan and runs it; do not approve it or start a run yourself.',
     '',

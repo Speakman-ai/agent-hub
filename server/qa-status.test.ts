@@ -9,6 +9,7 @@ import {
   approveQaPlan,
   cancelQaRun,
   completeQaRunIfCovered,
+  currentQaRunCase,
   editQaCase,
   finishQaRun,
   markQaRunRunning,
@@ -392,6 +393,36 @@ describe('plan status helpers', () => {
 });
 
 describe('case changes invalidate sign-off evidence', () => {
+  it('starts with the cases asked for first, and moves on as results arrive', () => {
+    const { planId, caseIds } = makePlan(3);
+    approveQaPlan(planId, 'u1');
+    const { run } = startQaRun(planId, { firstCaseIds: [caseIds[2]!] });
+    const order = [caseIds[2], caseIds[0], caseIds[1]];
+    expect(JSON.parse(run.case_ids!)).toEqual(order);
+    markQaRunRunning(run.id);
+    for (const id of order) {
+      expect(currentQaRunCase(run)?.id).toBe(id);
+      record(run.id, id!, 'pass');
+    }
+    expect(currentQaRunCase(run)).toBeUndefined();
+  });
+
+  it('refuses a verdict for a case that was tested at another size', () => {
+    const { planId, caseIds } = makePlan(4);
+    const [first, tablet, second, third] = caseIds as [string, string, string, string];
+    editQaCase(tablet, { screenSize: 'tablet' });
+    approveQaPlan(planId, 'u1');
+    const run = begin(planId);
+    expectQaError(() => record(run.id, tablet, 'pass'), 'wrong_screen_size', 409);
+    // Out of turn at the same size, blocked, and judging again are all fine.
+    record(run.id, second, 'pass');
+    record(run.id, first, 'pass');
+    expectQaError(() => record(run.id, third, 'fail'), 'wrong_screen_size', 409);
+    record(run.id, second, 'fail');
+    record(run.id, third, 'blocked');
+    record(run.id, tablet, 'pass');
+  });
+
   it('stamps each result with the tested case version', () => {
     const { planId, caseIds } = makePlan(1);
     approveQaPlan(planId, 'u1');

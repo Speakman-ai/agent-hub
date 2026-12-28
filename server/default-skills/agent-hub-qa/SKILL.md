@@ -12,7 +12,7 @@ description: >-
   Playwright specs) or on third-party test managers (TestRail, Zephyr,
   Xray).
 category: platform
-version: 1.3.0
+version: 1.4.0
 keep-coding-instructions: true
 ---
 
@@ -47,8 +47,9 @@ qa.sh plan update <planId> [--title T] [--goal G] [--target-url U]
                   [--epic-id ID|--no-epic] [--card-id ID|--no-card]
                   [--auto-rerun on|off] [--max-iterations N]
 
-qa.sh case add <planId> --title T [--steps S] [--expected E]
+qa.sh case add <planId> --title T [--steps S] [--expected E] [--screen desktop|tablet|phone]
 qa.sh case update <planId> <caseId> [--title T] [--steps S] [--expected E]
+                  [--screen desktop|tablet|phone]
 qa.sh case delete <planId> <caseId>
 qa.sh case reorder <planId> <caseId> <caseId> ...   # every case id, new order
 
@@ -89,6 +90,10 @@ describes and do not call `qa.sh`; the server creates and approves the plan.
    - **Title**: what is being checked ("Signed-in user can rename a project").
    - **Steps**: numbered, concrete, reproducible by someone who never saw this chat.
    - **Expected**: something observable on screen, not "works correctly".
+   - **Screen**: leave it out for desktop, the default. Use `tablet` (744x1133) or
+     `phone` (390x844), both portrait with touch, only when the behavior belongs to
+     such a device: an app or page made for it, or its mobile layout. One plan can mix
+     sizes. The host sets the size, so do not write resizing into the steps.
 3. Add them with `qa.sh case add`, in run order (or `case reorder` after).
 4. Refine with the user. Apply their edits with `case update` / `case delete`.
 5. Stop at "ready for approval" and ask the human to press **Approve** on the
@@ -135,6 +140,11 @@ tool to drive the target with. The server has already marked the run
    if it reports the environment gone.
 5. For each case in scope, in order: follow the steps, take **at least one**
    screenshot, upload it, and post the result (below) before moving on.
+   The host gives the browser the screen of the first case that has no result yet, on
+   both tools, and each step's output names it when it is not desktop. On tablet and
+   phone a click is a touch. When the size changes the open page is loaded again. A
+   result for a case tested before its turn at another size is refused (`409`, code
+   `wrong_screen_size`): post the current case first, then test that one.
 6. The server finishes the run, derives `passed` / `failed`, and posts a
    verdict summary (counts, finding card links, screenshot names) into this
    session as soon as every in-scope case has a result. Call

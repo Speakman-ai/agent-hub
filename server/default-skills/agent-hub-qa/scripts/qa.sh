@@ -8,8 +8,9 @@
 #   plan update <planId> [--title T] [--goal G] [--target-url U]
 #                        [--epic-id ID|--no-epic] [--card-id ID|--no-card]
 #                        [--auto-rerun on|off] [--max-iterations N]
-#   case add <planId> --title T [--steps S] [--expected E]
+#   case add <planId> --title T [--steps S] [--expected E] [--screen desktop|tablet|phone]
 #   case update <planId> <caseId> [--title T] [--steps S] [--expected E]
+#                        [--screen desktop|tablet|phone]
 #   case delete <planId> <caseId>
 #   case reorder <planId> <caseId> [<caseId> ...]   (every case id, new order)
 #   run get <planId> <runId>
@@ -39,7 +40,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/../../agent-hub/scripts/ah-api.sh"
 
 usage() {
-  sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -176,7 +177,7 @@ cmd_plan() {
   esac
 }
 
-# Parses --title/--steps/--expected into the body builder.
+# Parses --title/--steps/--expected/--screen into the body builder.
 case_fields() {
   while [[ $# -gt 0 ]]; do
     need_value "$@"
@@ -184,6 +185,10 @@ case_fields() {
       --title) set_str title "$2" ;;
       --steps) set_text steps "$2" ;;
       --expected) set_text expected "$2" ;;
+      --screen)
+        [[ "$2" =~ ^(desktop|tablet|phone)$ ]] || die "--screen must be desktop, tablet, or phone"
+        set_str screenSize "$2"
+        ;;
       *) die "case: unknown option $1" ;;
     esac
     shift 2

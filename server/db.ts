@@ -5105,6 +5105,7 @@ function initDb(dataDir: string): void {
        CHECK (kind IN (${QA_PLAN_KINDS.map((k) => `'${k}'`).join(', ')}))`,
     'ALTER TABLE qa_cases ADD COLUMN feature_id TEXT',
     'ALTER TABLE qa_cases ADD COLUMN covers TEXT',
+    "ALTER TABLE qa_cases ADD COLUMN screen_size TEXT NOT NULL DEFAULT 'desktop'",
   ]) {
     try {
       db.exec(ddl);
@@ -5631,6 +5632,7 @@ function initDb(dataDir: string): void {
       `INSERT INTO qa_cases (id, plan_id, position, title, steps, expected)
        VALUES (?, ?, ?, ?, ?, ?)`,
     ),
+    setQaCaseScreenSize: db.prepare('UPDATE qa_cases SET screen_size = ? WHERE id = ?'),
     getQaCase: db.prepare('SELECT * FROM qa_cases WHERE id = ?'),
     listQaCasesByPlan: db.prepare(
       'SELECT * FROM qa_cases WHERE plan_id = ? ORDER BY position ASC, id ASC',
@@ -5642,7 +5644,7 @@ function initDb(dataDir: string): void {
     deleteQaCase: db.prepare('DELETE FROM qa_cases WHERE id = ?'),
     setQaCasePosition: db.prepare('UPDATE qa_cases SET position = ? WHERE id = ?'),
     updateQaCase: db.prepare(
-      `UPDATE qa_cases SET title = ?, steps = ?, expected = ?, version = version + 1,
+      `UPDATE qa_cases SET title = ?, steps = ?, expected = ?, screen_size = ?, version = version + 1,
          updated_at = datetime('now')
        WHERE id = ?`,
     ),

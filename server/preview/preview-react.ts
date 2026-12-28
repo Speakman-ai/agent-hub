@@ -28,6 +28,8 @@
 import type { BrowserSessionOptions } from '../browser.js';
 import {
   closeBrowserSession,
+  getBrowserSession,
+  setBrowserSessionScreen,
   DEFAULT_TIMEOUT_MS,
   incrementBrowserToolOpEntered,
   notifyBrowserToolOpEnded,
@@ -49,6 +51,7 @@ import {
   getOrCreateBrowserSessionForChat,
   pageSnapshotObservationLines,
   installPersistentDocumentNavigationGuard,
+  screenObservationLines,
   shrinkBrowserToolResultForMarkdown,
   surfaceObservationLines,
   BROWSER_ACTIVITY_SCREENSHOT_WS_MAX_CHARS,
@@ -519,12 +522,18 @@ export async function runPreviewReActStep(
   // ops (start/state/logs) run without touching the counter. Pair entry/exit
   // in a finally so a thrown drive op still decrements (routing/input recover).
   if (!PREVIEW_DRIVE_OPS.has(opRaw)) {
-    return runPreviewReActStepInner(chatSessionId, input, deps);
+    return runPreviewReActStepInner(chatSessionId, input, deps, { screenChanged: false });
   }
   const previewRegistryId = previewBrowserSessionId(chatSessionId);
   incrementBrowserToolOpEntered(previewRegistryId);
   try {
-    return await runPreviewReActStepInner(chatSessionId, input, deps);
+    const step = { screenChanged: false };
+    const done = await runPreviewReActStepInner(chatSessionId, input, deps, step);
+    const screen = screenObservationLines(
+      getBrowserSession(previewRegistryId) ?? null,
+      step.screenChanged,
+    );
+    return screen.length ? { ...done, markdown: [done.markdown, ...screen].join('\n') } : done;
   } finally {
     notifyBrowserToolOpEnded(previewRegistryId);
   }
@@ -534,6 +543,8 @@ async function runPreviewReActStepInner(
   chatSessionId: string,
   input: PreviewReActActionInput,
   deps: PreviewReActDeps,
+  /** Set when this step gave the browser another screen size. */
+  step: { screenChanged: boolean },
 ): Promise<BrowserReActStepOutcome> {
   const opRaw = typeof input.op === 'string' ? input.op.trim().toLowerCase() : '';
   if (!opRaw || !PREVIEW_REACT_OP_SET.has(opRaw)) {
@@ -804,6 +815,20 @@ async function runPreviewReActStepInner(
     );
   }
   const host = session;
+  if (deps.launchOpts?.screen !== undefined) {
+    try {
+      step.screenChanged = await setBrowserSessionScreen(session, deps.launchOpts.screen);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return outcome(
+        `## Preview tool error\nThe screen size of this QA case could not be set: ${msg}`,
+        1,
+        'screen_failed',
+        'Screen size could not be set',
+        { errorLine: msg },
+      );
+    }
+  }
   const opTimeoutMs = deps.launchOpts?.timeoutMs ?? session.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   // Keep the idle reaper from tearing the preview down mid-drive.
@@ -819,6 +844,15 @@ async function runPreviewReActStepInner(
     session,
     origin,
   );
+
+  // Apps read the device once, while loading, so the open document has to go
+  // after a change. Leaving it first matters for `navigate` too: a route that
+  // differs only in its hash would keep it. Other steps open it again below.
+  let resumeRoute = '/';
+  if (step.screenChanged && isOnOrigin(currentPageUrl(host), origin)) {
+    resumeRoute = currentPageUrl(host)!.slice(origin.length) || '/';
+    await getActivePage(host).goto('about:blank');
+  }
 
   /** Navigate within the pinned session. With the persistent guard active we
    *  drive `page.goto` directly — `browserNavigate`'s per-goto interception
@@ -909,7 +943,7 @@ async function runPreviewReActStepInner(
   const followRoute = follow?.route ?? null;
   const onOrigin = isOnOrigin(currentPageUrl(host), origin);
   if (!onOrigin || (followRoute && !isOnRoute(currentPageUrl(host), origin, followRoute))) {
-    const nav = await guardEscape(await navigateOnPin(`${origin}${followRoute ?? '/'}`));
+    const nav = await guardEscape(await navigateOnPin(`${origin}${followRoute ?? resumeRoute}`));
     if (!nav.ok) {
       // Not acknowledged, so the next observe op retries the follow.
       return outcome(

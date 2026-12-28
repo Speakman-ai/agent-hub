@@ -16,8 +16,8 @@
  * How it records:
  * - A run can use two browsers, the public web one and the preview one. The one
  *   the agent drives is recorded, so there is one picture at a time.
- * - The recording is a list of parts. A new one starts when the page or browser
- *   changes, and every `partMs` or `partBytes`, which keeps files small and
+ * - The recording is a list of parts. A new one starts when the page, its screen
+ *   size or the browser changes, and every `partMs` or `partBytes`, which keeps files small and
  *   limits what a killed Hub loses.
  * - The encoder runs in a process of the Hub, not of the browser, and writes to
  *   a directory of ours (`setBrowserArtifactsDirResolver`), so what was recorded
@@ -32,6 +32,7 @@ import path from 'path';
 import {
   addBrowserCloseHook,
   addBrowserLaunchHook,
+  addBrowserScreenChangingHook,
   getBrowserSession,
   setBrowserArtifactsDirResolver,
   subscribeBrowserSessionPageChanged,
@@ -541,6 +542,13 @@ export function installQaRunVideo(options: QaRunVideoDeps): void {
       if (rec.active?.registryId === session.id) void finishPart(rec, rec.active);
       await withTimeout(Promise.all(rec.work), limits.closeMs, 'Completing the video');
     }),
+    // The encoder fits other sizes into the part's own, with bars or cut off.
+    addBrowserScreenChangingHook((id) =>
+      guarded('ending a screen size', () => {
+        const rec = recordings.get(chatSessionIdOfBrowserRegistryId(id));
+        if (rec?.active?.registryId === id) void finishPart(rec, rec.active);
+      }),
+    ),
     subscribeBrowserSessionPageChanged((id) =>
       guarded('following a page', () => startOn(getBrowserSession(id))),
     ),

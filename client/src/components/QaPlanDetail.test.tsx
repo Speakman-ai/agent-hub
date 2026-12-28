@@ -351,7 +351,12 @@ describe('case list helpers', () => {
   });
 
   it('applyCaseFieldEdit captures the base on the first keystroke of each field', () => {
-    const shown = { title: 'Login', steps: 'B', expected: 'Dashboard' };
+    const shown = {
+      title: 'Login',
+      steps: 'B',
+      expected: 'Dashboard',
+      screenSize: 'desktop' as const,
+    };
     let edits = applyCaseFieldEdit({}, 'steps', 'B1', shown);
     edits = applyCaseFieldEdit(edits, 'steps', 'A', { ...shown, steps: 'B1' });
     expect(edits).toEqual({ steps: { value: 'A', base: 'B' } });
@@ -370,7 +375,12 @@ describe('case list helpers', () => {
       steps: { value: 'Same', base: 'Same' },
     };
     expect(caseEditExpectedBase(edits, { title: 'Sign in' })).toEqual({ title: 'Login' });
-    const saved = { title: 'Agent title', steps: 'Agent', expected: 'x' };
+    const saved = {
+      title: 'Agent title',
+      steps: 'Agent',
+      expected: 'x',
+      screenSize: 'tablet' as const,
+    };
     // Only sent fields are rebased; a reverted field is dropped, not turned into an edit.
     expect(rebaseCaseFieldEdits(edits, saved, ['title'])).toEqual({
       title: { value: 'Sign in', base: 'Agent title' },
@@ -735,6 +745,32 @@ describe('QaPlanDetail authoring', () => {
         title: 'Pay',
         steps: '',
         expected: '',
+        screenSize: 'desktop',
+      }),
+    );
+    confirm.mockRestore();
+  });
+
+  it('shows the screen of a case that is not tested at desktop size, and edits it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderDetail(
+      detail({
+        approved: false,
+        cases: [qaCase('c1'), { ...qaCase('c2'), screenSize: 'tablet' }],
+      }),
+    );
+    const row = await screen.findByTestId('qa-case-row-c2');
+    expect(screen.getAllByTestId('qa-case-screen')).toEqual([
+      within(row).getByText('Screen: Tablet, portrait (744x1133)'),
+    ]);
+    fireEvent.click(within(row).getByTestId('qa-case-edit'));
+    expect(screen.getByTestId('qa-case-form-screen')).toHaveValue('tablet');
+    fireEvent.change(screen.getByTestId('qa-case-form-screen'), { target: { value: 'phone' } });
+    fireEvent.click(screen.getByTestId('qa-case-form-save'));
+    await waitFor(() =>
+      expect(mutations.updateQaCase).toHaveBeenCalledWith('proj', 'p1', 'c2', {
+        screenSize: 'phone',
+        expectedBase: { screenSize: 'tablet' },
       }),
     );
     confirm.mockRestore();

@@ -341,6 +341,7 @@ import {
   resolveSessionPreviewTarget,
   runEnvironmentPreviewStep,
 } from './qa-run-preview-target.js';
+import { qaRunScreen } from './qa-run-screen.js';
 import { qaStepGuard, type QaTypedLogin } from './qa-environments.js';
 import {
   claudeSidebarForkArgs,
@@ -8102,6 +8103,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           let boundedActions = actions.slice(0, maxAct);
           const browserAllowed = effectiveBrowserToolsEnabled(agent, project);
           const browserLaunchOpts = resolveBrowserSessionOptions(agent, project);
+          // Asked again for every step: posting a verdict moves a QA run to its next case.
+          const stepLaunchOpts = () => ({ ...browserLaunchOpts, screen: qaRunScreen(sessionId) });
           if (!browserAllowed) {
             const removed = boundedActions.filter((a) => a.tool === 'browser').length;
             if (removed > 0) {
@@ -8835,7 +8838,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         domain: browserInput.domain,
                         reason: browserInput.reason,
                       },
-                      withBrowserProfile(browserLaunchOpts, {
+                      withBrowserProfile(stepLaunchOpts(), {
                         ownerUserId: session!.owner_user_id ?? null,
                         agentId: agent.id,
                         projectId: project?.id ?? null,
@@ -8967,14 +8970,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                               previewTarget,
                               {
                                 verification: previewVerificationDeps(sessionId, agent.id),
-                                launchOpts: browserLaunchOpts,
+                                launchOpts: stepLaunchOpts(),
                                 typedLogins,
                               },
                             )
                           : await runPreviewReActStep(sessionId, previewInput, {
                               verification: previewVerificationDeps(sessionId, agent.id),
                               runtime: previewTarget.runtime,
-                              launchOpts: browserLaunchOpts,
+                              launchOpts: stepLaunchOpts(),
                               previewOwnerSessionId: previewTarget.ownerSessionId,
                               startPreview: async ({ route, reason }) =>
                                 previewTarget.borrowed

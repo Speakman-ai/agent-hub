@@ -26,6 +26,7 @@ const qaCase = (
     title: 'Add a card',
     steps: '1. Open /board\n2. Click Add',
     expected: 'The card is listed.',
+    screenSize: 'desktop',
     result: 'failed',
     reasonCode: null,
     dispute: null,
@@ -49,6 +50,13 @@ const body = (cases: FinalizeQaCaseReport[], testData: QaFixFindings['testData']
   });
 
 describe('composeQaFixBody', () => {
+  it('says at which screen a case failed when it was not the default', () => {
+    expect(body([qaCase({}, [{}, {}])])).not.toContain('Tested at');
+    expect(body([qaCase({ screenSize: 'tablet' }, [{}, {}])])).toContain(
+      'Tested at: Tablet, portrait (744x1133), with touch\nSteps:',
+    );
+  });
+
   it('gives each failing case in full, and blocked ones as information', () => {
     const text = body([
       qaCase({}, [{ actual: 'First look.' }, {}]),

@@ -39,6 +39,7 @@ import {
   type BrowserProfileBinding,
 } from './browser-profile-binding.js';
 import type { BrowserProfileKey } from './browser-profiles-store.js';
+import { applyBrowserScreen, type BrowserScreen } from './browser-screen.js';
 
 // Public defaults
 
@@ -99,6 +100,11 @@ export interface BrowserSessionOptions {
    * (see browser-egress-proxy.ts). For a browser whose app runs elsewhere.
    */
   hubGuard?: { allowedOrigin: () => string };
+  /**
+   * Device to emulate from this step on; null is the browser's own size. Unlike
+   * the other options it is applied before every step, not only at launch.
+   */
+  screen?: BrowserScreen | null;
 }
 
 /**
@@ -408,8 +414,9 @@ const pageChangedListeners = new Set<(id: string) => void>();
 
 /**
  * Observe a registered browser switching the page it shows. Sessions whose
- * page is fixed at launch never fire this; the script browser does whenever
- * the agent's script opens, navigates or closes a page.
+ * page is fixed at launch fire this only when the page's screen size changes;
+ * the script browser does whenever the agent's script opens, navigates or
+ * closes a page.
  */
 export function subscribeBrowserSessionPageChanged(listener: (id: string) => void): () => void {
   pageChangedListeners.add(listener);
@@ -427,6 +434,34 @@ export function notifyBrowserSessionPageChanged(id: string): void {
       console.warn(`[browser] page-changed listener failed: ${String(err)}`);
     }
   }
+}
+
+const screenChangingHooks = new Set<(id: string) => void>();
+
+/**
+ * Run `hook` right before a browser's screen changes, for whoever must not take
+ * pictures of the change itself. It must not throw. Returns the unregister.
+ */
+export function addBrowserScreenChangingHook(hook: (id: string) => void): () => void {
+  screenChangingHooks.add(hook);
+  return () => {
+    screenChangingHooks.delete(hook);
+  };
+}
+
+/**
+ * Give an open browser the screen its next step needs. Resolves to whether it
+ * changed; the video and the live view then start over at the new size.
+ */
+export async function setBrowserSessionScreen(
+  session: BrowserSession,
+  screen: BrowserScreen | null,
+): Promise<boolean> {
+  const changed = await applyBrowserScreen(session, screen, () => {
+    for (const hook of screenChangingHooks) hook(session.id);
+  });
+  if (changed) notifyBrowserSessionPageChanged(session.id);
+  return changed;
 }
 
 /** Number of in-flight agent `browser` steps against `id` (0 when idle or unknown). */
@@ -756,6 +791,8 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
       page = await context.newPage();
       page.setDefaultTimeout?.(timeoutMs);
       page.setDefaultNavigationTimeout?.(timeoutMs);
+      // Before the launch hooks, so the video starts at this size.
+      if (opts.screen) await applyBrowserScreen({ page, context }, opts.screen);
       // The single CDP Fetch owner for this context: ad/tracker blocking plus
       // the mutable main-frame document URL policy that navigate-time and
       // preview-origin-pin callers install into it. Installed only when ad

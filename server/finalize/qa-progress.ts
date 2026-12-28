@@ -21,6 +21,7 @@ import {
   type FinalizeQaProgressPlan,
 } from '../../shared/utils/finalizeQaProgress.js';
 import { runChain } from './late-finding-follow-up.js';
+import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { createQaEnvironmentStore, type QaEnvironment } from './qa-environment-store.js';
 import { evaluateQaPushGate } from './push-gate.js';
 import { QA_DISPUTED_REASON } from './qa-dispute.js';
@@ -113,6 +114,7 @@ export function loadFinalizeQaProgress(
     title: c.title,
     steps: c.steps,
     expected: c.expected,
+    screenSize: qaScreenSizeOf(c.screen_size),
     attempts: attempts
       .filter((a) => a.scope.has(c.id))
       .map((a) => ({ qaRunId: a.id, verdict: a.verdicts.get(c.id) ?? null })),

@@ -265,6 +265,7 @@ function CaseRow({
       </div>
       {open ? (
         <div id={bodyId} className="space-y-3 px-3 pb-3 pt-1 sm:pl-9">
+          {qaCase.screen ? <Field label={FINALIZE_QA_TEXT.screen} text={qaCase.screen} /> : null}
           <Field label={FINALIZE_QA_TEXT.steps} text={qaCase.steps} />
           <Field label={FINALIZE_QA_TEXT.expected} text={qaCase.expected} />
           {qaCase.dispute ? (

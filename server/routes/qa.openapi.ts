@@ -5,6 +5,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { QA_SCREEN_SIZES } from '../../shared/utils/qaScreenSize.js';
 import {
   QA_BLOCKED_REASONS,
   QA_MISSING_DATA_MAX,
@@ -44,18 +45,23 @@ const ErrorResponse = registerComponent(
       error: z.string(),
       code: z.string().optional().openapi({
         description:
-          'Lifecycle error code from qa-status (e.g. not_approved, run_active, plan_done, not_all_pass, edit_conflict).',
+          'Lifecycle error code from qa-status (e.g. not_approved, run_active, plan_done, not_all_pass, edit_conflict, wrong_screen_size).',
       }),
       conflicts: z
-        .array(z.enum(['title', 'steps', 'expected']))
+        .array(z.enum(['title', 'steps', 'expected', 'screenSize']))
         .optional()
         .openapi({
           description: 'edit_conflict only: fields that changed since they were edited.',
         }),
       case: z
-        .object({ title: z.string(), steps: z.string(), expected: z.string() })
+        .object({
+          title: z.string(),
+          steps: z.string(),
+          expected: z.string(),
+          screenSize: z.enum(QA_SCREEN_SIZES),
+        })
         .optional()
-        .openapi({ description: 'edit_conflict only: the saved text of the case now.' }),
+        .openapi({ description: 'edit_conflict only: the saved fields of the case now.' }),
       details: z.array(z.object({ path: z.array(z.any()), message: z.string() })).optional(),
     })
     .openapi({ description: 'Error envelope for QA routes.' }),
@@ -122,6 +128,11 @@ export const QaPlanComponent = registerComponent(
     .openapi({ description: 'A QA validation plan for one target.' }),
 );
 
+const ScreenSize = z.enum(QA_SCREEN_SIZES).openapi({
+  description:
+    "Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.",
+});
+
 const LatestVerdict = z
   .object({
     verdict: Verdict,
@@ -151,6 +162,7 @@ export const QaCaseComponent = registerComponent(
       description:
         'Acceptance criterion or changed behavior a drafted Finalize case proves; null on other cases.',
     }),
+    screenSize: ScreenSize,
     createdAt: z.string(),
     updatedAt: z.string(),
     latestVerdict: LatestVerdict.optional().openapi({
@@ -277,6 +289,7 @@ export const CreateQaCaseRequestSchema = z.object({
   title: z.string().trim().min(1, 'title is required'),
   steps: z.string().optional(),
   expected: z.string().optional(),
+  screenSize: ScreenSize.optional(),
 });
 
 export const UpdateQaCaseRequestSchema = z
@@ -284,11 +297,13 @@ export const UpdateQaCaseRequestSchema = z
     title: z.string().trim().min(1).optional(),
     steps: z.string().optional(),
     expected: z.string().optional(),
+    screenSize: ScreenSize.optional(),
     expectedBase: z
       .object({
         title: z.string().optional(),
         steps: z.string().optional(),
         expected: z.string().optional(),
+        screenSize: ScreenSize.optional(),
       })
       .optional()
       .openapi({
@@ -298,9 +313,14 @@ export const UpdateQaCaseRequestSchema = z
           'edit is refused with 409 `edit_conflict`, `conflicts`, and the current `case` text.',
       }),
   })
-  .refine((v) => v.title !== undefined || v.steps !== undefined || v.expected !== undefined, {
-    message: 'Provide at least one of title, steps, expected',
-  });
+  .refine(
+    (v) =>
+      v.title !== undefined ||
+      v.steps !== undefined ||
+      v.expected !== undefined ||
+      v.screenSize !== undefined,
+    { message: 'Provide at least one of title, steps, expected, screenSize' },
+  );
 
 export const ReorderQaCasesRequestSchema = z.object({
   orderedIds: z.array(z.string()).openapi({
@@ -703,7 +723,7 @@ registerPath({
   tags: TAGS,
   summary: 'Record or replace the verdict for one case in a running run',
   description:
-    'Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.',
+    "Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.",
   request: { params: runParams, body: { content: json(RecordQaResultRequestSchema) } },
   responses: {
     200: ok(

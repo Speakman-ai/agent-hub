@@ -14,6 +14,7 @@ import type {
   FinalizeQaReport,
 } from './qa-fix-findings.js';
 import { lacksFinalizeQaLogin } from '../../shared/utils/finalizeQa.js';
+import { qaCaseScreenLabel } from '../../shared/utils/qaScreenSize.js';
 import { describeTestDataSource, type QaTestDataSource } from './qa-test-data.js';
 
 export interface QaFixFindings {
@@ -64,9 +65,15 @@ function failedAttempt(a: FinalizeQaAttemptReport, i: number): string[] {
   ];
 }
 
+function screenLine(c: FinalizeQaCaseReport): string[] {
+  const label = qaCaseScreenLabel(c.screenSize);
+  return label ? [`Tested at: ${label}, with touch`] : [];
+}
+
 function failingCase(c: FinalizeQaCaseReport): string {
   return [
     `Case ${c.number}: ${title(c)}`,
+    ...screenLine(c),
     'Steps:',
     ...quoteText(c.steps),
     'Expected:',

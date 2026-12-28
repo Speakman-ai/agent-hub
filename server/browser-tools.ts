@@ -19,8 +19,10 @@ import {
   browserNavigationPolicyFromConfig,
   getBrowserIdleTimeoutMs,
 } from './browser-host-policy.js';
+import { captureEmulatedScreen, currentBrowserScreen, tapIfTouch } from './browser-screen.js';
 import {
   getBrowserSession,
+  setBrowserSessionScreen,
   launchBrowserSession,
   closeBrowserSession,
   incrementBrowserToolOpEntered,
@@ -765,6 +767,13 @@ function result(op: BrowserToolOp, ok: boolean, data?: unknown, error?: string):
   return r;
 }
 
+/** The emulated screen of this step, for the agent. Empty at the browser's own size. */
+export function screenObservationLines(host: unknown, changed: boolean): string[] {
+  const screen = currentBrowserScreen(host);
+  if (screen) return ['', `Screen: ${screen.label}. Set by the host for the current QA case.`];
+  return changed ? ['', "Screen: back to the browser's default size for the current QA case."] : [];
+}
+
 /** Generic-browser refusals of local targets point the agent at the preview tool. */
 function withLocalTargetHint(error: string, policyOpts?: BrowserNavigationPolicyOpts): string {
   if (policyOpts?.allowOrigins?.length) return error;
@@ -847,20 +856,24 @@ export async function browserClick(
   try {
     const page = getActivePage(host);
     if (looksLikeSelectorTarget(t)) {
-      await resolveEditableLocator(page, t).click({
-        timeout: LOCATOR_ACTION_TIMEOUT_MS,
-        ...buttonOpt,
-      });
+      const loc = resolveEditableLocator(page, t);
+      const timeout = LOCATOR_ACTION_TIMEOUT_MS;
+      if (button === 'left' && (await tapIfTouch(host, loc, { timeout }))) {
+        return result('click', true, { method: 'tap' });
+      }
+      await loc.click({ timeout, ...buttonOpt });
       return result('click', true, { method: 'locator', ...buttonOpt });
     }
     if (typeof page.getByText === 'function') {
       try {
         const matches = page.getByText(t, { exact: false });
         if (!(await locatorIsEmpty(matches))) {
-          await matches.first().click({
-            timeout: NATURAL_LANGUAGE_MATCH_TIMEOUT_MS,
-            ...buttonOpt,
-          });
+          const loc = matches.first();
+          const timeout = NATURAL_LANGUAGE_MATCH_TIMEOUT_MS;
+          if (button === 'left' && (await tapIfTouch(host, loc, { timeout }))) {
+            return result('click', true, { method: 'tap' });
+          }
+          await loc.click({ timeout, ...buttonOpt });
           return result('click', true, { method: 'getByText', ...buttonOpt });
         }
       } catch {
@@ -1243,8 +1256,9 @@ export async function browserExtract(
 export async function browserScreenshot(host: unknown): Promise<BrowserToolResult> {
   try {
     const page = getActivePage(host);
-    const buf = await page.screenshot({ type: 'jpeg', quality: 72 });
-    const b64 = Buffer.from(buf).toString('base64');
+    const b64 =
+      (await captureEmulatedScreen(host, 72)) ??
+      Buffer.from(await page.screenshot({ type: 'jpeg', quality: 72 })).toString('base64');
     if (b64.length > BROWSER_SCREENSHOT_BASE64_MAX_CHARS) {
       return result(
         'screenshot',
@@ -1918,11 +1932,14 @@ export async function runBrowserReActStep(
       ? `**Browser restarted.** The previous browser for this chat was closed (idle for ${Math.round(getBrowserIdleTimeoutMs() / 60_000)} min, reclaimed for another session, or a server restart), so this step ran on a fresh blank page. Earlier page state, including anything typed into a form, is gone. Navigate back and redo it.`
       : null;
   chatsWithBrowser.add(chatSessionId);
+  let screenChanged = false;
   let gateNotice: string | null = null;
 
   const finish = (b: BrowserReActStepOutcome): BrowserReActStepOutcome => {
     if (profileNotice) b = { ...b, markdown: `${b.markdown}\n\n${profileNotice}` };
     if (relaunchNotice) b = { ...b, markdown: `${relaunchNotice}\n\n${b.markdown}` };
+    const screenLines = op === 'close' ? [] : screenObservationLines(host, screenChanged);
+    if (screenLines.length) b = { ...b, markdown: [b.markdown, ...screenLines].join('\n') };
     if (gateNotice) b = { ...b, markdown: `${gateNotice}\n\n${b.markdown}` };
     logBrowserToolAudit({
       chatSessionId,
@@ -1986,6 +2003,32 @@ export async function runBrowserReActStep(
   if (op !== 'navigate' && op !== 'close') {
     const already = await leaveBlockedPage();
     if (already) return finish(blockedPageOutcome(already));
+  }
+
+  if (sessionLaunchOpts.screen !== undefined && op !== 'close') {
+    try {
+      screenChanged = await setBrowserSessionScreen(host, sessionLaunchOpts.screen);
+      const url = currentPageUrlOf(host);
+      // Apps read the device once, while loading, so the open document has to
+      // go. Leaving it first matters for `navigate` too: a URL that differs only
+      // in its hash would keep it. Opened by URL, because a reload would send a
+      // submitted form a second time.
+      if (screenChanged && url && /^https?:/i.test(url)) {
+        await getActivePage(host).goto('about:blank');
+        if (op !== 'navigate') {
+          const r = await browserNavigate(host, url, opTimeoutMs, policyOpts);
+          if (!r.ok) throw new Error(`the page did not load again: ${r.error}`);
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return finish({
+        markdown: `## Browser tool error\nThe screen size of this QA case could not be set: ${msg}`,
+        hostExit: 1,
+        hostDetail: 'screen_failed',
+        ui: { summary: 'Screen size could not be set', errorLine: msg },
+      });
+    }
   }
 
   // Not an agent step: the human must be able to drive the pane while it waits.

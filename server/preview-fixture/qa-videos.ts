@@ -4,7 +4,8 @@
  * passed. A small page plays the app that was tested. Goes through the
  * recorder and the QA status functions, so what it leaves is what a run leaves.
  *
- * Does nothing when the plan is there already.
+ * Does nothing when the runs are there already. A plan whose recording was
+ * interrupted is removed and recorded again.
  */
 import { randomUUID } from 'crypto';
 import type { Page } from 'playwright';
@@ -14,6 +15,7 @@ import {
   summarizeFinalizeQa,
   type FinalizeQaProgress,
 } from '../../shared/utils/finalizeQaProgress.js';
+import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import {
   closeBrowserSession,
   incrementBrowserToolOpEntered,
@@ -21,11 +23,13 @@ import {
   notifyBrowserToolOpEnded,
 } from '../browser.js';
 import { getDb, getStmts } from '../db.js';
+import { qaRunScreen } from '../qa-run-screen.js';
 import { noteQaVerdict } from '../qa-run-video.js';
 import {
   addQaCase,
   approveQaPlan,
   completeQaRunIfCovered,
+  deleteQaPlan,
   markQaRunRunning,
   recordQaResult,
   startQaRun,
@@ -36,17 +40,19 @@ import { fixtureAgentId } from './seed.js';
 /** Where the rounds are shown. */
 const SESSION_NAME = 'Keep card order after a drag';
 const PLAN_TITLE = 'Cards keep their order';
+/** Two tries of the failed round, one of the passed one. */
+const RUNS = 3;
 const HEAD_SHA = 'f1c7'.repeat(10);
 const CASES = [
-  ['Move a card to another column', 'Drag "Fix login" to Review', 'It is in Review'],
-  ['Drop a card between two others', 'Drop it second, then reload', 'It is still second'],
+  ['Move a card to another column', 'Drag "Fix login" to Review', 'It is in Review', 'desktop'],
+  ['Drop a card between two others', 'Drop it second, then reload', 'It is still second', 'tablet'],
 ] as const;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function board(cards: string[], note: string): string {
   const items = cards.map((c) => `<li>${c}</li>`).join('');
-  return `<title>Board</title><style>
+  return `<title>Board</title><meta name="viewport" content="width=device-width"><style>
     body{font:20px system-ui;margin:40px;background:#f4f5f7;color:#222}
     ul{list-style:none;padding:16px;width:420px;background:#e2e4e9;border-radius:8px}
     li{background:#fff;padding:16px;margin:8px 0;border-radius:6px}
@@ -61,12 +67,13 @@ export async function seedFixtureQaVideos(opts: {
   const { projectId, beatMs = 1500 } = opts;
   const s = getStmts();
   const db = getDb();
-  if (
-    db
-      .prepare('SELECT 1 FROM qa_plans WHERE project_id = ? AND title = ?')
-      .get(projectId, PLAN_TITLE)
-  ) {
-    return false;
+  const earlier = db
+    .prepare('SELECT id FROM qa_plans WHERE project_id = ? AND title = ?')
+    .get(projectId, PLAN_TITLE) as { id: string } | undefined;
+  if (earlier) {
+    const last = s.getLatestQaRun.get(earlier.id);
+    if (last?.iteration === RUNS && last.status === 'passed') return false;
+    deleteQaPlan(earlier.id);
   }
   const session = db
     .prepare('SELECT * FROM sessions WHERE agent_id = ? AND name = ?')
@@ -89,8 +96,8 @@ export async function seedFixtureQaVideos(opts: {
     5,
     owner,
   );
-  const cases = CASES.map(([title, steps, expected]) =>
-    addQaCase(planId, { title, steps, expected }),
+  const cases = CASES.map(([title, steps, expected, screenSize]) =>
+    addQaCase(planId, { title, steps, expected, screenSize }),
   );
   approveQaPlan(planId, owner);
 
@@ -120,7 +127,10 @@ export async function seedFixtureQaVideos(opts: {
     const act = async (cards: string[], note: string) => {
       incrementBrowserToolOpEntered(qaSession);
       try {
-        const browser = await launchBrowserSession({ id: qaSession });
+        const browser = await launchBrowserSession({
+          id: qaSession,
+          screen: qaRunScreen(qaSession),
+        });
         await (browser.page as Page).setContent(board(cards, note));
         await sleep(beatMs);
       } finally {
@@ -214,6 +224,7 @@ export async function seedFixtureQaVideos(opts: {
         title: c.title,
         steps: c.steps,
         expected: c.expected,
+        screenSize: qaScreenSizeOf(c.screen_size),
         attempts: attempts[i]!,
       })),
       outcome,
@@ -227,6 +238,8 @@ export async function seedFixtureQaVideos(opts: {
 
   const first = await run(['pass', 'fail']);
   const second = await run(['fail'], [cases[1]!.id]);
+  const fixed = await run(['pass', 'pass']);
+  // Only now, so an interrupted recording leaves no rounds behind.
   report(1, 'failed', first, second, [
     [{ qaRunId: first, verdict: 'pass' }],
     [
@@ -234,7 +247,6 @@ export async function seedFixtureQaVideos(opts: {
       { qaRunId: second, verdict: 'fail' },
     ],
   ]);
-  const fixed = await run(['pass', 'pass']);
   const outcome = report(2, 'passed', fixed, null, [
     [{ qaRunId: fixed, verdict: 'pass' }],
     [{ qaRunId: fixed, verdict: 'pass' }],

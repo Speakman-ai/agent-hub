@@ -342,6 +342,32 @@ describe('cases', () => {
     expect(removed.body.plan.approved).toBe(false);
   });
 
+  it('stores a screen size, defaults to desktop, and treats a change like any edit', async () => {
+    const { planId, caseIds } = await approvedPlan();
+    const cases = `${base}/${planId}/cases`;
+    const before = await request(app).get(`${base}/${planId}`).expect(200);
+    expect(before.body.cases[0].screenSize).toBe('desktop');
+
+    const edited = await request(app)
+      .patch(`${cases}/${caseIds[0]}`)
+      .send({ screenSize: 'tablet', expectedBase: { screenSize: 'desktop' } })
+      .expect(200);
+    expect(edited.body.case).toMatchObject({ version: 2, screenSize: 'tablet' });
+    expect(edited.body.plan.approved).toBe(false);
+    // Another field's edit leaves it alone, and a stale one is refused.
+    const titled = await request(app).patch(`${cases}/${caseIds[0]}`).send({ title: 'New' });
+    expect(titled.body.case.screenSize).toBe('tablet');
+    const stale = await request(app)
+      .patch(`${cases}/${caseIds[0]}`)
+      .send({ screenSize: 'phone', expectedBase: { screenSize: 'desktop' } })
+      .expect(409);
+    expect(stale.body).toMatchObject({ conflicts: ['screenSize'], case: { screenSize: 'tablet' } });
+
+    const added = await request(app).post(cases).send({ title: 'P', screenSize: 'phone' });
+    expect(added.body.case.screenSize).toBe('phone');
+    await request(app).post(cases).send({ title: 'W', screenSize: 'watch' }).expect(400);
+  });
+
   it('refuses a conditional edit whose base text is stale, without writing', async () => {
     const plan = await createPlan();
     const c = await addCase(plan.id, 'Login');

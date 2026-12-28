@@ -210,6 +210,29 @@ describe('buildQaRunSeed', () => {
     expect(seed).toContain('do not call `qa.sh run begin`');
   });
 
+  it('names the screens and their order only when a case has one', () => {
+    const args = {
+      project,
+      plan,
+      run: { id: 'run-1', iteration: 1, scope: 'full' as const },
+      routing: { tool: 'environment' as const, headSha: 'abc' },
+    };
+    const plain = buildQaRunSeed({
+      ...args,
+      cases: cases.map((c) => ({ ...c, screen_size: 'desktop' })),
+    });
+    expect(plain).toBe(buildQaRunSeed({ ...args, cases }));
+    expect(plain).not.toMatch(/Screen sizes|\*\*Screen:/);
+    const sized = [cases[0]!, { ...cases[1]!, screen_size: 'tablet' }];
+    for (const routing of [args.routing, { tool: 'browser' as const, reason: 'public' }]) {
+      const seed = buildQaRunSeed({ ...args, routing, cases: sized });
+      expect(seed.match(/\*\*Screen:\*\* .*/g)).toEqual([
+        '**Screen:** Tablet, portrait (744x1133)',
+      ]);
+      expect(seed).toContain('`wrong_screen_size`');
+    }
+  });
+
   it('names the preview session and route for a preview target and the failed_only scope', () => {
     const seed = buildQaRunSeed({
       project,

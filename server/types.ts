@@ -2267,6 +2267,8 @@ export interface QaCaseRow {
   covers: string | null;
   /** Feature-map entry a release-sweep case checks; null on cases people wrote. */
   feature_id: string | null;
+  /** One of QA_SCREEN_SIZES; read it with `qaScreenSizeOf`. */
+  screen_size: string;
   created_at: string;
   updated_at: string;
 }
@@ -2411,13 +2413,14 @@ export interface Stmts {
   setQaPlanSignOff: Stmt<[string | null, string]>;
   clearQaPlanSignOff: Stmt<[string]>;
   insertQaCase: Stmt<[string, string, number, string, string, string]>;
+  setQaCaseScreenSize: Stmt<[string, string]>;
   getQaCase: Stmt<[string], QaCaseRow>;
   listQaCasesByPlan: Stmt<[string], QaCaseRow>;
   countQaCasesByPlan: Stmt<[string], { n: number }>;
   getNextQaCasePosition: Stmt<[string], { next: number }>;
   deleteQaCase: Stmt<[string]>;
   setQaCasePosition: Stmt<[number, string]>;
-  updateQaCase: Stmt<[string, string, string, string]>;
+  updateQaCase: Stmt<[string, string, string, string, string]>;
   insertQaRun: Stmt<[string, string, number, QaRunScope, number, string | null, string]>;
   getQaRun: Stmt<[string], QaRunRow>;
   listQaRunsByPlan: Stmt<[string], QaRunRow>;

@@ -9,6 +9,7 @@ import { loadQaProjectPasswords, redactQaSecrets } from '../qa-environments.js';
 import { parseQaArtifactIds, type QaScreenshot } from '../qa-results.js';
 import { qaLoginBlock, type QaLoginBlock } from '../qa-logins.js';
 import { qaMissingData, qaRunCaseIds } from '../qa-status.js';
+import { qaScreenSizeOf, type QaScreenSize } from '../../shared/utils/qaScreenSize.js';
 import {
   parseFinalizeQaOutcome,
   type FinalizeQaCaseOutcome,
@@ -42,6 +43,7 @@ export interface FinalizeQaCaseReport extends Omit<FinalizeQaAttemptReport, 'qaR
   title: string;
   steps: string;
   expected: string;
+  screenSize: QaScreenSize;
   result: FinalizeQaCaseOutcome['result'];
   reasonCode: FinalizeQaCaseOutcome['reasonCode'];
   dispute: FinalizeQaCaseOutcome['dispute'];
@@ -195,6 +197,7 @@ export function loadFinalizeQaReport(
       title: c.title,
       steps: c.steps,
       expected: c.expected,
+      screenSize: qaScreenSizeOf(c.screen_size),
       result,
       reasonCode,
       dispute,

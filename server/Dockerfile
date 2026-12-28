@@ -70,14 +70,21 @@ RUN cd client && VITE_API_PORT="" \
 
 # ─── Preview stage ──────────────────────────────────────────────────────────
 # Booted by docker-compose.preview.yml: the built client and server with fixture
-# data. Leaves out the agent CLIs, Chromium and scanners the runtime image
-# carries, so it builds fast from an empty cache and cannot run a real agent.
+# data. Leaves out the agent CLIs and scanners the runtime image carries, so it
+# builds fast from an empty cache and cannot run a real agent.
 FROM node:22-slim AS preview
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
     ripgrep \
+ && rm -rf /var/lib/apt/lists/*
+
+# The fixture records its QA runs in a real browser (preview-fixture/qa-videos.ts).
+# Only the pinned Playwright is copied, so source changes keep this layer cached.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+COPY --from=build /app/server/node_modules/playwright-core /opt/playwright-core
+RUN node /opt/playwright-core/cli.js install --with-deps --no-shell chromium \
  && rm -rf /var/lib/apt/lists/*
 
 # `node` writes the database to /data and git metadata to /app.

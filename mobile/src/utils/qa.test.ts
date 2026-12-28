@@ -168,6 +168,12 @@ describe('QA plan detail rules', () => {
       patch: { expected: 'e2' },
       expectedBase: { expected: 'e' },
     });
+    // A form opened on a case without a size does not count as a change to the default.
+    expect(caseEditPatch(base, { ...base, screenSize: 'desktop' })).toBeNull();
+    expect(caseEditPatch(base, { ...base, screenSize: 'tablet' })).toEqual({
+      patch: { screenSize: 'tablet' },
+      expectedBase: { screenSize: 'desktop' },
+    });
   });
 
   it('sends only changed plan details, trimming title and target', () => {

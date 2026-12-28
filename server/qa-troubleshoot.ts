@@ -9,6 +9,7 @@
  */
 import { randomUUID } from 'crypto';
 import { QA_FINALIZE_TARGET_LABEL } from '../shared/utils/qaPlanKind.js';
+import { qaCaseScreenLabel } from '../shared/utils/qaScreenSize.js';
 import { getStmts } from './db.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
 import { defaultSessionUseWorktreeFlag } from './project-mode.js';
@@ -44,7 +45,8 @@ const VERDICT_TEXT: Record<string, string> = {
 export function buildQaTroubleshootSeed(args: {
   plan: Pick<QaPlanRow, 'id' | 'project_id' | 'title' | 'target_url'>;
   run: Pick<QaRunRow, 'id' | 'iteration' | 'session_id'>;
-  qaCase: Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected' | 'version'>;
+  qaCase: Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected' | 'version'> &
+    Partial<Pick<QaCaseRow, 'screen_size'>>;
   result: Pick<
     QaResultRow,
     'verdict' | 'actual' | 'notes' | 'screenshot_artifact_ids' | 'case_version'
@@ -63,6 +65,8 @@ export function buildQaTroubleshootSeed(args: {
     `- **Target:** ${plan.target_url || QA_FINALIZE_TARGET_LABEL}`,
     `- **Run:** \`${run.id}\``,
   ];
+  const screen = qaCaseScreenLabel(qaCase.screen_size);
+  if (screen) lines.push(`- **Screen:** ${screen}`);
   if (result.case_version !== qaCase.version) {
     lines.push(
       `- **Note:** the verdict was recorded against case v${result.case_version}; the case is now v${qaCase.version}.`,

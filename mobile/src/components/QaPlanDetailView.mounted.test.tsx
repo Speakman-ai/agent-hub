@@ -151,6 +151,40 @@ describe('QaPlanDetailView case editing', () => {
     tree.unmount();
   });
 
+  it('shows the screen of a case and saves another one', async () => {
+    updateQaCase.mockClear();
+    savedCase = { ...original, screenSize: 'tablet' } as typeof savedCase;
+    let tree: any;
+    await act(async () => {
+      tree = TestRenderer.create(<QaPlanDetailView projectId="p1" planId="plan-1" />);
+    });
+    await flush();
+    const shown = tree.root.findByProps({ testID: 'qa-case-screen' });
+    expect(shown.props.children[1]).toBe('Tablet, portrait (744x1133)');
+    await act(async () => {
+      tree.root.findByProps({ testID: 'qa-case-edit' }).props.onPress();
+    });
+    const option = (size: string) => tree.root.findByProps({ testID: `qa-case-screen-${size}` });
+    expect(option('tablet').props.accessibilityState.checked).toBe(true);
+    await act(async () => {
+      option('phone').props.onPress();
+    });
+    const save = tree.root
+      .findByProps({ testID: 'qa-case-form' })
+      .findAllByType('TouchableOpacity')
+      .find((b: any) => b.findAllByType('Text').some((t: any) => t.props.children === 'Save'));
+    await act(async () => {
+      save.props.onPress();
+    });
+    await flush();
+    expect((updateQaCase.mock.calls as any[])[0][3]).toEqual({
+      screenSize: 'phone',
+      expectedBase: { screenSize: 'tablet' },
+    });
+    savedCase = original;
+    tree.unmount();
+  });
+
   it('reloads the open plan when its update arrives in a batch with another plan', async () => {
     let tree: any;
     await act(async () => {

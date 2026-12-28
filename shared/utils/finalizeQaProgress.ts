@@ -20,6 +20,7 @@ import type {
 } from './finalizeQa.js';
 import { lacksFinalizeQaLogin, lacksFinalizeQaTestData } from './finalizeQa.js';
 import type { QaRunVideoCaseItem } from './qaRunVideo.js';
+import { qaCaseScreenLabel, type QaScreenSize } from './qaScreenSize.js';
 import { parseFinalizeTimelineMetadata } from './finalizeTimeline.js';
 
 export const FINALIZE_QA_PROGRESS_EVENT = 'finalize_qa_progress';
@@ -55,6 +56,8 @@ export interface FinalizeQaProgressCase {
   title: string;
   steps: string;
   expected: string;
+  /** Absent from a Hub that does not store it. */
+  screenSize?: QaScreenSize;
   /** Oldest first. A null verdict: planned in that QA run, not judged yet. */
   attempts: FinalizeQaCaseAttempt[];
 }
@@ -228,6 +231,8 @@ export interface FinalizeQaCaseView extends FinalizeQaCaseText {
   title: string;
   steps: string;
   expected: string;
+  /** The screen it is tested at, when that is not the default. */
+  screen: string | null;
   attempts: FinalizeQaCaseAttempt[];
   dispute: FinalizeQaCaseDispute | null;
 }
@@ -459,6 +464,7 @@ export function finalizeQaRoundView(p: FinalizeQaProgress): FinalizeQaRoundView 
       title: c.title,
       steps: c.steps ?? '',
       expected: c.expected ?? '',
+      screen: qaCaseScreenLabel(c.screenSize),
       attempts: c.attempts,
       dispute: result?.dispute ?? null,
       ...(result ? describeFinalizeQaCase(result) : describeOpenCase(c, p.active)),
@@ -643,6 +649,7 @@ export function finalizeQaVideoCases(
 export const FINALIZE_QA_TEXT = {
   steps: 'Steps',
   expected: 'Expected',
+  screen: 'Screen',
   actual: 'Actual',
   missingData: 'Missing test data',
   notes: 'Notes',

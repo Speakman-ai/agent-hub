@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 import { __registerBrowserSessionForTests, type BrowserSession } from './browser.js';
 import { getDb, getStmts, initDb } from './db.js';
 import { addQaCase, approveQaPlan, markQaRunRunning, startQaRun } from './qa-status.js';
+import type { QaScreenSize } from '../shared/utils/qaScreenSize.js';
 import type { QaVideoConfig } from './qa-run-video-files.js';
 
 export const PROJECT = 'proj';
@@ -20,7 +21,7 @@ export function openVideoTestDb(): QaVideoConfig {
 let n = 0;
 
 /** A running QA run with its hidden session. */
-export function createRunningQaRun(opts: { kind?: string } = {}): {
+export function createRunningQaRun(opts: { kind?: string; screens?: QaScreenSize[] } = {}): {
   planId: string;
   runId: string;
   sessionId: string;
@@ -32,7 +33,9 @@ export function createRunningQaRun(opts: { kind?: string } = {}): {
   s.insertQaPlan.run(planId, PROJECT, 'Plan', '', '', null, null, null, 0, 5, null);
   if (opts.kind)
     getDb().prepare('UPDATE qa_plans SET kind = ? WHERE id = ?').run(opts.kind, planId);
-  const cases = ['One', 'Two', 'Three'].map((title) => addQaCase(planId, { title }).id);
+  const cases = ['One', 'Two', 'Three'].map(
+    (title, i) => addQaCase(planId, { title, screenSize: opts.screens?.[i] }).id,
+  );
   approveQaPlan(planId, 'u');
   const runId = startQaRun(planId).run.id;
   s.createSession.run(sessionId, 'proj-qa', 'QA', 'claude-code', 'sonnet', 0, 0, 1);

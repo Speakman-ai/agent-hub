@@ -6,6 +6,12 @@
  * the draft cannot send cases to another database.
  */
 import { closeTagPatternSource } from '../../shared/utils/controlTagPattern.js';
+import {
+  DEFAULT_QA_SCREEN_SIZE,
+  QA_SCREEN_SIZES,
+  isQaScreenSize,
+  type QaScreenSize,
+} from '../../shared/utils/qaScreenSize.js';
 import { extractJsonFromTagBody } from '../action-block-parsing.js';
 
 export const QA_CASES_TAG = 'agenthub:qa-cases';
@@ -20,6 +26,7 @@ export interface DraftedQaCase {
   expected: string;
   /** The acceptance criterion or changed behavior the case proves. */
   covers: string;
+  screenSize: QaScreenSize;
 }
 
 export type QaCasesAnswer =
@@ -46,6 +53,7 @@ function parseCase(raw: unknown): DraftedQaCase | null {
     steps: text(o.steps, MAX_TEXT_CHARS),
     expected: text(o.expected, MAX_TEXT_CHARS),
     covers: text(o.covers, MAX_COVERS_CHARS),
+    screenSize: (o.screenSize ?? DEFAULT_QA_SCREEN_SIZE) as QaScreenSize,
   };
   return c.title && c.steps && c.expected && c.covers ? c : null;
 }
@@ -82,6 +90,11 @@ export function parseQaCasesAnswer(reply: string): QaCasesAnswer | null {
   for (const [i, raw] of list.entries()) {
     const c = parseCase(raw);
     if (!c) return invalid(`case ${i + 1} needs a non-empty title, steps, expected and covers`);
+    if (!isQaScreenSize(c.screenSize)) {
+      return invalid(
+        `case ${i + 1} has an unknown screenSize; use ${QA_SCREEN_SIZES.join(', ')}, or leave it out`,
+      );
+    }
     out.push(c);
   }
   return { kind: 'cases', cases: out };

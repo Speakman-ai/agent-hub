@@ -16,7 +16,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { getDb, getStmts } from './db.js';
 import { APPROVAL_REQUESTED_EVENT } from './approval-requests.js';
-import type { PreviewRuntimeForReact } from './preview/preview-react.js';
+import type { PreviewReActDeps, PreviewRuntimeForReact } from './preview/preview-react.js';
 import {
   createQaEnvironment,
   finalizeQaCredentials,
@@ -24,6 +24,7 @@ import {
   updateQaEnvironment,
 } from './qa-environments.js';
 import { qaRunCredentials, startQaRunCredentials } from './qa-run-credentials.js';
+import { addQaCase, approveQaPlan, markQaRunRunning, startQaRun } from './qa-status.js';
 import { initOrgsDb, setOrgsDbPathForTests } from './orgs.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
@@ -246,6 +247,38 @@ describe('chat handler — a failed page step stops the rest of the page batch',
     ]);
     expect(opsOf(steps.browser)).toEqual(['read_page', 'select', 'click']);
     expect((steps.browser.mock.calls[1][1] as { text?: string }).text).toBe('');
+  });
+});
+
+describe('chat handler, the screen of a QA case', () => {
+  it('goes to the browser and preview steps of a running QA run, and to no other session', async () => {
+    const screens: unknown[] = [];
+    steps.browser.mockImplementation(async (_id, input, launch: { screen?: unknown }) => {
+      screens.push(launch.screen);
+      return ok(input.op);
+    });
+    steps.preview.mockImplementation(async (_id, input, deps: PreviewReActDeps) => {
+      screens.push(deps.launchOpts?.screen);
+      return ok(input.op);
+    });
+    const actions = [
+      { tool: 'browser', op: 'read_page' },
+      { tool: 'preview', op: 'read_page' },
+    ];
+    await runBatch(actions, (sessionId) => {
+      const id = randomUUID();
+      getStmts().insertQaPlan.run(id, 'p', 'Plan', '', 'u', null, null, null, 0, 5, null);
+      addQaCase(id, { title: 'Clock in', screenSize: 'tablet' });
+      approveQaPlan(id, 'u');
+      const { run } = startQaRun(id);
+      getStmts().setQaRunSession.run(sessionId, run.id);
+      markQaRunRunning(run.id);
+    });
+    const tablet = expect.objectContaining({ name: 'tablet', width: 744, height: 1133 });
+    expect(screens.splice(0)).toEqual([tablet, tablet]);
+    await runBatch(actions);
+    expect(screens).toEqual([null, null]);
+    getDb().exec('DELETE FROM qa_plans');
   });
 });
 

@@ -471,6 +471,7 @@ features:
     proof:
       - A new plan shows status "Not run"
       - After a run each case has a verdict and a screenshot
+      - The "Screen" choice of a case (Desktop, Tablet, Phone) is shown under its title unless it is Desktop; the case is then tested, filmed and shown live at that size with touch, and the next case at its own
     paths:
       - client/src/components/QaPage.tsx
       - client/src/components/QaPlanDetail.tsx
@@ -478,6 +479,8 @@ features:
       - server/qa-*.ts
       - server/routes/qa*.ts
       - server/finalize/qa-plan-*.ts
+      - server/browser-screen.ts
+      - shared/utils/qaScreenSize.ts
 
   - id: qa-run-video
     name: QA video
@@ -498,7 +501,7 @@ features:
       - On mobile the same button, case links and player are in the Finalize QA round and summary, on the QA screen's runs and under "What the last check saw" in the QA settings; a tap on the picture plays and pauses
       - The mobile player fills the screen and is the only place where a phone turns to landscape; turning goes on playing at the same place, and leaving the app pauses it
       - When a phone cannot play the video, the mobile player says so; each file can be downloaded, which opens the system's share sheet
-      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs within a minute, in the session "Keep card order after a drag" and the QA plan "Cards keep their order"
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has recorded runs within a minute, in the session "Keep card order after a drag" and the QA plan "Cards keep their order", whose second case is recorded at tablet size
     paths:
       - client/src/components/QaRunVideo.tsx
       - mobile/src/components/QaRunVideo*.tsx

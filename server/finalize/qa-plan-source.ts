@@ -22,6 +22,7 @@ import type { FinalizeQaPlanSource, FinalizeQaPlanStatus } from '../qa-schema.js
 import { loadQaSessionContext, openQaDraftingSession } from '../qa-session-context.js';
 import { approveQaPlan } from '../qa-status.js';
 import { kickoffSeededTurn } from '../seeded-session-kickoff.js';
+import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import type {
   Agent,
   BroadcastFn,
@@ -245,7 +246,7 @@ function approvedCardPlan(
 }
 
 type NewCase = Pick<QaCaseRow, 'title' | 'steps' | 'expected'> &
-  Partial<Pick<QaCaseRow, 'covers' | 'feature_id'>>;
+  Partial<Pick<QaCaseRow, 'covers' | 'feature_id' | 'screen_size'>>;
 
 /** Create and approve the family's plan from `cases`, keeping the first `maxCases`. */
 function storePlan(
@@ -293,6 +294,7 @@ function storePlan(
         const caseId = randomUUID();
         s.insertQaCase.run(caseId, planId, i, c.title, c.steps, c.expected);
         extras.run(c.covers ?? null, c.feature_id ?? null, caseId);
+        s.setQaCaseScreenSize.run(qaScreenSizeOf(c.screen_size), caseId);
       });
       approveQaPlan(planId, null, { byServer: true });
       writeFamily(db, familyId, req, {
@@ -544,7 +546,7 @@ async function decide(
     title,
     goal: 'Cases drafted for this change before it was merged.',
     cardId,
-    cases: answer.cases,
+    cases: answer.cases.map(({ screenSize, ...c }) => ({ ...c, screen_size: screenSize })),
     source: 'agent',
     draftingSessionId: draftingId,
   });

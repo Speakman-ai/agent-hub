@@ -35,6 +35,7 @@ import { abandonUnseededSession, kickoffSeededTurn } from '../seeded-session-kic
 import { broadcastSessionCreated } from '../session-checkpoint-rewind.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
 import { QA_VERDICTS } from '../qa-schema.js';
+import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { qaPlanManagedReason } from '../../shared/utils/qaPlanKind.js';
 import { fileQaFindingCards, isQaFindingVerdict, noteQaVerdictOverride } from '../qa-findings.js';
 import { enforceReleaseSweepBudget, noteReleaseSweepRunEnded } from '../qa-release-sweep.js';
@@ -127,6 +128,7 @@ export function serializeQaCase(c: QaCaseRow, latest?: QaLatestVerdictRow | null
     version: c.version,
     featureId: c.feature_id ?? null,
     covers: c.covers ?? null,
+    screenSize: qaScreenSizeOf(c.screen_size),
     createdAt: c.created_at,
     updatedAt: c.updated_at,
     ...(latest !== undefined && {

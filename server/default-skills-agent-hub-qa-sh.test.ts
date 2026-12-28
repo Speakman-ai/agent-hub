@@ -124,6 +124,7 @@ describe('qa.sh argument validation', () => {
     [['plan', 'update', 'p1', '--auto-rerun', 'maybe'], /on or off/],
     [['plan', 'update', 'p1', '--max-iterations', 'x'], /integer/],
     [['case', 'add', 'p1', '--steps', 'a'], /--title is required/],
+    [['case', 'add', 'p1', '--title', 'T', '--screen', 'watch'], /--screen must be/],
     [['case', 'reorder', 'p1'], /every case id/],
     [['run', 'get', 'p1'], /invalid runId/],
     [['run', 'delete', 'p1', 'r1'], /unknown run subcommand/],
@@ -358,6 +359,9 @@ describe('qa.sh requests', () => {
   });
 
   it('case update and reorder', async () => {
+    expect(await capture(['case', 'update', 'p1', 'c1', '--screen', 'tablet'])).toMatchObject({
+      body: { screenSize: 'tablet' },
+    });
     expect(await capture(['case', 'update', 'p1', 'c1', '--expected', 'E'])).toEqual({
       method: 'PATCH',
       url: `${PLANS}/p1/cases/c1`,

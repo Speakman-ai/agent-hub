@@ -1671,6 +1671,12 @@ components:
                 type: string
               expected:
                 type: string
+              screenSize:
+                type: string
+                enum:
+                  - desktop
+                  - tablet
+                  - phone
               attempts:
                 type: array
                 items:
@@ -1696,6 +1702,7 @@ components:
               - title
               - steps
               - expected
+              - screenSize
               - attempts
         outcome:
           type: object
@@ -1857,6 +1864,12 @@ components:
                     type: string
                   expected:
                     type: string
+                  screenSize:
+                    type: string
+                    enum:
+                      - desktop
+                      - tablet
+                      - phone
                   result:
                     type: string
                     enum:
@@ -2039,6 +2052,7 @@ components:
                   - title
                   - steps
                   - expected
+                  - screenSize
                   - result
                   - reasonCode
                   - dispute
@@ -20602,7 +20616,7 @@ components:
           type: string
         code:
           type: string
-          description: Lifecycle error code from qa-status (e.g. not_approved, run_active, plan_done, not_all_pass, edit_conflict).
+          description: Lifecycle error code from qa-status (e.g. not_approved, run_active, plan_done, not_all_pass, edit_conflict, wrong_screen_size).
         conflicts:
           type: array
           items:
@@ -20611,6 +20625,7 @@ components:
               - title
               - steps
               - expected
+              - screenSize
           description: "edit_conflict only: fields that changed since they were edited."
         case:
           type: object
@@ -20621,11 +20636,18 @@ components:
               type: string
             expected:
               type: string
+            screenSize:
+              type: string
+              enum:
+                - desktop
+                - tablet
+                - phone
           required:
             - title
             - steps
             - expected
-          description: "edit_conflict only: the saved text of the case now."
+            - screenSize
+          description: "edit_conflict only: the saved fields of the case now."
         details:
           type: array
           items:
@@ -20783,6 +20805,13 @@ components:
           type: string
           nullable: true
           description: Acceptance criterion or changed behavior a drafted Finalize case proves; null on other cases.
+        screenSize:
+          type: string
+          enum:
+            - desktop
+            - tablet
+            - phone
+          description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
         createdAt:
           type: string
         updatedAt:
@@ -20824,6 +20853,7 @@ components:
         - version
         - featureId
         - covers
+        - screenSize
         - createdAt
         - updatedAt
     QaRun:
@@ -75769,6 +75799,13 @@ paths:
                   type: string
                 expected:
                   type: string
+                screenSize:
+                  type: string
+                  enum:
+                    - desktop
+                    - tablet
+                    - phone
+                  description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
               required:
                 - title
       responses:
@@ -75837,6 +75874,13 @@ paths:
                   type: string
                 expected:
                   type: string
+                screenSize:
+                  type: string
+                  enum:
+                    - desktop
+                    - tablet
+                    - phone
+                  description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
                 expectedBase:
                   type: object
                   properties:
@@ -75846,6 +75890,13 @@ paths:
                       type: string
                     expected:
                       type: string
+                    screenSize:
+                      type: string
+                      enum:
+                        - desktop
+                        - tablet
+                        - phone
+                      description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
                   description: "Optional precondition: the saved text each edited field was edited against. When a listed field has since changed to something other than the new value, the edit is refused with 409 `edit_conflict`, `conflicts`, and the current `case` text."
       responses:
         "200":
@@ -76430,7 +76481,7 @@ paths:
     post:
       tags: *a15
       summary: Record or replace the verdict for one case in a running run
-      description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
+      description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
       parameters:
         - schema:
             type: string

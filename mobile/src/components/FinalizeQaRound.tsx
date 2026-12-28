@@ -276,6 +276,7 @@ function CaseRow({
       {videos.caseLinks(qaCase.caseId, qaCase.title)}
       {open ? (
         <View style={styles.caseBody} testID="finalize-qa-case-body">
+          {qaCase.screen ? <Field label={FINALIZE_QA_TEXT.screen} text={qaCase.screen} /> : null}
           <Field label={FINALIZE_QA_TEXT.steps} text={qaCase.steps} />
           <Field label={FINALIZE_QA_TEXT.expected} text={qaCase.expected} />
           {qaCase.dispute ? (

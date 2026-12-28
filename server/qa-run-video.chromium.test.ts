@@ -19,8 +19,14 @@ import {
   launchBrowserSession,
   notifyBrowserToolOpEnded,
   resolveDefaultChromiumPath,
+  setBrowserSessionScreen,
 } from './browser.js';
-import { attachBrowserScreencastViewer } from './browser-screencast.js';
+import {
+  attachBrowserScreencastViewer,
+  type ScreencastFrame,
+  type ScreencastState,
+} from './browser-screencast.js';
+import { qaRunScreen } from './qa-run-screen.js';
 import { currentDbHandle } from './db.js';
 import {
   __resetQaRunVideoForTests,
@@ -29,7 +35,7 @@ import {
   noteQaVerdict,
 } from './qa-run-video.js';
 import { listVideoParts } from './qa-run-video-store.js';
-import { cancelQaRun } from './qa-status.js';
+import { cancelQaRun, recordQaResult } from './qa-status.js';
 import { createRunningQaRun, openVideoTestDb, PROJECT } from './qa-run-video.testkit.js';
 import createQaRunVideoRoutes from './routes/qa-run-video.js';
 import type { QaRunVideo } from '../shared/utils/qaRunVideo.js';
@@ -44,12 +50,14 @@ const installed =
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function jpegWidth(base64: string): number {
+function jpegSize(base64: string): { width: number; height: number } {
   const bytes = Buffer.from(base64, 'base64');
   for (let i = 2; i < bytes.length; i += 2 + bytes.readUInt16BE(i + 2)) {
-    if (bytes[i + 1]! >= 0xc0 && bytes[i + 1]! <= 0xc2) return bytes.readUInt16BE(i + 7);
+    if (bytes[i + 1]! >= 0xc0 && bytes[i + 1]! <= 0xc2) {
+      return { width: bytes.readUInt16BE(i + 7), height: bytes.readUInt16BE(i + 5) };
+    }
   }
-  return 0;
+  return { width: 0, height: 0 };
 }
 
 /** One agent step on the browser. */
@@ -111,7 +119,7 @@ describe.skipIf(!installed && !required)('QA run video in Chromium', () => {
       id: 'viewer',
       maxWidth: 640,
       maxHeight: 360,
-      onFrame: (f) => frames.push(jpegWidth(f.data)),
+      onFrame: (f) => frames.push(jpegSize(f.data).width),
       onState: () => {},
     });
     await sleep(400);
@@ -201,5 +209,94 @@ describe.skipIf(!installed && !required)('QA run video in Chromium', () => {
       'stored',
       'stored',
     ]);
+  }, 60_000);
+
+  it('records and shows each case at its own screen size', async () => {
+    const run = createRunningQaRun({ screens: ['desktop', 'tablet', 'desktop'] });
+    const id = `preview:${run.sessionId}`;
+    const paint = (color: string) =>
+      step(id, async () => {
+        const session = await launchBrowserSession({ id, screen: qaRunScreen(run.sessionId) });
+        await setBrowserSessionScreen(session, qaRunScreen(run.sessionId));
+        await (session.page as Page).setContent(
+          `<meta name="viewport" content="width=device-width"><body style="margin:0;background:${color}">`,
+        );
+      });
+    const frames: ScreencastFrame[] = [];
+    const states: ScreencastState[] = [];
+    const detach = attachBrowserScreencastViewer(run.sessionId, {
+      id: 'viewer',
+      onFrame: (f) => frames.push(f),
+      onState: (s) => states.push(s),
+    });
+    const judge = (n: number) => {
+      recordQaResult(run.runId, run.cases[n]!, { verdict: 'pass' });
+      noteQaVerdict(run.runId, run.cases[n]!);
+    };
+
+    await paint('rgb(255,0,0)');
+    await sleep(1200);
+    judge(0);
+    await paint('rgb(0,0,255)');
+    await sleep(1500);
+    const live = frames.at(-1)!;
+    expect(live).toMatchObject({ viewportWidth: 744, viewportHeight: 1133 });
+    expect(states.at(-1)).toMatchObject({
+      status: 'live',
+      viewport: { width: 744, height: 1133 },
+    });
+    // The picture has the shape of the screen, scaled down to fit.
+    const { width, height } = jpegSize(live.data);
+    expect(width / height).toBeCloseTo(744 / 1133, 1);
+    judge(1);
+    await paint('rgb(0,255,0)');
+    await sleep(1200);
+    expect(frames.at(-1)).toMatchObject({ viewportWidth: 1280, viewportHeight: 720 });
+    detach();
+    cancelQaRun(run.runId);
+    await closeBrowserSession(id);
+
+    const video = await readVideo(run.runId);
+    expect(video).toMatchObject({ state: 'ready', reason: null });
+    expect(video.parts.map((p) => [p.width, p.height])).toEqual([
+      [1280, 720],
+      [744, 1132],
+      [1280, 720],
+    ]);
+    const player = await launchBrowserSession({ id: 'player' });
+    const p = player.page as Page;
+    await p.goto(`${base}/player`);
+    // The corners of the last picture of each part: no bars and nothing cut off.
+    const corners = await p.evaluate(
+      async (urls) => {
+        const out: string[] = [];
+        for (const url of urls) {
+          const video = document.createElement('video');
+          video.muted = true;
+          video.src = url;
+          await new Promise((resolve) => (video.onloadeddata = resolve));
+          await new Promise((resolve) => {
+            video.onseeked = resolve;
+            video.currentTime = Math.max(0, video.duration - 0.2);
+          });
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const c = canvas.getContext('2d')!;
+          c.drawImage(video, 0, 0);
+          for (const [x, y] of [
+            [4, 4],
+            [canvas.width - 5, canvas.height - 5],
+          ]) {
+            const rgb = [...c.getImageData(x!, y!, 1, 1).data.slice(0, 3)];
+            out.push('rgb'[rgb.indexOf(Math.max(...rgb))]!);
+          }
+        }
+        return out.join('');
+      },
+      video.parts.map((x) => x.url!),
+    );
+    console.log('PARTS', JSON.stringify(video.parts), config.dataDir);
+    expect(corners).toBe('rrbbgg');
   }, 60_000);
 });

@@ -16,6 +16,7 @@
  * open card from the earlier sweep.
  */
 import { v4 as uuidv4 } from 'uuid';
+import { qaCaseScreenLabel } from '../shared/utils/qaScreenSize.js';
 import { getDb, getStmts } from './db.js';
 import { getOrCreateBoard, linkCardToEpic } from './routes/board.js';
 import { isColumnDone } from './kanban-blockers.js';
@@ -66,7 +67,7 @@ export function buildQaFindingCard(args: {
     Partial<Pick<QaPlanRow, 'kind' | 'deploy_environment'>>;
   run: Pick<QaRunRow, 'id' | 'iteration' | 'session_id'>;
   qaCase: Pick<QaCaseRow, 'title' | 'steps' | 'expected' | 'version'> &
-    Partial<Pick<QaCaseRow, 'feature_id'>>;
+    Partial<Pick<QaCaseRow, 'feature_id' | 'screen_size'>>;
   result: Pick<QaResultRow, 'verdict' | 'actual' | 'notes' | 'screenshot_artifact_ids'>;
   screenshots: Map<string, QaScreenshot>;
 }): { title: string; description: string } {
@@ -74,12 +75,14 @@ export function buildQaFindingCard(args: {
   const verdict = VERDICT_TEXT[result.verdict as keyof typeof VERDICT_TEXT] ?? result.verdict;
   const planPath = `/api/projects/${encodeURIComponent(plan.project_id)}/qa/plans/${encodeURIComponent(plan.id)}`;
   const sweep = plan.kind === 'release_sweep';
+  const screen = qaCaseScreenLabel(qaCase.screen_size);
   const lines = [
     sweep
       ? `Feature **${qaCase.title}**${qaCase.feature_id ? ` (\`${qaCase.feature_id}\`)` : ''} got verdict **${verdict}** in the release sweep after a deploy to **${plan.deploy_environment ?? 'unknown'}**.`
       : `QA case **${qaCase.title}** got verdict **${verdict}** in run #${run.iteration} of the QA plan **${plan.title}**.`,
     '',
     `Target: ${plan.target_url}`,
+    ...(screen ? [`Screen: ${screen}`] : []),
     '',
     '## Steps',
     qaCase.steps.trim() || '_No steps recorded._',

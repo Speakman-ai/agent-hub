@@ -5,6 +5,7 @@ import {
   parseFinalizeQaRoundMetadata,
   finalizeQaRoundView,
 } from '../../shared/utils/finalizeQaProgress.js';
+import { launchBrowserSession } from '../browser.js';
 import { getDb, getStmts } from '../db.js';
 import { openVideoTestDb } from '../qa-run-video.testkit.js';
 
@@ -23,6 +24,10 @@ it('leaves a round that failed twice and one that passed, once', async () => {
   const [agent, name] = [fixtureAgentId('proj', 'dev'), 'Keep card order after a drag'];
   getStmts().createSession.run(sessionId, agent, name, 'claude-code', 'sonnet', 0, 0, 1);
 
+  // Interrupted at its first browser, the next start records everything again.
+  vi.mocked(launchBrowserSession).mockRejectedValueOnce(new Error('no browser'));
+  await expect(seedFixtureQaVideos({ projectId: 'proj', beatMs: 0 })).rejects.toThrow('no browser');
+  expect(getStmts().getMessages.all(sessionId)).toHaveLength(0);
   expect(await seedFixtureQaVideos({ projectId: 'proj', beatMs: 0 })).toBe(true);
   expect(await seedFixtureQaVideos({ projectId: 'proj', beatMs: 0 })).toBe(false);
 

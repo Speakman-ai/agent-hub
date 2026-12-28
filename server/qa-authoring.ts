@@ -11,6 +11,10 @@ import { QA_AGENT_ROLE } from './qa-agent-prompt.js';
 import { buildQaEnvironmentsBlock, type QaEnvironmentView } from './qa-environments.js';
 import type { Agent, Project, QaPlanRow } from './types.js';
 
+/** When and how a case drafted with qa.sh gets another screen size. */
+export const QA_SCREEN_GUIDE =
+  'A case is tested at desktop size unless you add `--screen tablet` (744x1133) or `--screen phone` (390x844), both portrait with touch. Use them only when the behavior belongs to such a device: an app or page made for it, or its mobile layout. The host sets the size, so do not write resizing into the steps.';
+
 /** Long epic / card descriptions are cut so the seed stays a reasonable size. */
 export const MAX_LINKED_DESCRIPTION_CHARS = 6_000;
 
@@ -84,7 +88,7 @@ export function buildQaAuthoringSeed(args: {
     '### What to do',
     '',
     `1. Run \`qa.sh plan get ${plan.id}\` to see any cases that already exist.`,
-    `2. Propose cases grounded in the goal${context.epic || context.card ? ' and the acceptance criteria above' : ''}, and add them with \`qa.sh case add ${plan.id}\` in run order. One behavior per case, numbered steps, an observable expected result. When a step logs in, name the test account by its label from Environments.`,
+    `2. Propose cases grounded in the goal${context.epic || context.card ? ' and the acceptance criteria above' : ''}, and add them with \`qa.sh case add ${plan.id}\` in run order. One behavior per case, numbered steps, an observable expected result. When a step logs in, name the test account by its label from Environments. ${QA_SCREEN_GUIDE}`,
     '3. Summarize the list here and ask what to change. Apply my edits with `qa.sh case update` / `case delete` / `case reorder`; I may also edit cases directly on the plan page.',
     '4. When the list looks right, tell me it is ready and that I approve it with **Approve** on the plan page. Do not start a run.',
   );

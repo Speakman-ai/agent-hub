@@ -43,6 +43,7 @@ import {
   type RoutineDraftWire,
 } from '@shared/utils/routineFromRecording';
 import type { QaPlanKind } from '@shared/utils/qaPlanKind';
+import type { QaScreenSize } from '@shared/utils/qaScreenSize';
 import type { ChatDigestSaveRequest } from '@shared/utils/chatDigest';
 import type {
   QaEnvironmentInput,
@@ -258,6 +259,7 @@ export interface QaCaseInput {
   title?: string;
   steps?: string;
   expected?: string;
+  screenSize?: QaScreenSize;
 }
 
 export interface QaAuthoringSessionWire {
@@ -276,6 +278,8 @@ export interface QaCaseWire {
   version: number;
   /** What a drafted Finalize case proves; null on other cases. */
   covers?: string | null;
+  /** Absent from a Hub that does not store it, which tests everything at the default. */
+  screenSize?: QaScreenSize;
   createdAt: string;
   updatedAt: string;
   latestVerdict?: {

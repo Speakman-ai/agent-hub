@@ -39,6 +39,11 @@ import {
 import { loadQaProjectPasswords, redactQaSecrets } from './qa-environments.js';
 import type { QaAutoRerunTrigger, QaBlockedReason } from './qa-schema.js';
 import { qaPlanManagedReason } from '../shared/utils/qaPlanKind.js';
+import {
+  qaScreenSizeLabel,
+  qaScreenSizeOf,
+  type QaScreenSize,
+} from '../shared/utils/qaScreenSize.js';
 import type {
   QaCaseRow,
   QaLatestVerdictRow,
@@ -69,7 +74,8 @@ export type QaStatusErrorCode =
   | 'nothing_to_rerun'
   | 'out_of_scope'
   | 'artifact_not_owned'
-  | 'invalid_blocked_reason';
+  | 'invalid_blocked_reason'
+  | 'wrong_screen_size';
 
 export class QaStatusError extends Error {
   readonly code: QaStatusErrorCode;
@@ -311,6 +317,8 @@ export interface QaCaseInput {
   title: string;
   steps?: string;
   expected?: string;
+  /** The screen it is tested at; the default size when left out. */
+  screenSize?: QaScreenSize;
 }
 
 /** Append a case to the list. Revokes approval. */
@@ -321,19 +329,30 @@ export function addQaCase(planId: string, input: QaCaseInput): QaCaseRow {
     const id = randomUUID();
     const position = s.getNextQaCasePosition.get(planId)!.next;
     s.insertQaCase.run(id, planId, position, input.title, input.steps ?? '', input.expected ?? '');
+    if (input.screenSize) s.setQaCaseScreenSize.run(input.screenSize, id);
     s.clearQaPlanApproval.run(planId);
     return s.getQaCase.get(id)!;
   })();
 }
 
-export type QaCaseField = 'title' | 'steps' | 'expected';
+export type QaCaseField = 'title' | 'steps' | 'expected' | 'screenSize';
+
+/** The saved value of every field an edit can change. */
+export function qaCaseFields(c: QaCaseRow): Required<QaCaseInput> {
+  return {
+    title: c.title,
+    steps: c.steps,
+    expected: c.expected,
+    screenSize: qaScreenSizeOf(c.screen_size),
+  };
+}
 
 /**
  * Fields whose saved value moved away from the text the edit was made against
  * and does not already equal the new value. Pure.
  */
 export function qaCaseEditConflicts(
-  current: Pick<QaCaseRow, QaCaseField>,
+  current: Partial<Record<QaCaseField, string>>,
   input: Partial<QaCaseInput>,
   expectedBase: Partial<Record<QaCaseField, string>>,
 ): QaCaseField[] {
@@ -364,22 +383,21 @@ export function editQaCase(
   return getDb().transaction(() => {
     const s = getStmts();
     const current = requireCase(caseId);
+    const saved = qaCaseFields(current);
     assertPlanEditable(requirePlan(current.plan_id));
-    const conflicts = expectedBase ? qaCaseEditConflicts(current, input, expectedBase) : [];
+    const conflicts = expectedBase ? qaCaseEditConflicts(saved, input, expectedBase) : [];
     if (conflicts.length > 0) {
       throw new QaStatusError(
         'edit_conflict',
         `QA case changed since it was edited: ${conflicts.join(', ')}`,
-        {
-          conflicts,
-          case: { title: current.title, steps: current.steps, expected: current.expected },
-        },
+        { conflicts, case: saved },
       );
     }
     s.updateQaCase.run(
-      input.title ?? current.title,
-      input.steps ?? current.steps,
-      input.expected ?? current.expected,
+      input.title ?? saved.title,
+      input.steps ?? saved.steps,
+      input.expected ?? saved.expected,
+      input.screenSize ?? saved.screenSize,
       caseId,
     );
     s.clearQaPlanApproval.run(current.plan_id);
@@ -402,12 +420,14 @@ export function removeQaCase(caseId: string): void {
  * Queue the next run and move the plan to in_progress. Reopening a done plan
  * clears its sign-off. Refused on unapproved plans and while a run is active.
  * `caseIds` limits a `failed_only` run to these cases of the plan.
+ * `firstCaseIds` are tested before the others; otherwise the order is the plan's.
  */
 export function startQaRun(
   planId: string,
   opts: {
     scope?: QaRunScope;
     caseIds?: readonly string[];
+    firstCaseIds?: readonly string[];
     startedBy?: string | null;
   } = {},
 ): { plan: QaPlanRow; run: QaRunRow } {
@@ -425,9 +445,10 @@ export function startQaRun(
       );
     }
     const scope = opts.scope ?? 'full';
-    const caseIds = qaRunScopeCaseIds(planId, scope).filter(
-      (id) => !opts.caseIds || opts.caseIds.includes(id),
-    );
+    const first = new Set(opts.firstCaseIds ?? []);
+    const caseIds = qaRunScopeCaseIds(planId, scope)
+      .filter((id) => !opts.caseIds || opts.caseIds.includes(id))
+      .sort((a, b) => Number(first.has(b)) - Number(first.has(a)));
     if (caseIds.length === 0) {
       throw new QaStatusError(
         'nothing_to_rerun',
@@ -518,6 +539,37 @@ export function qaRunCaseIds(run: QaRunRow): string[] {
   const scope = new Set(rebuilt);
   for (const r of s.listQaResultsByRun.all(run.id)) scope.add(r.case_id);
   return cases.filter((c) => scope.has(c.id)).map((c) => c.id);
+}
+
+/** The case being tested: the first one of the run's order without a result. */
+export function currentQaRunCase(run: QaRunRow): QaCaseRow | undefined {
+  const s = getStmts();
+  const judged = new Set(s.listQaResultsByRun.all(run.id).map((r) => r.case_id));
+  const next = qaRunCaseIds(run).find((id) => !judged.has(id));
+  return next === undefined ? undefined : s.getQaCase.get(next);
+}
+
+/**
+ * The browser has the screen of the case whose turn it is, so a case tested
+ * before its turn was only tested at its own size when both have the same.
+ * `blocked` needs no screen, and a case with a result can be judged again.
+ */
+function assertTestedAtItsScreen(run: QaRunRow, qaCase: QaCaseRow, verdict: QaVerdict): void {
+  if (verdict === 'blocked') return;
+  const current = currentQaRunCase(run);
+  if (!current || current.id === qaCase.id) return;
+  const [has, needs] = [current, qaCase].map((c) => qaScreenSizeOf(c.screen_size)) as [
+    QaScreenSize,
+    QaScreenSize,
+  ];
+  if (has === needs) return;
+  const judged = getStmts().listQaResultsByRun.all(run.id);
+  if (judged.some((r) => r.case_id === qaCase.id)) return;
+  throw new QaStatusError(
+    'wrong_screen_size',
+    `This case has to be tested at ${qaScreenSizeLabel(needs)}, but the browser is at ${qaScreenSizeLabel(has)} for "${current.title}" (${current.id}). Test the cases in order: post that one first, then test this one.`,
+    { currentCaseId: current.id },
+  );
 }
 
 /**
@@ -718,6 +770,7 @@ export function recordQaResult(
     if (!plan.approved_at || run.approval_seq !== plan.approval_seq) {
       throw new QaStatusError('stale_run', 'QA plan changed since this run started');
     }
+    assertTestedAtItsScreen(run, qaCase, input.verdict);
     const missingData = checkedMissingData(run, input);
     const login = loginBlockOf(run, input, allRemaining);
     const verdict =
