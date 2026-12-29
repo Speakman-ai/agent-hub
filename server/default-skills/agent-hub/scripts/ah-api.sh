@@ -211,6 +211,46 @@ ah_api() {
   rm -f "$body_file"
 }
 
+# ah_create_card [curl args...] — POST a new card to $PROJECT_ID's board and
+# print it. The server answers 200 with an existing card when the title or the
+# session already has one, and says so only in a response header. That case
+# returns 3 with an explanation on stderr and nothing on stdout, so a caller
+# can never mistake the existing card for a new one.
+ah_create_card() {
+  local headers_file card match status=0
+  headers_file="$(mktemp)"
+  card="$(ah_api POST "/api/projects/$PROJECT_ID/board/cards" -D "$headers_file" "$@")" || status=$?
+  match="$(tr -d '\r' <"$headers_file" |
+    awk -F': *' 'tolower($1) == "x-agent-hub-card-deduplicated" { v = $2 } END { print v }')"
+  rm -f "$headers_file"
+  [[ "$status" -eq 0 ]] || return "$status"
+  if [[ -z "$match" ]]; then
+    printf '%s\n' "$card"
+    return 0
+  fi
+
+  local existing
+  existing="$(printf '%s' "$card" | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+print("%s \"%s\"" % (c["id"], c["title"]))
+' 2>/dev/null)" || existing="$card"
+  case "$match" in
+    session)
+      echo "error: no card was created: the session is already linked to card $existing." >&2
+      echo "If this is the same task, use that card. For a separate follow-up card, run kanban-create-card.sh with --unlinked (board.sh create: put \"sessionId\": null in the JSON)." >&2
+      ;;
+    title)
+      echo "error: no card was created: this board already has a card with that title: $existing." >&2
+      echo "If this is the same task, use that card. For a separate card, choose a different title." >&2
+      ;;
+    *)
+      echo "error: no card was created: the server returned an existing card ($match match): $existing." >&2
+      ;;
+  esac
+  return 3
+}
+
 _ah_api_usage() {
   cat <<'EOF'
 usage: ah-api.sh <METHOD> <PATH> [curl args...]

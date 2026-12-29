@@ -261,6 +261,20 @@ describe('POST /board/cards — dedup signalling header', () => {
     expect(res.headers['x-agent-hub-card-deduplicated']).toBe('title');
   });
 
+  it('still dedups by title when the caller opts out of session linking', async () => {
+    const payload = { title: 'Unlinked same title', columnId: localColumn, sessionId: null };
+    const first = await request
+      .post(`/api/projects/${localProject}/board/cards`)
+      .send(payload)
+      .expect(200);
+    const second = await request
+      .post(`/api/projects/${localProject}/board/cards`)
+      .send(payload)
+      .expect(200);
+    expect(second.headers['x-agent-hub-card-deduplicated']).toBe('title');
+    expect((second.body as { id: string }).id).toBe((first.body as { id: string }).id);
+  });
+
   it('sets X-Agent-Hub-Card-Deduplicated: session on session-dedup, and sessionId:null opts out', async () => {
     const session = await createSession();
     const sessionId = session.id as string;

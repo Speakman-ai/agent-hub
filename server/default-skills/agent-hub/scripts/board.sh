@@ -4,7 +4,8 @@
 # Subcommands:
 #   get                               full board (columns + cards)
 #   list                              flat list of cards
-#   create <json>                     POST a new card
+#   create <json>                     POST a new card; exits 3 when the server
+#                                     returned an existing one instead
 #   move   <cardId> <columnId>        move a card to a column
 #   update <cardId> <json>            PATCH-ish update (PUT /cards/:id)
 #   comment <cardId> <json>           POST a comment
@@ -39,11 +40,9 @@ case "$cmd" in
     # body sessionId (including null to opt out); the header fills in when the
     # body key is omitted.
     if [[ -n "${AGENT_HUB_SESSION_ID:-}" ]]; then
-      hub_api POST "/api/projects/$PROJECT_ID/board/cards" \
-        -H "X-Agent-Hub-Session-Id: $AGENT_HUB_SESSION_ID" \
-        -d "$body"
+      ah_create_card -H "X-Agent-Hub-Session-Id: $AGENT_HUB_SESSION_ID" -d "$body"
     else
-      hub_api POST "/api/projects/$PROJECT_ID/board/cards" -d "$body"
+      ah_create_card -d "$body"
     fi
     ;;
   move)
@@ -67,7 +66,9 @@ case "$cmd" in
 usage: board.sh <subcommand> [args]
   get                             full board
   list                            flat card list
-  create <json>                   create a card
+  create <json>                   create a card (exit 3: one already exists for
+                                  this title or session; "sessionId": null
+                                  creates a card not linked to the session)
   move   <cardId> <columnId>      move a card
   update <cardId> <json>          update a card
   comment <cardId> <json>         add a comment

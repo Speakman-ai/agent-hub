@@ -14,7 +14,9 @@
 #   --assignee <str>      assignee string
 #   --epic-id <uuid>      link to an epic
 #   --template-id <uuid>  apply defaults from a server card template
-#   --session-id <id>     link card to a session (usually $AGENT_HUB_SESSION_ID)
+#   --session-id <id>     link card to a session (default: $AGENT_HUB_SESSION_ID)
+#   --unlinked            do not link the card to any session; for a follow-up
+#                         card when the session already has its own
 #   -h, --help            print this help
 #
 # Environment:
@@ -24,6 +26,8 @@
 # Exit codes:
 #   0  created; JSON card returned on stdout
 #   2  bad invocation
+#   3  no card created: the title or the session already has one (named on
+#      stderr); nothing on stdout, and --epic-id is not applied
 #   *  curl / API error
 
 set -euo pipefail
@@ -48,7 +52,9 @@ Options:
   --assignee <str>      assignee
   --epic-id <uuid>      link to epic
   --template-id <uuid>  apply defaults from a card template
-  --session-id <id>     link to session
+  --session-id <id>     link to session (default: $AGENT_HUB_SESSION_ID)
+  --unlinked            do not link to any session; use for a follow-up card
+                        when this session already has its own card
   -h, --help            print this help
 
 Example:
@@ -58,6 +64,9 @@ Example:
     --priority high \
     --labels bug,security \
     --session-id "$AGENT_HUB_SESSION_ID"
+
+Exit code 3: no card was created because the title or the session already has
+one. The existing card is named on stderr and is left unchanged.
 EOF
 }
 
@@ -71,6 +80,7 @@ assignee=""
 epic_id=""
 template_id=""
 session_id=""
+unlinked=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -83,6 +93,7 @@ while [[ $# -gt 0 ]]; do
     --epic-id)      epic_id="${2:-}"; shift 2 ;;
     --template-id)  template_id="${2:-}"; shift 2 ;;
     --session-id)   session_id="${2:-}"; shift 2 ;;
+    --unlinked)     unlinked=1; shift ;;
     -h|--help|help) _usage; exit 0 ;;
     *)
       echo "error: unknown option '$1'" >&2
@@ -91,6 +102,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$unlinked" -eq 1 && -n "$session_id" ]]; then
+  echo "error: --unlinked and --session-id cannot be used together" >&2
+  exit 2
+fi
 
 if [[ -n "$template_id" ]]; then
   template_json="$("$DIR/kanban-card-templates.sh" get "$template_id")"
@@ -125,7 +141,7 @@ if [[ -z "$title" ]]; then
   echo "error: --title is required (or pass --template-id with a titled template)" >&2
   exit 2
 fi
-if [[ -z "${session_id:-}" && -n "${AGENT_HUB_SESSION_ID:-}" ]]; then
+if [[ "$unlinked" -eq 0 && -z "${session_id:-}" && -n "${AGENT_HUB_SESSION_ID:-}" ]]; then
   session_id="$AGENT_HUB_SESSION_ID"
 fi
 if [[ -z "${PROJECT_ID:-}" ]]; then
@@ -155,6 +171,7 @@ body="$(
   AH_LABELS="$labels" \
   AH_ASSIGNEE="$assignee" \
   AH_SESSION="$session_id" \
+  AH_UNLINKED="$unlinked" \
   python3 <<'PY'
 import json, os
 payload = {
@@ -171,15 +188,22 @@ for key, env in [
     v = os.environ.get(env, "")
     if v:
         payload[key] = v
+if os.environ["AH_UNLINKED"] == "1":
+    payload["sessionId"] = None
 print(json.dumps(payload))
 PY
 )"
 
 card_create_args=(-d "$body")
-if [[ -n "$session_id" ]]; then
+if [[ "$unlinked" -eq 1 ]]; then
+  # A header with no value makes curl send none, and stops ah_api adding its own.
+  card_create_args+=(-H "X-Agent-Hub-Session-Id:")
+elif [[ -n "$session_id" ]]; then
   card_create_args+=(-H "X-Agent-Hub-Session-Id: $session_id")
 fi
-card_json="$(ah_api POST "/api/projects/$PROJECT_ID/board/cards" ${card_create_args[@]+"${card_create_args[@]}"})"
+# Exits here when the server returned an existing card, so the epic link below
+# only ever touches a card this run created.
+card_json="$(ah_create_card ${card_create_args[@]+"${card_create_args[@]}"})"
 
 # Chain the epic link when requested. Failing this leaves the card created but
 # unlinked — surface that by exiting non-zero so the caller can retry or fix.
