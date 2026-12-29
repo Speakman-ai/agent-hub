@@ -237,13 +237,16 @@ describe('HubChatPage message links', () => {
     useHistory(500);
     act(() => focusHubChatMessage('gen', 'm120'));
     render(<HubChatPage />);
-    await waitFor(() => expect(rowById('m120').dataset.highlighted).toBe('true'));
+    await waitFor(() => expect(rowById('m120').dataset.highlighted).toBe('true'), {
+      timeout: 10_000,
+    });
     expect(chat.message).toHaveBeenCalledWith('m120');
     // Latest page is 451..500; three pages of 100 reach 120.
     expect(chat.messages).toHaveBeenCalledWith('gen', { before: 451, limit: 100 });
     expect(chat.messages).toHaveBeenCalledWith('gen', { before: 151, limit: 100 });
     expect(chat.messages).not.toHaveBeenCalledWith('gen', { before: 51, limit: 100 });
-  });
+    // Renders 400 rows; a CPU-capped runner needs far more than the default.
+  }, 30_000);
 
   it('handles several links in the same channel independently', async () => {
     useHistory(500);

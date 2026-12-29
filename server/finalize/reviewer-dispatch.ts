@@ -102,6 +102,7 @@ import {
 import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-infra-stall.js';
 import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
+import { isReviewerHubAccessError } from './reviewer-hub-access.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -506,6 +507,7 @@ export type ReviewerDispatchOutcome =
         | 'review_stalled'
         | 'reviewer_model_unavailable'
         | 'reviewer_worktree_unreadable'
+        | 'reviewer_hub_access'
         | 'no_worktree'
         | 'no_diff_inputs';
       detail: string;
@@ -631,9 +633,10 @@ export async function runReviewerDispatch(
     // reviewer failure (unparseable verdict, real bug) stays `review_failed`.
     // Every attempt hit a passing provider error (capacity, overload, rate
     // limit): infrastructure, retried later as a new run like other infra.
-    // The reviewer could not read the worktree it reviews. No verdict from
-    // the diff alone: say why in the timeline and stop as infrastructure.
-    if (isReviewerWorktreeUnreadableError(err)) {
+    // The reviewer could not read the worktree it reviews, or the Hub refused
+    // its key. No verdict without them: say why in the timeline and stop as
+    // infrastructure.
+    if (isReviewerWorktreeUnreadableError(err) || isReviewerHubAccessError(err)) {
       writeFinalizeTimelineMessage(reviewerTimelineDeps(deps), {
         sessionId: opts.sessionId,
         kind: 'finalize_review_unreadable',
@@ -645,7 +648,7 @@ export async function runReviewerDispatch(
         broadcast,
         opts.runId,
         opts.sessionId ?? null,
-        'reviewer_worktree_unreadable',
+        isReviewerHubAccessError(err) ? 'reviewer_hub_access' : 'reviewer_worktree_unreadable',
         msg,
         0,
       );
@@ -1017,6 +1020,7 @@ function terminate(
     | 'review_stalled'
     | 'reviewer_model_unavailable'
     | 'reviewer_worktree_unreadable'
+    | 'reviewer_hub_access'
     | 'no_worktree'
     | 'no_diff_inputs',
   detail: string,
@@ -1029,7 +1033,8 @@ function terminate(
   const status: FinalizeRunStatus =
     reason === 'review_stalled' ||
     reason === 'reviewer_model_unavailable' ||
-    reason === 'reviewer_worktree_unreadable'
+    reason === 'reviewer_worktree_unreadable' ||
+    reason === 'reviewer_hub_access'
       ? 'infra_error'
       : 'failed';
   stmts.failFinalizeRun.run(status, reason, runId);

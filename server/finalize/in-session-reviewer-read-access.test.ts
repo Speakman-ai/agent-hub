@@ -134,7 +134,7 @@ function makeDeps(
       timeoutMs: 5_000,
       newId: () => 'msg-1',
       log: vi.fn(),
-      readAccess,
+      readAccess: { checkHub: async () => {}, ...readAccess },
     },
   };
 }

@@ -68,6 +68,7 @@ import { ReviewerInfraStallError } from './reviewer-infra-stall.js';
 import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { classifyFailureReason } from './infra-retry.js';
 import { ReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
+import { ReviewerHubAccessError } from './reviewer-hub-access.js';
 
 interface FakeStmts {
   getFinalizeRun: { get: ReturnType<typeof vi.fn> };
@@ -2714,6 +2715,35 @@ describe('runReviewerDispatch: reviewer cannot read the worktree', () => {
       kind: 'finalize_review_unreadable',
       runId: 'run-unreadable',
     });
+  });
+});
+
+describe('runReviewerDispatch: the Hub refused the reviewer key', () => {
+  it('ends as reviewer_hub_access (infra_error) and says why in the timeline', async () => {
+    const runner = vi
+      .fn<ReviewerDispatchDeps['runReviewer']>()
+      .mockRejectedValue(
+        new ReviewerHubAccessError("the Hub refused the reviewer's key (HTTP 401)"),
+      );
+    const { deps, stmts } = makeDeps({ rows: [] }, runner, vi.fn());
+    const outcome = await runReviewerDispatch(deps, {
+      runId: 'run-hub',
+      worktreePath: '/tmp/wt',
+      inputs: fakeInputs,
+      card: fakeCard,
+      project: fakeProject,
+      sessionId: 'sess-1',
+    });
+    if (outcome.kind !== 'failed') throw new Error('unreachable');
+    expect(stmts.failFinalizeRun.run).toHaveBeenCalledWith(
+      'infra_error',
+      'reviewer_hub_access',
+      'run-hub',
+    );
+    expect(classifyFailureReason(outcome.failureReason)).toBe('infra');
+    const [, , , content] = stmts.addMessage.run.mock.calls[0] as string[];
+    expect(content).toContain('Review did not run');
+    expect(content).toContain('HTTP 401');
   });
 });
 

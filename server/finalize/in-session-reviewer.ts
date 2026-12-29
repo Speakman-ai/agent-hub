@@ -136,6 +136,9 @@ import {
   type ReviewerReadMode,
   type ReviewerToolStats,
 } from './reviewer-read-access.js';
+import { checkReviewerHubAccess, isReviewerHubAccessError } from './reviewer-hub-access.js';
+import { issueReviewReadKey } from '../review-read-key.js';
+import { resolveAgentHubApiBaseForSpawn } from '../config.js';
 import { isolateCheckoutHome } from '../child-env.js';
 
 /** Wall-clock cap on a single reviewer turn (ms). */
@@ -290,12 +293,22 @@ export interface InSessionReviewerDeps {
 /** See reviewer-read-access.ts. */
 export interface ReviewerReadAccessDeps {
   check: typeof checkReviewerReadAccess;
+  /** Whether the Hub accepts the turn's key; see reviewer-hub-access.ts. */
+  checkHub: typeof checkReviewerHubAccess;
 }
 
 export function resolveReviewerReadAccessDeps(
   over: Partial<ReviewerReadAccessDeps> | undefined,
 ): ReviewerReadAccessDeps {
-  return { check: over?.check ?? checkReviewerReadAccess };
+  return {
+    check: over?.check ?? checkReviewerReadAccess,
+    checkHub: over?.checkHub ?? checkReviewerHubAccess,
+  };
+}
+
+/** The host kept the reviewer from reading what it needs; no other engine or retry would. */
+function isReviewHostError(err: unknown): err is Error {
+  return err instanceof ReviewerWorktreeUnreadableError || isReviewerHubAccessError(err);
 }
 
 /**
@@ -632,6 +645,9 @@ export async function runReviewerTurn(
         });
         mergeProjectAwsSpawnEnv(spawnEnv, reviewerProject, { ownerUserId: roomOwnerId ?? null });
       }
+      // The bundled scripts need both to read the project's wiki and board.
+      spawnEnv.AGENT_HUB_URL = resolveAgentHubApiBaseForSpawn(config);
+      spawnEnv.PROJECT_ID = project.id;
       // The reviewer never writes: refuse every git write, as on a machine review.
       applySessionGitGuards(spawnEnv, null, { noGuardrails: false, blockGitWrites: true });
       return spawnEnv;
@@ -808,7 +824,27 @@ export async function runReviewerTurn(
       }
       const access = await ensureReadAccess(engine);
       const toolStats = emptyReviewerToolStats();
+      const spawnEnv = buildSpawnEnv(engine);
+      const guarded = access?.mode === 'guarded';
+      // A guarded turn starts without the session's key; this one only reads.
+      const hubReadKey =
+        guarded && roomOwnerId
+          ? issueReviewReadKey({
+              userId: roomOwnerId,
+              projectId: project.id,
+              ttlMs: timeoutMs + 60_000,
+            })
+          : null;
       try {
+        // Codex's own sandbox has no network, so there is no key to check there.
+        if (access?.mode !== 'sandbox') {
+          await readAccess.checkHub({
+            hubUrl: spawnEnv.AGENT_HUB_URL!,
+            projectId: project.id,
+            apiKey: guarded ? hubReadKey?.token : spawnEnv.AGENT_HUB_API_KEY,
+            log,
+          });
+        }
         return await runReviewerCliTurn({
           engine,
           model,
@@ -823,7 +859,8 @@ export async function runReviewerTurn(
             grok: deps.getGrokBin(),
           },
           cwd,
-          spawnEnv: buildSpawnEnv(engine),
+          spawnEnv,
+          ...(hubReadKey ? { hubReadKey: hubReadKey.token } : {}),
           logTag: `finalize ${runId} reviewer ${reviewer.id}${logSuffix}`,
           codexDangerBypass: !!config.codexDangerBypass,
           cursorSandboxBypass: config.cursorSandboxBypass !== false,
@@ -847,6 +884,7 @@ export async function runReviewerTurn(
           dataDir: config.dataDir,
         });
       } finally {
+        hubReadKey?.revoke();
         addReviewerToolStats(toolStatsTotal, toolStats);
       }
     };
@@ -911,7 +949,7 @@ export async function runReviewerTurn(
               `The fallback model ${reviewerModelLabel(fallback.engine, fallback.model)} could not start on ${machineLabel(desktopReview.target)}: ${err.message}`,
             );
           }
-          if (err instanceof ReviewerWorktreeUnreadableError) {
+          if (isReviewHostError(err)) {
             clearWait();
             throw err;
           }
@@ -1002,7 +1040,7 @@ export async function runReviewerTurn(
           rawText = await runTurnWithProviderRetry(userPrompt, '');
         } catch (err) {
           if (err instanceof ReviewerModelUnavailableError) throw err;
-          if (err instanceof ReviewerWorktreeUnreadableError) throw err;
+          if (isReviewHostError(err)) throw err;
           if (
             err instanceof DesktopReviewError &&
             err.providerError &&
@@ -1057,8 +1095,8 @@ export async function runReviewerTurn(
         }
         // Retries already ran out on a passing provider error: infrastructure.
         if (err instanceof ReviewerModelUnavailableError) throw err;
-        // Another engine would not read the worktree any better from here.
-        if (err instanceof ReviewerWorktreeUnreadableError) throw err;
+        // Another engine would not read any better from here.
+        if (isReviewHostError(err)) throw err;
         const errorText = err instanceof Error ? err.message : String(err);
         // A model this account cannot use fails the same way on every retry.
         if (classifyAttemptError(err).kind === 'model_access') {
@@ -1199,7 +1237,7 @@ export async function runReviewerTurn(
         if (
           err instanceof DesktopReviewError ||
           err instanceof ReviewerModelUnavailableError ||
-          err instanceof ReviewerWorktreeUnreadableError
+          isReviewHostError(err)
         ) {
           throw err;
         }
@@ -1573,6 +1611,8 @@ export interface OneTurnArgs {
   reviewerReadOnly: boolean;
   /** From the pre-review read check; `guarded` drops Codex's sandbox and runs it under Landlock. */
   reviewerSandbox?: ReviewerReadMode;
+  /** Read-only Hub key for a `guarded` turn, which does not get the one in `spawnEnv`. */
+  hubReadKey?: string;
   /** Filled with the turn's tool results, to spot a review whose reads were all refused. */
   toolStats?: ReviewerToolStats;
   /** Directive pinned at the tail of the combined prompt (survives the argv cap). */
@@ -1668,7 +1708,10 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
       try {
         launch =
           args.reviewerSandbox === 'guarded'
-            ? await landlockLaunch(plan.bin, plan.args, baseEnv, { cwd: args.cwd })
+            ? await landlockLaunch(plan.bin, plan.args, baseEnv, {
+                cwd: args.cwd,
+                hubReadKey: args.hubReadKey,
+              })
             : { bin: plan.bin, args: plan.args, env: baseEnv, cleanup: () => {} };
       } catch (err) {
         plan.systemPromptFileCleanup?.();

@@ -248,7 +248,7 @@ export default function createMemoryRoutes(routeDeps: RouteDeps = {} as RouteDep
       const processing = stmts!.getNoteProcessing.get(processingId) as
         | NoteProcessingRow
         | undefined;
-      if (!processing) {
+      if (!processing || processing.project_id !== req.params.projectId) {
         return res.status(404).json({ error: 'Processing not found' });
       }
 

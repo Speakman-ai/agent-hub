@@ -571,6 +571,8 @@ export function worktreeReadPaths(cwd: string, denied: readonly string[] = []): 
 export interface LandlockLaunchOptions extends Omit<GuardedCodexHomeOptions, 'log' | 'authJson'> {
   /** The turn's working dir: readable even when it sits under a denied path. */
   cwd?: string;
+  /** A read-only Hub key (review-read-key.ts), in place of the stripped `AGENT_HUB_API_KEY`. */
+  hubReadKey?: string;
   refresh?: CodexRefreshDeps;
 }
 
@@ -623,6 +625,7 @@ export async function landlockLaunch(
   // Codex's read-only sandbox also cuts network access; Landlock here does
   // not, so drop the credentials that could act over the network instead.
   const launchEnv = guardedLaunchEnv({ ...env, TMPDIR: tmpDir, CODEX_HOME: shadow.path });
+  if (opts.hubReadKey) launchEnv.AGENT_HUB_API_KEY = opts.hubReadKey;
   // Python adds an existing user site dir to sys.path even when it cannot
   // read it, and then prints a traceback on every start.
   if (env.HOME && denied.deny.some((d) => isWithin(d, path.resolve(env.HOME!)))) {

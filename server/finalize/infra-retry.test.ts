@@ -248,6 +248,7 @@ describe('classifyFailureReason', () => {
       'runner_lost',
       'reviewer_model_unavailable',
       'reviewer_worktree_unreadable',
+      'reviewer_hub_access',
     ]);
   });
 

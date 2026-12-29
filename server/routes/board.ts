@@ -1850,7 +1850,12 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
   router.get(
     '/api/projects/:projectId/board/cards/:cardId/comments',
     (req: Request, res: Response) => {
-      res.json(stmts.getKanbanCardComments.all(req.params.cardId));
+      const board = stmts.getKanbanBoard.get(req.params.projectId) as { id: string } | undefined;
+      const card = stmts.getKanbanCard.get(req.params.cardId) as KanbanCardRow | undefined;
+      if (!board || !card || card.board_id !== board.id) {
+        return res.status(404).json({ error: 'Card not found' });
+      }
+      return res.json(stmts.getKanbanCardComments.all(card.id));
     },
   );
 

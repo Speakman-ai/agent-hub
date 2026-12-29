@@ -221,6 +221,8 @@ export const INFRA_FAILURE_REASONS = [
   // A host problem, never the change set. Conservative cap: a persistent
   // fault parks with the timeline message that says what failed.
   'reviewer_worktree_unreadable',
+  // The Hub refused the key it gave the reviewer, so the review did not start.
+  'reviewer_hub_access',
 ] as const;
 
 /**

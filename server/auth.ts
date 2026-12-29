@@ -10,6 +10,7 @@ import { getUserById, getUserByUsername } from './users-store.js';
 import { getMembershipRole } from './memberships-store.js';
 import { verifyApiKey as verifyUserApiKey } from './api-keys-store.js';
 import { isAgentKeyName } from './agent-key-name.js';
+import { isReviewReadKey, resolveReviewReadKey, reviewReadKeyAllows } from './review-read-key.js';
 import { sessionIdFromSpawnKeyName } from './kanban-caller-session.js';
 import {
   AUTH_CODE_INVALID_SESSION,
@@ -96,6 +97,11 @@ const PUBLIC_METHOD_PATTERNS: readonly { methods: readonly string[]; re: RegExp 
   // Hub session behind it, so the auth middleware must let it through.
   { methods: ['POST'], re: /^\/api\/infra\/health\/ingest\/?$/ },
 ];
+
+/** Express matches routes without regard to case, so the gate must too. */
+function isApiPath(pathname: string): boolean {
+  return /^\/api\//i.test(pathname);
+}
 
 /** Public-route allowlist predicate; exported for write-only credential tests. */
 export function isPublicPath(pathname: string, method: string): boolean {
@@ -362,7 +368,30 @@ function resolveJwtCaller(payload: { sub: string; uid?: string; credentialVersio
   return { userId: user.id, username: user.username, role, orgId };
 }
 
+/**
+ * Hold a request that presents a reviewer's read-only key to what the key may
+ * read. It limits what the key adds, not what a Hub without a login lets anyone
+ * on the machine do with no key at all. True when the request was refused.
+ */
+function refuseByReviewReadKey(req: Request, res: Response): boolean {
+  const key = [extractBearerToken(req), extractApiKey(req)].find(isReviewReadKey);
+  if (!key || !isApiPath(req.path) || isPublicPath(req.path, req.method)) return false;
+  const grant = resolveReviewReadKey(key);
+  if (!grant) {
+    res
+      .status(401)
+      .json({ error: 'This review key is no longer valid.', code: AUTH_CODE_INVALID_SESSION });
+    return true;
+  }
+  if (reviewReadKeyAllows(grant, req.method, req.path)) return false;
+  res.status(403).json({
+    error: `This review key can only read the board, wiki, pull requests, features, rules, notes and skills of project ${grant.projectId}.`,
+  });
+  return true;
+}
+
 export function authMiddleware(req: Request, res: Response, next: NextFunction): void {
+  if (refuseByReviewReadKey(req, res)) return;
   const apiKey = config.apiKey;
   const authRecord = getAuthRecord();
 
@@ -382,7 +411,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
   }
 
   // Only gate /api/* — static assets / SPA HTML are always served.
-  if (!req.path.startsWith('/api/')) {
+  if (!isApiPath(req.path)) {
     next();
     return;
   }
@@ -645,7 +674,10 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     const candidate = extractBearerToken(req) ?? extractApiKey(req);
     if (candidate && candidate.startsWith('ahub_')) {
       try {
-        const verified = verifyUserApiKey(candidate);
+        const reviewGrant = isReviewReadKey(candidate) ? resolveReviewReadKey(candidate) : null;
+        const verified = reviewGrant
+          ? { userId: reviewGrant.userId, name: '' }
+          : verifyUserApiKey(candidate);
         if (verified) {
           const user = getUserById(verified.userId);
           if (!user) {
@@ -676,7 +708,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
           authedReq.authViaUserApiKey = true;
           const spawnSessionId = sessionIdFromSpawnKeyName(verified.name);
           if (spawnSessionId) authedReq.authSpawnSessionId = spawnSessionId;
-          if (isAgentKeyName(verified.name)) authedReq.authViaAgentKey = true;
+          if (reviewGrant || isAgentKeyName(verified.name)) authedReq.authViaAgentKey = true;
           next();
           return;
         }

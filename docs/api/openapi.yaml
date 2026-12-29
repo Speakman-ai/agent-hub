@@ -31024,6 +31024,12 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/KanbanCardComment"
+        "404":
+          description: No such card on this project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
     post:
       tags:
         - Board

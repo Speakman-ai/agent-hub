@@ -47,6 +47,9 @@ export const OLD_QA_FINDING_TITLE = 'Long card titles are cut off on a phone';
 export const REBASE_CONFLICT_SESSION_NAME = 'Read the newest incidents first in the checklist';
 export const CHECKLIST_FIRST_IN_SESSION = 'Read the newest incidents first.';
 
+/** The session whose Finalize run the Hub's refusal of the reviewer key ended. */
+export const REFUSED_REVIEW_SESSION_NAME = 'Leave archived cards out of the export';
+
 export interface FixtureCard {
   key: string;
   column: 'To Do' | 'In Progress' | 'Review' | 'Done';
@@ -491,6 +494,24 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
           role: 'assistant',
           content: `Done and committed. The first step of \`docs/release-checklist.md\` now says "${CHECKLIST_FIRST_IN_SESSION}" Main has since rewritten the same step, so Finalize will hit a conflict there.`,
           minutesAgo: 410,
+        },
+      ],
+    },
+    // Its ended Finalize run is written by refused-review.ts, by session name.
+    {
+      key: 'refused-review',
+      agent: 'dev',
+      name: REFUSED_REVIEW_SESSION_NAME,
+      messages: [
+        {
+          role: 'user',
+          content: 'Archived cards should be left out of the CSV export.',
+          minutesAgo: 450,
+        },
+        {
+          role: 'assistant',
+          content: 'Done and committed. The export skips archived cards now.',
+          minutesAgo: 440,
         },
       ],
     },

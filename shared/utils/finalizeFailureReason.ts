@@ -28,6 +28,8 @@ const FINALIZE_FAILURE_REASON_DESCRIPTIONS = {
     "The reviewer's model was unavailable (at capacity, overloaded or rate limited) on every retry. This is not a problem with your code; Finalize runs again automatically when it can, or run it again later.",
   reviewer_worktree_unreadable:
     "The reviewer could not read this session's worktree, so the review did not run rather than judge the change from the diff alone. This is a problem with the review host, not your code; the timeline says what failed.",
+  reviewer_hub_access:
+    'Agent Hub refused the key it gave the reviewer, so the review did not start. This is a problem with the Hub, not your code; the timeline says what failed.',
   review_not_converging:
     'Review is not converging: the reviewer kept requesting changes round after round, so the run was handed back for a human to look at the root cause instead of burning the whole time budget.',
   review_disputed:

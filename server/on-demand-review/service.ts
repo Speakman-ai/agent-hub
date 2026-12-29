@@ -63,6 +63,7 @@ import type {
 } from '../finalize/reviewer-dispatch.js';
 import { ReviewerInfraStallError } from '../finalize/reviewer-infra-stall.js';
 import { isReviewerModelUnavailableError } from '../finalize/reviewer-provider-error.js';
+import { isReviewerHubAccessError } from '../finalize/reviewer-hub-access.js';
 import { classifyEngineFailure } from '../engine-failover.js';
 import {
   classifyEngineStartFailure,
@@ -348,7 +349,8 @@ export function createOnDemandReviewService(deps: OnDemandReviewDeps) {
       err instanceof DesktopReviewError ||
       err instanceof OnDemandReviewError ||
       err instanceof WorkingTreeDiffError ||
-      isReviewerModelUnavailableError(err)
+      isReviewerModelUnavailableError(err) ||
+      isReviewerHubAccessError(err)
     ) {
       return null;
     }

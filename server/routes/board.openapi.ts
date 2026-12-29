@@ -1085,6 +1085,7 @@ registerPath({
       description: 'Array of comments (oldest first).',
       content: jsonContent(z.array(KanbanCardCommentComponent)),
     },
+    404: errorResponse('No such card on this project.'),
   },
 });
 
