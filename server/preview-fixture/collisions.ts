@@ -61,20 +61,21 @@ async function commit(
   return git(repo, ['rev-parse', ref]);
 }
 
-const CHECKLIST = 'docs/release-checklist.md';
+export const CHECKLIST = 'docs/release-checklist.md';
 /** Long enough that its first and last step are separate changes to git. */
 function checklist(first: string, last: string): string {
   const steps = Array.from({ length: 40 }, (_, i) => `Check area ${i + 2} of the app.`);
   return `# Release checklist\n\n${[first, ...steps, last].map((s) => `- ${s}\n`).join('')}`;
 }
-const FIRST = 'Read the open incidents.';
+export const CHECKLIST_FIRST = 'Read the open incidents.';
+export const CHECKLIST_FIRST_ON_MAIN = 'Read the open incidents and the error budget.';
 const LAST = 'Post the release notes.';
 
 const SHARED_FILES = {
   '.agent-hub/ci.yaml':
     'version: 2\non: [finalize]\njobs:\n  checks:\n    runs-on: ubuntu-24.04\n' +
     '    steps:\n      - name: Test\n        run: npm test\n',
-  [CHECKLIST]: checklist(FIRST, LAST),
+  [CHECKLIST]: checklist(CHECKLIST_FIRST, LAST),
   'docs/guides/boards.md': '# Boards\n\nA board has four columns.\n',
   'db/migrations/0001_init.sql': 'CREATE TABLE cards (id TEXT PRIMARY KEY);\n',
 };
@@ -96,7 +97,7 @@ const PULLS: Array<{
     headBranch: 'docs/release-rollback',
     title: 'Add the rollback step to the release checklist',
     body: `Changes the end of \`${CHECKLIST}\`. Main has since changed its beginning.`,
-    files: { [CHECKLIST]: checklist(FIRST, 'Write down how to roll back.') },
+    files: { [CHECKLIST]: checklist(CHECKLIST_FIRST, 'Write down how to roll back.') },
   },
   {
     headBranch: 'feat/card-due-date',
@@ -109,12 +110,26 @@ const PULLS: Array<{
 /** What main gains after the pull requests branched off. */
 const MAIN_MOVES = {
   'docs/guides/epics.md': '# Epics\n\nAn epic groups cards.\n',
-  [CHECKLIST]: checklist('Read the open incidents and the error budget.', LAST),
+  [CHECKLIST]: checklist(CHECKLIST_FIRST_ON_MAIN, LAST),
   'db/migrations/0002_b.sql': 'ALTER TABLE cards ADD COLUMN estimate INTEGER;\n',
 };
 
 /** Set once the commits below exist, so a restart does not bring merged pull requests back. */
 const SEEDED_REF = 'refs/agent-hub/preview-fixture/collisions';
+
+/** The commit main was at before MAIN_MOVES; null when this fixture did not host the repo. */
+export async function fixtureMainBeforeItMoved(opts: {
+  request: HubRequest;
+  projectId: string;
+}): Promise<string | null> {
+  const host = await opts.request(
+    'GET',
+    `/api/projects/${encodeURIComponent(opts.projectId)}/git-host`,
+  );
+  if (!(host.body as { enabled?: boolean }).enabled) return null;
+  const repo = gitHostRepoPath(opts.projectId);
+  return (await git(repo, ['for-each-ref', '--format=%(objectname)', SEEDED_REF])) || null;
+}
 
 /** Open pull requests whose checks passed before main moved. Needs the hosted repo. */
 export async function seedFixtureMovedPastPulls(opts: {

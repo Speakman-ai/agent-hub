@@ -10,7 +10,7 @@
  *      *leading* indentation and *trailing* whitespace from each line.
  *      Interior whitespace (including inside string / template literals)
  *      is preserved verbatim so a `"a   b"` vs `"a b"` difference is not
- *      silently merged away. Pick "ours" once the sides match.
+ *      silently merged away. Keep the base branch's text once the sides match.
  *
  *   2. **Import-order** — the conflict hunk consists exclusively of
  *      ES / CommonJS `import` lines (or `require(...)` lines), and **no
@@ -50,17 +50,19 @@ import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 
 /**
- * Conflict hunk shape extracted from a single file. `ours` is the local
- * (rebased) side — the side above the `=======` marker in a `git rebase`
- * conflict — and `theirs` is the incoming side (the commit being replayed).
+ * Conflict hunk shape extracted from a file git stopped on during a rebase.
+ * The sides are named by where the text comes from, not git's "ours" and
+ * "theirs": in a rebase "ours" is the base branch, the reverse of a merge.
  */
 export interface ConflictHunk {
   /** Zero-indexed start line in the conflict-marked file. */
   start: number;
   /** Zero-indexed end line (inclusive of the closing `>>>>>>>` marker). */
   end: number;
-  ours: string[];
-  theirs: string[];
+  /** Text above `=======`: the base branch, plus any commits already replayed. */
+  fromBase: string[];
+  /** Text below `=======`: the branch's commit being replayed. */
+  fromBranch: string[];
 }
 
 /** Result of resolving (or refusing to resolve) one file. */
@@ -124,9 +126,9 @@ export function parseConflictHunks(text: string): ConflictHunk[] | null {
       continue;
     }
     const start = i;
-    const ours: string[] = [];
-    const theirs: string[] = [];
-    let phase: 'ours' | 'theirs' = 'ours';
+    const fromBase: string[] = [];
+    const fromBranch: string[] = [];
+    let phase: 'fromBase' | 'fromBranch' = 'fromBase';
     let closed = false;
     i += 1;
     while (i < lines.length) {
@@ -136,8 +138,8 @@ export function parseConflictHunks(text: string): ConflictHunk[] | null {
         return null;
       }
       if (CONFLICT_MID_RE.test(inner)) {
-        if (phase !== 'ours') return null; // Two `=======` in one hunk.
-        phase = 'theirs';
+        if (phase !== 'fromBase') return null; // Two `=======` in one hunk.
+        phase = 'fromBranch';
         i += 1;
         continue;
       }
@@ -146,12 +148,12 @@ export function parseConflictHunks(text: string): ConflictHunk[] | null {
         i += 1;
         break;
       }
-      if (phase === 'ours') ours.push(inner);
-      else theirs.push(inner);
+      if (phase === 'fromBase') fromBase.push(inner);
+      else fromBranch.push(inner);
       i += 1;
     }
     if (!closed) return null;
-    hunks.push({ start, end: i - 1, ours, theirs });
+    hunks.push({ start, end: i - 1, fromBase, fromBranch });
   }
   return hunks;
 }
@@ -163,7 +165,7 @@ export function parseConflictHunks(text: string): ConflictHunk[] | null {
  * implementation: a previous version collapsed all interior whitespace
  * runs to a single space, which silently considered string-literal
  * differences (e.g. `"a   b"` vs `"a b"`) as trivial and resolved them
- * by keeping "ours". The actual trivial cases the rebase phase needs to
+ * by keeping one side. The actual trivial cases the rebase phase needs to
  * cover are tabs-vs-spaces in indentation and trailing whitespace on
  * otherwise-identical lines — both of which `trim()` already collapses.
  *
@@ -182,11 +184,11 @@ export function normalizeWhitespace(line: string): string {
  */
 export function resolveWhitespace(text: string, hunks: ConflictHunk[]): string | null {
   for (const h of hunks) {
-    const ours = h.ours.map(normalizeWhitespace).join('\n');
-    const theirs = h.theirs.map(normalizeWhitespace).join('\n');
-    if (ours !== theirs) return null;
+    const fromBase = h.fromBase.map(normalizeWhitespace).join('\n');
+    const fromBranch = h.fromBranch.map(normalizeWhitespace).join('\n');
+    if (fromBase !== fromBranch) return null;
   }
-  return replaceHunks(text, hunks, (h) => h.ours);
+  return replaceHunks(text, hunks, (h) => h.fromBase);
 }
 
 /**
@@ -204,12 +206,12 @@ export function resolveWhitespace(text: string, hunks: ConflictHunk[]): string |
  */
 export function resolveImportOrder(text: string, hunks: ConflictHunk[]): string | null {
   for (const h of hunks) {
-    if (!isImportOnly(h.ours) || !isImportOnly(h.theirs)) return null;
-    if (containsSideEffectImport(h.ours) || containsSideEffectImport(h.theirs)) return null;
+    if (!isImportOnly(h.fromBase) || !isImportOnly(h.fromBranch)) return null;
+    if (containsSideEffectImport(h.fromBase) || containsSideEffectImport(h.fromBranch)) return null;
   }
   return replaceHunks(text, hunks, (h) => {
     const merged = new Map<string, string>();
-    for (const line of [...h.ours, ...h.theirs]) {
+    for (const line of [...h.fromBase, ...h.fromBranch]) {
       const key = line.trim();
       if (!key) continue;
       // First-write-wins on identical keys; trims trailing whitespace.

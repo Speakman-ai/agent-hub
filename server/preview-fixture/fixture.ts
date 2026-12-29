@@ -43,6 +43,10 @@ export interface FixtureSession {
 export const OLD_QA_PLAN_ID = 'fixture-old-plan-with-finding';
 export const OLD_QA_FINDING_TITLE = 'Long card titles are cut off on a phone';
 
+/** The session of rebase-conflict.ts, and the checklist line its commit writes. */
+export const REBASE_CONFLICT_SESSION_NAME = 'Read the newest incidents first in the checklist';
+export const CHECKLIST_FIRST_IN_SESSION = 'Read the newest incidents first.';
+
 export interface FixtureCard {
   key: string;
   column: 'To Do' | 'In Progress' | 'Review' | 'Done';
@@ -439,6 +443,24 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
           minutesAgo: 390,
         },
         { role: 'assistant', content: 'Renamed on web and mobile.', minutesAgo: 380 },
+      ],
+    },
+    // Its worktree and commit are made by rebase-conflict.ts, by session name.
+    {
+      key: 'rebase-conflict',
+      agent: 'dev',
+      name: REBASE_CONFLICT_SESSION_NAME,
+      messages: [
+        {
+          role: 'user',
+          content: 'The release checklist should start with the newest incidents.',
+          minutesAgo: 420,
+        },
+        {
+          role: 'assistant',
+          content: `Done and committed. The first step of \`docs/release-checklist.md\` now says "${CHECKLIST_FIRST_IN_SESSION}" Main has since rewritten the same step, so Finalize will hit a conflict there.`,
+          minutesAgo: 410,
+        },
       ],
     },
     {

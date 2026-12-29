@@ -208,7 +208,7 @@ describe('runRebasePhase — trivial conflict auto-resolved', () => {
     }
     expect(dispatch).not.toHaveBeenCalled();
 
-    // File was rewritten to whitespace-resolved (ours' tab-foo).
+    // File was rewritten to whitespace-resolved (the base branch's tab-foo).
     const after = await fs.readFile(path.join(tmpRoot, conflictedRel), 'utf8');
     expect(after).toContain('\tfoo');
     expect(after).not.toContain('<<<<<<<');
@@ -417,6 +417,62 @@ describe('runRebasePhase: registry files, on real git', () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch.mock.calls[0][0].body).toContain('list.yaml');
     expect(list).toBe(entries('id: first', '{ id: same, by: branch }'));
+  });
+});
+
+describe('runRebasePhase: which side is which, on real git', () => {
+  const git = (cwd: string, ...args: string[]): string =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+
+  /** Main and the session's branch each rewrite one line of app.ts, then Finalize rebases. */
+  async function rebaseLine(baseBranch: string, main: string, branch: string) {
+    const file = (line: string): string => `top\n${line}\nbottom\n`;
+    const seed = path.join(tmpRoot, 'seed');
+    const work = path.join(tmpRoot, 'work');
+    const commit = async (dir: string, line: string): Promise<void> => {
+      await fs.writeFile(path.join(dir, 'app.ts'), file(line));
+      git(dir, 'add', '-A');
+      git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'change');
+    };
+    git(tmpRoot, 'init', '-q', '-b', baseBranch, 'seed');
+    await commit(seed, 'original');
+    git(tmpRoot, 'clone', '-q', `file://${seed}`, 'work');
+    git(work, 'config', 'user.name', 't');
+    git(work, 'config', 'user.email', 't@t');
+    git(work, 'switch', '-qc', 'feature');
+    await commit(work, branch);
+    await commit(seed, main);
+
+    const dispatch = vi.fn().mockResolvedValue({ userMessagePersisted: false });
+    const outcome = await runRebasePhase(
+      { stmts: makeStmts() as never, broadcast: vi.fn(), dispatchAndWaitForTurnEnd: dispatch },
+      {
+        runId: 'run-1',
+        worktreePath: work,
+        baseBranch,
+        featureBranch: 'feature',
+        card: fakeCard,
+        project: fakeProject,
+      },
+    );
+    return { outcome, dispatch, text: await fs.readFile(path.join(work, 'app.ts'), 'utf8') };
+  }
+
+  it.each(['main', 'develop'])("labels each side's code by where it is from (%s)", async (base) => {
+    const { dispatch } = await rebaseLine(base, 'written on the base', 'written in the session');
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const { body } = dispatch.mock.calls[0][0] as { body: string };
+    expect(body).toContain(`On \`origin/${base}\`:\n\`\`\`\nwritten on the base\n\`\`\``);
+    expect(body).toContain('On this branch (your commit):\n```\nwritten in the session\n```');
+    expect(body).not.toMatch(/\b(ours|theirs)\b/i);
+  });
+
+  it('keeps the base indentation when only whitespace differs', async () => {
+    const { outcome, dispatch, text } = await rebaseLine('main', '\tcall()', '    call()');
+    expect(dispatch).not.toHaveBeenCalled();
+    // The session's only change was that indentation, so nothing of it is left.
+    expect(outcome).toMatchObject({ kind: 'failed', failureReason: 'rebase_dropped_commits' });
+    expect(text).toBe('top\n\tcall()\nbottom\n');
   });
 });
 
@@ -941,7 +997,7 @@ describe('buildConflictDispatchMessage', () => {
       [
         {
           path: 'src/a.ts',
-          hunks: [{ start: 0, end: 3, ours: ['o'], theirs: ['t'] }],
+          hunks: [{ start: 0, end: 3, fromBase: ['o'], fromBranch: ['t'] }],
         },
       ],
       'main',
@@ -955,8 +1011,8 @@ describe('buildConflictDispatchMessage', () => {
     const hunks = Array.from({ length: 5 }, (_, i) => ({
       start: i,
       end: i + 2,
-      ours: [`o${i}`],
-      theirs: [`t${i}`],
+      fromBase: [`o${i}`],
+      fromBranch: [`t${i}`],
     }));
     const body = buildConflictDispatchMessage([{ path: 'x.ts', hunks }], 'main');
     expect(body).toContain('and 2 more hunk');

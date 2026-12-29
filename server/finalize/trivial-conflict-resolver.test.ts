@@ -14,9 +14,9 @@ describe('parseConflictHunks', () => {
     const text = [
       'before',
       '<<<<<<< HEAD',
-      'ours line',
+      'base line',
       '=======',
-      'theirs line',
+      'branch line',
       '>>>>>>> abc123',
       'after',
     ].join('\n');
@@ -26,8 +26,8 @@ describe('parseConflictHunks', () => {
     expect(hunks?.[0]).toMatchObject({
       start: 1,
       end: 5,
-      ours: ['ours line'],
-      theirs: ['theirs line'],
+      fromBase: ['base line'],
+      fromBranch: ['branch line'],
     });
   });
 
@@ -94,7 +94,7 @@ describe('normalizeWhitespace', () => {
 });
 
 describe('resolveWhitespace', () => {
-  it('resolves a tab-vs-space-only conflict, keeping ours', () => {
+  it('resolves a tab-vs-space-only conflict, keeping the base branch text', () => {
     const text = ['x', '<<<<<<< HEAD', '\tfoo', '=======', '    foo', '>>>>>>> z', 'y'].join('\n');
     const hunks = parseConflictHunks(text)!;
     const resolved = resolveWhitespace(text, hunks);

@@ -862,21 +862,17 @@ export function buildConflictDispatchMessage(
     const samples = hunks
       .slice(0, 3)
       .map((h, idx) => {
-        const ours = h.ours.join('\n');
-        const theirs = h.theirs.join('\n');
         return [
           `**Hunk ${idx + 1}** (lines ${h.start + 1}–${h.end + 1})`,
           '',
-          '<<<<<<< OURS (your branch)',
+          `On \`origin/${baseBranch}\`:`,
           '```',
-          ours,
+          h.fromBase.join('\n'),
           '```',
-          '=======',
-          'THEIRS (from `origin/' + baseBranch + '`)',
+          'On this branch (your commit):',
           '```',
-          theirs,
+          h.fromBranch.join('\n'),
           '```',
-          '>>>>>>>',
         ].join('\n');
       })
       .join('\n\n');
@@ -888,7 +884,7 @@ export function buildConflictDispatchMessage(
   return [
     `## Finalize Code Changes: rebase conflict needs your eyes`,
     '',
-    `I tried to rebase your branch onto \`origin/${baseBranch}\`. Trivial conflicts (whitespace, import order, \`package-lock.json\`) were resolved automatically; the conflicts below are not mechanically resolvable.`,
+    `I tried to rebase your branch onto \`origin/${baseBranch}\`. Trivial conflicts (whitespace, import order, \`package-lock.json\`) were resolved automatically; the conflicts below are not mechanically resolvable. The \`origin/${baseBranch}\` side can include earlier commits of this branch, which are already replayed.`,
     '',
     `Please resolve them in this worktree and commit. When your turn ends I'll re-rebase and continue the Finalize pipeline. If you need to back out, leave the conflict markers in place and the run will time out.`,
     '',
