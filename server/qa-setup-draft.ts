@@ -57,7 +57,7 @@ export async function collectQaSetupDraft(org: DbHandle, project: Project): Prom
     preview,
     devServer,
     devServerScan: preview || devServer ? null : collectDevServerSetupDraft(cwd),
-    accounts: listQaEnvironments(project.id, 'finalize').flatMap((e) =>
+    accounts: listQaEnvironments(project.id).flatMap((e) =>
       e.accounts.map(({ label, username, hasPassword }) => ({ label, username, hasPassword })),
     ),
     readiness: { level, outOfDate, canTurnOn, gap },

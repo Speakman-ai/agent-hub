@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import type { AuthenticatedRequest } from '../auth.js';
 import type { RouteDeps, SessionRow } from '../types.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import { registry, z } from '../openapi/registry.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { fetchPrDetail } from '../pr-detail-fetch.js';
@@ -63,6 +64,7 @@ export default function createPrReviewSessionRoutes(deps: RouteDeps): Router {
       (a) => a.id === body.data.agentId && a.active !== false && a.role !== 'reviewer',
     );
     if (!agent) return res.status(404).json({ error: 'Project agent not found' });
+    if (isQaAgent(agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
     let prompt: string;
     try {

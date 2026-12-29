@@ -234,8 +234,8 @@ export function isHubModeActive(
 
 /**
  * Whether QA mode is active. QA sessions belong to the project's QA agent: they
- * author and execute QA plans with the browser / preview tools and never ship
- * code (no worktree, no Finalize, native Edit/Write blocked).
+ * draft cases or test an environment for Finalize and the readiness check, and
+ * never ship code (no worktree, no Finalize, native Edit/Write blocked).
  */
 export function isQaModeActive(
   session: { session_mode?: string | null } | null | undefined,
@@ -248,6 +248,24 @@ const QA_ROLE = 'qa';
 
 export function isQaAgent(agent: { role?: string | null } | null | undefined): boolean {
   return (agent?.role ?? '').trim().toLowerCase() === QA_ROLE;
+}
+
+/** The answer when a person starts a session with the QA agent, or writes in one. */
+export const QA_AGENT_CHAT_REFUSAL = {
+  error:
+    'The QA agent works on its own, when Finalize or the QA readiness check needs it. It cannot be chatted with.',
+  code: 'qa_agent_no_chat',
+};
+
+/**
+ * Whether a turn of the QA agent may run in this session. The caller cannot tell:
+ * REST routes a person uses start turns the same way the server does. The session
+ * can, because only the server opens hidden sessions in QA mode.
+ */
+export function isServerQaSession(
+  session: { session_mode?: string | null; hidden?: number | null } | null | undefined,
+): boolean {
+  return isQaModeActive(session) && session?.hidden === 1;
 }
 
 /**

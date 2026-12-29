@@ -17,6 +17,7 @@ import {
   POLLER_MAX_INTERVAL_MINUTES,
   POLLER_TASK_MAX_LEN,
 } from '../../shared/utils/sessionPoller.js';
+import { isQaModeActive, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import type { SessionPollerStore } from '../session-pollers/session-poller-store.js';
 import { SESSION_POLLER_UPDATED_EVENT } from '../session-pollers/session-poller-scheduler.js';
 
@@ -154,7 +155,7 @@ registerPath({
     400: { description: 'Invalid body' },
     403: {
       description:
-        'The session runs on a machine and the caller is not its owner. Only the owner can start a poller there.',
+        'The session runs on a machine and the caller is not its owner. Only the owner can start a poller there. Also for a session of the QA agent, which cannot be chatted with.',
     },
     404: { description: 'Session not found' },
   },
@@ -237,6 +238,7 @@ export default function createSessionPollerRoutes(deps: SessionPollerRouteDeps):
   router.post('/api/sessions/:sessionId/pollers', (req: Request, res: Response) => {
     const ctx = requireContext(req, res);
     if (!ctx) return;
+    if (isQaModeActive(ctx.session)) return void res.status(403).json(QA_AGENT_CHAT_REFUSAL);
     const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
     // Each run is a turn on the owner's machine, allowed because the owner
     // started the poller, so only the owner may start one there.

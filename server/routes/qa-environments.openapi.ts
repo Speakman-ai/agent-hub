@@ -4,7 +4,6 @@
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { QA_ENV_LIMITS } from '../qa-environments.js';
-import { QA_ENVIRONMENT_PURPOSES, QA_SESSION_DELAY_MAX } from '../qa-schema.js';
 
 const AccountInput = z.object({
   id: z.string().optional().openapi({
@@ -24,27 +23,24 @@ const AccountInput = z.object({
 
 const EnvironmentFields = {
   name: z.string().trim().min(1, 'name is required').max(QA_ENV_LIMITS.name),
-  baseUrl: z.string().max(QA_ENV_LIMITS.baseUrl).optional().openapi({
-    description: 'http(s) URL of the server under test. "" for none.',
-  }),
   notes: z.string().max(QA_ENV_LIMITS.notes).optional().openapi({
-    description: 'Free-form notes about the server (version, seed data, quirks, feature flags).',
+    description: 'Free-form notes about the app (seed data, quirks, feature flags).',
   }),
   accounts: z.array(AccountInput).max(QA_ENV_LIMITS.accounts).optional().openapi({
     description: 'Full replacement list of test accounts, in display order.',
-  }),
-  isDefault: z.boolean().optional().openapi({
-    description:
-      'true makes this the project default (any other default is cleared); false clears it. The default is where a session\'s "Run QA Tests" runs.',
   }),
 };
 
 export const CreateQaEnvironmentRequestSchema = z.object({
   ...EnvironmentFields,
-  purpose: z.enum(QA_ENVIRONMENT_PURPOSES).optional().openapi({
-    description:
-      '`deployed` (default) is a server at `baseUrl`. `finalize` holds the test accounts and notes for the disposable environments Finalize QA boots: at most one per project, with no `baseUrl`, and never the default. Fixed at creation.',
-  }),
+  purpose: z
+    .literal('finalize', {
+      message: 'QA only tests the environments Finalize starts. Update the app to add accounts.',
+    })
+    .openapi({
+      description:
+        'The test accounts and notes for the disposable environments Finalize QA boots. At most one per project.',
+    }),
 });
 export const UpdateQaEnvironmentRequestSchema = z.object(EnvironmentFields).partial();
 
@@ -75,21 +71,18 @@ export const QaEnvironmentComponent = registerComponent(
       id: z.string(),
       projectId: z.string(),
       name: z.string(),
-      baseUrl: z.string(),
+      baseUrl: z.literal('').openapi({
+        description: 'Always empty: each run boots its own environment.',
+      }),
       notes: z.string(),
       accounts: z.array(AccountComponent),
-      isDefault: z.boolean(),
-      purpose: z.enum(QA_ENVIRONMENT_PURPOSES).openapi({
-        description:
-          '`finalize` accounts are used only by runs against a Finalize QA environment, `deployed` ones only by every other QA session.',
-      }),
+      purpose: z.literal('finalize'),
       position: z.number().int(),
       createdAt: z.string(),
       updatedAt: z.string(),
     })
     .openapi({
-      description:
-        'A server QA plans test against (or, with purpose `finalize`, the environments Finalize QA boots), with its test accounts.',
+      description: 'The test accounts and notes for the environments Finalize QA boots.',
     }),
 );
 
@@ -112,17 +105,13 @@ const EnvEnvelope = z.object({ environment: QaEnvironmentComponent });
 const invalid = err('Validation failed.');
 const notFound = err('Project or environment not found.');
 const forbidden = err('Requires the Admin role.');
-const conflict = err(
-  'Another environment in this project has that name, or it already has a `finalize` one.',
-);
+const conflict = err('This project already has one.');
 
 registerPath({
   method: 'get',
   path: BASE,
   tags: TAGS,
   summary: "List the project's QA environments",
-  description:
-    'A call from a QA session (`X-Agent-Hub-Session-Id`) returns only the entries that session can use.',
   request: { params: projectParams },
   responses: {
     200: ok(
@@ -159,7 +148,6 @@ registerPath({
     400: invalid,
     403: forbidden,
     404: notFound,
-    409: conflict,
   },
 });
 
@@ -171,46 +159,6 @@ registerPath({
   request: { params: envParams },
   responses: {
     200: ok('Deleted.', z.object({ ok: z.literal(true) })),
-    403: forbidden,
-    404: notFound,
-  },
-});
-
-export const UpdateQaProjectSettingsRequestSchema = z.object({
-  autoQaDelayMinutes: z.number().int().min(0).max(QA_SESSION_DELAY_MAX).optional().openapi({
-    description:
-      'Minutes a session-requested QA run waits after the session merged, so the deploy can reach the default environment.',
-  }),
-});
-
-const QaProjectSettingsComponent = registerComponent(
-  'QaProjectSettings',
-  z.object({ projectId: z.string(), autoQaDelayMinutes: z.number().int() }),
-);
-const SettingsEnvelope = z.object({ settings: QaProjectSettingsComponent });
-const SETTINGS = '/api/projects/{projectId}/qa/settings';
-
-registerPath({
-  method: 'get',
-  path: SETTINGS,
-  tags: TAGS,
-  summary: "Read the project's QA settings",
-  request: { params: projectParams },
-  responses: { 200: ok('Settings (defaults when never saved).', SettingsEnvelope), 404: notFound },
-});
-
-registerPath({
-  method: 'put',
-  path: SETTINGS,
-  tags: TAGS,
-  summary: "Update the project's QA settings",
-  request: {
-    params: projectParams,
-    body: { content: json(UpdateQaProjectSettingsRequestSchema) },
-  },
-  responses: {
-    200: ok('Updated settings.', SettingsEnvelope),
-    400: invalid,
     403: forbidden,
     404: notFound,
   },

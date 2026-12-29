@@ -862,7 +862,6 @@ export async function runFinalize(
     deps.beginQa?.({
       project: opts.project,
       runMode: opts.mode ?? 'full',
-      cardId: opts.card.id,
       automated: opts.triggerSource === 'agent_block',
       signal: opts.signal,
     }) ?? null;

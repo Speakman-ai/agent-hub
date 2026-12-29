@@ -42,7 +42,7 @@ export interface FinalizeQaProgressEnvironment {
 
 export interface FinalizeQaProgressPlan {
   state: 'drafting' | 'ready' | 'nothing_to_test' | 'failed';
-  /** `card_plan`: copied from a plan a person approved for the card. */
+  /** `card_plan` is only on older rounds: copied from a plan a person approved for the card. */
   source: 'card_plan' | 'agent' | 'rule' | null;
   reason: string | null;
   /** Cases left out by the project's case limit. */

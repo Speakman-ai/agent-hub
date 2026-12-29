@@ -40,6 +40,7 @@ export type SkillImprovementStatus = 'pending' | 'approved' | 'rejected';
 /** Who proposed a lesson: the working agent itself, or the reflector after a failed session. */
 export type SkillImprovementOrigin = 'agent' | 'reflector';
 
+/** `qa_finding` is only in stored proposals; nothing records it any more. */
 export type ReflectorTriggerKind = 'fix_no_progress' | 'repeated_review_finding' | 'qa_finding';
 
 export interface SkillImprovementEvidence {

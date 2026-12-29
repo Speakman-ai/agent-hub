@@ -44,6 +44,7 @@ import { getArtifactStoreForLocation } from '../artifacts/artifact-store.js';
 import { listSessionSegments, isRetainedSegmentKey, isSessionRetained } from './segment-store.js';
 import { toSqliteUtc } from './replay-retention.js';
 import { withSessionLock } from './session-lock.js';
+import { hubJobInterval } from '../hub-jobs.js';
 import { RETENTION_SWEEP_INTERVAL_MS, DEFAULT_MAX_PER_SWEEP } from './replay-retention-sweeper.js';
 import type { ProjectRetentionOverride } from './replay-config.js';
 import type { AppConfig, RumSegmentRow, RumSessionRow, Stmts } from '../types.js';
@@ -366,12 +367,13 @@ export function startRumSegmentRetentionSweeper(
   if (!globalEnabled && !deps.getRetentionOverrides) {
     return () => {};
   }
-  const timer = setInterval(() => {
+  const sweep = () => {
     runRumSegmentRetentionSweep(deps).catch((err) => {
       const log = deps.log ?? ((msg: string) => console.error(msg));
       log(`[rum-retention] sweep failed: ${(err as Error).message}`);
     });
-  }, intervalMs);
+  };
+  const timer = hubJobInterval('replay-retention', sweep, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
   return () => clearInterval(timer);
 }

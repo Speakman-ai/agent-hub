@@ -14,6 +14,7 @@ import { Router, type Request, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import type { AuthenticatedRequest } from '../auth.js';
 import type { RouteDeps, SessionRow } from '../types.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import { registry, z } from '../openapi/registry.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { fetchPrDetail } from '../pr-detail-fetch.js';
@@ -212,6 +213,7 @@ export default function createPrDiscussRoutes(deps: RouteDeps): Router {
       if (!found || found.project.id !== project.id) {
         return res.status(404).json({ error: `Unknown agent: ${body.data.agentId}` });
       }
+      if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       let detail: PrResolveDetail & { headSha?: string | null };
       try {

@@ -29,7 +29,6 @@ const saved: QaEnvironmentWire = {
   id: 'env-1',
   projectId: 'proj',
   name: 'Finalize QA',
-  baseUrl: '',
   purpose: 'finalize',
   notes: '',
   position: 0,
@@ -68,7 +67,6 @@ describe('FinalizeQaAccountsEditor', () => {
     expect(createQaEnvironment.mock.calls[0]![1]).toEqual({
       purpose: 'finalize',
       name: 'Finalize QA',
-      baseUrl: '',
       notes: '',
       accounts: [{ label: 'Admin', username: 'a@x.com', password: 'pw', notes: '' }],
     });

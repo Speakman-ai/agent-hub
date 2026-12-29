@@ -1,8 +1,7 @@
 /**
- * Wire types for a project's feature map (`.agent-hub/features.yaml`) and the
- * mapping from one feature entry to a QA case draft. The server owns parsing
- * and validation (`server/feature-map.ts`); web and mobile use these to render
- * the map and seed QA plan cases from it.
+ * Wire types for a project's feature map (`.agent-hub/features.yaml`). The
+ * server owns parsing and validation (`server/feature-map.ts`); web and mobile
+ * use these to render the map.
  */
 
 export const FEATURE_MAP_RELATIVE_PATH = '.agent-hub/features.yaml';
@@ -40,26 +39,4 @@ export interface FeatureMapResponse {
   content: string | null;
   features: FeatureEntry[];
   error: FeatureMapError | null;
-}
-
-export interface FeatureQaCaseDraft {
-  title: string;
-  steps: string;
-  expected: string;
-}
-
-/** Turn a feature entry into a QA case: its route and steps become the case steps, its proof the expected result. */
-export function featureToQaCase(feature: FeatureEntry): FeatureQaCaseDraft {
-  const stepLines: string[] = [];
-  if (feature.route) stepLines.push(`Open ${feature.route}`);
-  for (const s of feature.steps) {
-    const trimmed = s.trim();
-    if (trimmed) stepLines.push(trimmed);
-  }
-  const proofLines = feature.proof.map((p) => p.trim()).filter(Boolean);
-  return {
-    title: feature.name.trim() || feature.id,
-    steps: stepLines.map((line, i) => `${i + 1}. ${line}`).join('\n'),
-    expected: proofLines.map((line) => `- ${line}`).join('\n'),
-  };
 }

@@ -14,7 +14,6 @@ import type {
   ManagedEnvironmentRunner,
 } from './preview/pr-environment-runner.js';
 import { resolvePreviewDriveOrigin, runPreviewReActStep } from './preview/preview-react.js';
-import { evaluateQaAutoRerun } from './qa-auto-rerun.js';
 import {
   createQaEnvironment,
   finalizeQaCredentials,
@@ -30,8 +29,7 @@ import {
   waitForQaRun,
   type QaEnvironmentRunDeps,
 } from './qa-environment-runs.js';
-import { fileQaFindingCards } from './qa-findings.js';
-import { launchQaRun } from './qa-run-launch.js';
+import { launchQaRun, type QaRunLaunchDeps } from './qa-run-launch.js';
 import {
   qaEnvironmentRunAnswer,
   resolveSessionPreviewTarget,
@@ -94,7 +92,7 @@ const deps = {
   config: {},
   activeProcesses,
   getBackgroundShellRuntime: () => ({ hasArmedWatch: () => shellArmed }),
-} as unknown as QaEnvironmentRunDeps;
+} as unknown as QaEnvironmentRunDeps & QaRunLaunchDeps;
 
 beforeAll(() => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ah-qa-env-runs-'));
@@ -154,10 +152,10 @@ function plan(targetUrl = 'https://staging.example.com/app') {
   const id = `plan-${Math.random().toString(36).slice(2)}`;
   getStmts().insertQaPlan.run(id, 'proj', 'Checkout', '', targetUrl, null, null, null, 1, 5, null);
   const cases = [addQaCase(id, { title: 'Login' }), addQaCase(id, { title: 'Pay' })];
-  return { plan: approveQaPlan(id, 'u'), caseIds: cases.map((c) => c.id) };
+  return { plan: approveQaPlan(id), caseIds: cases.map((c) => c.id) };
 }
 
-async function launch(environmentId: string | undefined = ENV) {
+async function launch(environmentId = ENV) {
   const p = plan();
   const res = await launchQaRun(deps, p.plan, {
     startedBy: null,
@@ -175,6 +173,57 @@ const environmentTargetOf = (sessionId: string) =>
   targetOf(sessionId) as Extract<SessionPreviewTarget, { kind: 'environment' }>;
 
 describe('launching a run against an environment', () => {
+  it('opens a hidden QA session for it, and marks it running', async () => {
+    const { run, plan: p, caseIds, sessionId, agentId, seed } = await launch();
+    expect(agentId).toBe('proj-qa');
+    expect(run).toMatchObject({ status: 'running', scope: 'full', iteration: 1 });
+    expect(run).toMatchObject({ session_id: sessionId, started_at: expect.any(String) });
+    expect(qaRunCaseIds(run)).toEqual(caseIds);
+    expect(getStmts().getQaPlan.get(p.id)!.status).toBe('in_progress');
+    expect(seed).toContain(run.id);
+    // Hidden like the docs agent's sessions: never listed in the sidebar.
+    expect(getStmts().getSession.get(sessionId)).toMatchObject({
+      agent_id: 'proj-qa',
+      session_mode: 'qa',
+      hidden: 1,
+      name: '[QA run #1] Checkout',
+    });
+    expect(getStmts().getSessions.all('proj-qa')).toEqual([]);
+    const events = vi.mocked(deps.broadcast).mock.calls.map(([e]) => e);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'qa_update', action: 'run_started', planId: p.id }),
+    );
+    expect(events.some((e) => e.type === 'session_created')).toBe(false);
+  });
+
+  it('cancels the run and drops the session when the seed is not accepted', async () => {
+    handleChat.mockImplementationOnce(async (_ws, msg) => msg._onUserMessagePersisted?.(false));
+    const p = plan();
+    const opts = { startedBy: null, ownerUserId: null, environmentId: ENV };
+    const res = await launchQaRun(deps, p.plan, opts);
+    expect(res).toMatchObject({ ok: false, status: 502, code: 'spawn_failed' });
+    const [run] = getStmts().listQaRunsByPlan.all(p.plan.id);
+    expect(run).toMatchObject({ status: 'cancelled', session_id: null });
+    // The plan is not stuck behind a phantom active run.
+    expect(await launchQaRun(deps, p.plan, opts)).toMatchObject({
+      ok: true,
+      run: { iteration: 2 },
+    });
+  });
+
+  it('refuses a project without a QA agent, without a run', async () => {
+    const p = plan();
+    const agents = project.agents;
+    project.agents = [agents[0]!];
+    try {
+      const opts = { startedBy: null, ownerUserId: null, environmentId: ENV };
+      expect(await launchQaRun(deps, p.plan, opts)).toMatchObject({ code: 'no_qa_agent' });
+      expect(getStmts().listQaRunsByPlan.all(p.plan.id)).toEqual([]);
+    } finally {
+      project.agents = agents;
+    }
+  });
+
   it('stores the environment and tested commit, and pins the preview tool to it', async () => {
     const { run, sessionId } = await launch();
     expect(run).toMatchObject({
@@ -236,7 +285,7 @@ describe('launching a run against an environment', () => {
         projectId: 'proj',
         op: 'type',
         text,
-        purpose: 'finalize',
+        environmentRun: true,
       });
       if (!guard.ok) throw new Error(guard.error);
       await runEnvironmentPreviewStep(
@@ -276,7 +325,7 @@ describe('launching a run against an environment', () => {
     expect(refusedQaLogins('proj')).toEqual([]);
 
     // What `qa.sh env list` says now.
-    const { username } = listQaEnvironments('proj', 'finalize')[0]!.accounts[0]!;
+    const { username } = listQaEnvironments('proj')[0]!.accounts[0]!;
     await type(username);
     await type(password);
     await report();
@@ -292,12 +341,7 @@ describe('launching a run against an environment', () => {
     expect(qaRunCredentials(run.id, 'proj', id)).toBe(finalizeQaCredentials('proj').get(id));
   });
 
-  it('lists only Finalize accounts; other runs list only deployed ones', async () => {
-    createQaEnvironment('proj', {
-      name: 'Staging',
-      baseUrl: 'https://staging.example.com',
-      accounts: [{ label: 'Admin', username: 'staging-admin', password: 'staging-pw' }],
-    });
+  it('lists the test accounts with password placeholders', async () => {
     const fin = createQaEnvironment('proj', {
       name: 'Finalize',
       purpose: 'finalize',
@@ -307,14 +351,7 @@ describe('launching a run against an environment', () => {
     expect(seed).toContain('seed-admin');
     expect(seed).toContain(`{{qa-password:${fin.accounts[0].id}}}`);
     expect(seed).not.toContain('seed-pw');
-    expect(seed).not.toContain('staging-admin');
     expect(seed).not.toContain('No test accounts are defined');
-
-    const other = plan();
-    await launchQaRun(deps, other.plan, { startedBy: null, ownerUserId: null });
-    const urlSeed = handleChat.mock.calls.at(-1)![1].content as string;
-    expect(urlSeed).toContain('staging-admin');
-    expect(urlSeed).not.toContain('seed-admin');
   });
 
   it.each<[string, () => void, RegExp]>([
@@ -338,6 +375,11 @@ describe('launching a run against an environment', () => {
       () => getDb().exec('UPDATE finalize_qa_environments SET deadline_at = 1'),
       /deadline/,
     ],
+    [
+      'that nobody named',
+      () => getDb().exec('DELETE FROM finalize_qa_environments'),
+      /no Finalize QA environment/,
+    ],
   ])('refuses an environment %s, without a run', async (_name, arrange, error) => {
     if (_name === 'still starting') runner = { state: 'starting', upstream: null, detail: null };
     arrange();
@@ -353,14 +395,6 @@ describe('launching a run against an environment', () => {
       error: expect.stringMatching(error),
     });
     expect(getStmts().listQaRunsByPlan.all(p.plan.id)).toHaveLength(0);
-  });
-
-  it('files no finding cards and never auto-reruns', async () => {
-    const { run, plan: p, caseIds } = await launch();
-    recordQaResult(run.id, caseIds[0], { verdict: 'fail', actual: 'broken' });
-    finishQaRun(run.id);
-    expect(await fileQaFindingCards(deps, run.id)).toEqual([]);
-    expect(evaluateQaAutoRerun(p.id)).toMatchObject({ kind: 'idle' });
   });
 });
 
@@ -582,15 +616,14 @@ describe('ending an unattended run', () => {
     },
   );
 
-  it('ends runs a restart orphaned, and leaves URL runs to their own rules', async () => {
+  it('ends runs a restart orphaned, and leaves stored runs without an environment alone', async () => {
     const { run } = await launch();
-    const url = plan();
-    const other = await launchQaRun(deps, url.plan, { startedBy: null, ownerUserId: null });
+    const other = startQaRun(plan().plan.id).run;
     // A new process has no binding for the run.
     unbindQaEnvironmentRun(run.id, run.session_id);
     createQaEnvironmentRunRecovery(deps, thisOrg)();
     expect(getStmts().getQaRun.get(run.id)!.status).toBe('failed');
-    expect(other.ok && getStmts().getQaRun.get(other.run.id)!.status).toBe('running');
+    expect(getStmts().getQaRun.get(other.id)!.status).toBe('queued');
   });
 
   it('waitForQaRun stops waiting on abort without touching the run', async () => {
@@ -701,7 +734,7 @@ it('adds the new columns to a database from before them, keeping its rows', () =
   const current = path.dirname(getDb().name);
   const oldDir = mkdtempSync(path.join(tmpdir(), 'ah-qa-old-'));
   const oldPath = path.join(oldDir, 'agent-hub.db');
-  createQaEnvironment('proj', { name: 'Staging', baseUrl: 'https://staging.example.com' });
+  createQaEnvironment('proj', { name: 'Finalize' });
   startQaRun(plan().plan.id);
   getDb().exec(`VACUUM INTO '${oldPath}'`);
   const old = new Database(oldPath);
@@ -726,7 +759,11 @@ it('adds the new columns to a database from before them, keeping its rows', () =
     expect(getDb().prepare('SELECT credentials FROM qa_sign_ins').all()).toEqual([]);
     expect(getDb().prepare('SELECT credentials FROM qa_run_credentials').all()).toEqual([]);
     expect(createQaEnvironmentStore(getDb()).get(ENV)?.ports).toEqual([]);
-    expect(listQaEnvironments('proj')).toMatchObject([{ name: 'Staging', purpose: 'deployed' }]);
+    // An entry from before purposes describes a deployed server.
+    expect(listQaEnvironments('proj')).toEqual([]);
+    expect(getDb().prepare('SELECT name, purpose FROM qa_environments').all()).toEqual([
+      { name: 'Finalize', purpose: 'deployed' },
+    ]);
   } finally {
     initDb(current);
   }

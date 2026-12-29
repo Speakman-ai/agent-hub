@@ -10,6 +10,7 @@ import { readFileSync, realpathSync } from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import type { RouteDeps, DesignWithProjects } from '../types.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import {
   createDesign,
   listDesigns,
@@ -333,6 +334,7 @@ export default function createDesignRoutes(deps: DesignRouteDeps): Router {
       if (!targetFound) {
         return res.status(404).json({ error: `Target agent not found: ${targetAgentId}` });
       }
+      if (isQaAgent(targetFound.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
       const targetAgent = targetFound.agent;
 
       const parts: string[] = [];

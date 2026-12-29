@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, existsSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { agentAcceptsAutonomousTickets, isAutonomyLockedOff } from './agent-autonomy.js';
@@ -19,6 +19,11 @@ import {
 import { sessionBlocksFinalize, validateSessionModeForProject } from './project-mode-guards.js';
 import { requiredSkillIdsForSession } from './design-mode-prompt.js';
 import { buildQaModePreamble, QA_SKILL_ID } from './qa-mode-prompt.js';
+import {
+  buildQaAgentSystemPrompt,
+  buildQaIdentityMarkdown,
+  findProjectQaAgent,
+} from './qa-agent-prompt.js';
 import { backfillQaAgents, QA_AGENT_BACKFILL_MARKER } from './migrations/backfill-qa-agents.js';
 import type { Agent, Project } from './types.js';
 
@@ -67,6 +72,11 @@ describe('QA agent is out of band', () => {
     expect(pickMainDevAgent(project([qaOnly]))).toBeNull();
   });
 
+  it('is found by its role, and null when there is none', () => {
+    expect(findProjectQaAgent(project([devAgent, qaAgent]))).toBe(qaAgent);
+    expect(findProjectQaAgent(project([devAgent]))).toBeNull();
+  });
+
   it('cannot run Skill Builder mode', () => {
     expect(isSkillBuilderEligibleAgent(qaAgent)).toBe(false);
   });
@@ -103,13 +113,27 @@ describe('qa session mode', () => {
 
   it('force-loads the QA skill and has a read-only preamble', () => {
     expect(requiredSkillIdsForSession(qaSession)).toEqual(['agent-hub', QA_SKILL_ID]);
-    const preamble = buildQaModePreamble({ project: { id: 'p', name: 'P' } });
+    const preamble = buildQaModePreamble({ id: 'p', name: 'P' });
     expect(preamble).toContain('## QA mode');
-    expect(preamble).toContain('/api/projects/p/qa/plans');
     expect(preamble).toMatch(/read-only on code/);
-    expect(
-      buildQaModePreamble({ project: { id: 'p', name: 'P' }, browserToolsEnabled: false }),
-    ).toContain('turned **off**');
+    expect(preamble).toContain('`preview` tool');
+  });
+
+  it('tells the agent nothing about writing plans, deployed servers or finding cards', () => {
+    const skill = readFileSync(
+      new URL('./default-skills/agent-hub-qa/SKILL.md', import.meta.url),
+      'utf8',
+    );
+    for (const text of [
+      buildQaModePreamble({ id: 'p', name: 'P' }),
+      buildQaAgentSystemPrompt('P'),
+      buildQaIdentityMarkdown('P'),
+      skill,
+    ]) {
+      expect(text).not.toMatch(
+        /finding card|sign[- ]off|approv|target url|`browser`|base url|credential-request/i,
+      );
+    }
   });
 });
 

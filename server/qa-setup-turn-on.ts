@@ -37,20 +37,17 @@ import {
   type QaReadinessDeps,
   type QaReadinessSeams,
 } from './qa-readiness.js';
-import {
-  reconcileSessionMerge,
-  sessionMergedAt,
-  type QaSessionRunDeps,
-} from './qa-session-runs.js';
+import { reconcileSessionMerge, sessionMergedAt, type SessionMergeDeps } from './session-merge.js';
 import { endQaSetupOffer } from './qa-setup-offer-store.js';
 import type { QaSetupRow } from './qa-setup-schema.js';
+import { hubJobInterval } from './hub-jobs.js';
 import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import type { Project, RouteDeps, SessionRow } from './types.js';
 import { FINALIZE_QA_ENABLED_DEFAULT_MODE, finalizeQaMode } from '../shared/utils/finalizeQa.js';
 import { QA_SETUP_EVENT_ACTION, type QaSetupState } from '../shared/utils/qaSetup.js';
 
 export type QaTurnOnDeps = QaReadinessDeps &
-  Pick<QaSessionRunDeps, 'resolveGithubToken' | 'githubFetch'> &
+  Pick<SessionMergeDeps, 'resolveGithubToken' | 'githubFetch'> &
   Pick<RouteDeps, 'saveProjects'>;
 
 /** Checks of the default branch tried before giving up, when none gives a current result. */
@@ -409,7 +406,7 @@ let timer: NodeJS.Timeout | null = null;
 export function initQaTurnOns(deps: QaTurnOnDeps): void {
   turnOnDeps = deps;
   if (timer) clearInterval(timer);
-  timer = setInterval(() => void sweepQaTurnOns(deps), QA_TURN_ON_SWEEP_MS);
+  timer = hubJobInterval('qa-recovery', () => void sweepQaTurnOns(deps), QA_TURN_ON_SWEEP_MS);
   timer.unref?.();
 }
 

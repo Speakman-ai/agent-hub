@@ -1,19 +1,18 @@
 /**
- * QA run evidence: screenshot ownership, screenshot metadata for the plan
- * detail gallery, and the chat summary a run session gets when the run ends.
+ * QA run evidence: metadata of a run's screenshots, and the chat summary its
+ * session gets when the run ends.
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';
 import { qaRunCaseIds } from './qa-status.js';
 import type {
-  BroadcastFn,
   MessageRow,
-  Project,
   QaCaseRow,
   QaPlanRow,
   QaResultRow,
   QaRunRow,
   QaVerdict,
+  RouteDeps,
 } from './types.js';
 
 export interface QaScreenshot {
@@ -56,26 +55,19 @@ const VERDICT_TEXT: Record<QaVerdict, string> = {
   blocked: 'blocked',
 };
 
-/** Board deep link the web client resolves to the card on its project board. */
-export function qaCardPath(projectId: string, cardId: string): string {
-  return `/projects/${encodeURIComponent(projectId)}/board?card=${encodeURIComponent(cardId)}`;
-}
-
 /**
  * Markdown summary of a finished run: verdict counts, then one line per
- * in-scope case with its finding card link and screenshot names. Pure.
+ * in-scope case with its screenshot names. Pure.
  */
 export function buildQaRunSummary(args: {
-  project: Pick<Project, 'id'>;
   plan: Pick<QaPlanRow, 'id' | 'title'>;
   run: Pick<QaRunRow, 'id' | 'iteration' | 'status' | 'scope'>;
   /** In-scope cases, in run order. */
   cases: Array<Pick<QaCaseRow, 'id' | 'title'>>;
   results: QaResultRow[];
   screenshots: Map<string, QaScreenshot>;
-  findingCards: Map<string, { title: string }>;
 }): string {
-  const { project, plan, run, cases, results, screenshots, findingCards } = args;
+  const { plan, run, cases, results, screenshots } = args;
   const byCase = new Map(results.map((r) => [r.case_id, r]));
   const counts: Record<QaVerdict, number> = { pass: 0, fail: 0, needs_change: 0, blocked: 0 };
   let missing = 0;
@@ -98,10 +90,6 @@ export function buildQaRunSummary(args: {
     const r = byCase.get(c.id);
     if (!r) return `${i + 1}. **${c.title}**: no result`;
     const parts = [`${i + 1}. **${c.title}**: ${VERDICT_TEXT[r.verdict]}`];
-    if (r.finding_card_id) {
-      const title = findingCards.get(r.finding_card_id)?.title ?? 'finding card';
-      parts.push(`[${title}](${qaCardPath(project.id, r.finding_card_id)})`);
-    }
     const shots = parseQaArtifactIds(r.screenshot_artifact_ids)
       .map((id) => screenshots.get(id)?.filename)
       .filter((n): n is string => !!n);
@@ -126,7 +114,7 @@ export function buildQaRunSummary(args: {
  * and never undoes the run transition that triggered it.
  */
 export function postQaRunSummary(
-  deps: { broadcast: BroadcastFn; project: Project },
+  deps: Pick<RouteDeps, 'broadcast' | 'findProject'>,
   runId: string,
 ): void {
   try {
@@ -138,7 +126,8 @@ export function postQaRunSummary(
       | undefined;
     if (!session || session.deleted_at) return;
     const plan = s.getQaPlan.get(run.plan_id);
-    if (!plan) return;
+    const project = plan && deps.findProject(plan.project_id);
+    if (!plan || !project) return;
     const scope = new Set(qaRunCaseIds(run));
     const cases = s.listQaCasesByPlan.all(plan.id).filter((c) => scope.has(c.id));
     const results = s.listQaResultsByRun.all(run.id);
@@ -146,30 +135,14 @@ export function postQaRunSummary(
       run.session_id,
       results.flatMap((r) => parseQaArtifactIds(r.screenshot_artifact_ids)),
     );
-    const cardIds = [
-      ...new Set(results.map((r) => r.finding_card_id).filter((id): id is string => !!id)),
-    ];
-    const findingCards = new Map(
-      cardIds.length === 0
-        ? []
-        : (
-            getDb()
-              .prepare(
-                `SELECT id, title FROM kanban_cards WHERE id IN (${cardIds.map(() => '?').join(',')})`,
-              )
-              .all(...cardIds) as Array<{ id: string; title: string }>
-          ).map((c) => [c.id, { title: c.title }]),
-    );
     const content = buildQaRunSummary({
-      project: deps.project,
       plan,
       run,
       cases,
       results,
       screenshots,
-      findingCards,
     });
-    const agent = deps.project.agents?.find((a) => a.id === session.agent_id);
+    const agent = project.agents?.find((a) => a.id === session.agent_id);
     const msgId = randomUUID();
     s.addMessage.run(
       msgId,

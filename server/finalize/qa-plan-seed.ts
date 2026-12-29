@@ -69,12 +69,12 @@ export function buildFinalizeQaDraftSeed(args: {
   maxCases: number;
   /** The worktree the change is committed in, for reading what is not shown. */
   sourcePath: string;
-  /** The project's `finalize` entry only; deployed accounts do not work there. */
+  /** The test accounts, which a case names by label. */
   environments: readonly QaEnvironmentView[];
 }): string {
   const { context, change, maxCases } = args;
   const { card } = context;
-  const envBlock = buildQaEnvironmentsBlock(args.environments, null);
+  const envBlock = buildQaEnvironmentsBlock(args.environments);
   const lines = [
     `[QA plan] Draft cases for an unmerged change`,
     '',

@@ -1,8 +1,7 @@
 /**
- * What the two flows that draft QA cases from a session share: reading the
- * session's card and conversation, and opening the hidden QA session that does
- * the drafting. Used after a merge by `qa-session-runs.ts` and before one by
- * `finalize/qa-plan-source.ts`.
+ * What drafting QA cases from a session needs (`finalize/qa-plan-source.ts`):
+ * the session's card and conversation, and the hidden QA session that does the
+ * drafting.
  */
 import { getDb, getStmts } from './db.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
@@ -83,8 +82,6 @@ export async function openQaDraftingSession(
     title: string;
     content: string;
     ownerUserId: string | null;
-    /** Called once the session row exists, before the turn is sent. */
-    onCreated?: () => void;
     /** Checked right before the message is stored; false drops the turn. */
     acceptTurn?: () => boolean;
   },
@@ -107,7 +104,6 @@ export async function openQaDraftingSession(
     s.markSessionHidden.run(sessionId);
     setSessionOwner(sessionId, ownerUserId);
     s.updateSessionMode.run('qa', sessionId);
-    args.onCreated?.();
     await kickoffSeededTurn({
       handleChat: deps.handleChat,
       agentId: agent.id,

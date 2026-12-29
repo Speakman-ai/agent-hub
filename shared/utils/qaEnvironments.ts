@@ -1,6 +1,6 @@
 /**
- * QA environments (servers under test + test accounts) on the wire, and the
- * editor draft both the web and mobile QA settings screens use.
+ * The test accounts for Finalize QA on the wire, and the editor draft both the
+ * web and mobile settings screens use.
  */
 
 export interface QaEnvironmentAccountWire {
@@ -19,12 +19,9 @@ export interface QaEnvironmentWire {
   id: string;
   projectId: string;
   name: string;
-  baseUrl: string;
   notes: string;
   accounts: QaEnvironmentAccountWire[];
-  /** Where a session's "Run QA Tests" runs. At most one per project. */
-  isDefault?: boolean;
-  /** `finalize`: accounts for the disposable environments Finalize QA boots; it has no URL. */
+  /** A Hub from before QA only tested its own environments also lists `deployed` servers. */
   purpose?: 'deployed' | 'finalize';
   position: number;
   createdAt: string;
@@ -35,7 +32,6 @@ export interface QaEnvironmentInput {
   /** Fixed at creation; the server ignores it on an update. */
   purpose?: 'finalize';
   name: string;
-  baseUrl: string;
   notes: string;
   accounts: Array<{
     id?: string;
@@ -90,7 +86,6 @@ export interface QaEnvironmentDraft {
   /** Set on a new entry that holds the accounts for Finalize QA. */
   purpose?: 'finalize';
   name: string;
-  baseUrl: string;
   notes: string;
   accounts: QaAccountDraft[];
 }
@@ -107,7 +102,6 @@ export function emptyFinalizeQaEnvironment(): QaEnvironmentDraft {
   return {
     purpose: 'finalize',
     name: 'Finalize QA',
-    baseUrl: '',
     notes: '',
     accounts: [emptyQaAccount()],
   };
@@ -117,7 +111,6 @@ export function draftFromQaEnvironment(env: QaEnvironmentWire): QaEnvironmentDra
   return {
     id: env.id,
     name: env.name,
-    baseUrl: env.baseUrl,
     notes: env.notes,
     accounts: env.accounts.map((a) => ({
       key: nextKey(),
@@ -139,15 +132,6 @@ function isBlank(a: QaAccountDraft): boolean {
 /** First problem with the draft, or null when it can be saved. */
 export function validateQaEnvironmentDraft(d: QaEnvironmentDraft): string | null {
   if (!d.name.trim()) return 'Name is required.';
-  const url = d.baseUrl.trim();
-  if (url) {
-    try {
-      const u = new URL(url);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocol');
-    } catch {
-      return 'Base URL must be a full http(s) URL.';
-    }
-  }
   const missing = d.accounts.findIndex((a) => !isBlank(a) && !a.label.trim());
   if (missing >= 0) return `Account ${missing + 1} needs a label (e.g. Admin).`;
   return null;
@@ -161,7 +145,6 @@ export function qaEnvironmentDraftToInput(d: QaEnvironmentDraft): QaEnvironmentI
   return {
     ...(d.purpose && !d.id ? { purpose: d.purpose } : {}),
     name: d.name.trim(),
-    baseUrl: d.baseUrl.trim(),
     notes: d.notes.trim(),
     accounts: d.accounts
       .filter((a) => !isBlank(a))

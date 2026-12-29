@@ -26,6 +26,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { requireRole } from '../roles.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import { abandonUnseededSession, kickoffSeededTurn } from '../seeded-session-kickoff.js';
 import { resolveVotingScaffolderFirstTurnPrompt } from '../voting-integration/scaffolder-session.js';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -93,6 +94,10 @@ export default function createVotingWizardRoutes(deps: RouteDeps): Router {
       }
       if (agentLookup.agent.active === false) {
         res.status(400).json({ error: 'Agent is inactive' });
+        return;
+      }
+      if (isQaAgent(agentLookup.agent)) {
+        res.status(403).json(QA_AGENT_CHAT_REFUSAL);
         return;
       }
       if (agentLookup.agent.role === 'reviewer') {

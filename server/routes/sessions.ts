@@ -49,6 +49,7 @@ import {
   normalizeSessionMode,
   isSkillBuilderEligibleAgent,
   isQaAgent,
+  QA_AGENT_CHAT_REFUSAL,
   validateQaSessionMode,
   defaultSessionModeForProject,
   isShippingCompatibleSessionMode,
@@ -840,6 +841,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           'Reviewer agent sessions are spawned by the GitHub webhook; they cannot be started manually.',
       });
     }
+    if (isQaAgent(found?.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
     if (!parsed.runner) {
       const folderRefusal = localSessionFolderRefusal(found?.project);
       if (folderRefusal) return res.status(409).json(folderRefusal);
@@ -874,15 +876,12 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       explicitModel: parsed.model,
       projectMode: getProjectMode(found?.project),
     });
-    const qaAgent = isQaAgent(found?.agent);
     const requestedMode =
       parsed.session_mode !== undefined
         ? normalizeSessionMode(parsed.session_mode)
-        : qaAgent
-          ? 'qa'
-          : parsed.ask_mode === true
-            ? 'consult'
-            : undefined;
+        : parsed.ask_mode === true
+          ? 'consult'
+          : undefined;
     if (requestedMode !== undefined) {
       const qaGuard = validateQaSessionMode(found?.agent, requestedMode);
       if (qaGuard) return res.status(400).json(qaGuard);
@@ -905,10 +904,8 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
     }
 
-    // QA sessions are read-only on code: no worktree means no commit path.
     // A desktop-run session works in the machine's linked folder, never a Hub worktree.
-    const useWorktree =
-      qaAgent || desktopRunner ? 0 : defaultSessionUseWorktreeFlag(found?.project);
+    const useWorktree = desktopRunner ? 0 : defaultSessionUseWorktreeFlag(found?.project);
     // Optional opening user message (e.g. an email/todo context block, or chat
     // messages sent to an agent). With `autoStart` it runs as the first turn
     // right away (handleChat stores the message itself, below). Otherwise it is
@@ -1270,6 +1267,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           'Reviewer agent sessions are spawned by the GitHub webhook; they cannot be started manually.',
       });
     }
+    if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
     const taskId = uuidv4();
     const sessionId = uuidv4();
@@ -2960,6 +2958,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     if (found.agent?.role === 'reviewer') {
       return res.status(403).json({ error: 'Reviewer agents cannot join multi-agent sessions' });
     }
+    if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
     const ownerUserId = session.owner_user_id ?? (req as AuthenticatedRequest).authUserId ?? null;
     const resolved = resolveEffectiveEngineAndModel(config, {
       agentId,
@@ -4319,6 +4318,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (!canViewProject(targetFound.project, caller)) {
         return res.status(404).json({ error: `Target agent not found: ${targetAgentId}` });
       }
+      if (isQaAgent(targetFound.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
       // An Orchestrate chat starts Dev-agent workers only, the same rule
       // /sessions/dispatch enforces.
       if (
@@ -4630,6 +4630,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (!canViewProject(targetFound.project, caller)) {
         return res.status(404).json({ error: `Target agent not found: ${resolvedTargetAgentId}` });
       }
+      if (isQaAgent(targetFound.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       if (autoStart && !handleChat) {
         return res.status(503).json({

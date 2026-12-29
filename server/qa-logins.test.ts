@@ -117,7 +117,7 @@ describe('an account that is edited around its sign-in', () => {
       projectId: 'shop',
       op: 'type',
       text: qaPasswordPlaceholder(accountId),
-      purpose: 'finalize',
+      environmentRun: true,
     });
     if (!guard.ok) throw new Error(guard.error);
     noteTypedText('s', guard.text ?? '', guard.typed);

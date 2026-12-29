@@ -1,6 +1,6 @@
 /**
- * QA environments and project QA settings REST surface
- * (`/api/projects/:projectId/qa/environments`, `/api/projects/:projectId/qa/settings`).
+ * The test accounts for the environments Finalize QA boots
+ * (`/api/projects/:projectId/qa/environments`).
  *
  * Project members can read (passwords come back masked); writes need Admin.
  * The project visibility gate mounted on `/api/projects/:projectId` in
@@ -12,21 +12,14 @@ import { requireRole } from '../roles.js';
 import {
   createQaEnvironment,
   deleteQaEnvironment,
-  getQaProjectSettings,
-  listAllQaEnvironments,
   listQaEnvironments,
   QaEnvironmentError,
   updateQaEnvironment,
-  updateQaProjectSettings,
 } from '../qa-environments.js';
-import { getStmts } from '../db.js';
-import { readSessionIdHeader } from '../kanban-caller-session.js';
-import { qaRunEnvironmentId } from '../qa-run-preview-target.js';
-import type { RouteDeps, SessionRow } from '../types.js';
+import type { RouteDeps } from '../types.js';
 import {
   CreateQaEnvironmentRequestSchema,
   UpdateQaEnvironmentRequestSchema,
-  UpdateQaProjectSettingsRequestSchema,
 } from './qa-environments.openapi.js';
 
 function parse<T extends z.ZodTypeAny>(
@@ -78,21 +71,8 @@ export default function createQaEnvironmentRoutes(
 
   router.get(
     BASE,
-    handle((req, res, projectId) => {
-      // A QA session sees only the accounts it can use; the settings screen
-      // (and any other caller) sees every entry.
-      const sessionId = readSessionIdHeader(req);
-      const session = sessionId
-        ? (getStmts().getSession.get(sessionId) as SessionRow | undefined)
-        : undefined;
-      const environments =
-        sessionId && session?.session_mode === 'qa'
-          ? listQaEnvironments(
-              projectId,
-              qaRunEnvironmentId(getStmts(), sessionId) ? 'finalize' : 'deployed',
-            )
-          : listAllQaEnvironments(projectId);
-      res.json({ environments });
+    handle((_req, res, projectId) => {
+      res.json({ environments: listQaEnvironments(projectId) });
     }),
   );
 
@@ -131,27 +111,6 @@ export default function createQaEnvironmentRoutes(
       }
       changed(projectId, id);
       res.json({ ok: true });
-    }),
-  );
-
-  const SETTINGS = '/api/projects/:projectId/qa/settings';
-
-  router.get(
-    SETTINGS,
-    handle((_req, res, projectId) => {
-      res.json({ settings: getQaProjectSettings(projectId) });
-    }),
-  );
-
-  router.put(
-    SETTINGS,
-    requireRole('Admin'),
-    handle((req, res, projectId) => {
-      const body = parse(UpdateQaProjectSettingsRequestSchema, req.body ?? {}, res);
-      if (!body) return;
-      const settings = updateQaProjectSettings(projectId, body);
-      broadcast({ type: 'qa_update', projectId, action: 'settings_updated' });
-      res.json({ settings });
     }),
   );
 

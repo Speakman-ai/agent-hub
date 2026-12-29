@@ -12,12 +12,11 @@ export const TESTABLE_FEATURE_RULE =
 function qaAgentSection(projectName: string): string {
   return `## QA agent
 
-${projectName} QA (role \`qa\`) is seeded with the project. It drafts QA plans with you on the **QA** page, then runs approved plans against a target URL: the \`browser\` tool for public sites, the \`preview\` tool for this project's dev preview or a loopback host. Each case gets a screenshot and a verdict.
+${projectName} QA (role \`qa\`) is seeded with the project. When Finalize QA is on, it tests each change before it is pushed: it drafts cases from the card and the diff, runs them in a disposable copy of the app at that commit, and records a screenshot and a verdict per case. The **QA** page shows what it tested.
 
 - It is read-only on code: no worktree, no commits, no Finalize.
-- A failing case becomes a \`qa-finding\` card assigned to the project's dev agent, which opens the fix session.
-- A human approves each plan before it can run, and signs it off once the latest run passes.
-- Autonomous dispatch and background agents never pick the QA agent.
+- A failing case goes back to the session that made the change, as a fix turn.
+- It works on its own. Nobody chats with it, and autonomous dispatch and background agents never pick it.
 
 ## Testable features
 
@@ -28,7 +27,7 @@ ${TESTABLE_FEATURE_RULE}
 export function buildStarterContextFiles(projectName: string): Record<string, string> {
   return {
     'AGENTS.md': `# AGENTS.md - ${projectName}\n\nThis folder is home. Treat it that way.\n\n## Session Startup\n\n1. Read \`SOUL.md\` — this is who you are\n2. Read \`USER.md\` — this is who you're helping\n3. Read \`memory/YYYY-MM-DD.md\` (today + yesterday) for recent context\n4. If in a main session: Also read \`MEMORY.md\`\n\n${qaAgentSection(projectName)}`,
-    'SOUL.md': `# SOUL.md - ${projectName}\n\n## Identity\n\nDescribe what this project is, its architecture, and its principles here.\n\n## Quality\n\nShipped work is validated against the running app by the project's QA agent: plans are approved by a human, findings go back to dev agents as cards, and a plan is done only after a passing run and a human sign-off.\n`,
+    'SOUL.md': `# SOUL.md - ${projectName}\n\n## Identity\n\nDescribe what this project is, its architecture, and its principles here.\n\n## Quality\n\nWhen Finalize QA is on, the project's QA agent tests each change in a running copy of the app before it is pushed, and what fails goes back to the session that made the change.\n`,
     'USER.md': `# USER.md\n\n- **Name**: (your name)\n- **Timezone**: (your timezone)\n- **GitHub**: (your handle)\n\nAdd preferences and context about yourself here.\n`,
     'TOOLS.md': `# TOOLS.md - ${projectName}\n\nDocument project-specific tools, CLI commands, deployment steps, and integrations here.\n`,
     'MEMORY.md': `# MEMORY.md - ${projectName}\n\nLong-term memory for key decisions, preferences, and known issues.\n`,

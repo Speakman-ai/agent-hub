@@ -2,9 +2,8 @@
  * Where Finalize QA gets its cases for an unmerged change. In order:
  *   1. the plan this run family already has, so the cases stay fixed while the
  *      agent is fixing and when infrastructure forces a retry;
- *   2. a copy of a plan a person approved for the session's card;
- *   3. "nothing to test", when only docs or automated tests changed;
- *   4. cases the project's QA agent drafts in a hidden session.
+ *   2. "nothing to test", when only docs or automated tests changed;
+ *   3. cases the project's QA agent drafts in a hidden session.
  *
  * The decision is stored in `finalize_qa_plans` under the family's first run.
  * One draft per family is in progress at a time; other callers wait for it.
@@ -16,7 +15,7 @@
 import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { currentDbHandle, getDb, getStmts, withDbHandle, type DbHandle } from '../db.js';
-import { findProjectQaAgent } from '../qa-authoring.js';
+import { findProjectQaAgent } from '../qa-agent-prompt.js';
 import { listQaEnvironments } from '../qa-environments.js';
 import type { FinalizeQaPlanSource, FinalizeQaPlanStatus } from '../qa-schema.js';
 import { loadQaSessionContext, openQaDraftingSession } from '../qa-session-context.js';
@@ -90,9 +89,6 @@ export type FinalizeQaPlanOutcome =
       /** Approved, kind `finalize`, ready for `launchQaRun` with an environment. */
       plan: QaPlanRow;
       cases: QaCaseRow[];
-      source: 'card_plan' | 'agent';
-      /** The person's plan the cases were copied from (`card_plan`). */
-      copiedFromPlanId: string | null;
       /** Cases left out because of `maxCases`. */
       omittedCases: number;
       /** The family already had this plan. */
@@ -106,7 +102,6 @@ interface FamilyRow {
   status: FinalizeQaPlanStatus;
   source: FinalizeQaPlanSource | null;
   plan_id: string | null;
-  copied_from_plan_id: string | null;
   omitted_cases: number;
   reason: string | null;
   diff_fingerprint: string | null;
@@ -167,19 +162,18 @@ function writeFamily(
   db.prepare(
     `INSERT INTO finalize_qa_plans
        (family_run_id, project_id, session_id, head_sha, status, source, plan_id,
-        copied_from_plan_id, omitted_cases, reason, diff_fingerprint, drafting_session_id)
+        omitted_cases, reason, diff_fingerprint, drafting_session_id)
      VALUES (@family_run_id, @project_id, @session_id, @head_sha, @status, @source, @plan_id,
-        @copied_from_plan_id, @omitted_cases, @reason, @diff_fingerprint, @drafting_session_id)
+        @omitted_cases, @reason, @diff_fingerprint, @drafting_session_id)
      ON CONFLICT(family_run_id) DO UPDATE SET
        head_sha = excluded.head_sha, status = excluded.status, source = excluded.source,
-       plan_id = excluded.plan_id, copied_from_plan_id = excluded.copied_from_plan_id,
+       plan_id = excluded.plan_id,
        omitted_cases = excluded.omitted_cases, reason = excluded.reason,
        diff_fingerprint = excluded.diff_fingerprint,
        drafting_session_id = excluded.drafting_session_id, updated_at = datetime('now')`,
   ).run({
     source: null,
     plan_id: null,
-    copied_from_plan_id: null,
     omitted_cases: 0,
     reason: null,
     diff_fingerprint: null,
@@ -205,8 +199,6 @@ function storedPlan(
     kind: 'plan',
     plan,
     cases: org.stmts.listQaCasesByPlan.all(plan.id),
-    source: row.source === 'card_plan' ? 'card_plan' : 'agent',
-    copiedFromPlanId: row.copied_from_plan_id,
     omittedCases: row.omitted_cases,
     reused,
   };
@@ -222,29 +214,6 @@ function archiveDraftingSession(
   broadcast?.({ type: 'session_deleted', sessionId });
 }
 
-/**
- * The plan a person most recently approved for the card. "Run QA Tests" plans
- * name the requester in `approved_by` although the server approved them, so
- * they only count once a person approves them again.
- */
-function approvedCardPlan(
-  org: DbHandle,
-  projectId: string,
-  cardId: string | null,
-): QaPlanRow | undefined {
-  if (!cardId) return undefined;
-  return org.db
-    .prepare(
-      `SELECT p.* FROM qa_plans p
-        WHERE p.card_id = ? AND p.project_id = ? AND p.kind = 'manual'
-          AND p.approved_at IS NOT NULL AND p.approved_by IS NOT NULL
-          AND p.approved_by_server = 0
-          AND EXISTS (SELECT 1 FROM qa_cases c WHERE c.plan_id = p.id)
-        ORDER BY p.approved_at DESC, p.rowid DESC LIMIT 1`,
-    )
-    .get(cardId, projectId) as QaPlanRow | undefined;
-}
-
 type NewCase = Pick<QaCaseRow, 'title' | 'steps' | 'expected'> &
   Partial<Pick<QaCaseRow, 'covers' | 'feature_id' | 'screen_size'>>;
 
@@ -258,9 +227,7 @@ function storePlan(
     goal: string;
     cardId: string | null;
     cases: readonly NewCase[];
-    source: 'card_plan' | 'agent';
-    copiedFromPlanId?: string;
-    draftingSessionId?: string;
+    draftingSessionId: string;
   },
 ): FinalizeQaPlanOutcome {
   const kept = args.cases.slice(0, Math.max(1, req.maxCases));
@@ -296,14 +263,13 @@ function storePlan(
         extras.run(c.covers ?? null, c.feature_id ?? null, caseId);
         s.setQaCaseScreenSize.run(qaScreenSizeOf(c.screen_size), caseId);
       });
-      approveQaPlan(planId, null, { byServer: true });
+      approveQaPlan(planId);
       writeFamily(db, familyId, req, {
         status: 'plan',
-        source: args.source,
+        source: 'agent',
         plan_id: planId,
-        copied_from_plan_id: args.copiedFromPlanId ?? null,
         omitted_cases: omitted,
-        drafting_session_id: args.draftingSessionId ?? null,
+        drafting_session_id: args.draftingSessionId,
       });
       return storedPlan(org, readFamily(db, familyId), false)!;
     })(),
@@ -445,18 +411,6 @@ async function decide(
   const cardId = context.card?.id ?? null;
   const title = `Finalize QA: ${context.card?.title || session.name}`;
 
-  const approved = approvedCardPlan(org, req.project.id, cardId);
-  if (approved) {
-    return storePlan(org, familyId, req, {
-      title,
-      goal: `Cases copied from the approved QA plan "${approved.title}".`,
-      cardId,
-      cases: org.stmts.listQaCasesByPlan.all(approved.id),
-      source: 'card_plan',
-      copiedFromPlanId: approved.id,
-    });
-  }
-
   // The row is the claim that this project still wants a plan: deleting the
   // project deletes it. Taken before anything is awaited, and checked after.
   const draftingId = randomUUID();
@@ -530,7 +484,7 @@ async function decide(
           change,
           maxCases: req.maxCases,
           sourcePath: req.sourcePath,
-          environments: listQaEnvironments(req.project.id, 'finalize'),
+          environments: listQaEnvironments(req.project.id),
         }),
       },
       signal,
@@ -547,7 +501,6 @@ async function decide(
     goal: 'Cases drafted for this change before it was merged.',
     cardId,
     cases: answer.cases.map(({ screenSize, ...c }) => ({ ...c, screen_size: screenSize })),
-    source: 'agent',
     draftingSessionId: draftingId,
   });
 }

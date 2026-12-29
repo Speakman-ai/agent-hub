@@ -176,11 +176,8 @@ const NOT_A_JOB: Record<string, string> = {
   initAgentChannels: 'wiring',
   initHubRelay: 'wiring',
   initFinalizeQaEnvironments: 'wiring',
-  initQaAutoRerun: 'wiring',
-  initQaSessionRuns: 'wiring',
   initEpicSiblingRebase: 'wiring',
   initQaTurnOns: 'wiring',
-  initReleaseSweeps: 'wiring',
   initQaEnvironmentRuns: 'wiring',
   registerShutdownTask: 'wiring',
   resumeEpicDispatchOnRunnerChanges: 'wiring',
@@ -240,6 +237,48 @@ describe('every job goes through the registry', () => {
       return f !== 'hub-jobs.ts' && calls > previews;
     });
     expect(direct, 'use scheduleHubJob from hub-jobs.ts').toEqual([]);
+  });
+
+  it('a timer of a job whose policy can change asks for it at every tick', () => {
+    // The files that start jobs, and where each imported name comes from.
+    const starters = modules.filter((f) =>
+      /\brunHubJob\(\s*'/.test(readFileSync(path.join(SERVER, f), 'utf8')),
+    );
+    const bare: string[] = [];
+    for (const file of starters) {
+      const source = parse(file);
+      const from = new Map<string, string>();
+      for (const node of source.statements) {
+        if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) continue;
+        const target = node.moduleSpecifier.text;
+        if (!target.startsWith('.') || target.endsWith('/hub-jobs.js')) continue;
+        const bindings = node.importClause?.namedBindings;
+        if (!bindings || !ts.isNamedImports(bindings)) continue;
+        for (const e of bindings.elements) {
+          from.set(
+            e.name.text,
+            path.posix.join(path.posix.dirname(file), target.replace(/\.js$/, '.ts')),
+          );
+        }
+      }
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && node.expression.getText() === 'runHubJob') {
+          const name = (node.arguments[0] as ts.StringLiteral).text as HubJobName;
+          const start = node.arguments[1];
+          if (start && HUB_JOBS[name].secondHub === 'own-records') {
+            if (/\bsetInterval\(/.test(start.getText())) bare.push(`${file} ${name}`);
+            for (const [imported, module] of from) {
+              if (!new RegExp(`\\b${imported}\\(`).test(start.getText())) continue;
+              const text = readFileSync(path.join(SERVER, module), 'utf8');
+              if (/\bsetInterval\(/.test(text)) bare.push(`${module} ${name}`);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+    expect(bare, 'use hubJobInterval from hub-jobs.ts instead of setInterval').toEqual([]);
   });
 
   it('no module starts a timer just by being imported', () => {

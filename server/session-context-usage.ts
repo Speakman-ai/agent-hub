@@ -210,13 +210,7 @@ export interface ContextUsageSnapshot {
   reportedTokens: number | null;
   /** Context window the engine reported for this model, when it does. */
   contextWindow?: number | null;
-  /**
-   * Sum of the context size of every model step the session has run, across
-   * turns: each step re-reads its whole context, so this approximates the
-   * input tokens processed so far. Budgets read it mid-turn.
-   */
-  stepTokensTotal?: number;
-  /** Request id of the last counted step, when the engine reports one. */
+  /** Request id of the latest model step, when the engine reports one. */
   lastStepId?: string | null;
   /** Rule usage for the latest turn, from the rules resolver. */
   rules?: ContextRulesUsage | null;
@@ -376,7 +370,6 @@ export function recordContextTurn(
     engineTokens: sameEngine && !input.freshEngineSession ? (prev?.engineTokens ?? null) : null,
     reportedTokens: sameEngine && !input.freshEngineSession ? (prev?.reportedTokens ?? null) : null,
     contextWindow: sameModel ? (prev?.contextWindow ?? null) : null,
-    stepTokensTotal: prev?.stepTokensTotal ?? 0,
     lastStepId: prev?.lastStepId ?? null,
     rules: carryRequestedRules(input.rules ?? null, input.continuation ? prev : null),
     updatedAt: (input.now ?? new Date()).toISOString(),
@@ -420,46 +413,18 @@ export function recordReportedContext(
   if (!Number.isFinite(contextTokens) || contextTokens <= 0) return false;
   const snap = readSnapshot(db, sessionId);
   if (!snap) return false;
-  // Without an id nothing tells a repeat from a new step of the same size, so
-  // every report counts: the total may run high, never low, and a budget
-  // reading it stops early rather than late.
+  // Without an id nothing tells a repeat from a new step of the same size.
   const newStep = stepId ? stepId !== snap.lastStepId : true;
   if (!newStep && snap.reportedTokens === contextTokens && !snap.awaitingBaseline) return false;
   if (snap.awaitingBaseline) {
     snap.engineTokens = Math.max(0, contextTokens - promptTotal(snap) - snap.userTurnTokens);
     snap.awaitingBaseline = false;
   }
-  if (newStep) snap.stepTokensTotal = (snap.stepTokensTotal ?? 0) + contextTokens;
   if (stepId) snap.lastStepId = stepId;
   snap.reportedTokens = contextTokens;
   snap.updatedAt = now.toISOString();
   writeSnapshot(db, sessionId, snap);
-  if (newStep) notifyStepListeners(sessionId, snap.stepTokensTotal ?? 0);
   return true;
-}
-
-type StepTokensListener = (sessionId: string, stepTokensTotal: number) => void;
-const stepListeners = new Set<StepTokensListener>();
-
-/**
- * Called after every new model step is counted, while the turn is still
- * running. Budgets that must stop a session mid-turn subscribe here.
- */
-export function onSessionStepTokens(listener: StepTokensListener): () => void {
-  stepListeners.add(listener);
-  return () => {
-    stepListeners.delete(listener);
-  };
-}
-
-function notifyStepListeners(sessionId: string, total: number): void {
-  for (const listener of [...stepListeners]) {
-    try {
-      listener(sessionId, total);
-    } catch (err) {
-      console.error('[context-usage] step listener failed:', err);
-    }
-  }
 }
 
 /** Record the context window the engine reported for the session's model. */

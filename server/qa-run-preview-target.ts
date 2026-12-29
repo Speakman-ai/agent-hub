@@ -2,7 +2,6 @@
  * What the `preview` tool drives in a chat session, resolved in one place for
  * drive ops and inspection reads so both are pinned to the same origin:
  *   - normally the session's own dev preview;
- *   - in a QA run whose target is a session preview, that session's preview;
  *   - in a QA run bound to a Finalize QA environment, that environment.
  *
  * An environment is presented to the preview tool as a runtime, so the origin
@@ -25,7 +24,6 @@ import {
 } from './preview/preview-react.js';
 import type { QaTypedLogin } from './qa-environments.js';
 import { noteTypedText } from './qa-run-credentials.js';
-import { qaRunPreviewOwnerSessionId } from './qa-run-kickoff.js';
 import type { Stmts } from './types.js';
 
 /**
@@ -116,9 +114,7 @@ export type SessionPreviewTarget =
   | {
       kind: 'session';
       runtime: PreviewRuntimeForReact | null;
-      /** Session whose preview is driven; another session's in a borrowing QA run. */
       ownerSessionId: string;
-      borrowed: boolean;
     }
   | {
       kind: 'environment';
@@ -139,7 +135,7 @@ export function qaRunEnvironmentId(
 }
 
 export function resolveSessionPreviewTarget(args: {
-  stmts: Pick<Stmts, 'getQaRunBySession' | 'getQaRunPreviewSessionBySession'>;
+  stmts: Pick<Stmts, 'getQaRunBySession'>;
   sessionId: string;
   runtimes: ReadonlyArray<PreviewRuntimeForReact | null | undefined>;
   environments?: () => EnvironmentReader;
@@ -160,14 +156,10 @@ export function resolveSessionPreviewTarget(args: {
       },
     };
   }
-  // A QA run session can drive the preview of the session hosting its target.
-  const borrowedFrom = qaRunPreviewOwnerSessionId(args.stmts, args.sessionId);
-  const ownerSessionId = borrowedFrom ?? args.sessionId;
   return {
     kind: 'session',
-    runtime: resolvePreviewReactRuntime(ownerSessionId, args.runtimes),
-    ownerSessionId,
-    borrowed: borrowedFrom !== null,
+    runtime: resolvePreviewReactRuntime(args.sessionId, args.runtimes),
+    ownerSessionId: args.sessionId,
   };
 }
 

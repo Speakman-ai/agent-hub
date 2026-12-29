@@ -309,7 +309,7 @@ describe('mobile FinalizeQaSection', () => {
 
   it('creates the test accounts for the app Finalize starts', async () => {
     api.createQaEnvironment.mockResolvedValue({
-      environment: { id: 'e1', name: 'Finalize QA', baseUrl: '', notes: '', accounts: [] },
+      environment: { id: 'e1', name: 'Finalize QA', notes: '', accounts: [] },
     });
     const r = await show({ mode: 'advisory' });
     await press(r, 'Add test accounts');

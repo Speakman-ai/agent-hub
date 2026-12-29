@@ -269,7 +269,7 @@ describe('chat handler, the screen of a QA case', () => {
       const id = randomUUID();
       getStmts().insertQaPlan.run(id, 'p', 'Plan', '', 'u', null, null, null, 0, 5, null);
       addQaCase(id, { title: 'Clock in', screenSize: 'tablet' });
-      approveQaPlan(id, 'u');
+      approveQaPlan(id);
       const { run } = startQaRun(id);
       getStmts().setQaRunSession.run(sessionId, run.id);
       markQaRunRunning(run.id);

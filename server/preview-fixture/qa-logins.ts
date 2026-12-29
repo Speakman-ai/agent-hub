@@ -104,7 +104,6 @@ export async function seedFixtureQaLogins(opts: {
   });
   const environment = createQaEnvironment(projectId, {
     name: 'Finalize QA',
-    purpose: 'finalize',
     // Nothing signs in with these. Random, because known passwords are cut out of
     // every text about a run.
     accounts: ['Admin', 'Clerk', 'Cashier'].map((label) => ({

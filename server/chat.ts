@@ -332,7 +332,6 @@ import {
   type ExtractedForward,
 } from '../shared/utils/extractForwardBlocks.js';
 import { buildQaModePreamble } from './qa-mode-prompt.js';
-import { qaBorrowedPreviewStartRefusal } from './qa-run-kickoff.js';
 import {
   qaEnvironmentGoneMarkdown,
   qaEnvironmentRunAnswer,
@@ -355,7 +354,10 @@ import {
   isSkillBuilderModeActive,
   isConsultBehaviorActive,
   isOrchestrateModeActive,
+  isQaAgent,
   isQaModeActive,
+  isServerQaSession,
+  QA_AGENT_CHAT_REFUSAL,
   resolveCliWorkspaceAccess,
   buildSessionModeTurnNotice,
   buildSessionModeTurnTag,
@@ -3561,6 +3563,16 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         );
         return;
       }
+      // Nobody chats with the QA agent. A missing socket does not mean the server
+      // started the turn (REST routes have none either), so the session decides.
+      if (
+        isQaAgent(agent) &&
+        (ws || !isServerQaSession(stmts.getSession.get(sessionId) as SessionRow | undefined))
+      ) {
+        refuseTurn(QA_AGENT_CHAT_REFUSAL.error);
+        reportUserMessagePersisted(false);
+        return;
+      }
       const enrichedAgent = getEnrichedAgent(agentId);
 
       const slashResult = resolveSlashSkill(agent, content, project);
@@ -4746,10 +4758,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             loadedRoutedSkillIds.add(requiredId);
           }
         }
-        const qaPreamble = buildQaModePreamble({
-          project: project as Project,
-          browserToolsEnabled: effectiveBrowserToolsEnabled(agent, project),
-        });
+        const qaPreamble = buildQaModePreamble(project as Project);
         enrichedPrompt = `${qaPreamble}\n\n${enrichedPrompt}`;
       } else if (isHubModeActive(session!)) {
         const hubTurn = augmentChatTurnForHubMode({
@@ -8628,7 +8637,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 const inspectGuard = qaStepGuard({
                   sessionMode: session!.session_mode,
                   projectId: project?.id,
-                  purpose: qaEnvironmentRun ? 'finalize' : 'deployed',
+                  environmentRun: qaEnvironmentRun,
                   op: action.op,
                   text: undefined,
                 });
@@ -8653,7 +8662,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 const qaGuard = qaStepGuard({
                   sessionMode: session!.session_mode,
                   projectId: project?.id,
-                  purpose: qaEnvironmentRun ? 'finalize' : 'deployed',
+                  environmentRun: qaEnvironmentRun,
                   op: action.op,
                   text: action.text,
                 });
@@ -8862,21 +8871,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                               launchOpts: stepLaunchOpts(),
                               previewOwnerSessionId: previewTarget.ownerSessionId,
                               startPreview: async ({ route, reason }) =>
-                                previewTarget.borrowed
-                                  ? qaBorrowedPreviewStartRefusal(previewTarget.ownerSessionId)
-                                  : startSessionPreview({
-                                      sessionId,
-                                      body: { route, reason },
-                                      broadcast,
-                                      findAgent,
-                                      getDevServerRuntime,
-                                      getSession: (id) =>
-                                        stmts.getSession.get(id) as SessionRow | undefined,
-                                      routing: {
-                                        publicUrl: config.publicUrl,
-                                        subdomainBase: config.previewSubdomainBase,
-                                      },
-                                    }),
+                                startSessionPreview({
+                                  sessionId,
+                                  body: { route, reason },
+                                  broadcast,
+                                  findAgent,
+                                  getDevServerRuntime,
+                                  getSession: (id) =>
+                                    stmts.getSession.get(id) as SessionRow | undefined,
+                                  routing: {
+                                    publicUrl: config.publicUrl,
+                                    subdomainBase: config.previewSubdomainBase,
+                                  },
+                                }),
                             }),
                       );
                 } catch (err: unknown) {

@@ -13,7 +13,6 @@ const saved = {
   id: 'env-1',
   projectId: 'p',
   name: 'Staging',
-  baseUrl: 'https://staging.example.com',
   notes: 'nightly seed',
   position: 0,
   createdAt: '',
@@ -68,14 +67,11 @@ describe('qaEnvironmentDraftToInput', () => {
 });
 
 describe('validateQaEnvironmentDraft', () => {
-  it('requires a name, a valid URL, and labels on filled accounts', () => {
+  it('requires a name, and labels on filled accounts', () => {
     const d = emptyFinalizeQaEnvironment();
     d.name = ' ';
     expect(validateQaEnvironmentDraft(d)).toMatch(/Name/);
     d.name = 'Dev';
-    d.baseUrl = 'staging.example.com';
-    expect(validateQaEnvironmentDraft(d)).toMatch(/Base URL/);
-    d.baseUrl = 'https://staging.example.com';
     d.accounts[0].username = 'someone';
     expect(validateQaEnvironmentDraft(d)).toMatch(/Account 1 needs a label/);
     d.accounts[0].label = 'Admin';

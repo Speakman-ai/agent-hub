@@ -74,9 +74,6 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'GET /api/sessions/:sessionId/orchestrate-launch': 'hub',
   'PUT /api/sessions/:sessionId/orchestrate-launch': 'hub',
   'POST /api/sessions/:sessionId/orchestrate-launch/cancel': 'hub',
-  'GET /api/sessions/:sessionId/qa-request': 'hub',
-  'PUT /api/sessions/:sessionId/qa-request': 'hub',
-  'POST /api/sessions/:sessionId/qa-request/run': 'hub',
 
   // Shipping. Finalize runs on the Hub; it asks this machine for what it needs.
   'POST /api/sessions/:sessionId/ship': 'hub',

@@ -2,7 +2,7 @@
  * Assign a kanban card to an agent and spawn its working session.
  *
  * This is the body of `POST /api/projects/:projectId/board/cards/:cardId/assign`,
- * kept callable from server code (QA finding cards) so every assignment goes
+ * kept apart from the route so every assignment goes
  * through the same refusal rules, session setup, card move, and kickoff.
  */
 import crypto from 'crypto';
@@ -30,6 +30,7 @@ import {
 import { markSessionAutoShipOnComplete, markSessionFinalizeAutomation } from './session-ship.js';
 import { assignedFinalizeAutomationLevel } from './finalize/automation.js';
 import { resolveShouldAutoMerge } from './auto-merge.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from './session-mode.js';
 import { setSessionOwner } from './session-ownership.js';
 import { recomputeEpicState } from './epic-state.js';
 import { loadCardReplayContext } from './replays/replay-context-loader.js';
@@ -97,6 +98,7 @@ export async function assignKanbanCard(
   const found = findAgent(agentId);
   if (!found) return fail(404, { error: 'Agent not found' });
   const { agent } = found;
+  if (isQaAgent(agent)) return fail(400, QA_AGENT_CHAT_REFUSAL);
   const project = findProject(projectId);
   if (!project) return fail(404, { error: 'Project not found' });
 

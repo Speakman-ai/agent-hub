@@ -50,6 +50,7 @@
 
 import { getArtifactStoreForLocation } from '../artifacts/artifact-store.js';
 import { toSqliteUtc } from './replay-retention.js';
+import { hubJobInterval } from '../hub-jobs.js';
 import type { ProjectRetentionOverride } from './replay-config.js';
 import type { AppConfig, SessionReplayRow, Stmts } from '../types.js';
 
@@ -254,12 +255,13 @@ export function startReplayRetentionSweeper(
   if (!globalEnabled && !deps.getRetentionOverrides) {
     return () => {};
   }
-  const timer = setInterval(() => {
+  const sweep = () => {
     runReplayRetentionSweep(deps).catch((err) => {
       const log = deps.log ?? ((msg: string) => console.error(msg));
       log(`[replay-retention] sweep failed: ${(err as Error).message}`);
     });
-  }, intervalMs);
+  };
+  const timer = hubJobInterval('replay-retention', sweep, intervalMs);
   if (typeof timer.unref === 'function') timer.unref();
   return () => clearInterval(timer);
 }

@@ -20,9 +20,8 @@ describe('buildStarterContextFiles', () => {
     expect(agents).toContain('## QA agent');
     expect(agents).toContain('Acme QA (role `qa`)');
     expect(agents).toContain('read-only on code');
-    expect(agents).toContain('`qa-finding` card');
-    // The tool choice depends on the target: public web vs this project's preview.
-    expect(agents).toMatch(/`browser` tool for public sites, the `preview` tool/);
+    expect(agents).toMatch(/tests each change before it is pushed/);
+    expect(agents).toMatch(/goes back to the session that made the change/);
   });
 
   it('asks for seed data and a feature map entry with each feature', () => {
@@ -33,8 +32,7 @@ describe('buildStarterContextFiles', () => {
     expect(files['AGENTS.md']).toContain('when the project has none yet');
   });
 
-  it('mentions QA validation and sign-off in SOUL.md', () => {
+  it('mentions QA in SOUL.md', () => {
     expect(files['SOUL.md']).toContain('QA agent');
-    expect(files['SOUL.md']).toContain('human sign-off');
   });
 });

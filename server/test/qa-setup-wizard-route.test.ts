@@ -376,7 +376,7 @@ describe('test accounts', () => {
     });
 
     // Saving again changes nothing, so a readiness result stays valid.
-    const [before] = listQaEnvironments(p.id, 'finalize');
+    const [before] = listQaEnvironments(p.id);
     const raw = () => getDb().prepare('SELECT accounts FROM qa_environments').all();
     const stored = raw();
     await save(p.id, accounts).expect(200);
@@ -385,7 +385,7 @@ describe('test accounts', () => {
     await save(p.id, [
       { label: 'Clerk', username: 'clerk', passwordSecret: 'QA_CLERK_PASSWORD' },
     ]).expect(200);
-    const [after] = listQaEnvironments(p.id, 'finalize');
+    const [after] = listQaEnvironments(p.id);
     expect(after!.accounts.slice(0, 2)).toEqual(before!.accounts);
     expect(after!.accounts).toHaveLength(3);
     expect((await project(p.id)).prEnv!.devServer).toMatchObject({
@@ -434,7 +434,7 @@ describe('test accounts', () => {
     const personal = { 'x-api-key': createApiKey(adminId, 'mine').token };
     const res = await save(p.id, secret, personal).expect(403);
     expect(res.body.code).toBe('dev_server_command_requires_person');
-    expect(listQaEnvironments(p.id, 'finalize')).toEqual([]);
+    expect(listQaEnvironments(p.id)).toEqual([]);
   });
 });
 

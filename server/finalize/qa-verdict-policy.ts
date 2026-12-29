@@ -50,7 +50,6 @@
  * `not_verified` with one unverified case, else `passed`. A round that failed
  * counts only if its environment outlived it (`judgeQaEnvironment`).
  */
-import { isQaFindingVerdict } from '../qa-findings.js';
 import type { QaLoginBlock } from '../qa-logins.js';
 import type { QaVerdict } from '../types.js';
 import type {
@@ -94,7 +93,7 @@ export interface QaCaseFacts {
   dispute?: QaDispute;
 }
 
-const failed = (a: QaAttempt | undefined) => !!a?.verdict && isQaFindingVerdict(a.verdict);
+const failed = (a: QaAttempt | undefined) => a?.verdict === 'fail' || a?.verdict === 'needs_change';
 
 /** A failing case needs a second attempt before it counts. */
 export function qaCaseNeedsRecheck(attempts: readonly Pick<QaAttempt, 'verdict'>[]): boolean {

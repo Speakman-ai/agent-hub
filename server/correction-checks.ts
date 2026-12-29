@@ -5,13 +5,13 @@
  *
  * A record starts as `started`. It flips to `shipped` when the session's
  * branch merges: the server's broadcast observer sweeps a project's open
- * records on every PR-merge event and asks `sessionMergedAt`, the same merge
- * test "Run QA Tests" uses. The rule name comes from the skill session itself
- * (`PATCH /api/sessions/:sessionId/correction-check`); a merge alone cannot
- * say which lint rule or check the change added.
+ * records on every PR-merge event and asks `sessionMergedAt`. The rule name
+ * comes from the skill session itself (`PATCH
+ * /api/sessions/:sessionId/correction-check`); a merge alone cannot say which
+ * lint rule or check the change added.
  */
 import { getDb } from './db.js';
-import { sessionMergedAt } from './qa-session-runs.js';
+import { sessionMergedAt } from './session-merge.js';
 import type {
   AgentLookup,
   FinalizeReviewFindingRow,

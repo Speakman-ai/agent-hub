@@ -215,17 +215,6 @@ import { initBackgroundAgentSessionHook } from './background-agent-session.js';
 import { initAgentChannels, observeBroadcastForAgentChannels } from './hub-chat-agent-channels.js';
 import { initHubRelay, observeBroadcastForHubRelay } from './hub-relay.js';
 import {
-  initQaAutoRerun,
-  observeBroadcastForQaAutoRerun,
-  sweepAllQaAutoRerun,
-} from './qa-auto-rerun.js';
-import {
-  initQaSessionRuns,
-  observeBroadcastForQaSessionRuns,
-  sweepAllQaSessionRequests,
-} from './qa-session-runs.js';
-import createQaSessionRunRoutes from './routes/qa-session-runs.js';
-import {
   initEpicSiblingRebase,
   observeBroadcastForEpicSiblingRebase,
 } from './epic-sibling-rebase.js';
@@ -374,7 +363,8 @@ import createMeTodosRoutes from './routes/me-todos.js';
 import createOrgTodosRoutes from './routes/org-todos.js';
 import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
-import createQaRoutes from './routes/qa.js';
+import createQaRunRoutes from './routes/qa-runs.js';
+import createQaGoneRoutes from './routes/qa-gone.js';
 import createQaHistoryRoutes from './routes/qa-history.js';
 import createQaRunVideoRoutes from './routes/qa-run-video.js';
 import { installQaRunVideo, startQaRunVideoSweeps } from './qa-run-video.js';
@@ -759,7 +749,13 @@ import {
 } from './infra/health-event-recovery.js';
 import { wrapCronTick, defaultTickOptions, estimateIntervalSeconds } from './cron-tick.js';
 import { resolveDockerAvailability, resolveDockerSweeps } from './docker-availability.js';
-import { describeHubRole, runHubJob, scheduleHubJob } from './hub-jobs.js';
+import {
+  describeHubRole,
+  hubJobInterval,
+  hubJobMayRun,
+  runHubJob,
+  scheduleHubJob,
+} from './hub-jobs.js';
 import { markLiveHubDataDir } from './hub-data-owner.js';
 import { secondaryHubReason } from './second-hub.js';
 import { droppedLiveHubSettings } from './second-hub-boot.js';
@@ -1269,18 +1265,6 @@ function broadcast(data: Record<string, unknown>): void {
     observeBroadcastForHubRelay(data);
   } catch (err) {
     console.error('[hub-relay] relay observer failed:', (err as Error).message);
-  }
-  // QA plans rerun once their fixes are Done (and deployed, when linked).
-  try {
-    observeBroadcastForQaAutoRerun(data);
-  } catch (err) {
-    console.error('[qa] auto-rerun observer failed:', (err as Error).message);
-  }
-  // A session's "Run QA Tests" fires once its work merges.
-  try {
-    observeBroadcastForQaSessionRuns(data);
-  } catch (err) {
-    console.error('[qa] session request observer failed:', (err as Error).message);
   }
   // Finalize QA is turned on once the setup someone agreed to has merged.
   try {
@@ -3496,13 +3480,13 @@ app.use(createMeTodosRoutes(routeDeps));
 app.use(createOrgTodosRoutes(routeDeps));
 app.use(createMeRemindersRoutes(routeDeps));
 app.use(createNotificationsRoutes(routeDeps));
-app.use(createQaRoutes(routeDeps));
+app.use(createQaRunRoutes(routeDeps));
+app.use(createQaGoneRoutes());
 app.use(createQaRunVideoRoutes(routeDeps));
 app.use(createQaHistoryRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
-app.use(createQaSessionRunRoutes(routeDeps));
 app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createHighlightRoutes());
 app.use(createFindingCheckSuggestionRoutes(routeDeps));
@@ -3551,8 +3535,10 @@ if (LOCAL_MODE) {
   // The first round waits for Electron main to connect the sign-in bridge.
   const syncHubs = () => void syncAllHubProjects(hubProjectSync);
   runHubJob('hub-project-sync', () => {
-    setTimeout(syncHubs, 15_000).unref?.();
-    setInterval(syncHubs, 10 * 60_000).unref?.();
+    setTimeout(() => {
+      if (hubJobMayRun('hub-project-sync')) syncHubs();
+    }, 15_000).unref?.();
+    hubJobInterval('hub-project-sync', syncHubs, 10 * 60_000).unref?.();
   });
 }
 app.use(createDesktopRunnersRoutes());
@@ -4892,13 +4878,14 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     try {
       runHubJob('background-shell-watch', () => {
         backgroundShellWatcher.resumePendingOnBoot();
-        setInterval(() => {
+        const sweep = () => {
           try {
             backgroundShellWatcher.tickAll();
           } catch (err) {
             console.error('[bg-watch] sweep failed:', (err as Error).message);
           }
-        }, WATCH_SWEEP_INTERVAL_MS).unref?.();
+        };
+        hubJobInterval('background-shell-watch', sweep, WATCH_SWEEP_INTERVAL_MS).unref?.();
       });
     } catch (err) {
       console.error('[bg-watch] Boot resume failed:', (err as Error).message);
@@ -5001,8 +4988,6 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         .catch((e) => console.error('[finalize] recoverDroppedMergesOnBoot', (e as Error).message)),
     );
 
-    initQaAutoRerun(routeDeps);
-    initQaSessionRuns(routeDeps);
     initEpicSiblingRebase({
       stmts: stmts!,
       activeProcesses,
@@ -5036,7 +5021,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     });
     initQaTurnOns(routeDeps);
     initQaEnvironmentRuns(routeDeps);
-    // Catch up on card / deployment events that landed while the server was down.
+    // Catch up on what ended or merged while the server was down.
     if (process.env.NODE_ENV !== 'test') {
       const recoverQaEnvironmentRuns = createQaEnvironmentRunRecovery(routeDeps);
       const recoverTick = () => {
@@ -5058,16 +5043,6 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       void runHubJob('qa-recovery', () =>
         sweepQaTurnOns(routeDeps).catch((e) =>
           console.error('[qa] turn-on boot sweep', (e as Error).message),
-        ),
-      );
-      void runHubJob('qa-recovery', () =>
-        sweepAllQaAutoRerun(routeDeps).catch((e) =>
-          console.error('[qa] auto-rerun boot sweep', (e as Error).message),
-        ),
-      );
-      void runHubJob('qa-recovery', () =>
-        sweepAllQaSessionRequests(routeDeps).catch((e) =>
-          console.error('[qa] session request boot sweep', (e as Error).message),
         ),
       );
     }

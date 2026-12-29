@@ -454,7 +454,6 @@ describe('FinalizeQaSection', () => {
     expect(api.createQaEnvironment).toHaveBeenCalledWith('p1', {
       purpose: 'finalize',
       name: 'Finalize QA',
-      baseUrl: '',
       notes: '',
       accounts: [{ label: 'Admin', username: '', password: 'pw', notes: '' }],
     });

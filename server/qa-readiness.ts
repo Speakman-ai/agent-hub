@@ -87,7 +87,7 @@ import {
 } from './qa-readiness-judge.js';
 import type { QaReadinessCheckRow } from './qa-readiness-schema.js';
 import { launchQaRun, type QaRunLaunchDeps } from './qa-run-launch.js';
-import { sessionMergedAt } from './qa-session-runs.js';
+import { sessionMergedAt } from './session-merge.js';
 import type { Project, RouteDeps } from './types.js';
 import {
   QA_READINESS_EVENT_ACTION,

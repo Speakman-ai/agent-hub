@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type supertest from 'supertest';
 import { getRequest } from './test/helpers.js';
 import config from './config.js';
@@ -112,30 +113,59 @@ describe('ensureQaAgents', () => {
 });
 
 describe('QA agent sessions', () => {
-  it('a new QA agent session runs in qa mode with no worktree', async () => {
+  /** An authoring session from when people wrote plans with the QA agent. */
+  function oldSession(projId: string): string {
+    const id = randomUUID();
+    const s = getStmts();
+    s.createSession.run(id, qaAgentId(projId), '[QA plan] Old', 'claude-code', 'sonnet', 0, 0, 1);
+    s.updateSessionMode.run('qa', id);
+    s.addMessage.run(
+      ...([randomUUID(), id, 'user', 'Draft cases with me'] as const),
+      ...([null, null, null, null, null, null, null] as const),
+    );
+    return id;
+  }
+
+  it('cannot be started by a person, on any route that takes an agent', async () => {
     const projId = uniqueId('qa-session');
     await onboardProject(projId);
-
-    const res = await request.post(`/api/agents/${qaAgentId(projId)}/sessions`).send({});
-    expect(res.status).toBe(200);
-    const row = getStmts().getSession.get(res.body.id) as SessionRow;
-    expect(row.session_mode).toBe('qa');
-    expect(Number(row.use_worktree)).toBe(0);
+    const agentId = qaAgentId(projId);
+    const from = oldSession(projId);
+    const count = () => (getStmts().getSessions.all(agentId) as unknown[]).length;
+    const before = count();
+    const calls: Array<[string, object]> = [
+      [`/api/agents/${agentId}/sessions`, {}],
+      [`/api/agents/${agentId}/sessions`, { session_mode: 'qa', seedMessage: 'Write a plan' }],
+      ['/api/tasks', { agentId, prompt: 'Write a plan' }],
+      [`/api/sessions/${from}/forward`, { targetAgentId: agentId }],
+      [`/api/sessions/${from}/follow-up`, {}],
+      [`/api/sessions/${from}/agents`, { agentId }],
+      [`/api/sessions/${from}/sidebar`, { content: 'Draft a QA plan' }],
+      [`/api/sessions/${from}/pollers`, { pollerId: 'x', task: 'Draft', intervalMinutes: 5 }],
+    ];
+    for (const [url, body] of calls) {
+      const res = await request.post(url).send(body);
+      expect([url, res.status, res.body.code]).toEqual([url, 403, 'qa_agent_no_chat']);
+    }
+    expect(count()).toBe(before);
+    expect(getStmts().getLiveSidebarSessions.all(from)).toEqual([]);
   });
 
-  it('refuses to switch a QA session into a shipping mode', async () => {
-    const projId = uniqueId('qa-switch');
+  it('from before still open, and stay in qa mode', async () => {
+    const projId = uniqueId('qa-old');
     await onboardProject(projId);
-    const created = await request.post(`/api/agents/${qaAgentId(projId)}/sessions`).send({});
-    expect(created.status).toBe(200);
+    const id = oldSession(projId);
 
-    const put = await request.put(`/api/sessions/${created.body.id}/mode`).send({ mode: 'chat' });
+    const listed = await request.get(`/api/agents/${qaAgentId(projId)}/sessions`);
+    expect(JSON.stringify(listed.body)).toContain(id);
+    const messages = await request.get(`/api/sessions/${id}/messages`);
+    expect(messages.status).toBe(200);
+    expect(JSON.stringify(messages.body)).toContain('Draft cases with me');
+
+    const put = await request.put(`/api/sessions/${id}/mode`).send({ mode: 'chat' });
     expect(put.status).toBe(400);
     expect(put.body.error).toBe('qa_agent_requires_qa_mode');
-
-    const patch = await request
-      .patch(`/api/sessions/${created.body.id}`)
-      .send({ session_mode: 'chat' });
+    const patch = await request.patch(`/api/sessions/${id}`).send({ session_mode: 'chat' });
     expect(patch.status).toBe(400);
     expect(patch.body.error).toBe('qa_agent_requires_qa_mode');
   });

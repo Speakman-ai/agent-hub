@@ -27,6 +27,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Router, Request, Response } from 'express';
 import type { Agent, Project, RouteDeps, SessionRow } from '../types.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { fetchPrDetail } from '../pr-detail-fetch.js';
 import { parseRepoFullName, resolveUserToken } from './pr-list.js';
@@ -337,6 +338,7 @@ export default function createPrResolveRoutes(deps: RouteDeps): Router {
 
       const found = findAgent(agentId);
       if (!found) return res.status(404).json({ error: `Unknown agent: ${agentId}` });
+      if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       // Fetch PR snapshot — Hub-hosted projects read the native PR
       // in-process; GitHub projects fetch via the user's token (502 on

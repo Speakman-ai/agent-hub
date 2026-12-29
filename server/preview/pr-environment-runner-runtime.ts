@@ -32,6 +32,7 @@ import type {
   EnvironmentRunnerStatus,
   EnvironmentUpstream,
 } from './pr-environment-runner.js';
+import { hubJobInterval } from '../hub-jobs.js';
 
 /** Consecutive runner losses that are rebuilt automatically before giving up. */
 export const DEFAULT_MAX_LOSS_REQUEUES = 2;
@@ -144,7 +145,7 @@ export function createRunnerPrEnvironmentRuntime(
   const startTimer =
     deps.startTimer ??
     ((fn: () => void, ms: number) => {
-      const t = setInterval(fn, ms);
+      const t = hubJobInterval('pr-environment-runtime', fn, ms);
       (t as { unref?: () => void }).unref?.();
       return { stop: () => clearInterval(t) };
     });

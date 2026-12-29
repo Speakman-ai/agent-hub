@@ -13,7 +13,7 @@ import { sleepUnlessAborted } from './finalize/abortable-sleep.js';
 import { finalizeQaEnvironments } from './finalize/qa-environment-setup.js';
 import { subscribeAllTurnEnds } from './finalize/turn-end.js';
 import { openOrgDatabases, type OrgDatabase } from './org-databases.js';
-import { afterQaRunFinished, type QaRunFinishedDeps } from './qa-run-finished.js';
+import { postQaRunSummary } from './qa-results.js';
 import {
   isQaEnvironmentRunBound,
   qaEnvironmentGoneReason,
@@ -33,8 +33,11 @@ const POLL_MS = 2_000;
 
 const isEnded = (run: QaRunRow) => run.status !== 'queued' && run.status !== 'running';
 
+/** What ends a run. */
+type QaRunEndDeps = Pick<RouteDeps, 'broadcast' | 'findProject'>;
+
 /** What ends a run, and what tells whether its agent still works. */
-export type QaEnvironmentRunDeps = QaRunFinishedDeps &
+export type QaEnvironmentRunDeps = QaRunEndDeps &
   Pick<RouteDeps, 'activeProcesses' | 'getBackgroundShellRuntime'>;
 
 export interface QaRunOutcome {
@@ -65,7 +68,7 @@ export async function waitForQaRun(
 
 /** Record `blocked` for every case without a result, which finishes the run. */
 export function blockRemainingQaCases(
-  deps: QaRunFinishedDeps,
+  deps: QaRunEndDeps,
   runId: string,
   reason: string,
 ): QaRunRow | null {
@@ -88,7 +91,7 @@ export function blockRemainingQaCases(
     action: 'run_finished',
     runId,
   });
-  afterQaRunFinished(deps, plan, runId);
+  postQaRunSummary(deps, runId);
   if (finished.session_id) {
     maybeArchiveQaRunSession(
       { stmts: s, broadcast: deps.broadcast },
@@ -212,7 +215,7 @@ export function onQaEnvironmentRunTurnEnd(deps: QaEnvironmentRunDeps, sessionId:
 }
 
 /** End the open environment runs of the current database. True when none is left. */
-function endInterruptedRuns(deps: QaRunFinishedDeps): boolean {
+function endInterruptedRuns(deps: QaRunEndDeps): boolean {
   const open = getDb()
     .prepare(
       `SELECT * FROM qa_runs
@@ -240,7 +243,7 @@ function endInterruptedRuns(deps: QaRunFinishedDeps): boolean {
  * again on the next call. Runs of this process are left alone.
  */
 export function createQaEnvironmentRunRecovery(
-  deps: QaRunFinishedDeps,
+  deps: QaRunEndDeps,
   orgs: () => OrgDatabase[] = openOrgDatabases,
 ): () => void {
   const done = new Set<string>();
@@ -250,7 +253,7 @@ export function createQaEnvironmentRunRecovery(
       if (done.has(orgId) || error) continue;
       // Projects and clients belong to the active org; another org's project
       // can have the same id.
-      const orgDeps: QaRunFinishedDeps =
+      const orgDeps: QaRunEndDeps =
         !handle || handle.db === activeDb
           ? deps
           : { ...deps, findProject: () => null, broadcast: () => {} };

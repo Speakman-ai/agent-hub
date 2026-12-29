@@ -499,6 +499,11 @@ features:
       - server/finalize/qa-history*.ts
       - server/finalize/qa-read-access.ts
       - server/finalize/qa-plan-*.ts
+      - server/qa-status.ts
+      - server/qa-run-launch.ts
+      - server/qa-run-kickoff.ts
+      - server/qa-results.ts
+      - server/routes/qa-runs*.ts
       - server/routes/qa-history*.ts
       - server/preview-fixture/qa-videos.ts
       - server/preview-fixture/qa-rows.ts

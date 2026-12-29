@@ -3,10 +3,9 @@
  * agent worked, a separate model run reads what happened and proposes at most
  * one change for a person to review: a skill lesson, or a MEMORY.md delta.
  *
- * Three triggers, nothing else:
+ * Two triggers, nothing else:
  *  - a Finalize run ended in `fix_no_progress`;
- *  - a review finding was still raised in a later round of the same run;
- *  - a qa-finding card was filed against a session's work.
+ *  - a review finding was still raised in a later round of the same run.
  *
  * Separation of duties is the point:
  *  - The reflector is a one-shot run with no tools (`--tools ""`), an empty
@@ -23,7 +22,7 @@
  * and the ledger rows and review findings come first.
  *
  * Every entry point is fire-and-forget and swallows its own errors, so a
- * reflector failure never fails or delays Finalize or QA.
+ * reflector failure never fails or delays Finalize.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import os from 'os';
@@ -88,10 +87,10 @@ const INFRA_FAILURE_REASONS: ReadonlySet<string> = new Set([
 const REFLECTOR_ENGINES: readonly SupportedEngine[] = ['claude-code'];
 
 export interface ReflectorTrigger {
-  kind: ReflectorTriggerKind;
+  kind: Exclude<ReflectorTriggerKind, 'qa_finding'>;
   projectId: string;
   sessionId: string;
-  /** Finalize run id, or the QA run id. */
+  /** Finalize run id. */
   ref: string | null;
   /** The failure or finding, as plain text. Redacted before use. */
   summary: string;
@@ -244,36 +243,6 @@ export function requestReflectionForFinalizeRun(args: {
   } catch (err) {
     (rt.log ?? console.warn)(
       `[reflector] trigger check failed for run=${args.runId}: ${(err as Error).message}`,
-    );
-  }
-}
-
-/**
- * Start the reflector for a QA run that filed finding cards, against the
- * session whose work was tested (the run's preview session, else the session
- * of the plan's card). Returns immediately; never throws.
- */
-export function requestReflectionForQaFindings(args: {
-  projectId: string;
-  qaRunId: string;
-  workSessionId: string | null;
-  findings: readonly string[];
-}): void {
-  const rt = runtime;
-  if (!rt || !args.workSessionId || args.findings.length === 0) return;
-  try {
-    if (!resolveReflectorSettings(rt.findProject(args.projectId)).enabled) return;
-    startReflection({
-      kind: 'qa_finding',
-      projectId: args.projectId,
-      sessionId: args.workSessionId,
-      ref: args.qaRunId,
-      summary: ['QA filed finding cards against this work:', ...args.findings].join('\n'),
-      fixRoundCount: null,
-    });
-  } catch (err) {
-    (rt.log ?? console.warn)(
-      `[reflector] QA trigger failed for run=${args.qaRunId}: ${(err as Error).message}`,
     );
   }
 }
@@ -744,7 +713,7 @@ function activeMemoryEntries(
 }
 
 export const REFLECTOR_SYSTEM_PROMPT = [
-  'You review a coding agent session that failed (a Finalize run that made no progress, a reviewer finding that kept coming back, or a QA failure).',
+  'You review a coding agent session that failed (a Finalize run that made no progress or a reviewer finding that kept coming back).',
   'Decide whether one durable change would have prevented it. You may propose at most ONE, of one of two kinds, never both:',
   '- A skill lesson: a reusable rule about how to use one of the listed skills. Only when a skill is listed.',
   '- A memory change: a durable fact or decision about this project for its MEMORY.md (add a new entry, update one, or retire one that is wrong). Update and retire may only name an entry id from the listed MEMORY.md entries. Only identical text counts as the same entry; do not reword an entry that already says the same thing.',

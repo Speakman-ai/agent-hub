@@ -30,5 +30,5 @@
     "server/git-host/push-ci.ts",
     "server/git-host/push-ci-boot-rerun.ts"
   ],
-  "lastVerifiedCommit": "fc254d7916ce47763ebde2c4045ca28c6c7a0d39"
+  "lastVerifiedCommit": "b3771b9e0297b10e9f8bec5983f8198928213941"
 }

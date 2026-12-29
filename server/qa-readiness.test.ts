@@ -50,7 +50,7 @@ import {
 } from './qa-readiness.js';
 import { noteAccountLogin, refusedQaLogins } from './qa-logins.js';
 import { cancelQaRun } from './qa-status.js';
-import createQaRoutes from './routes/qa.js';
+import createQaRunRoutes from './routes/qa-runs.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { MASK, __setSecretCryptoKeyFilePathForTests } from './secret-crypto.js';
 import type { Agent, ChatMessage, Project, QaRunRow, RouteDeps, SessionRow } from './types.js';
@@ -364,7 +364,7 @@ beforeEach(() => {
   qaAgent = answerBoth;
   app = express();
   app.use(express.json());
-  app.use(createQaRoutes(deps));
+  app.use(createQaRunRoutes(deps));
   app.use(createQaReadinessRoutes(deps, seams));
 });
 
@@ -374,7 +374,7 @@ afterEach(async () => {
 });
 
 describe('levels', () => {
-  it('is testable when everything works, and keeps the plan out of sight', async () => {
+  it('is testable when everything works', async () => {
     const s = await check();
     expect(s).toMatchObject({
       level: 'testable',
@@ -401,8 +401,6 @@ describe('levels', () => {
     expect(s.result!.screens).toMatchObject([
       { name: 'Orders', hasData: true, screenshotArtifactId: expect.any(String) },
     ]);
-    const plans = await request(app).get('/api/projects/proj/qa/plans').expect(200);
-    expect(plans.body.plans).toEqual([]);
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM kanban_cards').get()).toEqual({ n: 0 });
     expect(events).toEqual(['boot', 'teardown']);
   });
@@ -618,7 +616,7 @@ describe('test accounts', () => {
 
   it('tries the account a person marked instead', async () => {
     const ids = save(['Admin', 'Clerk']);
-    const [env] = listQaEnvironments('proj', 'finalize');
+    const [env] = listQaEnvironments('proj');
     updateQaEnvironment('proj', env!.id, {
       accounts: env!.accounts.map((a) => ({ ...a, main: a.label === 'Clerk' })),
     });
@@ -692,7 +690,7 @@ describe('test accounts', () => {
       agent(ids, 'Admin', [...refused]);
       // After the last answer, before the check stores what it found.
       closeBrowser.mockImplementationOnce(async () => {
-        const [env] = listQaEnvironments('proj', 'finalize');
+        const [env] = listQaEnvironments('proj');
         updateQaEnvironment('proj', env!.id, {
           accounts: env!.accounts.map((a) => ({ ...a, password: 'repaired' })),
         });
@@ -1068,7 +1066,7 @@ describe('out of date', () => {
     createQaEnvironment('proj', { name: 'Finalize', purpose: 'finalize' });
     expect((await state()).outOfDate).toBe(true);
     expect((await check()).outOfDate).toBe(false);
-    const [entry] = listQaEnvironments('proj', 'finalize');
+    const [entry] = listQaEnvironments('proj');
     updateQaEnvironment('proj', entry!.id, { accounts: [{ label: 'A', password: 'pw' }] });
     expect((await state()).outOfDate).toBe(true);
   });
@@ -1183,7 +1181,12 @@ describe('out of date', () => {
 
   it('ignores the accounts of deployed servers', async () => {
     await check();
-    createQaEnvironment('proj', { name: 'Staging', baseUrl: 'https://staging.example' });
+    getDb()
+      .prepare(
+        `INSERT INTO qa_environments (id, project_id, name, base_url, purpose)
+         VALUES ('old', 'proj', 'Staging', 'https://staging.example', 'deployed')`,
+      )
+      .run();
     expect((await state()).outOfDate).toBe(false);
   });
 });

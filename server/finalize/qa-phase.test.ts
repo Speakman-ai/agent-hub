@@ -15,7 +15,6 @@ import {
   notifyBrowserToolOpEnded,
 } from '../browser.js';
 import { getDb, getStmts, initDb } from '../db.js';
-import { evaluateQaAutoRerun } from '../qa-auto-rerun.js';
 import { createQaEnvironmentRunRecovery, waitForQaRun } from '../qa-environment-runs.js';
 import { currentDbHandle } from '../db.js';
 import {
@@ -31,7 +30,6 @@ import {
   reportQaSignIn,
 } from '../qa-logins.js';
 import { launchQaRun } from '../qa-run-launch.js';
-import type { QaRunFinishedDeps } from '../qa-run-finished.js';
 import { listVideoParts } from '../qa-run-video-store.js';
 import { fakePage, fakeWebm, openFakeBrowser } from '../qa-run-video.testkit.js';
 import { unbindQaEnvironmentRun } from '../qa-run-preview-target.js';
@@ -91,6 +89,8 @@ import {
   type FinalizeQaDeps,
   type FinalizeQaSeams,
 } from './qa-phase.js';
+import { prepareFinalizeQaPlan } from './qa-plan-source.js';
+import { runChain } from './late-finding-follow-up.js';
 import { createFinalizeRunSignal } from './run-abort-registry.js';
 import { runStuckRunReaper } from './stuck-run-reaper.js';
 import type { StepRunResult } from './step-runner.js';
@@ -221,6 +221,18 @@ function environmentService(
   });
 }
 
+let planId: string;
+/** The real thing, for a run that already has its cases while their plan is there. */
+const plannedCases: FinalizeQaSeams['preparePlan'] = (deps, req) => {
+  getDb()
+    .prepare(
+      `INSERT OR IGNORE INTO finalize_qa_plans
+         (family_run_id, project_id, session_id, status, source, plan_id, head_sha)
+       SELECT ?, 'proj', ?, 'plan', 'agent', id, ? FROM qa_plans WHERE id = ?`,
+    )
+    .run(runChain(getStmts(), req.runId)[0]!, req.sessionId, req.headSha, planId);
+  return prepareFinalizeQaPlan(deps, req);
+};
 const handleChat = vi.fn(async (_ws: unknown, msg: ChatMessage) => {
   const accepted = msg._acceptTurn?.({ busy: false }) ?? true;
   msg._onUserMessagePersisted?.(accepted);
@@ -314,6 +326,7 @@ function finalize(o: Options = {}): Promise<OrchestratorOutcome> {
       beginFinalizeQa(routeDeps, ctx, {
         readPreviewConfig: async () => preview as never,
         waitForRun: (id, opts) => waitForQaRun(id, { ...opts, pollMs: 2 }),
+        preparePlan: plannedCases,
         closeBrowser,
         progressIntervalMs: 1,
         git: () => async () => {
@@ -422,12 +435,13 @@ beforeEach(() => {
     0,
   );
   card = s.getKanbanCard.get(cardId) as KanbanCardRow;
-  // A plan a person approved, so most tests need no drafting turn.
-  const planId = randomUUID();
-  s.insertQaPlan.run(planId, 'proj', 'Hand-written', '', '', null, cardId, null, 0, 5, 'person');
+  // Stored for each run before it asks, so most tests need no drafting turn.
+  planId = randomUUID();
+  s.insertQaPlan.run(planId, 'proj', 'Finalize QA', '', '', null, cardId, null, 0, 5, null);
+  getDb().prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(planId);
   addQaCase(planId, { title: 'Add a card', steps: '1. Go', expected: 'Shown' });
   addQaCase(planId, { title: 'Move a card', steps: '1. Go', expected: 'Moved' });
-  approveQaPlan(planId, 'person');
+  approveQaPlan(planId);
 
   baseSha = BASE;
   head = HEAD;
@@ -825,9 +839,8 @@ describe('a failed round goes back to the session', () => {
     expect(seeds[0]!.indexOf('Add a card')).toBeLessThan(seeds[0]!.indexOf('Move a card'));
     expect(seeds[1]!.indexOf('Move a card')).toBeLessThan(seeds[1]!.indexOf('Add a card'));
 
-    // Neither finding cards nor a rerun of the plan on its own.
+    // The findings go back to the session, not to the board.
     expect(cards()).toBe(before);
-    expect(evaluateQaAutoRerun(first!.plan_id)).toMatchObject({ kind: 'idle' });
     await expectNothingLeft();
   });
 
@@ -1708,7 +1721,7 @@ describe('every way out stops what the round started', () => {
     unbindQaEnvironmentRun(qaRun!.id, qaRun!.session_id);
     expect(failStuckFinalizeRunsOnBoot(getStmts()).map((r) => r.runId)).toEqual([latest().id]);
     await environmentService().reconcile();
-    createQaEnvironmentRunRecovery(routeDeps as unknown as QaRunFinishedDeps, () => [
+    createQaEnvironmentRunRecovery(routeDeps, () => [
       { orgId: 'org', handle: currentDbHandle(), error: null },
     ])();
     expect(latest()).toMatchObject({ status: 'infra_error', phase: null });
@@ -1790,7 +1803,6 @@ describe('a pass after the base moved', () => {
 
   it('is reused by an automatic run of the session, but not when a person runs it', async () => {
     await finalize();
-    getDb().prepare(`UPDATE qa_plans SET approved_at = '2020-01-01 00:00:00'`).run();
     head = NEW_HEAD;
     baseSha = NEW_BASE;
     const seams = { git: git(same, 'src/other.ts\0') };

@@ -124,7 +124,7 @@ export function insertFixturePlan(
     if (covers) db.prepare('UPDATE qa_cases SET covers = ? WHERE id = ?').run(covers, added.id);
     return added;
   });
-  approveQaPlan(id, null, { byServer: true });
+  approveQaPlan(id);
   db.prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(id);
   db.prepare(
     `INSERT INTO finalize_qa_plans

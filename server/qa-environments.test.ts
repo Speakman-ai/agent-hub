@@ -6,8 +6,9 @@ import { getDb, initDb } from './db.js';
 import {
   buildQaEnvironmentsBlock,
   createQaEnvironment,
-  listAllQaEnvironments,
+  deleteQaEnvironment,
   listQaEnvironments,
+  loadQaProjectPasswords,
   QaEnvironmentError,
   qaPasswordPlaceholder,
   qaStepGuard,
@@ -17,7 +18,6 @@ import {
   updateQaEnvironment,
 } from './qa-environments.js';
 import { buildQaRunSeed } from './qa-run-kickoff.js';
-import { buildQaAuthoringSeed } from './qa-authoring.js';
 import { __setSecretCryptoKeyFilePathForTests, MASK } from './secret-crypto.js';
 
 beforeAll(() => {
@@ -30,10 +30,9 @@ beforeEach(() => {
   getDb().exec('DELETE FROM qa_environments');
 });
 
-function staging() {
+function shop() {
   return createQaEnvironment('proj', {
-    name: 'Staging',
-    baseUrl: 'https://staging.example.com',
+    name: 'Shop',
     notes: 'Seeded nightly. Feature flag beta_checkout is on.',
     accounts: [
       { label: 'Admin', username: 'admin@example.com', password: 'hunter2-admin' },
@@ -44,7 +43,7 @@ function staging() {
 
 describe('QA environment store', () => {
   it('encrypts passwords and only ever returns the mask', () => {
-    const env = staging();
+    const env = shop();
     expect(env.accounts[0]).toMatchObject({ password: MASK, hasPassword: true });
     expect(env.accounts[1]).toMatchObject({ password: '', hasPassword: false });
     const raw = getDb().prepare('SELECT accounts FROM qa_environments').get() as {
@@ -55,7 +54,7 @@ describe('QA environment store', () => {
   });
 
   it('keeps a password sent back as the mask, replaces or clears it otherwise', () => {
-    const env = staging();
+    const env = shop();
     const [admin, viewer] = env.accounts;
     updateQaEnvironment('proj', env.id, {
       accounts: [
@@ -79,26 +78,18 @@ describe('QA environment store', () => {
     expect(resolveQaPasswordPlaceholders('proj', qaPasswordPlaceholder(admin.id)).ok).toBe(false);
   });
 
-  it('does not let another environment adopt an account id', () => {
-    const env = staging();
-    const other = createQaEnvironment('proj', {
-      name: 'Prod',
+  it('does not let another project adopt an account id', () => {
+    const env = shop();
+    const other = createQaEnvironment('proj2', {
+      name: 'Shop',
       accounts: [{ id: env.accounts[0].id, label: 'Stolen' }],
     });
     expect(other.accounts[0].id).not.toBe(env.accounts[0].id);
     expect(other.accounts[0].hasPassword).toBe(false);
   });
 
-  it('rejects bad base URLs and duplicate names', () => {
-    expect(() => createQaEnvironment('proj', { name: 'X', baseUrl: 'ftp://x' })).toThrow(
-      QaEnvironmentError,
-    );
-    staging();
-    expect(() => createQaEnvironment('proj', { name: 'staging' })).toThrow(/already exists/);
-  });
-
   it('scopes placeholders to the project', () => {
-    const env = staging();
+    const env = shop();
     expect(
       resolveQaPasswordPlaceholders('other', qaPasswordPlaceholder(env.accounts[0].id)),
     ).toEqual(expect.objectContaining({ ok: false }));
@@ -106,21 +97,30 @@ describe('QA environment store', () => {
 });
 
 describe('substituteQaTypeText', () => {
-  it('substitutes only in QA sessions on type actions', () => {
-    const env = staging();
+  it('substitutes only in runs that test an environment, on type actions', () => {
+    const env = shop();
     const text = qaPasswordPlaceholder(env.accounts[0].id);
-    expect(
-      substituteQaTypeText({ sessionMode: 'qa', projectId: 'proj', op: 'type', text }),
-    ).toMatchObject({ ok: true, text: 'hunter2-admin' });
-    expect(
-      substituteQaTypeText({ sessionMode: null, projectId: 'proj', op: 'type', text }).ok,
-    ).toBe(false);
-    expect(
-      substituteQaTypeText({ sessionMode: 'qa', projectId: 'proj', op: 'navigate', text }),
-    ).toEqual({ ok: true, text, secrets: [], typed: [] });
-    expect(
-      substituteQaTypeText({ sessionMode: null, projectId: 'proj', op: 'type', text: 'plain' }),
-    ).toEqual({ ok: true, text: 'plain', secrets: [], typed: [] });
+    const run = { sessionMode: 'qa', projectId: 'proj', environmentRun: true };
+    expect(substituteQaTypeText({ ...run, op: 'type', text })).toMatchObject({
+      ok: true,
+      text: 'hunter2-admin',
+    });
+    // Another session, and a QA session that tests no environment.
+    for (const other of [{ sessionMode: null }, { environmentRun: false }]) {
+      expect(substituteQaTypeText({ ...run, ...other, op: 'type', text }).ok).toBe(false);
+    }
+    expect(substituteQaTypeText({ ...run, op: 'navigate', text })).toEqual({
+      ok: true,
+      text,
+      secrets: [],
+      typed: [],
+    });
+    expect(substituteQaTypeText({ ...run, sessionMode: null, op: 'type', text: 'plain' })).toEqual({
+      ok: true,
+      text: 'plain',
+      secrets: [],
+      typed: [],
+    });
   });
 
   it('redacts substituted secrets from observations', () => {
@@ -132,48 +132,33 @@ describe('substituteQaTypeText', () => {
 });
 
 describe('seed blocks', () => {
-  it('lists environments with placeholders, never plaintext, and marks the target', () => {
-    const env = staging();
-    const block = buildQaEnvironmentsBlock(
-      listQaEnvironments('proj'),
-      'https://staging.example.com/cart',
-    );
-    expect(block).toContain('#### Staging (this plan targets it)');
+  it('lists the accounts with placeholders, never plaintext', () => {
+    const env = shop();
+    const block = buildQaEnvironmentsBlock(listQaEnvironments('proj'));
+    expect(block).toContain('#### Shop');
     expect(block).toContain('Seeded nightly');
     expect(block).toContain('`admin@example.com`');
     expect(block).toContain(qaPasswordPlaceholder(env.accounts[0].id));
-    expect(block).toContain('**Viewer**, username `viewer@example.com`, no password saved');
+    expect(block).toMatch(
+      /\*\*Viewer\*\*, id `acc_\w+`, username `viewer@example.com`, no password/,
+    );
     expect(block).not.toContain('hunter2-admin');
-    expect(buildQaEnvironmentsBlock([], null)).toBe('');
+    expect(buildQaEnvironmentsBlock([])).toBe('');
   });
 
-  it('run and authoring seeds carry the environments', () => {
-    staging();
-    const environments = listQaEnvironments('proj');
-    const plan = {
-      id: 'p1',
-      title: 'Checkout',
-      goal: '',
-      target_url: 'https://staging.example.com',
-    };
+  it('the seed of a run carries them', () => {
+    shop();
     const run = buildQaRunSeed({
       project: { id: 'proj', name: 'Proj' },
-      plan,
-      run: { id: 'r1', iteration: 1, scope: 'full' },
+      plan: { id: 'p1', title: 'Checkout', goal: '' },
+      run: { id: 'r1', iteration: 1 },
       cases: [{ id: 'c1', title: 'Log in', steps: '1. Log in as Admin', expected: 'Dashboard' }],
-      routing: { tool: 'browser', reason: 'the target is a public URL' },
-      environments,
+      headSha: 'c'.repeat(40),
+      environments: listQaEnvironments('proj'),
     });
     expect(run).toContain('### Environments');
     expect(run).toContain('admin@example.com');
     expect(run).not.toContain('hunter2-admin');
-    const authoring = buildQaAuthoringSeed({
-      project: { id: 'proj', name: 'Proj' },
-      plan,
-      context: { epic: null, card: null },
-      environments,
-    });
-    expect(authoring).toContain('### Environments');
   });
 });
 
@@ -200,13 +185,13 @@ describe('qaStepGuard across steps', () => {
     op: string,
     text?: string,
   ) {
-    const guard = qaStepGuard({ sessionMode, projectId: 'proj', op, text });
+    const guard = qaStepGuard({ sessionMode, projectId: 'proj', op, text, environmentRun: true });
     if (!guard.ok) throw new Error(guard.error);
     return guard.redact(await host(op, guard.text));
   }
 
   it('types the real password and redacts it from a later, separate observation', async () => {
-    const env = staging();
+    const env = shop();
     const host = fakeHost();
     const typed = await step(host, 'qa', 'type', qaPasswordPlaceholder(env.accounts[0].id));
     expect(JSON.stringify(typed)).not.toContain('hunter2-admin');
@@ -228,12 +213,13 @@ describe('qaStepGuard across steps', () => {
   });
 
   it('leaves results of non-QA sessions untouched', async () => {
-    staging();
+    shop();
     const guard = qaStepGuard({
       sessionMode: null,
       projectId: 'proj',
       op: 'read_page',
       text: undefined,
+      environmentRun: false,
     });
     expect(guard.ok).toBe(true);
     const r = { markdown: 'hunter2-admin' };
@@ -249,21 +235,25 @@ describe('Finalize QA accounts', () => {
       accounts: [{ label: 'Admin', username: 'seed', password: 'seed-pw-123' }],
     });
 
-  it('are kept apart from deployed accounts in both directions', () => {
-    const deployed = staging();
-    const fin = finalizeEnv();
-    expect(listQaEnvironments('proj').map((e) => e.id)).toEqual([deployed.id]);
-    expect(listQaEnvironments('proj', 'finalize').map((e) => e.id)).toEqual([fin.id]);
-    expect(listAllQaEnvironments('proj')).toHaveLength(2);
-
-    const finText = qaPasswordPlaceholder(fin.accounts[0].id);
-    const depText = qaPasswordPlaceholder(deployed.accounts[0].id);
-    expect(resolveQaPasswordPlaceholders('proj', finText, 'finalize')).toMatchObject({
-      ok: true,
-      text: 'seed-pw-123',
-    });
-    expect(resolveQaPasswordPlaceholders('proj', finText).ok).toBe(false);
-    expect(resolveQaPasswordPlaceholders('proj', depText, 'finalize').ok).toBe(false);
+  it('of a stored deployed server are left alone, not used, and still kept out of text', () => {
+    // As the removed QA settings stored them.
+    const { id } = finalizeEnv();
+    getDb()
+      .prepare(`UPDATE qa_environments SET purpose = 'deployed', is_default = 1 WHERE id = ?`)
+      .run(id);
+    const deployed = () => getDb().prepare('SELECT * FROM qa_environments WHERE id = ?').get(id);
+    const before = deployed();
+    const text = qaPasswordPlaceholder(
+      (JSON.parse((before as { accounts: string }).accounts) as [{ id: string }])[0].id,
+    );
+    expect(listQaEnvironments('proj')).toEqual([]);
+    expect(resolveQaPasswordPlaceholders('proj', text).ok).toBe(false);
+    expect(() => updateQaEnvironment('proj', id, { notes: 'x' })).toThrow(/not found/);
+    expect(deleteQaEnvironment('proj', id)).toBe(false);
+    // The same name is no conflict.
+    expect(finalizeEnv().id).not.toBe(id);
+    expect(deployed()).toEqual(before);
+    expect(loadQaProjectPasswords('proj')).toEqual(['seed-pw-123', 'seed-pw-123']);
   });
 
   it('keep at most one main account, and only record a mark', () => {
@@ -287,20 +277,15 @@ describe('Finalize QA accounts', () => {
     expect(() => save(true, true)).toThrow(/Only one account/);
   });
 
-  it('have no URL, no default flag, and one entry per project', () => {
-    const make = (over: object) => () =>
-      createQaEnvironment('proj', { name: 'F', purpose: 'finalize', ...over });
-    expect(make({ baseUrl: 'https://x.example.com' })).toThrow(/no base URL/);
-    expect(make({ isDefault: true })).toThrow(/default/);
+  it('have one entry per project', () => {
     const fin = finalizeEnv();
-    expect(make({})).toThrow(/already has/);
-    expect(() => updateQaEnvironment('proj', fin.id, { isDefault: true })).toThrow(/default/);
-    expect(() => updateQaEnvironment('proj', fin.id, { baseUrl: 'https://x.example.com' })).toThrow(
-      /no base URL/,
-    );
-    // What the settings screen sends when only the notes change.
-    expect(
-      updateQaEnvironment('proj', fin.id, { name: 'Finalize', baseUrl: '', notes: 'n' }),
-    ).toMatchObject({ purpose: 'finalize', notes: 'n' });
+    expect(finalizeEnv).toThrow(QaEnvironmentError);
+    expect(finalizeEnv).toThrow(/already has/);
+    // Installed mobile apps read `purpose` and trim `baseUrl`.
+    expect(updateQaEnvironment('proj', fin.id, { name: 'Finalize', notes: 'n' })).toMatchObject({
+      purpose: 'finalize',
+      baseUrl: '',
+      notes: 'n',
+    });
   });
 });

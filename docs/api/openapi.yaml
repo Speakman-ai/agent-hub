@@ -19072,20 +19072,19 @@ components:
           type: string
         baseUrl:
           type: string
+          enum:
+            - ""
+          description: "Always empty: each run boots its own environment."
         notes:
           type: string
         accounts:
           type: array
           items:
             $ref: "#/components/schemas/QaEnvironmentAccount"
-        isDefault:
-          type: boolean
         purpose:
           type: string
           enum:
-            - deployed
             - finalize
-          description: "`finalize` accounts are used only by runs against a Finalize QA environment, `deployed` ones only by every other QA session."
         position:
           type: integer
         createdAt:
@@ -19099,22 +19098,11 @@ components:
         - baseUrl
         - notes
         - accounts
-        - isDefault
         - purpose
         - position
         - createdAt
         - updatedAt
-      description: A server QA plans test against (or, with purpose `finalize`, the environments Finalize QA boots), with its test accounts.
-    QaProjectSettings:
-      type: object
-      properties:
-        projectId:
-          type: string
-        autoQaDelayMinutes:
-          type: integer
-      required:
-        - projectId
-        - autoQaDelayMinutes
+      description: The test accounts and notes for the environments Finalize QA boots.
     QaHistoryEntry:
       type: object
       properties:
@@ -19565,54 +19553,171 @@ components:
         - urlsExpireAt
         - deletedAt
       description: The recording of a QA run. All times in `cases` and `pauses` are offsets in ms into the whole video.
-    QaSessionRequest:
+    QaErrorResponse:
       type: object
       properties:
-        sessionId:
+        error:
           type: string
-        projectId:
+        code:
           type: string
+          description: Lifecycle error code from qa-status (e.g. run_not_running, out_of_scope, wrong_screen_size).
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: array
+                items:
+                  nullable: true
+              message:
+                type: string
+            required:
+              - path
+              - message
+      required:
+        - error
+      description: Error envelope for QA routes.
+    QaRun:
+      type: object
+      properties:
+        id:
+          type: string
+        planId:
+          type: string
+        iteration:
+          type: integer
+        scope:
+          type: string
+          enum:
+            - full
+            - failed_only
         status:
           type: string
           enum:
-            - armed
-            - authoring
-            - waiting
-            - launching
-            - started
+            - queued
+            - running
+            - passed
             - failed
-        planId:
+            - cancelled
+        caseIds:
+          type: array
+          items:
+            type: string
+          description: Case ids in scope, fixed when the run is queued.
+        sessionId:
           type: string
           nullable: true
-        planTitle:
+        startedBy:
           type: string
           nullable: true
+        startedAt:
+          type: string
+          nullable: true
+        finishedAt:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+      required:
+        - id
+        - planId
+        - iteration
+        - scope
+        - status
+        - caseIds
+        - sessionId
+        - startedBy
+        - startedAt
+        - finishedAt
+        - createdAt
+    QaResult:
+      type: object
+      properties:
+        id:
+          type: string
         runId:
           type: string
-          nullable: true
-        dueAt:
+        caseId:
+          type: string
+        caseVersion:
+          type: integer
+        verdict:
+          type: string
+          enum:
+            - pass
+            - fail
+            - needs_change
+            - blocked
+        actual:
+          type: string
+        notes:
+          type: string
+        blockedReason:
           type: string
           nullable: true
-          description: "When the run starts: merge time plus the project QA delay."
-        error:
+          enum:
+            - missing_test_data
+            - login_refused
+            - login_broken
+            - null
+          description: Set when the case is `blocked` for a reason Finalize can act on.
+        missingData:
           type: string
           nullable: true
+          description: "With `missing_test_data`: which records do not exist."
+        blockedAccount:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+            label:
+              type: string
+          required:
+            - id
+            - label
+          description: "With `login_refused` or `login_broken`: the test account that was tried."
+        screenshotArtifactIds:
+          type: array
+          items:
+            type: string
+          description: Artifact ids uploaded by the run's session. Ids from any other session are refused (400, code `artifact_not_owned`).
+        screenshots:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              filename:
+                type: string
+              contentType:
+                type: string
+            required:
+              - id
+              - filename
+              - contentType
+          description: Metadata for screenshotArtifactIds still present in the run session's artifacts, in order. Open each through that session's artifact content route.
         createdAt:
           type: string
         updatedAt:
           type: string
       required:
-        - sessionId
-        - projectId
-        - status
-        - planId
-        - planTitle
+        - id
         - runId
-        - dueAt
-        - error
+        - caseId
+        - caseVersion
+        - verdict
+        - actual
+        - notes
+        - blockedReason
+        - missingData
+        - blockedAccount
+        - screenshotArtifactIds
+        - screenshots
         - createdAt
         - updatedAt
-      description: "A session's request to QA its work: armed until merge, then the QA agent drafts a plan from the session, the plan is approved, and it runs on the default QA environment."
     QaSetupState:
       type: object
       properties:
@@ -19852,518 +19957,6 @@ components:
         - readiness
         - qaMode
       description: What the setup session starts from.
-    QaErrorResponse:
-      type: object
-      properties:
-        error:
-          type: string
-        code:
-          type: string
-          description: Lifecycle error code from qa-status (e.g. not_approved, run_active, plan_done, not_all_pass, edit_conflict, wrong_screen_size).
-        conflicts:
-          type: array
-          items:
-            type: string
-            enum:
-              - title
-              - steps
-              - expected
-              - screenSize
-          description: "edit_conflict only: fields that changed since they were edited."
-        case:
-          type: object
-          properties:
-            title:
-              type: string
-            steps:
-              type: string
-            expected:
-              type: string
-            screenSize:
-              type: string
-              enum:
-                - desktop
-                - tablet
-                - phone
-          required:
-            - title
-            - steps
-            - expected
-            - screenSize
-          description: "edit_conflict only: the saved fields of the case now."
-        details:
-          type: array
-          items:
-            type: object
-            properties:
-              path:
-                type: array
-                items:
-                  nullable: true
-              message:
-                type: string
-            required:
-              - path
-              - message
-      required:
-        - error
-      description: Error envelope for QA routes.
-    QaPlan:
-      type: object
-      properties:
-        id:
-          type: string
-        projectId:
-          type: string
-        title:
-          type: string
-        goal:
-          type: string
-        targetUrl:
-          type: string
-          description: Empty on `finalize` plans, which run against the environment their Finalize run boots.
-        epicId:
-          type: string
-          nullable: true
-        cardId:
-          type: string
-          nullable: true
-        deployEnvironment:
-          type: string
-          nullable: true
-          description: Deployment environment the deployment trigger waits on. Null means an inbox notice instead of a rerun.
-        status:
-          type: string
-          enum:
-            - new
-            - in_progress
-            - done
-          description: "Derived by the server: new (never run), in_progress, done (signed off)."
-        approved:
-          type: boolean
-        approvedAt:
-          type: string
-          nullable: true
-        approvedBy:
-          type: string
-          nullable: true
-        approvalSeq:
-          type: integer
-        signedOffAt:
-          type: string
-          nullable: true
-        signedOffBy:
-          type: string
-          nullable: true
-        autoRerun:
-          type: boolean
-        autoFix:
-          type: boolean
-          description: "Assign finding cards to the dev agent so a fix session starts. Off: cards are filed unassigned."
-        autoRerunTrigger:
-          type: string
-          enum:
-            - deployment
-            - merge
-            - fixes_merged
-          description: "What auto-rerun waits on once every finding card is Done: a successful deployment to deployEnvironment, a pull request merged into autoRerunBranch, or nothing more (fixes_merged: the finding cards reaching Done, which happens when their sessions, tickets, or epics merge). merge and fixes_merged then wait autoRerunDelayMinutes."
-        autoRerunBranch:
-          type: string
-          nullable: true
-          description: Branch the merge trigger waits on. Null means an inbox notice instead of a rerun.
-        autoRerunDelayMinutes:
-          type: integer
-          description: Minutes the merge trigger waits after the merge before rerunning. 0 = none.
-        maxIterations:
-          type: integer
-        createdBy:
-          type: string
-          nullable: true
-        authoringSessionId:
-          type: string
-          nullable: true
-          description: QA session where the cases were drafted. Null until one is opened.
-        kind:
-          type: string
-          enum:
-            - manual
-            - release_sweep
-            - finalize
-            - readiness
-          description: "`finalize` plans for one unmerged change, `readiness` plans for a QA readiness check, and `release_sweep` is only on plans kept from an earlier version. The server approves them; they are hidden from the plan list and refuse edits, approval, sign-off, and reruns (409 `<kind>_plan`)."
-        createdAt:
-          type: string
-        updatedAt:
-          type: string
-      required:
-        - id
-        - projectId
-        - title
-        - goal
-        - targetUrl
-        - epicId
-        - cardId
-        - deployEnvironment
-        - status
-        - approved
-        - approvedAt
-        - approvedBy
-        - approvalSeq
-        - signedOffAt
-        - signedOffBy
-        - autoRerun
-        - autoFix
-        - autoRerunTrigger
-        - autoRerunBranch
-        - autoRerunDelayMinutes
-        - maxIterations
-        - createdBy
-        - authoringSessionId
-        - kind
-        - createdAt
-        - updatedAt
-      description: A QA validation plan for one target.
-    QaCase:
-      type: object
-      properties:
-        id:
-          type: string
-        planId:
-          type: string
-        position:
-          type: integer
-        title:
-          type: string
-        steps:
-          type: string
-        expected:
-          type: string
-        version:
-          type: integer
-        featureId:
-          type: string
-          nullable: true
-          description: Feature-map entry the case checks; null on cases people wrote.
-        covers:
-          type: string
-          nullable: true
-          description: Acceptance criterion or changed behavior a drafted Finalize case proves; null on other cases.
-        screenSize:
-          type: string
-          enum:
-            - desktop
-            - tablet
-            - phone
-          description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
-        createdAt:
-          type: string
-        updatedAt:
-          type: string
-        latestVerdict:
-          type: object
-          nullable: true
-          properties:
-            verdict:
-              type: string
-              enum:
-                - pass
-                - fail
-                - needs_change
-                - blocked
-            caseVersion:
-              type: integer
-            current:
-              type: boolean
-              description: False when the case was edited after this verdict was recorded.
-            runId:
-              type: string
-            iteration:
-              type: integer
-          required:
-            - verdict
-            - caseVersion
-            - current
-            - runId
-            - iteration
-          description: Newest non-cancelled verdict for this case. Present on plan detail only.
-      required:
-        - id
-        - planId
-        - position
-        - title
-        - steps
-        - expected
-        - version
-        - featureId
-        - covers
-        - screenSize
-        - createdAt
-        - updatedAt
-    QaRun:
-      type: object
-      properties:
-        id:
-          type: string
-        planId:
-          type: string
-        iteration:
-          type: integer
-        scope:
-          type: string
-          enum:
-            - full
-            - failed_only
-        status:
-          type: string
-          enum:
-            - queued
-            - running
-            - passed
-            - failed
-            - cancelled
-        approvalSeq:
-          type: integer
-        caseIds:
-          type: array
-          items:
-            type: string
-          description: Case ids in scope, fixed when the run is queued.
-        previewSessionId:
-          type: string
-          nullable: true
-          description: Session whose preview the run drives, when the target is a session preview.
-        sessionId:
-          type: string
-          nullable: true
-        startedBy:
-          type: string
-          nullable: true
-        startedAt:
-          type: string
-          nullable: true
-        finishedAt:
-          type: string
-          nullable: true
-        createdAt:
-          type: string
-      required:
-        - id
-        - planId
-        - iteration
-        - scope
-        - status
-        - approvalSeq
-        - caseIds
-        - previewSessionId
-        - sessionId
-        - startedBy
-        - startedAt
-        - finishedAt
-        - createdAt
-    QaResult:
-      type: object
-      properties:
-        id:
-          type: string
-        runId:
-          type: string
-        caseId:
-          type: string
-        caseVersion:
-          type: integer
-        verdict:
-          type: string
-          enum:
-            - pass
-            - fail
-            - needs_change
-            - blocked
-        actual:
-          type: string
-        notes:
-          type: string
-        blockedReason:
-          type: string
-          nullable: true
-          enum:
-            - missing_test_data
-            - login_refused
-            - login_broken
-            - null
-          description: Set when the case is `blocked` for a reason Finalize can act on.
-        missingData:
-          type: string
-          nullable: true
-          description: "With `missing_test_data`: which records do not exist."
-        blockedAccount:
-          type: object
-          nullable: true
-          properties:
-            id:
-              type: string
-            label:
-              type: string
-          required:
-            - id
-            - label
-          description: "With `login_refused` or `login_broken`: the test account that was tried."
-        screenshotArtifactIds:
-          type: array
-          items:
-            type: string
-          description: Artifact ids uploaded by the run's session. Ids from any other session are refused (400, code `artifact_not_owned`).
-        screenshots:
-          type: array
-          items:
-            type: object
-            properties:
-              id:
-                type: string
-              filename:
-                type: string
-              contentType:
-                type: string
-            required:
-              - id
-              - filename
-              - contentType
-          description: Metadata for screenshotArtifactIds still present in the run session's artifacts, in order. Open each through that session's artifact content route.
-        findingCardId:
-          type: string
-          nullable: true
-        override:
-          type: object
-          nullable: true
-          properties:
-            originalVerdict:
-              type: string
-              enum:
-                - pass
-                - fail
-                - needs_change
-                - blocked
-            by:
-              type: string
-              nullable: true
-            at:
-              type: string
-              nullable: true
-          required:
-            - originalVerdict
-            - by
-            - at
-          description: "Set when a person overrode the agent's verdict: the agent's verdict and who changed it. Null otherwise."
-        createdAt:
-          type: string
-        updatedAt:
-          type: string
-      required:
-        - id
-        - runId
-        - caseId
-        - caseVersion
-        - verdict
-        - actual
-        - notes
-        - blockedReason
-        - missingData
-        - blockedAccount
-        - screenshotArtifactIds
-        - screenshots
-        - findingCardId
-        - override
-        - createdAt
-        - updatedAt
-    QaPlanListItem:
-      allOf:
-        - $ref: "#/components/schemas/QaPlan"
-        - type: object
-          properties:
-            summary:
-              type: object
-              properties:
-                caseCount:
-                  type: integer
-                latestRun:
-                  type: object
-                  nullable: true
-                  properties:
-                    id:
-                      type: string
-                    iteration:
-                      type: integer
-                    status:
-                      type: string
-                      enum:
-                        - queued
-                        - running
-                        - passed
-                        - failed
-                        - cancelled
-                    scope:
-                      type: string
-                      enum:
-                        - full
-                        - failed_only
-                    finishedAt:
-                      type: string
-                      nullable: true
-                    verdicts:
-                      type: object
-                      properties:
-                        pass:
-                          type: integer
-                        fail:
-                          type: integer
-                        needs_change:
-                          type: integer
-                        blocked:
-                          type: integer
-                      required:
-                        - pass
-                        - fail
-                        - needs_change
-                        - blocked
-                      description: Result count per verdict recorded in this run.
-                  required:
-                    - id
-                    - iteration
-                    - status
-                    - scope
-                    - finishedAt
-                    - verdicts
-                  description: Highest-iteration run, or null when the plan never ran.
-                epic:
-                  type: object
-                  nullable: true
-                  properties:
-                    id:
-                      type: string
-                    name:
-                      type: string
-                  required:
-                    - id
-                    - name
-                card:
-                  type: object
-                  nullable: true
-                  properties:
-                    id:
-                      type: string
-                    title:
-                      type: string
-                  required:
-                    - id
-                    - title
-              required:
-                - caseCount
-                - latestRun
-                - epic
-                - card
-              description: List-row extras for the QA page.
-          required:
-            - summary
-      description: A QA plan as returned by the list endpoint.
     ReleaseDigestRecipient:
       type: object
       properties:
@@ -38404,7 +37997,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SessionErrorResponse"
         "403":
-          description: Reviewer sessions cannot be started manually.
+          description: Reviewer and QA agent sessions cannot be started manually.
           content:
             application/json:
               schema:
@@ -69095,7 +68688,7 @@ paths:
                       type: integer
                       minimum: 1
                       maximum: 50
-                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
+                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, or a review finding repeats across rounds, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
                 prePushHook:
                   type: object
                   nullable: true
@@ -69804,7 +69397,7 @@ paths:
                       type: integer
                       minimum: 1
                       maximum: 50
-                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
+                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, or a review finding repeats across rounds, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
                 prePushHook:
                   type: object
                   nullable: true
@@ -69992,7 +69585,7 @@ paths:
                       type: integer
                       minimum: 1
                       maximum: 50
-                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
+                  description: "Reflector: after a Finalize run ends in `fix_no_progress`, or a review finding repeats across rounds, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it."
                 prePushHook:
                   type: object
                   nullable: true
@@ -70217,7 +69810,6 @@ paths:
       tags: &a8
         - QA
       summary: List the project's QA environments
-      description: A call from a QA session (`X-Agent-Hub-Session-Id`) returns only the entries that session can use.
       parameters:
         - schema:
             type: string
@@ -70282,14 +69874,10 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 100
-                baseUrl:
-                  type: string
-                  maxLength: 2000
-                  description: http(s) URL of the server under test. "" for none.
                 notes:
                   type: string
                   maxLength: 10000
-                  description: Free-form notes about the server (version, seed data, quirks, feature flags).
+                  description: Free-form notes about the app (seed data, quirks, feature flags).
                 accounts:
                   type: array
                   items:
@@ -70319,17 +69907,14 @@ paths:
                       - label
                   maxItems: 50
                   description: Full replacement list of test accounts, in display order.
-                isDefault:
-                  type: boolean
-                  description: true makes this the project default (any other default is cleared); false clears it. The default is where a session's "Run QA Tests" runs.
                 purpose:
                   type: string
                   enum:
-                    - deployed
                     - finalize
-                  description: "`deployed` (default) is a server at `baseUrl`. `finalize` holds the test accounts and notes for the disposable environments Finalize QA boots: at most one per project, with no `baseUrl`, and never the default. Fixed at creation."
+                  description: The test accounts and notes for the disposable environments Finalize QA boots. At most one per project.
               required:
                 - name
+                - purpose
       responses:
         "201":
           description: Created environment.
@@ -70418,7 +70003,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Another environment in this project has that name, or it already has a `finalize` one.
+          description: This project already has one.
           content:
             application/json:
               schema:
@@ -70467,14 +70052,10 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 100
-                baseUrl:
-                  type: string
-                  maxLength: 2000
-                  description: http(s) URL of the server under test. "" for none.
                 notes:
                   type: string
                   maxLength: 10000
-                  description: Free-form notes about the server (version, seed data, quirks, feature flags).
+                  description: Free-form notes about the app (seed data, quirks, feature flags).
                 accounts:
                   type: array
                   items:
@@ -70504,9 +70085,6 @@ paths:
                       - label
                   maxItems: 50
                   description: Full replacement list of test accounts, in display order.
-                isDefault:
-                  type: boolean
-                  description: true makes this the project default (any other default is cleared); false clears it. The default is where a session's "Run QA Tests" runs.
       responses:
         "200":
           description: Updated environment.
@@ -70571,31 +70149,6 @@ paths:
                   - error
         "404":
           description: Project or environment not found.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        path:
-                          type: array
-                          items:
-                            nullable: true
-                        message:
-                          type: string
-                      required:
-                        - path
-                        - message
-                required:
-                  - error
-        "409":
-          description: Another environment in this project has that name, or it already has a `finalize` one.
           content:
             application/json:
               schema:
@@ -70697,10 +70250,71 @@ paths:
                         - message
                 required:
                   - error
+  /api/projects/{projectId}/qa/plans:
+    get:
+      tags:
+        - QA
+      deprecated: true
+      summary: Removed; tells an old mobile app to update
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "410":
+          description: Always.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+                  - code
+  /api/projects/{projectId}/qa/plans/{planId}:
+    get:
+      tags:
+        - QA
+      deprecated: true
+      summary: Removed; tells an old mobile app to update
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: planId
+          in: path
+      responses:
+        "410":
+          description: Always.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+                  - code
   /api/projects/{projectId}/qa/settings:
     get:
-      tags: *a8
-      summary: Read the project's QA settings
+      tags:
+        - QA
+      deprecated: true
+      summary: Removed; tells an old mobile app to update
       parameters:
         - schema:
             type: string
@@ -70708,19 +70322,8 @@ paths:
           name: projectId
           in: path
       responses:
-        "200":
-          description: Settings (defaults when never saved).
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  settings:
-                    $ref: "#/components/schemas/QaProjectSettings"
-                required:
-                  - settings
-        "404":
-          description: Project or environment not found.
+        "410":
+          description: Always.
           content:
             application/json:
               schema:
@@ -70728,56 +70331,26 @@ paths:
                 properties:
                   error:
                     type: string
-                  details:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        path:
-                          type: array
-                          items:
-                            nullable: true
-                        message:
-                          type: string
-                      required:
-                        - path
-                        - message
+                  code:
+                    type: string
                 required:
                   - error
-    put:
-      tags: *a8
-      summary: Update the project's QA settings
+                  - code
+  /api/projects/{projectId}/qa/release-sweeps:
+    get:
+      tags:
+        - QA
+      deprecated: true
+      summary: Removed; tells an old mobile app to update
       parameters:
         - schema:
             type: string
           required: true
           name: projectId
           in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                autoQaDelayMinutes:
-                  type: integer
-                  minimum: 0
-                  maximum: 240
-                  description: Minutes a session-requested QA run waits after the session merged, so the deploy can reach the default environment.
       responses:
-        "200":
-          description: Updated settings.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  settings:
-                    $ref: "#/components/schemas/QaProjectSettings"
-                required:
-                  - settings
-        "400":
-          description: Validation failed.
+        "410":
+          description: Always.
           content:
             application/json:
               schema:
@@ -70785,24 +70358,26 @@ paths:
                 properties:
                   error:
                     type: string
-                  details:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        path:
-                          type: array
-                          items:
-                            nullable: true
-                        message:
-                          type: string
-                      required:
-                        - path
-                        - message
+                  code:
+                    type: string
                 required:
                   - error
-        "403":
-          description: Requires the Admin role.
+                  - code
+  /api/projects/{projectId}/qa/release-sweeps/settings:
+    get:
+      tags:
+        - QA
+      deprecated: true
+      summary: Removed; tells an old mobile app to update
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "410":
+          description: Always.
           content:
             application/json:
               schema:
@@ -70810,47 +70385,11 @@ paths:
                 properties:
                   error:
                     type: string
-                  details:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        path:
-                          type: array
-                          items:
-                            nullable: true
-                        message:
-                          type: string
-                      required:
-                        - path
-                        - message
-                required:
-                  - error
-        "404":
-          description: Project or environment not found.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
+                  code:
                     type: string
-                  details:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        path:
-                          type: array
-                          items:
-                            nullable: true
-                        message:
-                          type: string
-                      required:
-                        - path
-                        - message
                 required:
                   - error
+                  - code
   /api/projects/{projectId}/qa/history:
     get:
       tags: &a9
@@ -71597,77 +71136,120 @@ paths:
                     type: string
                 required:
                   - error
-  /api/sessions/{sessionId}/qa-request:
+  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
       tags: &a12
         - QA
-      summary: Read the session's "Run QA Tests" state
+      summary: Get a run with its results
       parameters:
         - schema:
             type: string
           required: true
-          name: sessionId
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: planId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
           in: path
       responses:
         "200":
-          description: Current request and what it would use.
+          description: Run detail.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  request:
-                    allOf:
-                      - $ref: "#/components/schemas/QaSessionRequest"
-                      - nullable: true
-                  merged:
-                    type: boolean
-                    description: "Whether the session's pull request merged: the native PR for Hub-hosted repos, or a github.com merge the Hub performed. A kanban card's column does not count."
-                  defaultEnvironment:
-                    type: object
-                    nullable: true
-                    properties:
-                      id:
-                        type: string
-                      name:
-                        type: string
-                      baseUrl:
-                        type: string
-                    required:
-                      - id
-                      - name
-                      - baseUrl
-                  delayMinutes:
-                    type: integer
-                  hasQaAgent:
-                    type: boolean
+                  run:
+                    $ref: "#/components/schemas/QaRun"
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/QaResult"
                 required:
-                  - request
-                  - merged
-                  - defaultEnvironment
-                  - delayMinutes
-                  - hasQaAgent
+                  - run
+                  - results
         "404":
-          description: Session not found.
+          description: Project, case, or run not found.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-    put:
+                $ref: "#/components/schemas/QaErrorResponse"
+        "409":
+          description: "Refused by the run lifecycle (see `code`). `no_environment`: the run does not test an environment of its own."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
+  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
+    post:
       tags: *a12
-      summary: Tick or untick "Run QA Tests" before the session merges
+      summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
             type: string
           required: true
-          name: sessionId
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: planId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
+          in: path
+      responses:
+        "200":
+          description: Updated run.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run:
+                    $ref: "#/components/schemas/QaRun"
+                required:
+                  - run
+        "404":
+          description: Project, case, or run not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
+        "409":
+          description: "Refused by the run lifecycle (see `code`). `no_environment`: the run does not test an environment of its own."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
+  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
+    post:
+      tags: *a12
+      summary: Record or replace the verdict for one case in a running run
+      description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, or with another verdict.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: planId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
           in: path
       requestBody:
         content:
@@ -71675,165 +71257,179 @@ paths:
             schema:
               type: object
               properties:
-                armed:
+                caseId:
+                  type: string
+                  minLength: 1
+                verdict:
+                  type: string
+                  enum:
+                    - pass
+                    - fail
+                    - needs_change
+                    - blocked
+                actual:
+                  type: string
+                notes:
+                  type: string
+                blockedReason:
+                  type: string
+                  enum:
+                    - missing_test_data
+                    - login_refused
+                    - login_broken
+                  description: "Only with verdict `blocked`. `missing_test_data`: the case needs records that do not exist and that the test account cannot create. `login_refused`: the app did not accept any account that could do the case. `login_broken`: the login page or its API does not work; stored as `fail` when a login worked before, since the change is then the likely cause."
+                missingData:
+                  type: string
+                  maxLength: 2000
+                  description: "Required with `missing_test_data`: which records, in what state, for which user."
+                accountId:
+                  type: string
+                  maxLength: 64
+                  description: "Required with `login_refused` and `login_broken`: a Finalize QA account whose sign-in was reported in this run."
+                otherAccountIds:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                  maxItems: 50
+                  description: "With `login_refused`: every other account that could do the case. Each must have been refused in this run with the username and password it has now, else 409 `login_not_reported`, `login_changed` or `login_works`. When the login of one was reported as broken, the case is recorded as `login_broken` with that account instead."
+                allRemaining:
                   type: boolean
-                  description: 'true ticks "Run QA Tests": QA runs once the session merges. false unticks it while it is still waiting for the merge.'
+                  description: "Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included. For `login_refused` that takes three refusals, or as many as there are accounts."
+                screenshotArtifactIds:
+                  type: array
+                  items:
+                    type: string
               required:
-                - armed
+                - caseId
+                - verdict
       responses:
         "200":
-          description: Updated state.
+          description: Stored result and the run, finished when this was the last in-scope case.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  request:
-                    allOf:
-                      - $ref: "#/components/schemas/QaSessionRequest"
-                      - nullable: true
-                  merged:
-                    type: boolean
-                    description: "Whether the session's pull request merged: the native PR for Hub-hosted repos, or a github.com merge the Hub performed. A kanban card's column does not count."
-                  defaultEnvironment:
-                    type: object
-                    nullable: true
-                    properties:
-                      id:
-                        type: string
-                      name:
-                        type: string
-                      baseUrl:
-                        type: string
-                    required:
-                      - id
-                      - name
-                      - baseUrl
-                  delayMinutes:
-                    type: integer
-                  hasQaAgent:
-                    type: boolean
+                  result:
+                    $ref: "#/components/schemas/QaResult"
+                  run:
+                    $ref: "#/components/schemas/QaRun"
                 required:
-                  - request
-                  - merged
-                  - defaultEnvironment
-                  - delayMinutes
-                  - hasQaAgent
+                  - result
+                  - run
         "400":
           description: Validation failed.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
+                $ref: "#/components/schemas/QaErrorResponse"
         "404":
-          description: Session not found.
+          description: Project, case, or run not found.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
+                $ref: "#/components/schemas/QaErrorResponse"
         "409":
-          description: No QA agent or no default QA environment with a base URL.
+          description: "Refused by the run lifecycle (see `code`). `no_environment`: the run does not test an environment of its own."
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
-  /api/sessions/{sessionId}/qa-request/run:
+                $ref: "#/components/schemas/QaErrorResponse"
+  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/sign-ins:
     post:
       tags: *a12
-      summary: Run QA tests for the session now
-      description: Creates a plan from the session's context, lets the QA agent draft its cases, approves it, and runs it on the default QA environment once the project's delay after the merge has passed. Auto-rerun and auto-fix stay off.
+      summary: Report whether a test account could sign in during a Finalize QA run
+      description: "The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed."
       parameters:
         - schema:
             type: string
           required: true
-          name: sessionId
+          name: projectId
           in: path
+        - schema:
+            type: string
+          required: true
+          name: planId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: runId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accountId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                result:
+                  type: string
+                  enum:
+                    - signed_in
+                    - refused
+                    - broken
+                  description: "`refused`: the app answered and did not accept the account. `broken`: the login page or its API does not work."
+                message:
+                  type: string
+                  maxLength: 2000
+                  description: What the page showed, word for word, when it did not work.
+              required:
+                - accountId
+                - result
       responses:
         "200":
-          description: Updated state.
+          description: The recorded sign-in.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  request:
-                    allOf:
-                      - $ref: "#/components/schemas/QaSessionRequest"
-                      - nullable: true
-                  merged:
-                    type: boolean
-                    description: "Whether the session's pull request merged: the native PR for Hub-hosted repos, or a github.com merge the Hub performed. A kanban card's column does not count."
-                  defaultEnvironment:
+                  signIn:
                     type: object
-                    nullable: true
                     properties:
-                      id:
+                      accountId:
                         type: string
-                      name:
+                      account:
                         type: string
-                      baseUrl:
+                      result:
+                        type: string
+                        enum:
+                          - signed_in
+                          - refused
+                          - broken
+                      detail:
                         type: string
                     required:
-                      - id
-                      - name
-                      - baseUrl
-                  delayMinutes:
-                    type: integer
-                  hasQaAgent:
-                    type: boolean
+                      - accountId
+                      - account
+                      - result
+                      - detail
                 required:
-                  - request
-                  - merged
-                  - defaultEnvironment
-                  - delayMinutes
-                  - hasQaAgent
+                  - signIn
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaErrorResponse"
         "404":
-          description: Session not found.
+          description: Project, case, or run not found.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
+                $ref: "#/components/schemas/QaErrorResponse"
         "409":
-          description: The session has not merged (`not_merged`), or no QA agent / default QA environment with a base URL.
+          description: "Refused by the run lifecycle (see `code`). `no_environment`: the run does not test an environment of its own."
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                  code:
-                    type: string
-                required:
-                  - error
+                $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa-setup:
     get:
       tags: &a13
@@ -72523,1425 +72119,6 @@ paths:
                     type: string
                 required:
                   - error
-  /api/projects/{projectId}/qa/plans:
-    get:
-      tags: &a14
-        - QA
-      summary: List the project's QA plans
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-            enum:
-              - new
-              - in_progress
-              - done
-          required: false
-          name: status
-          in: query
-      responses:
-        "200":
-          description: Plans (newest first) plus per-status counts across the whole project.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plans:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/QaPlanListItem"
-                  counts:
-                    type: object
-                    properties:
-                      new:
-                        type: number
-                      in_progress:
-                        type: number
-                      done:
-                        type: number
-                    required:
-                      - new
-                      - in_progress
-                      - done
-                required:
-                  - plans
-                  - counts
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-    post:
-      tags: *a14
-      summary: Create a draft QA plan
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                  minLength: 1
-                targetUrl:
-                  type: string
-                goal:
-                  type: string
-                epicId:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                cardId:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                deployEnvironment:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                autoRerun:
-                  type: boolean
-                autoFix:
-                  type: boolean
-                  description: Defaults to false.
-                autoRerunTrigger:
-                  type: string
-                  enum:
-                    - deployment
-                    - merge
-                    - fixes_merged
-                  description: "What auto-rerun waits on once every finding card is Done: a successful deployment to deployEnvironment, a pull request merged into autoRerunBranch, or nothing more (fixes_merged: the finding cards reaching Done, which happens when their sessions, tickets, or epics merge). merge and fixes_merged then wait autoRerunDelayMinutes."
-                autoRerunBranch:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                autoRerunDelayMinutes:
-                  type: integer
-                maxIterations:
-                  type: integer
-                  minimum: 1
-                  maximum: 100
-              required:
-                - title
-                - targetUrl
-      responses:
-        "201":
-          description: Created plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - plan
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}:
-    get:
-      tags: *a14
-      summary: Get a QA plan with cases, latest verdicts, and runs
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      responses:
-        "200":
-          description: Plan detail.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                  links:
-                    type: object
-                    properties:
-                      epic:
-                        type: object
-                        nullable: true
-                        properties:
-                          id:
-                            type: string
-                          name:
-                            type: string
-                        required:
-                          - id
-                          - name
-                      card:
-                        type: object
-                        nullable: true
-                        properties:
-                          id:
-                            type: string
-                          title:
-                            type: string
-                        required:
-                          - id
-                          - title
-                    required:
-                      - epic
-                      - card
-                    description: Linked epic / card names, null when unlinked or gone.
-                  cases:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/QaCase"
-                  runs:
-                    type: array
-                    items:
-                      allOf:
-                        - $ref: "#/components/schemas/QaRun"
-                        - type: object
-                          properties:
-                            sessionAgentId:
-                              type: string
-                              nullable: true
-                              description: Agent that owns the run session, null before a session exists.
-                            results:
-                              type: array
-                              items:
-                                $ref: "#/components/schemas/QaResult"
-                              description: Results recorded in this run, one per case.
-                          required:
-                            - sessionAgentId
-                            - results
-                    description: Newest iteration first.
-                  signOffBlocker:
-                    type: string
-                    nullable: true
-                    description: Why the plan cannot be signed off, or null when it can.
-                  autoRerun:
-                    type: object
-                    nullable: true
-                    properties:
-                      kind:
-                        type: string
-                        description: wait_fixes, wait_deploy, wait_merge, wait_delay, notify_manual, cap_reached, rerun, or rerun_failed.
-                      message:
-                        type: string
-                    required:
-                      - kind
-                      - message
-                    description: Where the auto-rerun loop stands after a failed run, or null when auto-rerun is off or has nothing pending.
-                required:
-                  - plan
-                  - links
-                  - cases
-                  - runs
-                  - signOffBlocker
-                  - autoRerun
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-    patch:
-      tags: *a14
-      summary: Update a QA plan
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                  minLength: 1
-                targetUrl:
-                  type: string
-                  description: Changing the target revokes approval and is refused while done or running.
-                goal:
-                  type: string
-                epicId:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                cardId:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                deployEnvironment:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                autoRerun:
-                  type: boolean
-                autoFix:
-                  type: boolean
-                  description: Defaults to false.
-                autoRerunTrigger:
-                  type: string
-                  enum:
-                    - deployment
-                    - merge
-                    - fixes_merged
-                  description: "What auto-rerun waits on once every finding card is Done: a successful deployment to deployEnvironment, a pull request merged into autoRerunBranch, or nothing more (fixes_merged: the finding cards reaching Done, which happens when their sessions, tickets, or epics merge). merge and fixes_merged then wait autoRerunDelayMinutes."
-                autoRerunBranch:
-                  type: string
-                  nullable: true
-                  minLength: 1
-                autoRerunDelayMinutes:
-                  type: integer
-                maxIterations:
-                  type: integer
-                  minimum: 1
-                  maximum: 100
-      responses:
-        "200":
-          description: Updated plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - plan
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-    delete:
-      tags: *a14
-      summary: Delete a QA plan and its history
-      description: A queued or running run is cancelled and its session stopped first.
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      responses:
-        "200":
-          description: Deleted.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  ok:
-                    type: boolean
-                required:
-                  - ok
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/cases:
-    post:
-      tags: *a14
-      summary: Append a case (revokes approval)
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                  minLength: 1
-                steps:
-                  type: string
-                expected:
-                  type: string
-                screenSize:
-                  type: string
-                  enum:
-                    - desktop
-                    - tablet
-                    - phone
-                  description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
-              required:
-                - title
-      responses:
-        "201":
-          description: Created case and the updated plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  case:
-                    $ref: "#/components/schemas/QaCase"
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - case
-                  - plan
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/cases/{caseId}:
-    patch:
-      tags: *a14
-      summary: Edit a case (bumps its version, revokes approval)
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: caseId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                  minLength: 1
-                steps:
-                  type: string
-                expected:
-                  type: string
-                screenSize:
-                  type: string
-                  enum:
-                    - desktop
-                    - tablet
-                    - phone
-                  description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
-                expectedBase:
-                  type: object
-                  properties:
-                    title:
-                      type: string
-                    steps:
-                      type: string
-                    expected:
-                      type: string
-                    screenSize:
-                      type: string
-                      enum:
-                        - desktop
-                        - tablet
-                        - phone
-                      description: Screen the case is tested at. `desktop` (the default) is the QA agent's or project's own browser size; `tablet` (744x1133) and `phone` (390x844) are portrait touch devices. The server sets it when the case's turn comes in a run.
-                  description: "Optional precondition: the saved text each edited field was edited against. When a listed field has since changed to something other than the new value, the edit is refused with 409 `edit_conflict`, `conflicts`, and the current `case` text."
-      responses:
-        "200":
-          description: Updated case and plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  case:
-                    $ref: "#/components/schemas/QaCase"
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - case
-                  - plan
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-    delete:
-      tags: *a14
-      summary: Remove a case (revokes approval)
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: caseId
-          in: path
-      responses:
-        "200":
-          description: Deleted; returns the updated plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  ok:
-                    type: boolean
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - ok
-                  - plan
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/cases/reorder:
-    post:
-      tags: *a14
-      summary: Reorder the case list (keeps approval)
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                orderedIds:
-                  type: array
-                  items:
-                    type: string
-                  description: Every case id in the plan, once each, in the desired order.
-              required:
-                - orderedIds
-      responses:
-        "200":
-          description: Cases in their new order.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  cases:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/QaCase"
-                required:
-                  - cases
-        "400":
-          description: orderedIds does not list every case exactly once.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/approve:
-    post:
-      tags: *a14
-      summary: Approve the case list
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      responses:
-        "200":
-          description: Approved plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - plan
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/authoring-session:
-    post:
-      tags: *a14
-      summary: Open the plan's authoring session with the project's QA agent
-      description: "The first call creates a QA-mode session seeded with the plan id, target URL, goal, and the linked epic / card descriptions, and records it on the plan. Later calls return that session while it is live (200, `created: false`)."
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      responses:
-        "200":
-          description: Existing authoring session.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  sessionId:
-                    type: string
-                  agentId:
-                    type: string
-                  created:
-                    type: boolean
-                required:
-                  - sessionId
-                  - agentId
-                  - created
-        "201":
-          description: New seeded authoring session.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  sessionId:
-                    type: string
-                  agentId:
-                    type: string
-                  created:
-                    type: boolean
-                required:
-                  - sessionId
-                  - agentId
-                  - created
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: "The project has no QA agent (`code: no_qa_agent`)."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "502":
-          description: The seeded first turn was not accepted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/revoke-approval:
-    post:
-      tags: *a14
-      summary: Return the plan to draft
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      responses:
-        "200":
-          description: Draft plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - plan
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/sign-off:
-    post:
-      tags: *a14
-      summary: "Human sign-off: moves an all-pass plan to done"
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      responses:
-        "200":
-          description: Signed-off plan.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                required:
-                  - plan
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs:
-    post:
-      tags: *a14
-      summary: Start a run in a new QA agent session
-      description: Queues the run, opens a QA session seeded with the in-scope cases, target URL, and the tool to drive it with (`preview` for loopback, private, or session-preview targets, `browser` otherwise), and marks it running. 409 when unapproved, a run is active, the project has no QA agent (`no_qa_agent`), a preview-routed target is not served by a session preview in this project (`target_unreachable`), or a failed_only run has nothing to rerun (`nothing_to_rerun`). If the session cannot start, the run is cancelled and the route answers 502.
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                scope:
-                  type: string
-                  enum:
-                    - full
-                    - failed_only
-                  description: Defaults to full.
-      responses:
-        "201":
-          description: Running run, the updated plan, and the session executing it.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  plan:
-                    $ref: "#/components/schemas/QaPlan"
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                  sessionId:
-                    type: string
-                  agentId:
-                    type: string
-                required:
-                  - plan
-                  - run
-                  - sessionId
-                  - agentId
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "502":
-          description: The run session could not be started; the run was cancelled.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "503":
-          description: Chat is unavailable on this server.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
-    get:
-      tags: *a14
-      summary: Get a run with its results
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      responses:
-        "200":
-          description: Run detail.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                  results:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/QaResult"
-                required:
-                  - run
-                  - results
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/begin:
-    post:
-      tags: *a14
-      summary: Mark a queued run as running (no-op when already running)
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      responses:
-        "200":
-          description: Updated run.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                required:
-                  - run
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
-    post:
-      tags: *a14
-      summary: Finish a running run; passed/failed is derived from the verdicts
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      responses:
-        "200":
-          description: Updated run.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                required:
-                  - run
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/cancel:
-    post:
-      tags: *a14
-      summary: Cancel a queued or running run and stop its session
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      responses:
-        "200":
-          description: Updated run.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                required:
-                  - run
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
-    post:
-      tags: *a14
-      summary: Record or replace the verdict for one case in a running run
-      description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, with another verdict, or outside Finalize QA.
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                caseId:
-                  type: string
-                  minLength: 1
-                verdict:
-                  type: string
-                  enum:
-                    - pass
-                    - fail
-                    - needs_change
-                    - blocked
-                actual:
-                  type: string
-                notes:
-                  type: string
-                blockedReason:
-                  type: string
-                  enum:
-                    - missing_test_data
-                    - login_refused
-                    - login_broken
-                  description: "Only with verdict `blocked`, and only in runs of Finalize QA. `missing_test_data`: the case needs records that do not exist and that the test account cannot create. `login_refused`: the app did not accept any account that could do the case. `login_broken`: the login page or its API does not work; stored as `fail` when a login worked before, since the change is then the likely cause."
-                missingData:
-                  type: string
-                  maxLength: 2000
-                  description: "Required with `missing_test_data`: which records, in what state, for which user."
-                accountId:
-                  type: string
-                  maxLength: 64
-                  description: "Required with `login_refused` and `login_broken`: a Finalize QA account whose sign-in was reported in this run."
-                otherAccountIds:
-                  type: array
-                  items:
-                    type: string
-                    minLength: 1
-                    maxLength: 64
-                  maxItems: 50
-                  description: "With `login_refused`: every other account that could do the case. Each must have been refused in this run with the username and password it has now, else 409 `login_not_reported`, `login_changed` or `login_works`. When the login of one was reported as broken, the case is recorded as `login_broken` with that account instead."
-                allRemaining:
-                  type: boolean
-                  description: "Only with `login_refused` or `login_broken`: also record every in-scope case without a result. Refused with 409 `try_another_account` or `login_works` unless the login failed for every account tried, the main one included. For `login_refused` that takes three refusals, or as many as there are accounts."
-                screenshotArtifactIds:
-                  type: array
-                  items:
-                    type: string
-                findingCardId:
-                  type: string
-                  nullable: true
-                  minLength: 1
-              required:
-                - caseId
-                - verdict
-      responses:
-        "200":
-          description: Stored result and the run, finished when this was the last in-scope case.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/QaResult"
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                required:
-                  - result
-                  - run
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/sign-ins:
-    post:
-      tags: *a14
-      summary: Report whether a test account could sign in during a Finalize QA run
-      description: "The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed."
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                accountId:
-                  type: string
-                  minLength: 1
-                  maxLength: 64
-                result:
-                  type: string
-                  enum:
-                    - signed_in
-                    - refused
-                    - broken
-                  description: "`refused`: the app answered and did not accept the account. `broken`: the login page or its API does not work."
-                message:
-                  type: string
-                  maxLength: 2000
-                  description: What the page showed, word for word, when it did not work.
-              required:
-                - accountId
-                - result
-      responses:
-        "200":
-          description: The recorded sign-in.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  signIn:
-                    type: object
-                    properties:
-                      accountId:
-                        type: string
-                      account:
-                        type: string
-                      result:
-                        type: string
-                        enum:
-                          - signed_in
-                          - refused
-                          - broken
-                      detail:
-                        type: string
-                    required:
-                      - accountId
-                      - account
-                      - result
-                      - detail
-                required:
-                  - signIn
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/override:
-    post:
-      tags: *a14
-      summary: Override the verdict of one result in a finished run
-      description: For a person who judges the agent's verdict wrong. The agent's verdict is kept in `override.originalVerdict`; overriding back to it clears the override. The run's passed/failed status is re-derived, so overriding a run's only failure to `pass` makes the run passed. Overriding to `fail` or `needs_change` files a finding card; overriding to `pass` comments on an existing finding card. 409 `run_not_finished` for a queued, running, or cancelled run; 409 `plan_done` on a signed-off plan.
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: caseId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                verdict:
-                  type: string
-                  enum:
-                    - pass
-                    - fail
-                    - needs_change
-                    - blocked
-              required:
-                - verdict
-      responses:
-        "200":
-          description: Updated result and run.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  result:
-                    $ref: "#/components/schemas/QaResult"
-                  run:
-                    $ref: "#/components/schemas/QaRun"
-                required:
-                  - result
-                  - run
-        "400":
-          description: Validation failed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: Refused by the plan or run lifecycle (see `code`).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-  /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results/{caseId}/troubleshoot:
-    post:
-      tags: *a14
-      summary: Open a dev-agent session to troubleshoot one failed or blocked result
-      description: Creates a session on the project's main dev agent seeded with the case steps, expected and actual results, QA notes, screenshot artifact ids, the run session to read, and any finding card. Only `fail`, `needs_change`, and `blocked` results qualify. Every call opens a new session.
-      parameters:
-        - schema:
-            type: string
-          required: true
-          name: projectId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: planId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: runId
-          in: path
-        - schema:
-            type: string
-          required: true
-          name: caseId
-          in: path
-      responses:
-        "201":
-          description: New seeded troubleshoot session.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  sessionId:
-                    type: string
-                  agentId:
-                    type: string
-                required:
-                  - sessionId
-                  - agentId
-        "404":
-          description: Project, plan, case, or run not found.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "409":
-          description: "The result is not troubleshootable (`code: not_troubleshootable`) or the project has no dev agent (`code: no_dev_agent`)."
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
-        "502":
-          description: The seeded first turn was not accepted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/release-notification-settings:
     get:
       tags:
@@ -77493,7 +75670,7 @@ paths:
         "400":
           description: Invalid body
         "403":
-          description: The session runs on a machine and the caller is not its owner. Only the owner can start a poller there.
+          description: The session runs on a machine and the caller is not its owner. Only the owner can start a poller there. Also for a session of the QA agent, which cannot be chatted with.
         "404":
           description: Session not found
   /api/sessions/{sessionId}/pollers/{id}/stop:
@@ -77631,6 +75808,12 @@ paths:
                 $ref: "#/components/schemas/SessionSidebarOpenResponse"
         "400":
           description: Invalid body, or the session is itself a SideBar.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionSidebarErrorResponse"
+        "403":
+          description: The session belongs to the QA agent, which cannot be chatted with.
           content:
             application/json:
               schema:

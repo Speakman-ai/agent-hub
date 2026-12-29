@@ -12,9 +12,9 @@ interface Props {
 }
 
 /**
- * Project toggle for the reflector: after a failed Finalize run or a QA
- * finding, a separate run may propose one skill lesson for review. Off by
- * default, with a per-day cap on reflector runs.
+ * Project toggle for the reflector: after a failed Finalize run, a
+ * separate run may propose one skill lesson for review. Off by default, with a
+ * per-day cap on reflector runs.
  */
 export default function ReflectorSection({ project, saving, saveField }: Props) {
   const enabled = project?.reflector?.enabled === true;
@@ -42,10 +42,9 @@ export default function ReflectorSection({ project, saving, saveField }: Props) 
         <View style={styles.toggleTextCol}>
           <Text style={styles.toggleTitle}>Reflect on failed sessions</Text>
           <Text style={styles.toggleDesc}>
-            When Finalize fix rounds make no progress, a review finding keeps coming back, or QA
-            files a finding, a separate run reads the session and may propose one skill lesson. It
-            waits under Pending lessons on the Skills screen until a person approves it. Off by
-            default.
+            When Finalize fix rounds make no progress or a review finding keeps coming back, a
+            separate run reads the session and may propose one skill lesson. It waits under Pending
+            lessons on the Skills screen until a person approves it. Off by default.
           </Text>
         </View>
         <Switch

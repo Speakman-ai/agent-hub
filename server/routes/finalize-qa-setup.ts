@@ -9,7 +9,7 @@
 import { Router, type Request, type Response } from 'express';
 import { currentDbHandle } from '../db.js';
 import { defaultBranchCommit, readFinalizeQaSetup } from '../finalize/qa-setup.js';
-import { findProjectQaAgent } from '../qa-authoring.js';
+import { findProjectQaAgent } from '../qa-agent-prompt.js';
 import type { RouteDeps } from '../types.js';
 
 export default function createFinalizeQaSetupRoutes(

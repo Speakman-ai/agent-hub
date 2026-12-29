@@ -45,7 +45,6 @@ describe('Finalize QA settings helpers', () => {
     expect(qaEnvironmentDraftToInput(draft)).toEqual({
       purpose: 'finalize',
       name: 'Finalize QA',
-      baseUrl: '',
       notes: '',
       accounts: [],
     });
@@ -53,7 +52,6 @@ describe('Finalize QA settings helpers', () => {
       id: 'e1',
       projectId: 'p',
       name: 'Finalize QA',
-      baseUrl: '',
       notes: '',
       accounts: [],
       purpose: 'finalize',

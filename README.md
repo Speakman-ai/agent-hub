@@ -97,11 +97,11 @@ working through webhooks and the GitHub App.
 
 ### QA agent
 
-Every project gets a seeded QA agent. You draft a QA plan with it (ordered test
-cases against a target URL or the session preview), approve it, and run it. Each
-case gets a screenshot and a verdict; failures become cards assigned to the dev
-agent, and plans can rerun automatically once the fix merges. A human signs off
-when the latest run passes.
+Every project gets a seeded QA agent. When Finalize QA is on, it tests each
+change before it is pushed: it drafts cases from the card and the diff, boots the
+app at that commit in a disposable environment, and records a screenshot, a
+verdict per case and a video. What fails goes back to the session as a fix turn.
+The **QA** page shows what was tested.
 
 ### Previews and PR environments
 
@@ -544,7 +544,7 @@ The server exposes a REST API at `http://localhost:3051/api`:
 | Kanban   | `/api/projects/:id/board`                  | Boards, columns, cards, epics, comments |
 | Wiki     | `/api/projects/:id/wiki`                   | Knowledge base with full-text search    |
 | Pulls    | `/api/projects/:id/pulls`                  | Native pull requests on hosted repos    |
-| QA       | `/api/projects/:id/qa/plans`               | QA plans, runs, and verdicts            |
+| QA       | `/api/projects/:id/qa/history`             | What Finalize tested, with results      |
 | Finalize | `/api/projects/:id/sessions/:sid/finalize` | Review + CI gating for a session        |
 | Webhooks | `/api/webhooks`                            | GitHub webhook configuration            |
 | Config   | `/api/config`                              | Server configuration                    |

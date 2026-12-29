@@ -93,6 +93,8 @@ export interface JobQueueOptions {
   workerId?: string;
   /** Clock; injected for deterministic tests. Default Date.now. */
   now?: () => number;
+  /** Asked before each claim and reap; false leaves the jobs in the queue. Default always. */
+  mayWork?: () => boolean;
   /** Log sink for handler errors and reaper actions. Default console.warn. */
   log?: (msg: string) => void;
 }
@@ -140,6 +142,7 @@ export class JobQueue {
   private readonly workerId: string;
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
+  private readonly mayWork: () => boolean;
   private readonly stmts: Statements;
   private readonly handlers = new Map<string, JobHandler>();
 
@@ -161,6 +164,7 @@ export class JobQueue {
     this.workerId = opts.workerId ?? `worker-${randomUUID()}`;
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? ((msg) => console.warn(msg));
+    this.mayWork = opts.mayWork ?? (() => true);
     this.stmts = this.prepare();
   }
 
@@ -368,7 +372,7 @@ export class JobQueue {
     this.scheduleTick(0);
     this.reaperTimer = setInterval(() => {
       try {
-        this.reap();
+        if (this.mayWork()) this.reap();
       } catch (err) {
         this.log(`[job-queue] reaper error: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -392,7 +396,7 @@ export class JobQueue {
   async tick(): Promise<number> {
     if (!this.running) return 0;
     let dispatched = 0;
-    while (this.inFlight.size < this.concurrency) {
+    while (this.inFlight.size < this.concurrency && this.mayWork()) {
       let row: JobRow | undefined;
       try {
         row = this.claim();

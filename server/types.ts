@@ -1,7 +1,7 @@
 import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
-import type { QaPlanKind } from '../shared/utils/qaPlanKind.js';
+import type { QaPlanKind } from './qa-schema.js';
 import type { SecretsAllowlistConfig } from '../shared/utils/secretsAllowlist.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { Request, Response, NextFunction, Router } from 'express';
@@ -2115,24 +2115,17 @@ export interface QaPlanRow {
   approved_at: string | null;
   approved_by: string | null;
   approval_seq: number;
-  /** 1 = the server gave the current approval, even if `approved_by` names a user. */
   approved_by_server: 0 | 1;
   signed_off_at: string | null;
   signed_off_by: string | null;
   auto_rerun: 0 | 1;
-  /** 1 = finding cards are assigned to the dev agent, which starts a fix session. */
   auto_fix: 0 | 1;
   max_iterations: number;
-  /** What the auto-rerun waits on once every fix is Done. */
   auto_rerun_trigger: 'deployment' | 'merge' | 'fixes_merged';
-  /** Branch a merge must land on (merge trigger). */
   auto_rerun_branch: string | null;
-  /** Minutes to wait after the merge (merge) or the last fix reaching Done (fixes_merged); 0 = none. */
   auto_rerun_delay_minutes: number;
   created_by: string | null;
-  /** QA session where the cases were drafted. Null until one is opened. */
   authoring_session_id: string | null;
-  /** Every kind but `manual` is generated and approved by the server. */
   kind: QaPlanKind;
   created_at: string;
   updated_at: string;
@@ -2148,7 +2141,7 @@ export interface QaCaseRow {
   version: number;
   /** Acceptance criterion or changed behavior a drafted Finalize case proves. */
   covers: string | null;
-  /** Feature-map entry the case checks; null on cases people wrote. */
+  /** Feature-map entry the case is about, when the drafting agent named one. */
   feature_id: string | null;
   /** One of QA_SCREEN_SIZES; read it with `qaScreenSizeOf`. */
   screen_size: string;
@@ -2166,13 +2159,11 @@ export interface QaRunRow {
   approval_seq: number;
   /** JSON array of the case ids in scope, fixed at queue time. NULL on older rows. */
   case_ids: string | null;
-  /** Session whose preview this run drives, when the target is a session preview. */
   preview_session_id: string | null;
   /** Finalize QA environment this run drives; set together with `head_sha`. */
   finalize_environment_id: string | null;
   /** Commit under test, when the run drives a Finalize QA environment. */
   head_sha: string | null;
-  /** What the auto-rerun trigger already did about this run; NULL = nothing yet. */
   auto_rerun_state: string | null;
   /** 1: it was over before runs were recorded, so it cannot have a video. */
   predates_video: 0 | 1;
@@ -2195,7 +2186,6 @@ export interface QaResultRow {
   /** JSON array of artifact ids. */
   screenshot_artifact_ids: string;
   finding_card_id: string | null;
-  /** The agent's verdict when a person overrode it; null when not overridden. */
   original_verdict: QaVerdict | null;
   overridden_by: string | null;
   overridden_at: string | null;
@@ -2260,29 +2250,6 @@ export interface Stmts {
     ]
   >;
   getQaPlan: Stmt<[string], QaPlanRow>;
-  listQaPlansByProject: Stmt<[string], QaPlanRow>;
-  listQaPlansByProjectStatus: Stmt<[string, QaPlanStatus], QaPlanRow>;
-  listQaPlansByEpic: Stmt<[string], QaPlanRow>;
-  listQaPlansByCard: Stmt<[string], QaPlanRow>;
-  updateQaPlan: Stmt<
-    [
-      {
-        id: string;
-        title: string;
-        goal: string;
-        target_url: string;
-        epic_id: string | null;
-        card_id: string | null;
-        deploy_environment: string | null;
-        auto_rerun: 0 | 1;
-        auto_fix: 0 | 1;
-        max_iterations: number;
-        auto_rerun_trigger: 'deployment' | 'merge' | 'fixes_merged';
-        auto_rerun_branch: string | null;
-        auto_rerun_delay_minutes: number;
-      },
-    ]
-  >;
   deleteQaPlan: Stmt<[string]>;
   deleteQaPlansByProject: Stmt<[string]>;
   deleteQaEnvironmentsByProject: Stmt<[string]>;
@@ -2290,20 +2257,13 @@ export interface Stmts {
   deleteQaSessionRequestsByProject: Stmt<[string]>;
   deleteFinalizeQaPlansByProject: Stmt<[string]>;
   setQaPlanStatus: Stmt<[QaPlanStatus, string]>;
-  setQaPlanApproval: Stmt<[string | null, 0 | 1, string]>;
-  clearQaPlanApproval: Stmt<[string]>;
-  setQaPlanAuthoringSession: Stmt<[string | null, string]>;
-  setQaPlanSignOff: Stmt<[string | null, string]>;
-  clearQaPlanSignOff: Stmt<[string]>;
+  setQaPlanApproval: Stmt<[string]>;
   insertQaCase: Stmt<[string, string, number, string, string, string]>;
   setQaCaseScreenSize: Stmt<[string, string]>;
   getQaCase: Stmt<[string], QaCaseRow>;
   listQaCasesByPlan: Stmt<[string], QaCaseRow>;
   countQaCasesByPlan: Stmt<[string], { n: number }>;
   getNextQaCasePosition: Stmt<[string], { next: number }>;
-  deleteQaCase: Stmt<[string]>;
-  setQaCasePosition: Stmt<[number, string]>;
-  updateQaCase: Stmt<[string, string, string, string, string]>;
   insertQaRun: Stmt<[string, string, number, QaRunScope, number, string | null, string]>;
   getQaRun: Stmt<[string], QaRunRow>;
   listQaRunsByPlan: Stmt<[string], QaRunRow>;
@@ -2311,24 +2271,9 @@ export interface Stmts {
   getNextQaRunIteration: Stmt<[string], { next: number }>;
   setQaRunStatus: Stmt<[{ status: QaRunStatus; id: string }]>;
   setQaRunSession: Stmt<[string | null, string]>;
-  setQaRunPreviewSession: Stmt<[string | null, string]>;
   setQaRunFinalizeEnvironment: Stmt<[string, string, string]>;
   getQaRunBySession: Stmt<[string], QaRunRow>;
-  getQaRunPreviewSessionBySession: Stmt<[string], { preview_session_id: string }>;
-  upsertQaResult: Stmt<
-    [string, string, string, QaVerdict, string, string, string, string | null, string | null]
-  >;
-  setQaResultOverride: Stmt<
-    [
-      {
-        id: string;
-        verdict: QaVerdict;
-        original_verdict: QaVerdict | null;
-        overridden_by: string | null;
-      },
-    ]
-  >;
-  setQaRunFinishedStatus: Stmt<[QaRunStatus, string]>;
+  upsertQaResult: Stmt<[string, string, string, QaVerdict, string, string, string, string | null]>;
   listQaResultsByRun: Stmt<[string], QaResultRow>;
   listLatestQaVerdictsByPlan: Stmt<[string], QaLatestVerdictRow>;
   // Session replays (record-on-error rrweb captures)
@@ -3933,9 +3878,8 @@ export interface Project {
    */
   commitAsOwner?: { enabled?: boolean };
   /**
-   * Reflector: after a Finalize run ends in `fix_no_progress`, a review
-   * finding repeats across rounds, or QA files a finding card, a separate
-   * tool-less model run may propose one skill lesson for a person to review.
+   * Reflector: after a Finalize run ends in `fix_no_progress`, or a review
+   * finding repeats across rounds, a separate tool-less model run may propose one skill lesson for a person to review.
    * Default off. `dailyCap` limits reflector model runs per project per UTC
    * day (default 3). See `server/reflector.ts`.
    */

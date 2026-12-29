@@ -15,6 +15,7 @@ import type { BroadcastFn, Project, PullRequestRow, Stmts } from '../types.js';
 import type { NativePrService } from './service.js';
 import { tryAutoMergeArmedNativePr } from './auto-merge-armed.js';
 import { isAgentHubHosted } from './host.js';
+import { hubJobInterval } from '../hub-jobs.js';
 
 export const SCHEDULED_AUTO_MERGE_TICK_MS = 30_000;
 export const SCHEDULED_AUTO_MERGE_RETRY_MS = 5 * 60_000;
@@ -81,7 +82,7 @@ export async function runDueScheduledAutoMerges(
 
 export function startScheduledAutoMergeTicker(deps: ScheduledAutoMergeDeps): () => void {
   let running = false;
-  const timer = setInterval(() => {
+  const tick = () => {
     if (running) return;
     running = true;
     runDueScheduledAutoMerges(deps)
@@ -93,7 +94,8 @@ export function startScheduledAutoMergeTicker(deps: ScheduledAutoMergeDeps): () 
       .finally(() => {
         running = false;
       });
-  }, SCHEDULED_AUTO_MERGE_TICK_MS);
+  };
+  const timer = hubJobInterval('scheduled-auto-merge', tick, SCHEDULED_AUTO_MERGE_TICK_MS);
   timer.unref?.();
   return () => clearInterval(timer);
 }

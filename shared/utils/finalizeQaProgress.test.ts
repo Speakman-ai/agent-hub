@@ -116,6 +116,12 @@ describe('a running round', () => {
     ]);
   });
 
+  it('still says when the cases of an older round came from a plan a person approved', () => {
+    const progress = live();
+    const plan = { ...progress.plan!, source: 'card_plan' as const };
+    expect(stages({ ...progress, plan })).toContain("2 cases from the card's approved QA plan");
+  });
+
   it('labels each case as verdicts arrive, and again in the second attempt', () => {
     const testing = finalizeQaRoundView(
       live({ qaRunId: 'q1', cases: [caseOf(1, 'pass'), caseOf(2, 'fail'), caseOf(3, null)] }),

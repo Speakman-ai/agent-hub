@@ -25,6 +25,7 @@ import type {
   SessionReplayRow,
   SupportTicketRow,
 } from '../types.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import {
   findCycle,
   loadBlockersForCards,
@@ -2928,6 +2929,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       }
       if (!found) return res.status(404).json({ error: 'Agent not found' });
       const { agent } = found;
+      if (isQaAgent(agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       if (specItem.resolved_session_id) {
         const existing = stmts.getSession.get(specItem.resolved_session_id) as
@@ -3047,6 +3049,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       }
       if (!found) return res.status(404).json({ error: 'Agent not found' });
       const { agent } = found;
+      if (isQaAgent(agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       const sessionId = crypto.randomUUID();
       const { engine, model: resolvedModel } = resolveEffectiveEngineAndModel(config, {
@@ -3112,6 +3115,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       }
       if (!found) return res.status(404).json({ error: 'Agent not found' });
       const { agent } = found;
+      if (isQaAgent(agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       const sessionId = crypto.randomUUID();
       const { engine, model: resolvedModel } = resolveEffectiveEngineAndModel(config, {

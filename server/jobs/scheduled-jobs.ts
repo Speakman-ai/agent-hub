@@ -53,6 +53,8 @@ export interface ScheduledJobQueueOptions {
   concurrency?: number;
   /** Clock; injected for deterministic tests. */
   now?: () => number;
+  /** Asked before each claim and reap; false leaves the jobs in the queue. */
+  mayWork?: () => boolean;
   /** Log sink; defaults to the queue's own console.warn. */
   log?: (msg: string) => void;
 }
@@ -72,6 +74,7 @@ export function initScheduledJobQueue(opts: ScheduledJobQueueOptions): JobQueue 
       concurrency: Math.max(1, opts.concurrency ?? DEFAULT_SCHEDULED_CONCURRENCY),
       stuckTimeoutMs: SCHEDULED_STUCK_TIMEOUT_MS,
       now: opts.now,
+      mayWork: opts.mayWork,
       log: opts.log,
     });
   }

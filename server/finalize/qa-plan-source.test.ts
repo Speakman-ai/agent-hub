@@ -6,18 +6,18 @@ import path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentDbHandle, getDb, getStmts, initDb } from '../db.js';
 import { createQaEnvironment } from '../qa-environments.js';
-import { addQaCase, approveQaPlan, qaPlanSignOffBlocker } from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
-import type { Agent, ChatMessage, Project, SessionRow } from '../types.js';
+import type { Agent, ChatMessage, FinalizeRunRow, Project, SessionRow } from '../types.js';
 import {
   closeInterruptedFinalizeQaDrafts,
   prepareFinalizeQaPlan,
   type FinalizeQaPlanDeps,
   type FinalizeQaPlanRequest,
 } from './qa-plan-source.js';
+import { loadFinalizeQaProgress } from './qa-progress.js';
 import { notifyFinalizeSessionSpawnFailed, notifyFinalizeSessionTurnEnd } from './turn-end.js';
 
 vi.mock('../effective-model.js', () => ({
@@ -152,38 +152,6 @@ function request(over: Partial<FinalizeQaPlanRequest> = {}): FinalizeQaPlanReque
   };
 }
 
-function cardPlan(
-  cardId: string,
-  cases: number,
-  approvedBy: string | null = 'person',
-  byServer = false,
-): string {
-  const id = randomUUID();
-  getStmts().insertQaPlan.run(
-    id,
-    'proj',
-    'Hand-written',
-    '',
-    'https://staging.example.com',
-    null,
-    cardId,
-    null,
-    1,
-    5,
-    'person',
-  );
-  for (let i = 1; i <= cases; i++) {
-    addQaCase(id, {
-      title: `Human ${i}`,
-      steps: '1. Go',
-      expected: 'Ok',
-      ...(i === 2 && { screenSize: 'tablet' }),
-    });
-  }
-  if (cases > 0) approveQaPlan(id, approvedBy, { byServer });
-  return id;
-}
-
 const draftSessions = () =>
   getDb().prepare(`SELECT * FROM sessions WHERE agent_id = 'proj-qa'`).all() as SessionRow[];
 const family = (runId: string) =>
@@ -231,7 +199,8 @@ describe('drafting', () => {
     const req = request();
     const out = await prepareFinalizeQaPlan(deps, req);
     if (out.kind !== 'plan') throw new Error(JSON.stringify(out));
-    expect(out).toMatchObject({ source: 'agent', omittedCases: 0, reused: false });
+    expect(out).toMatchObject({ omittedCases: 0, reused: false });
+    expect(family(req.runId)).toMatchObject({ source: 'agent', plan_id: out.plan.id });
     expect(out.cases.map((c) => [c.title, c.covers])).toEqual([
       ['Case 1', 'Criterion 1'],
       ['Case 2', 'Criterion 2'],
@@ -247,13 +216,9 @@ describe('drafting', () => {
     const [session] = draftSessions();
     expect(session).toMatchObject({ hidden: 1, session_mode: 'qa', owner_user_id: 'owner' });
     expect(session!.deleted_at).not.toBeNull();
-    // Hidden from the default list, and not a person's to sign off.
-    expect(getStmts().listQaPlansByProject.all('proj')).toEqual([]);
-    expect(qaPlanSignOffBlocker(out.plan.id)).toMatch(/not signed off/);
   });
 
-  it('gives the agent the change as data, and only finalize accounts', async () => {
-    createQaEnvironment('proj', { name: 'Staging', baseUrl: 'https://staging.example.com' });
+  it('gives the agent the change as data, and the test accounts', async () => {
     createQaEnvironment('proj', {
       name: 'Finalize',
       purpose: 'finalize',
@@ -419,67 +384,65 @@ describe('drafting', () => {
   });
 });
 
-describe("copying the card's approved plan", () => {
-  it('copies the most recently approved one in order, capped, and leaves it alone', async () => {
+describe('rows of plans people used to approve', () => {
+  function handWritten(cardId: string): string {
+    const id = randomUUID();
+    getStmts().insertQaPlan.run(
+      ...([id, 'proj', 'Hand-written', '', 'https://staging.example.com'] as const),
+      ...([null, cardId, null, 1, 5, 'person'] as const),
+    );
+    getStmts().insertQaCase.run(randomUUID(), id, 0, 'Human 1', '1. Go', 'Ok');
+    getDb()
+      .prepare(
+        `UPDATE qa_plans SET approved_at = '2026-01-01', approved_by = 'person' WHERE id = ?`,
+      )
+      .run(id);
+    return id;
+  }
+
+  it("are not copied: the agent drafts the cases, and the card's plan stays as it is", async () => {
     const { sessionId, cardId } = devSession();
-    const older = cardPlan(cardId, 1);
-    const newer = cardPlan(cardId, 4);
-    getDb().prepare(`UPDATE qa_plans SET approved_at = '2020-01-01' WHERE id = ?`).run(older);
-    const before = getStmts().getQaPlan.get(newer);
-    const out = await prepareFinalizeQaPlan(deps, request({ sessionId, maxCases: 3 }));
-    expect(out).toMatchObject({
-      kind: 'plan',
-      source: 'card_plan',
-      copiedFromPlanId: newer,
-      omittedCases: 1,
-    });
-    if (out.kind !== 'plan') return;
-    expect(out.plan.id).not.toBe(newer);
-    expect(out.cases.map((c) => c.title)).toEqual(['Human 1', 'Human 2', 'Human 3']);
-    expect(out.cases.map((c) => c.screen_size)).toEqual(['desktop', 'tablet', 'desktop']);
-    expect(getStmts().getQaPlan.get(newer)).toEqual(before);
-    expect(getStmts().listQaCasesByPlan.all(newer)).toHaveLength(4);
-    expect(handleChat).not.toHaveBeenCalled();
+    const old = handWritten(cardId);
+    const before = getStmts().getQaPlan.get(old);
+    const out = await prepareFinalizeQaPlan(deps, request({ sessionId }));
+    if (out.kind !== 'plan') throw new Error(JSON.stringify(out));
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    expect(out.cases.map((c) => c.title)).toEqual(['Case 1', 'Case 2']);
+    expect(getStmts().getQaPlan.get(old)).toEqual(before);
   });
 
-  it('ignores drafts and plans the server approved', async () => {
+  it('a run that already has a copy of one keeps testing it, and still says so', async () => {
     const { sessionId, cardId } = devSession();
-    cardPlan(cardId, 0);
-    cardPlan(cardId, 1, null);
-    // A "Run QA Tests" plan, whose hidden drafting session is deleted later.
-    const requested = cardPlan(cardId, 1, 'person', true);
-    const hidden = randomUUID();
-    getStmts().createSession.run(hidden, 'proj-dev', 'd', 'claude-code', 'sonnet', 0, 0, 1);
-    getStmts().markSessionHidden.run(hidden);
-    getStmts().setQaPlanAuthoringSession.run(hidden, requested);
-    getStmts().deleteSession.run(hidden);
-    expect(getStmts().getQaPlan.get(requested)).toMatchObject({
-      authoring_session_id: null,
-      approved_by: 'person',
-    });
-    expect(await prepareFinalizeQaPlan(deps, request({ sessionId }))).toMatchObject({
-      source: 'agent',
-    });
-
-    // Once a person changes and approves it again, it is theirs.
-    addQaCase(requested, { title: 'Added by a person' });
-    approveQaPlan(requested, 'person');
-    expect(await prepareFinalizeQaPlan(deps, request({ sessionId }))).toMatchObject({
+    const runId = finalizeRun(sessionId);
+    const copy = handWritten(cardId);
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_qa_plans
+           (family_run_id, project_id, session_id, status, source, plan_id, copied_from_plan_id, head_sha)
+         VALUES (?, 'proj', ?, 'plan', 'card_plan', ?, 'gone', ?)`,
+      )
+      .run(runId, sessionId, copy, 'a'.repeat(40));
+    const out = await prepareFinalizeQaPlan(deps, request({ sessionId, runId }));
+    expect(out).toMatchObject({ kind: 'plan', reused: true, plan: { id: copy } });
+    expect(handleChat).not.toHaveBeenCalled();
+    getDb()
+      .prepare('UPDATE finalize_runs SET qa_outcome = ? WHERE id = ?')
+      .run(JSON.stringify({ status: 'passed', mode: 'required', headSha: 'a'.repeat(40) }), runId);
+    const run = getStmts().getFinalizeRun.get(runId) as FinalizeRunRow;
+    expect(loadFinalizeQaProgress(currentDbHandle(), run)?.plan).toMatchObject({
       source: 'card_plan',
-      copiedFromPlanId: requested,
     });
   });
 });
 
 describe('one decision per run family', () => {
   it('reuses the plan for fix rounds and infra retries', async () => {
-    const { sessionId, cardId } = devSession();
+    const { sessionId } = devSession();
     const runId = finalizeRun(sessionId);
     const first = await prepareFinalizeQaPlan(deps, request({ sessionId, runId }));
     if (first.kind !== 'plan') throw new Error('no plan');
-    // Neither a new commit nor a newly approved card plan moves the bar.
+    // A new commit does not move the bar.
     patch += '+more';
-    cardPlan(cardId, 1);
     const retry = finalizeRun(sessionId, finalizeRun(sessionId, runId));
     for (const id of [runId, retry]) {
       const again = await prepareFinalizeQaPlan(

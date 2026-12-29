@@ -159,7 +159,7 @@ export const NOTIFICATION_SECTIONS = [
         id: 'qa_attention',
         label: 'QA needs you',
         description:
-          'QA before push cannot sign in or stopped giving results, or a QA plan needs a manual rerun',
+          'QA before push cannot sign in, stopped giving results, or could not be turned on',
         defaults: QUIET,
       },
     ],

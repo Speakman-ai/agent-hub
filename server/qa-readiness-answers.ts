@@ -428,7 +428,7 @@ export function createReadinessPlan(
           'Each of the accounts signs in.',
         );
       }
-      return approveQaPlan(id, null, { byServer: true });
+      return approveQaPlan(id);
     })(),
   );
   open.set(plan.id, {

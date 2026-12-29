@@ -983,7 +983,7 @@ export const ProjectUpdateRequestSchema = z
       .optional()
       .openapi({
         description:
-          'Reflector: after a Finalize run ends in `fix_no_progress`, a review finding repeats across rounds, or QA files a finding card, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it.',
+          'Reflector: after a Finalize run ends in `fix_no_progress`, or a review finding repeats across rounds, a separate tool-less model run may propose one skill lesson. Proposals land as pending improvements that only a signed-in person can approve. Default off. `dailyCap` (1-50, default 3) limits reflector runs per project per UTC day. Merged over the stored value; `null` clears it.',
       }),
     prePushHook: z
       .object({

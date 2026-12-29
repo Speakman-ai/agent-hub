@@ -41,7 +41,19 @@ import {
 import { getDb, initDb, openDbHandle } from './db.js';
 import { getOrgsDb, initOrgsDb, orgDataDir } from './orgs.js';
 import { markLiveOrgDataDirs } from './org-databases.js';
-import { hubJobRefusal, scheduleHubJob } from './hub-jobs.js';
+import {
+  hubJobInterval,
+  hubJobMayRun,
+  hubJobRefusal,
+  runHubJob,
+  scheduleHubJob,
+} from './hub-jobs.js';
+import { JobQueue } from './jobs/job-queue.js';
+import { startScheduledAutoMergeTicker } from './native-pr/scheduled-auto-merge.js';
+import { initQaTurnOns } from './qa-setup-turn-on.js';
+import { startReplayRetentionSweeper } from './replays/replay-retention-sweeper.js';
+import { startRumSegmentRetentionSweeper } from './replays/rum-segment-retention-sweeper.js';
+import { SessionPollerScheduler } from './session-pollers/session-poller-scheduler.js';
 import config, { buildSpawnEnv } from './config.js';
 import { HostSessionEnv } from './session-env/host-session-env.js';
 import { BackgroundShellRuntime } from './background-shells/background-shell-runtime.js';
@@ -57,6 +69,8 @@ import { mirrorPolicy } from './git-host/mirror.js';
 import { scheduleAll } from './heartbeat.js';
 import { initProjects } from './project-model.js';
 import type { Project } from './types.js';
+
+const MINUTE = 60_000;
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -490,6 +504,20 @@ describe("the live Hub's data folder", () => {
 
 describe('a copied database', () => {
   /** The live Hub's database with work under way, and a copy of it. */
+  /** An organization whose database is a copy, as a switch would find it. */
+  function addCopiedOrg(): { orgId: string; orgDir: string } {
+    const orgId = `copied-${path.basename(dir)}`;
+    const orgDir = orgDataDir(orgId);
+    expect(orgDir.startsWith(config.dataDir)).toBe(true);
+    mkdirSync(orgDir, { recursive: true });
+    copyFileSync(
+      path.join(copyOfLiveDatabase(), 'agent-hub.db'),
+      path.join(orgDir, 'agent-hub.db'),
+    );
+    getOrgsDb().prepare('INSERT INTO orgs (id, name) VALUES (?, ?)').run(orgId, 'Copied');
+    return { orgId, orgDir };
+  }
+
   function copyOfLiveDatabase(): string {
     const live = path.join(dir, 'live');
     const copy = path.join(dir, 'copy');
@@ -648,15 +676,7 @@ describe('a copied database', () => {
     tick(undefined as never);
     expect(work).toHaveBeenCalledTimes(1);
 
-    const orgId = `copied-${path.basename(dir)}`;
-    const orgDir = orgDataDir(orgId);
-    expect(orgDir.startsWith(config.dataDir)).toBe(true);
-    mkdirSync(orgDir, { recursive: true });
-    copyFileSync(
-      path.join(copyOfLiveDatabase(), 'agent-hub.db'),
-      path.join(orgDir, 'agent-hub.db'),
-    );
-    getOrgsDb().prepare('INSERT INTO orgs (id, name) VALUES (?, ?)').run(orgId, 'Copied');
+    const { orgId, orgDir } = addCopiedOrg();
     const own = getDb().name;
     try {
       tick(undefined as never);
@@ -670,5 +690,79 @@ describe('a copied database', () => {
     }
     tick(undefined as never);
     expect(work).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops the timers that modules keep once an organization with a copied database is there', async () => {
+    vi.stubEnv('AGENT_HUB_PREVIEW', '1');
+    vi.useFakeTimers();
+    const work = {
+      pollers: vi.fn(() => []),
+      merges: vi.fn(() => []),
+      replays: vi.fn(() => []),
+      segments: vi.fn(() => []),
+    };
+    const pollers = new SessionPollerScheduler({
+      store: { listActive: work.pollers },
+      logger: { log: () => {}, warn: () => {} },
+    } as never);
+    const claims = vi.fn(() => hubJobMayRun('scheduled-job-queue'));
+    const queue = new JobQueue({ db: getDb(), pollIntervalMs: MINUTE, mayWork: claims });
+    const retention = { stmts: {}, config: { replayRetentionDays: 0 }, log: () => {} };
+    const sql = vi.spyOn(getDb(), 'prepare');
+    const turnOns = () => sql.mock.calls.filter(([text]) => /FROM qa_setup\b/.test(text)).length;
+    // Booted on its own data.
+    initQaTurnOns({} as never);
+    runHubJob('session-pollers', () => pollers.start(MINUTE));
+    runHubJob('scheduled-job-queue', () => queue.start());
+    const stops = [
+      runHubJob('scheduled-auto-merge', () =>
+        startScheduledAutoMergeTicker({
+          stmts: { listDueScheduledAutoMergePrs: { all: work.merges } },
+        } as never),
+      ),
+      runHubJob('replay-retention', () =>
+        startReplayRetentionSweeper(
+          { ...retention, getRetentionOverrides: work.replays } as never,
+          MINUTE,
+        ),
+      ),
+      runHubJob('replay-retention', () =>
+        startRumSegmentRetentionSweeper(
+          { ...retention, getRetentionOverrides: work.segments } as never,
+          MINUTE,
+        ),
+      ),
+    ];
+    const plain = vi.fn();
+    const interval = hubJobInterval('background-shell-watch', plain, MINUTE);
+    const safe = vi.fn();
+    const safeInterval = hubJobInterval('qa-video-sweep', safe, MINUTE);
+    const guarded = [work.pollers, work.merges, work.replays, work.segments, plain];
+    const orgIds: string[] = [];
+    try {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      for (const fn of guarded) expect(fn).toHaveBeenCalled();
+      expect(claims).toHaveLastReturnedWith(true);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      expect(turnOns()).toBeGreaterThan(0);
+
+      orgIds.push(addCopiedOrg().orgId);
+      for (const fn of guarded) fn.mockClear();
+      safe.mockClear();
+      const settled = turnOns();
+      await vi.advanceTimersByTimeAsync(6 * MINUTE);
+      for (const fn of guarded) expect(fn).not.toHaveBeenCalled();
+      expect(claims).toHaveLastReturnedWith(false);
+      expect(turnOns()).toBe(settled);
+      expect(safe).toHaveBeenCalledTimes(6);
+    } finally {
+      for (const id of orgIds) getOrgsDb().prepare('DELETE FROM orgs WHERE id = ?').run(id);
+      for (const stop of stops) stop?.();
+      pollers.stop();
+      await queue.shutdown();
+      clearInterval(interval);
+      clearInterval(safeInterval);
+      vi.useRealTimers();
+    }
   });
 });

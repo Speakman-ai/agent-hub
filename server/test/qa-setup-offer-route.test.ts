@@ -274,7 +274,9 @@ describe('a project without an app', () => {
     getStmts().createSession.run(session, `${id}-dev`, 'Build', 'claude-code', '', 0, 0, 1);
     for (const [name, content] of Object.entries(WEB)) writeFileSync(path.join(cwd, name), content);
     await previewReady(session);
-    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ action: 'setup_updated' }));
+    await vi.waitFor(() =>
+      expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ action: 'setup_updated' })),
+    );
     expect(await offer(id)).toBe('after_merge');
     commit(cwd, {});
     expect(await offer(id)).toBe('ready');
@@ -293,7 +295,9 @@ describe('a project without an app', () => {
     }
     expect(readQaSetupOfferRow(p.id)?.status).toBe('added');
     await previewReady(session);
-    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ action: 'setup_updated' }));
+    await vi.waitFor(() =>
+      expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ action: 'setup_updated' })),
+    );
     expect(await offer(p.id)).toBe('after_merge');
   });
 

@@ -1,31 +1,18 @@
 /**
- * QA plan and run lifecycle. Every write to plan status, approval, sign-off,
- * the case list, run status, and results goes through this module, and each
- * one checks the same state rules first.
+ * QA plan and run lifecycle. Every write to plan approval, the case list, run
+ * status, and results goes through this module, and each one checks the same
+ * state rules first.
  *
- * Plan status:
- *   run_started: new | in_progress | done -> in_progress (from done it is a
- *                reopen and clears sign-off)
- *   signed_off:  in_progress -> done
+ * The server makes every plan: it adds the cases, approves the plan, which
+ * fixes them, and then starts runs of it.
  *
  * Run status: queued -> running -> passed | failed; queued | running ->
  * cancelled. passed / failed is derived from the recorded verdicts, not
- * supplied. The agent cannot change a finished run's results; a person can
- * override one verdict at a time (`overrideQaResult`), which re-derives
- * passed / failed. Cancelled runs never change.
+ * supplied. Finished and cancelled runs never change.
  *
  * Each run fixes its in-scope case ids when it is queued: every case for
  * `full`, and for `failed_only` every case without a `pass` on its current
  * version. A run finishes on its own once every in-scope case has a result.
- *
- * A plan is frozen while it is done or has a queued/running run: no approval
- * change and no case add/edit/remove. Reopen a done plan by starting a run;
- * cancel an active run before editing.
- *
- * Approval is not a status. Any case-list change revokes it and an edit bumps
- * the case version. Sign-off needs current approval, a passed latest run
- * started under that approval, and a pass on every case's current version. Only
- * `manual` plans are signed off: the server runs the others itself.
  */
 import { randomUUID } from 'crypto';
 import { getDb, getStmts } from './db.js';
@@ -37,8 +24,7 @@ import {
   type QaLoginBlock,
 } from './qa-logins.js';
 import { loadQaProjectPasswords, redactQaSecrets } from './qa-environments.js';
-import type { QaAutoRerunTrigger, QaBlockedReason } from './qa-schema.js';
-import { qaPlanManagedReason } from '../shared/utils/qaPlanKind.js';
+import type { QaBlockedReason } from './qa-schema.js';
 import {
   qaScreenSizeLabel,
   qaScreenSizeOf,
@@ -48,7 +34,6 @@ import type {
   QaCaseRow,
   QaLatestVerdictRow,
   QaPlanRow,
-  QaPlanStatus,
   QaResultRow,
   QaRunRow,
   QaRunScope,
@@ -56,21 +41,13 @@ import type {
   QaVerdict,
 } from './types.js';
 
-export type QaPlanEvent = 'run_started' | 'signed_off';
-
 export type QaStatusErrorCode =
   | 'not_found'
   | 'illegal_transition'
   | 'not_approved'
   | 'no_cases'
-  | 'stale_run'
-  | 'plan_done'
   | 'run_active'
   | 'run_not_running'
-  | 'run_not_finished'
-  | 'not_all_pass'
-  | 'invalid_order'
-  | 'edit_conflict'
   | 'nothing_to_rerun'
   | 'out_of_scope'
   | 'artifact_not_owned'
@@ -92,9 +69,7 @@ export class QaStatusError extends Error {
     this.status =
       code === 'not_found'
         ? 404
-        : code === 'invalid_order' ||
-            code === 'artifact_not_owned' ||
-            code === 'invalid_blocked_reason'
+        : code === 'artifact_not_owned' || code === 'invalid_blocked_reason'
           ? 400
           : 409;
   }
@@ -124,20 +99,6 @@ function noteRunEnded(runId: string): void {
   }
 }
 
-const TRANSITIONS: Record<QaPlanEvent, Partial<Record<QaPlanStatus, QaPlanStatus>>> = {
-  run_started: { new: 'in_progress', in_progress: 'in_progress', done: 'in_progress' },
-  signed_off: { in_progress: 'done' },
-};
-
-/** Pure transition table. Throws `illegal_transition` for anything not listed. */
-export function nextQaPlanStatus(current: QaPlanStatus, event: QaPlanEvent): QaPlanStatus {
-  const next = TRANSITIONS[event][current];
-  if (!next) {
-    throw new QaStatusError('illegal_transition', `Cannot apply ${event} to a ${current} QA plan`);
-  }
-  return next;
-}
-
 function requirePlan(planId: string): QaPlanRow {
   const plan = getStmts().getQaPlan.get(planId);
   if (!plan) throw new QaStatusError('not_found', `QA plan ${planId} not found`);
@@ -150,12 +111,6 @@ function requireRun(runId: string): QaRunRow {
   return run;
 }
 
-function requireCase(caseId: string): QaCaseRow {
-  const qaCase = getStmts().getQaCase.get(caseId);
-  if (!qaCase) throw new QaStatusError('not_found', `QA case ${caseId} not found`);
-  return qaCase;
-}
-
 const ACTIVE_RUN_STATUSES: ReadonlySet<QaRunStatus> = new Set(['queued', 'running']);
 
 /** The plan's queued or running run, if any. Only the latest run can be active. */
@@ -164,106 +119,24 @@ function activeRun(planId: string): QaRunRow | undefined {
   return latest && ACTIVE_RUN_STATUSES.has(latest.status) ? latest : undefined;
 }
 
-/** Approval and case-list changes are refused on done plans and during a run. */
-function assertPlanEditable(plan: QaPlanRow): void {
-  if (plan.status === 'done') {
-    throw new QaStatusError('plan_done', 'QA plan is signed off; start a run to reopen it');
-  }
-  const run = activeRun(plan.id);
-  if (run) {
-    throw new QaStatusError(
-      'run_active',
-      `QA run ${run.iteration} is ${run.status}; cancel it first`,
-    );
-  }
-}
-
-/**
- * Lock the case list. Does not change status. Re-approving is a no-op. Server
- * callers pass `byServer`, so the approval is never taken for a person's even
- * when `userId` says who it was given for.
- */
-export function approveQaPlan(
-  planId: string,
-  userId: string | null,
-  opts: { byServer?: boolean } = {},
-): QaPlanRow {
+/** Fix the case list, which a run needs. Approving again is a no-op. */
+export function approveQaPlan(planId: string): QaPlanRow {
   return getDb().transaction(() => {
     const plan = requirePlan(planId);
-    assertPlanEditable(plan);
     if (plan.approved_at) return plan;
     if (getStmts().countQaCasesByPlan.get(planId)!.n === 0) {
       throw new QaStatusError('no_cases', 'Cannot approve a QA plan with no cases');
     }
-    getStmts().setQaPlanApproval.run(userId, opts.byServer ? 1 : 0, planId);
-    return requirePlan(planId);
-  })();
-}
-
-/** Back to draft. Does not change status. */
-export function revokeQaPlanApproval(planId: string): QaPlanRow {
-  return getDb().transaction(() => {
-    assertPlanEditable(requirePlan(planId));
-    getStmts().clearQaPlanApproval.run(planId);
-    return requirePlan(planId);
-  })();
-}
-
-export interface QaPlanPatch {
-  title?: string;
-  goal?: string;
-  targetUrl?: string;
-  epicId?: string | null;
-  cardId?: string | null;
-  deployEnvironment?: string | null;
-  autoRerun?: boolean;
-  autoFix?: boolean;
-  maxIterations?: number;
-  autoRerunTrigger?: QaAutoRerunTrigger;
-  autoRerunBranch?: string | null;
-  autoRerunDelayMinutes?: number;
-}
-
-/**
- * Edit plan fields. The target URL is what the run evidence was gathered
- * against, so changing it follows the case-list rules (frozen while done or
- * running, revokes approval). The other fields are labels and rerun settings
- * and can change at any time.
- */
-export function updateQaPlan(planId: string, patch: QaPlanPatch): QaPlanRow {
-  return getDb().transaction(() => {
-    const s = getStmts();
-    const plan = requirePlan(planId);
-    const targetChanged = patch.targetUrl !== undefined && patch.targetUrl !== plan.target_url;
-    if (targetChanged) assertPlanEditable(plan);
-    s.updateQaPlan.run({
-      id: planId,
-      title: patch.title ?? plan.title,
-      goal: patch.goal ?? plan.goal,
-      target_url: patch.targetUrl ?? plan.target_url,
-      epic_id: patch.epicId !== undefined ? patch.epicId : plan.epic_id,
-      card_id: patch.cardId !== undefined ? patch.cardId : plan.card_id,
-      deploy_environment:
-        patch.deployEnvironment !== undefined ? patch.deployEnvironment : plan.deploy_environment,
-      auto_rerun: patch.autoRerun !== undefined ? (patch.autoRerun ? 1 : 0) : plan.auto_rerun,
-      auto_fix: patch.autoFix !== undefined ? (patch.autoFix ? 1 : 0) : plan.auto_fix,
-      max_iterations: patch.maxIterations ?? plan.max_iterations,
-      auto_rerun_trigger: patch.autoRerunTrigger ?? plan.auto_rerun_trigger,
-      auto_rerun_branch:
-        patch.autoRerunBranch !== undefined ? patch.autoRerunBranch : plan.auto_rerun_branch,
-      auto_rerun_delay_minutes: patch.autoRerunDelayMinutes ?? plan.auto_rerun_delay_minutes,
-    });
-    if (targetChanged) s.clearQaPlanApproval.run(planId);
+    getStmts().setQaPlanApproval.run(planId);
     return requirePlan(planId);
   })();
 }
 
 /**
- * Delete a plan and its history. A queued or running run is cancelled first;
- * it is returned so the caller can stop the run's session.
+ * Delete a plan and its history. A queued or running run is cancelled first.
  */
-export function deleteQaPlan(planId: string): QaRunRow | undefined {
-  return getDb().transaction(() => {
+export function deleteQaPlan(planId: string): void {
+  getDb().transaction(() => {
     requirePlan(planId);
     const run = activeRun(planId);
     if (run) {
@@ -271,7 +144,6 @@ export function deleteQaPlan(planId: string): QaRunRow | undefined {
       noteRunEnded(run.id);
     }
     getStmts().deleteQaPlan.run(planId);
-    return run;
   })();
 }
 
@@ -290,29 +162,6 @@ export function deleteQaPlansOfProject(projectId: string): void {
   })();
 }
 
-/**
- * Reorder the case list. `orderedIds` must name every case exactly once.
- * Order does not change what is tested, so approval is kept, but the list is
- * still frozen while done or running.
- */
-export function reorderQaCases(planId: string, orderedIds: string[]): QaCaseRow[] {
-  return getDb().transaction(() => {
-    const s = getStmts();
-    assertPlanEditable(requirePlan(planId));
-    const current = s.listQaCasesByPlan.all(planId);
-    const known = new Set(current.map((c) => c.id));
-    if (
-      orderedIds.length !== current.length ||
-      new Set(orderedIds).size !== orderedIds.length ||
-      !orderedIds.every((id) => known.has(id))
-    ) {
-      throw new QaStatusError('invalid_order', 'orderedIds must list every case in the plan once');
-    }
-    orderedIds.forEach((id, i) => s.setQaCasePosition.run(i, id));
-    return s.listQaCasesByPlan.all(planId);
-  })();
-}
-
 export interface QaCaseInput {
   title: string;
   steps?: string;
@@ -321,104 +170,24 @@ export interface QaCaseInput {
   screenSize?: QaScreenSize;
 }
 
-/** Append a case to the list. Revokes approval. */
+/** Append a case to a plan that is not approved yet. */
 export function addQaCase(planId: string, input: QaCaseInput): QaCaseRow {
   return getDb().transaction(() => {
     const s = getStmts();
-    assertPlanEditable(requirePlan(planId));
+    if (requirePlan(planId).approved_at) {
+      throw new QaStatusError('illegal_transition', 'The cases of an approved QA plan are fixed');
+    }
     const id = randomUUID();
     const position = s.getNextQaCasePosition.get(planId)!.next;
     s.insertQaCase.run(id, planId, position, input.title, input.steps ?? '', input.expected ?? '');
     if (input.screenSize) s.setQaCaseScreenSize.run(input.screenSize, id);
-    s.clearQaPlanApproval.run(planId);
     return s.getQaCase.get(id)!;
   })();
 }
 
-export type QaCaseField = 'title' | 'steps' | 'expected' | 'screenSize';
-
-/** The saved value of every field an edit can change. */
-export function qaCaseFields(c: QaCaseRow): Required<QaCaseInput> {
-  return {
-    title: c.title,
-    steps: c.steps,
-    expected: c.expected,
-    screenSize: qaScreenSizeOf(c.screen_size),
-  };
-}
-
 /**
- * Fields whose saved value moved away from the text the edit was made against
- * and does not already equal the new value. Pure.
- */
-export function qaCaseEditConflicts(
-  current: Partial<Record<QaCaseField, string>>,
-  input: Partial<QaCaseInput>,
-  expectedBase: Partial<Record<QaCaseField, string>>,
-): QaCaseField[] {
-  return (Object.keys(expectedBase) as QaCaseField[]).filter((field) => {
-    const base = expectedBase[field];
-    const next = input[field];
-    return (
-      base !== undefined && next !== undefined && current[field] !== base && current[field] !== next
-    );
-  });
-}
-
-/**
- * Edit a case: bumps its version, so verdicts recorded against the old text
- * no longer count toward sign-off, and revokes approval.
- *
- * `expectedBase` makes the edit conditional: for each listed field, the saved
- * value must still be the text the caller edited (or already equal the new
- * value). The check and the write share one transaction, so an edit made
- * against stale text is refused with `edit_conflict` instead of overwriting a
- * change the caller never saw. Without it the edit is unconditional.
- */
-export function editQaCase(
-  caseId: string,
-  input: Partial<QaCaseInput>,
-  expectedBase?: Partial<Record<QaCaseField, string>>,
-): QaCaseRow {
-  return getDb().transaction(() => {
-    const s = getStmts();
-    const current = requireCase(caseId);
-    const saved = qaCaseFields(current);
-    assertPlanEditable(requirePlan(current.plan_id));
-    const conflicts = expectedBase ? qaCaseEditConflicts(saved, input, expectedBase) : [];
-    if (conflicts.length > 0) {
-      throw new QaStatusError(
-        'edit_conflict',
-        `QA case changed since it was edited: ${conflicts.join(', ')}`,
-        { conflicts, case: saved },
-      );
-    }
-    s.updateQaCase.run(
-      input.title ?? saved.title,
-      input.steps ?? saved.steps,
-      input.expected ?? saved.expected,
-      input.screenSize ?? saved.screenSize,
-      caseId,
-    );
-    s.clearQaPlanApproval.run(current.plan_id);
-    return s.getQaCase.get(caseId)!;
-  })();
-}
-
-/** Remove a case. Revokes approval. */
-export function removeQaCase(caseId: string): void {
-  getDb().transaction(() => {
-    const s = getStmts();
-    const current = requireCase(caseId);
-    assertPlanEditable(requirePlan(current.plan_id));
-    s.deleteQaCase.run(caseId);
-    s.clearQaPlanApproval.run(current.plan_id);
-  })();
-}
-
-/**
- * Queue the next run and move the plan to in_progress. Reopening a done plan
- * clears its sign-off. Refused on unapproved plans and while a run is active.
+ * Queue the next run and move the plan to in_progress. Refused on unapproved
+ * plans and while a run is active.
  * `caseIds` limits a `failed_only` run to these cases of the plan.
  * `firstCaseIds` are tested before the others; otherwise the order is the plan's.
  */
@@ -455,7 +224,6 @@ export function startQaRun(
         'Every case already passed on its current version; start a full run instead',
       );
     }
-    const next = nextQaPlanStatus(plan.status, 'run_started');
     const runId = randomUUID();
     const iteration = s.getNextQaRunIteration.get(planId)!.next;
     s.insertQaRun.run(
@@ -467,8 +235,7 @@ export function startQaRun(
       opts.startedBy ?? null,
       JSON.stringify(caseIds),
     );
-    if (plan.status === 'done') s.clearQaPlanSignOff.run(planId);
-    if (next !== plan.status) s.setQaPlanStatus.run(next, planId);
+    if (plan.status !== 'in_progress') s.setQaPlanStatus.run('in_progress', planId);
     return { plan: requirePlan(planId), run: requireRun(runId) };
   })();
 }
@@ -673,7 +440,7 @@ export interface QaResultInput {
   verdict: QaVerdict;
   actual?: string;
   notes?: string;
-  /** Only with `blocked`, and only in a run of Finalize QA. */
+  /** Only with `blocked`. */
   blockedReason?: QaBlockedReason;
   /** Which records are missing; required with `missing_test_data`. */
   missingData?: string;
@@ -682,7 +449,6 @@ export interface QaResultInput {
   /** With `login_refused`: the other accounts that could do the case. */
   otherAccountIds?: string[];
   screenshotArtifactIds?: string[];
-  findingCardId?: string | null;
 }
 
 /** What the result says is missing, or null when that is not why it is blocked. */
@@ -700,9 +466,6 @@ function checkedMissingData(run: QaRunRow, input: QaResultInput): string | null 
     return missing ? refuse('missingData needs blockedReason missing_test_data') : null;
   }
   if (input.verdict !== 'blocked') return refuse('blockedReason only goes with verdict blocked');
-  if (!run.finalize_environment_id) {
-    return refuse('missing_test_data is only for QA runs of Finalize; record a plain blocked');
-  }
   if (nobodySignedIn(run.id)) {
     return refuse(
       'No account could sign in during this run, so this is not about data: use login_refused with the account',
@@ -733,15 +496,12 @@ function loginBlockOf(
     return accountId ? refuse('accountId goes with login_refused or login_broken') : null;
   }
   if (input.verdict !== 'blocked') return refuse('blockedReason only goes with verdict blocked');
-  if (!run.finalize_environment_id) {
-    return refuse(`${reason} is only for QA runs of Finalize; record a plain blocked`);
-  }
   return checkedLoginBlock(run, { reason, accountId, otherAccountIds, allRemaining });
 }
 
 /**
  * Record or replace a verdict while the run is running. Finished and
- * cancelled runs are immutable, so evidence behind a sign-off cannot change.
+ * cancelled runs are immutable.
  *
  * A case blocked by a broken login is stored as `fail` where a login worked
  * before (`brokenLoginVerdict`), so everything after this treats it as one.
@@ -767,9 +527,6 @@ export function recordQaResult(
       throw new QaStatusError('out_of_scope', `QA case ${caseId} is not in this run's scope`);
     }
     const plan = requirePlan(run.plan_id);
-    if (!plan.approved_at || run.approval_seq !== plan.approval_seq) {
-      throw new QaStatusError('stale_run', 'QA plan changed since this run started');
-    }
     assertTestedAtItsScreen(run, qaCase, input.verdict);
     const missingData = checkedMissingData(run, input);
     const login = loginBlockOf(run, input, allRemaining);
@@ -779,10 +536,7 @@ export function recordQaResult(
         : input.verdict;
     // The agent never sees a password, but a page can show one. The answers of a
     // readiness check are JSON and redacted where they are read.
-    const secrets =
-      run.finalize_environment_id && plan.kind !== 'readiness'
-        ? loadQaProjectPasswords(plan.project_id)
-        : [];
+    const secrets = plan.kind === 'readiness' ? [] : loadQaProjectPasswords(plan.project_id);
     const clean = (text: string) => redactQaSecrets(text, secrets);
     const actual = [login?.reason === 'login_broken' ? login.detail : '', input.actual ?? '']
       .filter(Boolean)
@@ -804,7 +558,6 @@ export function recordQaResult(
       clean(actual),
       clean(input.notes ?? ''),
       JSON.stringify(screenshots),
-      input.findingCardId ?? null,
       missingData && clean(missingData),
     );
     getDb()
@@ -841,111 +594,5 @@ export function recordRemainingQaResults(
     const ids = [caseId, ...rest];
     for (const id of ids) recordQaResult(runId, id, input, true);
     return ids;
-  })();
-}
-
-export interface QaResultOverrideOutcome {
-  result: QaResultRow;
-  run: QaRunRow;
-  /** The run moved between passed and failed. */
-  runStatusChanged: boolean;
-  /** The verdict before this call. */
-  previousVerdict: QaVerdict;
-}
-
-/**
- * A person's verdict for one result of a finished (passed / failed) run, for
- * when the agent judged a case wrong. The agent's verdict is kept in
- * `original_verdict`; overriding back to it clears the override. The run's
- * passed / failed status is re-derived from the new verdicts, so a failed run
- * whose only failure was overridden to pass becomes passed and the plan can be
- * signed off. Refused on a signed-off plan: start a run to reopen it.
- */
-export function overrideQaResult(
-  runId: string,
-  caseId: string,
-  verdict: QaVerdict,
-  userId: string | null,
-): QaResultOverrideOutcome {
-  return getDb().transaction(() => {
-    const s = getStmts();
-    const run = requireRun(runId);
-    const result = s.listQaResultsByRun.all(runId).find((r) => r.case_id === caseId);
-    if (!result)
-      throw new QaStatusError('not_found', `No result for QA case ${caseId} in this run`);
-    if (run.status !== 'passed' && run.status !== 'failed') {
-      throw new QaStatusError(
-        'run_not_finished',
-        `QA run ${run.iteration} is ${run.status}; only a finished run's verdicts can be overridden`,
-      );
-    }
-    if (requirePlan(run.plan_id).status === 'done') {
-      throw new QaStatusError('plan_done', 'QA plan is signed off; start a run to reopen it');
-    }
-    const previousVerdict = result.verdict;
-    if (verdict !== previousVerdict) {
-      const original = result.original_verdict ?? result.verdict;
-      const reverting = verdict === original;
-      s.setQaResultOverride.run({
-        id: result.id,
-        verdict,
-        original_verdict: reverting ? null : original,
-        overridden_by: reverting ? null : userId,
-      });
-    }
-    const { passed } = qaRunCoverage(run);
-    const status: QaRunStatus = passed ? 'passed' : 'failed';
-    if (status !== run.status) s.setQaRunFinishedStatus.run(status, runId);
-    return {
-      result: s.listQaResultsByRun.all(runId).find((r) => r.case_id === caseId)!,
-      run: requireRun(runId),
-      runStatusChanged: status !== run.status,
-      previousVerdict,
-    };
-  })();
-}
-
-/**
- * Why the plan cannot be signed off, or null when it can. Requires a manual
- * plan, current
- * approval, a latest run that passed under that approval, and a `pass` on
- * every case's current version.
- */
-export function qaPlanSignOffBlocker(planId: string): string | null {
-  const s = getStmts();
-  const plan = requirePlan(planId);
-  const managed = qaPlanManagedReason(plan.kind);
-  if (managed) return `${managed} It is not signed off`;
-  if (!plan.approved_at) return 'QA plan is not approved';
-  const latest = s.getLatestQaRun.get(planId);
-  if (!latest) return 'QA plan has no runs';
-  if (latest.approval_seq !== plan.approval_seq) {
-    return 'QA plan changed since the latest run; start a new run';
-  }
-  if (latest.status !== 'passed') return `Latest run is ${latest.status}, not passed`;
-  const cases = s.listQaCasesByPlan.all(planId);
-  if (cases.length === 0) return 'QA plan has no cases';
-  const verdicts = new Map(s.listLatestQaVerdictsByPlan.all(planId).map((v) => [v.case_id, v]));
-  const failing = cases.filter((c) => {
-    const v = verdicts.get(c.id);
-    return v?.verdict !== 'pass' || v.case_version !== c.version;
-  });
-  if (failing.length > 0) {
-    return `${failing.length} case(s) without a passing verdict on the current version`;
-  }
-  return null;
-}
-
-/** Human sign-off: in_progress -> done. */
-export function signOffQaPlan(planId: string, userId: string | null): QaPlanRow {
-  return getDb().transaction(() => {
-    const s = getStmts();
-    const plan = requirePlan(planId);
-    const next = nextQaPlanStatus(plan.status, 'signed_off');
-    const blocker = qaPlanSignOffBlocker(planId);
-    if (blocker) throw new QaStatusError('not_all_pass', blocker);
-    s.setQaPlanSignOff.run(userId, planId);
-    s.setQaPlanStatus.run(next, planId);
-    return requirePlan(planId);
   })();
 }

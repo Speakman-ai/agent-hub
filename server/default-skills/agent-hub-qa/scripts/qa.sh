@@ -1,34 +1,23 @@
 #!/usr/bin/env bash
-# qa.sh — QA plan / case / run / result wrapper over
-# /api/projects/$PROJECT_ID/qa/plans. Prints the API's JSON response.
+# qa.sh: report on a QA run, over
+# /api/projects/$PROJECT_ID/qa/plans/<planId>/runs/<runId>. Prints the API's JSON
+# response. The first message of the run names the plan, the run and its cases.
 #
 # Subcommands:
-#   plan list [--status new|in_progress|done]
-#   plan get <planId>
-#   plan update <planId> [--title T] [--goal G] [--target-url U]
-#                        [--epic-id ID|--no-epic] [--card-id ID|--no-card]
-#                        [--auto-rerun on|off] [--max-iterations N]
-#   case add <planId> --title T [--steps S] [--expected E] [--screen desktop|tablet|phone]
-#   case update <planId> <caseId> [--title T] [--steps S] [--expected E]
-#                        [--screen desktop|tablet|phone]
-#   case delete <planId> <caseId>
-#   case reorder <planId> <caseId> [<caseId> ...]   (every case id, new order)
 #   run get <planId> <runId>
-#   run begin <planId> <runId>
-#   run finish <planId> <runId>
+#   run finish <planId> <runId>        (finish early; cases without a result fail the run)
 #   result post <planId> <runId> --case <caseId> --verdict pass|fail|needs_change|blocked
 #                        [--actual A] [--notes N] [--screenshot <artifactId>]...
-#                        [--finding-card <cardId>]
 #                        [--blocked-reason missing_test_data --missing-data D]
 #                        [--blocked-reason login_refused|login_broken --account <accountId>
 #                         [--account <accountId>]... [--all-remaining]]
-#                        (Finalize runs, with --verdict blocked. For login_refused, name
+#                        (with --verdict blocked. For login_refused, name
 #                         every account that could do the case)
 #   login <planId> <runId> --account <accountId> --result signed_in|refused|broken
-#                        [--message M]   (Finalize runs: report each account you try)
-#   env list                    (servers under test + test accounts; passwords masked)
+#                        [--message M]   (report each account you try)
+#   env list                    (test accounts; passwords masked)
 #
-# --steps / --expected / --actual / --notes / --goal / --missing-data / --message accept "@path" to read the
+# --actual / --notes / --missing-data / --message accept "@path" to read the
 # value from a file, or "-" to read it from stdin.
 #
 # Environment: PROJECT_ID (required), AGENT_HUB_URL / API key via ah-api.sh.
@@ -40,7 +29,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/../../agent-hub/scripts/ah-api.sh"
 
 usage() {
-  sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -98,141 +87,8 @@ valid_id() {
   [[ -n "$1" && "$1" != -* && "$1" =~ ^[A-Za-z0-9._:-]+$ ]] || die "invalid $2: '${1}'"
 }
 
-plans_path() {
-  printf '/api/projects/%s/qa/plans' "$PROJECT_ID"
-}
-
-cmd_plan() {
-  local sub="${1:-}"
-  shift || true
-  case "$sub" in
-    list)
-      local status=""
-      while [[ $# -gt 0 ]]; do
-        case "$1" in
-          --status)
-            need_value "$@"
-            status="$2"
-            shift 2
-            ;;
-          *) die "plan list: unknown option $1" ;;
-        esac
-      done
-      local q=""
-      if [[ -n "$status" ]]; then
-        [[ "$status" =~ ^(new|in_progress|done)$ ]] || die "--status must be new, in_progress, or done"
-        q="?status=$status"
-      fi
-      ah_api GET "$(plans_path)$q"
-      ;;
-    get)
-      valid_id "${1:-}" planId
-      ah_api GET "$(plans_path)/$1"
-      ;;
-    update)
-      local plan="${1:-}"
-      valid_id "$plan" planId
-      shift
-      while [[ $# -gt 0 ]]; do
-        case "$1" in
-          --title | --target-url | --epic-id | --card-id | --max-iterations | --auto-rerun | --goal)
-            need_value "$@"
-            ;;
-        esac
-        case "$1" in
-          --title) set_str title "$2" ;;
-          --goal) set_text goal "$2" ;;
-          --target-url) set_str targetUrl "$2" ;;
-          --epic-id) set_str epicId "$2" ;;
-          --card-id) set_str cardId "$2" ;;
-          --no-epic)
-            set_json epicId null
-            shift
-            continue
-            ;;
-          --no-card)
-            set_json cardId null
-            shift
-            continue
-            ;;
-          --auto-rerun)
-            case "$2" in
-              on | true) set_json autoRerun true ;;
-              off | false) set_json autoRerun false ;;
-              *) die "--auto-rerun must be on or off" ;;
-            esac
-            ;;
-          --max-iterations)
-            [[ "$2" =~ ^[0-9]+$ ]] || die "--max-iterations must be an integer"
-            set_json maxIterations "$2"
-            ;;
-          *) die "plan update: unknown option $1" ;;
-        esac
-        shift 2
-      done
-      [[ $N -gt 0 ]] || die "plan update: nothing to change"
-      ah_api PATCH "$(plans_path)/$plan" -d "$(body)"
-      ;;
-    *) die "unknown plan subcommand '${sub}' (list, get, update)" ;;
-  esac
-}
-
-# Parses --title/--steps/--expected/--screen into the body builder.
-case_fields() {
-  while [[ $# -gt 0 ]]; do
-    need_value "$@"
-    case "$1" in
-      --title) set_str title "$2" ;;
-      --steps) set_text steps "$2" ;;
-      --expected) set_text expected "$2" ;;
-      --screen)
-        [[ "$2" =~ ^(desktop|tablet|phone)$ ]] || die "--screen must be desktop, tablet, or phone"
-        set_str screenSize "$2"
-        ;;
-      *) die "case: unknown option $1" ;;
-    esac
-    shift 2
-  done
-}
-
-cmd_case() {
-  local sub="${1:-}"
-  shift || true
-  case "$sub" in
-    add)
-      local plan="${1:-}"
-      valid_id "$plan" planId
-      shift
-      case_fields "$@"
-      [[ "$JQ_FILTER" == *".title ="* ]] || die "case add: --title is required"
-      ah_api POST "$(plans_path)/$plan/cases" -d "$(body)"
-      ;;
-    update)
-      local plan="${1:-}" case_id="${2:-}"
-      valid_id "$plan" planId
-      valid_id "$case_id" caseId
-      shift 2
-      case_fields "$@"
-      [[ $N -gt 0 ]] || die "case update: nothing to change"
-      ah_api PATCH "$(plans_path)/$plan/cases/$case_id" -d "$(body)"
-      ;;
-    delete)
-      valid_id "${1:-}" planId
-      valid_id "${2:-}" caseId
-      ah_api DELETE "$(plans_path)/$1/cases/$2"
-      ;;
-    reorder)
-      local plan="${1:-}"
-      valid_id "$plan" planId
-      shift
-      [[ $# -gt 0 ]] || die "case reorder: pass every case id in the new order"
-      local id
-      for id in "$@"; do valid_id "$id" caseId; done
-      set_json orderedIds "$(printf '%s\n' "$@" | jq -R . | jq -cs .)"
-      ah_api POST "$(plans_path)/$plan/cases/reorder" -d "$(body)"
-      ;;
-    *) die "unknown case subcommand '${sub}' (add, update, delete, reorder)" ;;
-  esac
+run_path() {
+  printf '/api/projects/%s/qa/plans/%s/runs/%s' "$PROJECT_ID" "$1" "$2"
 }
 
 cmd_run() {
@@ -241,12 +97,12 @@ cmd_run() {
   valid_id "${1:-}" planId
   valid_id "${2:-}" runId
   local base
-  base="$(plans_path)/$1/runs/$2"
+  base="$(run_path "$1" "$2")"
   case "$sub" in
     get) ah_api GET "$base" ;;
-    begin) ah_api POST "$base/begin" ;;
+    begin) die "'run begin' was removed: a run is already running when its first message arrives" ;;
     finish) ah_api POST "$base/finish" ;;
-    *) die "unknown run subcommand '${sub}' (get, begin, finish)" ;;
+    *) die "unknown run subcommand '${sub}' (get, finish)" ;;
   esac
 }
 
@@ -286,10 +142,6 @@ cmd_result() {
           shots+=("$s")
         done
         ;;
-      --finding-card)
-        valid_id "$2" findingCardId
-        set_str findingCardId "$2"
-        ;;
       *) die "result post: unknown option $1" ;;
     esac
     shift 2
@@ -326,7 +178,7 @@ cmd_result() {
   if [[ ${#shots[@]} -gt 0 ]]; then
     set_json screenshotArtifactIds "$(printf '%s\n' ${shots[@]+"${shots[@]}"} | jq -R . | jq -cs .)"
   fi
-  ah_api POST "$(plans_path)/$plan/runs/$run/results" -d "$(body)"
+  ah_api POST "$(run_path "$plan" "$run")/results" -d "$(body)"
 }
 
 cmd_login() {
@@ -350,7 +202,7 @@ cmd_login() {
     die "--result must be signed_in, refused, or broken"
   set_str accountId "$account"
   set_str result "$result"
-  ah_api POST "$(plans_path)/$plan/runs/$run/sign-ins" -d "$(body)"
+  ah_api POST "$(run_path "$plan" "$run")/sign-ins" -d "$(body)"
 }
 
 group="${1:-help}"
@@ -360,8 +212,9 @@ if [[ "$group" != help && "$group" != -h && "$group" != --help ]]; then
   [[ -n "${PROJECT_ID:-}" ]] || die "PROJECT_ID must be set"
 fi
 case "$group" in
-  plan) cmd_plan "$@" ;;
-  case) cmd_case "$@" ;;
+  plan | case)
+    die "'qa.sh $group' was removed. Agent Hub writes the cases for each change Finalize tests, and the first message of a run lists them. Use 'run', 'result' and 'login' to report on that run."
+    ;;
   run) cmd_run "$@" ;;
   result) cmd_result "$@" ;;
   login) cmd_login "$@" ;;

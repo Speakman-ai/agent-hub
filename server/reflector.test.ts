@@ -39,7 +39,6 @@ import {
   reflectOnTrigger,
   reflectorTriggerForRun,
   requestReflectionForFinalizeRun,
-  requestReflectionForQaFindings,
   screenReflectorProposal,
   stripAgentHubAccess,
   type ReflectorTrigger,
@@ -370,7 +369,9 @@ describe('reflector', () => {
       mocks.runOneShotPrompt.mockResolvedValue(
         memoryReply({ op: 'add', text: 'See https://example.com for the deploy steps.' }),
       );
-      expect((await reflectOnTrigger(trigger({ kind: 'qa_finding' }))).outcome).toBe('rejected');
+      expect((await reflectOnTrigger(trigger({ kind: 'repeated_review_finding' }))).outcome).toBe(
+        'rejected',
+      );
       expect(readMemoryProposals(tmp)).toHaveLength(0);
     });
 
@@ -452,27 +453,6 @@ describe('reflector', () => {
       reviewerIsPerson: true,
     });
     expect(byPerson.ok).toBe(true);
-  });
-
-  it('a QA finding card on the session work starts a reflector run in the background', async () => {
-    requestReflectionForQaFindings({
-      projectId: PROJECT_ID,
-      qaRunId: 'qa-run-1',
-      workSessionId: null,
-      findings: ['- QA: login'],
-    });
-    requestReflectionForQaFindings({
-      projectId: PROJECT_ID,
-      qaRunId: 'qa-run-1',
-      workSessionId: SESSION_ID,
-      findings: ['- QA: login'],
-    });
-    expect(mocks.runOneShotPrompt).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(pending()).toHaveLength(1));
-    expect(pending()[0]!.evidence).toMatchObject({
-      triggerKind: 'qa_finding',
-      triggerRef: 'qa-run-1',
-    });
   });
 
   it('a Finalize trigger check returns at once and a failure does not throw', () => {

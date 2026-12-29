@@ -25,11 +25,7 @@ import { resolveRunnerBackendKind } from './finalize/runner-backend.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { getProjectMode, projectWorksInPlace } from './project-mode.js';
 import { isOnBranch } from './qa-readiness.js';
-import {
-  reconcileSessionMerge,
-  sessionMergedAt,
-  type QaSessionRunDeps,
-} from './qa-session-runs.js';
+import { reconcileSessionMerge, sessionMergedAt, type SessionMergeDeps } from './session-merge.js';
 import {
   endQaSetupOffer,
   readQaSetupOfferRow,
@@ -45,8 +41,7 @@ import type { Project, RouteDeps, SessionRow } from './types.js';
 import { finalizeQaMode } from '../shared/utils/finalizeQa.js';
 import type { QaSetupOffer } from '../shared/utils/qaSetup.js';
 
-type MergeDeps = Pick<RouteDeps, 'broadcast'> &
-  Pick<QaSessionRunDeps, 'config' | 'resolveGithubToken' | 'githubFetch'>;
+type MergeDeps = Pick<RouteDeps, 'broadcast'> & SessionMergeDeps;
 
 /**
  * Whether Finalize runs for the project and can start an environment. A desktop

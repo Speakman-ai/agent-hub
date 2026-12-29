@@ -29,7 +29,7 @@ import { hostedBarePathForProject } from './git-host/repo-store.js';
 import { runOneShotPromptWithFailover, formatFailoverSummary } from './one-shot-failover.js';
 import { ALL_SUPPORTED_ENGINES, type SupportedEngine } from './engine-availability.js';
 import type { EnrichedAgent, Project, BackgroundCustomAgentConfig } from './types.js';
-import { runHubJob, scheduleHubJob } from './hub-jobs.js';
+import { hubJobMayRun, runHubJob, scheduleHubJob } from './hub-jobs.js';
 import { isolateCheckoutHome } from './child-env.js';
 
 const db = _db!;
@@ -225,6 +225,7 @@ export function ensureScheduledJobQueue(): void {
     initScheduledJobQueue({
       db,
       concurrency: config.scheduledJobsConcurrency,
+      mayWork: () => hubJobMayRun('scheduled-job-queue'),
       heartbeatHandler: async (job) => {
         console.warn(
           `[Scheduler] Skipping leftover heartbeat job for agent ${job.payload.agentId}`,

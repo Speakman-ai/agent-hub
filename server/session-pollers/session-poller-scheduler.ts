@@ -27,6 +27,7 @@ import {
   type MessageWithMetadataLike,
   type UserInputKind,
 } from '../../shared/utils/userInputRequest.js';
+import { hubJobInterval } from '../hub-jobs.js';
 import type { SessionPollerStore } from './session-poller-store.js';
 
 export const SESSION_POLLER_TICK_MS = 30_000;
@@ -316,7 +317,7 @@ export class SessionPollerScheduler {
 
   start(intervalMs: number = SESSION_POLLER_TICK_MS): void {
     if (this.timer) return;
-    this.timer = setInterval(() => this.tick(), intervalMs);
+    this.timer = hubJobInterval('session-pollers', () => this.tick(), intervalMs);
     this.timer.unref?.();
   }
 

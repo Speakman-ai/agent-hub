@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import type { RouteDeps, SessionRow } from '../types.js';
+import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { userOwnsSession } from '../session-ownership.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
@@ -113,6 +114,10 @@ registerPath({
       description: 'Invalid body, or the session is itself a SideBar.',
       content: jsonContent(SidebarErrorResponse),
     },
+    403: {
+      description: 'The session belongs to the QA agent, which cannot be chatted with.',
+      content: jsonContent(SidebarErrorResponse),
+    },
     404: { description: 'Session not found.', content: jsonContent(SidebarErrorResponse) },
   },
 });
@@ -173,6 +178,7 @@ export default function createSessionSidebarRoutes(deps: RouteDeps): Router {
       }
       const found = findAgent(parent.agent_id);
       if (!found) return res.status(404).json({ error: 'Agent not found' });
+      if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
 
       const { session, closedIds, forked } = openSidebar({
         stmts,

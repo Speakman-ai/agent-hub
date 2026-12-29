@@ -37,7 +37,7 @@
  * Left out on purpose: worktrees and git state; artifacts, wiki files and
  * other bytes kept in S3 or on disk; credentials and secrets of any kind
  * (skill credentials, credential requests, API keys); preview, Finalize and
- * review history; card templates, notes, support tickets and QA plans;
+ * review history; card templates, notes, support tickets and what QA tested;
  * runtime state (epic manager queues, background shells, message queue,
  * session progress, checkpoints, context usage).
  */

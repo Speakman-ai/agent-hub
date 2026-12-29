@@ -13,7 +13,7 @@ import { loadStoredDeployConfig } from '../deploy/deploy-settings-lazy.js';
 import type { PreviewConfigProbe } from '../preview/pr-environment-config.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { projectSecretsFingerprint } from '../preview/preview-secrets-store.js';
-import { findProjectQaAgent } from '../qa-authoring.js';
+import { findProjectQaAgent } from '../qa-agent-prompt.js';
 import { qaAccountsFingerprint } from '../qa-environments.js';
 import type { Project } from '../types.js';
 import {
@@ -154,7 +154,7 @@ export async function qaSetupFingerprint(
     config,
     files,
     projectSecretsFingerprint(project.id, secretNames(project, reading)),
-    qaAccountsFingerprint(project.id, 'finalize'),
+    qaAccountsFingerprint(project.id),
     hasProductionLikeData(project),
   ]);
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');

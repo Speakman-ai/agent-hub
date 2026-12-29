@@ -49,7 +49,7 @@ export const HUB_JOBS = {
   'push-ci-rerun': job('own-records', 'starts check runs'),
   'merge-recovery': job('own-records', 'finishes merges in hosted repositories'),
   'qa-draft-recovery': job('safe', 'database only'),
-  'qa-recovery': job('own-records', 'starts QA turns and reruns'),
+  'qa-recovery': job('own-records', 'starts readiness checks, turns Finalize QA on'),
   // Timers
   'pr-environment-runtime': job('own-records', 'containers of PR environments'),
   'pr-environment-catch-up': job('own-records', 'reads GitHub, starts and stops environments'),
@@ -148,9 +148,22 @@ function allowed(name: HubJobName, role?: HubRole): boolean {
   return !refusal;
 }
 
-/** Run a boot step, or start a module that keeps its own timer. */
+/** Whether a job may work now. Ask again each time: the organizations can change. */
+export const hubJobMayRun = (name: HubJobName): boolean => allowed(name);
+
+/**
+ * Run a boot step, or start a module that keeps its own timer. The timer has to
+ * come from `hubJobInterval`, because this asks only once.
+ */
 export function runHubJob<T>(name: HubJobName, start: () => T, role?: HubRole): T | undefined {
   return allowed(name, role) ? start() : undefined;
+}
+
+/** `setInterval` for a Hub job. Whether the data is a copy is asked at every tick. */
+export function hubJobInterval(name: HubJobName, tick: () => void, ms: number): NodeJS.Timeout {
+  return setInterval(() => {
+    if (hubJobMayRun(name)) tick();
+  }, ms);
 }
 
 type ScheduleArgs = Parameters<typeof cron.schedule>;

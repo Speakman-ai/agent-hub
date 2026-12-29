@@ -96,7 +96,7 @@ function qaRun(status: string, results: Array<'login' | 'pass'>): string {
     const caseId = randomUUID();
     s.insertQaCase.run(caseId, planId, i, `Case ${i}`, '', '');
     const verdict = r === 'pass' ? 'pass' : 'blocked';
-    s.upsertQaResult.run(randomUUID(), runId, caseId, verdict, '', '', '[]', null, null);
+    s.upsertQaResult.run(randomUUID(), runId, caseId, verdict, '', '', '[]', null);
     if (r === 'login') {
       getDb().prepare(`UPDATE qa_results SET login_block = '{}' WHERE case_id = ?`).run(caseId);
     }

@@ -1,91 +1,43 @@
 /**
- * QA Validation DDL (primary DB, beside the kanban tables the plans link to).
+ * QA DDL (primary DB).
  *
- * qa_plans: one validation plan per target. `status` is stored for cheap list
- * filtering but is written only through `qa-status.ts`:
- *   new          draft or approved, never run
- *   in_progress  any run started (also a reopened Done plan)
- *   done         latest run all-pass AND a human signed off
- * `approved_at` NULL means draft. `approval_seq` increments on every approval;
- * each run copies it, so a run from before a re-approval cannot back a sign-off.
- * `approved_by_server` is 1 when the server gave the current approval; such a
- * plan can still name the user it acted for in `approved_by`.
- * `auto_rerun_trigger` picks what the auto-rerun waits on once every fix is
- * Done: `deployment` waits for a successful deploy to `deploy_environment`;
- * `merge` waits for a pull request merged into `auto_rerun_branch`, then
- * `auto_rerun_delay_minutes` more; `fixes_merged` reruns
- * `auto_rerun_delay_minutes` after the last finding card reached Done (a card
- * reaches Done when its session, ticket, or epic work merges). A deployment or
- * merge trigger with no environment or branch set sends an inbox notice
- * instead of rerunning.
+ * qa_plans: what is tested for one unmerged change (`finalize`, see
+ * finalize/qa-plan-source.ts) or one readiness check (`readiness`). The server
+ * makes and approves them. `status` is `new` until the first run and then
+ * `in_progress`; it is written only through `qa-status.ts`. Rows of kind
+ * `manual` and `release_sweep` are only stored: they come from QA against
+ * deployed servers, and the status `done` is theirs.
  *
- * `kind` is `manual` for plans people write and approve, `finalize` for
- * plans that check one unmerged change (see finalize/qa-plan-source.ts), and
- * `readiness` for a QA readiness check. Those are approved by the server, hidden
- * from the plan list, and refuse human edits, approval, and sign-off.
- * `finalize` plans have an empty `target_url`: they only run against the
- * environment a Finalize run boots. `release_sweep` only appears on rows kept
- * from an earlier version.
- *
- * qa_cases: the ordered case list. `version` bumps when an approved case is
- * edited, which also clears plan approval. `feature_id` is the feature-map
- * entry the case checks; NULL on cases people wrote. `covers` names
- * the acceptance criterion or changed behavior a drafted Finalize case proves.
- * `screen_size` is the screen the host gives the browser for the case, one of
- * QA_SCREEN_SIZES; read it with `qaScreenSizeOf`.
+ * qa_cases: the ordered case list, fixed once the plan is approved. `covers` names
+ * the acceptance criterion or changed behavior a drafted case proves, and
+ * `feature_id` the feature-map entry it is about. `screen_size` is the screen the
+ * host gives the browser for the case, one of QA_SCREEN_SIZES; read it with
+ * `qaScreenSizeOf`.
  *
  * qa_runs: one row per execution. `iteration` is 1-based and unique per plan.
  * `case_ids` is the JSON array of case ids in scope, in the order they are
- * tested, fixed when the run is queued; NULL on rows from before scope was recorded. `preview_session_id`
- * is the session whose preview the run drives when the target is a Hub
- * session preview (or a loopback port one serves). `finalize_environment_id`
- * and `head_sha` are set together when the run drives a Finalize QA environment
- * (`finalize_qa_environments`, not `qa_environments`) and name it and the
- * commit it was booted at. One round of Finalize QA is a `full` run and, when
- * cases failed, a `failed_only` run in the same environment: the second attempt
- * at them. `auto_rerun_state` records
- * what the auto-rerun trigger already did about this run (see qa-auto-rerun.ts)
- * so each notice or rerun happens once.
+ * tested, fixed when the run is queued; NULL on rows from before scope was
+ * recorded. `finalize_environment_id` and `head_sha` name the environment the run
+ * drives (`finalize_qa_environments`, not `qa_environments`) and the commit it was
+ * booted at; NULL only on stored runs of plans people wrote. One round of Finalize
+ * QA is a `full` run and, when cases failed, a `failed_only` run in the same
+ * environment: the second attempt at them.
  *
- * qa_results: one verdict per (run, case). `case_version` is the case version
- * that was tested, so a verdict stops counting once the case is edited.
- * `screenshot_artifact_ids` is a JSON
- * array of artifact ids. `finding_card_id` is the kanban card filed for a
- * failing verdict. A person can override the verdict of a finished run:
- * `original_verdict` keeps what the agent recorded and `overridden_by` /
- * `overridden_at` say who changed it; all three are NULL when not overridden.
- * `missing_data` is set when a Finalize case is `blocked` only because records it
- * needs do not exist, and says which. NULL for every other result.
+ * qa_results: one verdict per (run, case). `screenshot_artifact_ids` is a JSON
+ * array of artifact ids.
+ * `missing_data` is set when a case is `blocked` only because records it needs do
+ * not exist, and says which. NULL for every other result.
  * `login_block` is set when it is `blocked` because no test account could sign in:
  * JSON {reason, accountId, account, detail}. Read it with `qaLoginBlock`.
  * `evidence` is what the browser recorded while the case ran, captured by the
  * server (qa-case-evidence.ts); NULL when nothing was recorded.
  *
- * qa_environments: project-level servers QA tests against (base URL plus
- * free-form notes about the server) and the test accounts for each. `accounts`
- * is a JSON array of { id, label, username, password_enc, notes }; passwords
- * are AES-GCM blobs from secret-crypto.ts and never leave the server except
- * through the `{{qa-password:<accountId>}}` substitution in QA sessions.
- *
- * `purpose` is `deployed` for those servers. A project may have one `finalize`
- * entry instead describing the disposable environments Finalize QA boots: no
- * base URL (each environment has its own address) and never the default. Its
- * accounts are only for runs against those environments, and theirs only for
- * every other run.
- *
- * `is_default` marks the one environment a session's "Run QA Tests" targets;
- * the store keeps at most one per project.
- *
- * qa_project_settings: per-project QA options. `auto_qa_delay_minutes` is how
- * long a session-requested QA run waits after the session's work merged, so
- * the deploy carrying it can reach the default environment first.
- *
- * qa_session_requests: one "Run QA Tests" request per session (see
- * qa-session-runs.ts). `armed` waits for the session to merge; `authoring`
- * has a plan whose cases the QA agent is drafting from the session's context;
- * `waiting` is approved and waits for `due_at` (epoch ms); `launching` is
- * persisted before the run is launched so a restart can reconcile it;
- * `started` launched `run_id`; `failed` holds `error`.
+ * qa_environments: with purpose `finalize`, the test accounts for the disposable
+ * environments, at most one row per project. `accounts` is a JSON array of
+ * { id, label, username, password_enc, notes, main }; passwords are AES-GCM blobs
+ * from secret-crypto.ts and never leave the server except through the
+ * `{{qa-password:<accountId>}}` substitution in QA runs. Rows with purpose
+ * `deployed` are only stored.
  *
  * finalize_qa_plans: what Finalize QA tests for one run family (a run and its
  * infra retries, keyed by the first run's id), so every fix round and retry
@@ -95,22 +47,29 @@
  * answer only holds for the diff it was given for. `drafting_session_id` has no
  * foreign key, because the purge deletes that session and the record stays.
  *
- * qa_release_sweep_settings, qa_release_sweep_targets, qa_release_sweeps:
- * unused; nothing reads or writes them.
+ * Nothing uses these any more (`insertQaPlan` still fills some with constants);
+ * they hold what QA against deployed servers stored:
+ *   - qa_project_settings, qa_session_requests, qa_release_sweep_settings,
+ *     qa_release_sweep_targets, qa_release_sweeps
+ *   - qa_plans: target_url, epic_id, deploy_environment, approved_by,
+ *     signed_off_at, signed_off_by, auto_rerun, auto_fix, max_iterations,
+ *     auto_rerun_trigger, auto_rerun_branch, auto_rerun_delay_minutes,
+ *     authoring_session_id
+ *   - qa_runs: preview_session_id, auto_rerun_state
+ *   - qa_results: finding_card_id, original_verdict, overridden_by, overridden_at
+ *   - qa_environments: base_url, is_default
+ *   - finalize_qa_plans: copied_from_plan_id
  *
  * Kanban / session links are ON DELETE SET NULL: deleting a card or session
  * must not erase QA history. Timestamps use `datetime('now')` like the kanban
- * tables so deploy/merge comparisons stay in one format.
+ * tables.
  */
-import { QA_PLAN_KINDS } from '../shared/utils/qaPlanKind.js';
 
-export { QA_PLAN_KINDS };
-export type { QaPlanKind } from '../shared/utils/qaPlanKind.js';
-export const QA_PLAN_STATUSES = ['new', 'in_progress', 'done'] as const;
+export const QA_PLAN_KINDS = ['manual', 'release_sweep', 'finalize', 'readiness'] as const;
+export type QaPlanKind = (typeof QA_PLAN_KINDS)[number];
+const QA_PLAN_STATUSES = ['new', 'in_progress', 'done'] as const;
 export const QA_ENVIRONMENT_PURPOSES = ['deployed', 'finalize'] as const;
-export type QaEnvironmentPurpose = (typeof QA_ENVIRONMENT_PURPOSES)[number];
-export const QA_RELEASE_SWEEP_STATUSES = ['running', 'finished', 'cancelled', 'failed'] as const;
-export type QaReleaseSweepStatus = (typeof QA_RELEASE_SWEEP_STATUSES)[number];
+const QA_RELEASE_SWEEP_STATUSES = ['running', 'finished', 'cancelled', 'failed'] as const;
 export const QA_RUN_SCOPES = ['full', 'failed_only'] as const;
 export const QA_RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'cancelled'] as const;
 export const QA_VERDICTS = ['pass', 'fail', 'needs_change', 'blocked'] as const;
@@ -125,13 +84,8 @@ export type QaSignInResult = (typeof QA_SIGN_IN_RESULTS)[number];
 /** Limit of the description of what is missing. */
 export const QA_MISSING_DATA_MAX = 2000;
 export const QA_AUTO_RERUN_TRIGGERS = ['deployment', 'merge', 'fixes_merged'] as const;
-export type QaAutoRerunTrigger = (typeof QA_AUTO_RERUN_TRIGGERS)[number];
-/** Merge / fixes-merged delay bounds in minutes; 0 means rerun as soon as the trigger fires. */
-export const QA_AUTO_RERUN_DELAY_MIN = 5;
-export const QA_AUTO_RERUN_DELAY_MAX = 60;
-/** Bounds of the project's default delay for session-requested QA, in minutes. */
-export const QA_SESSION_DELAY_MAX = 240;
-export const QA_SESSION_REQUEST_STATUSES = [
+const QA_SESSION_DELAY_MAX = 240;
+const QA_SESSION_REQUEST_STATUSES = [
   'armed',
   'authoring',
   'waiting',
@@ -139,19 +93,17 @@ export const QA_SESSION_REQUEST_STATUSES = [
   'started',
   'failed',
 ] as const;
-export type QaSessionRequestStatus = (typeof QA_SESSION_REQUEST_STATUSES)[number];
 export const FINALIZE_QA_PLAN_STATUSES = ['drafting', 'plan', 'nothing_to_test', 'failed'] as const;
 export type FinalizeQaPlanStatus = (typeof FINALIZE_QA_PLAN_STATUSES)[number];
-/** Who decided: a copied card plan, the drafting agent, or the docs-and-tests rule. */
-export const FINALIZE_QA_PLAN_SOURCES = ['card_plan', 'agent', 'rule'] as const;
+/** Who decided: the drafting agent, the docs-and-tests rule, or (only stored) a copied card plan. */
+const FINALIZE_QA_PLAN_SOURCES = ['card_plan', 'agent', 'rule'] as const;
 export type FinalizeQaPlanSource = (typeof FINALIZE_QA_PLAN_SOURCES)[number];
 
-/** Release sweep bounds. A sweep checks at most `feature_cap` features and stops at `token_budget`. */
-export const QA_RELEASE_SWEEP_DEFAULT_FEATURE_CAP = 20;
-export const QA_RELEASE_SWEEP_MAX_FEATURE_CAP = 200;
-export const QA_RELEASE_SWEEP_DEFAULT_TOKEN_BUDGET = 3_000_000;
-export const QA_RELEASE_SWEEP_MIN_TOKEN_BUDGET = 50_000;
-export const QA_RELEASE_SWEEP_MAX_TOKEN_BUDGET = 100_000_000;
+const QA_RELEASE_SWEEP_DEFAULT_FEATURE_CAP = 20;
+const QA_RELEASE_SWEEP_MAX_FEATURE_CAP = 200;
+const QA_RELEASE_SWEEP_DEFAULT_TOKEN_BUDGET = 3_000_000;
+const QA_RELEASE_SWEEP_MIN_TOKEN_BUDGET = 50_000;
+const QA_RELEASE_SWEEP_MAX_TOKEN_BUDGET = 100_000_000;
 
 /** Columns added to qa_results after it first shipped, for the db.ts migration. */
 export const QA_RESULT_ADDED_COLUMNS = [

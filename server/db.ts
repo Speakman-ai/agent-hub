@@ -5530,8 +5530,7 @@ function initDb(dataDir: string): void {
       `SELECT * FROM verification_evidence WHERE session_id = ?
        ORDER BY created_at DESC, rowid DESC`,
     ),
-    // QA Validation. Status / approval / sign-off writers are called only by
-    // qa-status.ts so plan transitions stay in one place.
+    // QA. Status and approval writers are called only by qa-status.ts.
     insertQaPlan: db.prepare(
       `INSERT INTO qa_plans
          (id, project_id, title, goal, target_url, epic_id, card_id, deploy_environment,
@@ -5539,28 +5538,6 @@ function initDb(dataDir: string): void {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
     getQaPlan: db.prepare('SELECT * FROM qa_plans WHERE id = ?'),
-    listQaPlansByProject: db.prepare(
-      `SELECT * FROM qa_plans WHERE project_id = ? AND kind = 'manual'
-        ORDER BY created_at DESC, id DESC`,
-    ),
-    listQaPlansByProjectStatus: db.prepare(
-      `SELECT * FROM qa_plans WHERE project_id = ? AND status = ? AND kind = 'manual'
-        ORDER BY created_at DESC, id DESC`,
-    ),
-    listQaPlansByEpic: db.prepare(
-      `SELECT * FROM qa_plans WHERE epic_id = ? AND kind = 'manual' ORDER BY created_at DESC, id DESC`,
-    ),
-    listQaPlansByCard: db.prepare(
-      `SELECT * FROM qa_plans WHERE card_id = ? AND kind = 'manual' ORDER BY created_at DESC, id DESC`,
-    ),
-    updateQaPlan: db.prepare(
-      `UPDATE qa_plans SET title = @title, goal = @goal, target_url = @target_url,
-         epic_id = @epic_id, card_id = @card_id, deploy_environment = @deploy_environment,
-         auto_rerun = @auto_rerun, auto_fix = @auto_fix, max_iterations = @max_iterations,
-         auto_rerun_trigger = @auto_rerun_trigger, auto_rerun_branch = @auto_rerun_branch,
-         auto_rerun_delay_minutes = @auto_rerun_delay_minutes, updated_at = datetime('now')
-       WHERE id = @id`,
-    ),
     deleteQaPlan: db.prepare('DELETE FROM qa_plans WHERE id = ?'),
     deleteQaPlansByProject: db.prepare('DELETE FROM qa_plans WHERE project_id = ?'),
     deleteQaEnvironmentsByProject: db.prepare('DELETE FROM qa_environments WHERE project_id = ?'),
@@ -5577,21 +5554,9 @@ function initDb(dataDir: string): void {
       "UPDATE qa_plans SET status = ?, updated_at = datetime('now') WHERE id = ?",
     ),
     setQaPlanApproval: db.prepare(
-      `UPDATE qa_plans SET approved_at = datetime('now'), approved_by = ?, approved_by_server = ?,
+      `UPDATE qa_plans SET approved_at = datetime('now'), approved_by_server = 1,
          approval_seq = approval_seq + 1, updated_at = datetime('now')
        WHERE id = ?`,
-    ),
-    clearQaPlanApproval: db.prepare(
-      "UPDATE qa_plans SET approved_at = NULL, approved_by = NULL, updated_at = datetime('now') WHERE id = ?",
-    ),
-    setQaPlanSignOff: db.prepare(
-      "UPDATE qa_plans SET signed_off_at = datetime('now'), signed_off_by = ?, updated_at = datetime('now') WHERE id = ?",
-    ),
-    setQaPlanAuthoringSession: db.prepare(
-      "UPDATE qa_plans SET authoring_session_id = ?, updated_at = datetime('now') WHERE id = ?",
-    ),
-    clearQaPlanSignOff: db.prepare(
-      "UPDATE qa_plans SET signed_off_at = NULL, signed_off_by = NULL, updated_at = datetime('now') WHERE id = ?",
     ),
     insertQaCase: db.prepare(
       `INSERT INTO qa_cases (id, plan_id, position, title, steps, expected)
@@ -5605,13 +5570,6 @@ function initDb(dataDir: string): void {
     countQaCasesByPlan: db.prepare('SELECT COUNT(*) AS n FROM qa_cases WHERE plan_id = ?'),
     getNextQaCasePosition: db.prepare(
       'SELECT COALESCE(MAX(position), -1) + 1 AS next FROM qa_cases WHERE plan_id = ?',
-    ),
-    deleteQaCase: db.prepare('DELETE FROM qa_cases WHERE id = ?'),
-    setQaCasePosition: db.prepare('UPDATE qa_cases SET position = ? WHERE id = ?'),
-    updateQaCase: db.prepare(
-      `UPDATE qa_cases SET title = ?, steps = ?, expected = ?, screen_size = ?, version = version + 1,
-         updated_at = datetime('now')
-       WHERE id = ?`,
     ),
     insertQaRun: db.prepare(
       `INSERT INTO qa_runs (id, plan_id, iteration, scope, approval_seq, started_by, case_ids)
@@ -5635,27 +5593,20 @@ function initDb(dataDir: string): void {
        WHERE id = @id`,
     ),
     setQaRunSession: db.prepare('UPDATE qa_runs SET session_id = ? WHERE id = ?'),
-    setQaRunPreviewSession: db.prepare('UPDATE qa_runs SET preview_session_id = ? WHERE id = ?'),
     setQaRunFinalizeEnvironment: db.prepare(
       'UPDATE qa_runs SET finalize_environment_id = ?, head_sha = ? WHERE id = ?',
     ),
     getQaRunBySession: db.prepare(
       'SELECT * FROM qa_runs WHERE session_id = ? ORDER BY iteration DESC LIMIT 1',
     ),
-    // The preview a QA run session drives, for the chat path's preview tool.
-    getQaRunPreviewSessionBySession: db.prepare(
-      `SELECT preview_session_id FROM qa_runs
-        WHERE session_id = ? AND preview_session_id IS NOT NULL
-        ORDER BY iteration DESC LIMIT 1`,
-    ),
     upsertQaResult: db.prepare(
       // case_version is read from the case at write time. LEFT JOIN keeps a
       // missing case an FK error rather than a silent no-op; `WHERE true` is
       // required by SQLite's upsert-from-SELECT grammar.
       `INSERT INTO qa_results
-         (id, run_id, case_id, verdict, actual, notes, screenshot_artifact_ids, finding_card_id,
+         (id, run_id, case_id, verdict, actual, notes, screenshot_artifact_ids,
           missing_data, case_version)
-       SELECT v.*, c.version FROM (SELECT ?, ?, ? AS case_id, ?, ?, ?, ?, ?, ?) v
+       SELECT v.*, c.version FROM (SELECT ?, ?, ? AS case_id, ?, ?, ?, ?, ?) v
          LEFT JOIN qa_cases c ON c.id = v.case_id
         WHERE true
        ON CONFLICT (run_id, case_id) DO UPDATE SET
@@ -5664,21 +5615,8 @@ function initDb(dataDir: string): void {
          actual = excluded.actual,
          notes = excluded.notes,
          screenshot_artifact_ids = excluded.screenshot_artifact_ids,
-         finding_card_id = COALESCE(excluded.finding_card_id, qa_results.finding_card_id),
          missing_data = excluded.missing_data,
          updated_at = datetime('now')`,
-    ),
-    setQaResultOverride: db.prepare(
-      `UPDATE qa_results SET verdict = @verdict, original_verdict = @original_verdict,
-         overridden_by = @overridden_by,
-         overridden_at = CASE WHEN @original_verdict IS NULL THEN NULL ELSE datetime('now') END,
-         updated_at = datetime('now')
-       WHERE id = @id`,
-    ),
-    // Status only: an override re-derives passed / failed but the run still
-    // finished when the agent finished it.
-    setQaRunFinishedStatus: db.prepare(
-      `UPDATE qa_runs SET status = ? WHERE id = ? AND status IN ('passed', 'failed')`,
     ),
     listQaResultsByRun: db.prepare(
       'SELECT * FROM qa_results WHERE run_id = ? ORDER BY created_at, id',

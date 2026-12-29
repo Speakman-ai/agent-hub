@@ -128,7 +128,7 @@ function plan(kind = 'finalize', familyRunId?: string) {
   const id = randomUUID();
   getStmts().insertQaPlan.run(id, PROJECT, 'Finalize QA: P', '', '', null, null, null, 0, 9, null);
   const cases = ['One', 'Two'].map((title) => addQaCase(id, { title, steps: 's', expected: 'e' }));
-  approveQaPlan(id, 'u');
+  approveQaPlan(id);
   getDb().prepare('UPDATE qa_plans SET kind = ? WHERE id = ?').run(kind, id);
   if (familyRunId) {
     getDb()

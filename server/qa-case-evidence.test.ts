@@ -21,7 +21,7 @@ import { createQaEnvironmentStore } from './finalize/qa-environment-store.js';
 import { parseQaCaseEvidence } from './qa-case-evidence.js';
 import { createQaEnvironment } from './qa-environments.js';
 import { addQaCase, approveQaPlan, markQaRunRunning, startQaRun } from './qa-status.js';
-import createQaRoutes from './routes/qa.js';
+import createQaRunRoutes from './routes/qa-runs.js';
 import { __setSecretCryptoKeyFilePathForTests } from './secret-crypto.js';
 import type { Project, QaVerdict, RouteDeps } from './types.js';
 
@@ -54,7 +54,7 @@ beforeAll(() => {
   const app = express();
   app.use(express.json());
   app.use(
-    createQaRoutes({
+    createQaRunRoutes({
       stmts: getStmts(),
       findProject: () => project,
       broadcast: vi.fn(),
@@ -93,7 +93,7 @@ beforeEach(async () => {
   planId = 'plan-1';
   s.insertQaPlan.run(planId, 'proj', 'Plan', '', '', null, null, null, 0, 5, null);
   cases = ['One', 'Two', 'Three'].map((title) => addQaCase(planId, { title }).id);
-  approveQaPlan(planId, 'u');
+  approveQaPlan(planId);
   runId = startQaRun(planId).run.id;
   s.createSession.run('qa-sess', 'proj-qa', 'QA', 'claude-code', 'sonnet', 0, 0, 1);
   s.setQaRunSession.run('qa-sess', runId);

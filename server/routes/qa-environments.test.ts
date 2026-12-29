@@ -4,7 +4,7 @@ import path from 'path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb, getStmts, initDb } from '../db.js';
+import { getDb, initDb } from '../db.js';
 import { __setSecretCryptoKeyFilePathForTests, MASK } from '../secret-crypto.js';
 import type { Project, RouteDeps } from '../types.js';
 import createQaEnvironmentRoutes from './qa-environments.js';
@@ -36,7 +36,6 @@ beforeAll(() => {
 
 beforeEach(() => {
   getDb().exec('DELETE FROM qa_environments');
-  getDb().exec('DELETE FROM qa_project_settings');
   broadcast.mockClear();
   role = 'Admin';
 });
@@ -44,41 +43,32 @@ beforeEach(() => {
 const base = '/api/projects/proj/qa/environments';
 
 describe('QA environment routes', () => {
-  it('shows a QA session only the entries it can use, and everyone else all of them', async () => {
-    await request(app)
-      .post(base)
-      .send({ name: 'Staging', baseUrl: 'https://staging.example.com' })
-      .expect(201);
-    await request(app).post(base).send({ name: 'Finalize', purpose: 'finalize' }).expect(201);
-    await request(app).post(base).send({ name: 'Again', purpose: 'finalize' }).expect(409);
-
-    const s = getStmts();
-    for (const id of ['qa-env-run', 'qa-other']) {
-      s.createSession.run(id, 'proj-qa', id, 'claude-code', 'auto', 0, 0, 1);
-      s.updateSessionMode.run('qa', id);
-    }
-    s.insertQaPlan.run('plan', 'proj', 'P', '', 'https://x', null, null, null, 0, 5, null);
-    s.insertQaRun.run('run', 'plan', 1, 'full', 1, null, '[]');
-    s.setQaRunSession.run('qa-env-run', 'run');
-    s.setQaRunFinalizeEnvironment.run('env-1', 'a'.repeat(40), 'run');
-
-    const names = async (sessionId?: string) => {
-      const req = request(app).get(base);
-      if (sessionId) req.set('x-agent-hub-session-id', sessionId);
-      const res = await req.expect(200);
-      return (res.body.environments as Array<{ name: string }>).map((e) => e.name);
-    };
-    expect(await names('qa-env-run')).toEqual(['Finalize']);
-    expect(await names('qa-other')).toEqual(['Staging']);
-    expect(await names()).toEqual(['Staging', 'Finalize']);
+  it('has one entry, and leaves the stored deployed servers out', async () => {
+    getDb()
+      .prepare(
+        `INSERT INTO qa_environments (id, project_id, name, base_url, is_default)
+         VALUES ('old', 'proj', 'Staging', 'https://staging.example.com', 1)`,
+      )
+      .run();
+    // What installed mobile apps send.
+    const body = { name: 'Finalize', purpose: 'finalize', baseUrl: '', notes: '', accounts: [] };
+    await request(app).post(base).send(body).expect(201);
+    await request(app).post(base).send(body).expect(409);
+    const { environments } = (await request(app).get(base).expect(200)).body;
+    expect(environments).toMatchObject([{ name: 'Finalize', purpose: 'finalize', baseUrl: '' }]);
+    await request(app).patch(`${base}/old`).send({ notes: 'x' }).expect(404);
+    await request(app).delete(`${base}/old`).expect(404);
+    expect(getDb().prepare(`SELECT name FROM qa_environments WHERE id = 'old'`).get()).toEqual({
+      name: 'Staging',
+    });
   });
 
   it('creates, lists masked, updates, and deletes', async () => {
     const created = await request(app)
       .post(base)
       .send({
-        name: 'Staging',
-        baseUrl: 'https://staging.example.com',
+        name: 'Finalize QA',
+        purpose: 'finalize',
         notes: 'v2.4 build',
         accounts: [{ label: 'Admin', username: 'a@x.com', password: 'secret-pw' }],
       })
@@ -105,53 +95,25 @@ describe('QA environment routes', () => {
   });
 
   it('validates input', async () => {
-    await request(app).post(base).send({ name: '' }).expect(400);
-    await request(app).post(base).send({ name: 'X', baseUrl: 'not a url' }).expect(400);
+    const purpose = 'finalize';
+    await request(app).post(base).send({ name: '', purpose }).expect(400);
     await request(app)
       .post(base)
-      .send({ name: 'X', accounts: [{ label: '' }] })
+      .send({ name: 'X', purpose, accounts: [{ label: '' }] })
       .expect(400);
+    for (const other of [undefined, 'deployed']) {
+      const res = await request(app).post(base).send({ name: 'X', purpose: other }).expect(400);
+      expect(res.body.error).toMatch(/only tests the environments Finalize starts/);
+    }
   });
 
   it('requires Admin to write but lets members read', async () => {
     role = 'User';
-    await request(app).post(base).send({ name: 'Staging' }).expect(403);
+    await request(app).post(base).send({ name: 'F', purpose: 'finalize' }).expect(403);
     await request(app).get(base).expect(200);
   });
 
   it('404s an unknown project', async () => {
     await request(app).get('/api/projects/nope/qa/environments').expect(404);
-  });
-
-  it('marks one environment as the default', async () => {
-    const a = (await request(app).post(base).send({ name: 'A', isDefault: true }).expect(201)).body
-      .environment;
-    expect(a.isDefault).toBe(true);
-    const b = (await request(app).post(base).send({ name: 'B' }).expect(201)).body.environment;
-    expect(b.isDefault).toBe(false);
-    await request(app).patch(`${base}/${b.id}`).send({ isDefault: true }).expect(200);
-    const list = (await request(app).get(base).expect(200)).body.environments;
-    expect(list.map((e: { name: string; isDefault: boolean }) => [e.name, e.isDefault])).toEqual([
-      ['A', false],
-      ['B', true],
-    ]);
-    await request(app).patch(`${base}/${b.id}`).send({ isDefault: 'yes' }).expect(400);
-  });
-
-  it('reads and updates the default QA delay', async () => {
-    const settings = '/api/projects/proj/qa/settings';
-    expect((await request(app).get(settings).expect(200)).body.settings).toEqual({
-      projectId: 'proj',
-      autoQaDelayMinutes: 0,
-    });
-    const put = await request(app).put(settings).send({ autoQaDelayMinutes: 15 }).expect(200);
-    expect(put.body.settings.autoQaDelayMinutes).toBe(15);
-    expect(broadcast).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'qa_update', action: 'settings_updated' }),
-    );
-    await request(app).put(settings).send({ autoQaDelayMinutes: -1 }).expect(400);
-    await request(app).put(settings).send({ autoQaDelayMinutes: 9999 }).expect(400);
-    role = 'User';
-    await request(app).put(settings).send({ autoQaDelayMinutes: 5 }).expect(403);
   });
 });

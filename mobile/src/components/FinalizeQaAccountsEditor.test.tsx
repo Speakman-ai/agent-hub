@@ -41,7 +41,6 @@ const saved: QaEnvironmentWire = {
   id: 'env-1',
   projectId: 'p1',
   name: 'Finalize QA',
-  baseUrl: '',
   purpose: 'finalize',
   notes: '',
   position: 0,
@@ -88,7 +87,6 @@ describe('FinalizeQaAccountsEditor', () => {
     expect(api.createQaEnvironment).toHaveBeenCalledWith('p1', {
       purpose: 'finalize',
       name: 'Finalize QA',
-      baseUrl: '',
       notes: '',
       accounts: [{ label: 'Admin', username: 'a@x.com', password: 'pw', notes: '' }],
     });

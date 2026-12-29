@@ -6,7 +6,7 @@ description: >-
   Triggered by "Set up QA" in project settings or POST .../qa-setup/wizard.
   Reuses or creates the environment, adds an idempotent seed, creates test
   accounts, runs the readiness check until the project is testable, then offers
-  to turn QA on in advisory mode. DO NOT TRIGGER on writing or running QA plans
+  to turn QA on in advisory mode. DO NOT TRIGGER on testing a change
   (agent-hub-qa) or on unit and E2E tests in a codebase.
 category: platform
 version: 1.0.0

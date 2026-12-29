@@ -34,7 +34,7 @@ import { closeBrowserSession } from '../browser.js';
 import { currentDbHandle, withDbHandle } from '../db.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
-import { findProjectQaAgent } from '../qa-authoring.js';
+import { findProjectQaAgent } from '../qa-agent-prompt.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
 import { launchQaRun, type QaRunLaunchDeps } from '../qa-run-launch.js';
 import { finishQaRunVideos } from '../qa-run-video.js';
@@ -159,7 +159,6 @@ const production = (): FinalizeQaSeams => ({
 export interface FinalizeQaContext {
   project: Project;
   runMode: FinalizeRunMode;
-  cardId: string;
   /** Automation started this run, rather than a person asking for a fresh one. */
   automated: boolean;
   /** The run's Stop signal. */
@@ -771,8 +770,7 @@ export function beginFinalizeQa(
 
     /**
      * The session's previous run, when that passed QA. Only automation reuses
-     * it: a person who runs Finalize again asked for a new result, and so did
-     * one who approved other cases for the card since.
+     * it: a person who runs Finalize again asked for a new result.
      */
     function passOfPreviousRun(): FinalizeQaOutcome | null {
       const row = org.db
@@ -783,15 +781,7 @@ export function beginFinalizeQa(
         )
         .get(run.sessionId, run.runId) as { qa_outcome: string } | undefined;
       const pass = parseFinalizeQaOutcome(row?.qa_outcome);
-      if (pass?.status !== 'passed') return null;
-      const newerPlan = org.db
-        .prepare(
-          `SELECT 1 FROM qa_plans
-            WHERE card_id = ? AND kind = 'manual' AND approved_by_server = 0
-              AND approved_by IS NOT NULL AND unixepoch(approved_at) * 1000 >= ?`,
-        )
-        .get(ctx.cardId, pass.recordedAt - 1000);
-      return newerPlan ? null : pass;
+      return pass?.status === 'passed' ? pass : null;
     }
 
     function bootEnvironment(

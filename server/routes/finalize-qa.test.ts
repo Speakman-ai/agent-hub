@@ -66,7 +66,7 @@ async function seed() {
   const planId = randomUUID();
   s.insertQaPlan.run(planId, 'proj', 'P', '', '', null, null, null, 0, 5, null);
   const qaCase = addQaCase(planId, { title: 'Add', steps: 'Go', expected: 'Shown' });
-  approveQaPlan(planId, 'u');
+  approveQaPlan(planId);
   const { run } = startQaRun(planId);
   s.setQaRunSession.run(qa, run.id);
   s.setQaRunFinalizeEnvironment.run(env, 'a'.repeat(40), run.id);
