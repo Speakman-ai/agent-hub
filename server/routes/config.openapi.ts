@@ -86,7 +86,7 @@ export const AppConfigComponent = registerComponent(
       codexDangerBypass: z.boolean().optional(),
       sessionVerifyGate: z.boolean().optional().openapi({
         description:
-          'Turn on the "Verify before commit" nudges in worktree sessions (prompt paragraph, turn-end note, next-turn reminder). Default false; QA validates shipped work. Also env `AGENT_HUB_SESSION_VERIFY_GATE`.',
+          'Turn on the "Verify before commit" nudges in worktree sessions (prompt paragraph, turn-end note, next-turn reminder). Default false; Finalize QA can test each change before it is pushed. Also env `AGENT_HUB_SESSION_VERIFY_GATE`.',
       }),
       cursorSandboxBypass: z.boolean().optional(),
       emailLogoEnabled: z.boolean().optional().openapi({
@@ -355,7 +355,7 @@ export const PatchConfigRequestSchema = z
     codexDangerBypass: z.boolean().optional(),
     sessionVerifyGate: z.boolean().optional().openapi({
       description:
-        'Turn on the "Verify before commit" nudges in worktree sessions (prompt paragraph, turn-end note, next-turn reminder). Default false; QA validates shipped work. Also env `AGENT_HUB_SESSION_VERIFY_GATE`.',
+        'Turn on the "Verify before commit" nudges in worktree sessions (prompt paragraph, turn-end note, next-turn reminder). Default false; Finalize QA can test each change before it is pushed. Also env `AGENT_HUB_SESSION_VERIFY_GATE`.',
     }),
     cursorSandboxBypass: z.boolean().optional(),
     emailLogoEnabled: z.boolean().optional().openapi({

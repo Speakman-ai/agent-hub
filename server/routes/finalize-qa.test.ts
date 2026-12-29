@@ -64,7 +64,7 @@ async function seed() {
     deadlineAt: Date.now() + 1000,
   });
   const planId = randomUUID();
-  s.insertQaPlan.run(planId, 'proj', 'P', '', '', null, null, null, 0, 5, null);
+  s.insertQaPlan.run(planId, 'proj', 'finalize', 'P', '', null, null);
   const qaCase = addQaCase(planId, { title: 'Add', steps: 'Go', expected: 'Shown' });
   approveQaPlan(planId);
   const { run } = startQaRun(planId);

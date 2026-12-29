@@ -65,7 +65,7 @@ beforeEach(() => {
   const s = getStmts();
   const planId = randomUUID();
   runId = randomUUID();
-  s.insertQaPlan.run(planId, 'shop', 'P', '', '', null, null, null, 0, 5, null);
+  s.insertQaPlan.run(planId, 'shop', 'finalize', 'P', '', null, null);
   s.insertQaRun.run(runId, planId, 1, 'full', 1, null, '[]');
   s.createSession.run('s', 'qa', 'QA', 'claude-code', 'sonnet', 0, 0, 1);
   s.setQaRunSession.run('s', runId);

@@ -46,8 +46,8 @@ describe('QA environment routes', () => {
   it('has one entry, and leaves the stored deployed servers out', async () => {
     getDb()
       .prepare(
-        `INSERT INTO qa_environments (id, project_id, name, base_url, is_default)
-         VALUES ('old', 'proj', 'Staging', 'https://staging.example.com', 1)`,
+        `INSERT INTO qa_environments (id, project_id, name)
+         VALUES ('old', 'proj', 'Staging')`,
       )
       .run();
     // What installed mobile apps send.

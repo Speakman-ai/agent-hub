@@ -12,11 +12,11 @@ import {
   QaEnvironmentError,
   qaPasswordPlaceholder,
   qaStepGuard,
-  redactQaSecrets,
   resolveQaPasswordPlaceholders,
   substituteQaTypeText,
   updateQaEnvironment,
 } from './qa-environments.js';
+import { redactQaSecrets } from './qa-secret-redaction.js';
 import { buildQaRunSeed } from './qa-run-kickoff.js';
 import { __setSecretCryptoKeyFilePathForTests, MASK } from './secret-crypto.js';
 
@@ -238,9 +238,7 @@ describe('Finalize QA accounts', () => {
   it('of a stored deployed server are left alone, not used, and still kept out of text', () => {
     // As the removed QA settings stored them.
     const { id } = finalizeEnv();
-    getDb()
-      .prepare(`UPDATE qa_environments SET purpose = 'deployed', is_default = 1 WHERE id = ?`)
-      .run(id);
+    getDb().prepare(`UPDATE qa_environments SET purpose = 'deployed' WHERE id = ?`).run(id);
     const deployed = () => getDb().prepare('SELECT * FROM qa_environments WHERE id = ?').get(id);
     const before = deployed();
     const text = qaPasswordPlaceholder(

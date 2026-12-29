@@ -389,17 +389,12 @@ export function createReadinessPlan(
       s.insertQaPlan.run(
         id,
         args.projectId,
+        'readiness',
         'QA readiness check',
         'Find out whether QA can sign in to this app and see data in it.',
-        '',
         null,
-        null,
-        null,
-        0,
-        5,
         args.startedBy,
       );
-      getDb().prepare(`UPDATE qa_plans SET kind = 'readiness' WHERE id = ?`).run(id);
       const add = (key: QaReadinessCase, at: number, title: string, steps: string, ok: string) => {
         s.insertQaCase.run(cases[key], id, at, title, steps, ok);
         getDb().prepare('UPDATE qa_cases SET covers = ? WHERE id = ?').run(key, cases[key]);

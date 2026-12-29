@@ -6,6 +6,7 @@ import path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentDbHandle, getDb, getStmts, initDb } from '../db.js';
 import { createQaEnvironment } from '../qa-environments.js';
+import { approveQaPlan } from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
@@ -207,10 +208,6 @@ describe('drafting', () => {
     ]);
     expect(out.plan).toMatchObject({
       kind: 'finalize',
-      target_url: '',
-      approved_by: null,
-      auto_rerun: 0,
-      auto_fix: 0,
     });
     expect(out.plan.approved_at).not.toBeNull();
     const [session] = draftSessions();
@@ -384,42 +381,19 @@ describe('drafting', () => {
   });
 });
 
-describe('rows of plans people used to approve', () => {
-  function handWritten(cardId: string): string {
-    const id = randomUUID();
-    getStmts().insertQaPlan.run(
-      ...([id, 'proj', 'Hand-written', '', 'https://staging.example.com'] as const),
-      ...([null, cardId, null, 1, 5, 'person'] as const),
-    );
-    getStmts().insertQaCase.run(randomUUID(), id, 0, 'Human 1', '1. Go', 'Ok');
-    getDb()
-      .prepare(
-        `UPDATE qa_plans SET approved_at = '2026-01-01', approved_by = 'person' WHERE id = ?`,
-      )
-      .run(id);
-    return id;
-  }
-
-  it("are not copied: the agent drafts the cases, and the card's plan stays as it is", async () => {
-    const { sessionId, cardId } = devSession();
-    const old = handWritten(cardId);
-    const before = getStmts().getQaPlan.get(old);
-    const out = await prepareFinalizeQaPlan(deps, request({ sessionId }));
-    if (out.kind !== 'plan') throw new Error(JSON.stringify(out));
-    expect(handleChat).toHaveBeenCalledTimes(1);
-    expect(out.cases.map((c) => c.title)).toEqual(['Case 1', 'Case 2']);
-    expect(getStmts().getQaPlan.get(old)).toEqual(before);
-  });
-
-  it('a run that already has a copy of one keeps testing it, and still says so', async () => {
+describe('a plan that was copied from one people approved', () => {
+  it('keeps being tested by its run, and still says so', async () => {
     const { sessionId, cardId } = devSession();
     const runId = finalizeRun(sessionId);
-    const copy = handWritten(cardId);
+    const copy = randomUUID();
+    getStmts().insertQaPlan.run(copy, 'proj', 'finalize', 'Hand-written', '', cardId, 'person');
+    getStmts().insertQaCase.run(randomUUID(), copy, 0, 'Human 1', '1. Go', 'Ok');
+    approveQaPlan(copy);
     getDb()
       .prepare(
         `INSERT INTO finalize_qa_plans
-           (family_run_id, project_id, session_id, status, source, plan_id, copied_from_plan_id, head_sha)
-         VALUES (?, 'proj', ?, 'plan', 'card_plan', ?, 'gone', ?)`,
+           (family_run_id, project_id, session_id, status, source, plan_id, head_sha)
+         VALUES (?, 'proj', ?, 'plan', 'card_plan', ?, ?)`,
       )
       .run(runId, sessionId, copy, 'a'.repeat(40));
     const out = await prepareFinalizeQaPlan(deps, request({ sessionId, runId }));

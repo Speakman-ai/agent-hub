@@ -148,9 +148,9 @@ afterEach(() => {
 const service = () =>
   holder.service as ReturnType<typeof createQaEnvironmentService> & Record<string, never>;
 
-function plan(targetUrl = 'https://staging.example.com/app') {
+function plan() {
   const id = `plan-${Math.random().toString(36).slice(2)}`;
-  getStmts().insertQaPlan.run(id, 'proj', 'Checkout', '', targetUrl, null, null, null, 1, 5, null);
+  getStmts().insertQaPlan.run(id, 'proj', 'finalize', 'Checkout', '', null, null);
   const cases = [addQaCase(id, { title: 'Login' }), addQaCase(id, { title: 'Pay' })];
   return { plan: approveQaPlan(id), caseIds: cases.map((c) => c.id) };
 }
@@ -230,7 +230,6 @@ describe('launching a run against an environment', () => {
       status: 'running',
       finalize_environment_id: ENV,
       head_sha: SHA,
-      preview_session_id: null,
     });
     const target = targetOf(sessionId);
     expect(target.kind).toBe('environment');
@@ -745,8 +744,8 @@ it('adds the new columns to a database from before them, keeping its rows', () =
     ALTER TABLE qa_sign_ins DROP COLUMN credentials;
     DROP TABLE qa_run_credentials;
     ALTER TABLE finalize_qa_environments DROP COLUMN ports;
-    CREATE TABLE old_envs AS SELECT id, project_id, name, base_url, notes, accounts, is_default,
-      position, created_at, updated_at FROM qa_environments;
+    CREATE TABLE old_envs AS SELECT id, project_id, name, notes, accounts, position,
+      created_at, updated_at FROM qa_environments;
     DROP TABLE qa_environments;
     ALTER TABLE old_envs RENAME TO qa_environments;
   `);

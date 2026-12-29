@@ -54,6 +54,7 @@ import {
   MINUTE,
   type FixtureRun,
 } from './qa-rows.js';
+import { seedFixtureOldQaData } from './old-qa-data.js';
 import { fixtureAgentId } from './seed.js';
 
 /** Of a plan of the removed QA module: `/projects/<id>/qa?plan=<this>`. */
@@ -356,9 +357,11 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
       ...{ planId: null, qaRunId: null, environmentId: null },
     });
   }
+  // Before the plan below, which it would remove.
+  seedFixtureOldQaData(projectId, owner);
   s.insertQaPlan.run(
-    ...([REMOVED_PLAN_ID, projectId, 'Board smoke test', 'The board works.'] as const),
-    ...(['https://example.com', null, null, null, 0, 5, owner] as const),
+    ...([REMOVED_PLAN_ID, projectId, 'manual', 'Board smoke test'] as const),
+    ...(['The board works.', null, owner] as const),
   );
 
   return true;

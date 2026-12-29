@@ -21,6 +21,8 @@ export function createReleasedDatabase(
   mkdirSync(dataDir, { recursive: true });
   const db = new Database(path.join(dataDir, 'agent-hub.db'), { fileMustExist: false });
   try {
+    // Hundreds of statements, each its own transaction.
+    db.pragma('synchronous = OFF');
     db.function('kanban_title_norm', { deterministic: true }, (value: unknown) =>
       normalizeKanbanTitle(value),
     );

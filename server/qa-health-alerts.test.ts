@@ -88,8 +88,7 @@ function qaRun(status: string, results: Array<'login' | 'pass'>): string {
   const s = getStmts();
   const planId = randomUUID();
   const runId = randomUUID();
-  s.insertQaPlan.run(planId, 'shop', 'P', '', '', null, null, null, 0, 5, null);
-  getDb().prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(planId);
+  s.insertQaPlan.run(planId, 'shop', 'finalize', 'P', '', null, null);
   s.insertQaRun.run(runId, planId, 1, 'full', 1, null, '[]');
   getDb().prepare('UPDATE qa_runs SET status = ? WHERE id = ?').run(status, runId);
   results.forEach((r, i) => {

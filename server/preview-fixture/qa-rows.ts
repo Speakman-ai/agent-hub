@@ -116,8 +116,8 @@ export function insertFixturePlan(
   const { db, stmts: s } = currentDbHandle();
   const id = randomUUID();
   s.insertQaPlan.run(
-    ...([id, run.projectId, `Finalize QA: ${opts.title}`, opts.goal] as const),
-    ...(['', null, null, null, 0, 5, run.ownerId] as const),
+    ...([id, run.projectId, 'finalize', `Finalize QA: ${opts.title}`, opts.goal] as const),
+    ...([null, run.ownerId] as const),
   );
   const cases = opts.cases.map(({ covers, ...input }) => {
     const added = addQaCase(id, input);
@@ -125,7 +125,6 @@ export function insertFixturePlan(
     return added;
   });
   approveQaPlan(id);
-  db.prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(id);
   db.prepare(
     `INSERT INTO finalize_qa_plans
        (family_run_id, project_id, session_id, status, source, plan_id, head_sha)

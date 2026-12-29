@@ -3,7 +3,7 @@
  * `/api/running-environments` and the words web and mobile show for it.
  *
  * These are the short-lived copies of an app that Finalize QA and pull requests
- * start. Not the deployment environments, and not the servers QA logs in to.
+ * start. Not the deployment environments.
  */
 
 export const RUNNING_ENVIRONMENTS_TITLE = 'Running environments';

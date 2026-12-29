@@ -18,6 +18,7 @@ import {
   recordQaResult,
   startQaRun,
 } from '../qa-status.js';
+import type { QaPlanKind } from '../qa-schema.js';
 import type { FinalizeRunRow, Project, RouteDeps } from '../types.js';
 import { QaHistoryEntrySchema } from './qa-history.openapi.js';
 import createQaHistoryRoutes from './qa-history.js';
@@ -124,12 +125,11 @@ function setOutcome(runId: string, over: object) {
     .run(JSON.stringify(outcome), runId);
 }
 
-function plan(kind = 'finalize', familyRunId?: string) {
+function plan(kind: QaPlanKind = 'finalize', familyRunId?: string) {
   const id = randomUUID();
-  getStmts().insertQaPlan.run(id, PROJECT, 'Finalize QA: P', '', '', null, null, null, 0, 9, null);
+  getStmts().insertQaPlan.run(id, PROJECT, kind, 'Finalize QA: P', '', null, null);
   const cases = ['One', 'Two'].map((title) => addQaCase(id, { title, steps: 's', expected: 'e' }));
   approveQaPlan(id);
-  getDb().prepare('UPDATE qa_plans SET kind = ? WHERE id = ?').run(kind, id);
   if (familyRunId) {
     getDb()
       .prepare(

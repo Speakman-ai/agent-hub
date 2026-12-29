@@ -8,6 +8,7 @@ import { randomUUID } from 'crypto';
 import { mkdtempSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
+import type Database from 'better-sqlite3';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetBrowserRegistryForTests,
@@ -15,6 +16,7 @@ import {
   notifyBrowserToolOpEnded,
 } from '../browser.js';
 import { getDb, getStmts, initDb } from '../db.js';
+import { insertOldQaData, oldQaColumns } from '../test/old-qa-data.js';
 import { createReleasedDatabase } from '../test/released-database.js';
 import { createQaEnvironmentRunRecovery, waitForQaRun } from '../qa-environment-runs.js';
 import { currentDbHandle } from '../db.js';
@@ -46,7 +48,7 @@ import {
   recordRemainingQaResults,
 } from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
-import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
+import { __setSecretCryptoKeyFilePathForTests, encryptSecret } from '../secret-crypto.js';
 import type {
   EnvironmentRunnerStatus,
   ManagedEnvironmentRunner,
@@ -64,6 +66,7 @@ import type {
 } from '../types.js';
 import { parseFinalizeQaOutcome, type FinalizeQaSettings } from '../../shared/utils/finalizeQa.js';
 import { failStuckFinalizeRunsOnBoot } from './boot-recovery.js';
+import { listQaHistory, loadQaHistoryDetail } from './qa-history.js';
 import { composeDispatchBody } from './fix-dispatch.js';
 import { loadFinalizeQaReport } from './qa-fix-findings.js';
 import {
@@ -425,8 +428,7 @@ function seedChange(): void {
   card = s.getKanbanCard.get(cardId) as KanbanCardRow;
   // Stored for each run before it asks, so most tests need no drafting turn.
   planId = randomUUID();
-  s.insertQaPlan.run(planId, 'proj', 'Finalize QA', '', '', null, cardId, null, 0, 5, null);
-  getDb().prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(planId);
+  s.insertQaPlan.run(planId, 'proj', 'finalize', 'Finalize QA', '', cardId, null);
   addQaCase(planId, { title: 'Add a card', steps: '1. Go', expected: 'Shown' });
   addQaCase(planId, { title: 'Move a card', steps: '1. Go', expected: 'Moved' });
   approveQaPlan(planId);
@@ -2458,18 +2460,32 @@ describe('a database upgraded from the newest release', () => {
   });
   afterEach(() => initDb(current));
 
-  it.each([
-    ['as it was released', undefined],
+  it.each<[string, (db: Database.Database) => unknown]>([
+    ['as it was released', () => {}],
+    [
+      'with rows of QA against deployed servers',
+      (db) => {
+        insertOldQaData(db, {
+          deployedPasswordEnc: encryptSecret('old-pw'),
+          finalizePasswordEnc: encryptSecret('new-pw'),
+          textWithPasswords: 'old-pw',
+          evidence: {},
+        });
+        // No browser was open for these.
+        db.exec('UPDATE qa_runs SET session_id = NULL');
+      },
+    ],
     [
       'with a qa_run_credentials from an unmerged version',
-      `DROP TABLE qa_run_credentials;
+      (db) =>
+        db.exec(`DROP TABLE qa_run_credentials;
        CREATE TABLE qa_run_credentials (
          run_id      TEXT NOT NULL REFERENCES qa_runs(id) ON DELETE CASCADE,
          account_id  TEXT NOT NULL,
          username    TEXT NOT NULL,
          credentials TEXT NOT NULL,
          PRIMARY KEY (run_id, account_id)
-       );`,
+       );`),
     ],
   ])('takes a failing round, its fix turn and a passing one: %s', async (_what, damage) => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -2478,10 +2494,9 @@ describe('a database upgraded from the newest release', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {}),
     ];
     const dir = mkdtempSync(path.join(tmpdir(), 'ah-qa-upgrade-'));
-    createReleasedDatabase(dir, (db) => {
-      if (damage) db.exec(damage);
-    });
+    createReleasedDatabase(dir, damage);
     initDb(dir);
+    expect(oldQaColumns(getDb())).toEqual([]);
     seedChange();
     holder.service = environmentService();
     const { accounts } = createQaEnvironment('proj', {
@@ -2510,13 +2525,21 @@ describe('a database upgraded from the newest release', () => {
     expect(trouble).toBeNull();
     expect(outcome()).toMatchObject({ status: 'passed', headSha: head, fixRounds: 1 });
     // Both attempts at the first commit, and the one at the second.
-    expect(qaRuns()).toHaveLength(3);
+    expect(qaRuns().filter((r) => !/^(finalize|readiness)-run$/.test(r.id))).toHaveLength(3);
     // Storing these may fail without ending QA, so check that it did not.
     expect(getDb().prepare('SELECT given FROM qa_run_credentials').all()).toEqual(
       Array.from({ length: 3 }, () => ({ given: 'boss' })),
     );
     expect(getDb().prepare('SELECT signed_in_at FROM qa_account_logins').all()).toHaveLength(1);
-    expect(getDb().prepare('SELECT run_id FROM finalize_qa_rounds').all()).toHaveLength(2);
+    const rounds = `SELECT run_id FROM finalize_qa_rounds WHERE project_id = 'proj'`;
+    expect(getDb().prepare(rounds).all()).toHaveLength(2);
+    const everyone = { all: true, userId: null };
+    const wanted = { projectId: 'proj', filter: 'all', limit: 10 } as const;
+    const { entries } = listQaHistory(currentDbHandle(), everyone, wanted);
+    expect(entries).toMatchObject([{ headline: 'All 2 cases passed', fixRounds: 1 }]);
+    expect(
+      loadQaHistoryDetail(currentDbHandle(), everyone, 'proj', entries[0]!.id)?.rounds,
+    ).toHaveLength(2);
     expect(complaints.flatMap((c) => c.mock.calls)).toEqual([]);
     await expectNothingLeft();
   });

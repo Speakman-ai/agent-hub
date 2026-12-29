@@ -23,7 +23,8 @@ import {
   qaLoginWorkedBefore,
   type QaLoginBlock,
 } from './qa-logins.js';
-import { loadQaProjectPasswords, redactQaSecrets } from './qa-environments.js';
+import { loadQaProjectPasswords } from './qa-environments.js';
+import { redactQaSecrets } from './qa-secret-redaction.js';
 import type { QaBlockedReason } from './qa-schema.js';
 import {
   qaScreenSizeLabel,

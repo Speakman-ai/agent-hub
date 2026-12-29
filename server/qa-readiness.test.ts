@@ -1183,8 +1183,8 @@ describe('out of date', () => {
     await check();
     getDb()
       .prepare(
-        `INSERT INTO qa_environments (id, project_id, name, base_url, purpose)
-         VALUES ('old', 'proj', 'Staging', 'https://staging.example', 'deployed')`,
+        `INSERT INTO qa_environments (id, project_id, name, purpose)
+         VALUES ('old', 'proj', 'Staging', 'deployed')`,
       )
       .run();
     expect((await state()).outOfDate).toBe(false);

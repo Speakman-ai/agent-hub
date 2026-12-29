@@ -37,8 +37,7 @@ beforeEach(() => {
 function runningRun(opts: { environment?: boolean; session?: boolean } = {}) {
   const s = getStmts();
   const planId = `plan-${Math.random().toString(36).slice(2)}`;
-  s.insertQaPlan.run(planId, 'proj', 'Checkout', '', '', null, null, null, 0, 5, null);
-  getDb().prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(planId);
+  s.insertQaPlan.run(planId, 'proj', 'finalize', 'Checkout', '', null, null);
   const caseIds = ['Login', 'Pay'].map((title) => addQaCase(planId, { title }).id);
   approveQaPlan(planId);
   const runId = startQaRun(planId).run.id;

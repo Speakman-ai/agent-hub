@@ -14,6 +14,7 @@
 import type { DbHandle } from '../db.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
 import { qaLoginBlock } from '../qa-logins.js';
+import { isOldQaPlan } from '../qa-old-data-removal.js';
 import { qaMissingData, qaRunCaseIds } from '../qa-status.js';
 import type { FinalizeRunRow } from '../types.js';
 import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
@@ -473,8 +474,7 @@ export function resolveQaHistoryLink(
       ? { kind: 'entry', id }
       : { kind: 'not_found' };
   }
-  const plan = to.planId ? org.stmts.getQaPlan.get(to.planId) : undefined;
-  return plan?.project_id === projectId && ['manual', 'release_sweep'].includes(plan.kind)
+  return to.planId && isOldQaPlan(db, projectId, to.planId)
     ? { kind: 'removed_plan' }
     : { kind: 'not_found' };
 }

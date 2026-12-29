@@ -202,7 +202,7 @@ products — one bill, one data boundary, one place to look:
 | Jira / Linear / GitHub Projects     | Kanban boards with autonomous dispatch  |
 | GitHub / GitLab hosting and PRs     | Hosted git with native pull requests    |
 | CircleCI / GitHub Actions minutes   | Finalize Code Changes CI gating         |
-| Manual QA passes / test-case tools  | QA agent with approved plans and runs   |
+| Manual QA passes / test-case tools  | QA agent that tests before each push    |
 | LogRocket / FullStory / Datadog RUM | Session replay with frustration signals |
 | Vercel / Netlify preview seats      | Per-PR preview environments             |
 | Confluence / Notion                 | Per-project wiki with full-text search  |

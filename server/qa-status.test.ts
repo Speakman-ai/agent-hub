@@ -31,19 +31,7 @@ beforeEach(() => {
 function makePlan(caseCount = 2): { planId: string; caseIds: string[] } {
   const s = getStmts();
   const planId = randomUUID();
-  s.insertQaPlan.run(
-    planId,
-    'proj',
-    'Plan',
-    'goal',
-    'https://example.com',
-    null,
-    null,
-    null,
-    1,
-    5,
-    'u1',
-  );
+  s.insertQaPlan.run(planId, 'proj', 'finalize', 'Plan', 'goal', null, 'u1');
   const caseIds = Array.from({ length: caseCount }, (_, i) => {
     const id = randomUUID();
     s.insertQaCase.run(id, planId, i, `Case ${i}`, 'steps', 'expected');
@@ -93,19 +81,15 @@ describe('QA schema migration', () => {
       'qa_cases',
       'qa_environments',
       'qa_health_alerts',
+      'qa_old_data_removal',
       'qa_plans',
-      'qa_project_settings',
       'qa_readiness_checks',
       'qa_readiness_waiters',
-      'qa_release_sweep_settings',
-      'qa_release_sweep_targets',
-      'qa_release_sweeps',
       'qa_results',
       'qa_run_credentials',
       'qa_run_video_parts',
       'qa_run_videos',
       'qa_runs',
-      'qa_session_requests',
       'qa_setup',
       'qa_setup_offers',
       'qa_setup_previews',
@@ -123,31 +107,6 @@ describe('QA schema migration', () => {
     expect(indexedColumns('qa_results')).toContain('run_id');
   });
 
-  it('still runs with rows of the plans people used to write', () => {
-    const { planId, caseIds } = makePlan(1);
-    const db = getDb();
-    db.prepare(
-      `UPDATE qa_plans SET status = 'done', approved_at = '2026-01-01', approved_by = 'u1',
-         approval_seq = 3, signed_off_at = '2026-01-02', signed_off_by = 'u1', auto_fix = 1 WHERE id = ?`,
-    ).run(planId);
-    db.prepare(
-      `INSERT INTO qa_runs (id, plan_id, iteration, status, approval_seq, preview_session_id, auto_rerun_state)
-       VALUES (?, ?, 1, 'running', 3, 's1', 'cap_notified')`,
-    ).run(`old-${planId}`, planId);
-    db.prepare(
-      `INSERT INTO qa_results (id, run_id, case_id, case_version, verdict, original_verdict, overridden_by)
-       VALUES (?, ?, ?, 1, 'pass', 'fail', 'u1')`,
-    ).run(`res-${planId}`, `old-${planId}`, caseIds[0]);
-    db.prepare(
-      `INSERT INTO qa_session_requests (session_id, project_id, status) SELECT id, 'proj', 'armed' FROM sessions LIMIT 1`,
-    ).run();
-    initDb(path.dirname(db.name));
-    expect(getStmts().getQaPlan.get(planId)).toMatchObject({ kind: 'manual', status: 'done' });
-    expect(getStmts().listQaResultsByRun.all(`old-${planId}`)).toHaveLength(1);
-    getStmts().deleteQaPlansByProject.run('proj');
-    expect(getStmts().getQaPlan.get(planId)).toBeUndefined();
-  });
-
   it('is idempotent across re-init', () => {
     const { planId } = makePlan(1);
     const dir = path.dirname(getDb().name);
@@ -160,8 +119,6 @@ describe('QA schema migration', () => {
     const plan = getStmts().getQaPlan.get(planId)!;
     expect(plan).toMatchObject({
       status: 'new',
-      auto_rerun: 1,
-      max_iterations: 5,
       approved_at: null,
     });
     expect(getStmts().getQaCase.get(caseIds[0])?.version).toBe(1);
@@ -187,19 +144,7 @@ describe('QA schema migration', () => {
 
   it('deletes every plan for a project on project delete', () => {
     const a = makePlan(1);
-    getStmts().insertQaPlan.run(
-      'other',
-      'proj2',
-      'P',
-      '',
-      'https://x.test',
-      null,
-      null,
-      null,
-      1,
-      5,
-      null,
-    );
+    getStmts().insertQaPlan.run('other', 'proj2', 'finalize', 'P', '', null, null);
     getStmts().deleteQaPlansByProject.run('proj');
     expect(getStmts().getQaPlan.get(a.planId)).toBeUndefined();
     expect(getStmts().getQaPlan.get('other')).toBeDefined();
@@ -303,7 +248,7 @@ describe('plan status helpers', () => {
       screen_size: 'tablet',
     });
     const approved = approveQaPlan(planId);
-    expect(approved).toMatchObject({ status: 'new', approved_by: null, approved_by_server: 1 });
+    expect(approved).toMatchObject({ status: 'new', approved_at: expect.any(String) });
     expect(approved.approved_at).not.toBeNull();
     expect(approveQaPlan(planId).approval_seq).toBe(approved.approval_seq);
     expectQaError(() => addQaCase(planId, { title: 'x' }), 'illegal_transition', 409);

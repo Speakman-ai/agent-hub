@@ -267,7 +267,7 @@ describe('chat handler, the screen of a QA case', () => {
     ];
     await runBatch(actions, (sessionId) => {
       const id = randomUUID();
-      getStmts().insertQaPlan.run(id, 'p', 'Plan', '', 'u', null, null, null, 0, 5, null);
+      getStmts().insertQaPlan.run(id, 'p', 'finalize', 'Plan', '', null, null);
       addQaCase(id, { title: 'Clock in', screenSize: 'tablet' });
       approveQaPlan(id);
       const { run } = startQaRun(id);
@@ -295,7 +295,7 @@ describe('chat handler, a QA run bound to a Finalize environment', () => {
       (sessionId) => {
         const s = getStmts();
         const id = randomUUID();
-        s.insertQaPlan.run(id, 'p', 'Plan', '', 'https://x', null, null, null, 0, 5, null);
+        s.insertQaPlan.run(id, 'p', 'finalize', 'Plan', '', null, null);
         s.insertQaRun.run(id, id, 1, 'full', 1, null, '[]');
         s.setQaRunSession.run(sessionId, id);
         s.setQaRunFinalizeEnvironment.run('env-1', 'a'.repeat(40), id);
@@ -328,7 +328,7 @@ describe('chat handler, a QA run bound to a Finalize environment', () => {
     const { id } = env.accounts[0]!;
     const runId = randomUUID();
     const s = getStmts();
-    s.insertQaPlan.run(runId, projectId, 'Plan', '', '', null, null, null, 0, 5, null);
+    s.insertQaPlan.run(runId, projectId, 'finalize', 'Plan', '', null, null);
     s.insertQaRun.run(runId, runId, 1, 'full', 1, null, '[]');
     s.setQaRunFinalizeEnvironment.run('env-1', 'a'.repeat(40), runId);
     startQaRunCredentials(runId, projectId);

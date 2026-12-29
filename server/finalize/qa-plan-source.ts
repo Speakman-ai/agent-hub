@@ -241,21 +241,15 @@ function storePlan(
       const goal = omitted
         ? `${args.goal} ${omitted} further case(s) were left out by the limit of ${req.maxCases}.`
         : args.goal;
-      // No target URL: the cases run against the environment Finalize boots.
       s.insertQaPlan.run(
         planId,
         req.project.id,
+        'finalize',
         args.title.slice(0, 200),
         goal,
-        '',
-        null,
         cardId,
-        null,
-        0,
-        5,
         req.ownerUserId,
       );
-      db.prepare(`UPDATE qa_plans SET kind = 'finalize' WHERE id = ?`).run(planId);
       const extras = db.prepare('UPDATE qa_cases SET covers = ?, feature_id = ? WHERE id = ?');
       kept.forEach((c, i) => {
         const caseId = randomUUID();

@@ -296,7 +296,7 @@ features:
     description: >-
       Admin page listing every QA and pull request environment of the organization that runs, waits or is not confirmed
       removed, with stop actions and what the leftover sweep removed lately. Admins get one notification when a cleanup
-      keeps failing. Separate from deployment environments and from the servers QA logs in to.
+      keeps failing. Separate from deployment environments.
     route: /#/settings%3Arunning-environments
     steps:
       - Click the Settings gear in the top bar
@@ -462,7 +462,7 @@ features:
 
   - id: qa-results
     name: QA page
-    aliases: [qa, qa results, qa history, what did qa test, qa plans]
+    aliases: [qa, qa results, qa history, what did qa test]
     description: >-
       Read-only list of what Finalize QA tested in the project, one row per change, with every round, case, screenshot
       and video behind it. Cases are written and run by Finalize; nothing is started or approved here.
@@ -482,7 +482,7 @@ features:
       - People see results of their own sessions; Admins see all of them
       - The mobile QA screen, in the drawer under Planning, has the same list, filters, results and videos; pulling down reads it again, and so does returning to the app
       - On mobile a tapped notification or a "QA" link in a pull request's description opens the result; one about a hand-written plan says that those were removed
-      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has one of each kind, and 65 older ones under "Everything" where QA was skipped, "Show card counts per column" being the one whose session is gone; `/projects/agent-hub/qa?plan=fixture-hand-written-plan` is a link to a removed plan
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has one of each kind, and 65 older ones under "Everything" where QA was skipped, "Show card counts per column" being the one whose session is gone; `/projects/agent-hub/qa?plan=fixture-hand-written-plan` is a link to a removed plan. At startup it also gets the plan `fixture-old-plan-with-finding` (a case, a run, a failed result) and removes it as an upgrade does; its finding card "Long card titles are cut off on a phone", labelled `qa-finding`, stays on the board and links to it
     paths:
       - client/src/components/QaPage.tsx
       - client/src/components/QaHistoryDetail.tsx
@@ -508,6 +508,8 @@ features:
       - server/routes/qa-history*.ts
       - server/preview-fixture/qa-videos.ts
       - server/preview-fixture/qa-rows.ts
+      - server/preview-fixture/old-qa-data.ts
+      - server/qa-old-data-removal.ts
       - server/preview-fixture/record-qa-media.ts
       - server/browser-screen.ts
       - shared/utils/qaScreenSize.ts

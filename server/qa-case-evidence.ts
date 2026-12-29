@@ -13,7 +13,8 @@
 import { getDb, getStmts } from './db.js';
 import { recordedPreviewProblems } from './browser-devtools.js';
 import { previewBrowserSessionId, resolvePreviewDriveOrigin } from './preview/preview-react.js';
-import { loadQaProjectPasswords, redactQaSecrets } from './qa-environments.js';
+import { loadQaProjectPasswords } from './qa-environments.js';
+import { redactQaSecrets } from './qa-secret-redaction.js';
 import { resolveSessionPreviewTarget } from './qa-run-preview-target.js';
 import type {
   CaptureRecord,

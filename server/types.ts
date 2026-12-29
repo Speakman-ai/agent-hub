@@ -2095,7 +2095,7 @@ export interface FinalizeMetricRow extends FinalizeOutcomeFields {
   observed_at: number;
 }
 
-// QA Validation (qa-schema.ts). Status columns are written only by qa-status.ts.
+// QA (qa-schema.ts). Status columns are written only by qa-status.ts.
 
 export type QaPlanStatus = 'new' | 'in_progress' | 'done';
 export type QaRunScope = 'full' | 'failed_only';
@@ -2107,25 +2107,11 @@ export interface QaPlanRow {
   project_id: string;
   title: string;
   goal: string;
-  target_url: string;
-  epic_id: string | null;
   card_id: string | null;
-  deploy_environment: string | null;
   status: QaPlanStatus;
   approved_at: string | null;
-  approved_by: string | null;
   approval_seq: number;
-  approved_by_server: 0 | 1;
-  signed_off_at: string | null;
-  signed_off_by: string | null;
-  auto_rerun: 0 | 1;
-  auto_fix: 0 | 1;
-  max_iterations: number;
-  auto_rerun_trigger: 'deployment' | 'merge' | 'fixes_merged';
-  auto_rerun_branch: string | null;
-  auto_rerun_delay_minutes: number;
   created_by: string | null;
-  authoring_session_id: string | null;
   kind: QaPlanKind;
   created_at: string;
   updated_at: string;
@@ -2159,12 +2145,10 @@ export interface QaRunRow {
   approval_seq: number;
   /** JSON array of the case ids in scope, fixed at queue time. NULL on older rows. */
   case_ids: string | null;
-  preview_session_id: string | null;
   /** Finalize QA environment this run drives; set together with `head_sha`. */
   finalize_environment_id: string | null;
   /** Commit under test, when the run drives a Finalize QA environment. */
   head_sha: string | null;
-  auto_rerun_state: string | null;
   /** 1: it was over before runs were recorded, so it cannot have a video. */
   predates_video: 0 | 1;
   session_id: string | null;
@@ -2185,10 +2169,6 @@ export interface QaResultRow {
   notes: string;
   /** JSON array of artifact ids. */
   screenshot_artifact_ids: string;
-  finding_card_id: string | null;
-  original_verdict: QaVerdict | null;
-  overridden_by: string | null;
-  overridden_at: string | null;
   /** JSON; read it with `parseQaCaseEvidence`. */
   evidence: string | null;
   /** What test data is missing. Read it with `qaMissingData`. */
@@ -2233,28 +2213,13 @@ export interface Stmts {
   // Verification evidence (server/verification-evidence.ts)
   insertVerificationEvidence: Stmt;
   getVerificationEvidenceBySession: Stmt;
-  // QA Validation
-  insertQaPlan: Stmt<
-    [
-      string,
-      string,
-      string,
-      string,
-      string,
-      string | null,
-      string | null,
-      string | null,
-      number,
-      number,
-      string | null,
-    ]
-  >;
+  // QA
+  /** id, project, kind, title, goal, card, created by */
+  insertQaPlan: Stmt<[string, string, QaPlanKind, string, string, string | null, string | null]>;
   getQaPlan: Stmt<[string], QaPlanRow>;
   deleteQaPlan: Stmt<[string]>;
   deleteQaPlansByProject: Stmt<[string]>;
   deleteQaEnvironmentsByProject: Stmt<[string]>;
-  deleteQaProjectSettingsByProject: Stmt<[string]>;
-  deleteQaSessionRequestsByProject: Stmt<[string]>;
   deleteFinalizeQaPlansByProject: Stmt<[string]>;
   setQaPlanStatus: Stmt<[QaPlanStatus, string]>;
   setQaPlanApproval: Stmt<[string]>;

@@ -39,6 +39,10 @@ export interface FixtureSession {
   messages: FixtureMessage[];
 }
 
+/** The plan and the finding card of old-qa-data.ts. */
+export const OLD_QA_PLAN_ID = 'fixture-old-plan-with-finding';
+export const OLD_QA_FINDING_TITLE = 'Long card titles are cut off on a phone';
+
 export interface FixtureCard {
   key: string;
   column: 'To Do' | 'In Progress' | 'Review' | 'Done';
@@ -201,6 +205,16 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       labels: ['docs'],
       assignee: 'docs',
       minutesAgo: 2000,
+    },
+    // Last, so the others keep their numbers.
+    {
+      key: 'old-qa-finding',
+      column: 'To Do',
+      title: OLD_QA_FINDING_TITLE,
+      description: `Expected: the whole title can be read.\n\nActual: the title is cut off.\n\nFiled by the QA plan "Check the board on a phone": [open the plan](/projects/agent-hub/qa?plan=${OLD_QA_PLAN_ID})`,
+      priority: 'medium',
+      labels: ['qa-finding'],
+      minutesAgo: 60 * 24 * 40,
     },
   ],
   wiki: [

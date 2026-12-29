@@ -9,6 +9,7 @@ import { authMiddleware } from '../auth.js';
 import { getDb, getStmts } from '../db.js';
 import { createLocalNetworkGate, hashPairingToken } from '../local-network.js';
 import { createRunningQaRun, openVideoTestDb, PROJECT } from '../qa-run-video.testkit.js';
+import type { QaPlanKind } from '../qa-schema.js';
 import { finishQaRun } from '../qa-status.js';
 import { QaRunVideoSchema } from './qa-run-video.openapi.js';
 import createQaRunVideoRoutes from './qa-run-video.js';
@@ -58,7 +59,7 @@ const setOwner = (sessionId: string, user: string) =>
   getDb().prepare('UPDATE sessions SET owner_user_id = ? WHERE id = ?').run(user, sessionId);
 
 /** A finished run with one stored file. */
-function storeVideo(kind?: string) {
+function storeVideo(kind?: QaPlanKind) {
   run = createRunningQaRun({ kind });
   setOwner(run.sessionId, 'ann');
   finishQaRun(run.runId);

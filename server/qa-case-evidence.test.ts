@@ -91,7 +91,7 @@ beforeEach(async () => {
   store.markReady(ENV, { host: '10.0.0.4', port: 32111 }, Date.now());
 
   planId = 'plan-1';
-  s.insertQaPlan.run(planId, 'proj', 'Plan', '', '', null, null, null, 0, 5, null);
+  s.insertQaPlan.run(planId, 'proj', 'finalize', 'Plan', '', null, null);
   cases = ['One', 'Two', 'Three'].map((title) => addQaCase(planId, { title }).id);
   approveQaPlan(planId);
   runId = startQaRun(planId).run.id;

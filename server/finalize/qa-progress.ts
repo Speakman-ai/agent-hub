@@ -7,7 +7,8 @@
  * `recordedAt` belong to an earlier test of the same commit.
  */
 import type { DbHandle } from '../db.js';
-import { loadQaProjectPasswords, redactQaSecrets } from '../qa-environments.js';
+import { loadQaProjectPasswords } from '../qa-environments.js';
+import { redactQaSecrets } from '../qa-secret-redaction.js';
 import { qaRunCaseIds } from '../qa-status.js';
 import type { BroadcastFn, FinalizeRunRow, QaRunRow } from '../types.js';
 import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';

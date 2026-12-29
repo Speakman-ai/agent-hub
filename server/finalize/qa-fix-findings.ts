@@ -5,7 +5,8 @@
  */
 import type { DbHandle } from '../db.js';
 import { parseQaCaseEvidence, type QaCaseEvidence } from '../qa-case-evidence.js';
-import { loadQaProjectPasswords, redactQaSecrets } from '../qa-environments.js';
+import { loadQaProjectPasswords } from '../qa-environments.js';
+import { redactQaSecrets } from '../qa-secret-redaction.js';
 import { parseQaArtifactIds, type QaScreenshot } from '../qa-results.js';
 import { qaLoginBlock, type QaLoginBlock } from '../qa-logins.js';
 import { qaMissingData, qaRunCaseIds } from '../qa-status.js';

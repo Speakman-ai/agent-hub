@@ -31,8 +31,8 @@ import {
   finalizeQaCredentials,
   listFinalizeQaAccounts,
   loadQaProjectPasswords,
-  redactQaSecrets,
 } from './qa-environments.js';
+import { redactQaSecrets } from './qa-secret-redaction.js';
 import { qaRunCredentials } from './qa-run-credentials.js';
 import { resolveSessionPreviewTarget } from './qa-run-preview-target.js';
 import type { QaLoginBlockReason, QaSignInResult } from './qa-schema.js';

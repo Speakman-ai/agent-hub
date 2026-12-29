@@ -71,7 +71,6 @@ import {
   FINDING_CHECK_SUGGESTIONS_SCHEMA,
 } from './correction-checks-schema.js';
 import {
-  QA_AUTO_RERUN_TRIGGERS,
   QA_ENVIRONMENT_PURPOSES,
   QA_PLAN_KINDS,
   QA_RESULT_ADDED_COLUMNS,
@@ -124,6 +123,7 @@ import {
   type SchemaDrift,
 } from './schema-reconcile.js';
 import { dropOutdatedQaRunCredentials, QA_LOGIN_SCHEMA } from './qa-login-schema.js';
+import { QA_OLD_DATA_REMOVAL_SCHEMA, removeOldQaData } from './qa-old-data-removal.js';
 import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
 import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-schema.js';
 import { FINALIZE_QA_HISTORY_SCHEMA } from './finalize/qa-history-schema.js';
@@ -4939,28 +4939,15 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // up an in-memory DB without the full bootstrap path.
   db.exec(DEPLOYMENT_SCHEMA);
 
-  // QA Validation: plans, cases, runs, results. Plan status transitions live in
+  // QA: plans, cases, runs, results. Plan status transitions live in
   // qa-status.ts; the DDL is shared with its tests via qa-schema.ts.
   db.exec(QA_SCHEMA);
-  // The QA session where the plan's cases were drafted with the user.
-  try {
-    db.exec(
-      'ALTER TABLE qa_plans ADD COLUMN authoring_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL',
-    );
-  } catch (_e) {
-    /* column already present */
-  }
+  db.exec(QA_OLD_DATA_REMOVAL_SCHEMA);
   // The case ids a run covers, fixed when it is queued.
   try {
     db.exec(
       'ALTER TABLE qa_runs ADD COLUMN case_ids TEXT CHECK (case_ids IS NULL OR json_valid(case_ids))',
     );
-  } catch (_e) {
-    /* column already present */
-  }
-  // The session whose preview a run drives (target is a session preview).
-  try {
-    db.exec('ALTER TABLE qa_runs ADD COLUMN preview_session_id TEXT');
   } catch (_e) {
     /* column already present */
   }
@@ -4973,21 +4960,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     }
   }
   db.exec(FINALIZE_QA_HISTORY_SCHEMA);
-  // What the auto-rerun trigger already did about this run.
-  try {
-    db.exec('ALTER TABLE qa_runs ADD COLUMN auto_rerun_state TEXT');
-  } catch (_e) {
-    /* column already present */
-  }
   migrateQaRunsPredatesVideo(db);
-  // The environment a session's "Run QA Tests" targets.
-  try {
-    db.exec(
-      'ALTER TABLE qa_environments ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))',
-    );
-  } catch (_e) {
-    /* column already present */
-  }
   // Whether the entry is a deployed server or the disposable Finalize environments.
   try {
     db.exec(
@@ -4997,7 +4970,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   } catch (_e) {
     /* column already present */
   }
-  // A person's override of a finished run's verdict, and what the browser recorded.
+  // What the browser recorded, and why a case is blocked.
   for (const col of QA_RESULT_ADDED_COLUMNS) {
     try {
       db.exec(`ALTER TABLE qa_results ADD COLUMN ${col}`);
@@ -5005,29 +4978,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       /* column already present */
     }
   }
-  // What the auto-rerun waits on: a deployment, or a merge into a branch.
-  for (const ddl of [
-    `ALTER TABLE qa_plans ADD COLUMN auto_rerun_trigger TEXT NOT NULL DEFAULT 'deployment'
-       CHECK (auto_rerun_trigger IN (${QA_AUTO_RERUN_TRIGGERS.map((t) => `'${t}'`).join(', ')}))`,
-    'ALTER TABLE qa_plans ADD COLUMN auto_rerun_branch TEXT',
-    `ALTER TABLE qa_plans ADD COLUMN auto_rerun_delay_minutes INTEGER NOT NULL DEFAULT 0
-       CHECK (auto_rerun_delay_minutes BETWEEN 0 AND 60)`,
-  ]) {
-    try {
-      db.exec(ddl);
-    } catch (_e) {
-      /* column already present */
-    }
-  }
-  // Whether finding cards get assigned to the dev agent (a fix session starts).
-  try {
-    db.exec(
-      'ALTER TABLE qa_plans ADD COLUMN auto_fix INTEGER NOT NULL DEFAULT 0 CHECK (auto_fix IN (0, 1))',
-    );
-  } catch (_e) {
-    /* column already present */
-  }
-  // Release sweeps: generated plans and the feature each sweep case checks.
+  // What made the plan, and what each case is about.
   for (const ddl of [
     `ALTER TABLE qa_plans ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'
        CHECK (kind IN (${QA_PLAN_KINDS.map((k) => `'${k}'`).join(', ')}))`,
@@ -5041,31 +4992,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       /* column already present */
     }
   }
-  // Who gave the current approval. Runs once, when the column is added: a first
-  // approval of a generated plan was the server's. "Run QA Tests" plans are
-  // found by the goal text the server wrote as well as by their links, because
-  // the links go away with the drafting session or a repeated request.
-  try {
-    db.exec(
-      'ALTER TABLE qa_plans ADD COLUMN approved_by_server INTEGER NOT NULL DEFAULT 0 CHECK (approved_by_server IN (0, 1))',
-    );
-    db.prepare(
-      `UPDATE qa_plans SET approved_by_server = 1
-        WHERE approval_seq = 1 AND (
-          kind <> 'manual'
-          OR goal LIKE 'Check the work of session "%" on %'
-          OR id IN (SELECT plan_id FROM qa_session_requests WHERE plan_id IS NOT NULL)
-          OR authoring_session_id IN (SELECT id FROM sessions WHERE hidden = 1))`,
-    ).run();
-  } catch (_e) {
-    /* column already present */
-  }
-  // Installs whose CHECKs predate newer trigger values and plan kinds.
-  widenInListCheck(db, {
-    table: 'qa_plans',
-    column: 'auto_rerun_trigger',
-    values: QA_AUTO_RERUN_TRIGGERS,
-  });
+  // Installs whose CHECK predates newer plan kinds.
   widenInListCheck(db, { table: 'qa_plans', column: 'kind', values: QA_PLAN_KINDS });
   try {
     db.exec('ALTER TABLE release_notification_outbox ADD COLUMN next_attempt_at TEXT');
@@ -5531,6 +5458,9 @@ function initDb(dataDir: string): void {
 
   settleDatabaseOrigin(db);
 
+  // Before anything reads the database or prepares statements on its tables.
+  removeOldQaData(db, dataDir);
+
   // Widen kanban_cards.source_type for installs whose table predates newer
   // provenance values (the CHECK lives on an ALTER-added column, so neither the
   // CREATE body nor the reconciler can change it). Runs after the reconciler so
@@ -5580,21 +5510,13 @@ function initDb(dataDir: string): void {
     ),
     // QA. Status and approval writers are called only by qa-status.ts.
     insertQaPlan: db.prepare(
-      `INSERT INTO qa_plans
-         (id, project_id, title, goal, target_url, epic_id, card_id, deploy_environment,
-          auto_rerun, max_iterations, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO qa_plans (id, project_id, kind, title, goal, card_id, created_by, target_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '')`,
     ),
     getQaPlan: db.prepare('SELECT * FROM qa_plans WHERE id = ?'),
     deleteQaPlan: db.prepare('DELETE FROM qa_plans WHERE id = ?'),
     deleteQaPlansByProject: db.prepare('DELETE FROM qa_plans WHERE project_id = ?'),
     deleteQaEnvironmentsByProject: db.prepare('DELETE FROM qa_environments WHERE project_id = ?'),
-    deleteQaProjectSettingsByProject: db.prepare(
-      'DELETE FROM qa_project_settings WHERE project_id = ?',
-    ),
-    deleteQaSessionRequestsByProject: db.prepare(
-      'DELETE FROM qa_session_requests WHERE project_id = ?',
-    ),
     deleteFinalizeQaPlansByProject: db.prepare(
       'DELETE FROM finalize_qa_plans WHERE project_id = ?',
     ),
@@ -5602,7 +5524,7 @@ function initDb(dataDir: string): void {
       "UPDATE qa_plans SET status = ?, updated_at = datetime('now') WHERE id = ?",
     ),
     setQaPlanApproval: db.prepare(
-      `UPDATE qa_plans SET approved_at = datetime('now'), approved_by_server = 1,
+      `UPDATE qa_plans SET approved_at = datetime('now'),
          approval_seq = approval_seq + 1, updated_at = datetime('now')
        WHERE id = ?`,
     ),

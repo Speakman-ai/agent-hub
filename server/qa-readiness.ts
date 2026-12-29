@@ -54,11 +54,8 @@ import {
 import { judgeQaEnvironment } from './finalize/qa-verdict-policy.js';
 import { openOrgDatabases, type OrgDatabase } from './org-databases.js';
 import { waitForQaRun } from './qa-environment-runs.js';
-import {
-  listFinalizeQaAccounts,
-  loadQaProjectPasswords,
-  redactQaSecrets,
-} from './qa-environments.js';
+import { listFinalizeQaAccounts, loadQaProjectPasswords } from './qa-environments.js';
+import { redactQaSecrets } from './qa-secret-redaction.js';
 import {
   describeRefusal,
   noteAccountLogin,

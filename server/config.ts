@@ -674,8 +674,8 @@ const config: AppConfig = {
     return coerceConfigBooleanLoose(fileConfig.codexDangerBypass, true);
   })(),
 
-  // Default false: QA validates shipped work, so sessions are not nudged to
-  // verify in the preview before committing.
+  // Default false: Finalize QA can test each change before it is pushed, so
+  // sessions are not nudged to verify in the preview before committing.
   sessionVerifyGate: (() => {
     const k = 'AGENT_HUB_SESSION_VERIFY_GATE' as const;
     if (process.env[k] !== undefined) {

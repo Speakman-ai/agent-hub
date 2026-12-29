@@ -1,11 +1,12 @@
 /** A QA run in a real database, for the QA video tests. */
+import type { QaPlanKind } from './qa-schema.js';
 import { randomUUID } from 'crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { vi } from 'vitest';
 import { __registerBrowserSessionForTests, type BrowserSession } from './browser.js';
-import { getDb, getStmts, initDb } from './db.js';
+import { getStmts, initDb } from './db.js';
 import { addQaCase, approveQaPlan, markQaRunRunning, startQaRun } from './qa-status.js';
 import type { QaScreenSize } from '../shared/utils/qaScreenSize.js';
 import type { QaVideoConfig } from './qa-run-video-files.js';
@@ -21,7 +22,7 @@ export function openVideoTestDb(): QaVideoConfig {
 let n = 0;
 
 /** A running QA run with its hidden session. */
-export function createRunningQaRun(opts: { kind?: string; screens?: QaScreenSize[] } = {}): {
+export function createRunningQaRun(opts: { kind?: QaPlanKind; screens?: QaScreenSize[] } = {}): {
   planId: string;
   runId: string;
   sessionId: string;
@@ -30,9 +31,7 @@ export function createRunningQaRun(opts: { kind?: string; screens?: QaScreenSize
   const s = getStmts();
   const planId = `plan-${++n}`;
   const sessionId = `qa-session-${n}`;
-  s.insertQaPlan.run(planId, PROJECT, 'Plan', '', '', null, null, null, 0, 5, null);
-  if (opts.kind)
-    getDb().prepare('UPDATE qa_plans SET kind = ? WHERE id = ?').run(opts.kind, planId);
+  s.insertQaPlan.run(planId, PROJECT, opts.kind ?? 'finalize', 'Plan', '', null, null);
   const cases = ['One', 'Two', 'Three'].map(
     (title, i) => addQaCase(planId, { title, screenSize: opts.screens?.[i] }).id,
   );

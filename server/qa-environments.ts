@@ -11,11 +11,13 @@
  * before the host fills the field (`resolveQaPasswordPlaceholders`). The
  * transcript only ever holds the placeholder.
  *
- * `qa_environments` also has rows with purpose `deployed`, which nothing uses.
+ * Rows with purpose `deployed` are only there until `qa-old-data-removal.ts` has
+ * deleted them.
  */
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { getDb } from './db.js';
 import { decryptSecret, encryptSecret, MASK } from './secret-crypto.js';
+import { redactQaSecretsDeep } from './qa-secret-redaction.js';
 import { mainQaAccount } from '../shared/utils/qaEnvironments.js';
 
 export const QA_ENV_LIMITS = {
@@ -411,7 +413,7 @@ export function resolveQaPasswordPlaceholders(
     try {
       plain = decryptSecret(account.password_enc);
     } catch {
-      error = `The password for QA test account \`${id}\` could not be decrypted. Ask a human to re-save it in QA settings.`;
+      error = `The password for QA test account \`${id}\` could not be decrypted. Ask a human to re-save it in the Finalize QA settings.`;
       return whole;
     }
     secrets.push(plain);
@@ -426,19 +428,6 @@ export function resolveQaPasswordPlaceholders(
   return { ok: true, text: out, secrets, typed };
 }
 
-/**
- * Replace every occurrence of a substituted secret with `***`. Short
- * passwords are redacted too, even though that can mangle unrelated text in
- * the observation: a garbled observation is better than a leaked password.
- */
-export function redactQaSecrets(text: string, secrets: readonly string[]): string {
-  let out = text;
-  for (const s of [...secrets].sort((a, b) => b.length - a.length)) {
-    if (s) out = out.split(s).join('***');
-  }
-  return out;
-}
-
 // --- Seed block -----------------------------------------------------------
 
 /**
@@ -450,7 +439,7 @@ export function buildQaEnvironmentsBlock(environments: readonly QaEnvironmentVie
   const lines = [
     '### Environments',
     '',
-    'Configured in QA settings for this project. Use these test accounts instead of asking for them.',
+    'Configured in the Finalize QA settings of this project. Use these test accounts instead of asking for them.',
   ];
   for (const env of environments) {
     lines.push('', `#### ${env.name}`, '');
@@ -527,19 +516,6 @@ export function loadQaProjectPasswords(projectId: string): string[] {
   return out;
 }
 
-function redactDeep<T>(value: T, secrets: readonly string[]): T {
-  if (typeof value === 'string') return redactQaSecrets(value, secrets) as T;
-  if (Array.isArray(value)) return value.map((v) => redactDeep(v, secrets)) as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactDeep(v, secrets);
-    }
-    return out as T;
-  }
-  return value;
-}
-
 export type QaStepGuard =
   | { ok: false; error: string }
   | {
@@ -577,5 +553,5 @@ export function qaStepGuard(args: {
   }
   const secrets = [...new Set([...sub.secrets, ...loadQaProjectPasswords(args.projectId)])];
   if (secrets.length === 0) return { ok: true, text, redact: (r) => r, typed };
-  return { ok: true, text, redact: (r) => redactDeep(r, secrets), typed };
+  return { ok: true, text, redact: (r) => redactQaSecretsDeep(r, secrets), typed };
 }
