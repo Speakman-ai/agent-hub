@@ -11,19 +11,20 @@ import { execFile } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { getStmts } from '../db.js';
+import { getDb, getStmts } from '../db.js';
 import { DEFAULT_BASE_DRIFT_HAZARD_PATHS } from '../finalize/base-drift-policy.js';
 import { branchChangedPaths } from '../finalize/base-drift.js';
 import { landingsCollide } from '../finalize/landing-collision.js';
 import { releaseLandingTurn, takeLandingTurn } from '../finalize/landing-turn.js';
 import { reportLandingTurnWait } from '../finalize/machine-wait.js';
+import { writeFinalizeLandingWaitTimeline } from '../finalize/timeline-message.js';
 import { writeFinalizeRunPrUrl } from '../finalize/provenance.js';
 import {
   createFinalizeRunSignal,
   registerFinalizeRunAbort,
 } from '../finalize/run-abort-registry.js';
 import { gitHostRepoPath } from '../git-host/repo-store.js';
-import type { BroadcastFn } from '../types.js';
+import type { BroadcastFn, FinalizeRunRow } from '../types.js';
 import type { HubRequest } from './seed.js';
 
 function git(cwd: string, args: string[], input?: string): Promise<string> {
@@ -187,7 +188,8 @@ export async function seedFixtureMovedPastPulls(opts: {
  * them. Stop Finalize takes a run out of the line, as it does for any run.
  */
 export async function seedFixtureLandingLine(opts: {
-  projectId: string;
+  /** Names the line; runs wait only for runs in the same one. */
+  line: string;
   runIds: string[];
   broadcast: BroadcastFn;
 }): Promise<void> {
@@ -210,10 +212,18 @@ export async function seedFixtureLandingLine(opts: {
     const { signal, abort } = createFinalizeRunSignal();
     registerFinalizeRunAbort(runId, abort);
     signal.onAbort(() => releaseLandingTurn(runId));
+    const { session_id: sessionId } = deps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow;
+    // The line forms again on every boot; keep the one entry of this boot.
+    getDb()
+      .prepare(
+        `DELETE FROM messages WHERE session_id = ? AND metadata LIKE '%"finalize_landing_wait"%'`,
+      )
+      .run(sessionId);
+    let announced = false;
     await new Promise<void>((settled, failed) => {
       takeLandingTurn({
         // Apart from the project's own line, so it never holds up a real run.
-        scope: `preview-fixture/${opts.projectId}`,
+        scope: `preview-fixture/${opts.line}`,
         runId,
         change: { worktreePath: repo, baseSha, headSha, paths },
         collides: (ahead, behind) =>
@@ -222,8 +232,12 @@ export async function seedFixtureLandingLine(opts: {
             additivePaths: [],
           }),
         signal,
-        onWait: (runsAhead) => {
+        onWait: (runsAhead, aheadRunIds) => {
           reportLandingTurnWait(deps, runId, runsAhead);
+          if (!announced) {
+            announced = true;
+            writeFinalizeLandingWaitTimeline(deps, { sessionId, runId, round: 1, aheadRunIds });
+          }
           settled();
         },
       }).then((turn) => {

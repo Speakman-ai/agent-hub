@@ -3,7 +3,7 @@ import { Clock, Loader2 } from 'lucide-react';
 import { useFinalizeRun, isFinalizeInFlight } from '../../hooks/useFinalizeRun';
 import FinalizeStepLogModal from './FinalizeStepLogModal';
 import { FinalizeChecksStepList } from './blocks/FinalizeChecksStepList';
-import { describeFinalizePhaseDetail } from '@shared/utils/finalizePhaseDetail';
+import { describeFinalizePhaseDetail, isWaitingToLand } from '@shared/utils/finalizePhaseDetail';
 import { readTestSelection } from '@shared/utils/testSelectionDisplay';
 
 /**
@@ -23,6 +23,9 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   // the tasks phase.
   const inChecksPhase =
     status === 'running' && phase !== 'qa' && (phase === 'tasks' || steps.length > 0);
+  // A passed run waiting for others to land keeps the row, also after QA, so
+  // the number of runs ahead stays in view.
+  const waitingToLand = isWaitingToLand(run?.phase_detail, status);
   // `awaitingChecksFix` (from the hook) is true only while a fix is being
   // dispatched for a *failed checks round* — i.e. the run entered
   // `dispatching` from the `tasks` phase. Without this the box would vanish
@@ -30,7 +33,7 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   // flight. The hook derives this from the pre-dispatch phase rather than the
   // historical step list, so a stale `failed` row from an earlier checks round
   // can't resurrect the box during a later review-phase dispatch.
-  const showLiveChecks = inFlight && (inChecksPhase || awaitingChecksFix);
+  const showLiveChecks = inFlight && (inChecksPhase || awaitingChecksFix || waitingToLand);
 
   if (!showLiveChecks || !run?.id) return null;
 

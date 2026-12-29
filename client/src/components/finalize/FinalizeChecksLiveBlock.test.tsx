@@ -127,6 +127,31 @@ describe('FinalizeChecksLiveBlock', () => {
     expect(container!.firstChild).toBeNull();
   });
 
+  it('stays after QA while the run waits to land, with the current number of runs ahead', () => {
+    const waiting = (runsAhead: number) =>
+      (useFinalizeRun as any).mockReturnValue({
+        run: {
+          id: 'run-1',
+          status: 'running',
+          phase: 'qa',
+          phase_detail: {
+            kind: 'waiting_for_landing_turn',
+            runsAhead,
+            since: '2026-12-28T10:00:00Z',
+          },
+        },
+        steps: [{ index: 0, name: 'test', state: 'passed' }],
+        phase: 'qa',
+        status: 'running',
+      });
+    waiting(3);
+    const view = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(view.container).toHaveTextContent('Waiting for 3 other runs');
+    waiting(2);
+    view.rerender(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(view.container).toHaveTextContent('Waiting for 2 other runs');
+  });
+
   it('goes away once the run moves on to QA', () => {
     (useFinalizeRun as any).mockReturnValue({
       run: { id: 'run-1', status: 'running', phase: 'qa' },

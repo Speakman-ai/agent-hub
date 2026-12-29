@@ -108,6 +108,39 @@ describe('SpawnedSessionsRail', () => {
     );
   });
 
+  it('shows a passed run in the landing line as waiting to land, then its real phase', async () => {
+    getSpawnedSessions.mockResolvedValue({
+      parent,
+      sessions: [
+        {
+          id: 'child-1',
+          name: 'Fix login',
+          agent_id: 'agent-2',
+          state: 'waiting_to_land',
+          finalize_status: 'running',
+          finalize_phase: 'waiting_to_land',
+          updated_at: '2026-11-12 12:00:00',
+          last_turn_error: null,
+        },
+      ],
+    });
+    const rail = (live: Record<string, string>) => (
+      <SpawnedSessionsRail
+        parentSessionId="parent-1"
+        activeSessionId="parent-1"
+        finalizeStatusBySession={live}
+        onOpenSession={vi.fn()}
+      />
+    );
+    const view = render(rail({}));
+    const status = await screen.findByTestId('spawned-session-status-child-1');
+    expect(status).toHaveTextContent('Waiting to land');
+    view.rerender(rail({ 'child-1': 'running_qa' }));
+    expect(status).toHaveTextContent('Running QA');
+    view.rerender(rail({ 'child-1': 'waiting_to_land' }));
+    expect(status).toHaveTextContent('Waiting to land');
+  });
+
   it('prefers a live working signal over a waiting seed, like the session list', async () => {
     getSpawnedSessions.mockResolvedValue({
       parent,

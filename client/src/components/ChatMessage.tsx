@@ -31,6 +31,7 @@ import FinalizeReviewRoundBlock from './finalize/blocks/FinalizeReviewRoundBlock
 import FinalizeChecksRoundBlock from './finalize/blocks/FinalizeChecksRoundBlock';
 import FinalizeQaRoundBlock from './finalize/blocks/FinalizeQaRoundBlock';
 import { isFinalizeQaNoteCoveredByRound } from '@shared/utils/finalizeQaProgress';
+import FinalizeLandingWaitBlock from './finalize/blocks/FinalizeLandingWaitBlock';
 import FinalizeReadyToPushBlock from './finalize/blocks/FinalizeReadyToPushBlock';
 import FinalizeRunSummaryBlock from './finalize/blocks/FinalizeRunSummaryBlock';
 import TurnChangeSummaryBlock from './finalize/blocks/TurnChangeSummaryBlock';
@@ -491,6 +492,9 @@ function ChatMessage({
       );
     }
     if (isFinalizeQaNoteCoveredByRound(message.metadata)) return null;
+    if (finalizeKind === 'finalize_landing_wait') {
+      return <FinalizeLandingWaitBlock message={message} />;
+    }
     if (finalizeKind === 'finalize_ready_to_push') {
       return <FinalizeReadyToPushBlock message={message} hosted={hosted} />;
     }

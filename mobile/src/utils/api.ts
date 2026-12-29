@@ -1,3 +1,4 @@
+import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type {
   RunningEnvironmentKind,
   RunningEnvironmentsWire,
@@ -2285,6 +2286,11 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  /** The runs a passed run waited behind, named where this person may see them. */
+  getLandingWaitRuns: (sessionId: string, messageId: string): Promise<LandingWaitRuns> =>
+    fetchJSON(
+      `/sessions/${encodeURIComponent(sessionId)}/finalize/landing-waits/${encodeURIComponent(messageId)}`,
+    ),
   /** Answer a Finalize run that stopped because review kept blocking on the same file. */
   chooseStuckReview: (sessionId: string, runId: string, choice: 'ship' | 'keep_fixing') =>
     fetchJSON(`/sessions/${sessionId}/finalize/convergence-choice`, {

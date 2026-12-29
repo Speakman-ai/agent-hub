@@ -6,6 +6,7 @@ import {
   resolveSessionState,
   type SessionState,
 } from './session-state.js';
+import { finalizePhaseForSession } from '../shared/utils/sessionState.js';
 import type { NeedsInputKind } from './session-needs-input.js';
 import { sessionCanUseDesignMode } from './project-mode-guards.js';
 import { normalizeSessionMode } from './session-mode.js';
@@ -154,13 +155,22 @@ export function lookupFinalizeStatusForSession(stmts: Stmts, sessionId: string):
   }
 }
 
-/** The latest run's phase, or null once it is over. Best-effort, as above. */
+/**
+ * The latest run's phase, or `waiting_to_land` while it waits for others to
+ * land, or null once it is over. Best-effort, as above.
+ */
 export function lookupFinalizePhaseForSession(stmts: Stmts, sessionId: string): string | null {
   try {
     const row = stmts.getLatestFinalizeRunForSession.get(sessionId) as
-      | { phase?: string | null; ended_at?: number | null }
+      | {
+          status?: string;
+          phase?: string | null;
+          phase_detail?: string | null;
+          ended_at?: number | null;
+        }
       | undefined;
-    return row?.ended_at ? null : (row?.phase ?? null);
+    if (!row || row.ended_at) return null;
+    return finalizePhaseForSession(row.status, row.phase, row.phase_detail);
   } catch {
     return null;
   }

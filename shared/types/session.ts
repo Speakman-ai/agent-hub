@@ -7,6 +7,7 @@ export type SessionState =
   | 'polling'
   | 'running_tests'
   | 'running_qa'
+  | 'waiting_to_land'
   | 'reviewing'
   | 'pending_checks'
   | 'pending_push'

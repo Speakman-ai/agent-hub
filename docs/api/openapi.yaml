@@ -4835,6 +4835,7 @@ components:
                   - running_qa
                   - reviewing
                   - pending_checks
+                  - waiting_to_land
                   - pending_push
                   - pushed
                   - merged
@@ -7174,6 +7175,7 @@ components:
             - running_qa
             - reviewing
             - pending_checks
+            - waiting_to_land
             - pending_push
             - pushed
             - merged
@@ -8090,6 +8092,37 @@ components:
       required:
         - error
         - message
+    FinalizeLandingWaitRuns:
+      type: object
+      properties:
+        runs:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              session:
+                type: object
+                nullable: true
+                properties:
+                  id:
+                    type: string
+                  agentId:
+                    type: string
+                required:
+                  - id
+                  - agentId
+                description: Null when the session is archived.
+            required:
+              - name
+              - session
+        hidden:
+          type: integer
+          description: Runs the caller may not see, or that are no longer on record.
+      required:
+        - runs
+        - hidden
     ParityError:
       type: object
       properties:
@@ -41641,6 +41674,41 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FinalizeFindingReplyError"
+  /api/sessions/{sessionId}/finalize/landing-waits/{messageId}:
+    get:
+      tags:
+        - Finalize
+      summary: Name the runs a passed run waits behind
+      description: Reads a `finalize_landing_wait` timeline message of the session and names the sessions of the runs that were ahead when the wait started, in landing order. Sessions the caller may not read are only counted in `hidden`.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: messageId
+          in: path
+      responses:
+        "200":
+          description: The runs ahead.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeLandingWaitRuns"
+        "404":
+          description: Session not found or not readable, or not such a message.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/finalize/parity:
     get:
       tags:

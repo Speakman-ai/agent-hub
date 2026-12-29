@@ -1,7 +1,8 @@
 /**
  * What approved Finalize runs leave behind when main moves under them, in
  * sessions of the fixture's dev agent: one run waiting for another to land
- * first, three in a landing line of their own (collisions.ts), and one round-2 "Rebase" block per way a round can re-run. The blocks
+ * first, three in a landing line of their own (collisions.ts), two more in another line
+ * that an Orchestrate chat started, and one round-2 "Rebase" block per way a round can re-run. The blocks
  * go through the timeline writers and the drift policy a run uses, so they say
  * what a run says.
  */
@@ -32,6 +33,9 @@ const LINE = [
   'Fit one more card per column',
   'Fit two more cards per column',
 ];
+/** An Orchestrate chat and the sessions it started, in the order they joined their line. */
+const ORCHESTRATE_CHAT = 'Coordinate the title limits';
+const WORKERS = ['Limit card titles to 60 characters', 'Limit epic names to 60 characters'];
 const RUN_SHA = 'a1b2'.repeat(10);
 /** The policy the notes below are written under. */
 const BASE_DRIFT = { mode: 'fast' } as const;
@@ -212,11 +216,25 @@ export async function seedFixtureLandingRuns(opts: {
     startRun(WAITING, 'waiting', 9, 'passed'),
   );
 
-  await seedFixtureLandingLine({
-    projectId,
-    runIds: LINE.map((name, i) => startRun(name, `line-${i + 1}`, 8 - i, 'passed')),
-    broadcast,
-  });
+  const chat = sessionNamed(ORCHESTRATE_CHAT);
+  stmts.updateSessionMode.run('orchestrate', chat.id);
+  for (const name of WORKERS) {
+    db.prepare('UPDATE sessions SET spawned_from_session_id = ? WHERE id = ?').run(
+      chat.id,
+      sessionNamed(name).id,
+    );
+  }
+
+  const lines = { line: LINE, workers: WORKERS };
+  for (const [key, names] of Object.entries(lines)) {
+    const runIds = names.map((name, i) => {
+      const runId = startRun(name, `${key}-${i + 1}`, 8 - i, 'passed');
+      // The last one joins the line straight from QA.
+      if (i === names.length - 1) stmts.updateFinalizeRunPhase.run('qa', 'running', runId);
+      return runId;
+    });
+    await seedFixtureLandingLine({ line: `${projectId}/${key}`, runIds, broadcast });
+  }
   await seedFixtureMovedPastPulls({ request, projectId });
   await seedFixtureRebaseConflict({ request, projectId });
 }

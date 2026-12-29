@@ -1343,7 +1343,7 @@ export function AppProvider({ children }: any) {
               const incoming =
                 data.status === 'ready_to_push' && data.validated === false
                   ? 'phase_passed'
-                  : finalizeStatusWithPhase(data.status, data.phase);
+                  : finalizeStatusWithPhase(data.status, data.phase, data.phase_detail);
               if (prev[data.session_id] === incoming) return prev;
               return { ...prev, [data.session_id]: incoming };
             });

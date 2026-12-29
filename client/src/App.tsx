@@ -4151,7 +4151,7 @@ function HubApp({
               const incoming =
                 data.status === 'ready_to_push' && data.validated === false
                   ? 'phase_passed'
-                  : finalizeStatusWithPhase(data.status, data.phase);
+                  : finalizeStatusWithPhase(data.status, data.phase, data.phase_detail);
               if (prev[data.session_id] === incoming) return prev;
               return { ...prev, [data.session_id]: incoming };
             });
@@ -8756,7 +8756,13 @@ function HubApp({
               onRename: (name: string) => handleRenameSession(activeSessionId, name),
               finalizeAction: sessionFinalizeAction,
               finalizeStatus:
-                finalizeStatusBySession[activeSessionId] ?? activeSession?.finalize_status,
+                finalizeStatusBySession[activeSessionId] ??
+                (activeSession?.finalize_status
+                  ? finalizeStatusWithPhase(
+                      activeSession.finalize_status,
+                      activeSession.finalize_phase,
+                    )
+                  : null),
               menuExtras: sessionSummaryMenu,
               browserAction: codeViewBrowserAction,
             }

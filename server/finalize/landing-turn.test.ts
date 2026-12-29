@@ -86,7 +86,7 @@ describe('landing turns', () => {
     const went: string[] = [];
     join(went, 'c', ['server/x.ts']);
     await settle();
-    expect(onWait).toHaveBeenCalledExactlyOnceWith(1);
+    expect(onWait).toHaveBeenCalledExactlyOnceWith(1, ['a']);
     abort();
     expect(await b).toEqual({ kind: 'aborted' });
     releaseLandingTurn('a');
@@ -102,12 +102,16 @@ describe('landing turns', () => {
     join(went, 'b', ['y', 'x']);
     void take('c', ['x', 'y', 'z'], { onWait });
     await settle();
-    expect(onWait.mock.calls).toEqual([[3]]);
+    expect(onWait.mock.calls).toEqual([[3, ['a', 'other', 'b']]]);
     releaseLandingTurn('other');
     await settle();
     releaseLandingTurn('a');
     await settle();
-    expect(onWait.mock.calls).toEqual([[3], [2], [1]]);
+    expect(onWait.mock.calls).toEqual([
+      [3, ['a', 'other', 'b']],
+      [2, ['a', 'b']],
+      [1, ['b']],
+    ]);
   });
 
   it('asks again only for commits it has no answer for', async () => {

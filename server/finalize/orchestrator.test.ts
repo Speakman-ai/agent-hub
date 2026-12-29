@@ -5087,6 +5087,14 @@ describe('runFinalize: approved runs landing together', () => {
       .filter((detail) => detail.includes('waiting_for_landing_turn'))
       .map((detail) => (JSON.parse(detail) as { runsAhead: number }).runsAhead);
     expect(ahead).toEqual([2, 1]);
+    // One timeline entry for the whole wait, naming the runs ahead by id.
+    const entries = (s: (typeof all)[number]) =>
+      vi
+        .mocked(s.stmts.stmts.addMessage.run)
+        .mock.calls.map((call) => JSON.parse((call[7] as string | null) ?? '{}'))
+        .filter((meta) => meta.kind === 'finalize_landing_wait');
+    expect(inOrder.map((s) => entries(s).length)).toEqual([0, 1, 1]);
+    expect(entries(inOrder[2])[0].aheadRunIds).toHaveLength(2);
   });
 
   it('lets finished runs pass one that needs a fix', async () => {

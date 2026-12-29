@@ -73,6 +73,7 @@ const LIVE_SESSION_STATES = new Set([
   'running_qa',
   'reviewing',
   'pending_checks',
+  'waiting_to_land',
   'pending_push',
 ]);
 

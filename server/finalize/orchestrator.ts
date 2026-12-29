@@ -180,6 +180,7 @@ import {
 import {
   readFinalizeLoopRound,
   writeFinalizeCiAbsentTimeline,
+  writeFinalizeLandingWaitTimeline,
   writeFinalizeFlakeRecoveredTimeline,
   writeFinalizeReadyToPushTimeline,
   writeFinalizeRebaseResultTimeline,
@@ -2990,6 +2991,7 @@ export async function runFinalize(
             : null;
           if (paths) {
             const additivePaths = additivePathsOf(await loadBaseDriftRules(worktreePath));
+            let waitAnnounced = false;
             const turn = await takeLandingTurn({
               scope: `${activeOrgIdOrUndefined() ?? ''}/${opts.project.id}/${opts.baseBranch}`,
               runId,
@@ -3007,9 +3009,14 @@ export async function runFinalize(
                   onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
                 }),
               signal: opts.signal,
-              onWait: (runsAhead) => {
+              onWait: (runsAhead, aheadRunIds) => {
                 trace('landing_turn', { round: loopCount, decision: 'wait', runsAhead });
                 reportLandingTurnWait(deps, runId, runsAhead);
+                if (waitAnnounced) return;
+                waitAnnounced = true;
+                writeFinalizeLandingWaitTimeline(orchestratorTimelineDeps(deps), {
+                  ...{ sessionId, runId, round: loopCount, aheadRunIds },
+                });
               },
             });
             if (turn.kind === 'aborted') return cancelTerminal(deps, runId, log);

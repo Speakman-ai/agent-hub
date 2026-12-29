@@ -34,6 +34,9 @@ export const LANDING_TURN_MAX_MS = 60 * 60_000;
 /** Must `behind` wait for `ahead` to land? */
 export type LandingsCollide = (ahead: LandingChange, behind: LandingChange) => Promise<boolean>;
 
+/** Told how many runs a run waits for, and which, whenever the number changes. */
+export type OnLandingWait = (runsAhead: number, aheadRunIds: string[]) => void;
+
 interface Place {
   runId: string;
   scope: string;
@@ -46,7 +49,7 @@ interface Place {
   stale: boolean;
   /** Last count given to `onWait`. */
   runsAhead: number;
-  onWait?: (runsAhead: number) => void;
+  onWait?: OnLandingWait;
   /** Set once it is this run's turn. */
   expiry: ReturnType<typeof setTimeout> | null;
   grant: () => void;
@@ -94,11 +97,12 @@ async function judge(place: Place): Promise<void> {
       const waits = await Promise.all(before.map((ahead) => mustWaitFor(ahead, place)));
       // The line moved on during the comparison: judge the line as it is now.
       if (place.stale || !inLine(place)) continue;
-      const runsAhead = waits.filter(Boolean).length;
+      const aheadRunIds = before.filter((_, i) => waits[i]).map((ahead) => ahead.runId);
+      const runsAhead = aheadRunIds.length;
       if (runsAhead === 0) startTurn(place);
       else if (runsAhead !== place.runsAhead) {
         place.runsAhead = runsAhead;
-        place.onWait?.(runsAhead);
+        place.onWait?.(runsAhead, aheadRunIds);
       }
     }
   } finally {
@@ -149,8 +153,7 @@ export async function takeLandingTurn(args: {
   change: LandingChange;
   collides: LandingsCollide;
   signal?: CancelSignal;
-  /** Called with the number of runs this one waits for, whenever that changes. */
-  onWait?: (runsAhead: number) => void;
+  onWait?: OnLandingWait;
 }): Promise<{ kind: 'granted'; waited: boolean } | { kind: 'aborted' }> {
   const { scope, runId, change, collides, signal, onWait } = args;
   if (signal?.aborted) return { kind: 'aborted' };

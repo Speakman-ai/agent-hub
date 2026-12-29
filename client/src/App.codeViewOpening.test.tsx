@@ -566,3 +566,39 @@ it("opens the agent's browser in the editor when it is used in Code", async () =
     ),
   );
 });
+
+it('changes the badge beside Stop Finalize from QA to waiting to land, and back', async () => {
+  const row = {
+    ...ctl.CONSULT,
+    session_mode: 'chat',
+    name: 'Fix login',
+    state: 'waiting_to_land',
+    finalize_status: 'running',
+    finalize_phase: 'waiting_to_land',
+  };
+  await start([row]);
+  const badge = () => screen.getByTestId('desktop-finalize-status');
+  await waitFor(() => expect(badge()).toHaveTextContent('waiting to land'));
+
+  const phaseChanged = (phase_detail: unknown) =>
+    act(async () =>
+      ctl.ws({
+        type: 'finalize_run_phase_changed',
+        run_id: 'run-1',
+        session_id: row.id,
+        phase: 'qa',
+        status: 'running',
+        phase_detail,
+      }),
+    );
+  await phaseChanged(null);
+  expect(badge()).toHaveTextContent('running qa');
+  await phaseChanged({
+    kind: 'waiting_for_landing_turn',
+    runsAhead: 3,
+    since: '2026-12-28T10:00:00Z',
+  });
+  expect(badge()).toHaveTextContent('waiting to land');
+  await phaseChanged(null);
+  expect(badge()).toHaveTextContent('running qa');
+});

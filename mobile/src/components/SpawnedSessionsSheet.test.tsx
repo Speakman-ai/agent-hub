@@ -1,3 +1,4 @@
+import { finalizeStatusWithPhase } from '@shared/utils/sessionState';
 import type { ReactTestRenderer } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,11 +43,12 @@ vi.mock('../utils/api', () => ({
     putOrchestrateLaunch,
   },
 }));
+const liveFinalize: Record<string, string> = {};
 vi.mock('../context/AppContext', () => ({
   useApp: () => ({
     agents: [{ id: 'agent-2', name: 'Bea' }],
     activeTasks: {},
-    finalizeStatusBySession: {},
+    finalizeStatusBySession: liveFinalize,
     needsInputBySession: {},
     openSpawnedSession,
     subscribeSpawnedSessionEvents: (cb: (data: any) => void) => {
@@ -104,6 +106,21 @@ async function renderSheet(activeSessionId = 'parent-1', epicMode = false) {
 }
 
 describe('SpawnedSessionsSheet', () => {
+  it('shows a run that entered the landing line from QA as waiting to land', async () => {
+    const status = () => byId(renderer, 'spawned-session-status-child-1').props.children[0];
+    const wait = { kind: 'waiting_for_landing_turn', runsAhead: 3, since: '2026-12-28T10:00:00Z' };
+    liveFinalize['child-1'] = finalizeStatusWithPhase('running', 'qa');
+    let renderer = await renderSheet();
+    expect(status()).toBe('Running QA');
+    liveFinalize['child-1'] = finalizeStatusWithPhase('running', 'qa', wait);
+    renderer = await renderSheet();
+    expect(status()).toBe('Waiting to land');
+    liveFinalize['child-1'] = finalizeStatusWithPhase('running', 'qa', null);
+    renderer = await renderSheet();
+    expect(status()).toBe('Running QA');
+    delete liveFinalize['child-1'];
+  });
+
   beforeEach(() => {
     getSpawnedSessions.mockReset();
     deleteSession.mockReset();

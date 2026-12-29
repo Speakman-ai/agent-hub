@@ -390,6 +390,37 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       ],
     },
     {
+      key: 'title-limits-chat',
+      agent: 'dev',
+      name: 'Coordinate the title limits',
+      messages: [
+        {
+          role: 'user',
+          content: 'Split the title limits into two sessions: one for cards, one for epics.',
+          minutesAgo: 190,
+        },
+        { role: 'assistant', content: 'Started both sessions.', minutesAgo: 188 },
+      ],
+    },
+    {
+      key: 'title-limits-cards',
+      agent: 'dev',
+      name: 'Limit card titles to 60 characters',
+      messages: [
+        { role: 'user', content: 'Limit card titles to 60 characters.', minutesAgo: 187 },
+        { role: 'assistant', content: 'Done, in `config/limits.yaml`.', minutesAgo: 180 },
+      ],
+    },
+    {
+      key: 'title-limits-epics',
+      agent: 'dev',
+      name: 'Limit epic names to 60 characters',
+      messages: [
+        { role: 'user', content: 'Limit epic names to 60 characters.', minutesAgo: 186 },
+        { role: 'assistant', content: 'Done, in `config/limits.yaml`.', minutesAgo: 178 },
+      ],
+    },
+    {
       key: 'rebase-registry',
       agent: 'dev',
       name: 'Add a feature map entry for card templates',

@@ -348,6 +348,7 @@ export function useFinalizeRun({
             session_id: detail.session_id ?? sessionIdRef.current,
             phase: detail.phase ?? null,
             status: detail.status ?? null,
+            phase_detail: detail.phase_detail ?? null,
           };
         }
         if (!prev) return prev;

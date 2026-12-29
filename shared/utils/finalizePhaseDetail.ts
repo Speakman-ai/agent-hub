@@ -247,6 +247,15 @@ function parseReviewerProviderDetail(r: Record<string, unknown>): FinalizePhaseD
 }
 
 /**
+ * True while an approved run waits for others to land first. Its status and
+ * phase still read as the last step it finished (checks or QA).
+ */
+export function isWaitingToLand(raw: unknown, status?: string | null): boolean {
+  if (status && SETTLED_STATUSES.has(status)) return false;
+  return parseFinalizePhaseDetail(raw)?.kind === 'waiting_for_landing_turn';
+}
+
+/**
  * One line for the run's phase row, or null when the detail says nothing for
  * this status. A wait reads only while the run is still working, so a detail
  * left behind by a run that ended another way never shows.

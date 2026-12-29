@@ -24,7 +24,7 @@ function makeStmts(): { db: Database.Database; stmts: Stmts } {
     CREATE TABLE active_tasks (session_id TEXT PRIMARY KEY, status TEXT);
     CREATE TABLE kanban_columns (id TEXT PRIMARY KEY, board_id TEXT, name TEXT, position INTEGER);
     CREATE TABLE kanban_cards (id TEXT, session_id TEXT, column_id TEXT, board_id TEXT);
-    CREATE TABLE finalize_runs (id TEXT, session_id TEXT, status TEXT, mode TEXT, validated_head_sha TEXT, created_at INTEGER);
+    CREATE TABLE finalize_runs (id TEXT, session_id TEXT, status TEXT, mode TEXT, validated_head_sha TEXT, phase TEXT, phase_detail TEXT, created_at INTEGER);
   `);
   const stmts = {
     getActiveTask: db.prepare('SELECT * FROM active_tasks WHERE session_id = ?'),
@@ -74,6 +74,29 @@ describe('session-state DB integration', () => {
       'INSERT INTO finalize_runs (id, session_id, status, mode, created_at) VALUES (?,?,?,?,?)',
     ).run('r1', 's1', 'running', 'full', 1);
     expect(computeSessionState(stmts, 's1')).toBe('running_tests');
+  });
+
+  it('reads a passed run in the landing line as waiting to land, on the row and the payload', () => {
+    db.prepare(
+      'INSERT INTO finalize_runs (id, session_id, status, mode, phase, phase_detail, created_at) VALUES (?,?,?,?,?,?,?)',
+    ).run(
+      ...['r1', 's1', 'running', 'full', 'qa'],
+      JSON.stringify({ kind: 'waiting_for_landing_turn', runsAhead: 2, since: '2026-12-28' }),
+      1,
+    );
+    const payload = () =>
+      enrichSessionForClient(
+        db.prepare('SELECT * FROM sessions WHERE id = ?').get('s1') as never,
+        stmts,
+      );
+    expect(computeSessionState(stmts, 's1')).toBe('waiting_to_land');
+    expect(payload()).toMatchObject({
+      state: 'waiting_to_land',
+      finalize_status: 'running',
+      finalize_phase: 'waiting_to_land',
+    });
+    db.prepare('UPDATE finalize_runs SET phase_detail = NULL').run();
+    expect(payload()).toMatchObject({ state: 'running_qa', finalize_phase: 'qa' });
   });
 
   it('computes merged when the linked card sits in a Done column', () => {

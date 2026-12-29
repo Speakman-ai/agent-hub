@@ -28,7 +28,8 @@ vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
 vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 
 const chooseStuckReview = vi.fn();
-vi.mock('../utils/api', () => ({ api: { chooseStuckReview } }));
+const getLandingWaitRuns = vi.fn();
+vi.mock('../utils/api', () => ({ api: { chooseStuckReview, getLandingWaitRuns } }));
 
 const { renderTimelineSystemMessage } = await import('./FinalizeTimelineBlocks');
 const { FINALIZE_TIMELINE_KINDS } = await import('@shared/utils/finalizeTimeline');
@@ -351,6 +352,24 @@ describe('renderTimelineSystemMessage', () => {
     expect(allText(r)).toContain('Move a card Failed twice');
     const without = render(renderTimelineSystemMessage(systemMessage(summary)));
     expect(byTestId(without, 'finalize-summary-qa')).toHaveLength(0);
+  });
+
+  it('names the sessions ahead of a run in the landing line and opens one', async () => {
+    getLandingWaitRuns.mockResolvedValue({
+      runs: [{ name: 'Add limits', session: { id: 's2', agentId: 'dev' } }],
+      hidden: 1,
+    });
+    const onOpenSession = vi.fn();
+    const meta = { kind: 'finalize_landing_wait', runId: 'r', aheadRunIds: ['a', 'b'] };
+    const r = render(
+      renderTimelineSystemMessage({ ...systemMessage(meta), session_id: 's1' }, { onOpenSession }),
+    );
+    await act(async () => {});
+    expect(getLandingWaitRuns).toHaveBeenCalledWith('s1', 1);
+    expect(allText(r)).toContain('In line to land after 2 other runs');
+    expect(allText(r)).toContain('and 1 you cannot open');
+    r.root.findByProps({ testID: 'finalize-landing-wait-session' }).props.onPress();
+    expect(onOpenSession).toHaveBeenCalledWith('dev', 's2');
   });
 
   it('routes every Finalize timeline kind to a block', () => {

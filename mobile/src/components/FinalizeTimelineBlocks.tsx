@@ -11,7 +11,7 @@ import { parseOnDemandReviewMetadata } from '@shared/utils/onDemandReview';
 import { OnDemandReviewBlock } from './OnDemandReview';
 import { FinalizeReviewEngineBlock } from './FinalizeReviewEngine';
 import { parseFinalizeReviewEngineChoice } from '@shared/utils/engineStartFailure';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigation } from '@react-navigation/native';
 import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'react-native';
 import AppIcon from './AppIcon';
@@ -24,6 +24,7 @@ import { useQaRunVideos } from './QaRunVideo';
 import { QA_TONE_COLOR, QaToneIcon } from './QaTone';
 import RepeatedFindingSuggestions from './RepeatedFindingSuggestions';
 import { colors } from '../theme/colors';
+import { api } from '../utils/api';
 import { relativeTime } from '../utils/time';
 import { startCorrectionCheck } from '../utils/correctionCheck';
 import { TURN_INTO_CHECK_LABEL } from '@shared/utils/correctionCheck';
@@ -32,6 +33,11 @@ import { describePrFailureCode, parsePrFailedMetadata, shortSha } from '@shared/
 import {
   describeFinalizeRebaseReloop,
   isFinalizeStepOutputMessage,
+  LANDING_WAIT_TITLE,
+  landingWaitHiddenText,
+  landingWaitText,
+  parseFinalizeLandingWaitMetadata,
+  type LandingWaitRuns,
   parseFinalizeTimelineKind,
   parseFinalizeTimelineMetadata,
   parseFinalizeChecksRoundMetadata,
@@ -465,6 +471,61 @@ export function FinalizeCiAbsentBlock({ message }: any) {
         {content ||
           'No CI config for this project, so Finalize is running review-only with no checks.'}
       </Text>
+    </Card>
+  );
+}
+
+/** A passed run started waiting for others to land; names those the viewer may see. */
+export function FinalizeLandingWaitBlock({ message, onOpenSession }: any) {
+  const meta = parseFinalizeLandingWaitMetadata(message.metadata);
+  const isWait = meta !== null;
+  const [ahead, setAhead] = useState<LandingWaitRuns | null>(null);
+  useEffect(() => {
+    setAhead(null);
+    if (!isWait || !message.session_id || !message.id) return undefined;
+    let cancelled = false;
+    api
+      .getLandingWaitRuns(message.session_id, message.id)
+      .then((body: LandingWaitRuns) => {
+        if (!cancelled) setAhead(body);
+      })
+      .catch(() => {
+        // The count above still says why the run waits.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isWait, message.session_id, message.id]);
+  if (!meta) return null;
+  const hiddenText = ahead ? landingWaitHiddenText(ahead) : null;
+  return (
+    <Card tone="slate" testID="finalize-landing-wait-block" createdAt={message.created_at}>
+      <HeaderRow
+        icon="time-outline"
+        iconColor={colors.emerald400}
+        title={LANDING_WAIT_TITLE}
+        titleColor={TONES.slate.text}
+      />
+      <Text style={styles.sub}>{landingWaitText(meta.aheadRunIds.length)}</Text>
+      {ahead?.runs.map(({ name, session }, i) =>
+        session && onOpenSession ? (
+          <TouchableOpacity
+            key={session.id}
+            testID="finalize-landing-wait-session"
+            accessibilityRole="link"
+            onPress={() => onOpenSession(session.agentId, session.id)}
+          >
+            <Text style={[styles.sub, { color: colors.sky300 }]} numberOfLines={1}>
+              {name}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <Text key={session?.id ?? i} style={styles.sub} numberOfLines={1}>
+            {name}
+          </Text>
+        ),
+      )}
+      {hiddenText ? <Text style={styles.muted}>{hiddenText}</Text> : null}
     </Card>
   );
 }
@@ -1012,6 +1073,8 @@ export function renderTimelineSystemMessage(
       return isFinalizeQaNoteCoveredByRound(message.metadata) ? null : (
         <FinalizeQaNoteBlock message={message} />
       );
+    case 'finalize_landing_wait':
+      return <FinalizeLandingWaitBlock message={message} onOpenSession={onOpenSession} />;
     case 'finalize_ready_to_push':
       return <FinalizeReadyToPushBlock message={message} hosted={hosted} />;
     case 'finalize_run_summary':

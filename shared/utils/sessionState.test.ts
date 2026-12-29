@@ -13,6 +13,8 @@ import {
   applyNeedsInputSnapshot,
   applyNeedsInputEvent,
   liveNeedsInputKind,
+  finalizePhaseForSession,
+  finalizeStatusWithPhase,
   reseedFinalizeStatusFromSessions,
   reseedNeedsInputFromSessions,
   isNeedsInputKind,
@@ -537,5 +539,45 @@ describe('a session whose Finalize run is in QA', () => {
       { id: 's', finalize_status: 'running', finalize_phase: 'qa' },
     ]);
     expect(resolveSessionState({ finalizeStatus: map.s })).toBe('running_qa');
+  });
+});
+
+describe('a passed Finalize run waiting for others to land', () => {
+  const wait = { kind: 'waiting_for_landing_turn', runsAhead: 3, since: '2026-12-28T10:00:00Z' };
+
+  it.each([
+    ['running', 'qa'],
+    ['running', 'tasks'],
+    ['reviewing', 'review'],
+  ])('reads as waiting to land over %s / %s', (status, phase) => {
+    const live = finalizeStatusWithPhase(status, phase, wait);
+    expect(live).toBe('waiting_to_land');
+    expect(finalizeStatusWithPhase(status, phase, JSON.stringify(wait))).toBe(live);
+    expect(resolveSessionState({ finalizeStatus: live, hasActiveTask: true })).toBe(
+      'waiting_to_land',
+    );
+    // A session payload carries it as the phase.
+    const finalize_phase = finalizePhaseForSession(status, phase, JSON.stringify(wait));
+    expect(
+      reseedFinalizeStatusFromSessions({}, [{ id: 's', finalize_status: status, finalize_phase }]),
+    ).toEqual({ s: live });
+    expect(resolveSessionState({ finalizeStatus: status, finalizePhase: finalize_phase })).toBe(
+      'waiting_to_land',
+    );
+  });
+
+  it('returns to the real phase once the wait is cleared', () => {
+    expect(finalizeStatusWithPhase('running', 'qa', null)).toBe('running_qa');
+    expect(finalizePhaseForSession('running', 'qa', null)).toBe('qa');
+  });
+
+  it('ignores a wait left behind by a run that ended, and other waits', () => {
+    expect(finalizeStatusWithPhase('cancelled', 'qa', wait)).toBe('cancelled');
+    const qaWait = { kind: 'waiting_for_qa_environment', reason: 'Full', since: wait.since };
+    expect(finalizeStatusWithPhase('running', 'qa', qaWait)).toBe('running_qa');
+  });
+
+  it('has its own label', () => {
+    expect(SESSION_STATE_META.waiting_to_land.label).toBe('Waiting to land');
   });
 });

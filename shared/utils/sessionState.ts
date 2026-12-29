@@ -4,6 +4,7 @@ import type {
   SessionStateMeta,
   SessionStateSignals,
 } from '../types/session.js';
+import { isWaitingToLand } from './finalizePhaseDetail.js';
 
 export type { NeedsInputKind, SessionState, SessionStateMeta, SessionStateSignals };
 
@@ -17,6 +18,7 @@ export const SESSION_STATES: readonly SessionState[] = [
   'running_qa',
   'reviewing',
   'pending_checks',
+  'waiting_to_land',
   'pending_push',
   'pushed',
   'merged',
@@ -32,8 +34,33 @@ export function isSessionState(v: unknown): v is SessionState {
 /** A running Finalize run in its QA phase, where only one status string is kept. */
 export const FINALIZE_STATUS_RUNNING_QA = 'running_qa';
 
-/** The run's status, told apart by phase while it runs QA. */
-export function finalizeStatusWithPhase(status: string, phase: unknown): string {
+/**
+ * An approved Finalize run waiting for others to land first. Used both as the
+ * one status string and as the phase a session payload carries.
+ */
+export const FINALIZE_WAITING_TO_LAND = 'waiting_to_land';
+
+/** The phase a session payload carries: the run's own, or that it waits to land. */
+export function finalizePhaseForSession(
+  status: string | null | undefined,
+  phase: string | null | undefined,
+  phaseDetail: unknown,
+): string | null {
+  return isWaitingToLand(phaseDetail, status) ? FINALIZE_WAITING_TO_LAND : (phase ?? null);
+}
+
+/**
+ * The run's status, told apart by phase while it runs QA or waits to land.
+ * `phaseDetail` is the run's `phase_detail`, on events that carry one.
+ */
+export function finalizeStatusWithPhase(
+  status: string,
+  phase: unknown,
+  phaseDetail?: unknown,
+): string {
+  if (phase === FINALIZE_WAITING_TO_LAND || isWaitingToLand(phaseDetail, status)) {
+    return FINALIZE_WAITING_TO_LAND;
+  }
   return status === 'running' && phase === 'qa' ? FINALIZE_STATUS_RUNNING_QA : status;
 }
 
@@ -53,6 +80,8 @@ export function finalizeStatusToState(
       return 'running_tests';
     case FINALIZE_STATUS_RUNNING_QA:
       return 'running_qa';
+    case FINALIZE_WAITING_TO_LAND:
+      return 'waiting_to_land';
     case 'reviewing':
       return 'reviewing';
     case 'queued':
@@ -170,6 +199,13 @@ export const SESSION_STATE_META: Record<SessionState, SessionStateMeta> = {
     color: 'slate',
     anim: 'none',
   },
+  waiting_to_land: {
+    label: 'Waiting to land',
+    short: 'Landing',
+    icon: 'Clock',
+    color: 'teal',
+    anim: 'none',
+  },
   pending_push: {
     label: 'Pending push',
     short: 'Push',
@@ -253,7 +289,7 @@ export function isSessionsViewMode(v: unknown): v is SessionsViewMode {
  * Kanban columns for the dashboard's board view. Unlike
  * {@link groupSessionsByState}, every in-flight state gets a column even when
  * empty, so the board layout stays stable as sessions move between states.
- * `needs_input`, `waiting_on_background`, `polling`, `running_qa`, `pushed`, `merged` and `epic_complete` only appear when a session is actually
+ * `needs_input`, `waiting_on_background`, `polling`, `running_qa`, `waiting_to_land`, `pushed`, `merged` and `epic_complete` only appear when a session is actually
  * in them: blocked sessions are rare, and a pushed session normally resolves to `merged` or
  * back to an active state, so always-empty columns are noise. Renderers collapse empty columns.
  */
@@ -262,6 +298,7 @@ const BOARD_COLUMNS_SHOWN_ONLY_WHEN_POPULATED: readonly SessionState[] = [
   'waiting_on_background',
   'polling',
   'running_qa',
+  'waiting_to_land',
   'pushed',
   'merged',
   'epic_complete',

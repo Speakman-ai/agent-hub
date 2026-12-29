@@ -12,6 +12,7 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_qa_round',
   'finalize_qa_outcome',
   'finalize_ready_to_push',
+  'finalize_landing_wait',
   'finalize_run_summary',
   'finalize_run_terminal',
   'finalize_fix_dispatch',
@@ -220,6 +221,41 @@ export function parseFinalizeRunStartedMetadata(metadataString: any) {
     triggerSource: parsed.triggerSource ?? parsed.trigger_source ?? null,
     headSha: typeof parsed.headSha === 'string' ? parsed.headSha : null,
   };
+}
+
+export const LANDING_WAIT_TITLE = 'Passed, in line to land';
+
+/** Worded so it still reads right once the runs ahead have landed. */
+export function landingWaitText(runsAhead: number): string {
+  return runsAhead === 1
+    ? 'Passed. In line to land after another run with conflicting changes.'
+    : `Passed. In line to land after ${runsAhead} other runs with conflicting changes.`;
+}
+
+/** The runs a waiting run was behind, as one viewer may see them. */
+export interface LandingWaitRuns {
+  runs: Array<{
+    name: string;
+    /** Null when the session is archived and cannot be opened. */
+    session: { id: string; agentId: string } | null;
+  }>;
+  /** Runs left unnamed: another person's, or no longer on record. */
+  hidden: number;
+}
+
+/** What to say about the runs left unnamed next to the named ones, or null. */
+export function landingWaitHiddenText({ runs, hidden }: LandingWaitRuns): string | null {
+  if (hidden === 0 || runs.length === 0) return null;
+  return `and ${hidden} you cannot open`;
+}
+
+export function parseFinalizeLandingWaitMetadata(metadataString: any) {
+  const parsed = parseFinalizeTimelineMetadata(metadataString);
+  if (!parsed || parsed.kind !== 'finalize_landing_wait') return null;
+  const aheadRunIds: string[] = Array.isArray(parsed.aheadRunIds)
+    ? parsed.aheadRunIds.filter((id: unknown) => typeof id === 'string')
+    : [];
+  return { runId: parsed.runId ?? null, aheadRunIds };
 }
 
 export function parseFinalizeReadyToPushMetadata(metadataString: any) {

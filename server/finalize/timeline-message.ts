@@ -7,6 +7,7 @@
 import { randomUUID } from 'crypto';
 import type { FinalizeRunRow, MessageRow, Stmts } from '../types.js';
 import type { BroadcastFn } from '../react-loop-observability.js';
+import { landingWaitText } from '../../shared/utils/finalizeTimeline.js';
 import {
   finalizeQaRoundText,
   type FinalizeQaProgress,
@@ -20,6 +21,8 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_checks_round',
   'finalize_flake_recovered',
   'finalize_ready_to_push',
+  // The run passed and starts waiting for runs ahead of it to land.
+  'finalize_landing_wait',
   // One finished QA round, as `FinalizeQaProgress`.
   'finalize_qa_round',
   // QA failed or could not finish, for clients that do not draw the round.
@@ -488,6 +491,28 @@ export function writeFinalizeFlakeRecoveredTimeline(
       round: args.round,
       jobs: args.jobs,
     },
+  });
+}
+
+/**
+ * One entry when a passed run starts waiting to land. It carries the ids of the
+ * runs ahead, never their names: whoever reads this session may not be allowed
+ * to see the others (`GET .../finalize/landing-waits/:messageId` checks).
+ */
+export function writeFinalizeLandingWaitTimeline(
+  deps: TimelineMessageDeps,
+  args: {
+    sessionId: string | null | undefined;
+    runId: string;
+    round: number;
+    aheadRunIds: string[];
+  },
+): string | null {
+  return writeFinalizeTimelineMessage(deps, {
+    sessionId: args.sessionId,
+    kind: 'finalize_landing_wait',
+    content: landingWaitText(args.aheadRunIds.length),
+    payload: { runId: args.runId, round: args.round, aheadRunIds: args.aheadRunIds },
   });
 }
 
