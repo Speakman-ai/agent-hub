@@ -7,7 +7,7 @@ import { execFileSync } from 'child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
-import { settleDatabaseOrigin } from '../../hub-data-owner.js';
+import { claimDatabase } from '../../hub-data-owner.js';
 import { createReleasedDatabase } from '../../test/released-database.js';
 import type { Project } from '../../types.js';
 import { BULK_TABLES, writeBulkRows } from './hub-rows.js';
@@ -20,14 +20,13 @@ export interface BulkHub {
   skipped: string[];
 }
 
-/** Fill a database that has the released schema and no rows. */
+/** Fill a database that the caller just made, with the released schema and no rows. */
 export function fillBulkDatabase(
   db: Database.Database,
   opts: { now: Date; seed?: number },
 ): BulkHub {
-  // Before the first row: a second Hub takes a filled database of unknown origin
-  // for a copy of another Hub's, and then runs fewer of its jobs.
-  settleDatabaseOrigin(db);
+  // A second Hub, as every preview is, refuses a database of unknown origin.
+  claimDatabase(db, true);
   return db.transaction(() => {
     const writer = createRowWriter(db, BULK_TABLES);
     writeBulkRows({ seed: opts.seed ?? BULK_SEED, now: opts.now, write: writer.write });

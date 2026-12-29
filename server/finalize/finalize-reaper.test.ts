@@ -140,7 +140,7 @@ describe('lookupFinalizeRunState', () => {
   it('does not take an ended run in a copied organization for this Hub’s', async () => {
     const copied = org(
       'copied',
-      `INSERT INTO hub_database_file VALUES ('file', 'x', 1);
+      `INSERT INTO hub_database_file (key, file, copied) VALUES ('file', 'x', 1);
        INSERT INTO finalize_runs VALUES ('theirs', '2026-01-01'), ('busy', NULL);
        INSERT INTO deployments VALUES ('dep', 'cancelled')`,
     );

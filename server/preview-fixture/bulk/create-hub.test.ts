@@ -5,8 +5,8 @@ import { tmpdir } from 'os';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb, initDb } from '../../db.js';
-import { isCopiedDatabase } from '../../hub-data-owner.js';
+import { getDb, initDb, openDbHandle } from '../../db.js';
+import { assertOwnDataDir, isCopiedDatabase } from '../../hub-data-owner.js';
 import { createReleasedDatabase } from '../../test/released-database.js';
 import { previewBulkEnabled } from '../readiness.js';
 import { createBulkHub, fillBulkDatabase } from './create-hub.js';
@@ -171,6 +171,21 @@ describe('the generated Hub', () => {
       for (const [i, run] of runs.slice(1).entries()) {
         expect(Number(run.started_at)).toBeGreaterThan(Number(runs[i]!.ended_at));
       }
+    }
+  }, 60_000);
+
+  it('opens in the preview it was made for, also after a restart', () => {
+    const dir = tempDir();
+    vi.stubEnv('AGENT_HUB_PREVIEW_FIXTURE', '1');
+    try {
+      // The two steps of the container's command, each a process of its own there.
+      expect(createBulkHub({ dataDir: dir, now: NOW })).not.toBeNull();
+      const { db } = openDbHandle(dir);
+      expect(isCopiedDatabase(db)).toBe(false);
+      expect(() => assertOwnDataDir(dir)).not.toThrow();
+      expect(createBulkHub({ dataDir: dir, now: NOW })).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
     }
   }, 60_000);
 

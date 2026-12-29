@@ -34,6 +34,7 @@ const job = (secondHub: SecondHubPolicy, reaches: string): HubJob => ({ secondHu
 
 export const HUB_JOBS = {
   // Boot
+  'wrong-copied-mark-undo': job('live-only', "corrects the live Hub's own database"),
   'claude-skill-sync': job('live-only', 'writes to ~/.claude in the shared home folder'),
   'cursor-rule-sweep': job('own-records', 'deletes rule files listed in the data folder'),
   'deployment-recovery': job('live-only', 'continues real deployments'),

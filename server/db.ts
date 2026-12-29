@@ -8,7 +8,12 @@ import config from './config.js';
 import { normalizeKanbanTitle } from './kanban-title.js';
 import { ensureProjectTransferTables } from './project-transfer-schema.js';
 import { assertSafeTestDataDir, seedTestDbFromTemplate } from './db-safety.js';
-import { assertOwnDataDir, markLiveHubDataDir, settleDatabaseOrigin } from './hub-data-owner.js';
+import {
+  assertOwnDataDir,
+  claimDatabase,
+  markLiveHubDataDir,
+  settleDatabaseOrigin,
+} from './hub-data-owner.js';
 import { secondaryHubReason } from './second-hub.js';
 import { registerCheckpointDb, unregisterCheckpointDb } from './db-checkpoint.js';
 import {
@@ -5434,8 +5439,16 @@ function initDb(dataDir: string): void {
 
   const dbPath = path.join(dataDir, 'agent-hub.db');
   const existed = existsSync(dbPath);
-  seedTestDbFromTemplate(dbPath);
-  db = new Database(dbPath);
+  const seeded = seedTestDbFromTemplate(dbPath);
+  const opened = new Database(dbPath);
+  try {
+    claimDatabase(opened, seeded);
+  } catch (err) {
+    // Another Hub's: it must not become the current database.
+    opened.close();
+    throw err;
+  }
+  db = opened;
 
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');

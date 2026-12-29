@@ -690,6 +690,7 @@ import {
   parseNonNegativeIntEnv,
 } from './preview/preview-runtime-primitives.js';
 import { hubInstanceId } from './hub-instance-id.js';
+import { undoWrongCopiedMarks } from './migrations/undo-wrong-copied-mark.js';
 import { markLiveOrgDataDirs, openOrgDatabases } from './org-databases.js';
 import { QA_HEALTH_ALERTS_CRON, createQaHealthAlerts } from './qa-health-alerts.js';
 import {
@@ -966,6 +967,15 @@ if (_startupOrgId !== 'default') {
   initProjects(_startupDataDir);
   console.log(`[Org] Restoring last-active org: ${_startupOrgId} → ${_startupDataDir}`);
 }
+
+// Before anything asks whose runs and environments the databases list.
+runHubJob('wrong-copied-mark-undo', () => {
+  try {
+    undoWrongCopiedMarks(hubInstanceId());
+  } catch (err) {
+    console.error('[hub] could not undo a wrong copied mark:', (err as Error).message);
+  }
+});
 
 // Every DB handle enrolled itself in the checkpoint registry at init
 // (registerCheckpointDb), with main-thread autocheckpoint disabled. Start the

@@ -7,16 +7,21 @@ import './test/setup.js';
 import {
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import Database from 'better-sqlite3';
 import cron from 'node-cron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -33,7 +38,9 @@ import { resolveWorkspacesRoot } from './workspaces-root.js';
 import {
   COPIED_SESSION_OWNER,
   LiveHubDataDirError,
+  UnclearDatabaseOriginError,
   assertOwnDataDir,
+  claimDatabase,
   isCopiedDatabase,
   markLiveHubDataDir,
   settleDatabaseOrigin,
@@ -594,12 +601,11 @@ describe('a copied database', () => {
     expect(db.prepare('SELECT status FROM finalize_runs').get()).toEqual({ status: 'running' });
   });
 
-  it('from before copies could be told apart is a copy in a second Hub, and its own in a live one', () => {
-    const { db } = openDbHandle(path.join(copyOfLiveDatabase(), '..', 'live'));
+  it('from before copies could be told apart is the own database of a live Hub', () => {
+    copyOfLiveDatabase();
+    const { db } = openDbHandle(path.join(dir, 'live'));
     db.exec('DELETE FROM hub_database_file');
     expect(settleDatabaseOrigin(db, null)).toBe('own');
-    db.exec('DELETE FROM hub_database_file');
-    expect(settleDatabaseOrigin(db, 'this Hub is a preview')).toBe('copied');
   });
 
   it('does not touch configuration files in the folders it lists when projects are loaded', () => {
@@ -764,5 +770,238 @@ describe('a copied database', () => {
       clearInterval(safeInterval);
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a database that may be the original', () => {
+  const preview = 'this Hub is a preview';
+
+  /** A database with a running run, as `prepare` leaves it, closed. */
+  function database(folder: string, prepare = ''): string {
+    mkdirSync(folder, { recursive: true });
+    const work = mkdtempSync(path.join(dir, 'work-'));
+    const { db } = openDbHandle(work);
+    db.exec(`
+      INSERT INTO sessions (id, agent_id, name, engine, model) VALUES ('s1','a','n','claude-code','m');
+      INSERT INTO finalize_runs (id, card_id, session_id, project_id, branch, head_sha, idempotency_key, status, trigger_source, triggered_by_user_id, author_name, author_email, started_at)
+        VALUES ('r1','c1','s1','p','b','abc','k1','running','user','u','n','e',1);
+      ${prepare}`);
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    const file = path.join(folder, 'agent-hub.db');
+    copyFileSync(db.name, file);
+    return file;
+  }
+
+  const record = (file: string, value: string): void => {
+    const db = new Database(file);
+    db.prepare('UPDATE hub_database_file SET file = ?').run(value);
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+  };
+  const inode = (file: string) => String(statSync(file, { bigint: true }).ino);
+
+  it('is refused to a session script in the live folder of a Hub that left no sign', async () => {
+    // The Hub of that version hands over its folder without the variable that names
+    // it as its own, leaves no note, and has never recorded its database.
+    const live = path.join(dir, 'live');
+    const file = database(live, 'DELETE FROM hub_database_file; DROP TABLE hub_database_file;');
+    const before = readFileSync(file);
+    vi.stubEnv('AGENT_HUB_SESSION_ID', 'abc');
+    vi.stubEnv('AGENT_HUB_DATA_DIR', live);
+    vi.resetModules();
+    await expect(import('./db.js')).rejects.toThrow(
+      /Refusing to open .* Nothing in it was changed/,
+    );
+    vi.resetModules();
+    expect(readFileSync(file).equals(before)).toBe(true);
+    // Not even the settings files a Hub creates at startup.
+    expect(readdirSync(live).filter((f) => !f.startsWith('agent-hub.db'))).toEqual([]);
+  });
+
+  it('is refused to a second Hub under another path, or restored at the same one', () => {
+    const file = database(path.join(dir, 'live'));
+    for (const recorded of [`${inode(file)}:/data/agent-hub.db`, `1:${realpathSync(file)}`]) {
+      record(file, recorded);
+      expect(() => assertOwnDataDir(path.dirname(file), {}, preview)).toThrow(
+        UnclearDatabaseOriginError,
+      );
+      const db = new Database(file);
+      expect(() => settleDatabaseOrigin(db, preview)).toThrow(UnclearDatabaseOriginError);
+      expect(db.prepare('SELECT status FROM finalize_runs').get()).toEqual({ status: 'running' });
+      expect(db.prepare('SELECT file, copied FROM hub_database_file').get()).toEqual({
+        file: recorded,
+        copied: 0,
+      });
+      db.close();
+    }
+  });
+
+  it('is refused in place without a note, whether or not the record says who made it', () => {
+    const live = path.join(dir, 'live');
+    const file = database(live);
+    const db = new Database(file);
+    expect(settleDatabaseOrigin(db, null)).toBe('copied');
+    // As the live Hub records its own, now and before it recorded which Hub it is.
+    for (const change of ['copied = 0', 'second_hub = NULL', 'copied = 1']) {
+      db.exec(`UPDATE hub_database_file SET ${change}`);
+      expect(() => assertOwnDataDir(live, {}, preview)).toThrow(UnclearDatabaseOriginError);
+      expect(() => settleDatabaseOrigin(db, preview)).toThrow(UnclearDatabaseOriginError);
+    }
+    db.exec('ALTER TABLE hub_database_file DROP COLUMN second_hub');
+    expect(() => assertOwnDataDir(live, {}, preview)).toThrow(UnclearDatabaseOriginError);
+    // The live Hub still opens it, and brings the record up to date.
+    expect(settleDatabaseOrigin(db, null)).toBe('copied');
+    expect(db.prepare('SELECT second_hub FROM hub_database_file').get()).toEqual({ second_hub: 0 });
+    db.close();
+  });
+
+  it('opens again for the second Hub that made it, until the live Hub has used it', () => {
+    const file = database(path.join(dir, 'copy'));
+    const db = new Database(file);
+    expect(settleDatabaseOrigin(db, preview)).toBe('copied');
+    expect(() => assertOwnDataDir(path.dirname(file), {}, preview)).not.toThrow();
+    expect(settleDatabaseOrigin(db, preview)).toBe('copied');
+    settleDatabaseOrigin(db, null);
+    expect(() => assertOwnDataDir(path.dirname(file), {}, preview)).toThrow(
+      UnclearDatabaseOriginError,
+    );
+    db.close();
+  });
+
+  it('is refused when it cannot be read', () => {
+    writeFileSync(path.join(dir, 'agent-hub.db'), 'not a database'.repeat(100));
+    expect(() => assertOwnDataDir(dir, {}, preview)).toThrow(/cannot be read to see whose it is/);
+  });
+
+  it('is refused wherever it shows up: linked, mounted, unrecorded, or without its original', () => {
+    // The places where second Hubs keep their data are no exception.
+    const folders = ['workspaces/p/session-0123abcd/.agent-hub-preview/data', 'elsewhere'].map(
+      (f) => path.join(dir, f),
+    );
+    const file = database(path.join(dir, 'live'));
+    const original = new Database(file);
+    settleDatabaseOrigin(original, null);
+    original.exec(`UPDATE hub_database_file SET copied = 0;
+                   UPDATE finalize_runs SET status = 'running', failure_reason = NULL;`);
+    original.pragma('wal_checkpoint(TRUNCATE)');
+    original.close();
+
+    const mustRefuse = (folder: string) => {
+      const target = path.join(folder, 'agent-hub.db');
+      const before = readFileSync(target);
+      expect(() => assertOwnDataDir(folder, {}, preview)).toThrow(UnclearDatabaseOriginError);
+      const db = new Database(target);
+      expect(() => settleDatabaseOrigin(db, preview)).toThrow(UnclearDatabaseOriginError);
+      db.close();
+      expect(readFileSync(target).equals(before)).toBe(true);
+    };
+    for (const folder of folders) {
+      mkdirSync(folder, { recursive: true });
+      const target = path.join(folder, 'agent-hub.db');
+      for (const link of [linkSync, symlinkSync]) {
+        link(file, target);
+        mustRefuse(folder);
+        rmSync(target);
+      }
+      for (const change of [
+        'DELETE FROM hub_database_file',
+        // No sessions is no proof either.
+        'DELETE FROM hub_database_file; DELETE FROM finalize_runs; DELETE FROM sessions',
+        `UPDATE hub_database_file SET file = '1:/not/here/agent-hub.db'`,
+      ]) {
+        copyFileSync(file, target);
+        const db = new Database(target);
+        db.exec(change);
+        db.pragma('wal_checkpoint(TRUNCATE)');
+        db.close();
+        mustRefuse(folder);
+        rmSync(target);
+      }
+    }
+  });
+
+  it('opens for a second Hub when it is a real copy, empty, or made by it', () => {
+    const copy = database(path.join(dir, 'copy'));
+    expect(() => assertOwnDataDir(path.dirname(copy), {}, preview)).not.toThrow();
+
+    vi.stubEnv('AGENT_HUB_SESSION_ID', 'abc');
+    for (const name of ['made', 'empty']) {
+      const folder = path.join(dir, name);
+      mkdirSync(folder);
+      if (name === 'empty') writeFileSync(path.join(folder, 'agent-hub.db'), '');
+      const { db } = openDbHandle(folder);
+      expect(isCopiedDatabase(db)).toBe(false);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
+      expect(() => assertOwnDataDir(folder)).not.toThrow();
+    }
+  });
+
+  it('opens for a second Hub whose first start was interrupted after creating tables', () => {
+    const db = new Database(path.join(dir, 'agent-hub.db'));
+    claimDatabase(db, false, preview);
+    db.exec('CREATE TABLE sessions (id TEXT); CREATE TABLE more (id TEXT)');
+    db.close();
+    expect(() => assertOwnDataDir(dir, {}, preview)).not.toThrow();
+  });
+
+  it('is never claimed as new once it has tables', () => {
+    const db = new Database(path.join(dir, 'agent-hub.db'));
+    db.exec('CREATE TABLE sessions (id TEXT)');
+    expect(() => claimDatabase(db, false, preview)).toThrow(UnclearDatabaseOriginError);
+    db.close();
+  });
+
+  it.each(['absent', 'empty'])(
+    'is refused when the live Hub fills an %s file while a second Hub starts',
+    async (state) => {
+      const shared = path.join(dir, 'shared');
+      const file = path.join(shared, 'agent-hub.db');
+      mkdirSync(shared);
+      if (state === 'empty') writeFileSync(file, '');
+      vi.stubEnv('AGENT_HUB_SESSION_ID', 'abc');
+      vi.stubEnv('AGENT_HUB_DATA_DIR', path.join(dir, 'own'));
+      // Runs after `initDb` has looked at the file and before it opens it.
+      let between = () => {};
+      vi.resetModules();
+      vi.doMock('./db-safety.js', async (original) => ({
+        ...(await original<typeof import('./db-safety.js')>()),
+        seedTestDbFromTemplate: () => (between(), false),
+      }));
+      try {
+        const secondHub = await import('./db.js');
+        const own = secondHub.getDb().name;
+        const tables = () => {
+          const db = new Database(file, { readonly: true });
+          const found = db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all();
+          const record = db.prepare('SELECT second_hub FROM hub_database_file').get();
+          db.close();
+          return { found, record };
+        };
+        let before: unknown;
+        between = () => {
+          const live = new Database(file);
+          claimDatabase(live, false, null);
+          live.exec(`CREATE TABLE sessions (id TEXT); INSERT INTO sessions VALUES ('s1')`);
+          live.close();
+          before = tables();
+        };
+        expect(() => secondHub.initDb(shared)).toThrow(/Refusing to open/);
+        expect(tables()).toEqual(before);
+        expect(before).toMatchObject({ record: { second_hub: 0 } });
+        expect(secondHub.getDb().name).toBe(own);
+      } finally {
+        vi.doUnmock('./db-safety.js');
+        vi.resetModules();
+      }
+    },
+  );
+
+  it('is refused when the live Hub marks the folder after the first look, before it writes', () => {
+    const db = new Database(path.join(dir, 'agent-hub.db'));
+    expect(() => assertOwnDataDir(dir, {}, preview)).not.toThrow();
+    markLiveHubDataDir(dir);
+    expect(() => claimDatabase(db, false, preview)).toThrow(LiveHubDataDirError);
+    expect(db.prepare('SELECT * FROM sqlite_master').all()).toEqual([]);
+    db.close();
   });
 });
