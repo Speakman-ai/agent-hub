@@ -8,7 +8,11 @@
  * A person's push or merge never asks.
  */
 import type Database from 'better-sqlite3';
-import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import {
+  finalizeQaReason,
+  parseFinalizeQaOutcome,
+  type FinalizeQaOutcome,
+} from '../../shared/utils/finalizeQa.js';
 import { QA_RUN_VIDEO_TEXT, qaRunVideoTries } from '../../shared/utils/qaRunVideo.js';
 import { summarizeFinalizeQa } from '../../shared/utils/finalizeQaProgress.js';
 import type { FinalizeRunRow, Project, Stmts } from '../types.js';
@@ -110,7 +114,7 @@ export function qaPrNote(
   }
   const rounds = outcome.fixRounds ?? 0;
   const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
-  const reason = oneLine(outcome.reason ?? 'No details were recorded.');
+  const reason = oneLine(finalizeQaReason(outcome) ?? 'No details were recorded.');
   if (outcome.status !== 'failed') {
     return section(
       `${summary.headline} ${at}${after}.`,

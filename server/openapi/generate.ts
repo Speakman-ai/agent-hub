@@ -29,7 +29,8 @@
  * with only the info / servers / security-scheme metadata.
  */
 
-import { readdirSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stringify as stringifyYaml } from 'yaml';
@@ -76,6 +77,18 @@ function readPackageVersion(): string {
 }
 
 /**
+ * Route modules import `db.ts`, which opens the configured data folder and
+ * applies this checkout's schema to it. In a session that folder is the running
+ * Hub's, so give them an empty one.
+ */
+function usePrivateDataDir(): void {
+  const dir = mkdtempSync(join(tmpdir(), 'openapi-data-'));
+  process.env.AGENT_HUB_DATA_DIR = dir;
+  process.env.AGENT_HUB_PROJECTS_DIR = join(dir, 'projects');
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+}
+
+/**
  * Walk `server/routes/` and import every route module so its top-level
  * `registerPath` / `registerComponent` calls run. We deliberately import
  * dynamically by file URL — static imports would require this file to
@@ -86,6 +99,7 @@ function readPackageVersion(): string {
  * (this affects the order of `paths:` entries in the emitted YAML).
  */
 async function loadRouteModules(): Promise<string[]> {
+  usePrivateDataDir();
   const routesDir = join(serverRoot, 'routes');
   const loaded: string[] = [];
   const failures: string[] = [];

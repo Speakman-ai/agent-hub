@@ -135,13 +135,16 @@ jobs:
           # release version from package.json.
           npm run generate:openapi
 
+          # The next version's tests upgrade a database of this one.
+          npm run snapshot:released-schema
+
       - name: Commit, tag, and push
         env:
           TAG: ${{ steps.bump.outputs.tag }}
           VERSION: ${{ steps.bump.outputs.version }}
         run: |
           set -euo pipefail
-          git add package.json package-lock.json server/package.json server/package-lock.json docs/api/openapi.yaml
+          git add package.json package-lock.json server/package.json server/package-lock.json docs/api/openapi.yaml server/test/fixtures/released-schema.sql
           git commit -m "chore(release): $TAG"
           git tag -a "$TAG" -m "Release $TAG"
           git push origin main

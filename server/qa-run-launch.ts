@@ -211,7 +211,7 @@ export async function launchQaRun(
       ok: false,
       status: 502,
       code: 'spawn_failed',
-      error: 'Failed to start the QA run session',
+      error: `Failed to start the QA run session: ${e instanceof Error ? e.message : String(e)}`,
       runId: run.id,
     };
   }

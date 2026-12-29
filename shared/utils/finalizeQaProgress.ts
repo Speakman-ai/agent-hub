@@ -18,7 +18,12 @@ import type {
   FinalizeQaMode,
   FinalizeQaOutcome,
 } from './finalizeQa.js';
-import { lacksFinalizeQaLogin, lacksFinalizeQaTestData } from './finalizeQa.js';
+import {
+  finalizeQaReason,
+  isFinalizeQaHubFault,
+  lacksFinalizeQaLogin,
+  lacksFinalizeQaTestData,
+} from './finalizeQa.js';
 import type { QaRunVideoCaseItem } from './qaRunVideo.js';
 import { qaCaseScreenLabel, type QaScreenSize } from './qaScreenSize.js';
 import { parseFinalizeTimelineMetadata } from './finalizeTimeline.js';
@@ -397,6 +402,7 @@ export function finalizeQaHeadline(outcome: FinalizeQaOutcome): {
     case 'nothing_to_test':
       return { tone: 'ok', text: 'Nothing to test' };
     case 'not_verified':
+      if (isFinalizeQaHubFault(outcome)) return { tone: 'warn', text: 'QA itself is broken' };
       return {
         tone: 'warn',
         text:
@@ -413,6 +419,7 @@ export function finalizeQaHeadline(outcome: FinalizeQaOutcome): {
 
 /** The outcome's reason where the headline and the case labels do not already give it. */
 function reasonOf(p: FinalizeQaProgress, outcome: FinalizeQaOutcome): string | null {
+  if (isFinalizeQaHubFault(outcome)) return finalizeQaReason(outcome);
   if (outcome.reasonCode === 'environment_failed') return null;
   if (outcome.reasonCode === 'cases_failed') return null;
   if (outcome.reasonCode === 'flaky' || outcome.reasonCode === 'withdrawn') return null;
@@ -541,7 +548,7 @@ export function summarizeFinalizeQa(
   return {
     headline: text,
     tone,
-    reason: said ? null : outcome.reason,
+    reason: said ? null : finalizeQaReason(outcome),
     cases: (outcome.cases ?? []).map((c) => ({
       number: c.number,
       title: c.title,

@@ -320,3 +320,63 @@ describe('runs that verify nothing', () => {
     expect(inbox('admin')).toEqual([]);
   });
 });
+
+describe('an error inside the Hub', () => {
+  const fault = (reason: string, reasonCode = 'error') => finalizeRun({ reasonCode, reason });
+  const pass = () => finalizeRun({ status: 'passed', reasonCode: null, reason: null });
+  const MISSING = 'table qa_run_credentials has no column named given';
+
+  it('is told after the first run, by name, and not again for the third', async () => {
+    fault(`${MISSING} ${PASSWORD}`);
+    await check();
+    for (let i = 0; i < 3; i++) {
+      fault(`${MISSING} ${PASSWORD}`);
+      await check();
+    }
+    expect(inbox('admin')).toHaveLength(1);
+    const [n] = inbox('admin');
+    expect(n).toMatchObject({ title: 'QA itself is broken for Shop', readAt: null });
+    expect(n!.body).toContain(MISSING);
+    expect(n!.body).toContain('not about the changes');
+    expect(n!.body).not.toContain(PASSWORD);
+
+    pass();
+    await check();
+    expect(inbox('admin')).toHaveLength(1);
+    expect(inbox('admin')[0]).toMatchObject({
+      title: 'QA is working again',
+      readAt: expect.any(String),
+    });
+  });
+
+  it('is told once per cause, whatever run or file it names, until QA works', async () => {
+    fault('Session 3f2a81bc-0000-4000-8000-000000000001 not found');
+    await check();
+    fault('Session 77aa81bc-0000-4000-8000-000000000002 not found');
+    await check();
+    expect(inbox('admin')).toHaveLength(1);
+    fault('disk I/O error', 'drafting_unexpected');
+    await check();
+    // Something else going wrong is no sign that the first is over.
+    finalizeRun({});
+    await check();
+    expect(inbox('admin').map((n) => [n.title, n.readAt])).toEqual([
+      ['QA itself is broken for Shop', null],
+      ['QA itself is broken for Shop', null],
+    ]);
+    pass();
+    await check();
+    expect(inbox('admin').every((n) => n.readAt !== null)).toBe(true);
+    fault('disk I/O error');
+    await check();
+    expect(inbox('admin').filter((n) => n.readAt === null)).toHaveLength(1);
+  });
+
+  it('leaves an open notice about three untested changes as it is', async () => {
+    for (let i = 0; i < 3; i++) finalizeRun({});
+    await check();
+    fault(MISSING);
+    await check();
+    expect(inbox('admin').filter((n) => n.readAt === null)).toHaveLength(2);
+  });
+});

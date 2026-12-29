@@ -25,6 +25,7 @@
  * changed since stays in its run and says nothing about the account.
  */
 import { currentDbHandle, getDb, getStmts, withDbHandle } from './db.js';
+import { qaBestEffort } from './qa-best-effort.js';
 import { previewBrowserSessionId, resolvePreviewDriveOrigin } from './preview/preview-react.js';
 import {
   finalizeQaCredentials,
@@ -328,7 +329,9 @@ function recordSignIn(
     if (result !== 'broken') {
       const refused = result === 'refused' ? detail : null;
       const at = { runId: run.id, at: now() };
-      noteAccountLogin(projectId, { accountId: account.id, refused, credentials }, at);
+      qaBestEffort('storing the state of a test account', () =>
+        noteAccountLogin(projectId, { accountId: account.id, refused, credentials }, at),
+      );
     }
     return { accountId: account.id, account: account.label, result, detail };
   };

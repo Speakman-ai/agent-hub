@@ -20,8 +20,22 @@
  * notification. `settled_users` is a JSON array of the admins who need no other
  * try; `notified_at` is set once that is all of them.
  *
- * Times are epoch ms. Leaf module (no imports) so `db.ts` can apply it.
+ * Times are epoch ms. Leaf module (types only) so `db.ts` can apply it.
  */
+import type Database from 'better-sqlite3';
+
+/**
+ * Drop a `qa_run_credentials` without `given`, for `QA_LOGIN_SCHEMA` to create
+ * again. The column cannot be added (NOT NULL, no default), and the rows only
+ * matter while their run is going, which no run is when a database is opened.
+ */
+export function dropOutdatedQaRunCredentials(db: Database.Database): void {
+  const columns = db.pragma('table_info(qa_run_credentials)') as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === 'given')) return;
+  db.exec('DROP TABLE qa_run_credentials');
+  console.log('[db] qa_run_credentials had no column "given" and is created again');
+}
+
 export const QA_LOGIN_SCHEMA = `
   CREATE TABLE IF NOT EXISTS qa_sign_ins (
     run_id     TEXT NOT NULL REFERENCES qa_runs(id) ON DELETE CASCADE,

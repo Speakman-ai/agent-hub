@@ -15,6 +15,7 @@ import {
   notifyBrowserToolOpEnded,
 } from '../browser.js';
 import { getDb, getStmts, initDb } from '../db.js';
+import { createReleasedDatabase } from '../test/released-database.js';
 import { createQaEnvironmentRunRecovery, waitForQaRun } from '../qa-environment-runs.js';
 import { currentDbHandle } from '../db.js';
 import {
@@ -29,6 +30,8 @@ import {
   refusedQaLogins,
   reportQaSignIn,
 } from '../qa-logins.js';
+import { QA_LOGIN_SCHEMA } from '../qa-login-schema.js';
+import { noteTypedText } from '../qa-run-credentials.js';
 import { launchQaRun } from '../qa-run-launch.js';
 import { listVideoParts } from '../qa-run-video-store.js';
 import { fakePage, fakeWebm, openFakeBrowser } from '../qa-run-video.testkit.js';
@@ -397,23 +400,8 @@ beforeAll(() => {
   initDb(dir);
 });
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  getDb().exec(
-    `DELETE FROM qa_environments; DELETE FROM qa_account_logins; DELETE FROM finalize_qa_plans; DELETE FROM qa_plans; DELETE FROM finalize_qa_environments;
-     DELETE FROM finalize_run_steps; DELETE FROM finalize_run_jobs;
-     DELETE FROM finalize_run_job_attempts; DELETE FROM finalize_runs; DELETE FROM sessions`,
-  );
-  project = {
-    id: 'proj',
-    name: 'Proj',
-    cwd: '/tmp/proj',
-    browserToolsDefaultEnabled: true,
-    agents: [
-      { id: 'proj-dev', name: 'Dev', role: 'dev' } as Agent,
-      { id: 'proj-qa', name: 'QA', role: 'qa' } as Agent,
-    ],
-  } as Project;
+/** The session, its card and its drafted cases, in the database that is open. */
+function seedChange(): void {
   const s = getStmts();
   sessionId = randomUUID();
   s.createSession.run(sessionId, 'proj-dev', 'Add cards', 'claude-code', 'sonnet', 1, 0, 1);
@@ -442,6 +430,26 @@ beforeEach(() => {
   addQaCase(planId, { title: 'Add a card', steps: '1. Go', expected: 'Shown' });
   addQaCase(planId, { title: 'Move a card', steps: '1. Go', expected: 'Moved' });
   approveQaPlan(planId);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  getDb().exec(
+    `DELETE FROM qa_environments; DELETE FROM qa_account_logins; DELETE FROM finalize_qa_plans; DELETE FROM qa_plans; DELETE FROM finalize_qa_environments;
+     DELETE FROM finalize_run_steps; DELETE FROM finalize_run_jobs;
+     DELETE FROM finalize_run_job_attempts; DELETE FROM finalize_runs; DELETE FROM sessions`,
+  );
+  project = {
+    id: 'proj',
+    name: 'Proj',
+    cwd: '/tmp/proj',
+    browserToolsDefaultEnabled: true,
+    agents: [
+      { id: 'proj-dev', name: 'Dev', role: 'dev' } as Agent,
+      { id: 'proj-qa', name: 'QA', role: 'qa' } as Agent,
+    ],
+  } as Project;
+  seedChange();
 
   baseSha = BASE;
   head = HEAD;
@@ -1654,6 +1662,13 @@ describe('every way out stops what the round started', () => {
     await finalize({ qa: { mode: 'advisory' }, seams: { launch } });
     expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'error' });
     expect(automationHook).toHaveBeenCalledTimes(1);
+    const said = JSON.stringify(getStmts().getMessages.all(sessionId));
+    for (const text of [said, qaPrNote(getStmts(), latest(), head)!]) {
+      expect(text).toContain('QA itself is broken');
+      expect(text).toContain('not a fault in this change');
+      expect(text).toContain('The error: boom');
+      expect(text).not.toMatch(/could not (verify|check) this/);
+    }
     await expectNothingLeft();
   });
 
@@ -2093,6 +2108,46 @@ describe('test accounts that cannot sign in', () => {
     expect(dispatchFix).not.toHaveBeenCalled();
   });
 
+  it('goes on when what is known about the logins cannot be stored', async () => {
+    save('Admin');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    getDb().exec('DROP TABLE qa_run_credentials; DROP TABLE qa_account_logins');
+    try {
+      agent(async (run) => {
+        noteTypedText(run.session_id!, 'Admin', []);
+        noteTypedText(run.session_id!, 'Admin', []);
+        await report(run, 'Admin', 'signed_in');
+        for (const c of casesOf(run)) recordQaResult(run.id, c.id, { verdict: 'pass' });
+      });
+      await finalize();
+      expect(trouble).toBeNull();
+      expect(outcome()).toMatchObject({ status: 'passed' });
+      const said = errors.mock.calls.map(([line]) => String(line));
+      for (const what of ['the logins of a run', 'a typed login', 'the state of a test account']) {
+        expect(said.filter((l) => l.startsWith(`[qa] storing ${what} failed`))).toHaveLength(1);
+      }
+    } finally {
+      getDb().exec(QA_LOGIN_SCHEMA);
+    }
+  });
+
+  it('does not go on when a verdict cannot be stored', async () => {
+    save('Admin');
+    getDb().exec(
+      `CREATE TRIGGER no_verdicts BEFORE INSERT ON qa_results BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+    );
+    try {
+      agent(async (run) => {
+        recordQaResult(run.id, casesOf(run)[0]!.id, { verdict: 'pass' });
+      });
+      await finalize();
+      expect(String(trouble)).toContain('disk full');
+      expect(outcome()).toMatchObject({ status: 'not_verified' });
+    } finally {
+      getDb().exec('DROP TRIGGER no_verdicts');
+    }
+  });
+
   /** Records against a run of its own, and says what became of it. */
   const inRun = async (work: (run: QaRunRow, caseId: string) => Promise<void>) => {
     agent(async (run) => {
@@ -2393,5 +2448,76 @@ describe('test accounts that cannot sign in', () => {
     expect(seed).toMatch(/qa\.sh login \S+ \S+ --account/);
     expect(seed).toContain('--all-remaining');
     expect(seed).not.toContain(PASSWORD);
+  });
+});
+
+describe('a database upgraded from the newest release', () => {
+  let current: string;
+  beforeAll(() => {
+    current = path.dirname(getDb().name);
+  });
+  afterEach(() => initDb(current));
+
+  it.each([
+    ['as it was released', undefined],
+    [
+      'with a qa_run_credentials from an unmerged version',
+      `DROP TABLE qa_run_credentials;
+       CREATE TABLE qa_run_credentials (
+         run_id      TEXT NOT NULL REFERENCES qa_runs(id) ON DELETE CASCADE,
+         account_id  TEXT NOT NULL,
+         username    TEXT NOT NULL,
+         credentials TEXT NOT NULL,
+         PRIMARY KEY (run_id, account_id)
+       );`,
+    ],
+  ])('takes a failing round, its fix turn and a passing one: %s', async (_what, damage) => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const complaints = [
+      vi.spyOn(console, 'error').mockImplementation(() => {}),
+      vi.spyOn(console, 'warn').mockImplementation(() => {}),
+    ];
+    const dir = mkdtempSync(path.join(tmpdir(), 'ah-qa-upgrade-'));
+    createReleasedDatabase(dir, (db) => {
+      if (damage) db.exec(damage);
+    });
+    initDb(dir);
+    seedChange();
+    holder.service = environmentService();
+    const { accounts } = createQaEnvironment('proj', {
+      name: 'Finalize QA',
+      purpose: 'finalize',
+      accounts: [{ label: 'Admin', username: 'boss', password: 'hunter2' }],
+    });
+
+    let trouble: unknown = null;
+    qaAgent = (run) => {
+      void (async () => {
+        noteTypedText(run.session_id!, 'boss', []);
+        await reportQaSignIn(run, { accountId: accounts[0]!.id, result: 'signed_in' });
+        answer(run, head === HEAD ? ['pass', 'fail'] : ['pass', 'pass']);
+      })().catch((err: unknown) => {
+        trouble = err;
+        cancelQaRun(run.id);
+      });
+    };
+    dispatchFix.mockImplementationOnce(async () => {
+      head = 'c'.repeat(40);
+      return { outcome: 'turn_ended', messageId: 'm' };
+    });
+    expect((await finalize()).kind).toBe('ready_to_push');
+
+    expect(trouble).toBeNull();
+    expect(outcome()).toMatchObject({ status: 'passed', headSha: head, fixRounds: 1 });
+    // Both attempts at the first commit, and the one at the second.
+    expect(qaRuns()).toHaveLength(3);
+    // Storing these may fail without ending QA, so check that it did not.
+    expect(getDb().prepare('SELECT given FROM qa_run_credentials').all()).toEqual(
+      Array.from({ length: 3 }, () => ({ given: 'boss' })),
+    );
+    expect(getDb().prepare('SELECT signed_in_at FROM qa_account_logins').all()).toHaveLength(1);
+    expect(getDb().prepare('SELECT run_id FROM finalize_qa_rounds').all()).toHaveLength(2);
+    expect(complaints.flatMap((c) => c.mock.calls)).toEqual([]);
+    await expectNothingLeft();
   });
 });

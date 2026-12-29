@@ -24,11 +24,12 @@ describe('schema reconciliation on a fresh database', () => {
   it('reports no drift when booting against a database it just created', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     try {
       await import('../db.js');
 
-      const driftLines = [...log.mock.calls, ...warn.mock.calls]
+      const driftLines = [...log.mock.calls, ...warn.mock.calls, ...error.mock.calls]
         .map((args) => String(args[0]))
         .filter((line) => line.includes('schema drift'));
 
@@ -36,6 +37,7 @@ describe('schema reconciliation on a fresh database', () => {
     } finally {
       log.mockRestore();
       warn.mockRestore();
+      error.mockRestore();
     }
   });
 });

@@ -51,6 +51,8 @@ import type {
   SessionRow,
 } from '../types.js';
 import {
+  finalizeQaReason,
+  isFinalizeQaHubFault,
   lacksFinalizeQaTestData,
   parseFinalizeQaOutcome,
   type FinalizeQaCaseOutcome,
@@ -266,7 +268,9 @@ export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string
   const after = rounds > 0 ? ` after ${rounds} fix round${rounds === 1 ? '' : 's'}` : '';
   const head = failed
     ? `Finalize QA failed${after}.`
-    : `Finalize QA could not verify this commit${after}.`;
+    : isFinalizeQaHubFault(outcome)
+      ? 'Finalize QA itself is broken.'
+      : `Finalize QA could not verify this commit${after}.`;
   const tail = !result.withholdsAutomation
     ? 'QA is advisory for this project, so it does not hold back the push.' +
       (failed ? ' The pull request says what failed.' : '')
@@ -275,7 +279,7 @@ export function describeFinalizeQaOutcome(result: FinalizeQaRoundResult): string
       : 'QA is required, so nothing is pushed or merged automatically. Push it yourself, or run Finalize again.';
   const disputes = describeUpheldDisputes(outcome);
   return [
-    [head, outcome.reason, tail].filter(Boolean).join(' '),
+    [head, finalizeQaReason(outcome), tail].filter(Boolean).join(' '),
     ...(disputes.length > 0 ? ['', ...disputes] : []),
   ].join('\n');
 }

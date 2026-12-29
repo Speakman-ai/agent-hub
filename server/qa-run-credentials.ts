@@ -6,8 +6,12 @@
  * it is typed. The username is text the agent types itself: the one it was given
  * when the run started, until it types the one the account has now, which it can
  * look up with `qa.sh env list`. The fingerprint of an attempt is made of both.
+ *
+ * A run goes on without any of this: a failure is logged, and the account's saved
+ * login stands in for the one that was tried.
  */
 import { getDb, getStmts } from './db.js';
+import { qaBestEffort } from './qa-best-effort.js';
 import {
   finalizeQaCredentials,
   finalizeQaLogins,
@@ -32,11 +36,13 @@ interface RunCredentialsRow {
 
 /** Remember the accounts as the agent is given them. */
 export function startQaRunCredentials(runId: string, projectId: string): void {
-  const save = getDb().prepare(UPSERT);
-  for (const { accountId, username, passwordEnc } of finalizeQaLogins(projectId)) {
-    const credentials = qaCredentialsFingerprint(username, passwordEnc);
-    save.run({ run: runId, account: accountId, username, credentials });
-  }
+  qaBestEffort('storing the logins of a run', () => {
+    const save = getDb().prepare(UPSERT);
+    for (const { accountId, username, passwordEnc } of finalizeQaLogins(projectId)) {
+      const credentials = qaCredentialsFingerprint(username, passwordEnc);
+      save.run({ run: runId, account: accountId, username, credentials });
+    }
+  });
 }
 
 /**
@@ -48,6 +54,10 @@ export function noteTypedText(
   text: string,
   typed: readonly QaTypedLogin[],
 ): void {
+  qaBestEffort('storing a typed login', () => storeTypedText(sessionId, text, typed));
+}
+
+function storeTypedText(sessionId: string, text: string, typed: readonly QaTypedLogin[]): void {
   const run = getStmts().getQaRunBySession.get(sessionId);
   if (!run) return;
   const rows = getDb()
@@ -86,8 +96,12 @@ function noteTypedUsername(
 
 /** What the run last signed in with; '' for an account that is gone. */
 export function qaRunCredentials(runId: string, projectId: string, accountId: string): string {
-  const row = getDb()
-    .prepare('SELECT credentials FROM qa_run_credentials WHERE run_id = ? AND account_id = ?')
-    .get(runId, accountId) as { credentials: string } | undefined;
+  const row = qaBestEffort(
+    'reading the logins of a run',
+    () =>
+      getDb()
+        .prepare('SELECT credentials FROM qa_run_credentials WHERE run_id = ? AND account_id = ?')
+        .get(runId, accountId) as { credentials: string } | undefined,
+  );
   return row?.credentials ?? finalizeQaCredentials(projectId).get(accountId) ?? '';
 }

@@ -196,6 +196,32 @@ export interface FinalizeQaOutcome {
   recordedAt: number;
 }
 
+/**
+ * Outcome codes that mean Agent Hub itself failed: an exception in the stage,
+ * while drafting the cases, or while starting the QA agent.
+ */
+const HUB_FAULT_CODES: ReadonlySet<string> = new Set([
+  'error',
+  'drafting_unexpected',
+  'spawn_failed',
+]);
+
+/** Whether QA ended over a fault in Agent Hub, which says nothing about the change. */
+export function isFinalizeQaHubFault(
+  outcome: Pick<FinalizeQaOutcome, 'status' | 'reasonCode'>,
+): boolean {
+  return outcome.status === 'not_verified' && HUB_FAULT_CODES.has(outcome.reasonCode ?? '');
+}
+
+/** The outcome's reason, which for a fault in Agent Hub says whose fault it is. */
+export function finalizeQaReason(
+  outcome: Pick<FinalizeQaOutcome, 'status' | 'reasonCode' | 'reason'>,
+): string | null {
+  if (!isFinalizeQaHubFault(outcome)) return outcome.reason;
+  const error = outcome.reason ? ` The error: ${outcome.reason}` : '';
+  return `An error inside Agent Hub stopped QA before it was done. That is not a fault in this change, which was not fully tested.${error}`;
+}
+
 /** Read a stored outcome. Null when there is none or it is not one. */
 export function parseFinalizeQaOutcome(raw: string | null | undefined): FinalizeQaOutcome | null {
   if (!raw) return null;

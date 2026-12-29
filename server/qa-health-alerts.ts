@@ -2,13 +2,16 @@
  * Tells admins, once per problem, that Finalize QA has stopped testing a project.
  * In advisory mode changes go on without QA, so nobody would notice otherwise.
  *
- * Two problems, for projects with QA on:
+ * Three problems, for projects with QA on:
  *   login       a test account the app refused (`refusedQaLogins`). All accounts
  *               found together are one notification, sent once the QA run that
  *               found them is over. It ends when each of them signs in again, is
  *               changed, or is removed.
  *   unverified  the last three Finalize QA runs verified nothing, for whatever
  *               reason. It ends with the next run that passes or fails.
+ *   broken      an error inside Agent Hub ended a run. Every project's QA may stop
+ *               working then, so the first run is enough. Each cause is one
+ *               problem, and all end with the next run that passes or fails.
  *
  * Every minute this compares the stored state with `qa_health_alerts`, which has
  * one row per problem, so a restart neither repeats nor forgets one. The row is
@@ -21,6 +24,7 @@
  * accounts. Projects are only loaded for the active organization, so others wait
  * until theirs is active.
  */
+import { createHash } from 'crypto';
 import { currentDbHandle, getDb } from './db.js';
 import { FINALIZE_SETTLED_STATUSES_SQL } from './finalize/terminal-statuses.js';
 import { listMembersForOrg } from './memberships-store.js';
@@ -31,7 +35,12 @@ import { QA_HEALTH_EVENT } from './qa-health-event.js';
 import { refusedQaLogins, type RefusedQaLogin } from './qa-logins.js';
 import { hasAtLeastRole } from './roles.js';
 import type { BroadcastFn, Project } from './types.js';
-import { finalizeQaMode, parseFinalizeQaOutcome } from '../shared/utils/finalizeQa.js';
+import {
+  finalizeQaMode,
+  isFinalizeQaHubFault,
+  parseFinalizeQaOutcome,
+  type FinalizeQaOutcome,
+} from '../shared/utils/finalizeQa.js';
 
 /** Runs every minute. */
 export const QA_HEALTH_ALERTS_CRON = '* * * * *';
@@ -39,7 +48,7 @@ export const QA_HEALTH_ALERTS_CRON = '* * * * *';
 export const QA_UNVERIFIED_RUNS = 3;
 
 const REASON_CHARS = 250;
-const RUNS_READ = 50;
+const RUNS_READ = 500;
 const KEEP_RESOLVED_MS = 90 * 24 * 60 * 60_000;
 
 export interface QaHealthAlertDeps {
@@ -56,6 +65,7 @@ export interface QaHealthAlertDeps {
 type Problem = { key: string; project: Project } & (
   | { kind: 'login'; login: RefusedQaLogin }
   | { kind: 'unverified'; reason: string }
+  | { kind: 'broken'; error: string }
 );
 
 interface AlertRow {
@@ -74,10 +84,11 @@ const clip = (text: string) => {
 const CUT_SHORT = new Set(['in_progress', 'round_ended', 'not_started']);
 
 /**
- * Why the newest run verified nothing, when it is the third in a row; else null.
- * Runs that were stopped, skipped, or had nothing to test count neither way.
+ * The newest results that verified nothing, newest first, back to the last pass
+ * or failure. Runs that were stopped, skipped, or had nothing to test count
+ * neither way.
  */
-export function unverifiedInARow(projectId: string): string | null {
+function unverifiedRuns(projectId: string): FinalizeQaOutcome[] {
   const rows = getDb()
     .prepare(
       `SELECT qa_outcome FROM finalize_runs
@@ -85,20 +96,35 @@ export function unverifiedInARow(projectId: string): string | null {
           AND status IN ${FINALIZE_SETTLED_STATUSES_SQL}
         ORDER BY started_at DESC, rowid DESC LIMIT ?`,
     )
-    .all(projectId, RUNS_READ) as Array<{ qa_outcome: string }>;
-  const results = rows
-    .map((r) => parseFinalizeQaOutcome(r.qa_outcome))
-    .filter(
-      (o) =>
-        !!o &&
-        o.status !== 'skipped' &&
-        o.status !== 'nothing_to_test' &&
-        !CUT_SHORT.has(o.reasonCode ?? ''),
-    )
-    .slice(0, QA_UNVERIFIED_RUNS);
-  if (results.length < QA_UNVERIFIED_RUNS) return null;
-  if (results.some((o) => o!.status !== 'not_verified')) return null;
-  return results[0]!.reason ?? 'No reason was recorded.';
+    .iterate(projectId, RUNS_READ) as Iterable<{ qa_outcome: string }>;
+  const found: FinalizeQaOutcome[] = [];
+  for (const row of rows) {
+    const o = parseFinalizeQaOutcome(row.qa_outcome);
+    if (o?.status === 'passed' || o?.status === 'failed') break;
+    if (o?.status === 'not_verified' && !CUT_SHORT.has(o.reasonCode ?? '')) found.push(o);
+  }
+  return found;
+}
+
+const NO_REASON = 'No reason was recorded.';
+
+/** Why the newest run verified nothing, when it is the third in a row; else null. */
+export function unverifiedInARow(projectId: string): string | null {
+  const runs = unverifiedRuns(projectId);
+  return runs.length < QA_UNVERIFIED_RUNS ? null : (runs[0]!.reason ?? NO_REASON);
+}
+
+/** The errors inside Agent Hub since QA last worked, one per cause, by a key for the cause. */
+function hubFaults(runs: readonly FinalizeQaOutcome[]): Map<string, string> {
+  const faults = new Map<string, string>();
+  for (const run of runs.filter(isFinalizeQaHubFault)) {
+    const error = run.reason ?? NO_REASON;
+    // The same error names another run, port or file each time.
+    const cause = error.replace(/\b(?=[\w-]*\d)[\w-]+\b/g, '#');
+    const key = createHash('sha256').update(cause).digest('hex').slice(0, 16);
+    if (!faults.has(key)) faults.set(key, error);
+  }
+  return faults;
 }
 
 const isRunOver = (runId: string | null): boolean => {
@@ -111,6 +137,7 @@ const isRunOver = (runId: string | null): boolean => {
 
 function problemsOf(project: Project): Problem[] {
   const reason = unverifiedInARow(project.id);
+  const faults = hubFaults(unverifiedRuns(project.id));
   return [
     ...refusedQaLogins(project.id).map(
       (login): Problem => ({
@@ -123,6 +150,14 @@ function problemsOf(project: Project): Problem[] {
     ...(reason === null
       ? []
       : [{ key: `unverified:${project.id}`, project, kind: 'unverified', reason } as const]),
+    ...[...faults].map(
+      ([cause, error]): Problem => ({
+        key: `broken:${project.id}:${cause}`,
+        project,
+        kind: 'broken',
+        error,
+      }),
+    ),
   ];
 }
 
@@ -153,6 +188,13 @@ function describe(problems: readonly Problem[]): { title: string; body: string }
     return {
       title: `QA has not tested the last ${QA_UNVERIFIED_RUNS} changes of ${project.name}`,
       body: `The last ${QA_UNVERIFIED_RUNS} Finalize QA runs ended without a result. The newest: ${clip(redact(first!.reason))}`,
+    };
+  }
+  if (first!.kind === 'broken') {
+    const errors = problems.flatMap((p) => (p.kind === 'broken' ? [clip(redact(p.error))] : []));
+    return {
+      title: `QA itself is broken for ${project.name}`,
+      body: `An error inside Agent Hub stopped QA, so changes go untested until it is fixed. It is not about the changes. The error: ${errors.join(' Also: ')}`,
     };
   }
   const logins = problems.flatMap((p) => (p.kind === 'login' ? [p.login] : []));
@@ -254,11 +296,16 @@ export function createQaHealthAlerts(deps: QaHealthAlertDeps): { check: () => Pr
       .run(now() - KEEP_RESOLVED_MS);
 
     const open = new Set(readOpen().map((a) => a.key));
+    const broken = new Set(
+      [...problems.values()].filter((p) => p.kind === 'broken').map((p) => p.project.id),
+    );
     const groups = new Map<string, Problem[]>();
     for (const p of problems.values()) {
       if (open.has(p.key)) continue;
       // Its run may find more, and what it could not test is known at its end.
       if (p.kind === 'login' && !isRunOver(p.login.runId)) continue;
+      // Those runs are told about by their error, and this would say it again.
+      if (p.kind === 'unverified' && broken.has(p.project.id)) continue;
       const group = `${p.kind}:${p.project.id}`;
       groups.set(group, [...(groups.get(group) ?? []), p]);
     }

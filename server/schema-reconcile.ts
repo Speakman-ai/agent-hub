@@ -481,3 +481,16 @@ export function reconcileSchema(db: SchemaDb, ddl: string[]): SchemaReconciliati
 
   return { alters: applied, blocked: plan.blocked };
 }
+
+/** Expected columns `live` lacks; `column` is null when the whole table is missing. */
+export function findMissingColumns(
+  expected: Map<string, string[]>,
+  live: Map<string, string[]>,
+): Array<{ table: string; column: string | null }> {
+  return [...expected].flatMap<{ table: string; column: string | null }>(([table, columns]) => {
+    const has = live.get(table);
+    if (!has) return [{ table, column: null }];
+    const names = new Set(has.map((c) => c.toLowerCase()));
+    return columns.filter((c) => !names.has(c.toLowerCase())).map((column) => ({ table, column }));
+  });
+}

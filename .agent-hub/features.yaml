@@ -218,6 +218,7 @@ features:
       - server/qa-sign-in-diagnosis.ts
       - server/qa-login*.ts
       - server/qa-run-credentials.ts
+      - server/qa-best-effort.ts
       - server/qa-health-*.ts
       - server/preview-fixture/qa-logins.ts
       - shared/utils/qaEnvironments.ts

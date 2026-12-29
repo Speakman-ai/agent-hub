@@ -79,6 +79,33 @@ const outcome = (over: Partial<FinalizeQaOutcome>): FinalizeQaOutcome => ({
 });
 const done = (o: Partial<FinalizeQaOutcome>, over: Partial<FinalizeQaProgress> = {}) =>
   live({ active: false, outcome: outcome(o), followUp: { kind: 'none' }, ...over });
+
+describe('a fault inside Agent Hub', () => {
+  it.each(['error', 'drafting_unexpected', 'spawn_failed'])(
+    '%s is not put on the change',
+    (code) => {
+      const o = { status: 'not_verified', reasonCode: code, reason: 'no such column: x' } as const;
+      const expected = {
+        headline: 'QA itself is broken',
+        reason:
+          'An error inside Agent Hub stopped QA before it was done. That is not a fault in this change, which was not fully tested. The error: no such column: x',
+      };
+      // Even where the cases line already names the error.
+      const plan = { state: 'failed', source: null, reason: o.reason, omittedCases: 0 } as const;
+      expect(finalizeQaRoundView(done(o, { plan }))).toMatchObject(expected);
+      expect(summarizeFinalizeQa(outcome(o))).toMatchObject(expected);
+    },
+  );
+
+  it('is not what a lost environment or a timeout is', () => {
+    for (const reasonCode of ['environment_lost', 'timeout', 'login_refused']) {
+      const o = outcome({ status: 'not_verified', reasonCode, reason: 'Gone.' });
+      expect(summarizeFinalizeQa(o)).toMatchObject({ reason: 'Gone.' });
+      expect(summarizeFinalizeQa(o)!.headline).not.toContain('broken');
+    }
+  });
+});
+
 const stages = (p: FinalizeQaProgress) => finalizeQaRoundView(p).stages.map((s) => s.text);
 
 describe('a running round', () => {

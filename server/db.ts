@@ -1,6 +1,8 @@
 import { configureToolErrorSink } from './tool-errors.js';
 import { TOOL_ERRORS_SCHEMA, insertToolError } from './tool-errors-store.js';
 import Database from 'better-sqlite3';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import path from 'path';
 import config from './config.js';
 import { normalizeKanbanTitle } from './kanban-title.js';
@@ -115,8 +117,13 @@ import {
 import { installStatsCompletionTimestamps } from './stats-completion.js';
 import type { Stmts } from './types.js';
 import { configureDbInstrumentation, instrumentStmts } from './db-instrumentation.js';
-import { reconcileSchema } from './schema-reconcile.js';
-import { QA_LOGIN_SCHEMA } from './qa-login-schema.js';
+import {
+  findMissingColumns,
+  readLiveSchema,
+  reconcileSchema,
+  type SchemaDrift,
+} from './schema-reconcile.js';
+import { dropOutdatedQaRunCredentials, QA_LOGIN_SCHEMA } from './qa-login-schema.js';
 import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
 import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-schema.js';
 import { FINALIZE_QA_HISTORY_SCHEMA } from './finalize/qa-history-schema.js';
@@ -155,53 +162,10 @@ export function supportTicketsStatusCheckNeedsRebuild(ddl: string): boolean {
 }
 
 /**
- * Initialize (or switch to) the database at the given data directory.
- * Creates tables, runs migrations, and prepares all statements on first use.
- * Subsequent calls for the same dataDir reuse the cached handle. Switching to
- * a different dataDir does NOT close the previous one.
+ * Create every table of an organization's database and run its migrations.
+ * Returns the columns that are missing and could not be added.
  */
-function initDb(dataDir: string): void {
-  // Fail-closed: never let a test-runner process open a database outside
-  // os.tmpdir(). This is the guard that would have prevented the 2026-07-01
-  // prod kanban wipe (deploy tests ran with inherited AGENT_HUB_DATA_DIR=/data
-  // and without the vitest setup isolation loading). See server/db-safety.ts.
-  assertSafeTestDataDir(dataDir);
-
-  const cached = dbRegistry.get(dataDir);
-  if (cached) {
-    db = cached.db;
-    stmts = cached.stmts;
-    // Re-select this org's dedicated RUM events handle as current so the
-    // list-store (which resolves it lazily) reads/writes the right file.
-    initRumEventsDb(dataDir);
-    return;
-  }
-
-  // Before the file is opened: a second Hub's restart recovery would stop the
-  // processes and end the runs it lists. The live Hub marks each folder it opens.
-  assertOwnDataDir(dataDir);
-  if (!secondaryHubReason()) markLiveHubDataDir(dataDir);
-
-  const dbPath = path.join(dataDir, 'agent-hub.db');
-  seedTestDbFromTemplate(dbPath);
-  db = new Database(dbPath);
-
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  // Disable main-thread autocheckpoint + set journal_size_limit, and enroll this
-  // handle in the background off-thread checkpoint sweep, so a starved WAL is
-  // never folded back with a synchronous checkpoint on the request thread (the
-  // 147 MB WAL incident). See server/db-checkpoint.ts.
-  registerCheckpointDb(db, `agent-hub.db (${dataDir})`);
-
-  // The hot-write RUM segment-ingest tables (`rum_segments` + `rum_sessions`)
-  // live in their own DB file (own connection + WAL) so their checkpoints never
-  // stall primary-DB requests (spec hot-write-isolation). Open it beside this
-  // org's `agent-hub.db`; the one-time migration off any legacy in-primary
-  // copies runs below, after the heal-ALTERs that ensure the source columns
-  // exist. Statements for these tables are prepared against `rumEventsDb`.
-  const rumEventsDb = initRumEventsDb(dataDir);
-
+function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // Register the kanban title normalizer as a deterministic SQL function BEFORE
   // any DDL, so the expression index below and the dedup query fold titles with
   // the exact same JS (Unicode-aware) semantics. Must be registered on the
@@ -4950,6 +4914,7 @@ function initDb(dataDir: string): void {
   db.exec(FINALIZE_QA_ENVIRONMENTS_SCHEMA);
   migrateFinalizeQaEnvironmentsColumns(db);
   db.exec(QA_READINESS_SCHEMA);
+  dropOutdatedQaRunCredentials(db);
   db.exec(QA_LOGIN_SCHEMA);
   try {
     db.exec(`ALTER TABLE qa_sign_ins ADD COLUMN credentials TEXT NOT NULL DEFAULT ''`);
@@ -5472,14 +5437,97 @@ function initDb(dataDir: string): void {
     for (const alter of alters) {
       console.log(`[db] schema drift repaired: added ${alter.table}.${alter.column}`);
     }
-    for (const drift of blocked) {
-      console.warn(
-        `[db] schema drift NOT repaired: ${drift.table}.${drift.column} (${drift.reason}). ` +
-          `This column is in the CREATE TABLE body but missing from the live table; ` +
-          `it needs a hand-written migration.`,
+    return blocked;
+  }
+}
+
+let expectedSchema: Map<string, string[]> | null = null;
+
+/** The tables and columns `createSchema` gives an empty database. Built once per process. */
+function readExpectedSchema(): Map<string, string[]> {
+  if (expectedSchema) return expectedSchema;
+  // One-time data migrations leave their markers in the data folder.
+  const dir = mkdtempSync(path.join(tmpdir(), 'agent-hub-schema-'));
+  const empty = new Database(':memory:');
+  try {
+    createSchema(empty, dir);
+    return (expectedSchema = readLiveSchema(empty));
+  } finally {
+    empty.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Log each column this version uses that the database does not have, which a
+ * feature would otherwise be the first to notice. Report only: it neither
+ * repairs anything nor keeps the Hub from starting.
+ */
+function reportMissingColumns(db: Database.Database, blocked: readonly SchemaDrift[]): void {
+  try {
+    for (const { table, column } of findMissingColumns(readExpectedSchema(), readLiveSchema(db))) {
+      const why = blocked.find((b) => b.table.toLowerCase() === table && b.column === column);
+      console.error(
+        `[db] schema drift NOT repaired: ${db.name} has no ${column ? `column ${table}.${column}` : `table ${table}`}` +
+          `${why ? ` (${why.reason})` : ''}. What uses it will fail until a migration in server/db.ts adds it.`,
       );
     }
+  } catch (err) {
+    console.error(`[db] could not compare ${db.name} with the expected schema:`, err);
   }
+}
+
+/**
+ * Initialize (or switch to) the database at the given data directory.
+ * Creates tables, runs migrations, and prepares all statements on first use.
+ * Subsequent calls for the same dataDir reuse the cached handle. Switching to
+ * a different dataDir does NOT close the previous one.
+ */
+function initDb(dataDir: string): void {
+  // Fail-closed: never let a test-runner process open a database outside
+  // os.tmpdir(). This is the guard that would have prevented the 2026-07-01
+  // prod kanban wipe (deploy tests ran with inherited AGENT_HUB_DATA_DIR=/data
+  // and without the vitest setup isolation loading). See server/db-safety.ts.
+  assertSafeTestDataDir(dataDir);
+
+  const cached = dbRegistry.get(dataDir);
+  if (cached) {
+    db = cached.db;
+    stmts = cached.stmts;
+    // Re-select this org's dedicated RUM events handle as current so the
+    // list-store (which resolves it lazily) reads/writes the right file.
+    initRumEventsDb(dataDir);
+    return;
+  }
+
+  // Before the file is opened: a second Hub's restart recovery would stop the
+  // processes and end the runs it lists. The live Hub marks each folder it opens.
+  assertOwnDataDir(dataDir);
+  if (!secondaryHubReason()) markLiveHubDataDir(dataDir);
+
+  const dbPath = path.join(dataDir, 'agent-hub.db');
+  const existed = existsSync(dbPath);
+  seedTestDbFromTemplate(dbPath);
+  db = new Database(dbPath);
+
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  // Disable main-thread autocheckpoint + set journal_size_limit, and enroll this
+  // handle in the background off-thread checkpoint sweep, so a starved WAL is
+  // never folded back with a synchronous checkpoint on the request thread (the
+  // 147 MB WAL incident). See server/db-checkpoint.ts.
+  registerCheckpointDb(db, `agent-hub.db (${dataDir})`);
+
+  // The hot-write RUM segment-ingest tables (`rum_segments` + `rum_sessions`)
+  // live in their own DB file (own connection + WAL) so their checkpoints never
+  // stall primary-DB requests (spec hot-write-isolation). Open it beside this
+  // org's `agent-hub.db`; the one-time migration off any legacy in-primary
+  // copies runs below, after the heal-ALTERs that ensure the source columns
+  // exist. Statements for these tables are prepared against `rumEventsDb`.
+  const rumEventsDb = initRumEventsDb(dataDir);
+  const blocked = createSchema(db, dataDir);
+  // A file created just now has nothing to be compared with.
+  if (existed || blocked.length > 0) reportMissingColumns(db, blocked);
 
   settleDatabaseOrigin(db);
 

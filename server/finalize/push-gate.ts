@@ -29,7 +29,7 @@
  * crashing) are surfaced by the orchestrator's I/O layer, not here.
  */
 
-import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import { isFinalizeQaHubFault, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import type { ReviewerVerdict } from './reviewer-dispatch.js';
 
 // Public types
@@ -257,6 +257,6 @@ export function evaluateQaPushGate(input: {
   return {
     kind: 'refuse',
     refusalCode: 'qa_not_verified',
-    detail: `QA could not verify this commit${why}`,
+    detail: `${isFinalizeQaHubFault(outcome) ? 'QA itself is broken' : 'QA could not verify this commit'}${why}`,
   };
 }

@@ -56,6 +56,18 @@ describe('release workflows', () => {
     expect(commitOpenApi).toBeGreaterThan(generateOpenApi);
   });
 
+  it('release-all.yml keeps the schema of the release for the upgrade tests of the next one', () => {
+    const { steps } = parseYaml(readWorkflow('release-all.yml')).jobs.release;
+    const run = (name: string) => steps.find((s: { name: string }) => s.name === name).run;
+    const bump: string = run('Bump version & sync lockfiles');
+    expect(bump.indexOf('npm run snapshot:released-schema')).toBeGreaterThan(
+      bump.indexOf('npm version "$BUMP"'),
+    );
+    expect(run('Commit, tag, and push')).toMatch(
+      /git add .*server\/test\/fixtures\/released-schema\.sql/,
+    );
+  });
+
   it('configures non-gating reusable AMI bakes inside the called workflow', () => {
     const bake = parseYaml(readWorkflow('bake-finalize-runner-ami.yml'));
     const release = parseYaml(readWorkflow('release-all.yml'));
