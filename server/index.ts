@@ -117,6 +117,7 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
+import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
@@ -125,6 +126,7 @@ import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
 import {
   createPreviewFixtureReadiness,
+  previewBulkEnabled,
   previewFixtureEnabled,
 } from './preview-fixture/readiness.js';
 import { setDesignFileHeaders, setUploadHeaders } from './active-content-headers.js';
@@ -4794,6 +4796,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           seedFixtureForwardCards(seeded.projectId);
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
+          if (previewBulkEnabled()) {
+            await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
+          }
           return seeded;
         }),
       );

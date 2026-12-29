@@ -34,9 +34,11 @@
 # Apple submission credentials must also be configured for the EAS project.
 version: 1
 # What a PR environment boots: the production client and server
-# built from the commit, with the fixture data from server/preview-fixture. Sign
-# in as `admin@example.com` / `password`. No secrets: chat replies come from a
-# stand-in CLI.
+# built from the commit, with the fixture data from server/preview-fixture: a
+# small sample project, and generated projects at the size of a Hub in use, made
+# on the newest release's database. Sign in as `admin@example.com` / `password`
+# (Owner); Admin and User logins are in server/preview-fixture/bulk/projects.ts.
+# No secrets: chat replies come from a stand-in CLI.
 preview:
   compose: docker-compose.preview.yml
   service: app

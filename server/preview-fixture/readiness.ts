@@ -11,6 +11,11 @@ export function previewFixtureEnabled(env: NodeJS.ProcessEnv = process.env): boo
   return env.AGENT_HUB_PREVIEW_FIXTURE === '1';
 }
 
+/** Whether the preview also has the generated Hub of `bulk/`. */
+export function previewBulkEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.AGENT_HUB_PREVIEW_FIXTURE === '1' && env.AGENT_HUB_PREVIEW_BULK === '1';
+}
+
 export function createPreviewFixtureReadiness(enabled: boolean) {
   let state: PreviewFixtureState = enabled ? 'seeding' : 'off';
   return {

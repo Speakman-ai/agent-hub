@@ -18,6 +18,7 @@ interface ComposeService {
   env_file?: unknown;
   environment?: Record<string, string>;
   expose?: string[];
+  command?: string[];
 }
 
 describe("this repo's preview stack", () => {
@@ -65,6 +66,19 @@ describe("this repo's preview stack", () => {
     expect(service().env_file).toBeUndefined();
     const live = composeText().replace(/^\s*#.*$/gm, '');
     expect(live).not.toContain('$');
+  });
+
+  it('makes the generated Hub before the server starts, and only here', () => {
+    expect(service().environment!.AGENT_HUB_PREVIEW_BULK).toBe('1');
+    // Otherwise the Hub downloads a model for the generated wiki pages.
+    expect(service().environment!.AGENT_HUB_EMBEDDING_PROVIDER).toBe('off');
+    const command = service().command!.at(-1)!;
+    const [create, start] = command.split(' && ');
+    const script = create!.split(' ').at(-1)!;
+    expect(existsSync(path.join(root, 'server', script))).toBe(true);
+    // The server ends as the image's own command does, and gets its signals.
+    expect(start).toBe('exec node_modules/.bin/tsx index.ts');
+    expect(read('.agent-hub/preview.json')).not.toContain('AGENT_HUB_PREVIEW_BULK');
   });
 
   it('keeps the release environments', () => {

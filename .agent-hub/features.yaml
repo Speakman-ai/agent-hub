@@ -25,6 +25,7 @@ features:
       - The message appears in the transcript right away
       - The assistant reply streams in token by token without a page reload
       - The session shows in the sidebar under the agent
+      - 'In the QA environment, project Harbor Ledger has sessions of 4,000, 1,300 and 750 messages, one message of 400,000 characters and one session of mixed content (see "Large generated projects")'
     paths:
       - client/src/components/ChatMessage.tsx
       - client/src/components/MessageInput.tsx
@@ -374,6 +375,7 @@ features:
     proof:
       - The new card appears in its column without a reload
       - After the drag the card stays in the new column after a refresh
+      - 'In the QA environment, project Harbor Ledger has 3,074 cards; "Card with 600 comments" and "Card with a very long title" are in To Do (see "Large generated projects")'
     paths:
       - client/src/components/KanbanBoard.tsx
       - client/src/components/kanban/**
@@ -443,6 +445,41 @@ features:
       - server/epic-worker-dispatch.ts
       - server/routes/session-dispatch.ts
 
+  - id: large-generated-projects
+    name: Large generated projects
+    aliases:
+      [
+        generated data,
+        bulk data,
+        sample data,
+        test data,
+        harbor ledger,
+        volume,
+        performance,
+        roles,
+        access rules,
+      ]
+    description: >-
+      The QA environment (docker-compose.preview.yml) has made-up projects at the size of a Hub in use, next to the
+      small sample project Agent Hub, which stays first in the list. They are made on the database of the newest
+      release, which the branch then upgrades. Session previews do not have them.
+    route: /projects/harbor-ledger/board
+    steps:
+      - Sign in as admin@example.com (Owner), team-admin@example.com (Admin) or team-user@example.com (User)
+      - Pick a project in the switcher at the left of the top bar
+    proof:
+      - Harbor Ledger has 3,074 cards, 90 epics, about 1,800 sessions of several people, 600 wiki pages, 2,200 Finalize runs and 120 changes tested by QA; Orchard Planner has about a sixth of that
+      - 'Owned by the Owner in Harbor Ledger, under the agent Dev: "Longest session: reconcile the yearly ledger" (4,000 messages), "Longest message: paste of the whole import log" and "Mixed content: wide tables, code, emoji and right-to-left text"'
+      - A change on Harbor Ledger's QA page links to its session, whose chat ends with the finished Finalize run, its QA round included
+      - 'In its wiki: "Longest page: ledger field reference" and "Mixed content on one page"'
+      - Payroll (restricted) opens for the Owner and the Admin; the User does not see it in the switcher, and its address says the project was not found
+      - Each person lists only their own sessions; all three have some in Harbor Ledger
+      - Empty project has no cards, pages or sessions; International Warehouse Reconciliation (and so on) has a very long project and agent name
+      - Everything generated is more than a day old and finished; records of today are in the sample project
+    paths:
+      - server/preview-fixture/bulk/**
+      - docker-compose.preview.yml
+
   - id: project-wiki
     name: Project wiki
     aliases: [wiki, docs, knowledge base]
@@ -454,6 +491,7 @@ features:
     proof:
       - The "Project Wiki" heading renders with the page list
       - Search narrows the list to matching pages and opening one shows its markdown
+      - 'In the QA environment, project Harbor Ledger has 600 pages, among them "Longest page: ledger field reference"; search is by keyword only there'
     paths:
       - client/src/components/WikiBrowser.tsx
       - client/src/components/WikiFiles.tsx
@@ -464,7 +502,17 @@ features:
 
   - id: qa-results
     name: QA page
-    aliases: [qa, qa results, qa history, what did qa test, qa report, qa metrics, qa missed this, bugs caught by qa]
+    aliases:
+      [
+        qa,
+        qa results,
+        qa history,
+        what did qa test,
+        qa report,
+        qa metrics,
+        qa missed this,
+        bugs caught by qa,
+      ]
     description: >-
       What Finalize QA tested in the project, one row per change, with every round, case, screenshot and video behind it,
       and on top a report on how well QA works, for deciding between Advisory and Required. Cases are written and run by
@@ -2293,6 +2341,7 @@ features:
     proof:
       - The sign-in form replaces the app when there is no valid session
       - After signing in the sidebar and projects load
+      - 'In the QA environment these can sign in: admin@example.com (Owner), team-admin@example.com (Admin) and team-user@example.com (User)'
     paths:
       - client/src/components/AuthGate.tsx
       - client/src/components/LoginScreen.tsx
