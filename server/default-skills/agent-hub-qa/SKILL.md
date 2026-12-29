@@ -127,6 +127,8 @@ When a case needs records that are not there:
    records, results of background jobs), post `blocked` with the reason and say
    what is missing: which records, in what state, for which user. A reason
    without that description is refused.
+3. The same goes for a record that a background job changed before you could look
+   at it, such as a waiting run that finished. Name the state that has to last.
 
 ```bash
 qa.sh result post "$PLAN" "$RUN" --case "$CASE" --verdict blocked \

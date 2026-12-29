@@ -6,14 +6,18 @@ description: >-
   Triggered by "Set up QA" in project settings or POST .../qa-setup/wizard.
   Reuses or creates the environment, adds an idempotent seed, creates test
   accounts, runs the readiness check until the project is testable, then offers
-  to turn QA on in advisory mode. DO NOT TRIGGER on testing a change
-  (agent-hub-qa) or on unit and E2E tests in a codebase.
+  to turn QA on in advisory mode. Also for a session asked to add test data that
+  Finalize QA reported as missing (references/test-data.md). DO NOT TRIGGER on
+  testing a change (agent-hub-qa) or on unit and E2E tests in a codebase.
 category: platform
-version: 1.0.0
+version: 1.1.0
 keep-coding-instructions: true
 ---
 
 # QA setup
+
+**Only asked to add missing test data?** Read `references/test-data.md` and ignore
+the rest of this page.
 
 Before a change is pushed, Agent Hub can start the app at that exact commit, on
 an empty database, and have a QA agent test the change in a browser. Your job is
@@ -77,18 +81,22 @@ person turns on browser tools for the QA agent on the Agents page.
 
 ## 3. Test data
 
-`dumps` lists files that hold or restore a database dump. If the environment
-already restores one, no seed is needed. Go to step 4.
+`references/test-data.md` has example scripts for Postgres, MySQL and SQLite, and
+what went wrong in other projects. Read it before you write or change a script
+that loads data.
 
-Otherwise find how the project creates records today: `seedCommands` and
-`dataSources`, then its models. Extend an existing seed rather than adding a
-second one. Write it with the project's own models or factories, not raw SQL.
-The seed:
+`dumps` lists files that hold or restore a database dump. If the environment
+already restores one, check that live payments, webhooks and scheduled jobs are
+off in it. The seed then runs after the restore and the migrations, and adds only
+what the copy lacks: the test accounts, and records in the states tests need.
+
+Find how the project creates records today: `seedCommands` and `dataSources`, then
+its models. Extend an existing seed rather than adding a second one. Write it with
+the project's own models, services or factories, not raw SQL. The seed:
 
 - runs on an empty database and is safe to run twice. Look records up by a fixed
-  key and create what is missing.
-- uses fixed values, no random ones. Where a screen shows recent items, set dates
-  relative to today.
+  key, create what is missing, and put dates and states back.
+- uses fixed values, no random ones, and dates relative to today.
 - has a few records per main entity, with the relations the screens need, and in
   each list at least one long or unusual value: a long name, an accent or
   apostrophe, an empty optional field.
@@ -99,15 +107,13 @@ If the app needs no database, skip this step.
 Commit the seed and wire it in:
 
 - **Dev server:** set `seedCommand`. It has to start the database, run the
-  migrations and load the data, for example
-  `docker compose up -d --wait db && npm run migrate && npm run db:seed`. Session
-  previews never run it. Send the whole config, because fields you leave out are
-  removed:
+  migrations and load the data. Session previews never run it. Send the whole
+  config, because fields you leave out are removed:
   `ah-api.sh POST "/api/projects/$PROJECT_ID/dev-server/setup-apply" -d '{"devServer":{...}}'`.
-- **`preview:` stack:** add it to the step that loads data, or as a new entry in
-  `steps` after the migrations. If the stack is in the saved Deployments
-  settings, `.agent-hub/deploy.yaml` is not read; tell the person what to add
-  there.
+- **`preview:` stack:** add it to a script that already runs after the migrations,
+  or as a new entry in `steps` (format: `deploy-setup` skill). If the stack is in
+  the saved Deployments settings, `.agent-hub/deploy.yaml` is not read; tell the
+  person what to add there.
 
 Run the seed twice against an empty local database, if you can, before you check.
 
@@ -138,8 +144,8 @@ Choose for each account:
 
 - **An account the seed already creates with a fixed development password:** send
   that as `"password"`.
-- **An account that only exists in a restored dump:** the person knows its
-  password. Ask with an `agenthub:credential-request` block, then send
+- **An account that only exists in a restored dump:** check that it is in there, and
+  that nothing resets its password at start. The person knows its password. Ask with an `agenthub:credential-request` block, then send
   `"passwordFrom":{"requestId":"...","field":"password"}`. Agent Hub reads it from
   the card; do not fetch it yourself.
 

@@ -102,6 +102,8 @@ change before it is pushed: it drafts cases from the card and the diff, boots th
 app at that commit in a disposable environment, and records a screenshot, a
 verdict per case and a video. What fails goes back to the session as a fix turn.
 The **QA** page shows what was tested.
+What it can test depends on the data the app starts with: see
+[Test data for QA](docs/guides/qa-test-data.md).
 
 ### Previews and PR environments
 

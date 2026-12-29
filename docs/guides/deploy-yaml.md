@@ -232,3 +232,6 @@ environments:
 The compose file reads them through `${...}` interpolation, so no value is
 committed to the repo. Use test-mode keys here: a PR environment is reachable
 by whoever has the PR link.
+
+For loading test data, or a copy of production, see
+[Test data for QA](qa-test-data.md).
