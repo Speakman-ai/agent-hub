@@ -49,6 +49,7 @@ import {
 } from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests, encryptSecret } from '../secret-crypto.js';
+import { loadQaReport } from './qa-report.js';
 import type {
   EnvironmentRunnerStatus,
   ManagedEnvironmentRunner,
@@ -2520,7 +2521,10 @@ describe('a database upgraded from the newest release', () => {
       head = 'c'.repeat(40);
       return { outcome: 'turn_ended', messageId: 'm' };
     });
-    expect((await finalize()).kind).toBe('ready_to_push');
+    // The branch's own diff, whose one file differs from commit to commit.
+    const git = () => async (args: string[]) =>
+      `:100644 100644 ${'0'.repeat(40)} ${args.at(-1)} M\0src/board.ts\0`;
+    expect((await finalize({ seams: { git } })).kind).toBe('ready_to_push');
 
     expect(trouble).toBeNull();
     expect(outcome()).toMatchObject({ status: 'passed', headSha: head, fixRounds: 1 });
@@ -2540,6 +2544,15 @@ describe('a database upgraded from the newest release', () => {
     expect(
       loadQaHistoryDetail(currentDbHandle(), everyone, 'proj', entries[0]!.id)?.rounds,
     ).toHaveLength(2);
+    // What the round and the fix left is enough for the report.
+    expect(
+      await loadQaReport(currentDbHandle(), everyone, { id: 'proj' } as Project, 7),
+    ).toMatchObject({
+      ...{ tested: 1, passed: 1, caught: 1, caughtUnchecked: 0, unsettled: 0 },
+      ...{ startUp: { count: 2 }, testing: { count: 2 }, fixing: { count: 1 } },
+      waited: { count: 1 },
+      catches: [{ title: 'Move a card' }],
+    });
     expect(complaints.flatMap((c) => c.mock.calls)).toEqual([]);
     await expectNothingLeft();
   });

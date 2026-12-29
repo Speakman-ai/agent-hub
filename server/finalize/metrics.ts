@@ -34,6 +34,7 @@ import type { Stmts } from '../types.js';
 import type { JobResourceSummary } from './job-resource-sampler.js';
 import type { JobStartupTimings } from './job-startup.js';
 import type { EnvironmentBoot } from './environment-boot.js';
+import type { QaFixFiles } from './qa-fix-files.js';
 
 // Metric vocabulary
 
@@ -125,6 +126,14 @@ export const METRIC_NAMES = [
    * `value`. Labels: `{ phase, environment, backend, outcome, layer_cache }`.
    */
   'finalize_environment_boot_seconds',
+  /**
+   * Counter, one row per commit QA tests after an earlier one of the same
+   * change failed: which kind of files the change's own diff differs in between
+   * the two (`qa-fix-files.ts`). It tells a fixed bug from added test data. Labels:
+   * `{ since, head, changed: 'product' | 'test_data' | 'none', product_files,
+   * other_files }`.
+   */
+  'finalize_qa_fix',
 ] as const;
 
 export type MetricName = (typeof METRIC_NAMES)[number];
@@ -154,6 +163,7 @@ const METRIC_KIND: Record<MetricName, MetricKind> = {
   finalize_job_cpu_percent: 'histogram',
   finalize_job_startup_seconds: 'histogram',
   finalize_environment_boot_seconds: 'histogram',
+  finalize_qa_fix: 'counter',
 };
 
 export function getMetricKind(name: MetricName): MetricKind {
@@ -500,6 +510,32 @@ export function recordEnvironmentBoot(
       value: Math.round(ms) / 1000,
     });
   }
+}
+
+export function recordQaFix(
+  deps: MetricsDeps,
+  args: {
+    projectId: string;
+    runId: string;
+    /** The commit that failed, and the one QA tests now. */
+    since: string;
+    head: string;
+    fix: QaFixFiles;
+  },
+): void {
+  const { since, head, fix } = args;
+  recordMetric(deps, {
+    projectId: args.projectId,
+    name: 'finalize_qa_fix',
+    labels: {
+      since,
+      head,
+      changed: fix.changed,
+      product_files: fix.productFiles,
+      other_files: fix.otherFiles,
+    },
+    runId: args.runId,
+  });
 }
 
 export function recordStalledNoResponse(

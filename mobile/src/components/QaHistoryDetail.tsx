@@ -21,6 +21,7 @@ import { api } from '../utils/api';
 import { formatDateTime } from '../utils/time';
 import AppIcon from './AppIcon';
 import FinalizeQaRound, { type FinalizeQaEvidence } from './FinalizeQaRound';
+import QaMissedMark from './QaMissedMark';
 import { QA_TONE_COLOR, QaToneIcon } from './QaTone';
 
 export interface QaHistoryLinks {
@@ -82,7 +83,7 @@ export function QaEntryResult({ entry, more = [] }: { entry: QaHistoryEntry; mor
   );
 }
 
-/** One QA result with every round of it, read-only. */
+/** One QA result with every round of it, and whether QA missed something. */
 export default function QaHistoryDetail({
   source,
   projectId,
@@ -149,6 +150,7 @@ export default function QaHistoryDetail({
             </Text>
             <QaEntryResult entry={entry} more={[formatDateTime(entry.at)]} />
             <QaEntryLinks entry={entry} {...links} />
+            <QaMissedMark projectId={projectId} entry={entry} onChanged={refresh} />
             {!entry.session ? <Text style={styles.muted}>{TEXT.sessionGone}</Text> : null}
           </View>
           {data.rounds.length === 0 ? (

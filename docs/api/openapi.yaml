@@ -2454,6 +2454,7 @@ components:
             - finalize_job_cpu_percent
             - finalize_job_startup_seconds
             - finalize_environment_boot_seconds
+            - finalize_qa_fix
         kind:
           type: string
           enum:
@@ -2504,6 +2505,7 @@ components:
             - finalize_job_cpu_percent
             - finalize_job_startup_seconds
             - finalize_environment_boot_seconds
+            - finalize_qa_fix
         kind:
           type: string
           enum:
@@ -19181,6 +19183,22 @@ components:
             - id
             - agentId
           description: Null when it was archived or deleted, or is not the caller's to open.
+        missed:
+          type: object
+          nullable: true
+          properties:
+            note:
+              type: string
+            by:
+              type: string
+              nullable: true
+            at:
+              type: number
+          required:
+            - note
+            - by
+            - at
+          description: A person marked that a problem in this change got past QA.
       required:
         - id
         - name
@@ -19198,7 +19216,243 @@ components:
         - videoMs
         - pullRequest
         - session
+        - missed
       description: "What Finalize QA said about one change: a Finalize run with its automatic retries and fix rounds."
+    QaReport:
+      type: object
+      properties:
+        days:
+          type: integer
+        from:
+          type: number
+        to:
+          type: number
+        mode:
+          type: string
+          enum:
+            - off
+            - advisory
+            - required
+        partial:
+          type: boolean
+          description: The caller does not see every change of the project, so it covers a part.
+        tested:
+          type: integer
+          description: "Changes QA set out to test: `passed` + `failed` + `couldNotTest`."
+        passed:
+          type: integer
+        failed:
+          type: integer
+        couldNotTest:
+          type: integer
+        reasons:
+          type: array
+          items:
+            type: object
+            properties:
+              reason:
+                type: string
+                enum:
+                  - qa_fault
+                  - login
+                  - missing_data
+                  - machine_lost
+                  - timeout
+                  - blocked
+                  - unconfirmed
+                  - other
+              changes:
+                type: integer
+            required:
+              - reason
+              - changes
+        outages:
+          type: array
+          items:
+            type: object
+            properties:
+              from:
+                type: number
+              to:
+                type: number
+              changes:
+                type: integer
+              ongoing:
+                type: boolean
+            required:
+              - from
+              - to
+              - changes
+              - ongoing
+          description: Stretches in which QA itself was broken.
+        nothingToTest:
+          type: integer
+          description: Left out of every rate.
+        caught:
+          type: integer
+          description: Cases that failed twice and passed after the agent changed product code, and apps that did not start and then did.
+        caughtUnchecked:
+          type: integer
+          description: "Of `caught`: it was not recorded which files the fix changed."
+        wrong:
+          type: integer
+          description: Findings QA withdrew after the agent disputed them.
+        wrongChanges:
+          type: integer
+          description: "Of `passed` and `failed`: changes with a wrong finding."
+        unsettled:
+          type: integer
+          description: Failed twice, and not seen passing since.
+        flaky:
+          type: integer
+        testData:
+          type: integer
+          description: Cases that could be judged once data was added.
+        missed:
+          type: integer
+          description: Changes a person marked as missed by QA.
+        missedJudged:
+          type: integer
+          description: "Of `passed` and `failed`: changes marked as missed."
+        waited:
+          type: object
+          properties:
+            medianMs:
+              type: number
+              nullable: true
+            slowestTenthMs:
+              type: number
+              nullable: true
+              description: The slowest tenth took at least this long. Null when too few were measured.
+            longestMs:
+              type: number
+              nullable: true
+            count:
+              type: integer
+          required:
+            - medianMs
+            - slowestTenthMs
+            - longestMs
+            - count
+          description: "Per change: from the end of the CI checks to the end of QA, over its rounds."
+        fixing:
+          type: object
+          properties:
+            medianMs:
+              type: number
+              nullable: true
+            slowestTenthMs:
+              type: number
+              nullable: true
+              description: The slowest tenth took at least this long. Null when too few were measured.
+            longestMs:
+              type: number
+              nullable: true
+            count:
+              type: integer
+          required:
+            - medianMs
+            - slowestTenthMs
+            - longestMs
+            - count
+          description: "Per change that had one: time in QA fix rounds."
+        startUp:
+          type: object
+          properties:
+            medianMs:
+              type: number
+              nullable: true
+            slowestTenthMs:
+              type: number
+              nullable: true
+              description: The slowest tenth took at least this long. Null when too few were measured.
+            longestMs:
+              type: number
+              nullable: true
+            count:
+              type: integer
+          required:
+            - medianMs
+            - slowestTenthMs
+            - longestMs
+            - count
+        testing:
+          type: object
+          properties:
+            medianMs:
+              type: number
+              nullable: true
+            slowestTenthMs:
+              type: number
+              nullable: true
+              description: The slowest tenth took at least this long. Null when too few were measured.
+            longestMs:
+              type: number
+              nullable: true
+            count:
+              type: integer
+          required:
+            - medianMs
+            - slowestTenthMs
+            - longestMs
+            - count
+        catches:
+          type: array
+          items:
+            type: object
+            properties:
+              entryId:
+                type: string
+              change:
+                type: string
+              caseId:
+                type: string
+                nullable: true
+              title:
+                type: string
+              saw:
+                type: string
+              at:
+                type: number
+              videoRunId:
+                type: string
+                nullable: true
+            required:
+              - entryId
+              - change
+              - caseId
+              - title
+              - saw
+              - at
+              - videoRunId
+      required:
+        - days
+        - from
+        - to
+        - mode
+        - partial
+        - tested
+        - passed
+        - failed
+        - couldNotTest
+        - reasons
+        - outages
+        - nothingToTest
+        - caught
+        - caughtUnchecked
+        - wrong
+        - wrongChanges
+        - unsettled
+        - flaky
+        - testData
+        - missed
+        - missedJudged
+        - waited
+        - fixing
+        - startUp
+        - testing
+        - catches
+      description: How well Finalize QA works in a project.
     QaReadinessCheck:
       type: object
       properties:
@@ -29888,9 +30142,9 @@ paths:
           in: query
         - schema:
             type: string
-            description: "Comma-separated subset: finalize_run_started, finalize_run_completed, finalize_run_active_seconds, finalize_run_wall_seconds, finalize_fix_dispatch_count, finalize_reviewer_verdict, finalize_step_result, finalize_stalled_no_response_count, merged_pr_provenance, finalize_github_parity, finalize_job_peak_memory_bytes, finalize_job_cpu_percent, finalize_job_startup_seconds, finalize_environment_boot_seconds."
+            description: "Comma-separated subset: finalize_run_started, finalize_run_completed, finalize_run_active_seconds, finalize_run_wall_seconds, finalize_fix_dispatch_count, finalize_reviewer_verdict, finalize_step_result, finalize_stalled_no_response_count, merged_pr_provenance, finalize_github_parity, finalize_job_peak_memory_bytes, finalize_job_cpu_percent, finalize_job_startup_seconds, finalize_environment_boot_seconds, finalize_qa_fix."
           required: false
-          description: "Comma-separated subset: finalize_run_started, finalize_run_completed, finalize_run_active_seconds, finalize_run_wall_seconds, finalize_fix_dispatch_count, finalize_reviewer_verdict, finalize_step_result, finalize_stalled_no_response_count, merged_pr_provenance, finalize_github_parity, finalize_job_peak_memory_bytes, finalize_job_cpu_percent, finalize_job_startup_seconds, finalize_environment_boot_seconds."
+          description: "Comma-separated subset: finalize_run_started, finalize_run_completed, finalize_run_active_seconds, finalize_run_wall_seconds, finalize_fix_dispatch_count, finalize_reviewer_verdict, finalize_step_result, finalize_stalled_no_response_count, merged_pr_provenance, finalize_github_parity, finalize_job_peak_memory_bytes, finalize_job_cpu_percent, finalize_job_startup_seconds, finalize_environment_boot_seconds, finalize_qa_fix."
           name: metrics
           in: query
       responses:
@@ -70443,6 +70697,43 @@ paths:
           required: false
           name: limit
           in: query
+        - schema:
+            type: string
+            enum:
+              - tested
+              - caught
+              - wrong
+              - flaky
+              - test_data
+              - unsettled
+              - could_not_test
+              - could_not_test.qa_fault
+              - could_not_test.login
+              - could_not_test.missing_data
+              - could_not_test.machine_lost
+              - could_not_test.timeout
+              - could_not_test.blocked
+              - could_not_test.unconfirmed
+              - could_not_test.other
+              - timed
+              - fixed
+              - missed
+              - nothing_to_test
+            description: Only the changes behind this number of `GET /qa/report`, over its `days`. `result` still applies, so send `all` with it. Changes that are still being tested are left out.
+          required: false
+          description: Only the changes behind this number of `GET /qa/report`, over its `days`. `result` still applies, so send `all` with it. Changes that are still being tested are left out.
+          name: group
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 30
+            description: The period of the report, back from now.
+          required: false
+          description: The period of the report, back from now.
+          name: days
+          in: query
       responses:
         "200":
           description: One page. `open` has the runs still going, only on the first page.
@@ -70738,6 +71029,176 @@ paths:
                   - lines
         "404":
           description: QA environment not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/report:
+    get:
+      tags: *a9
+      summary: How well Finalize QA works
+      description: Computed from the same entries as the history, over the ones the caller may read. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 30
+            description: The period of the report, back from now.
+          required: false
+          description: The period of the report, back from now.
+          name: days
+          in: query
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaReport"
+        "400":
+          description: Invalid query.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/qa/history/{entryId}/missed:
+    put:
+      tags: *a9
+      summary: Mark that QA missed a problem in a change
+      description: Counts as a miss in the report. Repeating it replaces the note. Who may read the entry may mark it. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: entryId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+                  maxLength: 1000
+                  default: ""
+      responses:
+        "200":
+          description: The entry as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaHistoryEntry"
+        "400":
+          description: Invalid body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "An agent asked: only a person can judge this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: QA result not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The change is still being tested, or QA did not test it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+    delete:
+      tags: *a9
+      summary: Undo "QA missed this"
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: entryId
+          in: path
+      responses:
+        "200":
+          description: The entry as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QaHistoryEntry"
+        "403":
+          description: "An agent asked: only a person can judge this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: QA result not found.
           content:
             application/json:
               schema:

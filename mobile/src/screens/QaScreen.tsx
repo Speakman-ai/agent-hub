@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useQaHistory } from '@shared/hooks/useQaHistory';
+import { useQaHistory, useQaReport, type QaHistoryMatch } from '@shared/hooks/useQaHistory';
 import {
   QA_HISTORY_DEFAULT_FILTER,
   QA_HISTORY_FILTERS,
@@ -20,6 +20,7 @@ import {
   type QaHistoryEntry,
   type QaHistoryFilter,
 } from '@shared/utils/qaHistory';
+import { QA_REPORT_DEFAULT_DAYS, QA_REPORT_TEXT, qaReportGroupLabel } from '@shared/utils/qaReport';
 import AppIcon from '../components/AppIcon';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import QaHistoryDetail, {
@@ -27,6 +28,7 @@ import QaHistoryDetail, {
   QaEntryResult,
   type QaHistoryLinks,
 } from '../components/QaHistoryDetail';
+import QaReport from '../components/QaReport';
 import QaSetupSummary from '../components/QaSetupSummary';
 import { useApp } from '../context/AppContext';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
@@ -43,7 +45,7 @@ interface Opened {
   video: { runId: string; caseId: string | null } | null;
 }
 
-/** What Finalize QA tested in a project. Read-only. */
+/** What Finalize QA tested in a project, and how well it works. */
 export default function QaScreen({ route, navigation }: any) {
   const { projects } = useApp();
   const projectId: string | undefined = route?.params?.projectId || projects?.[0]?.id;
@@ -83,6 +85,12 @@ function ProjectQa({
   const [opened, setOpened] = useState<Opened | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [filter, setFilter] = useState<QaHistoryFilter>(QA_HISTORY_DEFAULT_FILTER);
+  const [days, setDays] = useState(QA_REPORT_DEFAULT_DAYS);
+  /** The number of the report whose changes the list shows. */
+  const [match, setMatch] = useState<QaHistoryMatch | null>(null);
+  const list = useRef<FlatList<QaHistoryEntry>>(null);
+  /** Where the search and the results start, below the report. */
+  const listTop = useRef(0);
   const [typed, setTyped] = useState('');
   const [search, setSearch] = useState('');
   const latestLink = useRef(0);
@@ -121,10 +129,18 @@ function ProjectQa({
     [],
   );
 
-  const open = (entryId: string) => {
+  const open = (entryId: string, video: Opened['video'] = null) => {
     latestLink.current += 1;
     setNotice(null);
-    setOpened({ entryId, video: null });
+    setOpened({ entryId, video });
+  };
+  const show = (next: QaHistoryMatch | null) => {
+    setMatch(next);
+    setFilter(next ? 'all' : QA_HISTORY_DEFAULT_FILTER);
+    if (!next) return;
+    setTyped('');
+    setSearch('');
+    list.current?.scrollToOffset({ offset: listTop.current, animated: true });
   };
   const links: QaHistoryLinks = {
     onOpenSession: (agentId, sessionId) => {
@@ -138,8 +154,16 @@ function ProjectQa({
   const { page, failed, loadingMore, loadMore, refresh } = useQaHistory(source, projectId, {
     filter,
     search,
+    match,
   });
-  const refreshControl = usePullToRefresh(refresh);
+  const report = useQaReport(source, projectId, days);
+  const refreshReport = report.refresh;
+  // The spinner is about the list; the report can take longer.
+  const refreshAll = useCallback(() => {
+    void refreshReport();
+    return refresh();
+  }, [refresh, refreshReport]);
+  const refreshControl = usePullToRefresh(refreshAll);
   const narrowed = search !== '' || filter !== QA_HISTORY_DEFAULT_FILTER;
 
   const header = (
@@ -154,7 +178,24 @@ function ProjectQa({
           {notice}
         </Text>
       ) : null}
-      <View style={styles.search}>
+      <QaReport
+        state={report}
+        days={days}
+        onDays={(next) => {
+          setDays(next);
+          if (match) setMatch({ ...match, days: next });
+        }}
+        onMatch={show}
+        onOpenCatch={({ entryId, caseId, videoRunId }) =>
+          open(entryId, videoRunId ? { runId: videoRunId, caseId } : null)
+        }
+      />
+      <View
+        style={styles.search}
+        onLayout={(e) => {
+          listTop.current = e.nativeEvent.layout.y;
+        }}
+      >
         <AppIcon name="search" size={16} color={colors.gray500} />
         <TextInput
           value={typed}
@@ -182,7 +223,10 @@ function ProjectQa({
           return (
             <TouchableOpacity
               key={value}
-              onPress={() => setFilter(value)}
+              onPress={() => {
+                setMatch(null);
+                setFilter(value);
+              }}
               accessibilityRole="radio"
               accessibilityState={{ checked: on }}
               style={[styles.filter, on && styles.filterOn]}
@@ -195,6 +239,18 @@ function ProjectQa({
           );
         })}
       </ScrollView>
+      {match ? (
+        <View style={styles.match} testID="qa-match">
+          <Text style={styles.matchText}>{qaReportGroupLabel(match.group, match.days)}</Text>
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => show(null)}
+            style={styles.retry}
+          >
+            <Text style={styles.link}>{QA_REPORT_TEXT.clear}</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       {failed ? (
         <View accessibilityRole="alert" testID="qa-load-failed">
           <Text style={styles.error}>{TEXT.loadFailed}</Text>
@@ -236,6 +292,7 @@ function ProjectQa({
           importantForAccessibility={opened ? 'no-hide-descendants' : 'auto'}
         >
           <FlatList
+            ref={list}
             data={page?.entries ?? []}
             keyExtractor={(entry) => entry.id}
             renderItem={({ item }) => <EntryRow entry={item} onOpen={open} {...links} />}
@@ -373,6 +430,8 @@ const styles = StyleSheet.create({
   error: { fontSize: 13, lineHeight: 19, color: colors.red400 },
   retry: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
   link: { fontSize: 13, color: colors.blue400 },
+  match: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14 },
+  matchText: { fontSize: 13, color: colors.gray300 },
   open: { gap: 2 },
   openTitle: { fontSize: 12, fontWeight: '500', color: colors.gray400, marginBottom: 4 },
   row: {

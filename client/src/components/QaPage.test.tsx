@@ -2,9 +2,13 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FinalizeQaProgress } from '@shared/utils/finalizeQaProgress';
 import type { QaHistoryEntry, QaHistoryPage } from '@shared/utils/qaHistory';
+import type { QaReport } from '@shared/utils/qaReport';
 
 const api = vi.hoisted(() => ({
   listQaHistory: vi.fn(),
+  getQaReport: vi.fn(),
+  markQaMissed: vi.fn(),
+  clearQaMissed: vi.fn(),
   getQaHistoryEntry: vi.fn(),
   resolveQaHistoryLink: vi.fn(),
   getQaRunEvidence: vi.fn(),
@@ -46,6 +50,25 @@ const page = (over: Partial<QaHistoryPage> = {}): QaHistoryPage => ({
   nextCursor: null,
   ...over,
 });
+const report = (over: Partial<QaReport> = {}): QaReport => {
+  const none = { medianMs: null, slowestTenthMs: null, longestMs: null, count: 0 };
+  return {
+    ...{ days: 30, from: 0, to: 1, mode: 'advisory', partial: false },
+    ...{ tested: 12, passed: 9, failed: 0, couldNotTest: 3, nothingToTest: 2 },
+    reasons: [{ reason: 'qa_fault', changes: 3 }],
+    outages: [{ from: 1_700_000_000_000, to: 1_700_000_600_000, changes: 3, ongoing: false }],
+    ...{ caught: 1, caughtUnchecked: 0, wrong: 0, wrongChanges: 0, unsettled: 0 },
+    ...{ flaky: 0, testData: 0, missed: 0, missedJudged: 0 },
+    ...{ waited: none, fixing: none, startUp: none, testing: none },
+    catches: [
+      {
+        ...{ entryId: '1', change: 'Change 1', caseId: 'c1', title: 'Pay', saw: 'No receipt.' },
+        ...{ at: 1, videoRunId: 'q1' },
+      },
+    ],
+    ...over,
+  };
+};
 const round = (qaRunId: string): FinalizeQaProgress =>
   ({
     ...{ runId: 'f1', round: 1, headSha: 'a', mode: 'advisory', active: false },
@@ -84,6 +107,7 @@ const rows = async () => {
 beforeEach(() => {
   vi.resetAllMocks();
   api.listQaHistory.mockResolvedValue(page());
+  api.getQaReport.mockReturnValue(new Promise(() => {}));
   api.getQaRunVideo.mockReturnValue(new Promise(() => {}));
   api.getQaReadiness.mockResolvedValue({
     ...{ level: null, canTurnOn: false, outOfDate: false, result: null, running: null },
@@ -298,5 +322,110 @@ describe('one result', () => {
     show({ link: { planId: 'p1', runId: null, caseId: null } });
     expect(await screen.findByTestId('qa-link-notice')).toHaveTextContent(text);
     expect(screen.getByTestId('qa-page')).toBeInTheDocument();
+  });
+});
+
+describe('the report', () => {
+  it('advises, and each number shows its changes in the list', async () => {
+    api.getQaReport.mockResolvedValue(report());
+    show();
+    const box = await screen.findByTestId('qa-report');
+    expect(api.getQaReport).toHaveBeenCalledWith('proj', 30);
+    expect(within(box).getByTestId('qa-report-advice')).toHaveTextContent(/^Stay on Advisory: /);
+    expect(within(box).getByTestId('qa-report-could_not_test')).toHaveTextContent('3 of 12');
+    expect(within(box).getByTestId('qa-report-outage')).toHaveTextContent('That hit 3 changes');
+    expect(within(box).getByTestId('qa-report-missed')).toBeDisabled();
+
+    fireEvent.click(within(box).getByText('QA itself broke: 3'));
+    const match = { result: 'all', q: '', group: 'could_not_test.qa_fault', days: 30 };
+    await waitFor(() => expect(api.listQaHistory).toHaveBeenLastCalledWith('proj', match));
+    expect(screen.getByTestId('qa-match')).toHaveTextContent('QA itself broke, last 30 days');
+
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '7' } });
+    await waitFor(() => expect(api.getQaReport).toHaveBeenLastCalledWith('proj', 7));
+    expect(api.listQaHistory).toHaveBeenLastCalledWith('proj', { ...match, days: 7 });
+
+    fireEvent.click(screen.getByText('Show all changes'));
+    await waitFor(() =>
+      expect(api.listQaHistory).toHaveBeenLastCalledWith('proj', { result: 'tested', q: '' }),
+    );
+    expect(screen.queryByTestId('qa-match')).toBeNull();
+  });
+
+  it('opens a caught bug with its video', async () => {
+    api.getQaReport.mockResolvedValue(report());
+    api.getQaHistoryEntry.mockResolvedValue({
+      ...{ entry: entry('1'), rounds: [{ key: 'k', at: 1, progress: round('q1') }] },
+    });
+    show();
+    const catches = await screen.findByTestId('qa-report-catches');
+    expect(catches).toHaveTextContent('No receipt.');
+    fireEvent.click(within(catches).getByText('Watch video'));
+    await screen.findByTestId('qa-detail');
+    await waitFor(() => expect(api.getQaRunVideo).toHaveBeenCalled());
+    expect(api.getQaRunVideo.mock.calls[0]!.slice(0, 2)).toEqual(['proj', 'q1']);
+  });
+
+  it('gives no advice over a part of the project, and says so', async () => {
+    api.getQaReport.mockResolvedValue(report({ partial: true }));
+    show();
+    expect(await screen.findByText(/only the changes you can see/)).toBeInTheDocument();
+    expect(screen.queryByTestId('qa-report-advice')).toBeNull();
+  });
+
+  it('says when nothing was tested, and leaves the list alone when it cannot be read', async () => {
+    const zero = { tested: 0, passed: 0, couldNotTest: 0, nothingToTest: 0, caught: 0 };
+    api.getQaReport.mockResolvedValue(report({ ...zero, reasons: [], outages: [], catches: [] }));
+    show();
+    expect(await screen.findByText(/did not test anything in this period/)).toBeInTheDocument();
+    api.getQaReport.mockRejectedValue(new Error('x'));
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '90' } });
+    expect(await screen.findByText(/report could not be loaded/)).toBeInTheDocument();
+    expect(screen.getByTestId('qa-empty')).toBeInTheDocument();
+  });
+});
+
+describe('"QA missed this"', () => {
+  const open = async (over: Partial<QaHistoryEntry> = {}) => {
+    api.listQaHistory.mockResolvedValue(page({ entries: [entry('1', over)] }));
+    api.getQaHistoryEntry.mockResolvedValue({ entry: entry('1', over), rounds: [] });
+    show();
+    fireEvent.click(await screen.findByText('Change 1'));
+    await screen.findByText('Its session is no longer available.');
+  };
+
+  it('is saved with a note, then shows who said so', async () => {
+    await open();
+    fireEvent.click(screen.getByText('QA missed this'));
+    fireEvent.change(screen.getByLabelText('What did it miss? (optional)'), {
+      target: { value: 'Wrong total' },
+    });
+    const missed = { note: 'Wrong total', by: 'ann', at: 1 };
+    api.markQaMissed.mockResolvedValue(entry('1', { missed }));
+    api.getQaHistoryEntry.mockResolvedValue({ entry: entry('1', { missed }), rounds: [] });
+    fireEvent.click(screen.getByText('Mark as missed'));
+    expect(await screen.findByText(/Marked by ann/)).toBeInTheDocument();
+    expect(api.markQaMissed).toHaveBeenCalledWith('proj', '1', 'Wrong total');
+
+    api.clearQaMissed.mockResolvedValue(entry('1'));
+    api.getQaHistoryEntry.mockResolvedValue({ entry: entry('1'), rounds: [] });
+    fireEvent.click(screen.getByText('Undo'));
+    await waitFor(() => expect(screen.queryByText(/Marked by/)).toBeNull());
+    expect(api.clearQaMissed).toHaveBeenCalledWith('proj', '1');
+  });
+
+  it('keeps the note when saving fails', async () => {
+    await open();
+    fireEvent.click(screen.getByText('QA missed this'));
+    api.markQaMissed.mockRejectedValue(new Error('x'));
+    fireEvent.change(screen.getByLabelText(/What did it miss/), { target: { value: 'Total' } });
+    fireEvent.click(screen.getByText('Mark as missed'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be saved');
+    expect(screen.getByLabelText(/What did it miss/)).toHaveValue('Total');
+  });
+
+  it('is not offered for a change QA skipped', async () => {
+    await open({ result: 'skipped' });
+    expect(screen.queryByTestId('qa-missed')).toBeNull();
   });
 });

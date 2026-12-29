@@ -462,18 +462,27 @@ features:
 
   - id: qa-results
     name: QA page
-    aliases: [qa, qa results, qa history, what did qa test]
+    aliases: [qa, qa results, qa history, what did qa test, qa report, qa metrics, qa missed this, bugs caught by qa]
     description: >-
-      Read-only list of what Finalize QA tested in the project, one row per change, with every round, case, screenshot
-      and video behind it. Cases are written and run by Finalize; nothing is started or approved here.
+      What Finalize QA tested in the project, one row per change, with every round, case, screenshot and video behind it,
+      and on top a report on how well QA works, for deciding between Advisory and Required. Cases are written and run by
+      Finalize; the only thing to do here is mark a change that QA missed a problem in.
     route: /#/qa%3Aagent-hub
     steps:
       - In the sidebar click QA
       - Pick a result in the "Result" list, or type part of a change's name in "Search by change"
       - Click a change, then a case, to see its steps, what was expected and what QA saw
+      - Under "How well QA works" pick a period, click a number to see its changes in the list, and "Show all changes" to go back
+      - Open a change and click "QA missed this", type a note if there is one, then "Mark as missed"; "Undo" takes it back
     proof:
       - The first line says how ready the project's QA is and what to do next, with "Open settings"
       - Rows are newest first, with the result, cases passed, fix rounds, time, video length and links to the pull request and the session; runs still going are on top under "In progress" and change by themselves
+      - The report gives bugs caught, wrong findings, changes QA could not test with the reasons, median added time and misses, one sentence of advice about Advisory or Required that changes no setting, and what each number means under "More numbers and what they mean"
+      - Each caught bug is listed with its case, what QA saw and its change, and opens the video of the failure
+      - A stretch in which QA itself was broken is named with its times, apart from faults in the changes
+      - With fewer than 20 changes the shares are counts without a percentage; changes with nothing to test are left out of them
+      - A change marked as missed says so in the list and in its details, with who marked it and when, and counts in the report; only for finished changes QA gave a result on, and not for agents
+      - People who are not Admins get a report over their own changes, which says so and gives no advice
       - Runs with nothing to test or without QA only show under "Nothing to test", "Skipped" or "Everything"
       - Scrolling to the end loads older results
       - A change shows its rounds newest first, in the same blocks as the session's chat, also after its session was archived and deleted
@@ -482,14 +491,18 @@ features:
       - People see results of their own sessions; Admins see all of them
       - The mobile QA screen, in the drawer under Planning, has the same list, filters, results and videos; pulling down reads it again, and so does returning to the app
       - On mobile a tapped notification or a "QA" link in a pull request's description opens the result; one about a hand-written plan says that those were removed
-      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has one of each kind, and 65 older ones under "Everything" where QA was skipped, "Show card counts per column" being the one whose session is gone; `/projects/agent-hub/qa?plan=fixture-hand-written-plan` is a link to a removed plan. At startup it also gets the plan `fixture-old-plan-with-finding` (a case, a run, a failed result) and removes it as an upgrade does; its finding card "Long card titles are cut off on a phone", labelled `qa-finding`, stays on the board and links to it
+      - A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has one of each kind, and 65 older ones under "Everything" where QA was skipped, "Show card counts per column" being one whose session is gone; its report has a caught bug ("Drop a card between two others"), a wrong finding ("Rename a column in place"), a miss ("Sort cards by due date"), and changes that could not be tested for different reasons, three of them in a period when QA was broken; `/projects/agent-hub/qa?plan=fixture-hand-written-plan` is a link to a removed plan. At startup it also gets the plan `fixture-old-plan-with-finding` (a case, a run, a failed result) and removes it as an upgrade does; its finding card "Long card titles are cut off on a phone", labelled `qa-finding`, stays on the board and links to it
     paths:
       - client/src/components/QaPage.tsx
       - client/src/components/QaHistoryDetail.tsx
+      - client/src/components/QaReport.tsx
+      - client/src/components/QaMissedMark.tsx
       - client/src/components/QaScreenshotGallery.tsx
       - client/src/utils/qaHistorySource.ts
       - mobile/src/screens/QaScreen.tsx
       - mobile/src/components/QaHistoryDetail.tsx
+      - mobile/src/components/QaReport.tsx
+      - mobile/src/components/QaMissedMark.tsx
       - mobile/src/components/QaScreenshotGallery.tsx
       - mobile/src/components/PrDescription.tsx
       - mobile/src/hooks/useQaHistorySource.ts
@@ -497,7 +510,10 @@ features:
       - mobile/src/utils/notificationRouting.ts
       - shared/hooks/useQaHistory.ts
       - shared/utils/qaHistory.ts
+      - shared/utils/qaReport.ts
       - server/finalize/qa-history*.ts
+      - server/finalize/qa-report*.ts
+      - server/finalize/qa-fix-files.ts
       - server/finalize/qa-read-access.ts
       - server/finalize/qa-plan-*.ts
       - server/qa-status.ts

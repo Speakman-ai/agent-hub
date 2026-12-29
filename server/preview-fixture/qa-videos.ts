@@ -5,6 +5,11 @@
  *   - "Keep card order after a drag": failed on both tries, fixed, then passed.
  *     Its rounds are in the session's timeline too;
  *   - "Share the date formatter with mobile": passed at once;
+ *   - "Rename a column in place": failed, the agent disputed that, and QA dropped
+ *     the finding;
+ *   - "Sort cards by due date": passed, and marked "QA missed this";
+ *   - three changes in a row for which QA itself was broken, one whose machine
+ *     was lost and one that ran out of time;
  *   - "Paginate the board activity log": test data was missing;
  *   - "Log slow requests at startup": nothing to test;
  *   - a change whose session is gone, which passed;
@@ -29,6 +34,9 @@ import { saveSessionArtifact } from '../artifacts/save-session-artifact.js';
 import config from '../config.js';
 import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { currentDbHandle, type DbHandle } from '../db.js';
+import { recordQaFix } from '../finalize/metrics.js';
+import { describeQaFix } from '../finalize/qa-fix-files.js';
+import { markQaMiss } from '../finalize/qa-history.js';
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import {
   insertVideo,
@@ -47,6 +55,7 @@ import {
 import type { SessionRow } from '../types.js';
 import {
   finishFixtureRound,
+  insertFixtureChecks,
   insertFixtureEnvironment,
   insertFixturePlan,
   insertFixtureRun,
@@ -62,6 +71,8 @@ export const REMOVED_PLAN_ID = 'fixture-hand-written-plan';
 
 const ORDER_SESSION = 'Keep card order after a drag';
 const HEAD_SHA = 'f1c7'.repeat(10);
+/** What QA failed before HEAD_SHA fixed it. */
+const BROKEN_SHA = 'b20c'.repeat(10);
 const CASES = [
   {
     title: 'Move a card to another column',
@@ -200,6 +211,10 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
     }
     updateVideo(org, row.id, { state: 'ready', ended_at: endedAt, events });
     completeQaRunIfCovered(row.id);
+    db.prepare(
+      `UPDATE qa_runs SET started_at = datetime(? / 1000, 'unixepoch'),
+              finished_at = datetime(? / 1000, 'unixepoch') WHERE id = ?`,
+    ).run(startedAt, endedAt, row.id);
     return row.id;
   };
 
@@ -244,15 +259,17 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
       goal: 'A card stays where it was dropped.',
       cases: CASES,
     });
-    const failedEnv = environment(run, 1, endedAt - 10 * MINUTE);
-    const first = await test(plan, run, failedEnv, endedAt - 11 * MINUTE, ['pass', 'fail']);
+    const broken = { ...run, headSha: BROKEN_SHA };
+    insertFixtureChecks(broken, 1, endedAt - 13 * MINUTE);
+    const failedEnv = environment(broken, 1, endedAt - 10 * MINUTE);
+    const first = await test(plan, broken, failedEnv, endedAt - 11 * MINUTE, ['pass', 'fail']);
     const second = await test(
-      ...([plan, run, failedEnv, endedAt - 10 * MINUTE] as const),
+      ...([plan, broken, failedEnv, endedAt - 10 * MINUTE] as const),
       ['fail'],
       [plan.cases[1]!.id],
     );
     const round = { plan, inTimeline: true };
-    finishFixtureRound(run, {
+    finishFixtureRound(broken, {
       ...round,
       environmentId: failedEnv,
       qaRunIds: [first, second],
@@ -261,6 +278,14 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
       endedAt: endedAt - 10 * MINUTE,
       followUp: { kind: 'fix', fixRound: 1, maxFixRounds: 3 },
     });
+    recordQaFix(
+      { stmts: s },
+      {
+        ...{ projectId, runId: run.id, since: BROKEN_SHA, head: HEAD_SHA },
+        fix: describeQaFix(['client/src/board/dropCard.ts', 'client/src/board/dropCard.test.ts']),
+      },
+    );
+    insertFixtureChecks(run, 2, endedAt - 2 * MINUTE);
     const fixedEnv = environment(run, 2, endedAt);
     const outcome = finishFixtureRound(run, {
       ...round,
@@ -293,10 +318,11 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
     cases: Parameters<typeof insertFixturePlan>[1]['cases'];
     verdicts: Verdict[];
     minutesAgo: number;
-  }) => {
+  }): Promise<FixtureRun> => {
     const endedAt = now - o.minutesAgo * MINUTE;
     const run = finalizeRun(o.sessionId, o.branch, endedAt);
     const plan = insertFixturePlan(run, { title: o.title, goal: '', cases: o.cases });
+    insertFixtureChecks(run, 1, endedAt - 3 * MINUTE);
     const environmentId = environment(run, 1, endedAt);
     finishFixtureRound(run, {
       plan,
@@ -307,6 +333,7 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
       endedAt,
       followUp: { kind: 'none' },
     });
+    return run;
   };
   await once({
     sessionId: sessionNamed('Share the date formatter with mobile').id,
@@ -346,6 +373,103 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
     minutesAgo: 3 * 24 * 60,
   });
 
+  const missed = await once({
+    sessionId: randomUUID(),
+    branch: 'feature/sort-by-due-date',
+    title: 'Sort cards by due date',
+    cases: [
+      {
+        title: 'The earliest date is first',
+        steps: 'Open the board and sort by due date',
+        expected: 'The card due first is on top',
+      },
+    ],
+    verdicts: ['pass'],
+    minutesAgo: 26 * 60,
+  });
+  markQaMiss(org, {
+    ...{ projectId, entryId: missed.id, userId: owner },
+    note: 'Cards without a due date were on top.',
+  });
+
+  {
+    const endedAt = now - 28 * 60 * MINUTE;
+    const run = finalizeRun(randomUUID(), 'feature/rename-column', endedAt);
+    const plan = insertFixturePlan(run, {
+      title: 'Rename a column in place',
+      goal: 'A column can be renamed on the board.',
+      cases: [
+        {
+          title: 'The new name stays',
+          steps: 'Rename "Review" to "Checking", then reload',
+          expected: 'The column is called "Checking"',
+        },
+      ],
+    });
+    const failedAt = endedAt - 9 * MINUTE;
+    insertFixtureChecks(run, 1, failedAt - 2 * MINUTE);
+    const failedEnv = environment(run, 1, failedAt);
+    const tries = [
+      await test(plan, run, failedEnv, failedAt - MINUTE, ['fail']),
+      await test(plan, run, failedEnv, failedAt, ['fail'], [plan.cases[0]!.id]),
+    ];
+    finishFixtureRound(run, {
+      ...{ plan, environmentId: failedEnv, qaRunIds: tries, round: 1, fixRounds: 0 },
+      endedAt: failedAt,
+      followUp: { kind: 'fix', fixRound: 1, maxFixRounds: 3 },
+    });
+    const secondEnv = environment(run, 2, endedAt);
+    finishFixtureRound(run, {
+      ...{ plan, environmentId: secondEnv, round: 1, fixRounds: 1, endedAt, retest: true },
+      qaRunIds: [await test(plan, run, secondEnv, endedAt, ['pass'])],
+      disputes: new Map([
+        [
+          plan.cases[0]!.id,
+          {
+            about: 'failure',
+            finding: 'After a reload the card is last.',
+            reason: 'The name is saved when the field loses focus, which the test did not do.',
+            headSha: HEAD_SHA,
+          },
+        ],
+      ]),
+      followUp: { kind: 'none' },
+    });
+  }
+
+  /** A change QA did not get to test. */
+  const untested = (title: string, hoursAgo: number, reasonCode: string, reason: string) => {
+    const at = now - hoursAgo * 60 * MINUTE;
+    const run = finalizeRun(randomUUID(), title.toLowerCase().replace(/\W+/g, '-'), at);
+    insertFixturePlan(run, {
+      title,
+      goal: '',
+      cases: [{ title: 'It works', steps: 'Open the board', expected: 'The change is there' }],
+    });
+    insertFixtureChecks(run, 1, at - 5 * MINUTE);
+    keepFixtureRound(
+      run,
+      {
+        ...{ status: 'not_verified', mode: 'advisory', round: 1, fixRounds: 0, recordedAt: at },
+        ...{ headSha: HEAD_SHA, testedHeadSha: HEAD_SHA, testedBaseSha: null },
+        ...{ planId: null, qaRunId: null, environmentId: null, reasonCode, reason },
+      },
+      { kind: 'none' },
+    );
+  };
+  const locked = 'SqliteError: table qa_sign_ins has no column named account';
+  untested('Archive done cards every night', 48, 'error', locked);
+  untested('Show who moved a card', 47, 'error', locked);
+  untested('Shorten long card titles', 45, 'error', locked);
+  untested(
+    ...(['Add a print view', 50, 'environment_lost'] as const),
+    'The QA environment was lost 2 times.',
+  );
+  untested(
+    ...(['Import cards from a spreadsheet', 52, 'timeout'] as const),
+    'QA did not finish within 30 minutes.',
+  );
+
   // From before the project had an app to start, a few hours apart.
   for (let i = 1; i <= SKIPPED_RUNS; i++) {
     const at = now - (4 * 24 * 60 + i * 170) * MINUTE;
@@ -379,10 +503,14 @@ function removeInterrupted({ db }: DbHandle, projectId: string): void {
       .pluck()
       .get(id) as string | undefined;
     if (planId) deleteQaPlan(planId);
+    for (const table of ['finalize_run_job_attempts', 'finalize_metrics']) {
+      db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).run(id);
+    }
     db.prepare("DELETE FROM messages WHERE json_extract(metadata, '$.runId') = ?").run(id);
     for (const [table, column] of [
       ['finalize_qa_plans', 'family_run_id'],
       ['finalize_qa_rounds', 'run_id'],
+      ['finalize_qa_misses', 'family_run_id'],
       ['finalize_qa_environments', 'run_id'],
       ['finalize_runs', 'id'],
     ]) {

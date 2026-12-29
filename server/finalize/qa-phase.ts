@@ -67,7 +67,8 @@ import type {
 import { worktreeGitRunner, type GitRunner } from './base-drift.js';
 import type { CancelSignal } from './fix-dispatch.js';
 import { evaluateQaPushGate } from './push-gate.js';
-import { qaPassStillCounts } from './qa-carry-over.js';
+import { recordQaFix } from './metrics.js';
+import { qaPassStillCounts, type QaTestedCommit } from './qa-carry-over.js';
 import { detectQaDisputes, renderQaDispute, type QaDispute } from './qa-dispute.js';
 import {
   CannotVerify,
@@ -84,6 +85,7 @@ import {
 } from './qa-environment-session.js';
 import { finalizeQaEnvironments } from './qa-environment-setup.js';
 import type { QaEnvironment, QaEnvironmentService } from './qa-environment.js';
+import { describeQaFix, qaFilesChangedBetween } from './qa-fix-files.js';
 import { loadFinalizeQaReport, type FinalizeQaReport } from './qa-fix-findings.js';
 import type { QaFixFindings } from './qa-fix-message.js';
 import { saveFinalizeQaRound } from './qa-history.js';
@@ -336,6 +338,8 @@ export function beginFinalizeQa(
   const use: FinalizeQaSeams = { ...production(), ...seams };
   /** The newest pass of this Finalize run, its retries included. */
   let lastPass: FinalizeQaOutcome | null = null;
+  /** Commits QA failed, for the record of what was changed since. */
+  const failedCommits = new Map<string, QaTestedCommit>();
   /** Cases the newest judged round saw fail or had no data for; the next round tests them first. */
   let failingCaseIds: string[] = [];
   /** Disputed findings QA has not settled in the agent's favour, by case id. */
@@ -443,11 +447,16 @@ export function beginFinalizeQa(
         const progressTimer = setInterval(publish, use.progressIntervalMs);
         progressTimer.unref?.();
         const stopListening = ctx.signal?.onAbort(() => round.abort.abort(new Error('stopped')));
+        void noteChangedFiles(at);
         round.done = runRound(round)
           .then((outcome) => {
             round.settled = true;
             if (outcome.status === 'passed') lastPass = outcome;
             if (outcome.cases) settleCases(outcome.cases);
+            if (outcome.status === 'failed' && round.baseSha) {
+              const { headSha, baseSha } = round;
+              failedCommits.set(headSha, { headSha, baseSha });
+            }
             // The next round's row must not go back to this one's.
             return current === round
               ? settle(outcome)
@@ -571,6 +580,27 @@ export function beginFinalizeQa(
       for (const c of cases) {
         // Upheld or not decided: it still belongs next to the case.
         if (c.result !== 'upheld' && c.result !== 'not_verified') disputes.delete(c.caseId);
+      }
+    }
+
+    /** For the QA report: what the change's files differ in from the commits that failed. */
+    async function noteChangedFiles({ baseSha, headSha }: FinalizeQaRound): Promise<void> {
+      if (!baseSha) return;
+      for (const failed of [...failedCommits.values()]) {
+        if (failed.headSha === headSha) continue;
+        try {
+          const git = use.git(run.sourcePath);
+          const paths = await qaFilesChangedBetween(git, failed, { baseSha, headSha });
+          recordQaFix(
+            { stmts: org.stmts },
+            {
+              ...{ projectId: ctx.project.id, runId: run.runId },
+              ...{ since: failed.headSha, head: headSha, fix: describeQaFix(paths) },
+            },
+          );
+        } catch (err) {
+          console.warn(`[finalize-qa] run=${run.runId}: changed files unknown: ${errorText(err)}`);
+        }
       }
     }
 

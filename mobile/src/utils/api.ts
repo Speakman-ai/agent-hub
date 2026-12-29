@@ -28,10 +28,12 @@ import type {
 } from '@shared/utils/reminders';
 import type { ChatDigestSaveRequest } from '@shared/utils/chatDigest';
 import type { QaEnvironmentInput, QaEnvironmentWire } from '@shared/utils/qaEnvironments';
+import type { QaHistoryQuery } from '@shared/hooks/useQaHistory';
+import type { QaReport } from '@shared/utils/qaReport';
 import type { QaRunVideo } from '@shared/utils/qaRunVideo';
 import type {
   QaHistoryDetail,
-  QaHistoryFilter,
+  QaHistoryEntry,
   QaHistoryLink,
   QaHistoryPage,
 } from '@shared/utils/qaHistory';
@@ -980,16 +982,30 @@ export const api = {
   // What Finalize QA tested (server/routes/qa-history.ts).
   listQaHistory: (
     projectId: string,
-    { result, q, cursor }: { result: QaHistoryFilter; q: string; cursor?: string },
+    { result, q, cursor, group, days }: QaHistoryQuery,
   ): Promise<QaHistoryPage> => {
     const qs = new URLSearchParams({ result });
     if (q) qs.set('q', q);
     if (cursor) qs.set('cursor', cursor);
+    if (group) qs.set('group', group);
+    if (days) qs.set('days', String(days));
     return fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/history?${qs}`);
   },
   getQaHistoryEntry: (projectId: string, entryId: string): Promise<QaHistoryDetail> =>
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}`,
+    ),
+  getQaReport: (projectId: string, days: number): Promise<QaReport> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/qa/report?days=${days}`),
+  markQaMissed: (projectId: string, entryId: string, note: string): Promise<QaHistoryEntry> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}/missed`,
+      { method: 'PUT', body: JSON.stringify({ note }) },
+    ),
+  clearQaMissed: (projectId: string, entryId: string): Promise<QaHistoryEntry> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}/missed`,
+      { method: 'DELETE' },
     ),
   resolveQaHistoryLink: (
     projectId: string,

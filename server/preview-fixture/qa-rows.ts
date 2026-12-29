@@ -13,6 +13,7 @@ import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import type { QaScreenSize } from '../../shared/utils/qaScreenSize.js';
 import { currentDbHandle } from '../db.js';
 import { createQaEnvironmentStore } from '../finalize/qa-environment-store.js';
+import type { QaDispute } from '../finalize/qa-dispute.js';
 import { saveFinalizeQaRound } from '../finalize/qa-history.js';
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import { loadFinalizeQaProgress } from '../finalize/qa-progress.js';
@@ -133,6 +134,13 @@ export function insertFixturePlan(
   return { id, cases };
 }
 
+/** The CI checks of a round, which QA waits for. */
+export function insertFixtureChecks(run: FixtureRun, round: number, endedAt: number): void {
+  currentDbHandle().stmts.upsertFinalizeRunJobAttempt.run(
+    ...([run.id, 'test', '', round, 'passed', 0, run.headSha, endedAt] as const),
+  );
+}
+
 /** Judge the QA runs of one environment and keep the round, in the timeline too if asked. */
 export function finishFixtureRound(
   run: FixtureRun,
@@ -146,6 +154,10 @@ export function finishFixtureRound(
     endedAt: number;
     followUp: FinalizeQaFollowUp;
     inTimeline?: boolean;
+    /** What the agent disputed after the round before, by case id. */
+    disputes?: ReadonlyMap<string, QaDispute>;
+    /** This commit was tested before, and only a dispute followed. */
+    retest?: boolean;
   },
 ): FinalizeQaOutcome {
   const { stmts: s } = currentDbHandle();
@@ -161,6 +173,7 @@ export function finishFixtureRound(
         caseId: c.id,
         number: i + 1,
         title: c.title,
+        dispute: opts.disputes?.get(c.id),
         attempts: tries
           .filter((t) => t.scope.includes(c.id))
           .map((t) => {
@@ -194,7 +207,7 @@ export function finishFixtureRound(
     fixRounds,
     recordedAt: endedAt,
   };
-  keepFixtureRound(run, outcome, opts.followUp, opts.inTimeline);
+  keepFixtureRound(run, outcome, opts.followUp, opts.inTimeline, opts.retest);
   return outcome;
 }
 
@@ -204,6 +217,7 @@ export function keepFixtureRound(
   outcome: FinalizeQaOutcome,
   followUp: FinalizeQaFollowUp,
   inTimeline = false,
+  retest = false,
 ): void {
   const org = currentDbHandle();
   writeFinalizeQaOutcome(org.db, run.id, outcome);
@@ -212,7 +226,7 @@ export function keepFixtureRound(
     org.stmts.getFinalizeRun.get(run.id) as FinalizeRunRow,
   );
   if (!stored) throw new Error('Preview fixture: the QA round has no progress');
-  const progress: FinalizeQaProgress = { ...stored, followUp };
+  const progress: FinalizeQaProgress = { ...stored, followUp, ...(retest ? { retest } : {}) };
   saveFinalizeQaRound(org, progress);
   if (!inTimeline) return;
   org.stmts.addMessageWithCreatedAt.run(

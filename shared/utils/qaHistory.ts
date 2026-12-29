@@ -14,6 +14,7 @@ import {
   type FinalizeQaTone,
 } from './finalizeQaProgress.js';
 import { formatQaVideoTime, isQaRunVideoEvent } from './qaRunVideo.js';
+import { QA_MISS_EVENT_ACTION, QA_REPORT_TEXT } from './qaReport.js';
 
 /** `running`: QA is at work now. `cancelled`: the round ended before QA was through. */
 export const QA_HISTORY_RESULTS = [
@@ -58,6 +59,23 @@ export interface QaHistoryPullRequest {
   number: number | null;
 }
 
+/** A person said that a problem in the change got past QA. */
+export interface QaMiss {
+  note: string;
+  /** Who marked it. Null when the server has no accounts, or theirs is gone. */
+  by: string | null;
+  /** Epoch ms. */
+  at: number;
+}
+
+/** Results a miss can be marked on: the run is over, and QA had said something. */
+export const QA_MISSABLE_RESULTS: readonly QaHistoryResult[] = [
+  'passed',
+  'failed',
+  'not_verified',
+  'nothing_to_test',
+];
+
 export interface QaHistoryEntry {
   /** Id of the first Finalize run of the family. */
   id: string;
@@ -84,6 +102,12 @@ export interface QaHistoryEntry {
   pullRequest: QaHistoryPullRequest | null;
   /** Null when it was archived or deleted, or is not the reader's to open. */
   session: { id: string; agentId: string } | null;
+  /** Absent from a Hub that does not store it. */
+  missed?: QaMiss | null;
+}
+
+export function canMarkQaMiss(e: Pick<QaHistoryEntry, 'open' | 'result'>): boolean {
+  return !e.open && QA_MISSABLE_RESULTS.includes(e.result);
 }
 
 export interface QaHistoryPage {
@@ -121,13 +145,14 @@ export type QaHistoryLink =
 
 /** What to say next to the headline: cases passed, unless it says so itself, and fix rounds. */
 export function qaHistoryFacts(
-  e: Pick<QaHistoryEntry, 'result' | 'casesPassed' | 'casesTotal' | 'fixRounds'>,
+  e: Pick<QaHistoryEntry, 'result' | 'casesPassed' | 'casesTotal' | 'fixRounds' | 'missed'>,
 ): string[] {
   const facts: string[] = [];
   if (e.casesTotal > 0 && e.result !== 'passed') {
     facts.push(`${e.casesPassed} of ${e.casesTotal} case${e.casesTotal === 1 ? '' : 's'} passed`);
   }
   if (e.fixRounds > 0) facts.push(`${e.fixRounds} fix round${e.fixRounds === 1 ? '' : 's'}`);
+  if (e.missed) facts.push(QA_REPORT_TEXT.marked);
   return facts;
 }
 
@@ -178,9 +203,16 @@ export const QA_HISTORY_EVENTS = [
 
 /** Whether one of those events is about this project's history. */
 export function isQaHistoryEvent(event: unknown, projectId: string): boolean {
-  const e = event as { type?: string; projectId?: string; project_id?: string } | null;
+  const e = event as {
+    type?: string;
+    action?: string;
+    projectId?: string;
+    project_id?: string;
+  } | null;
   if (!e) return false;
-  if (e.type === 'qa_update') return isQaRunVideoEvent(e) && e.projectId === projectId;
+  if (e.type === 'qa_update') {
+    return (isQaRunVideoEvent(e) || e.action === QA_MISS_EVENT_ACTION) && e.projectId === projectId;
+  }
   const about = e.project_id ?? e.projectId;
   return !about || about === projectId;
 }

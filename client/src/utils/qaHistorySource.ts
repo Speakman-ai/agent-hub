@@ -6,6 +6,7 @@ import { api } from './api';
 export const qaHistorySource: QaHistorySource = {
   list: (projectId, query) => api.listQaHistory(projectId, query),
   detail: (projectId, entryId) => api.getQaHistoryEntry(projectId, entryId),
+  report: (projectId, days) => api.getQaReport(projectId, days),
   subscribe: (onEvent, onMissed) => {
     const onUpdate = (e: Event) => onEvent((e as CustomEvent).detail);
     for (const name of QA_HISTORY_EVENTS) window.addEventListener(name, onUpdate);

@@ -15,6 +15,7 @@ vi.mock('../orgs.js', async (original) => ({
 
 import { loadFinalizeQaRunReport } from '../finalize/qa-fix-findings.js';
 import { listQaHistory, resolveQaHistoryLink } from '../finalize/qa-history.js';
+import { loadQaReport } from '../finalize/qa-report.js';
 import { REMOVED_PLAN_ID, seedFixtureQaVideos } from './qa-videos.js';
 import { fixtureAgentId } from './seed.js';
 
@@ -44,7 +45,7 @@ it('leaves a history with each kind of result, once', async () => {
   const org = currentDbHandle();
   const reader = { all: true, userId: null };
   const { entries } = listQaHistory(org, reader, { projectId: 'proj', filter: 'all', limit: 100 });
-  const older = entries.splice(5);
+  const older = entries.splice(entries.findIndex((e) => e.result === 'skipped'));
   expect(older.length).toBeGreaterThan(30);
   expect(new Set(older.map((e) => e.name)).size).toBe(older.length);
   expect(new Set(older.map((e) => e.result))).toEqual(new Set(['skipped']));
@@ -53,15 +54,36 @@ it('leaves a history with each kind of result, once', async () => {
     [NAMES[1], 'The only case passed', 0, true],
     [NAMES[2], 'Test data is missing for 1 of 2 cases', 0, true],
     [NAMES[3], 'Nothing to test', 0, true],
+    ['Sort cards by due date', 'The only case passed', 0, false],
+    ['Rename a column in place', 'The only case passed', 1, false],
+    ['Shorten long card titles', 'QA itself is broken', 0, false],
+    ['Show who moved a card', 'QA itself is broken', 0, false],
+    ['Archive done cards every night', 'QA itself is broken', 0, false],
+    ['Add a print view', 'QA could not check this change', 0, false],
+    ['Import cards from a spreadsheet', 'QA could not check this change', 0, false],
     ['Show card counts per column', 'The only case passed', 0, false],
   ]);
-  expect(entries.map((e) => e.videoMs)).toEqual([
-    expect.any(Number),
-    expect.any(Number),
-    expect.any(Number),
-    null,
-    expect.any(Number),
+  expect(entries.filter((e) => e.videoMs === null).map((e) => e.casesTotal)).toEqual([
+    ...[0, 0, 0, 0, 0, 0],
   ]);
+
+  const project = { id: 'proj', finalizeQa: { mode: 'advisory' as const } };
+  const report = await loadQaReport(org, reader, project, 30);
+  expect(report).toMatchObject({
+    ...{ tested: 11, passed: 5, couldNotTest: 6, nothingToTest: 1, missed: 1 },
+    ...{ caught: 1, caughtUnchecked: 0, wrong: 1, unsettled: 0, flaky: 0 },
+    outages: [{ changes: 3, ongoing: false }],
+    waited: { count: 6 },
+    catches: [
+      {
+        change: NAMES[0],
+        title: 'Drop a card between two others',
+        saw: 'After a reload the card is last.',
+        videoRunId: expect.any(String),
+      },
+    ],
+  });
+  expect(report.reasons).toHaveLength(4);
   const link = { planId: REMOVED_PLAN_ID, runId: null };
   expect(resolveQaHistoryLink(org, reader, 'proj', link)).toEqual({ kind: 'removed_plan' });
 
@@ -76,7 +98,7 @@ it('leaves a history with each kind of result, once', async () => {
     null,
     'Tablet, portrait (744x1133)',
   ]);
-  const report = loadFinalizeQaRunReport(org, () => true, rounds[0]!.qaRunId!);
-  expect(report!.report.cases[1]!.screenshots).toMatchObject([{ filename: 'after.png' }]);
+  const evidence = loadFinalizeQaRunReport(org, () => true, rounds[0]!.qaRunId!);
+  expect(evidence!.report.cases[1]!.screenshots).toMatchObject([{ filename: 'after.png' }]);
   expect(messages).toHaveLength(3);
 });

@@ -14,6 +14,7 @@
 import type { DbHandle } from '../db.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
 import { qaLoginBlock } from '../qa-logins.js';
+import { getUserById } from '../users-store.js';
 import { isOldQaPlan } from '../qa-old-data-removal.js';
 import { qaMissingData, qaRunCaseIds } from '../qa-status.js';
 import type { FinalizeRunRow } from '../types.js';
@@ -32,6 +33,7 @@ import type {
   QaHistoryPage,
   QaHistoryResult,
   QaHistoryRound,
+  QaMiss,
 } from '../../shared/utils/qaHistory.js';
 import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { runChain } from './late-finding-follow-up.js';
@@ -109,13 +111,14 @@ const entriesSql = (narrow = '') => `
     SELECT f.*, ${PULL_SQL} AS pull FROM newest f WHERE ${QA_READABLE_SQL}
   ), entries AS (
     SELECT v.*, ${nameSql('v', 'v.pull')} AS name, ${RESULT_SQL} AS result,
+           m.note AS missed_note, m.marked_by_user_id AS missed_by, m.marked_at AS missed_at,
            CASE WHEN open = 1 THEN started_at
                 ELSE COALESCE(recorded_at, ended_at, started_at) END AS at
-      FROM seen v
+      FROM seen v LEFT JOIN finalize_qa_misses m ON m.family_run_id = v.family_id
   )
   SELECT * FROM entries`;
 
-interface EntryRow {
+export interface EntryRow {
   id: string;
   family_id: string;
   project_id: string;
@@ -126,6 +129,37 @@ interface EntryRow {
   name: string;
   result: QaHistoryResult;
   at: number;
+  missed_note: string | null;
+  missed_by: string | null;
+  missed_at: number | null;
+}
+
+/** A miss as people see it. */
+function missOf(row: EntryRow): QaMiss | null {
+  if (row.missed_at === null) return null;
+  const by = row.missed_by ? (getUserById(row.missed_by)?.username ?? null) : null;
+  return { note: row.missed_note ?? '', by, at: row.missed_at };
+}
+
+/** Runs can go on for days, so one that ended lately may have started this long before. */
+const LONGEST_RUN_MS = 14 * 24 * 60 * 60_000;
+
+/** The finished entries whose result came in since then, newest first. */
+export function listQaEntryRows(
+  org: DbHandle,
+  reader: QaReader,
+  projectId: string,
+  since: number,
+): EntryRow[] {
+  return org.db
+    .prepare(
+      `${entriesSql('AND f.started_at >= @started')}
+        WHERE open = 0 AND at >= @since ORDER BY at DESC, family_id DESC`,
+    )
+    .all({
+      ...qaReaderParams(reader),
+      ...{ projectId, since, started: since - LONGEST_RUN_MS },
+    }) as EntryRow[];
 }
 
 function toEntry(org: DbHandle, reader: QaReader, row: EntryRow): QaHistoryEntry | null {
@@ -179,10 +213,15 @@ function toEntry(org: DbHandle, reader: QaReader, row: EntryRow): QaHistoryEntry
       ? { url: row.pull, number: parseNativePrUrl(row.pull)?.number ?? null }
       : null,
     session: mayOpen ? { id: session.id, agentId: session.agent_id } : null,
+    missed: missOf(row),
   };
 }
 
-function videoLength(org: DbHandle, runIds: Array<string | null | undefined>): number | null {
+/** Null when there is none to watch. */
+export function videoLength(
+  org: DbHandle,
+  runIds: Array<string | null | undefined>,
+): number | null {
   const { ms } = org.db
     .prepare(
       `SELECT SUM(p.duration_ms) AS ms
@@ -219,11 +258,14 @@ export function listQaHistory(
     search?: string;
     cursor?: string | null;
     limit: number;
+    /** Only these entries. */
+    ids?: readonly string[];
   },
 ): QaHistoryPage {
   const after = parseCursor(opts.cursor);
   const search = (opts.search ?? '').trim();
   const where = `WHERE open = @open AND ${FILTER_SQL[opts.filter]}
+    AND (@ids IS NULL OR family_id IN (SELECT value FROM json_each(@ids)))
     AND (@search = '' OR name LIKE @like ESCAPE '\\')
     AND (@at IS NULL OR at < @at OR (at = @at AND family_id < @after))
     ORDER BY at DESC, family_id DESC LIMIT @limit`;
@@ -236,6 +278,7 @@ export function listQaHistory(
       like: `%${search.replace(/[\\%_]/g, '\\$&')}%`,
       at: open ? null : (after?.at ?? null),
       after: after?.id ?? '',
+      ids: opts.ids ? JSON.stringify(opts.ids) : null,
       limit,
     }) as EntryRow[];
   const entries = (rows: EntryRow[]) =>
@@ -290,6 +333,15 @@ export function loadQaHistoryDetail(
     }) as EntryRow | undefined;
   const entry = row && toEntry(org, reader, row);
   return entry ? { entry, rounds: loadRounds(org, runs) } : null;
+}
+
+/** Every round of an entry, newest first. */
+export function loadQaEntryRounds(
+  org: DbHandle,
+  projectId: string,
+  familyId: string,
+): QaHistoryRound[] {
+  return loadRounds(org, familyRuns(org, projectId, familyId));
 }
 
 function loadRounds(org: DbHandle, runs: FinalizeRunRow[]): QaHistoryRound[] {
@@ -477,4 +529,27 @@ export function resolveQaHistoryLink(
   return to.planId && isOldQaPlan(db, projectId, to.planId)
     ? { kind: 'removed_plan' }
     : { kind: 'not_found' };
+}
+
+/** Mark an entry as missed by QA, or change the note. */
+export function markQaMiss(
+  org: DbHandle,
+  miss: { projectId: string; entryId: string; note: string; userId: string | null },
+): void {
+  org.db
+    .prepare(
+      `INSERT INTO finalize_qa_misses
+         (family_run_id, project_id, note, marked_by_user_id, marked_at)
+       VALUES (@entryId, @projectId, @note, @userId, @at)
+       ON CONFLICT (family_run_id) DO UPDATE SET
+         note = excluded.note, marked_by_user_id = excluded.marked_by_user_id,
+         marked_at = excluded.marked_at`,
+    )
+    .run({ ...miss, at: Date.now() });
+}
+
+export function clearQaMiss(org: DbHandle, projectId: string, entryId: string): void {
+  org.db
+    .prepare('DELETE FROM finalize_qa_misses WHERE family_run_id = ? AND project_id = ?')
+    .run(entryId, projectId);
 }

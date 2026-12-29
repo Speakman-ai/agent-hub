@@ -138,6 +138,9 @@ const TEST_FILE_RE =
 const DOC_FILE_RE =
   /^docs\/.*\.md$|^[^/]+\.md$|(^|\/)(README|CHANGELOG|CONTRIBUTING|AGENTS|CLAUDE)\.md$|^LICENSE(\.txt)?$/;
 
+export const isTestFile = (path: string) => TEST_FILE_RE.test(path);
+export const isDocFile = (path: string) => DOC_FILE_RE.test(path);
+
 /**
  * Why the change has nothing to test without asking an agent, or null when an
  * agent has to decide. Errs towards null: one other file, or a document a
@@ -146,8 +149,8 @@ const DOC_FILE_RE =
 export function nothingToTestByRule(change: Pick<QaChange, 'files' | 'features'>): string | null {
   const { files } = change;
   if (files.length === 0) return 'The branch has no changes against its base.';
-  const isTest = (f: QaChangedFile) => TEST_FILE_RE.test(f.path);
-  const isDoc = (f: QaChangedFile) => DOC_FILE_RE.test(f.path);
+  const isTest = (f: QaChangedFile) => isTestFile(f.path);
+  const isDoc = (f: QaChangedFile) => isDocFile(f.path);
   if (!files.every((f) => isTest(f) || isDoc(f))) return null;
   const docs = files.filter((f) => !isTest(f));
   if (docs.length > 0 && change.features.length > 0) return null;

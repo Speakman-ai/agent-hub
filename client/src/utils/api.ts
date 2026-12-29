@@ -16,10 +16,12 @@ import type {
   ForwardCardCancel,
   OrchestrateLaunchSnapshot,
 } from '@shared/utils/orchestrateLaunchClient';
+import type { QaHistoryQuery } from '@shared/hooks/useQaHistory';
+import type { QaReport } from '@shared/utils/qaReport';
 import type { QaRunVideo } from '@shared/utils/qaRunVideo';
 import type {
   QaHistoryDetail,
-  QaHistoryFilter,
+  QaHistoryEntry,
   QaHistoryLink,
   QaHistoryPage,
 } from '@shared/utils/qaHistory';
@@ -3451,18 +3453,29 @@ export const api = {
       { signal: opts.signal },
     ),
   // What Finalize QA tested (server/routes/qa-history.ts).
-  listQaHistory: (
-    projectId: string,
-    { result, q, cursor }: { result: QaHistoryFilter; q: string; cursor?: string },
-  ) => {
+  listQaHistory: (projectId: string, { result, q, cursor, group, days }: QaHistoryQuery) => {
     const qs = new URLSearchParams({ result });
     if (q) qs.set('q', q);
     if (cursor) qs.set('cursor', cursor);
+    if (group) qs.set('group', group);
+    if (days) qs.set('days', String(days));
     return fetchJSON<QaHistoryPage>(`/projects/${encodeURIComponent(projectId)}/qa/history?${qs}`);
   },
   getQaHistoryEntry: (projectId: string, entryId: string) =>
     fetchJSON<QaHistoryDetail>(
       `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}`,
+    ),
+  getQaReport: (projectId: string, days: number) =>
+    fetchJSON<QaReport>(`/projects/${encodeURIComponent(projectId)}/qa/report?days=${days}`),
+  markQaMissed: (projectId: string, entryId: string, note: string) =>
+    fetchJSON<QaHistoryEntry>(
+      `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}/missed`,
+      { method: 'PUT', body: JSON.stringify({ note }) },
+    ),
+  clearQaMissed: (projectId: string, entryId: string) =>
+    fetchJSON<QaHistoryEntry>(
+      `/projects/${encodeURIComponent(projectId)}/qa/history/${encodeURIComponent(entryId)}/missed`,
+      { method: 'DELETE' },
     ),
   resolveQaHistoryLink: (projectId: string, link: { planId: string; runId: string | null }) => {
     const qs = new URLSearchParams({ plan: link.planId });

@@ -78,6 +78,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteQaPlansOfProject(project.id);
   // Nor what Finalize QA recorded about its runs.
   getDb().prepare('DELETE FROM finalize_qa_rounds WHERE project_id = ?').run(project.id);
+  getDb().prepare('DELETE FROM finalize_qa_misses WHERE project_id = ?').run(project.id);
   getDb()
     .prepare('UPDATE finalize_runs SET qa_outcome = NULL WHERE project_id = ?')
     .run(project.id);

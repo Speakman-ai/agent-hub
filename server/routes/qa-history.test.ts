@@ -20,7 +20,7 @@ import {
 } from '../qa-status.js';
 import type { QaPlanKind } from '../qa-schema.js';
 import type { FinalizeRunRow, Project, RouteDeps } from '../types.js';
-import { QaHistoryEntrySchema } from './qa-history.openapi.js';
+import { QaHistoryEntrySchema, QaReportSchema } from './qa-history.openapi.js';
 import createQaHistoryRoutes from './qa-history.js';
 import createQaRunVideoRoutes from './qa-run-video.js';
 
@@ -50,17 +50,30 @@ vi.mock('../memberships-store.js', async (original) => ({
 
 const { signJwt } = await import('../jwt.js');
 const config = openVideoTestDb();
+const broadcast = vi.fn();
 const deps = {
+  broadcast,
   findProject: (id: string) => (['proj', 'other'].includes(id) ? ({ id } as Project) : null),
   config,
 } as unknown as RouteDeps;
 const app = supertest(
-  express().use(authMiddleware, createQaHistoryRoutes(deps), createQaRunVideoRoutes(deps)),
+  express().use(
+    express.json(),
+    authMiddleware,
+    createQaHistoryRoutes(deps),
+    createQaRunVideoRoutes(deps),
+  ),
 );
 const get = (path: string, user = 'ann', project = PROJECT) =>
+  app.get(`/api/projects/${project}/qa/${path}`).set('Authorization', auth(user));
+const auth = (user: string) => `Bearer ${signJwt(user, SECRET, { claims: { uid: user } })}`;
+const mark = (id: string, body: object = {}, user = 'ann') =>
   app
-    .get(`/api/projects/${project}/qa/${path}`)
-    .set('Authorization', `Bearer ${signJwt(user, SECRET, { claims: { uid: user } })}`);
+    .put(`/api/projects/${PROJECT}/qa/history/${id}/missed`)
+    .set('Authorization', auth(user))
+    .send(body);
+const unmark = (id: string, user = 'ann') =>
+  app.delete(`/api/projects/${PROJECT}/qa/history/${id}/missed`).set('Authorization', auth(user));
 const list = async (query = '', user = 'ann') => (await get(`history?${query}`, user)).body;
 const names = (page: { entries: Array<{ name: string }> }) => page.entries.map((e) => e.name);
 
@@ -173,7 +186,12 @@ function tested(
 
 beforeEach(() => {
   getDb().pragma('foreign_keys = OFF');
-  for (const table of ['finalize_runs', 'finalize_qa_rounds', 'pull_requests']) {
+  for (const table of [
+    'finalize_runs',
+    'finalize_qa_rounds',
+    'finalize_qa_misses',
+    'pull_requests',
+  ]) {
     getDb().exec(`DELETE FROM ${table}`);
   }
 });
@@ -406,5 +424,124 @@ describe('GET /qa/history-link', () => {
   it('tells a removed plan from one that never was', async () => {
     expect(await link(`plan=${plan('manual').id}&run=x`)).toEqual({ kind: 'removed_plan' });
     expect(await link('plan=nope')).toEqual({ kind: 'not_found' });
+  });
+});
+
+describe('GET /qa/report', () => {
+  const report = async (query = '', user = 'boss') => (await get(`report?${query}`, user)).body;
+  const lately = (outcome: object = {}, name = 'Change', owner = 'ann') => {
+    clock = Date.now() - 10 * 60_000;
+    return finalizeRun({ name, owner, outcome });
+  };
+  const fault = { status: 'not_verified', reasonCode: 'error', reason: 'x' };
+
+  it('counts what the list shows, and each number opens its changes', async () => {
+    lately({}, 'ok');
+    lately(fault, 'broken');
+    lately({ status: 'not_verified', reasonCode: 'environment_lost' }, 'lost');
+    lately({ status: 'nothing_to_test' }, 'docs');
+    const body = await report();
+    expect(QaReportSchema.strict().parse(body)).toMatchObject({
+      ...{ days: 30, mode: 'off', partial: false },
+      ...{ tested: 3, passed: 1, couldNotTest: 2, nothingToTest: 1, caught: 0 },
+    });
+    const open = async (group: string) =>
+      names(await list(`result=all&days=30&group=${group}`, 'boss')).sort();
+    expect(await open('tested')).toHaveLength(body.tested);
+    expect(await open('could_not_test')).toEqual(['broken', 'lost']);
+    expect(await open('could_not_test.qa_fault')).toEqual(['broken']);
+    expect(await open('nothing_to_test')).toEqual(['docs']);
+    expect(await open('caught')).toEqual([]);
+    expect((await get('history?group=nope')).status).toBe(400);
+  });
+
+  it('follows a failed case over the rounds, with what QA saw', async () => {
+    const run = lately({}, 'Order');
+    const p = plan('finalize', run.id);
+    const add = (round: number, head: string, result: 'failed' | 'passed', qaRunId: string) => {
+      const recordedAt = run.at + round * 60_000;
+      const outcome = {
+        ...{ status: result, headSha: head, testedHeadSha: head, planId: p.id, qaRunId },
+        ...{ round, recordedAt, fixRounds: round - 1 },
+        cases: [
+          {
+            ...{ caseId: p.cases[0]!.id, number: 1, title: 'One', result, reasonCode: null },
+            ...{ attempts: [{ qaRunId, verdict: 'fail' }], dispute: null },
+          },
+        ],
+      };
+      setOutcome(run.id, outcome);
+      const row = getStmts().getFinalizeRun.get(run.id) as FinalizeRunRow;
+      saveFinalizeQaRound(currentDbHandle(), loadFinalizeQaProgress(currentDbHandle(), row)!);
+    };
+    const { qaRunId } = tested(run, p, ['fail', 'pass']);
+    add(1, 'b'.repeat(40), 'failed', qaRunId);
+    expect(await report()).toMatchObject({ caught: 0, unsettled: 1, failed: 1 });
+    // A new round is not hidden by what was remembered about the change.
+    add(2, 'c'.repeat(40), 'passed', 'q2');
+    expect(await report()).toMatchObject({
+      ...{ caught: 1, caughtUnchecked: 1, unsettled: 0, passed: 1 },
+      catches: [
+        { entryId: run.id, change: 'Order', title: 'One', saw: 'saw fail', videoRunId: null },
+      ],
+    });
+  });
+
+  it('keeps to the period, and to what the reader may see', async () => {
+    lately({}, 'mine', 'bob');
+    lately({}, 'theirs');
+    clock = Date.now() - 10 * 24 * 60 * 60_000;
+    finalizeRun({ name: 'old' });
+    expect(await report('days=7')).toMatchObject({ days: 7, tested: 2 });
+    expect(await report('days=30')).toMatchObject({ tested: 3 });
+    expect(await report('days=7', 'bob')).toMatchObject({ tested: 1, partial: true });
+    expect((await get('report?days=0', 'boss')).status).toBe(400);
+    expect((await get('report', 'boss', 'nope')).status).toBe(404);
+  });
+
+  it('is empty without runs', async () => {
+    expect(await report()).toMatchObject({ tested: 0, catches: [], waited: { count: 0 } });
+  });
+});
+
+describe('"QA missed this"', () => {
+  it('stores who, when and why, counts it, and can be undone', async () => {
+    clock = Date.now() - 60 * 60_000;
+    const run = finalizeRun({ name: 'Sort' });
+    broadcast.mockClear();
+    const marked = await mark(run.id, { note: '  wrong order ' });
+    expect(marked.body.missed).toEqual({ note: 'wrong order', by: 'ann', at: expect.any(Number) });
+    expect(broadcast).toHaveBeenCalledWith({
+      ...{ type: 'qa_update', action: 'miss_updated', projectId: PROJECT },
+    });
+    expect((await list()).entries[0].missed).toMatchObject({ note: 'wrong order' });
+    expect((await get('report', 'boss')).body.missed).toBe(1);
+    expect(names(await list('result=all&group=missed'))).toEqual(['Sort']);
+
+    expect((await mark(run.id, {}, 'boss')).body.missed).toMatchObject({ note: '', by: 'boss' });
+    expect((await unmark(run.id)).body.missed).toBeNull();
+    expect((await get('report', 'boss')).body.missed).toBe(0);
+  });
+
+  it('is for people who may read the change', async () => {
+    const run = finalizeRun();
+    expect((await mark(run.id, {}, 'bob')).status).toBe(404);
+    expect((await unmark(run.id, 'bob')).status).toBe(404);
+    const agent = await mark(run.id).set('X-Agent-Hub-Session-Id', 's1');
+    expect(agent.status).toBe(403);
+    expect((await list()).entries[0].missed).toBeNull();
+  });
+
+  it('is not for a change QA is still at, or did not test', async () => {
+    const going = finalizeRun({
+      status: 'running',
+      outcome: { status: 'not_verified', reasonCode: 'in_progress' },
+    });
+    const skipped = finalizeRun({ outcome: { status: 'skipped' } });
+    expect((await mark(going.id)).status).toBe(409);
+    expect((await mark(skipped.id)).status).toBe(409);
+    const done = finalizeRun({ outcome: { status: 'nothing_to_test' } });
+    expect((await mark(done.id)).status).toBe(200);
+    expect((await mark(done.id, { note: 'x'.repeat(1001) })).status).toBe(400);
   });
 });

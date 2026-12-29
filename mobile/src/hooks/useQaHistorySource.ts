@@ -11,6 +11,7 @@ export function useQaHistorySource(): QaHistorySource {
     () => ({
       list: (projectId, query) => api.listQaHistory(projectId, query),
       detail: (projectId, entryId) => api.getQaHistoryEntry(projectId, entryId),
+      report: (projectId, days) => api.getQaReport(projectId, days),
       subscribe: (onEvent, onMissed) => {
         const offEvents = qaHistoryEvents.subscribe(onEvent);
         const offMissed = subscribeMissed(onMissed);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ClipboardCheck, Film, Loader2, Search } from 'lucide-react';
-import { useQaHistory } from '@shared/hooks/useQaHistory';
+import { useQaHistory, type QaHistoryMatch } from '@shared/hooks/useQaHistory';
 import type { FinalizeQaSettings } from '@shared/utils/finalizeQa';
 import {
   QA_HISTORY_DEFAULT_FILTER,
@@ -12,11 +12,13 @@ import {
   type QaHistoryEntry,
   type QaHistoryFilter,
 } from '@shared/utils/qaHistory';
+import { QA_REPORT_DEFAULT_DAYS, QA_REPORT_TEXT, qaReportGroupLabel } from '@shared/utils/qaReport';
 import { api } from '../utils/api';
 import type { QaLinkTarget } from '../utils/navigation';
 import { qaHistorySource } from '../utils/qaHistorySource';
 import { formatDateTime, relativeTime } from '../utils/time';
 import QaHistoryDetail, { QaEntryLinks, type QaHistoryLinks } from './QaHistoryDetail';
+import QaReport from './QaReport';
 import QaSetupSummary from './QaSetupSummary';
 import { QA_TONE_TEXT, QaToneIcon } from './QaTone';
 
@@ -39,7 +41,7 @@ interface Opened {
   video: { runId: string; caseId: string | null } | null;
 }
 
-/** What Finalize QA tested in a project. Read-only. */
+/** What Finalize QA tested in a project, and how well it works. */
 export default function QaPage({ projectId, ...props }: QaPageProps) {
   // Nothing of one project may show under another.
   return <ProjectQa key={projectId} projectId={projectId} {...props} />;
@@ -57,6 +59,10 @@ function ProjectQa({
   const [opened, setOpened] = useState<Opened | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [filter, setFilter] = useState<QaHistoryFilter>(QA_HISTORY_DEFAULT_FILTER);
+  const [days, setDays] = useState(QA_REPORT_DEFAULT_DAYS);
+  /** The number of the report whose changes the list shows. */
+  const [match, setMatch] = useState<QaHistoryMatch | null>(null);
+  const listTop = useRef<HTMLDivElement>(null);
   const [typed, setTyped] = useState('');
   const [search, setSearch] = useState('');
   const latestLink = useRef(0);
@@ -93,6 +99,15 @@ function ProjectQa({
     },
     [],
   );
+
+  const show = (next: QaHistoryMatch | null) => {
+    setMatch(next);
+    setFilter(next ? 'all' : QA_HISTORY_DEFAULT_FILTER);
+    if (!next) return;
+    setTyped('');
+    setSearch('');
+    listTop.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  };
 
   const open = (next: Opened) => {
     latestLink.current += 1;
@@ -131,7 +146,19 @@ function ProjectQa({
           {notice}
         </p>
       ) : null}
-      <div className="flex flex-col gap-2 sm:flex-row">
+      <QaReport
+        projectId={projectId}
+        days={days}
+        onDays={(next) => {
+          setDays(next);
+          if (match) setMatch({ ...match, days: next });
+        }}
+        onMatch={show}
+        onOpenCatch={({ entryId, caseId, videoRunId }) =>
+          open({ entryId, video: videoRunId ? { runId: videoRunId, caseId } : null })
+        }
+      />
+      <div ref={listTop} className="flex flex-col gap-2 sm:flex-row">
         <label className="relative flex-1">
           <Search
             size={14}
@@ -149,7 +176,10 @@ function ProjectQa({
         </label>
         <select
           value={filter}
-          onChange={(e) => setFilter(e.target.value as QaHistoryFilter)}
+          onChange={(e) => {
+            setMatch(null);
+            setFilter(e.target.value as QaHistoryFilter);
+          }}
           aria-label={TEXT.filter}
           className="rounded-md border border-gray-700 bg-gray-950 px-2 py-1.5 text-sm text-gray-100 focus:border-blue-500 focus:outline-none"
         >
@@ -160,7 +190,20 @@ function ProjectQa({
           ))}
         </select>
       </div>
+      {match ? (
+        <p className="flex flex-wrap gap-x-3 text-xs text-gray-300" data-testid="qa-match">
+          {qaReportGroupLabel(match.group, match.days)}
+          <button
+            type="button"
+            className="text-blue-400 hover:text-blue-300"
+            onClick={() => show(null)}
+          >
+            {QA_REPORT_TEXT.clear}
+          </button>
+        </p>
+      ) : null}
       <History
+        match={match}
         projectId={projectId}
         filter={filter}
         search={search}
@@ -175,18 +218,20 @@ function History({
   projectId,
   filter,
   search,
+  match,
   onOpen,
   ...links
 }: {
   projectId: string;
   filter: QaHistoryFilter;
   search: string;
+  match: QaHistoryMatch | null;
   onOpen: (entryId: string) => void;
 } & QaHistoryLinks) {
   const { page, failed, loadingMore, loadMore, refresh } = useQaHistory(
     qaHistorySource,
     projectId,
-    { filter, search },
+    { filter, search, match },
   );
   const row = (entry: QaHistoryEntry) => (
     <EntryRow key={entry.id} entry={entry} onOpen={onOpen} {...links} />

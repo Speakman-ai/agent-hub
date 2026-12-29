@@ -6,6 +6,14 @@ import {
   QA_HISTORY_RESULTS,
   type QaHistoryEntry,
 } from '../../shared/utils/qaHistory.js';
+import { FINALIZE_QA_MODES } from '../../shared/utils/finalizeQa.js';
+import {
+  QA_MISS_NOTE_MAX,
+  QA_REPORT_DEFAULT_DAYS,
+  QA_REPORT_GROUPS,
+  QA_REPORT_REASONS,
+  type QaReport,
+} from '../../shared/utils/qaReport.js';
 import {
   FinalizeQaEnvironmentLogSchema,
   FinalizeQaProgressComponent,
@@ -24,6 +32,14 @@ const err = (description: string) => ({
 const WHO =
   'Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.';
 
+const reportDays = z.coerce
+  .number()
+  .int()
+  .min(1)
+  .max(365)
+  .default(QA_REPORT_DEFAULT_DAYS)
+  .openapi({ description: 'The period of the report, back from now.' });
+
 export const QaHistoryListQuery = z.object({
   result: z.enum(QA_HISTORY_FILTERS).default(QA_HISTORY_DEFAULT_FILTER).openapi({
     description: '`tested` leaves out runs that had nothing to test or skipped QA.',
@@ -33,6 +49,17 @@ export const QaHistoryListQuery = z.object({
     description: '`nextCursor` of the page before.',
   }),
   limit: z.coerce.number().int().min(1).max(100).default(30),
+  group: z.enum(QA_REPORT_GROUPS).optional().openapi({
+    description:
+      'Only the changes behind this number of `GET /qa/report`, over its `days`. `result` still applies, so send `all` with it. Changes that are still being tested are left out.',
+  }),
+  days: reportDays,
+});
+
+export const QaReportQuery = z.object({ days: reportDays });
+
+export const QaMissRequestSchema = z.object({
+  note: z.string().trim().max(QA_MISS_NOTE_MAX).default(''),
 });
 
 export const QaHistoryLinkQuery = z.object({
@@ -66,6 +93,10 @@ export const QaHistoryEntrySchema = registerComponent(
       session: z.object({ id: z.string(), agentId: z.string() }).nullable().openapi({
         description: "Null when it was archived or deleted, or is not the caller's to open.",
       }),
+      missed: z
+        .object({ note: z.string(), by: z.string().nullable(), at: z.number() })
+        .nullable()
+        .openapi({ description: 'A person marked that a problem in this change got past QA.' }),
     })
     .openapi({
       description:
@@ -195,4 +226,121 @@ registerPath({
     },
     404: err('QA environment not found.'),
   },
+});
+
+const spread = z.object({
+  medianMs: z.number().nullable(),
+  slowestTenthMs: z.number().nullable().openapi({
+    description: 'The slowest tenth took at least this long. Null when too few were measured.',
+  }),
+  longestMs: z.number().nullable(),
+  count: z.number().int(),
+});
+const count = z.number().int();
+
+export const QaReportSchema = registerComponent(
+  'QaReport',
+  z
+    .object({
+      days: count,
+      from: z.number(),
+      to: z.number(),
+      mode: z.enum(FINALIZE_QA_MODES),
+      partial: z.boolean().openapi({
+        description: 'The caller does not see every change of the project, so it covers a part.',
+      }),
+      tested: count.openapi({
+        description: 'Changes QA set out to test: `passed` + `failed` + `couldNotTest`.',
+      }),
+      passed: count,
+      failed: count,
+      couldNotTest: count,
+      reasons: z.array(z.object({ reason: z.enum(QA_REPORT_REASONS), changes: count })),
+      outages: z
+        .array(z.object({ from: z.number(), to: z.number(), changes: count, ongoing: z.boolean() }))
+        .openapi({ description: 'Stretches in which QA itself was broken.' }),
+      nothingToTest: count.openapi({ description: 'Left out of every rate.' }),
+      caught: count.openapi({
+        description:
+          'Cases that failed twice and passed after the agent changed product code, and apps that did not start and then did.',
+      }),
+      caughtUnchecked: count.openapi({
+        description: 'Of `caught`: it was not recorded which files the fix changed.',
+      }),
+      wrong: count.openapi({ description: 'Findings QA withdrew after the agent disputed them.' }),
+      wrongChanges: count.openapi({
+        description: 'Of `passed` and `failed`: changes with a wrong finding.',
+      }),
+      unsettled: count.openapi({ description: 'Failed twice, and not seen passing since.' }),
+      flaky: count,
+      testData: count.openapi({ description: 'Cases that could be judged once data was added.' }),
+      missed: count.openapi({ description: 'Changes a person marked as missed by QA.' }),
+      missedJudged: count.openapi({
+        description: 'Of `passed` and `failed`: changes marked as missed.',
+      }),
+      waited: spread.openapi({
+        description: 'Per change: from the end of the CI checks to the end of QA, over its rounds.',
+      }),
+      fixing: spread.openapi({ description: 'Per change that had one: time in QA fix rounds.' }),
+      startUp: spread,
+      testing: spread,
+      catches: z.array(
+        z.object({
+          entryId: z.string(),
+          change: z.string(),
+          caseId: z.string().nullable(),
+          title: z.string(),
+          saw: z.string(),
+          at: z.number(),
+          videoRunId: z.string().nullable(),
+        }),
+      ),
+    })
+    .openapi({
+      description: 'How well Finalize QA works in a project.',
+    }) satisfies z.ZodType<QaReport>,
+);
+
+registerPath({
+  method: 'get',
+  path: `${BASE}/report`,
+  tags: TAGS,
+  summary: 'How well Finalize QA works',
+  description: `Computed from the same entries as the history, over the ones the caller may read. ${WHO}`,
+  request: { params: z.object({ projectId: z.string() }), query: QaReportQuery },
+  responses: {
+    200: { description: 'The report.', content: json(QaReportSchema) },
+    400: err('Invalid query.'),
+    404: err('Project not found.'),
+  },
+});
+
+const missParams = z.object({ projectId: z.string(), entryId: z.string() });
+const missResponses = {
+  200: { description: 'The entry as it is now.', content: json(QaHistoryEntrySchema) },
+  403: err('An agent asked: only a person can judge this.'),
+  404: err('QA result not found.'),
+};
+
+registerPath({
+  method: 'put',
+  path: `${BASE}/history/{entryId}/missed`,
+  tags: TAGS,
+  summary: 'Mark that QA missed a problem in a change',
+  description: `Counts as a miss in the report. Repeating it replaces the note. Who may read the entry may mark it. ${WHO}`,
+  request: { params: missParams, body: { content: json(QaMissRequestSchema) } },
+  responses: {
+    ...missResponses,
+    400: err('Invalid body.'),
+    409: err('The change is still being tested, or QA did not test it.'),
+  },
+});
+
+registerPath({
+  method: 'delete',
+  path: `${BASE}/history/{entryId}/missed`,
+  tags: TAGS,
+  summary: 'Undo "QA missed this"',
+  request: { params: missParams },
+  responses: missResponses,
 });
