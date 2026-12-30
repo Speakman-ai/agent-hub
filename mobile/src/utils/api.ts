@@ -7,6 +7,8 @@ import {
   type ReviewedCaseList,
 } from '@shared/utils/acceptanceCaseReview';
 import type { InfraCardRulePatch } from '@shared/utils/infraAlerts';
+import type { SignalListQuery } from '@shared/hooks/useSignalList';
+import type { SignalList, SignalOwnerList } from '@shared/utils/signals';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '../../../shared/utils/productionEnvironment';
 import type {
@@ -2614,6 +2616,14 @@ export const api = {
       body: JSON.stringify(data),
     }),
   // Epics
+  listSignals: (projectId: string, query: SignalListQuery = {}): Promise<SignalList> => {
+    const params = new URLSearchParams(
+      Object.entries(query).map(([key, value]) => [key, String(value)]),
+    );
+    return fetchJSON(`/projects/${encodeURIComponent(projectId)}/signals?${params}`);
+  },
+  getSignalOwners: (projectId: string): Promise<SignalOwnerList> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/signals/owners`),
   getEpics: (projectId: any) => fetchJSON(`/projects/${projectId}/board/epics`),
   getProjectDesktopRunners: (
     projectId: string,

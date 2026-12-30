@@ -30,6 +30,7 @@ describe('projectNavGroups', () => {
     expect(group({}, 'support').entries.map((e) => e.key)).toEqual([
       'support',
       'logs',
+      'signals',
       'rum',
       'replays',
       'security',
@@ -143,6 +144,7 @@ describe('projectNavGroups', () => {
       'security',
       'replays',
       'logs',
+      'signals',
       'rum',
       'runners',
       'dev-server',

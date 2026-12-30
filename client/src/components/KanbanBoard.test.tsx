@@ -81,6 +81,20 @@ describe('KanbanBoard background refresh', () => {
     (api.get as any).mockResolvedValue([]);
   });
 
+  it('marks cards the Hub filed from a production signal with their source', async () => {
+    (api.getBoard as any).mockResolvedValueOnce(
+      makeBoard([
+        { id: 1, title: 'Filed', column_id: 'col-todo', position: 0, signal_source: 'infra_alert' },
+        { id: 2, title: 'Written', column_id: 'col-todo', position: 1, signal_source: null },
+      ]),
+    );
+    render(<KanbanBoard projectId="p1" project={{ name: 'P' }} refreshKey={0} />);
+    expect(await screen.findByText('Written')).toBeInTheDocument();
+    expect(screen.getAllByTestId('signal-source-badge').map((b) => b.textContent)).toEqual([
+      'Infra alert',
+    ]);
+  });
+
   it('shows "Loading board..." on initial mount, then renders the board', async () => {
     (api.getBoard as any).mockResolvedValueOnce(
       makeBoard([{ id: 1, title: 'First card', column_id: 'col-todo', position: 0 }]),

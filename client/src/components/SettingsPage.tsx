@@ -63,6 +63,8 @@ import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
 import { PRODUCTION_DATABASE_COPY } from '@shared/utils/productionDatabase';
 import ContextFilePanel from './ContextFilePanel';
 import InfraAlertCardsSection from './InfraAlertCardsSection';
+import SignalsSettingsTab from './SignalsSettingsTab';
+import { SIGNAL_SETTINGS_COPY } from '@shared/utils/signalSettingsForm';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
 import FeatureMapSettingsSection from './FeatureMapSettingsSection';
@@ -955,6 +957,7 @@ const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   secrets: "Environment secrets injected into this project's sessions.",
   members: 'Who can see and open this project. Only Owners can change members.',
   alerts: 'Where infrastructure alerts and project events are sent.',
+  signals: SIGNAL_SETTINGS_COPY.hint,
   'feature-map': "The project's feature map: routes, user steps and proof for each feature.",
   rules: 'Committed and personal rules applied to agent turns in this project.',
   git: 'Git hosting, commit authorship and push checks for this project.',
@@ -979,6 +982,8 @@ export function ProjectsSection({
   projectId = null,
   /** Opens a session started from project settings (Rules, Propose to project). */
   onSessionStarted,
+  /** Opens another page of the app: a view, and its project when the view does not name it. */
+  onNavigate,
   /** Section shown in single-project mode; controlled when `onSectionChange` is set. */
   section,
   onSectionChange,
@@ -1264,6 +1269,15 @@ export function ProjectsSection({
 
             <ChatTriggersSection projectId={p.id} agents={p.agents} showToast={showToast} />
           </>
+        );
+      case 'signals':
+        return (
+          <SignalsSettingsTab
+            key={p.id}
+            project={p}
+            onSaved={onProjectsChange}
+            onNavigate={onNavigate}
+          />
         );
       case 'feature-map':
         return <FeatureMapSettingsSection projectId={p.id} />;

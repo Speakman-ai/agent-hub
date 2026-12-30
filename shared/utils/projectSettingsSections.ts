@@ -12,6 +12,7 @@ export const PROJECT_SETTINGS_SECTIONS = [
   { key: 'secrets', label: 'Secrets' },
   { key: 'members', label: 'Members' },
   { key: 'alerts', label: 'Alerts' },
+  { key: 'signals', label: 'Production signals' },
   { key: 'feature-map', label: 'Feature Map' },
   { key: 'rules', label: 'Rules' },
   { key: 'git', label: 'Git' },

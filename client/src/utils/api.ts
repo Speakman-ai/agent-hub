@@ -65,6 +65,8 @@ import { isDeadSessionResponse } from '@shared/utils/authErrorCodes';
 import type { ApiErrorBody, AgentWire, MessageWire, ProjectWire, SessionWire } from '@shared/types';
 import type { DeployTriggerEvent } from './deployTriggers';
 import type { InfraCardRulePatch, InfraCardRuleWire } from '@shared/utils/infraAlerts';
+import type { SignalListQuery } from '@shared/hooks/useSignalList';
+import type { SignalList, SignalOwnerList } from '@shared/utils/signals';
 import type { InfraServicePackWire } from '@shared/utils/infraPacks';
 import type { InfraSpendTrendWire } from '@shared/utils/infraSpend';
 import type { BrowserDomainPolicy, BrowserProfileWire } from '@shared/utils/browserProfiles';
@@ -4598,6 +4600,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  listSignals: (projectId: string, query: SignalListQuery = {}) => {
+    const params = new URLSearchParams(
+      Object.entries(query).map(([key, value]) => [key, String(value)]),
+    );
+    return fetchJSON<SignalList>(`/projects/${encodeURIComponent(projectId)}/signals?${params}`);
+  },
+  getSignalOwners: (projectId: string) =>
+    fetchJSON<SignalOwnerList>(`/projects/${encodeURIComponent(projectId)}/signals/owners`),
   getEpics: (projectId: any) => fetchJSON(`/projects/${projectId}/board/epics`),
   createEpic: (projectId: any, data: any) =>
     fetchJSON(`/projects/${projectId}/board/epics`, { method: 'POST', body: JSON.stringify(data) }),

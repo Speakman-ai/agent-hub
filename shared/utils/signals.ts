@@ -176,3 +176,7 @@ export function signalSourceOfCard(
   if (sourceType !== 'signal') return null;
   return SIGNAL_SOURCES.find((source) => source === meta?.source) ?? null;
 }
+
+/** The source named by a board card's `signal_source`; null when there is none. */
+export const signalSourceOf = (value: unknown): SignalSource | null =>
+  SIGNAL_SOURCES.find((source) => source === value) ?? null;

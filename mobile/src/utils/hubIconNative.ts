@@ -54,6 +54,7 @@ export const HUB_NATIVE_ICONS: Record<string, any> = {
   Server: { family: 'feather', name: 'server' },
   Settings: { family: 'feather', name: 'settings' },
   ShieldAlert: { family: 'material', name: 'shield-alert' },
+  Siren: { family: 'material', name: 'alarm-light-outline' },
   Sparkles: { family: 'material', name: 'creation' },
   StickyNote: { family: 'feather', name: 'file-text' },
   Target: { family: 'feather', name: 'target' },

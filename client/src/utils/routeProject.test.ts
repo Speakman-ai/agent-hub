@@ -27,6 +27,7 @@ describe('route project', () => {
     expect(projectIdFromRoute(codePickView('p9'))).toBe('p9');
     expect(projectIdFromRoute('epic:p9:e1')).toBe('p9');
     expect(projectIdFromRoute('project-settings:p9:git')).toBe('p9');
+    expect(projectIdFromRoute('logs:p9:sources')).toBe('p9');
     for (const view of ['chat', 'hub', 'settings', 'settings:remote-hubs', 'wiki', 'kanban:'])
       expect(projectIdFromRoute(view)).toBeNull();
   });

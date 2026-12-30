@@ -46,6 +46,7 @@ export const HUB_ICON_NAMES = [
   'Server',
   'Settings',
   'ShieldAlert',
+  'Siren',
   'Sparkles',
   'StickyNote',
   'Target',

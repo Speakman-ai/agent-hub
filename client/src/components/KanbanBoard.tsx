@@ -79,6 +79,7 @@ import FinalizeCardBadge from './finalize/CardBadge';
 import CardContextMenu from './CardContextMenu';
 import { acceptanceCaseBadge } from '@shared/utils/acceptanceCaseReview';
 import AcceptanceCaseBadge from './AcceptanceCaseBadge';
+import SignalSourceBadge from './SignalSourceBadge';
 import KanbanCardDetailModal from './kanban/KanbanCardDetailModal';
 import KanbanColumnDialog from './kanban/KanbanColumnDialog';
 import { useKanbanCardDetail } from '../hooks/useKanbanCardDetail';
@@ -412,6 +413,7 @@ const KanbanCard = memo(function KanbanCard({
           leadUser ||
           card.created_at ||
           cardLabels.length > 0 ||
+          card.signal_source ||
           acceptanceCaseBadge(
             card.acceptance_case_state,
             card.acceptance_case_waiting === true,
@@ -442,6 +444,7 @@ const KanbanCard = memo(function KanbanCard({
                   {label.trim()}
                 </span>
               ))}
+              <SignalSourceBadge source={card.signal_source} />
               <AcceptanceCaseBadge
                 state={card.acceptance_case_state}
                 waiting={card.acceptance_case_waiting === true}

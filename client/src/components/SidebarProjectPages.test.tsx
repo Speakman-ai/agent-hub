@@ -49,6 +49,7 @@ describe('SidebarProjectPages', () => {
       'Notes',
       'Customer Issues',
       'Logs',
+      'Signals',
       'RUM',
       'Replays',
       'AWS',

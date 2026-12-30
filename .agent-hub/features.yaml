@@ -497,6 +497,9 @@ features:
         bug report cards,
         infra alert cards,
         auto create sessions,
+        production signals settings,
+        signals list,
+        session owner,
       ]
     description: >-
       The Hub files one card per production problem (a log issue, a bug report or an infra alert) and, when the
@@ -505,9 +508,14 @@ features:
       cards per day and sessions at once. All of it is off by default. Log issues are connected: a new error, one
       that returns after it was resolved, and a spike reach the board. Infra alerts file cards for the alert rules
       whose switch is on. Bug reports file cards for support tickets whose AI investigation says "reproducible
-      defect". The settings page is not there yet.
-    route: /projects/night-kiosk/board
+      defect". Settings are on their own Production signals tab of the project settings; the Signals list shows every
+      signal with its card, its session and what held it back.
+    route: /#/project-settings%3Anight-kiosk%3Asignals
     steps:
+      - 'Settings on web: Project Configuration of the project, tab Production signals. On mobile: Project Configuration in the drawer, then Production signals'
+      - 'Signals list on web: Signals under Support in the sidebar (/#/signals%3Anight-kiosk), or "Open the Signals list" on the settings tab. On mobile: Signals under Support in the drawer, or the same link'
+      - 'In the list filter by source and by "Held back", click a card link or "Open session"; project Day Kiosk (/#/signals%3Aday-kiosk) has a second page behind "Load more"'
+      - 'On the settings tab turn on File cards for a source, then Auto create sessions, then pick a Build level; Build and Push and Auto Merge ask first'
       - 'In project Night Kiosk open Board; the cards named "Log issue: ...", "Bug report: ..." and "Infra alert: ..." were filed by the Hub'
       - 'Open "Log issue: TimeoutError: Payment provider timed out" for the card text, and "Bug report: The search finds nothing after midnight" for its comments'
       - 'Open "Log issue: SyncError: Inventory sync failed" for the comment of a spike'
@@ -515,6 +523,13 @@ features:
       - 'For the switch of each infra alert rule open Project settings of Night Kiosk, tab Alerts, "Cards from infrastructure alerts" (/#/project-settings%3Anight-kiosk%3Aalerts); on mobile it is on the Alerts tab of Infrastructure'
       - 'API: PATCH /api/projects/<id> with `signals`: `sources.logIssues`, `sources.bugReports` and `sources.infraAlerts` (each `fileCards`, `autoCreateSessions`, `buildLevel`), `sessionOwnerUserId`, `cardsPerDay`, `maxSessions`, `epicId`'
     proof:
+      - 'Auto create sessions is disabled with a line that says why while File cards is off or there is no session owner; Build level is disabled while Auto create sessions is off'
+      - 'Turning File cards off turns Auto create sessions off too, and every change is still there after a reload'
+      - 'Cancel in the confirmation brings the old Build level back; for Bug reports it also names the public intake form'
+      - 'Project Day Kiosk (/#/project-settings%3Aday-kiosk%3Asignals) warns that its session owner has left and that no sessions start'
+      - 'Someone below Admin sees who the session owner is instead of the dropdown (sign in as team-user@example.com and open this tab in the main fixture project)'
+      - 'In the main fixture project, where signals are off, the list says so and links to the settings'
+      - 'Cards filed from a signal have a "Log issue", "Bug report" or "Infra alert" badge on the board, on web and mobile'
       - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has project Night Kiosk with a signal in every state: "Payment provider timed out" has a session, "The receipt shows the wrong time" waits in To Do, "The search finds nothing after midnight" was seen 4 times and then resolved, "The language falls back to English" came back after its first card was done'
       - 'The list there also has one signal per `heldReason`: `daily_limit` (no card), `card_cancelled`, `session_limit`, `missing_owner`, `project_paused`, `automatic_work` and `start_failed`'
       - 'A card says what happened, when and how often, and the environment, release, steps and seed data when they are known; its last line names the source'
@@ -538,7 +553,14 @@ features:
       - client/src/components/InfraAlertCardsSection.tsx
       - mobile/src/components/InfraRuleCards.tsx
       - shared/hooks/useInfraRuleCards.ts
-      - shared/utils/signals.ts
+      - shared/utils/signal*.ts
+      - shared/hooks/useSignal*.ts
+      - client/src/components/Signal*.tsx
+      - client/src/utils/signalEvents.ts
+      - mobile/src/screens/Signals*.tsx
+      - mobile/src/components/SignalSourceBadge.tsx
+      - mobile/src/components/OptionPicker.tsx
+      - mobile/src/hooks/useSignalEvents.ts
 
   - id: support-tickets
     name: Support tickets (Customer Issues)

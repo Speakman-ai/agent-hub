@@ -111,6 +111,29 @@ describe('ProjectSettingsScreen — feature request approval toggle', () => {
   });
 });
 
+describe('ProjectSettingsScreen, Production signals', () => {
+  it('links to the settings of the production signals', async () => {
+    const project = { id: 'p1', name: 'Acme' };
+    const navigate = vi.fn();
+    const { container, root } = mount();
+    flushSync(() =>
+      root.render(
+        <ProjectSettingsScreen
+          route={{ params: { projectId: 'p1', project } }}
+          navigation={{ navigate }}
+        />,
+      ),
+    );
+    await flush();
+    const link = container.querySelector('[data-testid="project-settings-signals"]')!;
+    expect(link.textContent).toContain('Production signals');
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(navigate).toHaveBeenCalledWith('SignalsSettings', { projectId: 'p1', project });
+    flushSync(() => root.unmount());
+    document.body.innerHTML = '';
+  });
+});
+
 describe('ProjectSettingsScreen, Autonomy', () => {
   afterEach(() => {
     document.body.innerHTML = '';

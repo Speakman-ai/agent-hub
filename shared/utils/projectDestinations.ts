@@ -3,7 +3,7 @@
  * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
  *   - Planning  Board, Epics, QA, Stats, Notes
- *   - Support   Customer Issues, Logs, RUM, Replays, AWS, Infrastructure, Security
+ *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
  *
@@ -157,6 +157,13 @@ export function projectDestinationGroups(
             web: prefixed('logs'),
           },
           !workflow && {
+            key: 'signals',
+            label: 'Signals',
+            icon: 'Siren',
+            screen: 'Signals',
+            web: prefixed('signals'),
+          },
+          !workflow && {
             key: 'rum',
             label: 'RUM',
             icon: 'Activity',
@@ -267,6 +274,9 @@ export function projectDestinationGroups(
     .filter((group) => (group.key === 'support' ? !localOnly : group.entries.length > 0));
 }
 
+/** The web route of the Sources tab of a project's Logs page. */
+export const logSourcesView = (projectId: string): string => `logs:${projectId}:sources`;
+
 /** The web route string for a destination (`kanban:p`, or `wiki` for a scoped one). */
 export function webDestinationView(entry: ProjectDestination, projectId: string): string {
   return entry.web.scoped ? entry.web.view : `${entry.web.view}:${projectId}`;
@@ -289,6 +299,7 @@ export function webDestinationActive(
   if (entry.key === 'project-settings') {
     return parseProjectSettingsView(currentView)?.projectId === projectId;
   }
+  if (entry.key === 'logs' && currentView === logSourcesView(projectId)) return true;
   return currentView === `${entry.web.view}:${projectId}`;
 }
 

@@ -51,6 +51,8 @@ import StatsScreen from './src/screens/StatsScreen';
 import RumSettingsScreen from './src/screens/RumSettingsScreen';
 import LogSourcesScreen from './src/screens/LogSourcesScreen';
 import LogsScreen from './src/screens/LogsScreen';
+import SignalsScreen from './src/screens/SignalsScreen';
+import SignalsSettingsScreen from './src/screens/SignalsSettingsScreen';
 import ReplaysScreen from './src/screens/ReplaysScreen';
 import QaScreen from './src/screens/QaScreen';
 import AwsProfilesScreen from './src/screens/AwsProfilesScreen';
@@ -290,6 +292,8 @@ function AppContent() {
             <Stack.Screen name="RumSettings" component={RumSettingsScreen} />
             <Stack.Screen name="LogSources" component={LogSourcesScreen} />
             <Stack.Screen name="Logs" component={LogsScreen} />
+            <Stack.Screen name="Signals" component={SignalsScreen} />
+            <Stack.Screen name="SignalsSettings" component={SignalsSettingsScreen} />
             <Stack.Screen name="Replays" component={ReplaysScreen} />
             <Stack.Screen name="Qa" component={QaScreen} />
             <Stack.Screen name="AwsProfiles" component={AwsProfilesScreen} />

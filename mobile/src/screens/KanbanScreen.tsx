@@ -78,6 +78,7 @@ import {
   canLoadMore,
 } from '../utils/kanbanPagination';
 import AcceptanceCaseBadge from '../components/AcceptanceCaseBadge';
+import SignalSourceBadge from '../components/SignalSourceBadge';
 import AcceptanceCasesCard from '../components/AcceptanceCasesCard';
 import KanbanColumnsModal from '../components/KanbanColumnsModal';
 import LinkedTodosPanel from '../components/LinkedTodosPanel';
@@ -494,6 +495,37 @@ export default function KanbanScreen({ route, navigation }: any) {
     },
     [projectId],
   );
+  // Stable across renders (only state setters + projectId) so the memoized
+  // FlatList renderCard never closes over a stale handler.
+  const handleOpenDetail = useCallback(
+    async (card: any) => {
+      setSelectedCard(card);
+      setEditDescription(card.description || '');
+      setEditPriority(card.priority || 'medium');
+      setEditAssignee(card.assignee || '');
+      setEditAssignModel(card.assign_model || '');
+      setEditAssignEngine(card.assign_engine || '');
+      setEditLabels(typeof card.labels === 'string' ? card.labels : (card.labels || []).join(', '));
+      setEditGithubUrl(card.github_issue_url || '');
+      setEditEpicId(card.epic_id || '');
+      // Pre-populate the auto-merge toggle from the card's stored preference
+      // (e.g. carried over from a converted support ticket). A null/absent
+      // preference stays untouched so assign omits the field and the server
+      // falls back to the project default.
+      setEditAutoMerge(card.auto_merge === 1);
+      setEditAutoMergeTouched(card.auto_merge === 1 || card.auto_merge === 0);
+      setEditAssignComment('');
+      setShowReassign(false);
+      // Load comments
+      try {
+        const data = await api.getCardComments(projectId, card.id);
+        setComments(data || []);
+      } catch {
+        setComments([]);
+      }
+    },
+    [projectId],
+  );
   // Notification deep-link: open the target card once the board loads. The
   // card may live past the first loaded page, so fall back to a one-shot full
   // board fetch to locate it when it isn't in the loaded set.
@@ -506,13 +538,7 @@ export default function KanbanScreen({ route, navigation }: any) {
       if (!card || cancelled) return;
       deepLinkHandledRef.current = deepLinkCardId;
       setActiveColumn(card.column_id);
-      setSelectedCard(card);
-      setEditDescription(card.description || '');
-      setEditPriority(card.priority || '');
-      setEditAssignee(card.assignee || '');
-      setEditLabels((card.labels || []).join(', '));
-      setEditGithubUrl(card.github_url || '');
-      setEditEpicId(card.epic_id || '');
+      void handleOpenDetail(card);
     };
     const loaded = cards.find((c: any) => c.id === deepLinkCardId);
     if (loaded) {
@@ -531,7 +557,7 @@ export default function KanbanScreen({ route, navigation }: any) {
     return () => {
       cancelled = true;
     };
-  }, [deepLinkCardId, loading, cards, projectId]);
+  }, [deepLinkCardId, loading, cards, projectId, handleOpenDetail]);
   useEffect(() => {
     if (typeof api.getModelConfig !== 'function') return;
     api
@@ -591,37 +617,6 @@ export default function KanbanScreen({ route, navigation }: any) {
       setSaving(false);
     }
   };
-  // Stable across renders (only state setters + projectId) so the memoized
-  // FlatList renderCard never closes over a stale handler.
-  const handleOpenDetail = useCallback(
-    async (card: any) => {
-      setSelectedCard(card);
-      setEditDescription(card.description || '');
-      setEditPriority(card.priority || 'medium');
-      setEditAssignee(card.assignee || '');
-      setEditAssignModel(card.assign_model || '');
-      setEditAssignEngine(card.assign_engine || '');
-      setEditLabels(typeof card.labels === 'string' ? card.labels : (card.labels || []).join(', '));
-      setEditGithubUrl(card.github_issue_url || '');
-      setEditEpicId(card.epic_id || '');
-      // Pre-populate the auto-merge toggle from the card's stored preference
-      // (e.g. carried over from a converted support ticket). A null/absent
-      // preference stays untouched so assign omits the field and the server
-      // falls back to the project default.
-      setEditAutoMerge(card.auto_merge === 1);
-      setEditAutoMergeTouched(card.auto_merge === 1 || card.auto_merge === 0);
-      setEditAssignComment('');
-      setShowReassign(false);
-      // Load comments
-      try {
-        const data = await api.getCardComments(projectId, card.id);
-        setComments(data || []);
-      } catch {
-        setComments([]);
-      }
-    },
-    [projectId],
-  );
   // --- Epic CRUD / linking ---
   const openEpicCreate = () => {
     setEditingEpic(null);
@@ -1153,6 +1148,7 @@ export default function KanbanScreen({ route, navigation }: any) {
         meta.labels.length > 0 ||
         dateLabel ||
         meta.initials ||
+        card.signal_source ||
         acceptanceCaseBadge(card.acceptance_case_state, card.acceptance_case_waiting === true);
       return (
         <TouchableOpacity
@@ -1236,6 +1232,7 @@ export default function KanbanScreen({ route, navigation }: any) {
                     <Text style={styles.labelChipText}>{label}</Text>
                   </View>
                 ))}
+                <SignalSourceBadge source={card.signal_source} />
                 <AcceptanceCaseBadge
                   state={card.acceptance_case_state}
                   waiting={card.acceptance_case_waiting === true}

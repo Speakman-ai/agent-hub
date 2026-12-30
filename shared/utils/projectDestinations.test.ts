@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  logSourcesView,
   projectDestinationGroups,
   PROJECT_VIEWS,
   REPOSITORY_DESTINATION_KEYS,
@@ -62,6 +63,7 @@ describe('projectDestinationGroups', () => {
       'notes',
       'support',
       'logs',
+      'signals',
       'rum',
       'replays',
       'aws',
@@ -112,6 +114,8 @@ describe('web routes', () => {
   it('marks the open destination', () => {
     expect(webDestinationActive(entry({}, 'qa'), 'p1', 'qa:p1')).toBe(true);
     expect(webDestinationActive(entry({}, 'qa'), 'p1', 'qa:p2')).toBe(false);
+    expect(webDestinationActive(entry({}, 'logs'), 'p1', logSourcesView('p1'))).toBe(true);
+    expect(webDestinationActive(entry({}, 'logs'), 'p1', logSourcesView('p2'))).toBe(false);
     expect(webDestinationActive(entry({}, 'epics'), 'p1', 'epic:p1:e9')).toBe(true);
     expect(webDestinationActive(entry({}, 'wiki'), 'p1', 'wiki', { wiki: 'p1' })).toBe(true);
     expect(webDestinationActive(entry({}, 'wiki'), 'p1', 'wiki', { wiki: 'p2' })).toBe(false);

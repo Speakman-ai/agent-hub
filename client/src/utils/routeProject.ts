@@ -18,6 +18,7 @@ const PROJECT_ROUTE_HEADS = new Set([
   'skills',
   'qa',
   'logs',
+  'signals',
   'rum',
   'repo',
   'code',
@@ -27,10 +28,9 @@ export function projectIdFromRoute(view: string): string | null {
   const colon = view.indexOf(':');
   if (colon <= 0 || !PROJECT_ROUTE_HEADS.has(view.slice(0, colon))) return null;
   const rest = view.slice(colon + 1);
-  // `epic:<projectId>:<epicId>` and `project-settings:<projectId>:<section>`
-  const id =
-    view.startsWith('epic:') || view.startsWith('project-settings:') ? rest.split(':')[0] : rest;
-  return id || null;
+  // `epic:<projectId>:<epicId>`, `project-settings:<projectId>:<section>`, `logs:<projectId>:sources`
+  const hasMore = ['epic:', 'project-settings:', 'logs:'].some((head) => view.startsWith(head));
+  return (hasMore ? rest.split(':')[0] : rest) || null;
 }
 
 /** Views whose project lives in its own state, set when the page is opened. */

@@ -75,6 +75,7 @@ export default function ProjectMenuPage({
             onProjectsChange={onProjectsChange}
             showToast={showToast}
             onSessionStarted={onSessionStarted}
+            onNavigate={onNavigate}
             section={settingsSection}
             onSectionChange={(section: any) =>
               onNavigate?.(projectSettingsView(projectId, section))

@@ -129,6 +129,7 @@ import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
 import { seedFixtureCaseGate } from './preview-fixture/case-gate.js';
 import { seedFixtureInfraRules } from './preview-fixture/infra-alerts.js';
 import { seedFixtureSignals } from './preview-fixture/signals.js';
+import { seedFixtureSignalsOwnerLeft } from './preview-fixture/signals-owner-left.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
@@ -4988,6 +4989,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureCaseGate({ request, cwd });
           seedFixtureInfraRules(seeded.projectId);
           await seedFixtureSignals({ request, cwd, deps: routeDeps });
+          await seedFixtureSignalsOwnerLeft({ request, cwd, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {

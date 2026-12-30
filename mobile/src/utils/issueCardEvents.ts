@@ -1,6 +1,6 @@
 /**
- * In-process fan-out of the WS frames that can change the card of a log issue.
- * AppContext publishes the project id; the Logs screen subscribes.
+ * In-process fan-out of the WS frames that can change a production signal
+ * or its card. AppContext publishes the project id; the Logs and Signals screens subscribe.
  */
 type Listener = (projectId: unknown) => void;
 

@@ -25,6 +25,7 @@ import ReflectorSection from '../components/settings/ReflectorSection';
 import FindingCheckThresholdSection from '../components/settings/FindingCheckThresholdSection';
 import FeatureMapSection from '../components/settings/FeatureMapSection';
 import RulesSettingsSection from '../components/RulesSettingsSection';
+import { SIGNAL_SETTINGS_COPY } from '@shared/utils/signalSettingsForm';
 import { proposeAgentIdFor } from '@shared/utils/projectRules';
 const PROJECT_COLORS = [
   '#6366f1',
@@ -142,6 +143,19 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
 
         <Text style={styles.label}>GitHub repository</Text>
         <Text style={styles.readOnly}>{githubRepo ? githubRepo : 'No repo linked'}</Text>
+
+        <TouchableOpacity
+          style={styles.navRow}
+          accessibilityRole="button"
+          onPress={() => navigation.navigate('SignalsSettings', { projectId, project })}
+          testID="project-settings-signals"
+        >
+          <View style={styles.toggleTextCol}>
+            <Text style={styles.toggleTitle}>{SIGNAL_SETTINGS_COPY.title}</Text>
+            <Text style={styles.toggleDesc}>{SIGNAL_SETTINGS_COPY.hint}</Text>
+          </View>
+          <Text style={styles.navArrow}>{'\u203A'}</Text>
+        </TouchableOpacity>
 
         {project.autonomy ? (
           <ProjectAutonomySection
@@ -318,6 +332,18 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 16,
   },
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 16,
+    borderWidth: 1,
+    borderColor: colors.gray800,
+    borderRadius: 8,
+    backgroundColor: colors.gray900,
+    padding: 12,
+  },
+  navArrow: { color: colors.gray400, fontSize: 20 },
   toggleTextCol: { flex: 1 },
   toggleTitle: { fontSize: 14, color: colors.gray200 },
   toggleDesc: { fontSize: 12, color: colors.gray500, marginTop: 2 },

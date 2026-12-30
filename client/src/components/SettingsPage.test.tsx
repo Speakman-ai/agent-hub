@@ -51,6 +51,9 @@ import { api } from '../utils/api';
     }),
     getInfraAlertRouting: vi.fn().mockResolvedValue({ routing: [] }),
     listInfraAlertRules: vi.fn().mockResolvedValue({ rules: [] }),
+    getProject: vi.fn().mockResolvedValue({ id: 'p1' }),
+    getSignalOwners: vi.fn().mockResolvedValue({ owners: [], current: null, canChange: true }),
+    getEpics: vi.fn().mockResolvedValue([]),
     updateInfraAlertRouting: vi.fn().mockResolvedValue({ routing: [] }),
     resetReleaseNotificationSettings: vi.fn().mockResolvedValue({
       projectId: 'p1',
@@ -1491,6 +1494,7 @@ describe('ProjectsSection: project settings sections', () => {
       'Secrets',
       'Members',
       'Alerts',
+      'Production signals',
       'Feature Map',
       'Rules',
       'Git',
@@ -1512,6 +1516,16 @@ describe('ProjectsSection: project settings sections', () => {
     fireEvent.click(view.getByTestId('project-settings-tab-optimization'));
     expect(view.getByTestId('project-react-budgets-p1')).toBeTruthy();
     expect(view.queryByTestId('project-aws-enabled-p1')).toBeNull();
+  });
+
+  it('has a tab of its own for production signals', async () => {
+    const view = render(<ProjectsSection projects={projects} projectId="p1" section="signals" />);
+    expect(view.getByTestId('project-settings-tab-signals')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(await view.findByLabelText('Session owner')).toBeTruthy();
+    expect(view.getByTestId('signals-source-log_issue')).toBeTruthy();
   });
 
   it('reports the chosen section to the route when controlled', () => {

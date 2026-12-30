@@ -222,6 +222,7 @@ export async function seedFixtureSignals(opts: {
   saveProjects();
 
   await call('POST', `/api/projects/${projectId}/board/columns`, { name: 'Cancelled' });
+  await call('POST', `/api/projects/${projectId}/board/epics`, { name: 'Kiosk problems' });
   const board = (await call('GET', `/api/projects/${projectId}/board`)) as unknown as {
     columns: Array<{ id: string; name: string }>;
   };

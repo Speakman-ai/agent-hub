@@ -322,6 +322,7 @@ import ProjectStatsView from './components/ProjectStatsView';
 import DevServerSection from './components/DevServerSection';
 import RumSettingsSection from './components/RumSettingsSection';
 import LogsPage from './components/logs/LogsPage';
+import SignalsPanel from './components/SignalsPanel';
 import InfrastructurePage from './components/infra/InfrastructurePage';
 import QaPage from './components/QaPage';
 import ProjectAwsProfilesEditor from './components/ProjectAwsProfilesEditor';
@@ -9288,10 +9289,10 @@ function HubApp({
                   onAgentsChange={refreshAgents}
                   onProjectsChange={refreshProjects}
                   onNavigate={(view: any, extra: any) => {
-                    setCurrentView(view);
                     if (view === 'chat' && extra) {
+                      setCurrentView(view);
                       focusAgentSession(extra.agentId, extra.sessionId);
-                    }
+                    } else navigateTo(view, extra);
                   }}
                   onSessionStarted={handleOpenCreatedSession}
                   showToast={showToast}
@@ -9355,18 +9356,43 @@ function HubApp({
                   // Resolve the selected project by id (not positionally) so the
                   // Logs header and Sources tab always show the project named in
                   // the route, even in a multi-project workspace.
-                  const logsProjectId = currentView.slice('logs:'.length);
+                  const [, logsProjectId, logsTab] = currentView.split(':');
                   const logsProject = projects.find((p: any) => p.id === logsProjectId);
                   return (
                     <div className="flex-1 overflow-hidden p-4 md:p-6">
                       <div className="mx-auto flex h-full max-w-6xl flex-col">
                         <LogsPage
+                          key={currentView}
+                          initialTab={logsTab === 'sources' ? 'sources' : 'live'}
                           projectId={logsProjectId}
                           projectName={logsProject?.name}
                           showToast={showToast}
                           onOpenSession={({ sessionId, agentId }: any) =>
                             focusAgentSession(agentId, sessionId)
                           }
+                        />
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : currentView.startsWith('signals:') ? (
+                (() => {
+                  const signalsProjectId = currentView.slice('signals:'.length);
+                  return (
+                    <div className="flex-1 overflow-y-auto p-4 md:p-6">
+                      <div className="mx-auto max-w-5xl">
+                        <SignalsPanel
+                          key={signalsProjectId}
+                          projectId={signalsProjectId}
+                          project={projects.find((p: any) => p.id === signalsProjectId)}
+                          onOpenSettings={() =>
+                            navigateTo(projectSettingsView(signalsProjectId, 'signals'))
+                          }
+                          onOpenCard={(cardId: string) => {
+                            setKanbanFocusCardId(cardId);
+                            setCurrentView(`kanban:${signalsProjectId}`);
+                          }}
+                          onOpenSession={focusAgentSession}
                         />
                       </div>
                     </div>
