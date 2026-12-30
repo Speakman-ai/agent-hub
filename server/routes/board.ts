@@ -1,3 +1,13 @@
+import {
+  agentCallerSession,
+  agentEpicDecision,
+  agentEpicStartRefusal,
+} from '../agent-epic-start.js';
+import { epicIsRunning } from '../epic-worker-manager.js';
+import { promptSender } from '../message-person.js';
+import { findAgent as lookupAgent } from '../project-model.js';
+import { getUserById } from '../users-store.js';
+import type { EpicStartedBy } from '../../shared/utils/epicStartedBy.js';
 import { EPIC_NEEDS_USER_CONFIRMATION, epicCreateRefusal } from '../epic-build-mode-guard.js';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -17,6 +27,7 @@ import type {
   KanbanEpicRow,
   KanbanCardTemplateRow,
   KanbanEpicSpecItemRow,
+  Project,
   KanbanPhaseRow,
   KanbanBlockerLink,
   KanbanCardBlockerRow,
@@ -96,8 +107,11 @@ import { automaticWorkOwner } from '../project-autonomy.js';
 import { setEpicSessionPlanning } from '../epic-session-planning.js';
 import {
   clearEpicPlanApproval,
+  epicStartsOnBoard,
   isPersonStart,
-  recordEpicPlanApproval,
+  recordEpicStart,
+  type AgentEpicStarter,
+  type EpicStartRow,
 } from '../epic-plan-approval.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import {
@@ -801,13 +815,41 @@ export function getOrCreateBoard(
   };
 }
 
+function epicStarter(start: EpicStartRow): EpicStartedBy {
+  const found = start.agent_id ? lookupAgent(start.agent_id) : null;
+  return {
+    agent: start.agent_started ? { id: start.agent_id, name: found?.agent.name ?? null } : null,
+    person: start.approved_by
+      ? { id: start.approved_by, name: getUserById(start.approved_by)?.username ?? null }
+      : null,
+  };
+}
+
+/** The refusal of an epic start; 202 while a person is asked to allow it. */
+function sendEpicStartRefusal(
+  res: Response,
+  refusal: { status: number; error: string; code?: string; approvalId?: string },
+): Response {
+  const { status, error, code, approvalId } = refusal;
+  if (approvalId) {
+    return res
+      .status(status)
+      .json({ status: 'waiting_for_approval', message: error, code, approvalId });
+  }
+  return res.status(status).json({ error, ...(code ? { code } : {}) });
+}
+
 /**
  * The board's epics, each marked with the machine its manager is waiting for
- * when that manager runs on an offline machine.
+ * when that manager runs on an offline machine, and on a project created with
+ * the self-running option with who started it.
  */
 export function boardEpicRows(stmts: Stmts, boardId: string): KanbanEpicRow[] {
   const manager = getEpicManager();
-  return (stmts.getKanbanEpics.all(boardId) as KanbanEpicRow[]).map((epic) => {
+  const starts = new Map(epicStartsOnBoard(boardId).map((s) => [s.epic_id, epicStarter(s)]));
+  return (stmts.getKanbanEpics.all(boardId) as KanbanEpicRow[]).map((row) => {
+    const start = starts.get(row.id);
+    const epic = start ? { ...row, started_by: start } : row;
     const machine = manager?.machineWaitFor(epic.id) ?? null;
     return machine
       ? {
@@ -860,6 +902,23 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
   } = deps;
 
   const router = Router();
+
+  /** The agent behind a start on a project created with the self-running option, else null. */
+  function agentStartOf(req: Request, project: Project): AgentEpicStarter | null {
+    if (!project.autonomy || isPersonStart(req)) return null;
+    const sessionId = agentCallerSession(req);
+    const session = sessionId
+      ? (stmts.getSession.get(sessionId) as SessionRow | undefined)
+      : undefined;
+    return { sessionId, agentId: session?.agent_id ?? null };
+  }
+
+  /** The epic of a phase on this project's board. */
+  function epicOfPhase(projectId: string, phaseId: string): KanbanEpicRow | null {
+    const phase = stmts.getKanbanPhase.get(phaseId) as KanbanPhaseRow | undefined;
+    if (!phase || phase.board_id !== getOrCreateBoard(stmts, projectId).board.id) return null;
+    return (stmts.getKanbanEpic.get(phase.epic_id) as KanbanEpicRow | undefined) ?? null;
+  }
 
   // GET /board returns the board state plus a `counts` map giving the total
   // card count per column.
@@ -2058,6 +2117,14 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     const parsedEpic = parseBody(CreateEpicRequestSchema, req, res);
     if (!parsedEpic) return;
     const { name, description, color, labels, assignedUserId } = parsedEpic;
+    const project = findProject(req.params.projectId as string);
+    if (project?.autonomy && !isPersonStart(req)) {
+      const decision = agentEpicDecision(stmts, project, {
+        action: 'create',
+        sessionId: agentCallerSession(req),
+      });
+      if (decision.outcome === 'refused') return sendEpicStartRefusal(res, decision.refusal);
+    }
     const refusal = epicCreateRefusal(
       req as AuthenticatedRequest,
       (id) => stmts.getSession.get(id) as SessionRow | undefined,
@@ -2200,6 +2267,14 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         normalizedAssignedUser = normalizedUser;
       }
 
+      const startsEpic = !!(autonomous && !epic.autonomous);
+      const epicProject = findProject(req.params.projectId as string);
+      const agentStart = startsEpic && epicProject ? agentStartOf(req, epicProject) : null;
+      if (agentStart && epicProject) {
+        const refusal = agentEpicStartRefusal(stmts, epicProject, epic, agentStart.sessionId);
+        if (refusal) return sendEpicStartRefusal(res, refusal);
+      }
+
       const previousEpicBase = epic.pr_base_branch?.trim() || null;
       if (hasEpicPrBasePut && (nextEpicPrBaseField ?? null) !== previousEpicBase) {
         // Workers already running keep the base they were cut from. When that
@@ -2250,8 +2325,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       // Only fires on a 0 → 1 transition; a no-op rewrite (autonomous=1
       // → 1) keeps the original enabler so we don't churn the column
       // every time the UI saves the epic for an unrelated field change.
-      const turningAutonomousOn = !!(autonomous && !epic.autonomous);
-      if (turningAutonomousOn) {
+      if (startsEpic) {
         const enablerId = resolveOwnerUserId(req as AuthenticatedRequest) ?? localAutomationOwner();
         if (enablerId) {
           stmts.setEpicAutonomousEnabledBy.run(enablerId, req.params.epicId);
@@ -2260,14 +2334,16 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
             req.params.epicId as string,
             enablerId,
           );
-          const project = findProject(req.params.projectId as string);
           // On a self-running project the manager's next wake moves it to the owner.
-          if (!project || !automaticWorkOwner(project)) {
+          if (!epicProject || !automaticWorkOwner(epicProject)) {
             handOverEpicManager(req.params.epicId as string, enablerId);
           }
-          if (project && isPersonStart(req)) {
-            recordEpicPlanApproval(project, epic.id, enablerId);
-          }
+        }
+        if (epicProject) {
+          recordEpicStart(epicProject, epic.id, {
+            approvedBy: isPersonStart(req) ? enablerId : null,
+            agent: epicIsRunning(stmts, epic) ? undefined : agentStart,
+          });
         }
       }
 
@@ -2497,13 +2573,10 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
           planning: parsed.planning,
           ownerUserId,
           startedByPerson: isPersonStart(req),
+          agentSessionId: agentCallerSession(req),
         },
       );
-      if (!result.ok) {
-        return res
-          .status(result.status)
-          .json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
-      }
+      if (!result.ok) return sendEpicStartRefusal(res, result);
       const { ok: _ok, ...body } = result;
       res.json(body);
     },
@@ -2546,13 +2619,10 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         planning: false,
         ownerUserId,
         startedByPerson: isPersonStart(req),
+        agentSessionId: agentCallerSession(req),
       },
     );
-    if (!result.ok) {
-      return res
-        .status(result.status)
-        .json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
-    }
+    if (!result.ok) return sendEpicStartRefusal(res, result);
     const { ok: _ok, ...body } = result;
     res.json(body);
   });
@@ -2679,11 +2749,20 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     async (req: Request, res: Response) => {
       try {
         const enablerId = resolveOwnerUserId(req as AuthenticatedRequest) ?? localAutomationOwner();
+        const project = findProject(req.params.projectId as string);
+        const agentStart = project ? agentStartOf(req, project) : null;
+        const epic = agentStart
+          ? epicOfPhase(req.params.projectId as string, req.params.phaseId as string)
+          : null;
+        if (project && agentStart && epic) {
+          const refusal = agentEpicStartRefusal(stmts, project, epic, agentStart.sessionId);
+          if (refusal) return sendEpicStartRefusal(res, refusal);
+        }
         await startAutonomousPhase(
           req.params.projectId as string,
           req.params.phaseId as string,
           enablerId,
-          { startedByPerson: isPersonStart(req) },
+          { startedByPerson: isPersonStart(req), startedByAgent: agentStart },
         );
         const phase = stmts.getKanbanPhase.get(req.params.phaseId) as KanbanPhaseRow;
         broadcast({ type: 'kanban_update', projectId: req.params.projectId });
@@ -3191,6 +3270,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         sessionId,
         content: kickoff,
         hookSpecificOutput: { sessionTitle },
+        ...promptSender(req, project),
       }).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         console.error(`[ScopeFromNotes] handleChat failed for session ${sessionId}:`, msg);

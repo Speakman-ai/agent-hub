@@ -82,6 +82,7 @@ import { getDb } from '../db.js';
 import { buildSessionBoardProgress } from '../session-board-progress.js';
 import { scheduleAutonomousEpic, scheduleAutonomousPhase } from '../autonomous.js';
 import { getEpicManager } from '../epic-manager.js';
+import { promptSender } from '../message-person.js';
 import { closeEpicManagedBySession, epicCloseImpact } from '../epic-session-close.js';
 import { cancelSessionChatRun } from '../session-chat-cancel.js';
 import { holdQueuedMessagesOnStop } from '../held-queued-messages.js';
@@ -937,6 +938,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         const seedId = uuidv4();
         stmts.addMessage.run(seedId, id, 'user', seed, null, null, null, null, null, null, null);
         stmts.enqueueMessage.run(seedId, id, agentIdParam, seed, null, 0, 0);
+        if (promptSender(req, found?.project)._sentByPerson) {
+          stmts.setQueuedSentByPerson.run(1, seedId);
+        }
         stmts.touchSession.run(id);
       } else if (seed && !autoStartSeed) {
         stmts.addMessage.run(uuidv4(), id, 'user', seed, null, null, null, null, null, null, null);
@@ -1007,6 +1011,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         // The seed is a context block, not the user's own words; titling from
         // it would replace the session name with its boilerplate lead-in.
         _seedTurn: true,
+        ...promptSender(req, found?.project),
       }).catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         console.error(`[sessions] seed auto-start rejected for session ${id}: ${message}`);
@@ -1294,6 +1299,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       agentId,
       sessionId,
       content: prompt,
+      ...promptSender(req, found.project),
     }).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[tasks] handleChat rejected for session ${sessionId}: ${message}`);
@@ -4556,6 +4562,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           agentId: targetAgentId,
           sessionId: newSessionId,
           content: forwardedContent,
+          ...promptSender(req, targetFound.project),
         }).catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
           console.error(`[forward] handleChat rejected for session ${newSessionId}: ${message}`);
@@ -4757,6 +4764,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           agentId: resolvedTargetAgentId,
           sessionId: newSessionId,
           content: seedContent,
+          ...promptSender(req, findAgent(resolvedTargetAgentId)?.project),
         }).catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
           console.error(`[follow-up] handleChat rejected for session ${newSessionId}: ${message}`);

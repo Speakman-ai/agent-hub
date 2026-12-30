@@ -309,6 +309,7 @@ import {
 import type { BrowserSessionOptions } from './browser.js';
 import { buildScopingModePreamble } from './scoping-mode-prompt.js';
 import { startEpicPickerToAppend } from './epic-start-picker.js';
+import { markMessageFromPerson } from './message-person.js';
 import { buildSkillBuilderModePreamble } from './skill-builder-mode-prompt.js';
 import { buildConsultModePreamble } from './consult-mode-prompt.js';
 import {
@@ -4255,6 +4256,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           msg._epicManagerMessage ||
           msg._hubRelayWake,
       });
+
+      // What an agent may do about epics depends on who sent the last message.
+      if (msg._sentByPerson && userMsgId && !isAutoContinuation) {
+        markMessageFromPerson(project as Project, userMsgId);
+      }
 
       // "Start the epic" on the Epic mode picker turns planning off and makes
       // this chat the manager before the turn runs, whichever client sent the

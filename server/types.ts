@@ -1422,6 +1422,8 @@ export interface KanbanEpicRow {
   manager_agent_id?: string | null;
   /** Whether a live manager exists and is dispatching; only on the board's epic list. */
   manager_state?: EpicManagerState;
+  /** Who started the epic; only on the board's epic list of a project created with the self-running option. */
+  started_by?: import('../shared/utils/epicStartedBy.js').EpicStartedBy;
   /** The offline machine the manager runs on and waits for; only on the board's epic list. */
   manager_waiting_for_machine?: string | null;
   /** Whose machine `manager_waiting_for_machine` is. */

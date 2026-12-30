@@ -5,7 +5,7 @@
 import type supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRequest, createProject, createAgent, createCard } from './helpers.js';
-import { runAutonomousLoop } from '../autonomous.js';
+import { runAutonomousLoop, startAutonomousPhase } from '../autonomous.js';
 import { getDb, getStmts } from '../db.js';
 import { getEpicManager } from '../epic-manager.js';
 import { startEpicFromAnswer } from '../epic-session-planning.js';
@@ -55,27 +55,37 @@ async function plannedEpic(autonomy?: { level: 'supervised' | 'self_running' }) 
   const { sessionId } = await post(`/epics/${epicId}/scope`, {});
   const phaseId = (await post('/phases', { epicId, name: 'Phase 1', description: '' })).id;
   const card = await createCard(projectId, { title: 'Cart', epicId, phaseId } as never);
-  const start = (headers: Record<string, string> = {}) =>
+  const start = (headers: Record<string, string> = {}, status = 200) =>
     request
       .post(`${board}/epics/${epicId}/session-planning`)
       .set(headers)
       .send({ sessionId, planning: false })
-      .expect(200);
+      .expect(status);
+  /** Running since before its plan needed approval. */
+  const startedByAgentEarlier = () =>
+    startAutonomousPhase(projectId, phaseId, caller.userId, {
+      managerSessionId: sessionId,
+      startedByAgent: { agentId: null, sessionId: null },
+    });
   const offered = async () => {
     await runAutonomousLoop(projectId);
     return getEpicManager()!.isOffered(card.id as string);
   };
-  return { projectId, board, epicId, sessionId, phaseId, start, offered };
+  return { projectId, board, epicId, sessionId, phaseId, start, startedByAgentEarlier, offered };
 }
 
 const approvals = (epicId: string) =>
-  getDb().prepare('SELECT approved_by FROM epic_plan_approvals WHERE epic_id = ?').all(epicId);
+  getDb()
+    .prepare(
+      'SELECT approved_by FROM epic_plan_approvals WHERE epic_id = ? AND approved_by IS NOT NULL',
+    )
+    .all(epicId);
 
 describe('a supervised project', () => {
   it('offers nothing of an epic an agent started, says why once, and offers it after a person starts it', async () => {
     const log = vi.spyOn(console, 'log');
     const epic = await plannedEpic({ level: 'supervised' });
-    await epic.start(AS_AGENT);
+    await epic.startedByAgentEarlier();
     expect(await epic.offered()).toBe(false);
     expect(await epic.offered()).toBe(false);
     const reasons = log.mock.calls.filter((c) => String(c[0]).includes('plan_approval_required'));
@@ -98,17 +108,14 @@ describe('a supervised project', () => {
     const epic = await plannedEpic({ level: 'supervised' });
     await request.put(`${epic.board}/phases/${epic.phaseId}`).send({ autonomous: 1 }).expect(200);
     expect(approvals(epic.epicId)).toEqual([]);
-    const press = (headers: Record<string, string>) =>
+    const press = (headers: Record<string, string>, status: number) =>
       request[verb](`${epic.board}${path(epic)}`)
         .set(headers)
         .send(body)
-        .expect(200);
-    await press(AS_AGENT);
+        .expect(status);
+    await press(AS_AGENT, 409);
     expect(approvals(epic.epicId)).toEqual([]);
-    if (verb === 'put') {
-      await request.put(`${epic.board}/epics/${epic.epicId}`).send({ autonomous: 0 }).expect(200);
-    }
-    await press({});
+    await press({}, 200);
     expect(approvals(epic.epicId)).toHaveLength(1);
   });
 
@@ -134,9 +141,8 @@ describe('a supervised project', () => {
           startedByPerson,
         },
       );
-    expect(await answer(false)).toEqual({ started: true });
+    expect(await answer(false)).toMatchObject({ started: false });
     expect(approvals(epic.epicId)).toEqual([]);
-    getStmts().setSessionEpicPlanning.run(1, epic.sessionId);
     expect(await answer(true)).toEqual({ started: true });
     expect(approvals(epic.epicId)).toHaveLength(1);
   });
@@ -148,7 +154,7 @@ describe('a supervised project', () => {
       .post(`${epic.board}/epics/${epic.epicId}/session-planning`)
       .send({ sessionId: epic.sessionId, planning: true })
       .expect(200);
-    await epic.start(AS_AGENT);
+    await epic.start(AS_AGENT, 202);
     expect(await epic.offered()).toBe(false);
   });
 });
@@ -168,13 +174,13 @@ describe('projects that need no approval', () => {
     expect(approvals(epic.epicId)).toEqual([]);
   });
 
-  it('a supervised project with the option turned off does too', async () => {
+  it('a supervised project with the option turned off offers one an agent had started', async () => {
     const epic = await plannedEpic({ level: 'supervised' });
+    await epic.startedByAgentEarlier();
     await request
       .patch(`/api/projects/${epic.projectId}`)
       .send({ autonomy: { enabled: false } })
       .expect(200);
-    await epic.start(AS_AGENT);
     expect(await epic.offered()).toBe(true);
   });
 });

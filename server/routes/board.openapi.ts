@@ -312,6 +312,16 @@ export const KanbanEpicComponent = registerComponent(
         description:
           "Manager session state. `none`: no live manager session, so no cards are offered. `planning`: a live manager while neither the epic nor a phase is running. `orchestrating`: a live manager and the epic or one of its phases running. The server never creates a manager. Only on the board's epic list.",
       }),
+      started_by: z
+        .object({
+          agent: z.object({ id: z.string().nullable(), name: z.string().nullable() }).nullable(),
+          person: z.object({ id: z.string(), name: z.string().nullable() }).nullable(),
+        })
+        .optional()
+        .openapi({
+          description:
+            "Who started the epic: `agent` when an agent started it or asked to, `person` when a person started it or approved its plan. Only on the board's epic list, and only on a project created with the self-running option.",
+        }),
       manager_waiting_for_machine: z.string().nullable().optional().openapi({
         description:
           "Set when the manager session runs on its owner's machine and that machine is offline: the machine's name, or \"another person's computer\" for a caller who does not own it. Updates for the manager are kept and delivered when it reconnects. Only on the board's epic list.",
@@ -1254,6 +1264,24 @@ registerPath({
   },
 });
 
+const agentRefusal403 =
+  'An agent made the call with no person behind its turn, on a project whose self-running option is turned off (`person_required`).';
+const agentStart409 =
+  'For an agent with no person behind its turn, on a project created with the self-running option: an epic an agent started is still running (`agent_epic_already_running`), or automatic work is held (`code` names why, such as `project_paused`).';
+const agentDirectStart409 = `${agentStart409} On a supervised project also: no person has approved the plan (\`plan_approval_required\`); start the epic from its Epic mode session to ask for the approval.`;
+const EpicStartWaiting = {
+  description:
+    'An agent asked to start an epic whose plan nobody approved, on a supervised project. A Start epic approval waits for the person the project runs as, and the epic starts when they allow it. Asking again returns the same approval.',
+  content: jsonContent(
+    z.object({
+      status: z.literal('waiting_for_approval'),
+      message: z.string(),
+      code: z.literal('plan_approval_required'),
+      approvalId: z.string(),
+    }),
+  ),
+};
+
 // POST /board/epics
 registerPath({
   method: 'post',
@@ -1267,8 +1295,9 @@ registerPath({
   responses: {
     200: { description: 'New feature.', content: jsonContent(KanbanEpicComponent) },
     400: errorResponse('Validation failed.'),
+    403: errorResponse(agentRefusal403),
     409: errorResponse(
-      'The calling session is in Chat mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic.',
+      'The calling session is in Chat mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic. Or, for an agent on a project created with the self-running option, automatic work is held (`code` names why, such as `project_paused`).',
     ),
   },
 });
@@ -1288,7 +1317,9 @@ registerPath({
   responses: {
     200: { description: 'Updated feature.', content: jsonContent(KanbanEpicComponent) },
     400: errorResponse('Validation failed.'),
+    403: errorResponse(agentRefusal403),
     404: errorResponse('Feature not found.'),
+    409: errorResponse(agentDirectStart409),
   },
 });
 
@@ -1536,10 +1567,12 @@ registerPath({
         }),
       ),
     },
+    202: EpicStartWaiting,
+    403: errorResponse(agentRefusal403),
     400: errorResponse('The session cannot plan or start this epic.'),
     401: errorResponse('Authentication required.'),
     404: errorResponse('Epic or session not found, or the caller does not own the session.'),
-    409: errorResponse('Another session already manages the epic.'),
+    409: errorResponse(`Another session already manages the epic. ${agentStart409}`),
   },
 });
 
@@ -1564,10 +1597,12 @@ registerPath({
         }),
       ),
     },
+    202: EpicStartWaiting,
+    403: errorResponse(agentRefusal403),
     400: errorResponse('The session has no linked epic or cannot start it.'),
     401: errorResponse('Authentication required.'),
     404: errorResponse('Session or epic not found, or the caller does not own the session.'),
-    409: errorResponse('Another session already manages the epic.'),
+    409: errorResponse(`Another session already manages the epic. ${agentStart409}`),
   },
 });
 
@@ -1747,6 +1782,8 @@ registerPath({
   request: { params: projectPhaseIdParams },
   responses: {
     200: { description: 'The phase, now running.', content: jsonContent(KanbanPhaseComponent) },
+    403: errorResponse(agentRefusal403),
+    409: errorResponse(agentDirectStart409),
     400: errorResponse(
       'Phase could not be started, including when an earlier phase is incomplete.',
     ),

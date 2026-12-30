@@ -1,6 +1,7 @@
 import { Laptop, MessagesSquare, PauseCircle, WifiOff } from 'lucide-react';
 import { epicManagerWaitLabel } from '@shared/utils/desktopRunSession';
 import { epicRunTargetLabel, epicRunTargetWait } from '@shared/utils/epicRunTarget';
+import { epicStartedByLabel } from '@shared/utils/epicStartedBy';
 import { countDoneTickets, columnNameById, specProgress } from '../../utils/epicScopeStats';
 import EpicWorkingBadge from './EpicWorkingBadge';
 
@@ -25,6 +26,7 @@ export default function EpicScopeHeader({
   const spec = specProgress(specItems);
   const managerWait = epicManagerWaitLabel(epic);
   const runsOn = epicRunTargetLabel(epic);
+  const startedBy = epicStartedByLabel(epic);
   const dispatchWait = epicRunTargetWait(epic);
 
   return (
@@ -77,6 +79,11 @@ export default function EpicScopeHeader({
               <PauseCircle size={12} />
               {pausingPlanning ? 'Pausing…' : 'Pause (Planning)'}
             </button>
+          ) : null}
+          {startedBy ? (
+            <p data-testid="epic-started-by" className="mb-1.5 text-[11px] text-gray-400">
+              {startedBy}
+            </p>
           ) : null}
           {managerWait ? (
             <p

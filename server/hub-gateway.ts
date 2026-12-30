@@ -53,7 +53,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type Database from 'better-sqlite3';
 import { isLocalBundledServer } from './local-mode.js';
 import { isAgentCaller } from './routes/approvals.js';
-import { GATEWAY_CALLER_HEADER } from './epic-plan-approval.js';
+import { GATEWAY_CALLER_HEADER, GATEWAY_CALLER_SESSION_HEADER } from './epic-plan-approval.js';
 import {
   RemoteHubBridgeError,
   remoteHubCredentialSuperseded,
@@ -1145,12 +1145,7 @@ function setsAcceptanceCaseApproval(req: Request, pathname: string): boolean {
   return body?.acceptanceCases !== undefined || body?.acceptanceCasesApproval !== undefined;
 }
 
-/**
- * The session the Hub records as the writer of an agent's acceptance case
- * list, or null. A caller can name any id, so its spawn key's session wins,
- * and only a session this computer runs for the target's Hub is sent. The Hub
- * then checks that the signed-in user owns it.
- */
+/** The session the Hub records as the writer of an agent's acceptance case list, or null. */
 function acceptanceCaseWriter(
   deps: HubGatewayDeps,
   req: Request,
@@ -1160,6 +1155,20 @@ function acceptanceCaseWriter(
   if (req.method !== 'PUT' || !ACCEPTANCE_CASES_RE.test(pathname) || !isAgentCaller(req)) {
     return null;
   }
+  return agentRunnerSession(deps, req, target);
+}
+
+/**
+ * The session of the target's Hub an agent's call comes from, or null. A caller
+ * can name any id, so its spawn key's session wins, and only a session this
+ * computer runs for that Hub is sent. The Hub then checks that the signed-in
+ * user owns it.
+ */
+function agentRunnerSession(
+  deps: HubGatewayDeps,
+  req: Request,
+  target: GatewayTarget,
+): string | null {
   const own = (req as AuthenticatedRequest).authSpawnSessionId?.trim() || agentCallerSessionId(req);
   if (!own || !deps.isRunnerSession?.(own)) return null;
   const projectId = deps.sessionProjectId?.(own);
@@ -2520,6 +2529,8 @@ export function createHubGatewayMiddleware(
     if (namedSession) headers.set('x-agent-hub-session-id', namedSession);
     // The key sent along is the person's either way, so say who asks.
     headers.set(GATEWAY_CALLER_HEADER, agentCaller ? 'agent' : 'person');
+    const agentSession = agentCaller ? agentRunnerSession(deps, req, target) : null;
+    if (agentSession) headers.set(GATEWAY_CALLER_SESSION_HEADER, agentSession);
     const method = req.method.toUpperCase();
     const opaque = isFileRoute(method, route.path);
     const init: RequestInit & { duplex?: 'half' } = { method, headers };

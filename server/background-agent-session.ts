@@ -251,6 +251,8 @@ export function dispatchBackgroundAgentSession(
      * `senderUserId` typing on that machine (they pressed Session forward there).
      */
     desktopRunner?: { machineId: string; machineName: string; senderUserId: string };
+    /** A person submitted the prompt. Leave unset for a schedule or an agent. */
+    sentByPerson?: boolean;
   } = {},
 ): BackgroundSessionDispatchResult {
   const deps = hook;
@@ -354,6 +356,7 @@ export function dispatchBackgroundAgentSession(
       agentId: agent.id,
       sessionId,
       content: cfg.prompt,
+      ...(opts.sentByPerson ? { _sentByPerson: true } : {}),
       ...(opts.userMessageId ? { _userMessageId: opts.userMessageId } : {}),
       ...(opts.desktopRunner
         ? {

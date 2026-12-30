@@ -44,6 +44,7 @@ import { hubRelaySessionEvent, recordHubRelayFromCallingSession } from '../hub-r
 import { getLinkTransfer } from '../project-link-transfer.js';
 import { checkForwardCaller, forwardTargetRefusal } from '../session-forward-check.js';
 import { isPersonStart } from '../epic-plan-approval.js';
+import { promptSender } from '../message-person.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
 import { getEpicWorkerStarter, resolveEpicForwardTarget } from '../epic-worker-dispatch.js';
 import {
@@ -313,6 +314,7 @@ export default function createSessionDispatchRoutes(
       callingSession,
       // Only a person may start a session on their machine; an agent's key is not one.
       callerUserId: desktopCallerUserId(req),
+      sentByPerson: promptSender(req, project)._sentByPerson,
     });
     res.status(outcome.status).json(outcome.body);
   });
@@ -485,6 +487,8 @@ export function dispatchProjectSession(
     callingSession: SessionRow | undefined;
     /** The signed-in person making the request; needed to run on their machine. */
     callerUserId?: string | null;
+    /** The person calling submitted the prompt themselves. */
+    sentByPerson?: boolean;
   },
 ): SessionDispatchOutcome {
   const { project, body, ownerUserId, callingSession } = args;
@@ -679,6 +683,7 @@ export function dispatchProjectSession(
       },
       {
         sessionName: name,
+        ...(args.sentByPerson ? { sentByPerson: true } : {}),
         ...(spawnedFromSessionId ? { spawnedFromSessionId } : {}),
         ...(desktopRunner
           ? { desktopRunner: { ...desktopRunner, senderUserId: ownerUserId } }

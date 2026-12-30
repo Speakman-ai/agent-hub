@@ -3537,15 +3537,35 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     );
     CREATE INDEX IF NOT EXISTS idx_epic_manager_offers_epic ON epic_manager_offers(epic_id);
   `);
-  // Epics whose plan a person approved by starting them; written only on
-  // projects created with the self-running option (epic-plan-approval.ts).
-  db.exec(`
+  // Who started an epic: the person whose start approved its plan, the agent
+  // that started it, or both. Written only on projects created with the
+  // self-running option (epic-plan-approval.ts).
+  const epicStartsTable = `
     CREATE TABLE IF NOT EXISTS epic_plan_approvals (
       epic_id TEXT PRIMARY KEY REFERENCES kanban_epics(id) ON DELETE CASCADE,
-      approved_by TEXT NOT NULL,
-      approved_at TEXT NOT NULL DEFAULT (datetime('now'))
+      approved_by TEXT,
+      approved_at TEXT,
+      agent_started INTEGER NOT NULL DEFAULT 0,
+      agent_id TEXT,
+      agent_session_id TEXT
     );
-  `);
+  `;
+  db.exec(epicStartsTable);
+  const epicStartColumns = db.prepare('PRAGMA table_info(epic_plan_approvals)').all() as Array<{
+    name: string;
+  }>;
+  if (!epicStartColumns.some((c) => c.name === 'agent_started')) {
+    // `approved_by` was NOT NULL, which SQLite cannot drop in place.
+    db.transaction(() => {
+      db.exec('ALTER TABLE epic_plan_approvals RENAME TO epic_plan_approvals_old');
+      db.exec(epicStartsTable);
+      db.exec(`
+        INSERT INTO epic_plan_approvals (epic_id, approved_by, approved_at)
+          SELECT epic_id, approved_by, approved_at FROM epic_plan_approvals_old;
+        DROP TABLE epic_plan_approvals_old;
+      `);
+    })();
+  }
   // The epic manager's outbox: events, ready cards, and the kickoff brief
   // waiting to wake the manager. A row is deleted only once its wake was
   // delivered, so a failed send or a restart loses nothing.

@@ -13,6 +13,8 @@ import createChatHandler, { type ChatHandlerDeps } from '../chat.js';
 import config from '../config.js';
 import { getDb, getStmts } from '../db.js';
 import { getEpicManager } from '../epic-manager.js';
+import { pendingEpicStartApproval } from '../epic-plan-approval.js';
+import { lastMessageFromPerson } from '../message-person.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { findProject } from '../project-model.js';
@@ -167,6 +169,13 @@ const started = (chat: Chat) =>
   );
 const approved = (chat: Chat) =>
   !!getDb().prepare('SELECT 1 FROM epic_plan_approvals WHERE epic_id = ?').get(chat.epicId);
+/** The epic started, or a person was asked to allow it. */
+const judged = (chat: Chat, starts: boolean) =>
+  starts
+    ? started(chat)
+    : vi.waitFor(() => expect(pendingEpicStartApproval(chat.epicId)).not.toBeNull(), {
+        timeout: 5000,
+      });
 const queued = (chat: Chat) =>
   getStmts().getNextQueuedMessage.get(chat.sessionId) as DrainedQueueRow | undefined;
 
@@ -204,7 +213,7 @@ describe.each(SENDERS)('"Start the epic" from %s', (_name, credentials, extra, c
   it(`${counts ? 'approves' : 'does not approve'} the plan when it runs at once`, async () => {
     const chat = await planningChat();
     answer(await connect(credentials()), chat, extra);
-    await started(chat);
+    await judged(chat, counts);
     expect(approved(chat)).toBe(counts);
   });
 
@@ -219,7 +228,7 @@ describe.each(SENDERS)('"Start the epic" from %s', (_name, credentials, extra, c
     });
     busy.clear();
     await handleChat(null, drainedQueueChatMessage(row) as unknown as ChatMessage);
-    await started(chat);
+    await judged(chat, counts);
     expect(approved(chat)).toBe(counts);
   });
 });
@@ -246,4 +255,44 @@ it("an agent rewriting a person's queued message does not speak for them", async
   await vi.waitFor(() => expect(queued(chat)).toMatchObject({ sent_by_person: 1 }));
   await edit(agentKey, chat, ANSWER);
   expect(queued(chat)).toMatchObject({ sent_by_person: 0 });
+});
+
+describe('whose the last message of a chat is', () => {
+  const say = async (credentials: string | null, chat: Chat, content: string) => {
+    answer(await connect(credentials), chat, { content });
+    await vi.waitFor(() => expect(lastContent(chat)).toBe(content), { timeout: 5000 });
+  };
+  const lastContent = (chat: Chat) =>
+    (
+      getDb()
+        .prepare(
+          "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY rowid DESC",
+        )
+        .get(chat.sessionId) as { content: string } | undefined
+    )?.content;
+
+  it.each([
+    ['an epic manager wake', { _epicManagerWake: true }],
+    ['a poller run', { _sessionPollerRun: true }],
+    ['a background agent run', {}],
+  ])("is not a person's after %s", async (_name, flags) => {
+    const chat = await planningChat();
+    await say(null, chat, 'Hello');
+    expect(lastMessageFromPerson(chat.sessionId)).toBe(true);
+    busy.clear();
+    await handleChat(null, {
+      ...{ type: 'chat', agentId: chat.agentId, sessionId: chat.sessionId, content: 'Tick' },
+      ...flags,
+    } as unknown as ChatMessage);
+    expect(lastContent(chat)).toBe('Tick');
+    // A busy chat queues it; it counts once its turn starts.
+    getDb().prepare('DELETE FROM message_queue WHERE session_id = ?').run(chat.sessionId);
+    expect(lastMessageFromPerson(chat.sessionId)).toBe(false);
+  });
+
+  it("is not a person's after another agent writes", async () => {
+    const chat = await planningChat();
+    await say(agentKey, chat, 'From an agent');
+    expect(lastMessageFromPerson(chat.sessionId)).toBe(false);
+  });
 });

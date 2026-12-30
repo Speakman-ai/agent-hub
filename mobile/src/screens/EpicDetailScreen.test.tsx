@@ -85,6 +85,23 @@ describe('EpicDetailScreen — EpicSummary', () => {
     expect(without).not.toContain('Open manager');
   });
 
+  it('names who started the epic only when the server says', () => {
+    const render = (epic: object) =>
+      renderToStaticMarkup(
+        <EpicSummary
+          epic={{ id: 'e1', name: 'Mobile parity', ...epic }}
+          phases={[]}
+          tickets={[]}
+          columns={columns}
+          specItems={[]}
+        />,
+      );
+    expect(render({ started_by: { agent: { id: 'a', name: 'Dev' }, person: null } })).toContain(
+      'Started by Dev (agent)',
+    );
+    expect(render({})).not.toContain('Started by');
+  });
+
   it('offers Pause (Planning) only while orchestrating', () => {
     const base = {
       id: 'e1',

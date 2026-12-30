@@ -3656,6 +3656,38 @@ components:
             - planning
             - orchestrating
           description: "Manager session state. `none`: no live manager session, so no cards are offered. `planning`: a live manager while neither the epic nor a phase is running. `orchestrating`: a live manager and the epic or one of its phases running. The server never creates a manager. Only on the board's epic list."
+        started_by:
+          type: object
+          properties:
+            agent:
+              type: object
+              nullable: true
+              properties:
+                id:
+                  type: string
+                  nullable: true
+                name:
+                  type: string
+                  nullable: true
+              required:
+                - id
+                - name
+            person:
+              type: object
+              nullable: true
+              properties:
+                id:
+                  type: string
+                name:
+                  type: string
+                  nullable: true
+              required:
+                - id
+                - name
+          required:
+            - agent
+            - person
+          description: "Who started the epic: `agent` when an agent started it or asked to, `person` when a person started it or approved its plan. Only on the board's epic list, and only on a project created with the self-running option."
         manager_waiting_for_machine:
           type: string
           nullable: true
@@ -31566,8 +31598,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
+        "403":
+          description: An agent made the call with no person behind its turn, on a project whose self-running option is turned off (`person_required`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
         "409":
-          description: "The calling session is in Chat mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic."
+          description: "The calling session is in Chat mode and the body lacks `confirmedByUser: true`. Ask the user before creating an epic. Or, for an agent on a project created with the self-running option, automatic work is held (`code` names why, such as `project_paused`)."
           content:
             application/json:
               schema:
@@ -31680,8 +31718,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
+        "403":
+          description: An agent made the call with no person behind its turn, on a project whose self-running option is turned off (`person_required`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
         "404":
           description: Feature not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "409":
+          description: "For an agent with no person behind its turn, on a project created with the self-running option: an epic an agent started is still running (`agent_epic_already_running`), or automatic work is held (`code` names why, such as `project_paused`). On a supervised project also: no person has approved the plan (`plan_approval_required`); start the epic from its Epic mode session to ask for the approval."
           content:
             application/json:
               schema:
@@ -32205,6 +32255,30 @@ paths:
                 required:
                   - session
                   - planning
+        "202":
+          description: An agent asked to start an epic whose plan nobody approved, on a supervised project. A Start epic approval waits for the person the project runs as, and the epic starts when they allow it. Asking again returns the same approval.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - waiting_for_approval
+                  message:
+                    type: string
+                  code:
+                    type: string
+                    enum:
+                      - plan_approval_required
+                  approvalId:
+                    type: string
+                required:
+                  - status
+                  - message
+                  - code
+                  - approvalId
         "400":
           description: The session cannot plan or start this epic.
           content:
@@ -32217,6 +32291,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
+        "403":
+          description: An agent made the call with no person behind its turn, on a project whose self-running option is turned off (`person_required`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
         "404":
           description: Epic or session not found, or the caller does not own the session.
           content:
@@ -32224,7 +32304,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
         "409":
-          description: Another session already manages the epic.
+          description: "Another session already manages the epic. For an agent with no person behind its turn, on a project created with the self-running option: an epic an agent started is still running (`agent_epic_already_running`), or automatic work is held (`code` names why, such as `project_paused`)."
           content:
             application/json:
               schema:
@@ -32265,6 +32345,30 @@ paths:
                 required:
                   - session
                   - planning
+        "202":
+          description: An agent asked to start an epic whose plan nobody approved, on a supervised project. A Start epic approval waits for the person the project runs as, and the epic starts when they allow it. Asking again returns the same approval.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - waiting_for_approval
+                  message:
+                    type: string
+                  code:
+                    type: string
+                    enum:
+                      - plan_approval_required
+                  approvalId:
+                    type: string
+                required:
+                  - status
+                  - message
+                  - code
+                  - approvalId
         "400":
           description: The session has no linked epic or cannot start it.
           content:
@@ -32277,6 +32381,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
+        "403":
+          description: An agent made the call with no person behind its turn, on a project whose self-running option is turned off (`person_required`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
         "404":
           description: Session or epic not found, or the caller does not own the session.
           content:
@@ -32284,7 +32394,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/BoardErrorResponse"
         "409":
-          description: Another session already manages the epic.
+          description: "Another session already manages the epic. For an agent with no person behind its turn, on a project created with the self-running option: an epic an agent started is still running (`agent_epic_already_running`), or automatic work is held (`code` names why, such as `project_paused`)."
           content:
             application/json:
               schema:
@@ -32756,6 +32866,18 @@ paths:
                 $ref: "#/components/schemas/KanbanPhase"
         "400":
           description: Phase could not be started, including when an earlier phase is incomplete.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "403":
+          description: An agent made the call with no person behind its turn, on a project whose self-running option is turned off (`person_required`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoardErrorResponse"
+        "409":
+          description: "For an agent with no person behind its turn, on a project created with the self-running option: an epic an agent started is still running (`agent_epic_already_running`), or automatic work is held (`code` names why, such as `project_paused`). On a supervised project also: no person has approved the plan (`plan_approval_required`); start the epic from its Epic mode session to ask for the approval."
           content:
             application/json:
               schema:

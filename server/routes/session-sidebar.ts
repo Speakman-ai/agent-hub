@@ -4,6 +4,7 @@ import type { RouteDeps, SessionRow } from '../types.js';
 import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from '../session-mode.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { userOwnsSession } from '../session-ownership.js';
+import { promptSender } from '../message-person.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import {
   SidebarError,
@@ -202,6 +203,7 @@ export default function createSessionSidebarRoutes(deps: RouteDeps): Router {
           agentId: parent.agent_id,
           sessionId: session.id,
           content,
+          ...promptSender(req, found.project),
         }).catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
           console.error(`[sidebar] first turn failed for ${session.id}: ${message}`);

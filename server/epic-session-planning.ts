@@ -18,7 +18,16 @@ import { getSessionOwner } from './session-ownership.js';
 import { automaticWorkOwner } from './project-autonomy.js';
 import { getDb } from './db.js';
 import { getEpicManager } from './epic-manager.js';
-import { clearEpicPlanApproval } from './epic-plan-approval.js';
+import {
+  agentEpicDecision,
+  requestEpicStartApproval,
+  type AgentEpicStartRefusal,
+} from './agent-epic-start.js';
+import {
+  clearEpicPlanApproval,
+  epicPlanApproved,
+  type AgentEpicStarter,
+} from './epic-plan-approval.js';
 import { pauseEpicDispatch } from './epic-session-close.js';
 import { enrichSessionForClient, type SessionWireRow } from './session-checkpoint-rewind.js';
 import { holdSpendOutsideEpic } from './spend-ledger.js';
@@ -46,6 +55,10 @@ export interface EpicSessionPlanningInput {
   ownerUserId: string;
   /** A person asked for this, not an agent acting as `ownerUserId`. */
   startedByPerson?: boolean;
+  /** The agent's session the call came from, when an agent asked. */
+  agentSessionId?: string | null;
+  /** The agent whose request to start the epic a person allowed. */
+  allowedAgent?: AgentEpicStarter | null;
 }
 
 export type EpicSessionPlanningResult =
@@ -55,13 +68,10 @@ export type EpicSessionPlanningResult =
       planning: boolean;
       phaseId?: string;
     }
-  | { ok: false; status: 400 | 404 | 409; error: string; code?: string };
+  | { ok: false; status: 400 | 404 | 409; error: string; code?: string }
+  | AgentEpicStartRefusal;
 
-function fail(
-  status: 400 | 404 | 409,
-  error: string,
-  code?: string,
-): Extract<EpicSessionPlanningResult, { ok: false }> {
+function fail(status: 400 | 404 | 409, error: string, code?: string): EpicSessionPlanningResult {
   return { ok: false, status, error, ...(code ? { code } : {}) };
 }
 
@@ -165,6 +175,54 @@ export async function setEpicSessionPlanning(
   const phase = phases[0];
   if (!phase) return fail(400, 'Add a phase before starting the epic');
 
+  // An agent's start on a project created with the self-running option.
+  const byAgent = !!project.autonomy && !input.startedByPerson;
+  let askForApproval = false;
+  const agentId = byAgent
+    ? ((input.agentSessionId
+        ? (stmts.getSession.get(input.agentSessionId) as SessionRow | undefined)?.agent_id
+        : null) ?? session.agent_id)
+    : null;
+  const startedByAgent = byAgent
+    ? { agentId, sessionId: input.agentSessionId ?? session.id }
+    : (input.allowedAgent ?? null);
+  const requestApproval = () =>
+    requestEpicStartApproval(
+      { stmts, broadcast },
+      {
+        project,
+        epic,
+        session,
+        agent: startedByAgent!,
+        fallbackOwnerUserId: ownerUserId,
+        start: (approverUserId) =>
+          setEpicSessionPlanning(deps, {
+            projectId,
+            epicId,
+            sessionId,
+            planning: false,
+            ownerUserId: approverUserId,
+            startedByPerson: true,
+            allowedAgent: startedByAgent,
+          }),
+      },
+    );
+  if (byAgent) {
+    const decision = agentEpicDecision(stmts, project, {
+      action: 'start',
+      sessionId: input.agentSessionId ?? null,
+      epic,
+    });
+    if (decision.outcome === 'refused') return decision.refusal;
+    if (decision.outcome === 'needs_approval') return requestApproval();
+    // A person's chat may start it, but its cards wait for the plan's approval.
+    askForApproval =
+      project.autonomy?.enabled === true &&
+      project.autonomy.level === 'supervised' &&
+      !epicPlanApproved(epic.id);
+  }
+  const operatorUserId = (byAgent ? automaticWorkOwner(project) : null) ?? ownerUserId;
+
   // Everything this start may write, so a refused start leaves the session,
   // the phase and the epic exactly as they were.
   const releaseSpend = holdSpendOutsideEpic(getDb(), session.id);
@@ -190,7 +248,7 @@ export async function setEpicSessionPlanning(
 
   stmts.updateSessionLinkedEpic.run(epic.id, session.id);
   if (!phase.autonomous) {
-    stmts.setPhaseAutonomousEnabledBy.run(ownerUserId, phase.id);
+    stmts.setPhaseAutonomousEnabledBy.run(operatorUserId, phase.id);
     stmts.updateKanbanPhase.run(
       phase.name,
       phase.description,
@@ -203,9 +261,10 @@ export async function setEpicSessionPlanning(
     );
   }
   try {
-    await startAutonomousPhase(projectId, phase.id, ownerUserId, {
+    await startAutonomousPhase(projectId, phase.id, operatorUserId, {
       managerSessionId: session.id,
       startedByPerson: input.startedByPerson,
+      startedByAgent,
     });
   } catch (err: unknown) {
     restore();
@@ -221,12 +280,31 @@ export async function setEpicSessionPlanning(
   const enriched = enrichSessionForClient(updated, stmts);
   // Every open client flips its Planning toggle, whichever surface started it.
   broadcast({ type: 'session-updated', session: enriched });
+  if (askForApproval) requestApproval();
   return {
     ok: true,
     session: enriched,
     planning: sessionEpicPlanningOn(updated),
     phaseId: phase.id,
   };
+}
+
+/**
+ * Start an epic as an agent, from an Epic mode session linked to it, for
+ * server work no person asked for (planning runs, a launch). Follows the same
+ * rule as an agent's own start-epic call: a result that is not `ok` carries the
+ * refusal's `code`, or status 202 when the start waits for a person's approval.
+ */
+export function startEpicAsAgent(
+  deps: EpicSessionPlanningDeps,
+  input: Pick<EpicSessionPlanningInput, 'projectId' | 'epicId' | 'sessionId' | 'ownerUserId'>,
+): Promise<EpicSessionPlanningResult> {
+  return setEpicSessionPlanning(deps, {
+    ...input,
+    planning: false,
+    startedByPerson: false,
+    agentSessionId: input.sessionId,
+  });
 }
 
 /**
@@ -262,6 +340,8 @@ export async function startEpicFromAnswer(
     planning: false,
     ownerUserId,
     startedByPerson: input.startedByPerson,
+    // Its last message is this answer, which no person sent.
+    agentSessionId: session.id,
   });
   if (!result.ok) return { started: false, error: result.error };
   return { started: true };

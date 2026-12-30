@@ -98,7 +98,8 @@ import {
 import { scheduleHubJob } from './hub-jobs.js';
 import { mayChangeRecordedFolder } from './own-folders.js';
 import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
-import { recordEpicPlanApproval } from './epic-plan-approval.js';
+import { recordEpicStart, type AgentEpicStarter } from './epic-plan-approval.js';
+import { epicIsRunning } from './epic-worker-manager.js';
 
 /** Placement check for the skip comment; a lookup failure must not block dispatch. */
 function safePlacementHazard(
@@ -2871,6 +2872,8 @@ export async function startAutonomousPhase(
     managerSessionId?: string | null;
     /** A person pressed start, not an agent acting as `operatorUserId`. */
     startedByPerson?: boolean;
+    /** The agent that started it, or asked a person to allow the start. */
+    startedByAgent?: AgentEpicStarter | null;
   } = {},
 ): Promise<void> {
   const d = getDeps();
@@ -2914,7 +2917,11 @@ export async function startAutonomousPhase(
   // On a self-running project the manager's next wake moves it to the owner.
   if (!automaticWorkOwner(project)) handOverEpicManager(epic.id, operatorUserId);
   // Before the run is scheduled: its first tick asks for the approval.
-  if (opts.startedByPerson) recordEpicPlanApproval(project, epic.id, operatorUserId);
+  recordEpicStart(project, epic.id, {
+    approvedBy: opts.startedByPerson ? operatorUserId : null,
+    // Running another phase of a running epic does not change who started it.
+    agent: epicIsRunning(d.stmts, epic) ? undefined : (opts.startedByAgent ?? null),
+  });
 
   d.stmts.setPhaseAutonomousRunning.run(1, phaseId);
   const updated = d.stmts.getKanbanPhase.get(phaseId) as KanbanPhaseRow;

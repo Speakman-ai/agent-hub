@@ -35,6 +35,7 @@ import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import LinkedTodosPanel from '../components/LinkedTodosPanel';
 import { epicManagerWaitLabel } from '@shared/utils/desktopRunSession';
 import { epicRunTargetLabel, epicRunTargetWait } from '@shared/utils/epicRunTarget';
+import { epicStartedByLabel } from '@shared/utils/epicStartedBy';
 import EpicRunTargetPicker from '../components/EpicRunTargetPicker';
 import EpicTargetBranchPicker from '../components/EpicTargetBranchPicker';
 
@@ -112,6 +113,11 @@ export function EpicSummary({
         >
           <Text style={styles.secondaryBtnText}>Open manager</Text>
         </TouchableOpacity>
+      ) : null}
+      {epicStartedByLabel(epic) ? (
+        <Text style={styles.runsOn} testID="epic-started-by">
+          {epicStartedByLabel(epic)}
+        </Text>
       ) : null}
       {epicManagerWaitLabel(epic) ? (
         <Text style={styles.managerWait} testID="epic-manager-waiting">

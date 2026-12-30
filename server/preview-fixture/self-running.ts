@@ -2,9 +2,11 @@
  * Projects created with the self-running option, which no page offers yet:
  *
  *   - one paused for good, and one where the option is off and a pause was kept;
- *   - a supervised one, with an epic an agent started and one nobody started;
+ *   - a supervised one, with two epics an agent asked to start, which wait for the
+ *     Owner (one to allow, one to deny), and one nobody started;
  *   - a running one, whose epic finished while its manager was busy and the
- *     project was then paused and resumed (`finishEpicWhilePaused`).
+ *     project was then paused and resumed (`finishEpicWhilePaused`), and with an
+ *     epic an agent started that keeps running.
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
@@ -36,9 +38,15 @@ const PAUSED_EPICS: SeedEpic[] = [
 
 const SUPERVISED_EPICS: SeedEpic[] = [
   {
-    name: 'Started by an agent',
+    name: 'Agent asked to start',
     phase: 'Build',
     ticket: 'Show the opening hours on the start page',
+    then: 'agent-starts',
+  },
+  {
+    name: 'Agent asked to start, to deny',
+    phase: 'Build',
+    ticket: 'Show the phone number on the start page',
     then: 'agent-starts',
   },
   { name: 'Waiting for approval', phase: 'Build', ticket: 'Add a contact form' },
@@ -53,6 +61,14 @@ const ACTIVE_EPICS: SeedEpic[] = [
     // Not To Do: the manager would be offered it.
     column: 'In Progress',
     then: 'finishes-while-paused',
+  },
+  // Its ticket stays In Progress, so the epic never completes.
+  {
+    name: 'Started by an agent',
+    phase: 'Build',
+    ticket: 'Show the opening hours in the footer',
+    column: 'In Progress',
+    then: 'agent-starts',
   },
 ];
 
@@ -127,7 +143,7 @@ export async function seedSelfRunningProjects(opts: {
     headers?: Record<string, string>,
   ): Promise<T> {
     const res = await opts.request(method, url, json === undefined ? undefined : { json }, headers);
-    if (res.status !== 200 && res.status !== 201) {
+    if (res.status < 200 || res.status > 202) {
       throw new Error(
         `Preview fixture: ${method} ${url} failed with ${res.status}: ${JSON.stringify(res.body)}`,
       );
@@ -227,9 +243,13 @@ export async function seedSelfRunningProjects(opts: {
         priority: 'medium',
       });
       if (epic.then === 'agent-starts') {
-        await send('PUT', `${base}/board/phases/${phaseId}`, { autonomous: 1 });
-        await send('POST', `${base}/board/phases/${phaseId}/run`, undefined, {
-          [AGENT_HUB_SESSION_ID_HEADER]: 'preview-fixture-agent',
+        const { sessionId } = await send<{ sessionId: string }>(
+          'POST',
+          `${base}/board/epics/${epicId}/scope`,
+          {},
+        );
+        await send('POST', `/api/sessions/${sessionId}/start-epic`, undefined, {
+          [AGENT_HUB_SESSION_ID_HEADER]: sessionId,
         });
       }
       if (epic.then === 'finishes-while-paused') {

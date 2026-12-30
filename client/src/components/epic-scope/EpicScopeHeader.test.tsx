@@ -121,3 +121,18 @@ describe('EpicScopeHeader machine target', () => {
     );
   });
 });
+
+describe('EpicScopeHeader starter', () => {
+  const show = (over: object) =>
+    render(<EpicScopeHeader epic={{ ...epic, ...over }} phases={[]} tickets={[]} columns={[]} />);
+
+  it('names the agent that started the epic', () => {
+    show({ started_by: { agent: { id: 'a', name: 'Dev' }, person: null } });
+    expect(screen.getByTestId('epic-started-by').textContent).toBe('Started by Dev (agent)');
+  });
+
+  it('shows nothing when the server names nobody', () => {
+    show({});
+    expect(screen.queryByTestId('epic-started-by')).toBeNull();
+  });
+});

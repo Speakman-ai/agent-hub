@@ -73,6 +73,8 @@ async function throughGateway(
   rest: string,
   headers: Record<string, string>,
   body: object,
+  /** A Hub session this computer runs, and the whole path of a call about it. */
+  runner?: { sessionId: string; path?: string },
 ): Promise<{ path: string; headers: Record<string, string>; body: unknown }> {
   const project = {
     id: 'local',
@@ -86,8 +88,10 @@ async function throughGateway(
     createHubGatewayMiddleware({
       findProject: (id) => (id === 'local' ? project : null),
       getProjects: () => [project],
-      hasLocalSession: () => false,
+      hasLocalSession: (id) => id === runner?.sessionId,
       hasLocalMessage: () => false,
+      isRunnerSession: (id) => id === runner?.sessionId,
+      sessionProjectId: (id) => (id === runner?.sessionId ? 'local' : null),
     }),
   );
   const fetched = vi.fn(async (_url: string, _init: RequestInit) => new Response('{}'));
@@ -95,7 +99,10 @@ async function throughGateway(
   vi.stubEnv('AGENT_HUB_MODE', 'local');
   setHubGatewayDb(getDb());
   try {
-    await supertest(app)[method](`/api/projects/local/board${rest}`).set(headers).send(body);
+    await supertest(app)
+      [method](runner?.path ?? `/api/projects/local/board${rest}`)
+      .set(headers)
+      .send(body);
   } finally {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -132,15 +139,17 @@ async function supervisedEpic(autonomy: object | null = { level: 'supervised' })
 const approved = (epicId: string) =>
   !!getDb().prepare('SELECT 1 FROM epic_plan_approvals WHERE epic_id = ?').get(epicId);
 
-describe.each<[string, Method, (e: Record<string, string>) => [string, object]]>([
-  ['Run phase', 'post', (e) => [`/phases/${e.phaseId}/run`, {}]],
-  ['turning the epic on', 'put', (e) => [`/epics/${e.epicId}`, { autonomous: 1 }]],
+/** The last value is what an agent's start answers: refused, or a person is asked. */
+describe.each<[string, Method, (e: Record<string, string>) => [string, object], number]>([
+  ['Run phase', 'post', (e) => [`/phases/${e.phaseId}/run`, {}], 409],
+  ['turning the epic on', 'put', (e) => [`/epics/${e.epicId}`, { autonomous: 1 }], 409],
   [
     'turning planning off',
     'post',
     (e) => [`/epics/${e.epicId}/session-planning`, { sessionId: e.sessionId, planning: false }],
+    202,
   ],
-])('%s through the desktop app', (_name, method, start) => {
+])('%s through the desktop app', (_name, method, start, asksFirst) => {
   it.each([
     ['the window approves the plan', WINDOW, true],
     ['an agent does not', AGENT, false],
@@ -151,7 +160,7 @@ describe.each<[string, Method, (e: Record<string, string>) => [string, object]]>
     await hub[method](sent.path)
       .set(sent.headers)
       .send(sent.body as object)
-      .expect(200);
+      .expect(expected ? 200 : asksFirst);
     expect(approved(epic.epicId!)).toBe(expected);
   });
 
@@ -167,7 +176,7 @@ describe.each<[string, Method, (e: Record<string, string>) => [string, object]]>
     await hub[method](path)
       .set(headers)
       .send(sentBody as object)
-      .expect(200);
+      .expect(asksFirst);
     expect(approved(epic.epicId!)).toBe(false);
   });
 });
@@ -258,5 +267,83 @@ describe('starting one epic card through the desktop app', () => {
     const asked = await askedOf(epic, AGENT);
     expect(asked).toMatchObject({ startedByPerson: true, ownerUserId: userId });
     expect(asked).toEqual(await askedOf(epic, WINDOW));
+  });
+});
+
+describe('an agent the desktop app runs for a Hub session', () => {
+  type Epic = Record<string, string>;
+  /** `[method, board path, body, whole path]` of each call that creates or starts an epic. */
+  const CALLS: Array<[string, (e: Epic) => [Method, string, object, string?]]> = [
+    ['creating an epic', () => ['post', '/epics', { name: 'Next' }]],
+    ['start-epic', (e) => ['post', '', {}, `/api/sessions/${e.sessionId}/start-epic`]],
+    [
+      'turning planning off',
+      (e) => [
+        'post',
+        `/epics/${e.epicId}/session-planning`,
+        { sessionId: e.sessionId, planning: false },
+      ],
+    ],
+    ['Run phase', (e) => ['post', `/phases/${e.phaseId}/run`, {}]],
+    ['turning the epic on', (e) => ['put', `/epics/${e.epicId}`, { autonomous: 1 }]],
+  ];
+
+  async function call(epic: Epic, pick: (typeof CALLS)[number][1], callerSessionId: string) {
+    const [method, rest, body, path] = pick(epic);
+    const sent = await throughGateway(
+      epic.projectId!,
+      method,
+      rest,
+      { ...AGENT, 'x-agent-hub-session-id': callerSessionId },
+      body,
+      { sessionId: callerSessionId, path },
+    );
+    return hub[method](sent.path)
+      .set(sent.headers)
+      .send(sent.body as object);
+  }
+
+  /** The option is off, so only a person behind the turn lets the call through. */
+  async function optionOff(lastMessageBy: 'person' | 'schedule') {
+    const epic = await supervisedEpic();
+    findProject(epic.projectId!)!.autonomy!.enabled = false;
+    getDb()
+      .prepare(
+        `INSERT INTO messages (id, session_id, role, content, metadata) VALUES (?, ?, 'user', 'Go', ?)`,
+      )
+      .run(
+        `m-${epic.sessionId}`,
+        epic.sessionId,
+        lastMessageBy === 'person' ? '{"sentByPerson":true}' : null,
+      );
+    // The machine runs it: its agent's calls keep the session.
+    setDesktopRunnerSystemPrompt(epic.sessionId!, 'prompt');
+    return epic;
+  }
+
+  it.each(CALLS)('%s counts the person chatting in its session', async (_name, pick) => {
+    const epic = await optionOff('person');
+    expect((await call(epic, pick, epic.sessionId!)).status).toBe(200);
+  });
+
+  it.each(CALLS)('%s is refused with no person behind the turn', async (_name, pick) => {
+    const epic = await optionOff('schedule');
+    const res = await call(epic, pick, epic.sessionId!);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('person_required');
+  });
+
+  it('does not take the person of another session named in the body for its own', async () => {
+    const epic = await optionOff('person');
+    const other = (
+      await hub
+        .post(`/api/projects/${epic.projectId}/board/epics/${epic.epicId}/scope`)
+        .set('x-api-key', key)
+        .send({})
+        .expect(200)
+    ).body.sessionId as string;
+    setDesktopRunnerSystemPrompt(other, 'prompt');
+    const create = () => ['post', '/epics', { name: 'Next', sessionId: epic.sessionId }] as never;
+    expect((await call(epic, create, other)).status).toBe(403);
   });
 });
