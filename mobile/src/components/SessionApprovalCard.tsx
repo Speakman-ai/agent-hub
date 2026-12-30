@@ -42,7 +42,7 @@ export default function SessionApprovalCard({
               <Text style={styles.source} testID="session-approval-source">
                 {approvalSourceLabel(a)}
               </Text>
-              {onOpenSession ? (
+              {onOpenSession && a.sessionId ? (
                 <TouchableOpacity
                   onPress={() => onOpenSession(a.agentId, a.sessionId)}
                   accessibilityRole="link"

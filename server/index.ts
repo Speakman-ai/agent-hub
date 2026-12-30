@@ -348,7 +348,11 @@ import createProjectRulesRoutes from './routes/project-rules.js';
 import createDeploymentRoutes from './routes/deployments.js';
 import { recoverInFlightDeployments } from './deploy/deploy-orchestrator.js';
 import { prepareDeploymentCheckout } from './deploy/deployment-checkout.js';
-import { maybeRunDeployTriggers } from './deploy/deploy-trigger-hook.js';
+import {
+  buildDeployOrchestratorDeps,
+  maybeRunDeployTriggers,
+} from './deploy/deploy-trigger-hook.js';
+import { initDeployPersonApproval } from './deploy/deploy-person-approval.js';
 import { initDeploySchedules } from './deploy/deploy-schedule-ticker.js';
 import { initReleaseGates, requestReleaseGateSweep } from './deploy/release-gate-ticker.js';
 import { initDailySummarySchedules } from './daily-summary-schedule.js';
@@ -420,6 +424,8 @@ import createMeBrowserProfilesRoutes from './routes/me-browser-profiles.js';
 import createUserRulesRoutes from './routes/user-rules.js';
 import createApprovalsRoutes from './routes/approvals.js';
 import { clearSessionApprovalGrants } from './approval-requests.js';
+import { ALWAYS_ASK_SWEEP_MS, initAlwaysAsk, sweepWaitingApprovals } from './always-ask.js';
+import { initAlwaysAskAgent, withdrawSessionRequests } from './always-ask-agent.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
 import createDesktopSetupRoutes from './routes/desktop-setup.js';
 import { runOneShotPrompt } from './one-shot-spawn.js';
@@ -1276,6 +1282,7 @@ function broadcast(data: Record<string, unknown>): void {
   // An archived or deleted session's Allow for this session answers end with it.
   if (data.type === 'session_deleted' && typeof data.sessionId === 'string') {
     clearSessionApprovalGrants(data.sessionId);
+    withdrawSessionRequests(data.sessionId);
   }
   // An archived or deleted session's Chrome tab group closes.
   try {
@@ -2359,6 +2366,18 @@ const qaReadinessWakeDeps: QaReadinessWakeDeps = {
     isAwaitingUserReply(stmts!.getMessages.all(sessionId) as MessageRow[]),
   dispatchChat: (msg) => handleChat!(null, msg),
 };
+
+// Work that waits for a person on a self-running project hears the answer here.
+initAlwaysAsk({ broadcast });
+initAlwaysAskAgent({ ...qaReadinessWakeDeps, findProject });
+initDeployPersonApproval(
+  buildDeployOrchestratorDeps({
+    broadcast,
+    config,
+    findProject,
+    prepareCheckout: prepareDeploymentCheckout,
+  }),
+);
 
 // Session pollers: user-confirmed recurring checks ("every 30 min check dev
 // for new tickets until 9am") that wake one session until their window ends.
@@ -4860,7 +4879,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {
             await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
-            await seedSelfRunningProjects({ request, dataDir: config.dataDir });
+            await seedSelfRunningProjects({ request, dataDir: config.dataDir, broadcast });
           }
           return seeded;
         }),
@@ -4969,6 +4988,16 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     } catch (err) {
       console.error('[bg-watch] Boot resume failed:', (err as Error).message);
     }
+
+    // Boot tells work about answers given just before the restart.
+    runHubJob('always-ask-approvals', () => {
+      const sweep = () =>
+        void sweepWaitingApprovals().catch((err) =>
+          console.error('[always-ask] sweep failed:', (err as Error).message),
+        );
+      sweep();
+      hubJobInterval('always-ask-approvals', sweep, ALWAYS_ASK_SWEEP_MS).unref?.();
+    });
 
     runHubJob('session-pollers', () => sessionPollerScheduler.start());
 

@@ -3,7 +3,9 @@ import { rm } from 'fs/promises';
 import { Router, type Request, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import type { AuthenticatedRequest } from '../auth.js';
+import { isPersonStart } from '../person-caller.js';
 import { requireRole, type Role } from '../roles.js';
+import { agentCallerSession } from '../agent-epic-start.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
 import { agentAcceptsAutonomousTickets } from '../agent-autonomy.js';
@@ -647,6 +649,17 @@ function approverUserId(req: AuthenticatedRequest): string {
 
 function approvalRole(req: AuthenticatedRequest): Role {
   return req.authRole ?? 'User';
+}
+
+/** `Dev in "Ship the start page"` for a call an agent makes from its session. */
+function describeCallingAgent(req: Request, project: Project): string | null {
+  const sessionId = agentCallerSession(req);
+  const session = sessionId
+    ? (getStmts().getSession.get(sessionId) as SessionRow | undefined)
+    : undefined;
+  if (!session) return null;
+  const agent = project.agents.find((a) => a.id === session.agent_id)?.name ?? 'An agent';
+  return session.name ? `${agent} in "${session.name}"` : agent;
 }
 
 function mapConfigError(err: DeployConfigError, res: Response): Response {
@@ -1697,6 +1710,8 @@ export default function createDeploymentRoutes(
           worktreePath: checkout.worktreePath,
           config,
           trigger: 'manual',
+          startedByPerson: isPersonStart(req),
+          startedByAgent: describeCallingAgent(req, project),
           triggeredBy: actorUserId(req as AuthenticatedRequest),
           sessionId:
             parsed.data.sessionId ?? (req as AuthenticatedRequest).authSpawnSessionId ?? null,
@@ -1955,6 +1970,7 @@ export default function createDeploymentRoutes(
             deploymentId: deployment.id,
             approverUserId: approverUserId(req as AuthenticatedRequest),
             approverRole: approvalRole(req as AuthenticatedRequest),
+            approvedBy: isPersonStart(req) ? 'person' : undefined,
             note: parsed.data.note ?? null,
             sessionId: (req as AuthenticatedRequest).authSpawnSessionId ?? null,
             deferRun: true,
@@ -2000,6 +2016,8 @@ export default function createDeploymentRoutes(
             worktreePath: checkout.worktreePath,
             config,
             trigger: 'rollback',
+            startedByPerson: isPersonStart(req),
+            startedByAgent: describeCallingAgent(req, project),
             triggeredBy: actorUserId(req as AuthenticatedRequest),
             sourceDeploymentId: source.id,
             sessionId:

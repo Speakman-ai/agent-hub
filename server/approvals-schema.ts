@@ -19,6 +19,12 @@
  * from that hook; a null key means the call cannot be remembered.
  * `consumed_at` is set when a server-side gate spends an Allow once answer
  * (see `session-level-approval.ts`).
+ *
+ * `ask_kind` is set on a request raised because the project's always-ask list
+ * names that kind of action (`always-ask.ts`). With `waiting_type` and
+ * `waiting_ref` as well, no turn is parked on it: they name the work that waits,
+ * the row outlives a restart, and `told_at` is set once that work has heard the
+ * answer. `org_id` is the organization whose database holds the work.
  */
 export const APPROVALS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS approval_requests (
@@ -86,6 +92,12 @@ export function migrateApprovalsSchema(db: {
   );
   for (const col of ['command_tool', 'command_key']) {
     if (!have.has(col)) db.exec(`ALTER TABLE approval_requests ADD COLUMN ${col} TEXT`);
+  }
+  for (const col of ['ask_kind', 'waiting_type', 'waiting_ref', 'org_id']) {
+    if (!have.has(col)) db.exec(`ALTER TABLE approval_requests ADD COLUMN ${col} TEXT`);
+  }
+  if (!have.has('told_at')) {
+    db.exec('ALTER TABLE approval_requests ADD COLUMN told_at INTEGER');
   }
   // Set when a server gate spends an Allow once answer, so it covers one action.
   if (!have.has('consumed_at')) {

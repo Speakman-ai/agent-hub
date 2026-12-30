@@ -49,6 +49,10 @@ export const ApprovalSchema = registerComponent(
         description:
           'Claude tool name (`Bash`, `Edit`, ...) when the request came from a project with Ask before commands on; null otherwise.',
       }),
+      alwaysAskKind: z.string().nullable().openapi({
+        description:
+          'Kind of action the project always asks a person about (`production_deploy`, `purchase`, ...); null for any other request. Such a request cannot be remembered, and `agentId` and `sessionId` are empty when no session raised it.',
+      }),
       status: ApprovalStatusSchema,
       resolution: ApprovalResolutionSchema.nullable(),
       ruleId: z
@@ -197,7 +201,7 @@ registerPath({
   tags: ['Approvals'],
   summary: 'Answer a pending approval',
   description:
-    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved. `allow_session` (offered when `sessionGrant` is set) allows this request and later ones in the same session that `sessionGrant` covers, until the session is archived or deleted or the Hub restarts; a require rule still asks.',
+    'Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved. `allow_session` (offered when `sessionGrant` is set) allows this request and later ones in the same session that `sessionGrant` covers, until the session is archived or deleted or the Hub restarts; a require rule still asks. A request with `alwaysAskKind` is never remembered, and takes an answer only from a signed-in person, not from a personal API key.',
   request: {
     params: ApprovalIdParams,
     body: {

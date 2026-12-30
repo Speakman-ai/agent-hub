@@ -611,6 +611,27 @@ describe('NotificationBell: approval rows', () => {
     expect(api.listMyApprovals).toHaveBeenCalledWith({ status: 'pending' });
   });
 
+  it('shows what will happen when the project always asks a person, and only then', async () => {
+    (api.listMyApprovals as any).mockResolvedValue({
+      approvals: [
+        {
+          id: 'ap1',
+          status: 'pending',
+          canRemember: false,
+          alwaysAskKind: 'production_deploy',
+          details: 'Allowing this deploys abc of Shop to production.',
+        },
+        { id: 'ap-old', status: 'pending', canRemember: false, details: 'Plain request' },
+      ],
+    });
+    setup();
+    fireEvent.click(screen.getByTestId('notification-bell'));
+    const details = await screen.findAllByTestId('notification-approval-details');
+    expect(details.map((d) => d.textContent)).toEqual([
+      'Allowing this deploys abc of Shop to production.',
+    ]);
+  });
+
   it('answers from the row, marks it read and removes the buttons', async () => {
     setup();
     fireEvent.click(screen.getByTestId('notification-bell'));

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defaultAlwaysAsk } from './always-ask-kinds.js';
 import {
   __resetAutomaticWorkLog,
   automaticWorkRefusal,
   autonomyForNewProject,
   patchedAutonomy,
+  patchMayLoosen,
   pausedAutonomy,
   registerAutomaticWorkCheck,
   resumedAutonomy,
@@ -85,8 +87,23 @@ describe('autonomy writes', () => {
     expect(autonomyForNewProject(undefined, 'u')).toBeNull();
     expect(autonomyForNewProject({ enabled: false, level: 'self_running' }, 'u')).toBeNull();
     expect(autonomyForNewProject({}, 'u')).toEqual(
-      autonomy({ level: 'supervised', ownerUserId: 'u' }),
+      autonomy({ level: 'supervised', ownerUserId: 'u', alwaysAsk: defaultAlwaysAsk() }),
     );
+  });
+
+  it('counts every change not known to tighten as one that may loosen', () => {
+    for (const patch of [{}, { enabled: true }, { level: 'supervised' as const }]) {
+      expect(patchMayLoosen(patch)).toBe(false);
+    }
+    for (const patch of [
+      { enabled: false },
+      { level: 'self_running' as const },
+      { alwaysAsk: [] },
+      // A field a later limit adds.
+      { someCap: null } as object,
+    ]) {
+      expect(patchMayLoosen(patch)).toBe(true);
+    }
   });
 
   it('keeps a pause across off and on, and the first pause time across a second pause', () => {

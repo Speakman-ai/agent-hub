@@ -107,7 +107,7 @@ export default function SessionApprovalBanner({
                 {elsewhere && (
                   <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-amber-200/80">
                     <span data-testid="session-approval-source">{approvalSourceLabel(a)}</span>
-                    {onOpenSession && (
+                    {onOpenSession && a.sessionId && (
                       <button
                         type="button"
                         onClick={() => onOpenSession(a.agentId, a.sessionId)}

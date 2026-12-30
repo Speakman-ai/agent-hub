@@ -1,13 +1,15 @@
 /**
- * Read a self-running project's option and limits, and pause and resume its
- * automatic work.
+ * Read a self-running project's option, its limits and which actions always
+ * wait for a person, and pause and resume its automatic work.
  *
  *   GET  /api/projects/:projectId/autonomy
+ *   GET  /api/projects/:projectId/autonomy/always-ask
  *   POST /api/projects/:projectId/autonomy/pause
  *   POST /api/projects/:projectId/autonomy/resume
  *
- * Turning the option off and on and changing its level and caps go through the
- * project PATCH, which uses {@link autonomyWriteRefusal} too.
+ * Turning the option off and on, changing its level and caps and editing that
+ * list go through the project PATCH, which uses {@link autonomyWriteRefusal} and
+ * {@link autonomyLooseningRefusal}.
  */
 import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -15,8 +17,15 @@ import { hasAtLeastRole } from '../roles.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
 import { getEpicManager } from '../epic-manager.js';
-import { GATEWAY_CALLER_HEADER } from '../epic-plan-approval.js';
-import { AutonomyPauseSchema, pausedAutonomy, resumedAutonomy } from '../project-autonomy.js';
+import { describeAlwaysAsk } from '../always-ask-kinds.js';
+import { GATEWAY_CALLER_HEADER, isAgentCaller, isPersonStart } from '../person-caller.js';
+import {
+  AutonomyPauseSchema,
+  patchMayLoosen,
+  pausedAutonomy,
+  resumedAutonomy,
+  type AutonomyPatchSchema,
+} from '../project-autonomy.js';
 import { modelSpendLimits } from '../project-spend-limit.js';
 import {
   AUTONOMY_ERROR,
@@ -24,7 +33,6 @@ import {
   type ProjectAutonomy,
 } from '../../shared/utils/projectAutonomy.js';
 import type { Project, RouteDeps } from '../types.js';
-import { isAgentCaller } from './approvals.js';
 
 export interface AutonomyRefusal {
   status: 400 | 403 | 409;
@@ -89,6 +97,24 @@ export function spendCapRefusal(
   );
 }
 
+/**
+ * Why this caller may not make this change, beyond {@link autonomyWriteRefusal}:
+ * one that can loosen a limit needs proof that a person sent it. A person's bare
+ * API key is none, since an agent on their computer may hold it.
+ */
+export function autonomyLooseningRefusal(
+  req: Request,
+  patch: z.infer<typeof AutonomyPatchSchema>,
+): AutonomyRefusal | null {
+  return patchMayLoosen(patch) && !isPersonStart(req)
+    ? refusal(
+        403,
+        AUTONOMY_ERROR.requiresPerson,
+        'A change that can loosen a limit of a self-running project must be made by a person signed in to Agent Hub, not with an API key.',
+      )
+    : null;
+}
+
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
 });
@@ -129,6 +155,38 @@ registerPath({
     404: {
       description:
         'Unknown project, one the caller cannot open, or one created without the self-running option.',
+      content: jsonContent(ErrorSchema),
+    },
+  },
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/autonomy/always-ask',
+  tags: ['Projects'],
+  summary: 'List the actions that always wait for a person on a self-running project',
+  description:
+    'Every kind of action the Hub knows, with its label and whether this project asks before it. While the option is off nothing is asked, and this still shows what is stored. Change the list with `autonomy.alwaysAsk` in the project PATCH.',
+  request: { params: Params },
+  responses: {
+    200: {
+      description: 'The kinds.',
+      content: jsonContent(
+        z.object({
+          projectId: z.string(),
+          alwaysAsk: z.array(
+            z.object({
+              kind: z.string().openapi({ example: 'production_deploy' }),
+              label: z.string(),
+              description: z.string(),
+              asks: z.boolean().openapi({ description: 'Whether it is on the list.' }),
+            }),
+          ),
+        }),
+      ),
+    },
+    404: {
+      description: 'Unknown project, or one created without the self-running option.',
       content: jsonContent(ErrorSchema),
     },
   },
@@ -232,6 +290,17 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       autonomy: project.autonomy,
       limits: modelSpendLimits(project),
     });
+  });
+
+  router.get('/api/projects/:projectId/autonomy/always-ask', (req: Request, res: Response) => {
+    const project = deps.findProject(String(req.params.projectId));
+    if (!project?.autonomy) {
+      res.status(404).json({
+        error: project ? 'This project is not self-running.' : 'Project not found',
+      });
+      return;
+    }
+    res.json({ projectId: project.id, alwaysAsk: describeAlwaysAsk(project.autonomy) });
   });
 
   router.post('/api/projects/:projectId/autonomy/pause', (req: Request, res: Response) => {

@@ -33,6 +33,10 @@ export interface ApprovalRequest {
   commandTool: string | null;
   /** What Always allow would remember for that tool; null when it cannot. */
   commandKey: string | null;
+  /** The always-ask kind this request was raised for; null for any other request. */
+  askKind: string | null;
+  /** The work that waits for the answer without a parked turn, e.g. a deployment. */
+  waiting: { type: string; ref: string } | null;
   status: ApprovalStatus;
   resolution: ApprovalResolution | null;
   ruleId: string | null;
@@ -66,6 +70,9 @@ interface RequestRow {
   details: string;
   command_tool?: string | null;
   command_key?: string | null;
+  ask_kind?: string | null;
+  waiting_type?: string | null;
+  waiting_ref?: string | null;
   status: ApprovalStatus;
   resolution: ApprovalResolution | null;
   rule_id: string | null;
@@ -100,6 +107,8 @@ function toRequest(r: RequestRow): ApprovalRequest {
     details: r.details,
     commandTool: r.command_tool ?? null,
     commandKey: r.command_key ?? null,
+    askKind: r.ask_kind ?? null,
+    waiting: r.waiting_type ? { type: r.waiting_type, ref: r.waiting_ref ?? '' } : null,
     status: r.status,
     resolution: r.resolution,
     ruleId: r.rule_id,
@@ -137,6 +146,8 @@ export interface InsertApprovalRequestInput {
   expiresAt: number;
   commandTool?: string | null;
   commandKey?: string | null;
+  askKind?: string | null;
+  waiting?: { type: string; ref: string; orgId: string } | null;
   /** Insert already settled (a matching allow rule). */
   autoAllowedByRuleId?: string;
   /** Insert already settled by an earlier Allow for this session answer, given by `answeredBy`. */
@@ -152,8 +163,8 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
       `INSERT INTO approval_requests
          (id, session_id, user_id, agent_id, project_id, profile_id, action, target, domain,
           details, status, resolution, rule_id, requested_at, expires_at, resolved_at,
-          command_tool, command_key, resolved_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          command_tool, command_key, resolved_by, ask_kind, waiting_type, waiting_ref, org_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -175,6 +186,10 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
       input.commandTool ?? null,
       input.commandKey ?? null,
       auto ? null : (input.sessionAllowed?.answeredBy ?? null),
+      input.askKind ?? null,
+      input.waiting?.type ?? null,
+      input.waiting?.ref ?? null,
+      input.waiting?.orgId ?? null,
     );
   return getApprovalRequest(id)!;
 }
@@ -188,9 +203,19 @@ export function getApprovalRequest(id: string): ApprovalRequest | null {
 
 export function listApprovalRequestsForUser(
   userId: string,
-  filter: { status?: ApprovalStatus; sessionId?: string; limit?: number } = {},
+  filter: {
+    status?: ApprovalStatus;
+    sessionId?: string;
+    limit?: number;
+    /** Also always-ask requests of a project that stores no owner (no sign-in). */
+    includeUnownedAsks?: boolean;
+  } = {},
 ): ApprovalRequest[] {
-  const where = ['user_id = ?'];
+  const where = [
+    filter.includeUnownedAsks
+      ? '(user_id = ? OR (user_id IS NULL AND ask_kind IS NOT NULL))'
+      : 'user_id = ?',
+  ];
   const args: unknown[] = [userId];
   if (filter.status) {
     where.push('status = ?');
@@ -243,16 +268,72 @@ export function settleApprovalRequest(
 
 /**
  * Pending rows whose turn is gone. Run at startup: a Hub restart kills every
- * parked turn, so nothing could act on their answers.
+ * parked turn, so nothing could act on their answers. Requests that stored work
+ * waits for (`waiting_type`) are kept: that work survives the restart.
  */
 export function cancelOrphanedApprovalRequests(now: number = Date.now()): number {
   return getOrgsDb()
     .prepare(
       `UPDATE approval_requests
           SET status = 'cancelled', resolution = 'aborted', resolved_at = ?
-        WHERE status = 'pending'`,
+        WHERE status = 'pending' AND waiting_type IS NULL`,
     )
     .run(now).changes;
+}
+
+/** The pending request this work already waits for, if any. */
+export function findPendingWaiting(key: {
+  askKind?: string;
+  waiting: { type: string; ref: string };
+  action?: string;
+  target?: string;
+}): ApprovalRequest | null {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT * FROM approval_requests
+        WHERE status = 'pending'
+          AND waiting_type = @type AND waiting_ref = @ref
+          AND (@askKind IS NULL OR ask_kind = @askKind)
+          AND (@action IS NULL OR action = @action)
+          AND (@target IS NULL OR target = @target)
+        ORDER BY requested_at DESC LIMIT 1`,
+    )
+    .get({
+      ...key.waiting,
+      askKind: key.askKind ?? null,
+      action: key.action ?? null,
+      target: key.target ?? null,
+    }) as RequestRow | undefined;
+  return row ? toRequest(row) : null;
+}
+
+/** Waiting requests of this organization nobody answered in time. */
+export function listExpiredWaiting(orgId: string, now: number): ApprovalRequest[] {
+  return (
+    getOrgsDb()
+      .prepare(
+        `SELECT * FROM approval_requests
+          WHERE status = 'pending' AND waiting_type IS NOT NULL AND org_id = ? AND expires_at <= ?`,
+      )
+      .all(orgId, now) as RequestRow[]
+  ).map(toRequest);
+}
+
+/** Settled requests whose work, in this organization, has not heard the answer. */
+export function listUntoldWaiting(orgId: string): ApprovalRequest[] {
+  return (
+    getOrgsDb()
+      .prepare(
+        `SELECT * FROM approval_requests
+          WHERE status != 'pending' AND waiting_type IS NOT NULL AND org_id = ? AND told_at IS NULL
+          ORDER BY resolved_at`,
+      )
+      .all(orgId) as RequestRow[]
+  ).map(toRequest);
+}
+
+export function markWaitingTold(id: string, now: number = Date.now()): void {
+  getOrgsDb().prepare('UPDATE approval_requests SET told_at = ? WHERE id = ?').run(now, id);
 }
 
 /** Rule action that matches every action. Only `require` rules may use it. */

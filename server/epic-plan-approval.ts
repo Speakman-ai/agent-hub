@@ -7,39 +7,21 @@
  * the user it acts for, so an agent's start stores the same id as that
  * person's. Only projects created with the self-running option get a row.
  */
-import type { Request } from 'express';
 import { cancelApprovalRequest } from './approval-requests.js';
-import type { AuthenticatedRequest } from './auth.js';
 import { getDb } from './db.js';
 import { registerAutomaticWorkCheck } from './project-autonomy.js';
-import { isAgentCaller } from './routes/approvals.js';
 import type { Project } from './types.js';
+
+export { GATEWAY_CALLER_HEADER, isPersonStart } from './person-caller.js';
 
 export const PLAN_APPROVAL_REQUIRED = 'plan_approval_required';
 
 /**
- * Set by the desktop app's Hub gateway: whether the call it passes on came from
- * the person's window or from an agent. Both carry the person's own API key.
- */
-export const GATEWAY_CALLER_HEADER = 'x-agent-hub-gateway-caller';
-
-/**
- * Set by the same gateway on an agent's call: the Hub session the agent runs
+ * Set by the desktop app's Hub gateway on an agent's call: the Hub session the agent runs
  * in, which the gateway checked. Not the ordinary session header, which other
  * routes act on.
  */
 export const GATEWAY_CALLER_SESSION_HEADER = 'x-agent-hub-gateway-caller-session';
-
-/**
- * Whether a person sent this start. A call with a person's API key counts only
- * when the gateway says so: a desktop app too old to say may be passing on an
- * agent's call.
- */
-export function isPersonStart(req: Request): boolean {
-  if (isAgentCaller(req)) return false;
-  const caller = req.get(GATEWAY_CALLER_HEADER);
-  return (req as AuthenticatedRequest).authViaUserApiKey ? caller === 'person' : caller !== 'agent';
-}
 
 /** The agent that started an epic, and the session it did so from. */
 export interface AgentEpicStarter {

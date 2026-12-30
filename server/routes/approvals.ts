@@ -12,13 +12,10 @@
  * assistant can tell the person what is waiting on them.
  */
 import { Router, type Request, type Response } from 'express';
-import { isAgentCredentialRequest, type AuthenticatedRequest } from '../auth.js';
+import type { AuthenticatedRequest } from '../auth.js';
 import { hasAtLeastRole } from '../roles.js';
-import {
-  AGENT_HUB_SESSION_ID_HEADER,
-  isSingleSessionId,
-  readSessionIdHeader,
-} from '../kanban-caller-session.js';
+import { isSingleSessionId, readSessionIdHeader } from '../kanban-caller-session.js';
+import { isAgentCaller, isPersonStart } from '../person-caller.js';
 import {
   ANY_APPROVAL_ACTION,
   deleteApprovalRuleForUser,
@@ -43,15 +40,7 @@ import type { RouteDeps } from '../types.js';
 
 const STATUSES: readonly ApprovalStatus[] = ['pending', 'allowed', 'denied', 'cancelled'];
 
-/**
- * Agent credentials (`isAgentCredentialRequest`: every minted agent key,
- * recovery keys included, the global API key, a key on the local bypass) or
- * the wrapper's session header. An agent must never answer its own approval:
- * the answer is stored as the owner's and server gates trust it.
- */
-export function isAgentCaller(req: Request): boolean {
-  return isAgentCredentialRequest(req) || Boolean(req.get(AGENT_HUB_SESSION_ID_HEADER));
-}
+export { isAgentCaller };
 
 export interface ApprovalsRouteDeps extends Partial<Pick<RouteDeps, 'findProject'>> {
   /** Owner and name of a session, null when it does not exist. */
@@ -142,6 +131,9 @@ export default function createApprovalsRoutes(deps: ApprovalsRouteDeps = {}): Ro
     const approvals = listApprovalRequestsForUser(userId, {
       status: status as ApprovalStatus | undefined,
       sessionId,
+      // Asked by a person only: an agent reads its session owner's list.
+      includeUnownedAsks:
+        !isAgentCaller(req) && hasAtLeastRole((req as AuthenticatedRequest).authRole, 'Admin'),
     });
     res.json({
       approvals: approvals.map((a) => ({
@@ -171,6 +163,13 @@ export default function createApprovalsRoutes(deps: ApprovalsRouteDeps = {}): Ro
     }
     const a = visibleApproval(req, res, userId);
     if (!a) return;
+    // An agent on a desktop asks through its gateway with the person's own key.
+    if (a.askKind && !isPersonStart(req)) {
+      res.status(403).json({
+        error: 'This always waits for a person. Answer it in the Agent Hub app, signed in.',
+      });
+      return;
+    }
     const result = answerApprovalRequest(a.id, decision, userId);
     if (!result.ok) {
       if (result.code === 'not_found') {

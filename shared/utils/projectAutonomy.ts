@@ -36,6 +36,16 @@ export interface ProjectAutonomy {
   pausedAt: string | null;
   /** Absent: no cap was ever set. `self_running` cannot be chosen without one. */
   modelSpend?: ModelSpendCaps;
+  /**
+   * Kinds of action that always wait for a person (`server/always-ask-kinds.ts`).
+   * Absent means every default kind.
+   */
+  alwaysAsk?: string[];
+  /**
+   * Kinds a person took off the list. A default kind in neither list is one the
+   * Hub learned later, and is asked about.
+   */
+  alwaysAskRemoved?: string[];
 }
 
 /** Fields a person may change after creation. Pausing has its own routes. */
@@ -43,6 +53,7 @@ export const AUTONOMY_EDITABLE_FIELDS = [
   'enabled',
   'level',
   'modelSpend',
+  'alwaysAsk',
 ] as const satisfies ReadonlyArray<keyof ProjectAutonomy>;
 
 /** Error codes of the autonomy writes. */

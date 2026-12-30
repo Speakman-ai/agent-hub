@@ -29,6 +29,11 @@ export interface ApprovalWire {
   details: string;
   /** Claude tool name when the request came from "Ask before commands". */
   commandTool?: string | null;
+  /**
+   * Set when the project always asks a person about this kind of action. Its
+   * `sessionId` is empty when no session raised it (a deploy trigger).
+   */
+  alwaysAskKind?: string | null;
   status: ApprovalStatusWire;
   resolution: string | null;
   ruleId: string | null;
@@ -238,8 +243,11 @@ export function allowSessionLabel(a: Pick<ApprovalWire, 'sessionGrant'>): string
 }
 
 /** "Session name · Project" for an approval shown outside its session. */
-export function approvalSourceLabel(a: Pick<ApprovalWire, 'sessionName' | 'projectName'>): string {
-  return [a.sessionName || 'Untitled session', a.projectName].filter(Boolean).join(' · ');
+export function approvalSourceLabel(
+  a: Pick<ApprovalWire, 'sessionName' | 'projectName'> & { sessionId?: string },
+): string {
+  const session = a.sessionName || (a.sessionId === '' ? null : 'Untitled session');
+  return [session, a.projectName].filter(Boolean).join(' · ');
 }
 
 /** Confirmation copy after a decision lands. */

@@ -237,6 +237,10 @@ components:
           type: string
           nullable: true
           description: Claude tool name (`Bash`, `Edit`, ...) when the request came from a project with Ask before commands on; null otherwise.
+        alwaysAskKind:
+          type: string
+          nullable: true
+          description: Kind of action the project always asks a person about (`production_deploy`, `purchase`, ...); null for any other request. Such a request cannot be remembered, and `agentId` and `sessionId` are empty when no session raised it.
         status:
           type: string
           enum:
@@ -304,6 +308,7 @@ components:
         - domain
         - details
         - commandTool
+        - alwaysAskKind
         - status
         - resolution
         - ruleId
@@ -6847,6 +6852,16 @@ components:
             - dailyUsd
             - monthlyUsd
           description: "Model spend in USD at which automatic work stops until the UTC day or month ends. Null: no cap for that window. Absent: never set."
+        alwaysAsk:
+          type: array
+          items:
+            type: string
+          description: Kinds of action that always wait for a person, such as `production_deploy`. Absent means every default kind.
+        alwaysAskRemoved:
+          type: array
+          items:
+            type: string
+          description: Kinds a person took off the list. A default kind in neither list came with a later version and is asked about.
       required:
         - enabled
         - level
@@ -26403,7 +26418,7 @@ paths:
       tags:
         - Approvals
       summary: Answer a pending approval
-      description: "Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved. `allow_session` (offered when `sessionGrant` is set) allows this request and later ones in the same session that `sessionGrant` covers, until the session is archived or deleted or the Hub restarts; a require rule still asks."
+      description: "Resumes the agent turn waiting on it. `always_allow` also saves a rule for (browser profile, domain, action), or for (project, tool, command key) on an Ask before commands request, so later matching requests are approved without asking. Requests with neither cannot be remembered. On a `use_chrome` request (`rememberScope: session`) it means Allow for this session: later chrome ops of that session run without asking, and no rule is saved. `allow_session` (offered when `sessionGrant` is set) allows this request and later ones in the same session that `sessionGrant` covers, until the session is archived or deleted or the Hub restarts; a require rule still asks. A request with `alwaysAskKind` is never remembered, and takes an answer only from a signed-in person, not from a personal API key."
       parameters:
         - schema:
             type: string
@@ -38772,6 +38787,64 @@ paths:
                   - limits
         "404":
           description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/autonomy/always-ask:
+    get:
+      tags:
+        - Projects
+      summary: List the actions that always wait for a person on a self-running project
+      description: Every kind of action the Hub knows, with its label and whether this project asks before it. While the option is off nothing is asked, and this still shows what is stored. Change the list with `autonomy.alwaysAsk` in the project PATCH.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The kinds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  alwaysAsk:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          example: production_deploy
+                        label:
+                          type: string
+                        description:
+                          type: string
+                        asks:
+                          type: boolean
+                          description: Whether it is on the list.
+                      required:
+                        - kind
+                        - label
+                        - description
+                        - asks
+                required:
+                  - projectId
+                  - alwaysAsk
+        "404":
+          description: Unknown project, or one created without the self-running option.
           content:
             application/json:
               schema:
@@ -70836,8 +70909,13 @@ paths:
                           description: "USD per UTC calendar month. Null: no cap for it."
                       additionalProperties: false
                       description: Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. `self_running` needs at least one of the two.
+                    alwaysAsk:
+                      type: array
+                      items:
+                        type: string
+                      description: The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.
                   additionalProperties: false
-                  description: "Turn the self-running option off or back on, or change its level or its model spend caps. `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
+                  description: "Turn the self-running option off or back on, change its level or its model spend caps, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
                 workInPlace:
                   type: boolean
                   nullable: true
@@ -71840,8 +71918,13 @@ paths:
                           description: "USD per UTC calendar month. Null: no cap for it."
                       additionalProperties: false
                       description: Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. `self_running` needs at least one of the two.
+                    alwaysAsk:
+                      type: array
+                      items:
+                        type: string
+                      description: The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.
                   additionalProperties: false
-                  description: "Turn the self-running option off or back on, or change its level or its model spend caps. `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
+                  description: "Turn the self-running option off or back on, change its level or its model spend caps, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
                 noGuardrails:
                   type: object
                   nullable: true

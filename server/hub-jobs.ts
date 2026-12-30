@@ -84,6 +84,10 @@ export const HUB_JOBS = {
   'stored-desktop-cleanup': job('own-records', 'deletes stored desktops listed in the database'),
   'embedding-maintenance': job('safe', 'database, plus the embedding provider'),
   'background-shell-watch': job('own-records', 'wakes sessions'),
+  'always-ask-approvals': job(
+    'own-records',
+    'wakes sessions, starts or cancels waiting deployments',
+  ),
   'session-pollers': job('own-records', 'wakes sessions'),
   'default-branch-watch': job('live-only', 'polls git hosts and starts check runs'),
   'default-branch-sync': job('live-only', 'moves branches in project folders'),

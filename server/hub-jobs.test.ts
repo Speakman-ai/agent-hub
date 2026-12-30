@@ -172,6 +172,9 @@ const NOT_A_JOB: Record<string, string> = {
   initAutonomous: 'wiring',
   initMultiAgent: 'wiring',
   initWikiDocMergeHook: 'wiring',
+  initAlwaysAsk: 'wiring',
+  initAlwaysAskAgent: 'wiring',
+  initDeployPersonApproval: 'wiring',
   initBackgroundAgentSessionHook: 'wiring',
   initAgentChannels: 'wiring',
   initHubRelay: 'wiring',
@@ -303,6 +306,8 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
     ['heartbeat.ts', 'dispatchBackgroundWikiAgent'],
     ['heartbeat.ts', 'dispatchBackgroundCustomAgent'],
   ],
+  // Carries on what a person allowed; only a request nobody answered wakes an agent by itself.
+  'always-ask-approvals': [['always-ask-agent.ts', 'wakeAskingSession']],
   'wiki-memory-sync': [['heartbeat.ts', 'runWikiMemorySync']],
   'deploy-schedules': [['deploy/deploy-schedule-ticker.ts', 'runScheduledDeployment']],
   'release-gates': [['deploy/release-gate-ticker.ts', 'fireReleaseGate']],

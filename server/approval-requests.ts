@@ -83,6 +83,11 @@ export interface ApprovalDeps {
   broadcast?: (data: Record<string, unknown>) => void;
   /** A Stop already landed for this turn. */
   isCancelled?: () => boolean;
+  /**
+   * The project's always-ask list names this action: saved rules and session
+   * grants do not answer it, and its answer is not remembered.
+   */
+  askKind?: string | null;
   timeoutMs?: number;
   now?: () => number;
   /** Called with the pending row before the wait starts (host approvals only). */
@@ -127,6 +132,13 @@ interface Waiter {
 }
 
 const waiters = new Map<string, Waiter>();
+
+/** Told when a request that stored work waits for settles (`always-ask.ts`). */
+let onWaitingSettled: (approval: ApprovalRequest) => void = () => {};
+
+export function setWaitingSettledListener(listener: (approval: ApprovalRequest) => void): void {
+  onWaitingSettled = listener;
+}
 
 interface SessionGrant {
   ownerUserId: string;
@@ -208,6 +220,7 @@ export function serializeApproval(a: ApprovalRequest) {
     domain: a.domain,
     details: a.details,
     commandTool: a.commandTool,
+    alwaysAskKind: a.askKind,
     status: a.status,
     resolution: a.resolution,
     ruleId: a.ruleId,
@@ -232,7 +245,7 @@ function rememberScope(a: ApprovalRequest): ApprovalRememberScope | null {
 
 /** Whether Always allow saves a rule for this request. */
 function canRemember(a: ApprovalRequest): boolean {
-  if (isChromeSessionApproval(a)) return false;
+  if (isChromeSessionApproval(a) || a.askKind) return false;
   if (!a.userId || !a.projectId) return false;
   if (a.commandTool) return !!a.commandKey;
   return !!a.domain;
@@ -280,14 +293,17 @@ export function answerApprovalRequest(
   const current = getApprovalRequest(id);
   if (!current) return { ok: false, code: 'not_found' };
   if (current.status !== 'pending') return { ok: false, code: 'not_pending', approval: current };
-  if (!waiters.has(id)) {
+  if (!waiters.has(id) && !current.waiting) {
     // Its turn is gone (restart, other process): nothing would act on it.
     const gone = settleApprovalRequest(id, { status: 'cancelled', resolution: 'aborted' }, now);
     return { ok: false, code: 'not_pending', approval: gone ?? current };
   }
   if (current.expiresAt <= now) {
     const expired = settleApprovalRequest(id, { status: 'denied', resolution: 'timeout' }, now);
-    if (expired) release(id, { approval: expired });
+    if (expired) {
+      release(id, { approval: expired });
+      if (expired.waiting) onWaitingSettled(expired);
+    }
     return { ok: false, code: 'expired', approval: expired ?? current };
   }
 
@@ -326,7 +342,8 @@ export function answerApprovalRequest(
     id,
     {
       status: decision === 'deny' ? 'denied' : 'allowed',
-      resolution: decision,
+      // Nothing is remembered for a listed kind, so the record must not say so.
+      resolution: current.askKind && decision === 'always_allow' ? 'allow_once' : decision,
       resolvedBy: actorUserId,
       ruleId: rule?.id ?? commandRuleId,
     },
@@ -342,6 +359,7 @@ export function answerApprovalRequest(
     });
   }
   release(id, { approval: settled, rule });
+  if (settled.waiting) onWaitingSettled(settled);
   return { ok: true, approval: settled, rule };
 }
 
@@ -468,38 +486,61 @@ function errorOutcome(text: string, detail: string): ApprovalStepOutcome {
   return { markdown: `## Approval tool error\n${text}`, hostExit: 1, hostDetail: detail };
 }
 
-/** Run one `approval` ReAct action. Resolves when the request settles. */
-export async function runApprovalReActStep(
+export interface ParsedApprovalInput {
+  action: string;
+  target: string;
+  domain: string | null;
+  details: string;
+}
+
+/** The request an `approval` action makes, or the error the agent gets back. */
+export function parseApprovalInput(
   input: ApprovalReActInput,
-  ctx: ApprovalContext,
-  deps: ApprovalDeps = {},
-): Promise<ApprovalStepOutcome> {
+): ParsedApprovalInput | { error: ApprovalStepOutcome } {
+  const error = (text: string, detail: string) => ({ error: errorOutcome(text, detail) });
   if (input.op !== 'request') {
-    return errorOutcome('Unsupported approval op; use "request".', 'bad_op');
+    return error('Unsupported approval op; use "request".', 'bad_op');
   }
   const action = normalizeApprovalAction(input.action);
   if (!action) {
-    return errorOutcome(
+    return error(
       'approval request needs `action`: a short verb such as "send", "submit", "delete", "purchase" or "publish".',
       'bad_action',
     );
   }
   if (action === CHROME_SESSION_APPROVAL_ACTION) {
-    return errorOutcome(
+    return error(
       `\`${action}\` is reserved: the chrome tool asks the human itself the first time a session uses their Chrome.`,
       'reserved_action',
     );
   }
   const target = (input.target ?? '').trim().slice(0, APPROVAL_TARGET_MAX_CHARS);
   if (!target) {
-    return errorOutcome(
+    return error(
       'approval request needs `target`: what the action affects, e.g. a URL, a recipient or a record.',
       'bad_target',
     );
   }
   if (input.domain?.trim() && !normalizeBrowserLoginDomain(input.domain)) {
-    return errorOutcome('approval request `domain` is not a valid hostname.', 'bad_domain');
+    return error('approval request `domain` is not a valid hostname.', 'bad_domain');
   }
+  return {
+    action,
+    target,
+    domain: resolveApprovalDomain(input.domain, target),
+    details: (input.details ?? '').trim().slice(0, APPROVAL_DETAILS_MAX_CHARS),
+  };
+}
+
+/** Run one `approval` ReAct action. Resolves when the request settles. */
+export async function runApprovalReActStep(
+  input: ApprovalReActInput,
+  ctx: ApprovalContext,
+  deps: ApprovalDeps = {},
+): Promise<ApprovalStepOutcome> {
+  const parsed = parseApprovalInput(input);
+  if ('error' in parsed) return parsed.error;
+  const { action, target, domain, details } = parsed;
   if (deps.isCancelled?.()) {
     return {
       markdown: body([
@@ -512,9 +553,8 @@ export async function runApprovalReActStep(
 
   const now = deps.now?.() ?? Date.now();
   const timeoutMs = Math.max(1, deps.timeoutMs ?? APPROVAL_TIMEOUT_MS);
-  const domain = resolveApprovalDomain(input.domain, target);
+  const askKind = deps.askKind ?? null;
   const profileId = domain ? existingProfileId(ctx) : null;
-  const details = (input.details ?? '').trim().slice(0, APPROVAL_DETAILS_MAX_CHARS);
   const base = {
     sessionId: ctx.sessionId,
     userId: ctx.ownerUserId,
@@ -525,17 +565,20 @@ export async function runApprovalReActStep(
     target,
     domain,
     details,
+    askKind,
     requestedAt: now,
     expiresAt: now + timeoutMs,
   };
 
-  const rule = profileId && domain ? findApprovalRule({ profileId, domain, action }) : null;
+  const rule =
+    profileId && domain && !askKind ? findApprovalRule({ profileId, domain, action }) : null;
   if (rule?.effect === 'allow') {
     const approval = insertApprovalRequest({ ...base, autoAllowedByRuleId: rule.id });
     return approvalObservation({ approval, rule }, timeoutMs);
   }
   // An agent names the verb, so one answer covers that verb on any target.
-  const grant: SessionGrantScope | null = ctx.ownerUserId ? { action, domain: null } : null;
+  const grant: SessionGrantScope | null =
+    ctx.ownerUserId && !askKind ? { action, domain: null } : null;
   const sessionGrant =
     grant && rule?.effect !== 'require'
       ? findSessionGrant(ctx.sessionId, ctx.ownerUserId, grant)

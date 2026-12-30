@@ -104,6 +104,9 @@ export default function NotificationsScreen() {
           style={[styles.approvalActions, unread ? styles.rowUnread : null]}
           testID={`notification-approval-${n.id}`}
         >
+          {approval.alwaysAskKind ? (
+            <Text style={styles.approvalDetails}>{approval.details}</Text>
+          ) : null}
           <ApprovalActions
             approval={approval}
             testIDPrefix={`notification-approval-${n.id}`}
@@ -238,6 +241,7 @@ const styles = StyleSheet.create({
     borderLeftWidth: 3,
     borderLeftColor: 'transparent',
   },
+  approvalDetails: { marginBottom: 8, color: colors.gray300, fontSize: 12 },
   rowUnread: {
     borderLeftColor: colors.indigo500,
     backgroundColor: withAlpha(palette.gray800, 0.3),

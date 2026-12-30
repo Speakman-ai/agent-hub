@@ -129,6 +129,7 @@ import {
 } from '../project-autonomy.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import {
+  autonomyLooseningRefusal,
   autonomyPersonRefusal,
   autonomyWriteRefusal,
   spendCapRefusal,
@@ -2401,9 +2402,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
       const parsed = AutonomyPatchSchema.safeParse((req.body as Record<string, unknown>).autonomy);
       if (!parsed.success) {
         return res.status(400).json({
-          error: `autonomy accepts only "enabled", "level" and "modelSpend": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
+          error: `autonomy accepts only "enabled", "level", "modelSpend" and "alwaysAsk": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
         });
       }
+      const loosening = autonomyLooseningRefusal(req, parsed.data);
+      if (loosening) return res.status(loosening.status).json(loosening.body);
       pendingAutonomy = patchedAutonomy(project.autonomy!, parsed.data);
       const uncapped = spendCapRefusal(pendingAutonomy, parsed.data);
       if (uncapped) return res.status(uncapped.status).json(uncapped.body);

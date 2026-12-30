@@ -578,7 +578,8 @@ import {
   parseClickButton,
 } from './browser-tools.js';
 import { browserLoginHandoffDeps } from './browser-login-broadcast.js';
-import { approvalGranted, runApprovalReActStep } from './approval-requests.js';
+import { approvalGranted } from './approval-requests.js';
+import { runApprovalAction } from './always-ask-agent.js';
 import { createBrowserDomainGate } from './browser-domain-policy.js';
 import { devtoolsSitePolicyFor } from './devtools/devtools-site-policy.js';
 import { hubFlowValues } from './devtools/devtools-flows.js';
@@ -8359,7 +8360,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               }
 
               if (action.tool === 'approval') {
-                const ap = await runApprovalReActStep(
+                const ap = await runApprovalAction(
                   {
                     op: action.op ?? '',
                     action: action.action,
@@ -8376,6 +8377,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                     sessionName: session!.name ?? null,
                   },
                   { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
+                  project,
                 );
                 assistantContextToAppend = assistantContextToAppend
                   ? `${assistantContextToAppend}\n\n${ap.markdown.trim()}`

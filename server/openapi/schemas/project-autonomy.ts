@@ -27,6 +27,14 @@ export const ProjectAutonomySchema = registerComponent(
           description:
             'Model spend in USD at which automatic work stops until the UTC day or month ends. Null: no cap for that window. Absent: never set.',
         }),
+      alwaysAsk: z.array(z.string()).optional().openapi({
+        description:
+          'Kinds of action that always wait for a person, such as `production_deploy`. Absent means every default kind.',
+      }),
+      alwaysAskRemoved: z.array(z.string()).optional().openapi({
+        description:
+          'Kinds a person took off the list. A default kind in neither list came with a later version and is asked about.',
+      }),
     })
     .openapi({
       description:

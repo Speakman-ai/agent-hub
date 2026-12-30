@@ -87,6 +87,7 @@ export function buildDeployOrchestratorDeps({
     resolveProjectGithubRepo:
       overrides?.resolveProjectGithubRepo ??
       ((projectId: string) => findProject(projectId)?.githubRepo ?? null),
+    findProject: overrides?.findProject ?? findProject,
     prepareRecoveryCheckout:
       overrides?.prepareRecoveryCheckout ??
       (async ({ projectId, ref }) => {

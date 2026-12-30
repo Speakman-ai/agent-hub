@@ -118,6 +118,10 @@ describe('Allow for this session labels', () => {
   it('labels approvals from other sessions', () => {
     expect(approvalSourceLabel({ sessionName: 'Leads', projectName: 'Home' })).toBe('Leads · Home');
     expect(approvalSourceLabel({ sessionName: null, projectName: null })).toBe('Untitled session');
+    // A deploy trigger has no session behind it.
+    expect(approvalSourceLabel({ sessionId: '', sessionName: null, projectName: 'Home' })).toBe(
+      'Home',
+    );
   });
 });
 

@@ -6,9 +6,12 @@
  *     Owner (one to allow, one to deny), and one nobody started;
  *   - a running one, whose epic finished while its manager was busy and the
  *     project was then paused and resumed (`finishEpicWhilePaused`), and with an
- *     epic an agent started that keeps running;
+ *     epic an agent started that keeps running. An agent asked to deploy it to
+ *     production, which waits for the Owner because the project always asks;
  *   - one whose runs today cost as much as its daily model spend cap, and one
- *     whose runs did so yesterday, so its epic is offered today.
+ *     whose runs did so yesterday, so its epic is offered today;
+ *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
+ *     answered for a day, and an agent that asks to send (`always-ask.ts`).
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
@@ -17,7 +20,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { getDb, getStmts } from '../db.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
-import type { KanbanEpicRow } from '../types.js';
+import type { BroadcastFn, KanbanEpicRow } from '../types.js';
+import { seedProductionDeploy, seedRequestToSend, type SeedDeploy } from './always-ask.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_USERS } from './bulk/projects.js';
 import { createSpendRecorder } from '../spend-ledger.js';
@@ -110,6 +114,10 @@ const PROJECTS: Array<{
   dailyCap?: number;
   /** What its earlier runs cost, and how many UTC days ago that was. */
   spent?: { usd: number; daysAgo: number };
+  /** A production deploy no person started, which waits for one. */
+  deploy?: SeedDeploy;
+  /** An agent asked to send something the Owner once always allowed. */
+  asksToSend?: boolean;
 }> = [
   {
     id: 'self-running-paused',
@@ -144,6 +152,44 @@ const PROJECTS: Array<{
     color: '#22C55E',
     icon: '▶️',
     epics: ACTIVE_EPICS,
+    deploy: 'agent',
+  },
+  // A project per deploy, so that a case never changes what another one looks at.
+  {
+    id: 'self-running-scheduled',
+    name: 'Self-running (scheduled deploy)',
+    color: '#F59E0B',
+    icon: '🗓️',
+    level: 'supervised',
+    epics: [],
+    deploy: 'schedule',
+  },
+  {
+    id: 'self-running-merged',
+    name: 'Self-running (merged deploy)',
+    color: '#EC4899',
+    icon: '🔀',
+    level: 'supervised',
+    epics: [],
+    deploy: 'merge',
+  },
+  {
+    id: 'self-running-unanswered',
+    name: 'Self-running (unanswered deploy)',
+    color: '#EF4444',
+    icon: '⌛',
+    level: 'supervised',
+    epics: [],
+    deploy: 'merge-unanswered',
+  },
+  {
+    id: 'self-running-sends',
+    name: 'Self-running (asks to send)',
+    color: '#14B8A6',
+    icon: '✉️',
+    level: 'supervised',
+    epics: [],
+    asksToSend: true,
   },
   {
     id: 'self-running-capped',
@@ -165,6 +211,9 @@ const PROJECTS: Array<{
   },
 ];
 
+/** Created without the option: its scheduled deploy asks nobody. */
+const ORDINARY_PROJECT = 'harbor-ledger';
+
 /** Polls until `done`, and says whether it came true in time. */
 async function until(done: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
@@ -179,7 +228,9 @@ async function until(done: () => boolean, ms: number): Promise<boolean> {
 export async function seedSelfRunningProjects(opts: {
   request: HubRequest;
   dataDir: string;
+  broadcast: BroadcastFn;
 }): Promise<void> {
+  const { broadcast } = opts;
   async function send<T>(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH',
     url: string,
@@ -235,6 +286,7 @@ export async function seedSelfRunningProjects(opts: {
 
   for (const seed of PROJECTS) {
     const { id, name, color, icon, level, members, reason, epics, off } = seed;
+    const { deploy, asksToSend } = seed;
     const base = `/api/projects/${id}`;
     let project = (await send<Listed[]>('GET', '/api/projects')).find((p) => p.id === id);
     if (!project) {
@@ -291,6 +343,11 @@ export async function seedSelfRunningProjects(opts: {
       });
     }
 
+    if (deploy) {
+      await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });
+    }
+    if (asksToSend) await seedRequestToSend({ send, broadcast, projectId: id, agentId });
+
     const known = await send<Array<{ name: string }>>('GET', `${base}/board/epics`);
     const { columns } = await send<{ columns: Array<{ id: string; name: string }> }>(
       'GET',
@@ -332,5 +389,15 @@ export async function seedSelfRunningProjects(opts: {
         await finishEpicWhilePaused({ base, epicId, cardId: card.id, doneId });
       }
     }
+  }
+
+  const ordinary = (await send<Listed[]>('GET', '/api/projects')).find(
+    (p) => p.id === ORDINARY_PROJECT,
+  );
+  if (ordinary) {
+    await seedProductionDeploy({
+      ...{ send, broadcast, projectId: ordinary.id, by: 'schedule' },
+      agentId: ordinary.agents[0]!.id,
+    });
   }
 }

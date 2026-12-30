@@ -504,6 +504,14 @@ function NotificationBellInbox({
                           className="px-4 pb-3 -mt-1 border-b border-gray-800/70 border-l-2 border-l-indigo-500 bg-gray-800/30"
                           data-testid="notification-approval-actions"
                         >
+                          {approval.alwaysAskKind && (
+                            <p
+                              className="mb-2 whitespace-pre-wrap break-words text-xs text-gray-300"
+                              data-testid="notification-approval-details"
+                            >
+                              {approval.details}
+                            </p>
+                          )}
                           <ApprovalActions
                             approval={approval}
                             size="sm"

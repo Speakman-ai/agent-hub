@@ -105,7 +105,8 @@ async function fire(kind: Kind, option: Project['autonomy']) {
     });
   }
   const [deployment] = listDeployments(project.id);
-  if (deployment) await vi.waitFor(() => expect(acquire).toHaveBeenCalled());
+  if (deployment && deployment.status !== 'awaiting_approval')
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalled());
   return { deployment, logins: resolveGithubToken.mock.calls.map(([userId]) => userId) };
 }
 
@@ -115,10 +116,19 @@ describe.each<[Kind, string, string | null]>([
   ['push', 'triggeredByEvent', null],
 ])('a %s deploy', (kind, metaKey, withoutOption) => {
   it("uses the project owner's login on a self-running project, and still says what triggered it", async () => {
-    const { deployment, logins } = await fire(kind, autonomy({ ownerUserId: owner }));
+    const { deployment, logins } = await fire(
+      kind,
+      autonomy({ ownerUserId: owner, alwaysAskRemoved: ['production_deploy'] }),
+    );
     expect(logins).toEqual([owner]);
     expect(deployment).toMatchObject({ trigger: kind, triggered_by: owner });
     expect(JSON.parse(String(deployment!.meta))).toHaveProperty(metaKey);
+  });
+
+  it('waits for a person while production deploys are on the always-ask list', async () => {
+    const { deployment, logins } = await fire(kind, autonomy({ ownerUserId: owner }));
+    expect(deployment!.status).toBe('awaiting_approval');
+    expect(logins).toEqual([]);
   });
 
   it('does not start when that owner is gone, instead of using someone else', async () => {

@@ -15,6 +15,7 @@ import {
   type ModelSpendCaps,
   type ProjectAutonomy,
 } from '../shared/utils/projectAutonomy.js';
+import { defaultAlwaysAsk, getAlwaysAskKind, withAlwaysAsk } from './always-ask-kinds.js';
 import type { Project } from './types.js';
 
 /** What is about to start. Open, so another module can name its own kind. */
@@ -186,8 +187,28 @@ export const AutonomyPatchSchema = z
       .openapi({
         description: `Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. ${CAP_REQUIRED}`,
       }),
+    alwaysAsk: z
+      .array(z.string().refine((kind) => getAlwaysAskKind(kind) !== null, 'unknown kind of action'))
+      .optional()
+      .openapi({
+        description:
+          'The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.',
+      }),
   })
   .strict();
+
+/**
+ * Whether a patch can give agents more room than they have. Anything not known
+ * to take room away counts, so a limit added to the patch later does too.
+ */
+export function patchMayLoosen(patch: z.infer<typeof AutonomyPatchSchema>): boolean {
+  const { enabled, level, ...rest } = patch;
+  return (
+    enabled === false ||
+    level === 'self_running' ||
+    Object.values(rest).some((value) => value !== undefined)
+  );
+}
 
 export const AutonomyPauseSchema = z.object({
   reason: z.string().trim().max(AUTONOMY_PAUSE_REASON_MAX).optional(),
@@ -216,6 +237,7 @@ export function autonomyForNewProject(
     pausedReason: null,
     pausedAt: null,
     ...mergedCaps(undefined, option.modelSpend),
+    alwaysAsk: defaultAlwaysAsk(),
   };
 }
 
@@ -224,12 +246,13 @@ export function patchedAutonomy(
   current: ProjectAutonomy,
   patch: z.infer<typeof AutonomyPatchSchema>,
 ): ProjectAutonomy {
-  return {
+  const next = {
     ...current,
     enabled: patch.enabled ?? current.enabled,
     level: patch.level ?? current.level,
     ...mergedCaps(current.modelSpend, patch.modelSpend),
   };
+  return patch.alwaysAsk ? withAlwaysAsk(next, patch.alwaysAsk) : next;
 }
 
 /** Pausing again keeps the first pause's time, and its reason unless a new one is given. */

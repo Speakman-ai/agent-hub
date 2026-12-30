@@ -924,8 +924,10 @@ features:
         supervised,
         model spend cap,
         spend limit,
+        always ask,
+        actions that wait for a person,
       ]
-    description: An option stored when a project is created, and only then. Such a project can be turned off and on, switched between supervised and self_running, and paused. While paused, running turns and deploys finish and nothing automatic starts (epic cards, scheduled background agents, deploys on push, merge, schedule or release gate, automatic fix sessions, docs on merge). Automatic work runs as the person who created the project. On a supervised project an epic offers its cards only after a person starts it or allows an agent's request to start it. When no person is behind an agent's turn (its session's last message came from a schedule, a wake or another agent), the agent may not create or start an epic while the option is off, asks for a Start epic approval on a supervised project, and may run one epic at a time on a self_running one. The epic page says who started the epic. A daily and a monthly model spend cap (UTC windows) stop automatic work with model_spend_cap until the window ends or a person raises the cap; the owner gets one inbox notice at 80% and one at the cap per window. self_running needs at least one cap. The settings are API only so far; there is no page for them yet.
+    description: An option stored when a project is created, and only then. Such a project can be turned off and on, switched between supervised and self_running, and paused. While paused, running turns and deploys finish and nothing automatic starts (epic cards, scheduled background agents, deploys on push, merge, schedule or release gate, automatic fix sessions, docs on merge). Automatic work runs as the person who created the project. On a supervised project an epic offers its cards only after a person starts it or allows an agent's request to start it. When no person is behind an agent's turn (its session's last message came from a schedule, a wake or another agent), the agent may not create or start an epic while the option is off, asks for a Start epic approval on a supervised project, and may run one epic at a time on a self_running one. The epic page says who started the epic. A daily and a monthly model spend cap (UTC windows) stop automatic work with model_spend_cap until the window ends or a person raises the cap; the owner gets one inbox notice at 80% and one at the cap per window. self_running needs at least one cap. Every such project keeps a list of actions that always wait for a person (production deploy, custom domain change, message to someone outside the Hub, purchase, data deletion in a deployed environment, raising a spend cap). A deploy to production that no person started parks as awaiting approval even when its environment needs none, and an agent's request to send, buy or delete is asked about whatever was always allowed before. With no person in the chat the project's owner is asked in their inbox, and an unanswered request is denied after 24 hours. The settings are API only so far; there is no page for them yet.
     route: /#/project-settings%3Aagent-hub
     steps:
       - 'Create a project with "autonomy": {"level": "self_running", "modelSpend": {"dailyUsd": 5}} in the body of POST /api/projects or POST /api/projects/provision, signed in as a person'
@@ -934,13 +936,19 @@ features:
       - 'Turn it off or change the level with PATCH /api/projects/<id> and {"autonomy": {"enabled": false}}'
       - 'Change a cap with PATCH /api/projects/<id> and {"autonomy": {"modelSpend": {"dailyUsd": 10, "monthlyUsd": 100}}}; null removes one'
       - GET /api/projects/<id>/autonomy returns the option and the current spend against each cap
+      - 'Read the list of actions that always wait with GET /api/projects/<id>/autonomy/always-ask, and change it with PATCH /api/projects/<id> and {"autonomy": {"alwaysAsk": ["purchase"]}}'
     proof:
       - GET /api/projects/<id> returns autonomy with paused, pausedReason and pausedAt set, and cleared after resume
       - A running epic on the paused project offers no cards, and offers its ready cards right after resume
       - 'With level supervised, POST /api/sessions/<id>/start-epic with an X-Agent-Hub-Session-Id header (an agent) returns 202 with an approvalId and the epic stays in planning; the project owner sees "start epic <name>" in the session and under Settings, Approvals, and Allow starts it'
       - 'With level self_running the same call starts the epic and its page reads "Started by <agent> (agent)"; starting a second epic that way returns 409 agent_epic_already_running until the first completes or is stopped'
       - 'With the option turned off, creating or starting an epic that way returns 403 person_required; a person still can'
-      - 'On a project created without the option every one of these writes returns 409 autonomy_only_at_creation'
+      - 'On a project created without the option every one of these writes returns 409 autonomy_only_at_creation, and the always-ask list returns 404'
+      - 'In the QA environment, as the Owner, the bell has "Approve: deploy" for Self-running (active) with what it deploys and what asked for it. Allow once runs the deployment to Success on the Deployments page; Deny cancels it with "A person denied this deployment."'
+      - 'Deploy schedules and merge triggers never fire in the QA environment, so what they make is there from the start, in projects of their own: "Self-running (scheduled deploy)" and "Self-running (merged deploy)" have a production deploy waiting for the Owner ("Asked for by a deploy schedule", "Asked for by a merge to main"), "Self-running (unanswered deploy)" has one denied after 24 hours, and the ordinary project Harbor Ledger has a finished scheduled one that asked nobody'
+      - 'In "Self-running (asks to send)" the session "Tell customers about the launch" waits to send on mail.example.com although Settings, Approvals lists an Always allow rule for it; Allow once starts a turn that says so'
+      - 'POST /api/projects/self-running-active/deployments with {"environment": "production", "ref": "main"} and an X-Agent-Hub-Session-Id header raises another one; without the header (a person) it runs at once'
+      - 'With an X-Agent-Hub-Session-Id header, answering the approval, approving that deployment or changing the list returns 403'
       - 'In the QA environment, project "Self-running (paused)" stays paused and has a Dev agent and two epics with one To Do ticket each ("Weekly summary" and "Start a ticket by hand"); "Self-running (turned off)" has the option off with a pause kept; "Self-running (supervised)", which the Admin can open too, has two epics an agent asked to start ("Agent asked to start" to allow, "Agent asked to start, to deny" to deny; both approvals wait for the Owner until the environment restarts) and one nobody started ("Waiting for approval"); in "Self-running (active)" the epic "Finished while paused" completed while its manager was busy, and its wake-up went out after a pause and resume, and "Started by an agent" keeps running'
       - 'In the QA environment, "Self-running (at its cap)" has a $5 daily cap and $5 spent on the day the data was made: its running epic "Held by the spend cap" offers no cards, the server log names model_spend_cap, the owner has one "has used 80% of its daily model spend cap" and one "reached its daily model spend cap" notice, and after a person raises the cap the epic offers its card within a minute'
       - 'In the QA environment, "Self-running (cap reached yesterday)" has a $5 daily cap, $5 spent the UTC day before the data was made and almost nothing since: its epic "Free again after the spend cap", started once by the Owner when the data was made, offered its ticket to the manager by itself, and the owner has no cap notice for it'
@@ -954,9 +962,14 @@ features:
       - server/epic-plan-approval.ts
       - server/agent-epic-start.ts
       - server/message-person.ts
+      - server/always-ask.ts
+      - server/always-ask-kinds.ts
+      - server/always-ask-agent.ts
+      - server/deploy/deploy-person-approval.ts
       - shared/utils/epicStartedBy.ts
       - server/routes/project-autonomy.ts
       - server/preview-fixture/self-running.ts
+      - server/preview-fixture/always-ask.ts
 
   - id: project-agents
     name: Project agents

@@ -18,7 +18,10 @@
  *      the environment remains serialized. Automated `schedule` and
  *      `release_gate` triggers are the exceptions: they bypass the gate and
  *      deploy immediately, since the operator opted into unattended deployment
- *      when configuring them (see {@link APPROVAL_BYPASS_TRIGGERS}).
+ *      when configuring them (see {@link APPROVAL_BYPASS_TRIGGERS}). A
+ *      self-running project that always asks before a production deploy parks
+ *      every one no person started, whatever the environment or trigger says,
+ *      and asks its owner (`always-ask.ts`, `deploy-person-approval.ts`).
  *   5. Otherwise run each step in declaration order as a single
  *      `bash -euo pipefail -c <run>` invocation via the lease's `spawnStep`,
  *      fail-fast on the first non-zero exit (remaining steps → `skipped`).
@@ -46,7 +49,9 @@
  * stdout/close events (see `deploy-orchestrator.test.ts`).
  */
 import { existsSync, rmSync } from 'fs';
-import type { AppConfig, BroadcastFn, DeploymentRow } from '../types.js';
+import type { AppConfig, BroadcastFn, DeploymentRow, Project } from '../types.js';
+import { asksPersonFor, requirePersonFor, settleWaitingWork } from '../always-ask.js';
+import { PRODUCTION_DEPLOY } from '../always-ask-kinds.js';
 import type { JobClaimSpec, RunnerBackend, RunnerLease } from '../finalize/runner-backend.js';
 import { resolveRunnerBackend } from '../finalize/runner-backend.js';
 import { acquireRunnerWithRetry, resolveDeployAcquireBackoffMs } from './deploy-acquire-retry.js';
@@ -83,8 +88,10 @@ import {
   getDeployment,
   getDeploymentEnvironment,
   listRecoverableDeployments,
+  listDeploymentApprovals,
   listDeploymentSteps,
   mergeDeploymentReleaseVersion,
+  recordDeploymentApproval,
   recordDeploymentReleaseItems,
   releaseEnvironmentLock,
   resolveDeploymentReleaseCandidates,
@@ -245,6 +252,8 @@ export interface DeployOrchestratorDeps {
    * null/undefined → no `GH_REPO` is injected (gh falls back to remote detection).
    */
   resolveProjectGithubRepo?: (projectId: string) => string | null | undefined;
+  /** Finds the project's always-ask list. Without it no deploy is on one. */
+  findProject?: (projectId: string) => Project | null | undefined;
   /**
    * Resolve the set of shipped-work linkage (commit SHAs + native PR URLs) that
    * a production deployment made live, by inspecting the git commit range
@@ -285,6 +294,10 @@ export interface TriggerDeploymentInput {
   trigger?: string;
   /** User id that triggered the deploy; omit for system/push-driven runs. */
   triggeredBy?: string | null;
+  /** A person asked for this deploy themselves (`isPersonStart`), not an agent or a trigger. */
+  startedByPerson?: boolean;
+  /** The agent behind the call, named for the person who may have to allow it. */
+  startedByAgent?: string | null;
   /** For rollback: the historical deployment whose ref this run re-runs. */
   sourceDeploymentId?: string | null;
   /** Chat session driving the trigger (secret-decrypt audit attribution). */
@@ -311,6 +324,12 @@ export interface ApproveDeploymentInput {
   approverUserId: string;
   /** Org role held by the approver at approval time. Must be Admin or Owner. */
   approverRole: string;
+  /**
+   * Who approved: a person on the Deployments page, or the person a project
+   * that always asks was told to ask. Omit when an agent may be behind the call,
+   * which such a project refuses.
+   */
+  approvedBy?: 'person' | 'project-owner';
   /** Optional approver note persisted with the audit row. */
   note?: string | null;
   /** Chat session driving approval/resume (secret-decrypt audit attribution). */
@@ -349,6 +368,10 @@ interface DeploymentPlanSnapshot {
   worktreePath: string;
   environment: DeployEnvironmentConfig;
   cleanupWorktreeOnTerminal?: boolean;
+  /** The project's always-ask list held it, so only a person may approve it. */
+  personRequired?: boolean;
+  /** The environment's own gate held it too, so an Admin must approve it. */
+  adminRequired?: boolean;
 }
 
 interface DeploymentPlanStepSnapshot {
@@ -404,11 +427,13 @@ function snapshotDeploymentPlan(
   worktreePath: string,
   envConfig: DeployEnvironmentConfig,
   cleanupWorktreeOnTerminal: boolean,
+  gates: { personRequired: boolean; adminRequired: boolean },
 ): DeploymentPlanSnapshot {
   return {
     version: 1,
     worktreePath,
     cleanupWorktreeOnTerminal,
+    ...(gates.personRequired ? gates : {}),
     environment: {
       name: envConfig.name,
       approval: envConfig.approval,
@@ -476,6 +501,8 @@ function parseDeploymentPlan(deployment: DeploymentRow): DeploymentPlanSnapshot 
     version: 1,
     worktreePath: plan.worktreePath,
     cleanupWorktreeOnTerminal: plan.cleanupWorktreeOnTerminal === true,
+    personRequired: plan.personRequired === true,
+    adminRequired: plan.adminRequired === true,
     environment: {
       name,
       approval,
@@ -1635,6 +1662,67 @@ export function recoverInFlightDeployments(deps: DeployOrchestratorDeps): Deploy
  */
 const APPROVAL_BYPASS_TRIGGERS = new Set(['schedule', 'release_gate']);
 
+/** `waiting.type` of a deployment parked by the project's always-ask list. */
+export const DEPLOYMENT_WAITING_TYPE = 'deployment';
+
+/** The project, when it always asks a person before deploying this environment. */
+function projectAskingBeforeDeploy(
+  deps: DeployOrchestratorDeps,
+  projectId: string,
+  environment: string,
+): Project | null {
+  if (!isProductionEnvironment(environment)) return null;
+  const project = deps.findProject?.(projectId);
+  return project && asksPersonFor(project, PRODUCTION_DEPLOY) ? project : null;
+}
+
+/** What started a deploy no person started, for the person who has to judge it. */
+function describeDeploySource(
+  trigger: string,
+  { meta, startedByAgent }: Pick<TriggerDeploymentInput, 'meta' | 'startedByAgent'>,
+): string {
+  const caller = startedByAgent || 'an agent or a script';
+  const { triggeredByEvent, branch } = isRecord(meta) ? meta : {};
+  switch (trigger) {
+    case 'push':
+      return typeof branch === 'string'
+        ? `a ${triggeredByEvent === 'merge' ? 'merge' : 'push'} to ${branch}`
+        : 'a push';
+    case 'schedule':
+      return 'a deploy schedule';
+    case 'release_gate':
+      return 'a release gate whose conditions were met';
+    case 'rollback':
+      return `${caller}, as a rollback`;
+    case 'manual':
+      return caller;
+    default:
+      return trigger.replaceAll('_', ' ');
+  }
+}
+
+function askPersonToDeploy(
+  project: Project,
+  deployment: DeploymentRow,
+  envConfig: DeployEnvironmentConfig,
+  liveRef: string | null,
+  input: TriggerDeploymentInput,
+): void {
+  const short = (ref: string) => (/^[0-9a-f]{40}$/i.test(ref) ? ref.slice(0, 12) : ref);
+  const steps = envConfig.steps.map((step) => step.name).join(', ');
+  requirePersonFor(project, PRODUCTION_DEPLOY, {
+    target: `${short(deployment.ref)} of ${project.name} to ${deployment.environment}`,
+    evidence: [
+      `Allowing this deploys ${short(deployment.ref)} of ${project.name} to ${deployment.environment}.`,
+      liveRef ? `Live now: ${short(liveRef)}.` : 'Nothing was deployed there before.',
+      `Steps: ${steps}.`,
+    ].join('\n'),
+    askedBy: describeDeploySource(deployment.trigger, input),
+    waiting: { type: DEPLOYMENT_WAITING_TYPE, ref: deployment.id },
+    route: `#/deployments/${encodeURIComponent(project.id)}`,
+  });
+}
+
 /**
  * Trigger a deploy of `environment` at `ref`. Resolves the environment, acquires
  * the per-environment lock, creates the deployment + step rows, then either
@@ -1671,6 +1759,11 @@ export async function triggerDeployment(
     throw new EnvironmentBusyError(existing.active_deployment_id);
   }
 
+  const askingProject = input.startedByPerson
+    ? null
+    : projectAskingBeforeDeploy(deps, projectId, environment);
+  const environmentGate = envConfig.approval && !APPROVAL_BYPASS_TRIGGERS.has(trigger);
+
   const deployment = createDeployment({
     projectId,
     environment,
@@ -1681,7 +1774,10 @@ export async function triggerDeployment(
     status: 'pending',
     meta: mergeDeploymentPlanMeta(
       input.meta,
-      snapshotDeploymentPlan(worktreePath, envConfig, input.cleanupWorktreeOnTerminal === true),
+      snapshotDeploymentPlan(worktreePath, envConfig, input.cleanupWorktreeOnTerminal === true, {
+        personRequired: askingProject !== null,
+        adminRequired: environmentGate,
+      }),
     ),
   });
 
@@ -1707,8 +1803,26 @@ export async function triggerDeployment(
   // remains serialized; the approval gate + resume land in a later phase.
   // Automated schedule/release-gate triggers bypass the gate: configuring one
   // is the operator's up-front approval for the unattended deployment.
-  if (envConfig.approval && !APPROVAL_BYPASS_TRIGGERS.has(trigger)) {
+  if (askingProject || environmentGate) {
     updateDeploymentStatus(deployment.id, 'awaiting_approval');
+    if (askingProject) {
+      try {
+        askPersonToDeploy(
+          askingProject,
+          deployment,
+          envConfig,
+          existing?.current_ref ?? null,
+          input,
+        );
+      } catch (err) {
+        // Nobody was asked, so nothing would ever release the environment.
+        cancelDeployment(
+          { deploymentId: deployment.id, reason: 'The approval request could not be raised.' },
+          deps,
+        );
+        throw err;
+      }
+    }
     emitDeploymentUpdate(deps, projectId, deployment.id);
     return getDeployment(deployment.id) as DeploymentRow;
   }
@@ -1766,6 +1880,9 @@ export function cancelDeployment(
   updateDeploymentStatus(deployment.id, 'cancelled', {
     error: input.reason ?? 'Deployment cancelled.',
   });
+  if (parseDeploymentPlan(deployment)?.personRequired) {
+    settleWaitingWork({ type: DEPLOYMENT_WAITING_TYPE, ref: deployment.id }, 'withdrawn');
+  }
   if (!activeCancelRequested) {
     const plan = parseDeploymentPlan(deployment);
     releaseEnvironmentLock(deployment.project_id, deployment.environment, deployment.id);
@@ -1790,19 +1907,22 @@ export async function approveDeployment(
   deps: DeployOrchestratorDeps,
 ): Promise<DeploymentRow> {
   const role = parseRole(input.approverRole);
-  if (!role || !hasAtLeastRole(role, 'Admin')) {
+  const deployment = getDeployment(input.deploymentId);
+  const plan = deployment ? parseDeploymentPlan(deployment) : null;
+  const isAdmin = !!role && hasAtLeastRole(role, 'Admin');
+  // The list needs the person it asks, who created the project and may hold any role.
+  const byOwner = plan?.personRequired === true && input.approvedBy === 'project-owner';
+  if (!role || (!isAdmin && !byOwner)) {
     throw new DeploymentApprovalError(
       'forbidden',
       'deployment approval requires the Admin role or higher',
     );
   }
 
-  const deployment = getDeployment(input.deploymentId);
   if (!deployment) {
     throw new DeploymentApprovalError('not_found', 'deployment not found');
   }
 
-  const plan = parseDeploymentPlan(deployment);
   if (!plan) {
     throw new DeploymentApprovalError(
       'missing_plan',
@@ -1810,7 +1930,18 @@ export async function approveDeployment(
     );
   }
 
-  if (!plan.environment.approval) {
+  if (
+    !input.approvedBy &&
+    (plan.personRequired ||
+      projectAskingBeforeDeploy(deps, deployment.project_id, deployment.environment))
+  ) {
+    throw new DeploymentApprovalError(
+      'forbidden',
+      'this project always waits for a person before a production deploy, so an agent cannot approve it',
+    );
+  }
+
+  if (!plan.environment.approval && !plan.personRequired) {
     throw new DeploymentApprovalError(
       'approval_not_required',
       `environment "${deployment.environment}" does not require approval`,
@@ -1832,6 +1963,24 @@ export async function approveDeployment(
     );
   }
 
+  // The owner's yes answers the list. The environment's own gate still needs an
+  // Admin, so record the yes and leave the deployment waiting for one.
+  if (!isAdmin && plan.adminRequired) {
+    const recorded = listDeploymentApprovals(deployment.id).some(
+      (a) => a.approver_user_id === input.approverUserId,
+    );
+    if (!recorded) {
+      recordDeploymentApproval({
+        deploymentId: deployment.id,
+        approverUserId: input.approverUserId,
+        approverRole: role,
+        note: 'Allowed as the project owner. The environment still needs an Admin.',
+      });
+      emitDeploymentUpdate(deps, deployment.project_id, deployment.id);
+    }
+    return deployment;
+  }
+
   const approval = claimDeploymentApproval({
     deploymentId: deployment.id,
     approverUserId: input.approverUserId,
@@ -1844,6 +1993,12 @@ export async function approveDeployment(
     throw new DeploymentApprovalError(
       'invalid_status',
       `deployment is ${current?.status ?? 'missing'}, not awaiting approval`,
+    );
+  }
+  if (plan.personRequired) {
+    settleWaitingWork(
+      { type: DEPLOYMENT_WAITING_TYPE, ref: deployment.id },
+      { allowedBy: input.approverUserId },
     );
   }
   emitDeploymentUpdate(deps, deployment.project_id, deployment.id);
