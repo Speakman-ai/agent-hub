@@ -94,7 +94,7 @@ async function deployAsMerge(projectId: string, broadcast: BroadcastFn): Promise
       environment: 'production',
       ref: checkout.resolvedRef,
       worktreePath: checkout.worktreePath,
-      config: await loadEffectiveDeployConfig(projectId, () =>
+      config: await loadEffectiveDeployConfig(project, () =>
         loadDeployConfig(path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml')),
       ),
       trigger: 'push',

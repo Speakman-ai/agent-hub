@@ -25,6 +25,8 @@ import {
   type DeployWorkflowInputForm,
   type DeploySettingsResponse,
   type DeployStepForm,
+  DEPLOY_HEALTH_FIELDS,
+  DEPLOY_HEALTH_HELP,
 } from '@shared/utils/deploySettings';
 
 const inputClass =
@@ -368,11 +370,13 @@ function StepEditor({
 
 function EnvironmentEditor({
   env,
+  healthAvailable,
   readOnly,
   onChange,
   onRemove,
 }: {
   env: DeployEnvironmentForm;
+  healthAvailable: boolean;
   readOnly: boolean;
   onChange: (next: DeployEnvironmentForm) => void;
   onRemove: () => void;
@@ -448,6 +452,26 @@ function EnvironmentEditor({
           Require Admin approval
         </label>
       </div>
+      {healthAvailable ? (
+        <div className="mt-3" data-testid={`deploy-settings-health-${env.name || 'new'}`}>
+          <h4 className="text-xs font-semibold text-gray-300">Health check (optional)</h4>
+          <p className="mt-1 text-xs text-gray-500">{DEPLOY_HEALTH_HELP}</p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-4">
+            {DEPLOY_HEALTH_FIELDS.map(({ key, label, placeholder, numeric }) => (
+              <Field key={key} label={label}>
+                <input
+                  className={inputClass}
+                  value={env.health[key]}
+                  placeholder={placeholder}
+                  inputMode={numeric ? 'numeric' : undefined}
+                  disabled={readOnly}
+                  onChange={(e) => set({ health: { ...env.health, [key]: e.target.value } })}
+                />
+              </Field>
+            ))}
+          </div>
+        </div>
+      ) : null}
       <div className="mt-3 space-y-2">
         {env.steps.map((step, i) => (
           <StepEditor
@@ -671,6 +695,7 @@ export default function DeploySettingsEditor({
               <EnvironmentEditor
                 key={i}
                 env={env}
+                healthAvailable={settings?.healthAvailable === true}
                 readOnly={readOnly}
                 onChange={(next) => update(envs.map((e, j) => (j === i ? next : e)))}
                 onRemove={() => update(envs.filter((_, j) => j !== i))}

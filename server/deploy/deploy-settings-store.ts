@@ -12,12 +12,15 @@
  * so anything the file would reject is rejected here too.
  */
 import { getDb } from '../db.js';
+import type { Project } from '../types.js';
 import {
   DeployConfigError,
   parseDeployEnvironments,
+  requireHealthAllowed,
   type DeployConfig,
   type DeployEnvironmentConfig,
 } from './deploy-config.js';
+import { healthToDocument } from './deploy-health.js';
 import { parsePreviewConfig, type PreviewConfig } from './deploy-preview-config.js';
 
 /** Wire-shape environments map, as saved and as edited by the UI. */
@@ -106,12 +109,12 @@ export function hasDeploySettings(projectId: string): boolean {
  * parser's reason on invalid input; nothing is written in that case.
  */
 export function saveDeploySettings(
-  projectId: string,
+  project: Pick<Project, 'id' | 'autonomy'>,
   document: unknown,
   preview: unknown,
   updatedBy: string | null,
 ): StoredDeploySettings {
-  parseDeployEnvironments(document);
+  requireHealthAllowed(project, { environments: parseDeployEnvironments(document) });
   if (preview !== null && preview !== undefined) parsePreviewConfig(preview);
   getDb()
     .prepare(
@@ -124,12 +127,12 @@ export function saveDeploySettings(
          updated_at = datetime('now')`,
     )
     .run(
-      projectId,
+      project.id,
       JSON.stringify(document),
       preview === null || preview === undefined ? null : JSON.stringify(preview),
       updatedBy,
     );
-  return getDeploySettings(projectId) as StoredDeploySettings;
+  return getDeploySettings(project.id) as StoredDeploySettings;
 }
 
 /** Drop the saved settings so the project reads environments from deploy.yaml again. */
@@ -150,13 +153,14 @@ export function storedDeployConfig(projectId: string): DeployConfig | null {
 /**
  * Load a project's effective deploy config: saved settings when present
  * (deploy.yaml is then not read at all), else `loadRepo()` with its errors
- * propagated unchanged.
+ * propagated unchanged. Either way a health check is refused on a project
+ * created without the self-running option.
  */
 export async function loadEffectiveDeployConfig(
-  projectId: string,
+  project: Pick<Project, 'id' | 'autonomy'>,
   loadRepo: () => Promise<DeployConfig>,
 ): Promise<DeployConfig> {
-  return storedDeployConfig(projectId) ?? loadRepo();
+  return requireHealthAllowed(project, storedDeployConfig(project.id) ?? (await loadRepo()));
 }
 
 /** Inverse of the parser: a parsed environment back to the editable wire shape. */
@@ -168,6 +172,7 @@ export function environmentToDocument(env: DeployEnvironmentConfig): Record<stri
   };
   if (env.origin) out.origin = env.origin;
   if (env.readiness) out.readiness = env.readiness;
+  if (env.health) out.health = healthToDocument(env.health);
   out.steps = env.steps.map((step) => {
     if (!step.githubWorkflow) return { name: step.name, run: step.run };
     const gw = step.githubWorkflow;

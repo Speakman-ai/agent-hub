@@ -12,7 +12,7 @@
  *   `page.url()` after navigation as a backstop.
  */
 
-import { isIPv4, isIPv6 } from 'node:net';
+import { BlockList, isIPv4, isIPv6 } from 'node:net';
 
 export type BrowserNavigationUrlResult = { ok: true; href: string } | { ok: false; error: string };
 
@@ -87,15 +87,34 @@ function mappedIPv4(host: string): string | null {
   return `${(w32 >>> 24) & 255}.${(w32 >>> 16) & 255}.${(w32 >>> 8) & 255}.${w32 & 255}`;
 }
 
+const blockedIPv6 = new BlockList();
+for (const [network, prefix] of [
+  ['::', 96], // unspecified, loopback and IPv4-compatible
+  // These carry an IPv4 address that the rules for IPv4 would not see.
+  ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
+  ['2002::', 16],
+  ['2001::', 32],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['fec0::', 10],
+  ['ff00::', 8],
+] as const) {
+  blockedIPv6.addSubnet(network, prefix, 'ipv6');
+}
+
 function isBlockedIPv6Host(host: string): boolean {
   const h = host.toLowerCase();
-  if (h === '::1') return true;
   const mapped = mappedIPv4(h);
-  if (mapped && isBlockedDottedIPv4(mapped)) return true;
-  if (h.startsWith('fe80:')) return true;
-  if (h.startsWith('fc') || h.startsWith('fd')) return true;
-  if (h.startsWith('ff')) return true;
-  return false;
+  if (mapped) return isBlockedDottedIPv4(mapped);
+  return blockedIPv6.check(h, 'ipv6');
+}
+
+/** Whether a resolved IP address is one a URL may not name. Anything else counts as restricted. */
+export function isRestrictedAddress(address: string): boolean {
+  const ip = address.split('%')[0]!;
+  if (isIPv4(ip)) return isBlockedDottedIPv4(ip);
+  return !isIPv6(ip) || isBlockedIPv6Host(ip);
 }
 
 /**

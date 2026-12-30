@@ -933,6 +933,37 @@ features:
       - server/setup-wizard-session.ts
       - server/routes/setup-records*.ts
 
+  - id: deploy-health-check
+    name: Deploy health check and automatic rollback
+    aliases:
+      [
+        auto rollback,
+        verified deploy,
+        unhealthy deploy,
+        rolled back,
+        health check,
+        deploy_unhealthy,
+      ]
+    description: Only in projects created with the self-running option. An environment in .agent-hub/deploy.yaml or in the Deployments settings can have a health block with url (a path on origin, or a public URL), status (default 200), start_timeout_seconds and window_seconds (default 300, from 30 to 3600). After a deploy's steps pass, the Hub asks the address every 10 seconds. The deployment is verified once it answered with that status for the whole window without a break. When it keeps failing for the start timeout, an urgent card with the source deploy_health names the release range, the failing checks, the shipped cards and the deploy output, the project's owner gets a notice, and the last verified release is deployed again as an automatic rollback, without waiting for any approval and also while the project is paused. A deploy that waits for approval is cancelled for it. There is one automatic rollback per failed deploy, and a rollback is never rolled back. With no verified release before it, or when the rollback fails too, the project is paused. The same release failing again comments on the same card. The check goes on after a Hub restart. Any other project deploys as before, and a health block there is refused with a message.
+    route: /projects/self-running-deploy-health/deployments
+    steps:
+      - Select "Self-running (deploy health)" in the top bar, click Repository, then the Deployments tab
+      - Choose a deployment under "Release version" to see its health check, or press Open the card for this failure
+      - Press Settings and fill in "Health check (optional)" of an environment, then Save
+    proof:
+      - 'In the QA environment, production shows verified and the Release version list has one deployment each ending in verified, rolled back and verified; the newest says "automatic rollback" and "Started by Agent Hub"; staging shows unhealthy'
+      - 'The board of that project has one card per failed release, starting with "Fix ", with the release range, the 500 or 503 answers and a comment that the rollback is live and verified'
+      - 'The bar under the top bar reads "Paused by Agent Hub: a deploy failed its health check and could not be undone. Fix it, then resume." with Resume'
+      - 'Pressing Deploy on staging, whose address never resolves, shows checking health and within a minute unhealthy; on production an automatic rollback starts within a minute, and within another one it is unhealthy too: the Release version list then shows the first as rollback failed'
+      - 'Pressing Deploy on demo, which asks https://example.com/, shows verified within a minute where the environment reaches the internet'
+      - 'In the ordinary project Harbor Ledger the Deployments settings have no health check fields, and PUT /api/projects/harbor-ledger/deploy/settings with a health block returns 400 "only available in projects created with the self-running option"'
+      - 'A health url of http://127.0.0.1/ or http://169.254.169.254/ is refused when the settings are saved'
+    paths:
+      - shared/utils/deployHealth.ts
+      - server/deploy/deploy-health*.ts
+      - server/project-autonomy-pause.ts
+      - server/preview-fixture/deploy-health.ts
+
   - id: project-self-running
     name: Self-running project, Autonomy settings, pause and resume
     aliases:

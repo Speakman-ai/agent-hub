@@ -141,6 +141,7 @@ import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-
 import { FINALIZE_QA_HISTORY_SCHEMA } from './finalize/qa-history-schema.js';
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
+import { outsideOrg, pinnedOrg, runInOrg } from './org-context.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
 import {
@@ -929,7 +930,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -3414,7 +3415,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.prepare('SELECT source_type FROM kanban_cards LIMIT 1').get();
   } catch {
     db.exec(
-      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review'))",
+      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health'))",
     );
   }
   try {
@@ -9916,11 +9917,15 @@ function initDb(dataDir: string): void {
 }
 
 function getDb(): Database.Database {
+  const pinned = pinnedOrg();
+  if (pinned) return pinned.handle.db;
   if (!db) throw new Error('Database not initialized — call initDb() first');
   return db;
 }
 
 function getStmts(): Stmts {
+  const pinned = pinnedOrg();
+  if (pinned) return pinned.handle.stmts;
   if (!stmts) throw new Error('Database not initialized — call initDb() first');
   return stmts;
 }
@@ -9942,6 +9947,8 @@ export function currentDbHandle(): DbHandle {
  * await sees the active org again.
  */
 export function withDbHandle<T>(handle: DbHandle, fn: () => T): T {
+  const pinned = pinnedOrg();
+  if (pinned) return runInOrg({ ...pinned, handle }, fn);
   const previous = { db, stmts };
   db = handle.db;
   stmts = handle.stmts;
@@ -9960,6 +9967,10 @@ export function withDbHandle<T>(handle: DbHandle, fn: () => T): T {
 export function openDbHandle(dataDir: string): DbHandle {
   const cached = dbRegistry.get(dataDir);
   if (cached) return cached;
+  return outsideOrg(() => openUnpinned(dataDir));
+}
+
+function openUnpinned(dataDir: string): DbHandle {
   const previous = { db, stmts };
   const previousRum = getRumEventsDbIfPresent();
   try {

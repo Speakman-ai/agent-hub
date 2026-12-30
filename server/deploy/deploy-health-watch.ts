@@ -1,0 +1,393 @@
+/**
+ * Watches deployments whose environment has a `health` block, and undoes one
+ * that does not stay healthy.
+ *
+ * Each tick takes every open check one step (`checkHealth`). Healthy for the
+ * whole window marks the deployment verified. Otherwise a card is filed, the
+ * project's owner is told, and the last verified release is deployed again as
+ * `auto_rollback`. When there is none, when the failed deployment was a rollback
+ * itself, or when the rollback fails too, automatic work is paused instead.
+ *
+ * Everything is stored in `deployment_health_checks` as it happens, and every
+ * step can be repeated, so a restart goes on where it stopped.
+ *
+ * It covers every organization, not just the active one: each check runs inside
+ * `runInOrg`, so it stays in its organization's database over all its awaits.
+ *
+ * This finishes work a deploy started, so a paused project is checked and
+ * rolled back all the same. With the self-running option absent nothing is ever
+ * checked, and turning it off ends a check without a verdict.
+ */
+import { rm } from 'fs/promises';
+import path from 'path';
+import { DEPLOY_UNHEALTHY } from '../../shared/utils/projectAutonomy.js';
+import { getDb } from '../db.js';
+import { openOrgDatabases, type OrgDatabase } from '../org-databases.js';
+import { runInOrg } from '../org-context.js';
+import { listUserIdsBySourceKey } from '../notifications-store.js';
+import { automaticWorkOwner } from '../project-autonomy.js';
+import { heldForNewOwner } from '../project-autonomy-owner.js';
+import type { BroadcastFn, Project } from '../types.js';
+import { loadDeployConfig, resolveDeployEnvironment, type DeployConfig } from './deploy-config.js';
+import { commentOnHealthCard, fileHealthCard, shortRef } from './deploy-health-card.js';
+import { DEPLOY_UNHEALTHY_EVENT } from './deploy-health-event.js';
+import {
+  broadcastDeploymentHealth,
+  checksDeployHealth,
+  getHealthCheck,
+  healthCheckRolledBackBy,
+  listOpenHealthChecks,
+  patchHealthCheck,
+  recordPoll,
+  type DeploymentHealthRow,
+  type HealthCheckPatch,
+} from './deploy-health-store.js';
+import { checkHealth, type HealthPoll, type HealthProgress } from './deploy-health.js';
+import {
+  cancelDeployment,
+  EnvironmentBusyError,
+  recoverDeployment,
+  triggerDeployment,
+  type DeployOrchestratorDeps,
+} from './deploy-orchestrator.js';
+import { loadEffectiveDeployConfig } from './deploy-settings-store.js';
+import { getDeployment, getDeploymentEnvironment } from './deployment-store.js';
+
+/** Tries to start a rollback before it counts as failed. */
+const MAX_ROLLBACK_ATTEMPTS = 3;
+
+export interface DeployHealthWatchDeps {
+  broadcast: BroadcastFn;
+  /** In the organization of the check, which `getActiveOrgId` names. */
+  findProject: (id: string) => Project | null | undefined;
+  orchestrator: DeployOrchestratorDeps;
+  prepareCheckout: (args: {
+    project: Project;
+    ref: string;
+  }) => Promise<{ worktreePath: string; resolvedRef: string }>;
+  pause: (projectId: string, reason: string) => void;
+  /** The notification fan-out. */
+  notify: (event: Record<string, unknown>) => Promise<{ settled: string[] }>;
+  /** Told instead of the owner on an install with no sign-in, where none is stored. */
+  projectViewers: (projectId: string) => string[];
+  loadConfig?: (deployYamlPath: string) => Promise<DeployConfig>;
+  poll?: (url: string) => Promise<HealthPoll>;
+  now?: () => number;
+  /** Test seam. */
+  orgs?: () => OrgDatabase[];
+}
+
+export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
+  tick: () => Promise<void>;
+} {
+  const now = deps.now ?? Date.now;
+  const loadRepoConfig = deps.loadConfig ?? loadDeployConfig;
+
+  function change(row: DeploymentHealthRow, patch: HealthCheckPatch): void {
+    patchHealthCheck(row.deployment_id, patch);
+    broadcastDeploymentHealth(deps.broadcast, row.deployment_id);
+  }
+
+  const settledAt = () => new Date(now()).toISOString();
+
+  const stop = (row: DeploymentHealthRow) =>
+    change(row, { state: 'stopped', finished: 1, settled_at: settledAt() });
+
+  /** Another deployment is live now, so this one is not what the app runs. */
+  const replaced = (row: DeploymentHealthRow) =>
+    getDeploymentEnvironment(row.project_id, row.environment)?.current_deployment_id !==
+    row.deployment_id;
+
+  /** The deployment that holds the environment. One waiting for approval changes nothing yet. */
+  function holder(row: DeploymentHealthRow) {
+    const id = getDeploymentEnvironment(row.project_id, row.environment)?.active_deployment_id;
+    return id ? getDeployment(id) : null;
+  }
+
+  async function watch(row: DeploymentHealthRow): Promise<void> {
+    if (!checksDeployHealth(deps.findProject(row.project_id)) || replaced(row)) return stop(row);
+    // The app may be down while the next one is put in place.
+    const other = holder(row);
+    if (other && other.status !== 'awaiting_approval') return;
+
+    const { progress, outcome, poll } = await checkHealth(
+      row.url,
+      {
+        status: row.expected_status,
+        startTimeoutSeconds: row.start_timeout_seconds,
+        windowSeconds: row.window_seconds,
+      },
+      JSON.parse(row.progress) as HealthProgress,
+      { now, ...(deps.poll && { poll: deps.poll }) },
+    );
+    if (getHealthCheck(row.deployment_id)?.state !== 'checking') return;
+    if (replaced(row)) return stop(row);
+    getDb().transaction(() => {
+      recordPoll(row, poll, progress);
+      if (outcome === 'healthy') {
+        const done = { state: 'verified', finished: 1, settled_at: settledAt() } as const;
+        patchHealthCheck(row.deployment_id, done);
+      } else if (outcome !== 'pending') {
+        patchHealthCheck(row.deployment_id, { state: 'unhealthy', settled_at: settledAt() });
+      }
+    })();
+    if (outcome === 'pending') return;
+    console.log(
+      `[deploy-health] ${row.project_id}/${row.environment} deployment ${row.deployment_id}: ${outcome}`,
+    );
+    broadcastDeploymentHealth(deps.broadcast, row.deployment_id);
+    if (outcome !== 'healthy') await followUp(row.deployment_id);
+  }
+
+  /** Start the rollback, or leave it for a later tick. */
+  async function startRollback(row: DeploymentHealthRow, project: Project): Promise<void> {
+    /** Whether to go on now. Asked again after every await. */
+    const mayStart = (): boolean => {
+      const current = deps.findProject(project.id);
+      if (!current || !checksDeployHealth(current)) return false;
+      if (replaced(row)) {
+        change(row, { rollback_result: 'stopped' });
+        return false;
+      }
+      // It would use the sign-ins of this person. A takeover lets it go on.
+      if (heldForNewOwner(current, automaticWorkOwner(current))) return false;
+      const other = holder(row);
+      return !other || other.status === 'awaiting_approval';
+    };
+    if (!mayStart()) return;
+    const source = getDeployment(row.from_deployment_id!);
+    let worktreePath: string | null = null;
+    try {
+      if (!source) throw new Error('the last verified deployment is no longer stored');
+      const checkout = await deps.prepareCheckout({ project, ref: source.ref });
+      worktreePath = checkout.worktreePath;
+      const yaml = path.join(worktreePath, '.agent-hub', 'deploy.yaml');
+      const config = await loadEffectiveDeployConfig(project, () => loadRepoConfig(yaml));
+      const environment = resolveDeployEnvironment(config, row.environment);
+      if (!mayStart()) {
+        await rm(worktreePath, { recursive: true, force: true });
+        return;
+      }
+      const verified = getHealthCheck(source.id)!;
+      const waiting = holder(row);
+      if (waiting) {
+        cancelDeployment(
+          {
+            deploymentId: waiting.id,
+            reason: `The live release failed its health check, so ${shortRef(source.ref)} is restored first. Start this deployment again if it is still wanted.`,
+          },
+          deps.orchestrator,
+        );
+      }
+      await triggerDeployment(
+        {
+          projectId: project.id,
+          environment: row.environment,
+          ref: checkout.resolvedRef,
+          worktreePath,
+          config: {
+            ...config,
+            environments: new Map(config.environments).set(row.environment, {
+              ...environment,
+              // What this release passed before, not what the failed one asked for.
+              health: {
+                url: verified.url,
+                status: verified.expected_status,
+                startTimeoutSeconds: verified.start_timeout_seconds,
+                windowSeconds: verified.window_seconds,
+              },
+            }),
+          },
+          autoRollbackOf: row.deployment_id,
+          sourceDeploymentId: source.id,
+          triggeredBy: automaticWorkOwner(project),
+          deferRun: true,
+          cleanupWorktreeOnTerminal: true,
+        },
+        deps.orchestrator,
+      );
+      broadcastDeploymentHealth(deps.broadcast, row.deployment_id);
+    } catch (err) {
+      if (worktreePath) await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+      if (err instanceof EnvironmentBusyError) return;
+      const attempts = row.rollback_attempts + 1;
+      const error = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[deploy-health] rollback of ${row.deployment_id} not started (${attempts}/${MAX_ROLLBACK_ATTEMPTS}): ${error}`,
+      );
+      patchHealthCheck(row.deployment_id, { rollback_attempts: attempts, rollback_error: error });
+    }
+  }
+
+  /** How the rollback ended, or null while it is open. */
+  function rollbackResult(row: DeploymentHealthRow): DeploymentHealthRow['rollback_result'] {
+    if (row.is_rollback || !row.from_deployment_id) return 'none';
+    if (!row.rollback_deployment_id) {
+      return row.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS ? 'failed' : null;
+    }
+    const rollback = getDeployment(row.rollback_deployment_id);
+    if (!rollback || ['error', 'cancelled'].includes(rollback.status)) return 'failed';
+    if (rollback.status !== 'success') {
+      // Boot recovery covers only the organization that is active then.
+      recoverDeployment(rollback, deps.orchestrator);
+      return null;
+    }
+    const check = getHealthCheck(rollback.id);
+    if (!check) return 'stopped';
+    if (check.state === 'checking') return null;
+    return check.state === 'unhealthy' ? 'failed' : check.state;
+  }
+
+  async function tell(
+    row: DeploymentHealthRow,
+    project: Project,
+    about: 'deploy' | 'rollback',
+    title: string,
+    message: string,
+  ): Promise<boolean> {
+    const sourceKey = `${DEPLOY_UNHEALTHY_EVENT}:${row.deployment_id}:${about}`;
+    const owner = automaticWorkOwner(project);
+    const had = new Set(listUserIdsBySourceKey(sourceKey));
+    const missing = (owner ? [owner] : deps.projectViewers(project.id)).filter((u) => !had.has(u));
+    if (missing.length === 0) return true;
+    const { settled } = await deps.notify({
+      type: DEPLOY_UNHEALTHY_EVENT,
+      projectId: project.id,
+      title,
+      message,
+      sourceKey,
+      notifyUserIds: missing,
+    });
+    return missing.every((userId) => settled.includes(userId));
+  }
+
+  /** What is left to do about a failed check. Safe to repeat. */
+  async function followUp(deploymentId: string): Promise<void> {
+    const read = () => getHealthCheck(deploymentId)!;
+    const attempt = async (what: string, work: () => void | Promise<void>): Promise<void> => {
+      try {
+        await work();
+      } catch (err) {
+        console.error(`[deploy-health] ${deploymentId}: ${what} failed, trying again:`, err);
+      }
+    };
+    let row = read();
+    const project = deps.findProject(row.project_id);
+    // The failed deployment it was started for reports how it ended.
+    if (!project || !checksDeployHealth(project) || healthCheckRolledBackBy(deploymentId)) {
+      patchHealthCheck(deploymentId, { finished: 1 });
+      return;
+    }
+    const failed = shortRef(getDeployment(deploymentId)!.ref);
+    const back = row.from_ref ? shortRef(row.from_ref) : null;
+
+    if (!row.card_id) {
+      await attempt('filing the card', () => {
+        fileHealthCard(row, {
+          broadcast: deps.broadcast,
+          projectName: project.name,
+          createdBy: automaticWorkOwner(project),
+        });
+        broadcastDeploymentHealth(deps.broadcast, deploymentId);
+      });
+    }
+
+    if (!row.rollback_result) {
+      await attempt('the rollback', async () => {
+        if (rollbackResult(row) === null && !row.rollback_deployment_id) {
+          await startRollback(row, project);
+        }
+        row = read();
+        const result = row.rollback_result ?? rollbackResult(row);
+        if (!result || row.rollback_result) return;
+        // First: storing the result is what keeps this from being done again.
+        if (result === 'none' || result === 'failed') deps.pause(project.id, DEPLOY_UNHEALTHY);
+        change(row, { rollback_result: result });
+      });
+      row = read();
+    }
+
+    if (!row.told_unhealthy) {
+      await attempt('telling the owner', async () => {
+        const plan = row.is_rollback
+          ? 'It was a rollback itself, so it is not rolled back again. Automatic work is paused.'
+          : back
+            ? `Agent Hub goes back to ${back}, the last verified release.`
+            : 'No release was verified before it, so there is nothing to go back to. Automatic work is paused.';
+        const told = await tell(
+          row,
+          project,
+          'deploy',
+          `${project.name}: ${failed} is unhealthy in ${row.environment}`,
+          `The deploy finished, and the app then failed its health check. ${plan}`,
+        );
+        if (told) patchHealthCheck(deploymentId, { told_unhealthy: 1 });
+      });
+    }
+
+    const { rollback_result: result } = row;
+    if (result && !row.told_rollback) {
+      await attempt('reporting the rollback', async () => {
+        const why = row.rollback_error ? ` (${row.rollback_error})` : '';
+        const report = {
+          none: null,
+          verified: `The rollback to ${back} is live and verified.`,
+          failed: `The rollback to ${back} failed too${why}. ${row.environment} needs a person. Automatic work is paused.`,
+          stopped: `The rollback to ${back} was not finished or not verified: another deployment replaced it.`,
+        }[result];
+        if (result === 'failed') {
+          const told = await tell(
+            row,
+            project,
+            'rollback',
+            `${project.name}: the rollback in ${row.environment} failed`,
+            `${failed} failed its health check, and going back to ${back} failed too${why}. Automatic work is paused until you resume it.`,
+          );
+          if (!told) return;
+        }
+        getDb().transaction(() => {
+          const cardId = read().card_id;
+          if (report && cardId) commentOnHealthCard(cardId, report);
+          patchHealthCheck(deploymentId, { told_rollback: 1 });
+        })();
+        if (report) deps.broadcast({ type: 'kanban_update', projectId: row.project_id });
+      });
+    }
+    row = read();
+    if (row.card_id && row.told_unhealthy && row.told_rollback) {
+      patchHealthCheck(deploymentId, { finished: 1 });
+    }
+  }
+
+  const running = new Set<string>();
+
+  async function advance(row: DeploymentHealthRow): Promise<void> {
+    if (running.has(row.deployment_id)) return;
+    running.add(row.deployment_id);
+    try {
+      await (row.state === 'checking' ? watch(row) : followUp(row.deployment_id));
+    } catch (err) {
+      console.error(`[deploy-health] ${row.deployment_id}:`, err);
+    } finally {
+      running.delete(row.deployment_id);
+    }
+  }
+
+  return {
+    /** One step of every open check. A slow one holds up no other. Never throws. */
+    async tick() {
+      const steps: Promise<void>[] = [];
+      for (const { orgId, handle } of (deps.orgs ?? openOrgDatabases)()) {
+        if (!handle) continue;
+        try {
+          runInOrg({ orgId, handle }, () => {
+            steps.push(...listOpenHealthChecks().map(advance));
+          });
+        } catch (err) {
+          console.error(`[deploy-health] checks of organization ${orgId} failed:`, err);
+        }
+      }
+      await Promise.all(steps);
+    },
+  };
+}

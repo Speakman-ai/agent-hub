@@ -21,6 +21,7 @@
 import type { Project } from './types.js';
 import type { Stmts } from './types.js';
 import { deleteAllPreviewSecretsForProject } from './preview/preview-secrets-store.js';
+import { deleteProjectHealthChecks } from './deploy/deploy-health-store.js';
 import { deleteAllEnvironmentSecretsForProject } from './deploy/deployment-env-secrets-store.js';
 import { deleteProjectSkillsDir } from './project-skill-paths.js';
 import { deleteProjectBrandingDir } from './project-branding.js';
@@ -104,6 +105,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteProjectTransferImports(getDb(), project.id);
   deleteProjectSpend(getDb(), project.id);
   deleteProjectSpendLimitNotices(project.id);
+  deleteProjectHealthChecks(project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.
   deleteProjectGroupLabelsForProject(project.id);
   for (const agent of project.agents ?? []) {

@@ -36,6 +36,7 @@ import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js
 import { QA_HEALTH_EVENT } from './qa-health-event.js';
 import { APPROVAL_UNDELIVERED_EVENT } from './approval-undelivered-event.js';
 import { SPEND_LIMIT_EVENT } from './spend-limit-event.js';
+import { DEPLOY_UNHEALTHY_EVENT } from './deploy/deploy-health-event.js';
 import { AUTONOMY_OWNER_CHANGED_EVENT } from './autonomy-owner-event.js';
 import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
@@ -866,6 +867,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
 
     case APPROVAL_UNDELIVERED_EVENT:
     case AUTONOMY_OWNER_CHANGED_EVENT:
+    case DEPLOY_UNHEALTHY_EVENT:
     case SPEND_LIMIT_EVENT: {
       const projectId = str(data.projectId);
       const title = str(data.title);

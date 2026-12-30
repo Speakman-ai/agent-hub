@@ -19,6 +19,8 @@ export interface DeploySettingsResponse {
   updatedAt: string | null;
   updatedBy: string | null;
   repoError: string | null;
+  /** Environments may have a health check. Only sent by a project created as self-running. */
+  healthAvailable?: boolean;
 }
 
 export type DeployStepKind = 'run' | 'github_workflow';
@@ -39,6 +41,14 @@ export interface DeployStepForm {
   pollIntervalSeconds: string;
 }
 
+/** An environment's `health:` block. No URL: no check. */
+export interface DeployHealthForm {
+  url: string;
+  status: string;
+  startTimeoutSeconds: string;
+  windowSeconds: string;
+}
+
 export interface DeployEnvironmentForm {
   name: string;
   approval: boolean;
@@ -46,12 +56,50 @@ export interface DeployEnvironmentForm {
   timeoutMinutes: string;
   origin: string;
   readiness: string;
+  health: DeployHealthForm;
   steps: DeployStepForm[];
 }
 
 export const DEPLOY_DEFAULT_RUNS_ON = 'ubuntu-24.04';
 export const DEPLOY_DEFAULT_TIMEOUT_MINUTES = 60;
 export const DEPLOY_TIMEOUT_MAX_MINUTES = 240;
+
+export const DEPLOY_HEALTH_DEFAULT_SECONDS = 300;
+
+export function emptyDeployHealth(): DeployHealthForm {
+  return {
+    url: '',
+    status: '200',
+    startTimeoutSeconds: String(DEPLOY_HEALTH_DEFAULT_SECONDS),
+    windowSeconds: String(DEPLOY_HEALTH_DEFAULT_SECONDS),
+  };
+}
+
+/** The fields of a health check, in order, for both editors. */
+export const DEPLOY_HEALTH_FIELDS: ReadonlyArray<{
+  key: keyof DeployHealthForm;
+  label: string;
+  placeholder: string;
+  numeric: boolean;
+}> = [
+  { key: 'url', label: 'Health URL or path', placeholder: '/healthz', numeric: false },
+  { key: 'status', label: 'Healthy status', placeholder: '200', numeric: true },
+  {
+    key: 'startTimeoutSeconds',
+    label: 'Start timeout (seconds)',
+    placeholder: String(DEPLOY_HEALTH_DEFAULT_SECONDS),
+    numeric: true,
+  },
+  {
+    key: 'windowSeconds',
+    label: 'Watch window (seconds)',
+    placeholder: String(DEPLOY_HEALTH_DEFAULT_SECONDS),
+    numeric: true,
+  },
+];
+
+export const DEPLOY_HEALTH_HELP =
+  'After a deploy, Agent Hub asks this address until it has answered with the healthy status for the whole window. If it keeps failing for the start timeout, the last verified release is deployed again without asking. Leave the address empty for no check.';
 
 export function emptyDeployStep(kind: DeployStepKind = 'run'): DeployStepForm {
   return {
@@ -73,6 +121,7 @@ export function emptyDeployEnvironment(name = ''): DeployEnvironmentForm {
     timeoutMinutes: String(DEPLOY_DEFAULT_TIMEOUT_MINUTES),
     origin: '',
     readiness: '',
+    health: emptyDeployHealth(),
     steps: [emptyDeployStep()],
   };
 }
@@ -116,6 +165,37 @@ function stepToForm(raw: unknown): DeployStepForm {
   return { ...emptyDeployStep('run'), name: str(step.name), run: str(step.run), ref: '' };
 }
 
+function healthToForm(raw: unknown): DeployHealthForm {
+  if (!raw || typeof raw !== 'object') return emptyDeployHealth();
+  const health = raw as Record<string, unknown>;
+  const empty = emptyDeployHealth();
+  return {
+    url: str(health.url),
+    status: str(health.status) || empty.status,
+    startTimeoutSeconds: str(health.start_timeout_seconds) || empty.startTimeoutSeconds,
+    windowSeconds: str(health.window_seconds) || empty.windowSeconds,
+  };
+}
+
+function healthToDocument(
+  form: DeployHealthForm,
+  label: string,
+  errors: string[],
+): Record<string, unknown> | null {
+  if (!form.url.trim()) return null;
+  const out: Record<string, unknown> = { url: form.url.trim() };
+  const whole = (key: string, name: string, text: string, min: number, max: number) => {
+    if (!text.trim()) return;
+    const value = Number(text.trim());
+    if (Number.isInteger(value) && value >= min && value <= max) out[key] = value;
+    else errors.push(`${label}: ${name} must be a whole number from ${min} to ${max}.`);
+  };
+  whole('status', 'healthy status', form.status, 100, 599);
+  whole('start_timeout_seconds', 'start timeout', form.startTimeoutSeconds, 30, 3600);
+  whole('window_seconds', 'watch window', form.windowSeconds, 30, 3600);
+  return out;
+}
+
 export function deployDocumentToForm(
   doc: Record<string, Record<string, unknown>> | null | undefined,
 ): DeployEnvironmentForm[] {
@@ -126,6 +206,7 @@ export function deployDocumentToForm(
     timeoutMinutes: str(env.timeout_minutes) || String(DEPLOY_DEFAULT_TIMEOUT_MINUTES),
     origin: str(env.origin),
     readiness: str(env.readiness),
+    health: healthToForm(env.health),
     steps: Array.isArray(env.steps) ? env.steps.map(stepToForm) : [],
   }));
 }
@@ -179,6 +260,8 @@ export function deployFormToDocument(envs: DeployEnvironmentForm[]): DeployFormR
     }
     if (env.origin.trim()) out.origin = env.origin.trim();
     if (env.readiness.trim()) out.readiness = env.readiness.trim();
+    const health = healthToDocument(env.health, label, errors);
+    if (health) out.health = health;
 
     if (env.steps.length === 0) errors.push(`${label}: add at least one step.`);
     out.steps = env.steps.map((step, stepIndex) => {

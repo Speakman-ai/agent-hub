@@ -31,9 +31,19 @@ import DeploySettingsEditor from './DeploySettingsEditor';
 import ReleaseNotificationSettingsSection from './ReleaseNotificationSettingsSection';
 import ProjectEmailLogoSection from './ProjectEmailLogoSection';
 import ReleaseDigestResendPanel from './ReleaseDigestResendPanel';
+import {
+  AUTO_ROLLBACK_TRIGGER,
+  configWithHealthUpdate,
+  deployHealthBadge,
+  deployHealthLines,
+  failedItsHealthCheck,
+  withHealthUpdate,
+  type DeployHealthTone,
+} from '@shared/utils/deployHealth';
 import { deploymentReleaseLabel } from '@shared/utils/deploymentReleaseLabel';
 
 const DEPLOYMENT_WS = 'agenthub-deployment-ws';
+const DEPLOYMENT_HEALTH_WS = 'agenthub-deployment-health-ws';
 const RELEASE_NOTIFICATION_WS = 'agenthub-release-notification-ws';
 const TERMINAL_STATUSES = new Set(['success', 'error', 'cancelled']);
 const CUSTOM_REF_VALUE = '__custom__';
@@ -83,6 +93,27 @@ function StatusBadge({ status }: any) {
   );
 }
 
+const HEALTH_CLASSES: Record<DeployHealthTone, string> = {
+  ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+  busy: 'border-blue-500/30 bg-blue-500/10 text-blue-200',
+  bad: 'border-red-500/30 bg-red-500/10 text-red-300',
+  undone: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+  off: 'border-gray-700 bg-gray-800/70 text-gray-300',
+};
+
+function HealthBadge({ deployment }: any) {
+  const badge = deployHealthBadge(deployment);
+  if (!badge) return null;
+  return (
+    <span
+      data-testid="deploy-health-badge"
+      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium ${HEALTH_CLASSES[badge.tone]}`}
+    >
+      {badge.label}
+    </span>
+  );
+}
+
 function releaseItemClasses(item: any): string {
   return item?.inclusion_status === 'excluded'
     ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
@@ -105,9 +136,10 @@ function releaseVersionDeployments(deployments: any[]): any[] {
 
 function releaseVersionLabel(deployment: any): string {
   const { label } = deploymentReleaseLabel(deployment);
+  const health = deployHealthBadge(deployment);
   return `${label} / ${deployment?.environment || 'environment'} / ${formatDate(
     deployment?.completed_at || deployment?.updated_at || deployment?.created_at,
-  )}`;
+  )}${health ? ` / ${health.label}` : ''}`;
 }
 
 function notificationRecipientLabel(notification: any): string {
@@ -152,7 +184,9 @@ function mergeConfigWithSnapshot(config: any, snapshot: any) {
         currentDeployment,
         lastDeployment: deployment,
         rollbackTarget:
-          deployment.status === 'success' && env.currentDeployment?.id !== deployment.id
+          deployment.status === 'success' &&
+          env.currentDeployment?.id !== deployment.id &&
+          !failedItsHealthCheck(env.currentDeployment)
             ? env.currentDeployment
             : env.rollbackTarget,
       };
@@ -390,6 +424,20 @@ export default function DeploymentsPage({
     window.addEventListener(DEPLOYMENT_WS, onWs);
     return () => window.removeEventListener(DEPLOYMENT_WS, onWs);
   }, [applySnapshot, projectId]);
+
+  useEffect(() => {
+    const onWs = (event: Event) => {
+      const detail = (event as CustomEvent).detail || {};
+      if (detail.projectId !== projectId) return;
+      setConfig((prev: any) => configWithHealthUpdate(prev, detail));
+      setReleaseDeployments((prev) => prev.map((d) => withHealthUpdate(d, detail)));
+      setSelected((prev: any) =>
+        prev ? { ...prev, deployment: withHealthUpdate(prev.deployment, detail) } : prev,
+      );
+    };
+    window.addEventListener(DEPLOYMENT_HEALTH_WS, onWs);
+    return () => window.removeEventListener(DEPLOYMENT_HEALTH_WS, onWs);
+  }, [projectId]);
 
   useEffect(() => {
     const onWs = (event: Event) => {
@@ -689,7 +737,8 @@ export default function DeploymentsPage({
                           <span>{env.steps?.length || 0} steps</span>
                         </div>
                       </div>
-                      <div className="ml-auto flex-shrink-0">
+                      <div className="ml-auto flex flex-shrink-0 flex-wrap justify-end gap-1">
+                        <HealthBadge deployment={active || last} />
                         <StatusBadge status={active?.status || last?.status || 'idle'} />
                       </div>
                     </div>
@@ -829,6 +878,10 @@ export default function DeploymentsPage({
                   {selectedDeployment && (
                     <>
                       <StatusBadge status={selectedDeployment.status} />
+                      <HealthBadge deployment={selectedDeployment} />
+                      {selectedDeployment.trigger === AUTO_ROLLBACK_TRIGGER && (
+                        <span className="text-xs text-amber-200">automatic rollback</span>
+                      )}
                       <span className="ml-auto text-xs text-gray-500">
                         {selectedDeployment.environment} /{' '}
                         {deploymentReleaseLabel(selectedDeployment).label}
@@ -836,6 +889,33 @@ export default function DeploymentsPage({
                     </>
                   )}
                 </div>
+
+                {selectedDeployment?.health && (
+                  <div
+                    data-testid="deploy-health"
+                    className="mb-4 rounded-md border border-gray-800 bg-gray-950/70 p-3 text-xs text-gray-300"
+                  >
+                    <div className="font-semibold uppercase text-gray-400">Health check</div>
+                    <div className="mt-1 break-all text-gray-400">
+                      {selectedDeployment.health.url}
+                    </div>
+                    {deployHealthLines(selectedDeployment).map((line) => (
+                      <p key={line} className="mt-1">
+                        {line}
+                      </p>
+                    ))}
+                    {selectedDeployment.health.cardId && (
+                      <a
+                        href={`/projects/${encodeURIComponent(projectId)}/board?card=${encodeURIComponent(
+                          selectedDeployment.health.cardId,
+                        )}`}
+                        className="mt-1 inline-block text-sky-300 hover:text-sky-200"
+                      >
+                        Open the card for this failure
+                      </a>
+                    )}
+                  </div>
+                )}
 
                 {releaseOptions.length > 0 && (
                   <div className="mb-4 rounded-md border border-gray-800 bg-gray-950/70 p-3">

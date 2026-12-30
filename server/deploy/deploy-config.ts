@@ -45,6 +45,10 @@
  *     naming where this environment actually deploys. `readiness` is an optional
  *     same-origin probe URL, or a path resolved against `origin`. Both are
  *     recorded on each deployment; omitting them is valid.
+ *   - `health` is an optional block naming what the Hub asks after a deploy, and
+ *     goes back to the last verified release when it fails (`deploy-health.ts`).
+ *     Only projects created with the self-running option may have one: every
+ *     loader passes the config through {@link requireHealthAllowed}.
  *   - `preview` is an optional block declaring what a PR environment boots
  *     (compose file, exposed service + port, post-up steps, health path,
  *     preview-secret names). See `deploy-preview-config.ts`. When present,
@@ -57,7 +61,9 @@
  */
 import { promises as fs } from 'fs';
 import { parse as parseYaml, YAMLParseError } from 'yaml';
+import type { Project } from '../types.js';
 import { DeployConfigError } from './deploy-config-error.js';
+import { parseHealthConfig, type DeployHealthConfig } from './deploy-health.js';
 import {
   compileGithubWorkflowRun,
   parseGithubWorkflowStepConfig,
@@ -90,6 +96,7 @@ const SUPPORTED_ENV_KEYS = new Set([
   'timeout_minutes',
   'origin',
   'readiness',
+  'health',
   'steps',
 ]);
 const SUPPORTED_STEP_KEYS = new Set(['name', 'run', 'github_workflow']);
@@ -130,6 +137,8 @@ export interface DeployEnvironmentConfig {
    * Null when omitted.
    */
   readiness: string | null;
+  /** What the Hub asks after a deploy. Absent or null: nothing. */
+  health?: DeployHealthConfig | null;
   /** Ordered steps (at least one). */
   steps: DeployStep[];
 }
@@ -339,6 +348,7 @@ function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
 
   const origin = parseOptionalOrigin(raw.origin, name);
   const readiness = parseOptionalReadiness(raw.readiness, origin, name);
+  const health = parseHealthConfig(raw.health, origin, name);
 
   return {
     name,
@@ -347,6 +357,7 @@ function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
     timeoutMinutes: parseTimeoutMinutes(raw['timeout_minutes'], name),
     origin,
     readiness,
+    ...(health && { health }),
     steps: steps.map((step, i) => parseStep(step, i + 1, name)),
   };
 }
@@ -419,6 +430,25 @@ export function parseDeployEnvironments(raw: unknown): Map<string, DeployEnviron
     environments.set(envName, parseEnvironment(envName, envRaw));
   }
   return environments;
+}
+
+/**
+ * The config itself, when this project may use it. Throws
+ * {@link DeployConfigError} when it has a health check and the project was
+ * created without the self-running option.
+ */
+export function requireHealthAllowed<
+  T extends { environments: ReadonlyMap<string, DeployEnvironmentConfig> },
+>(project: Pick<Project, 'autonomy'> | null | undefined, config: T): T {
+  if (project?.autonomy) return config;
+  for (const env of config.environments.values()) {
+    if (!env.health) continue;
+    throw new DeployConfigError(
+      'health_not_available',
+      `environment "${env.name}": "health" is only available in projects created with the self-running option. Remove it to deploy.`,
+    );
+  }
+  return config;
 }
 
 /**

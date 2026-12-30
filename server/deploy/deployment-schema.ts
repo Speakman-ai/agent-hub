@@ -37,6 +37,12 @@
  *   - Approvals: gated environments require Admin/Owner; the triggering user MAY
  *     self-approve in v1. `deployment_approvals` records user id + role + time.
  *
+ *   - Health checks: `deployment_health_checks` has one row per deployment whose
+ *     environment has a `health` block, in a project created with the
+ *     self-running option. It is the whole state of the check, so a restart goes
+ *     on where it stopped. `rollback_deployment_id` holds the one rollback a
+ *     failed deployment may get: it is written once, and never on a rollback.
+ *
  * `status` carries a CHECK (well-defined state machine — same convention as
  * `workflow_runs` / `delegations`). `trigger` deliberately has NO CHECK so new
  * trigger sources can be added without a CHECK-rewrite migration (same reasoning
@@ -58,7 +64,8 @@ export const DEPLOYMENT_SCHEMA = `
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK(status IN ('pending', 'awaiting_approval', 'running', 'success', 'error', 'cancelled')),
     -- How the deploy was triggered. No CHECK: new sources (schedule, webhook, …)
-    -- can be added without a migration. Known v1 values: manual, push, rollback.
+    -- can be added without a migration. Known v1 values: manual, push, rollback,
+    -- schedule, release_gate, auto_rollback (deploy-health-watch.ts).
     trigger TEXT NOT NULL DEFAULT 'manual',
     -- User id that triggered the deploy (NULL for system/push-driven runs).
     triggered_by TEXT,
@@ -164,6 +171,56 @@ export const DEPLOYMENT_SCHEMA = `
     ON deployment_release_items(card_id);
   CREATE INDEX IF NOT EXISTS idx_deployment_release_items_ticket
     ON deployment_release_items(support_ticket_id);
+
+  CREATE TABLE IF NOT EXISTS deployment_health_checks (
+    deployment_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    url TEXT NOT NULL,
+    expected_status INTEGER NOT NULL,
+    start_timeout_seconds INTEGER NOT NULL,
+    window_seconds INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'checking'
+      CHECK(state IN ('checking', 'verified', 'unhealthy', 'stopped')),
+    -- JSON HealthProgress (deploy-health.ts), and JSON list of the latest polls.
+    progress TEXT NOT NULL,
+    polls TEXT NOT NULL DEFAULT '[]',
+    -- The deployment is itself a rollback, started by a person or the Hub.
+    is_rollback INTEGER NOT NULL CHECK(is_rollback IN (0, 1)),
+    -- The last verified deployment when this one went live: where to go back to.
+    from_deployment_id TEXT,
+    from_ref TEXT,
+    -- JSON ReleaseRangeLinks (release-range.ts) of the commits since from_ref.
+    range_links TEXT,
+    -- Tail of the output of the deploy steps.
+    deploy_log TEXT,
+    rollback_deployment_id TEXT UNIQUE,
+    rollback_attempts INTEGER NOT NULL DEFAULT 0,
+    rollback_error TEXT,
+    -- none: there was nothing to go back to. stopped: no longer needed.
+    rollback_result TEXT
+      CHECK(rollback_result IS NULL OR rollback_result IN ('none', 'verified', 'failed', 'stopped')),
+    card_id TEXT,
+    told_unhealthy INTEGER NOT NULL DEFAULT 0 CHECK(told_unhealthy IN (0, 1)),
+    told_rollback INTEGER NOT NULL DEFAULT 0 CHECK(told_rollback IN (0, 1)),
+    -- Nothing is left to do about this check.
+    finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0, 1)),
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    settled_at TEXT,
+    CHECK(rollback_deployment_id IS NULL OR (is_rollback = 0 AND state = 'unhealthy')),
+    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_deployment_health_checks_open
+    ON deployment_health_checks(started_at) WHERE finished = 0;
+  CREATE INDEX IF NOT EXISTS idx_deployment_health_checks_env
+    ON deployment_health_checks(project_id, environment, state);
+  CREATE TRIGGER IF NOT EXISTS deployment_health_checks_one_rollback
+    BEFORE UPDATE OF rollback_deployment_id ON deployment_health_checks
+    WHEN OLD.rollback_deployment_id IS NOT NULL
+      AND NEW.rollback_deployment_id IS NOT OLD.rollback_deployment_id
+    BEGIN
+      SELECT RAISE(ABORT, 'a failed deployment gets one automatic rollback');
+    END;
 
   CREATE TABLE IF NOT EXISTS release_notification_outbox (
     id TEXT PRIMARY KEY,

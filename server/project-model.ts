@@ -316,13 +316,40 @@ function warnOnMissingProjectCwds(): void {
 // Persistence
 
 function saveProjects(): void {
-  const toSave = projects.map((p) => {
+  writeProjectsFile(PROJECTS_PATH, projects);
+}
+
+function writeProjectsFile(filePath: string, list: Project[]): void {
+  const toSave = list.map((p) => {
     const { ahw: _ahw, ...rest } = p;
     return rest;
   });
-  const temporary = `${PROJECTS_PATH}.tmp`;
+  const temporary = `${filePath}.tmp`;
   writeFileSync(temporary, JSON.stringify(toSave, null, 2) + '\n', { flush: true });
-  renameSync(temporary, PROJECTS_PATH);
+  renameSync(temporary, filePath);
+}
+
+/** A project of the organization in `dataDir`, also while another one is active. */
+function findProjectIn(dataDir: string, projectId: string): Project | null {
+  const filePath = path.join(dataDir, 'projects.json');
+  if (filePath === PROJECTS_PATH) return findProject(projectId);
+  if (!existsSync(filePath)) return null;
+  const project = readProjectsFile(filePath).find((p) => p.id === projectId);
+  return project ? { ...project, ahw: getProjectDataDir(projectId) } : null;
+}
+
+/** Change such a project and store it. `change` calls `save`. Does nothing when it is gone. */
+function changeProjectIn(
+  dataDir: string,
+  projectId: string,
+  change: (project: Project, save: () => void) => void,
+): void {
+  const filePath = path.join(dataDir, 'projects.json');
+  const active = filePath === PROJECTS_PATH;
+  if (!active && !existsSync(filePath)) return;
+  const list = active ? projects : readProjectsFile(filePath);
+  const project = list.find((p) => p.id === projectId);
+  if (project) change(project, () => writeProjectsFile(filePath, list));
 }
 
 function reloadProjects(dataDir: string): void {
@@ -764,6 +791,8 @@ export {
   getProjectsPath,
   // Core lookups
   findProject,
+  findProjectIn,
+  changeProjectIn,
   findAgent,
   allAgents,
   getEnrichedAgent,

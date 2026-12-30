@@ -7,6 +7,7 @@ import path from 'path';
 import { EventEmitter, Readable } from 'stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../db.js';
+import { autonomy } from '../test/autonomy.js';
 import { replacePreviewSecrets } from '../preview/preview-secrets-store.js';
 import { wipeTables } from '../test/destructive-db.js';
 import type { SpawnedStep } from '../finalize/step-runner.js';
@@ -25,6 +26,7 @@ import {
   setDeploymentReleaseItemInclusion,
   updateDeploymentStepStatus,
   updateDeploymentStatus,
+  listDeploymentsForEnvironment,
 } from '../deploy/deployment-store.js';
 import { parseDeployConfig, type DeployConfig } from '../deploy/deploy-config.js';
 import {
@@ -510,6 +512,90 @@ describe('deployment routes', () => {
     expect(backend.acquireCalls[0].worktreePath).toBe(checkout);
     await flushBackgroundRun();
     expect(existsSync(checkout)).toBe(false);
+  });
+
+  const HEALTH_ENVIRONMENT = {
+    origin: 'https://shop.example.com',
+    health: { url: '/healthz', window_seconds: 60 },
+    steps: [{ name: 'deploy', run: './deploy.sh' }],
+  };
+  const healthConfig = () =>
+    parseDeployConfig(
+      JSON.stringify({ version: 1, environments: { production: HEALTH_ENVIRONMENT } }),
+    );
+
+  it('refuses a health check on a project created without the self-running option', async () => {
+    const { app } = makeApp({ config: healthConfig() });
+    const message = /"health" is only available in projects created with the self-running option/;
+    const base = `/api/projects/${PROJECT_ID}`;
+    const answers = [
+      await request(app).get(`${base}/deploy/config`).expect(400),
+      await request(app)
+        .post(`${base}/deployments`)
+        .send({ environment: 'production', ref: 'main' })
+        .expect(400),
+      await request(app)
+        .put(`${base}/deploy/settings`)
+        .send({ environments: { production: HEALTH_ENVIRONMENT }, preview: null })
+        .expect(400),
+    ];
+    for (const res of answers) expect(res.body.error).toMatch(message);
+    const settings = await request(app).get(`${base}/deploy/settings`).expect(200);
+    expect(settings.body.repoError).toMatch(message);
+    expect(settings.body).not.toHaveProperty('healthAvailable');
+  });
+
+  it('shows and saves a health check on a self-running project', async () => {
+    const { app } = makeApp({ config: healthConfig(), project: { autonomy: autonomy() } });
+    const base = `/api/projects/${PROJECT_ID}`;
+    const health = {
+      url: 'https://shop.example.com/healthz',
+      status: 200,
+      start_timeout_seconds: 300,
+      window_seconds: 60,
+    };
+    const config = await request(app).get(`${base}/deploy/config`).expect(200);
+    expect(config.body.environments[0].health).toEqual(health);
+    const settings = await request(app).get(`${base}/deploy/settings`).expect(200);
+    expect(settings.body).toMatchObject({
+      healthAvailable: true,
+      environments: { production: { health } },
+    });
+    await request(app)
+      .put(`${base}/deploy/settings`)
+      .send({
+        environments: {
+          production: { ...HEALTH_ENVIRONMENT, health: { url: 'http://10.0.0.1/' } },
+        },
+        preview: null,
+      })
+      .expect(400, /must be a public/);
+  });
+
+  it('does not let an agent roll back without a person, however it asks', async () => {
+    const { app, backend } = makeApp({
+      config: healthConfig(),
+      project: { autonomy: autonomy() },
+      prepareCheckout: async () => ({
+        worktreePath: makeCheckoutDir('deploy-route-agent-rollback-'),
+        resolvedRef: 'good-sha',
+      }),
+    });
+    const good = createDeployment({
+      projectId: PROJECT_ID,
+      environment: 'production',
+      ref: 'good-sha',
+    });
+    updateDeploymentStatus(good.id, 'success');
+    // This app has no approvals database, so asking the person fails here. Nothing runs either way.
+    await request(app)
+      .post(`/api/projects/${PROJECT_ID}/deployments/${good.id}/rollback`)
+      .set('x-agent-hub-session-id', 'agent-session')
+      .send({ autoRollbackOf: good.id, trigger: 'auto_rollback' })
+      .expect(500);
+    const [asked] = listDeploymentsForEnvironment(PROJECT_ID, 'production', { limit: 1 });
+    expect(asked).toMatchObject({ trigger: 'rollback', status: 'cancelled' });
+    expect(backend.acquireCalls).toEqual([]);
   });
 
   it('uses the release digest runner for automatic production digest emails', async () => {

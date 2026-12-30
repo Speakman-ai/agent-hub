@@ -178,7 +178,7 @@ it('keeps row, job, saved config and secrets in its org when the active org chan
   for (const org of ['default', 'b']) {
     switchTo(org);
     saveDeploySettings(
-      'p1',
+      project,
       { prod: { steps: [{ name: 'ship', run: 'true' }] } },
       { compose: 'compose.yml', service: `web-${org}`, port: 80, secrets: ['TOKEN'] },
       null,
@@ -213,7 +213,7 @@ it('keeps row, job, saved config and secrets in its org when the active org chan
 it('shows a slot wait on the Finalize run, for clients to render, and clears it', async () => {
   vi.stubEnv('AGENT_HUB_QA_ENV_MAX_PER_PROJECT', '1');
   saveDeploySettings(
-    'p1',
+    { id: 'p1' },
     { prod: { steps: [{ name: 'ship', run: 'true' }] } },
     { compose: 'compose.yml', service: 'web', port: 80 },
     null,

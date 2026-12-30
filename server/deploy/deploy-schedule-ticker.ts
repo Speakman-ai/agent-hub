@@ -158,9 +158,6 @@ export async function runScheduledDeployment(
 ): Promise<ScheduledDeploymentOutcome> {
   const prepareCheckout = deps.prepareCheckout ?? prepareDeploymentCheckout;
   const loadRepoConfig = deps.loadConfig ?? loadDeployConfig;
-  // Environments saved in the Deployments settings win over deploy.yaml.
-  const loadConfig = (deployYamlPath: string): Promise<DeployConfig> =>
-    loadEffectiveDeployConfig(schedule.project_id, () => loadRepoConfig(deployYamlPath));
   const trigger = deps.triggerDeployment ?? defaultTriggerDeployment;
   const isDeployable = deps.isEnvironmentDeployable ?? defaultIsEnvironmentDeployable;
   const getSchedule = deps.getSchedule ?? defaultGetSchedule;
@@ -198,7 +195,9 @@ export async function runScheduledDeployment(
   let checkout: CheckoutResult | null = null;
   try {
     checkout = await prepareCheckout({ project, ref: current.ref });
-    const config = await loadConfig(path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml'));
+    const deployYamlPath = path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml');
+    // Environments saved in the Deployments settings win over deploy.yaml.
+    const config = await loadEffectiveDeployConfig(project, () => loadRepoConfig(deployYamlPath));
     const declared = [...config.environments.keys()];
     // environments-config: absent from deploy.yaml OR operator-paused ⇒ skip.
     if (!isDeployable(project.id, current.environment_name, declared)) {

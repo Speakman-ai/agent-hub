@@ -142,9 +142,6 @@ export async function fireReleaseGate(
 ): Promise<void> {
   const prepareCheckout = deps.prepareCheckout ?? prepareDeploymentCheckout;
   const loadRepoConfig = deps.loadConfig ?? loadDeployConfig;
-  // Environments saved in the Deployments settings win over deploy.yaml.
-  const loadConfig = (deployYamlPath: string): Promise<DeployConfig> =>
-    loadEffectiveDeployConfig(gate.project_id, () => loadRepoConfig(deployYamlPath));
   const trigger = deps.triggerDeployment ?? defaultTriggerDeployment;
   const isDeployable = deps.isEnvironmentDeployable ?? defaultIsEnvironmentDeployable;
   const getGate = deps.getReleaseGate ?? defaultGetReleaseGate;
@@ -185,7 +182,9 @@ export async function fireReleaseGate(
   let checkout: CheckoutResult | null = null;
   try {
     checkout = await prepareCheckout({ project, ref: current.ref });
-    const config = await loadConfig(path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml'));
+    const deployYamlPath = path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml');
+    // Environments saved in the Deployments settings win over deploy.yaml.
+    const config = await loadEffectiveDeployConfig(project, () => loadRepoConfig(deployYamlPath));
     const declared = [...config.environments.keys()];
     // environments-config: absent from deploy.yaml OR operator-paused ⇒ transient
     // skip; leave the gate armed to retry once the env is deployable again.

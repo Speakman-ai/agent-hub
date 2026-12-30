@@ -3436,6 +3436,7 @@ components:
             - todo
             - log_issue
             - finalize_review
+            - deploy_health
             - null
           description: "Capture provenance (spec CAPTURE-PROVENANCE): the origin this card was captured from. `todo` means it was promoted from a personal todo; `email`/`calendar`/`chat` a direct dashboard capture; `hub_chat` an Agent Hub chat message (source_meta carries channelId/messageId); `manual`/null a card with no tracked origin."
         source_id:
@@ -5252,6 +5253,25 @@ components:
           required:
             - workflow
             - ref
+    DeployHealthCheck:
+      type: object
+      properties:
+        url:
+          type: string
+          description: A path on `origin`, or a full URL. Must be a public address; redirects are not followed.
+          example: /healthz
+        status:
+          type: integer
+          description: The status that counts as healthy. Default 200.
+        start_timeout_seconds:
+          type: integer
+          description: How long the app may keep failing, from 30 to 3600. Default 300. A single failed request never ends the check.
+        window_seconds:
+          type: integer
+          description: How long the app has to stay healthy without a break, from 30 to 3600. Default 300.
+      required:
+        - url
+      description: Asked after each deploy. A release that fails is replaced by the last verified one (trigger `auto_rollback`). Only in projects created with the self-running option; refused with 400 in any other.
     DeploySettingsEnvironment:
       type: object
       properties:
@@ -5267,6 +5287,10 @@ components:
         readiness:
           type: string
           nullable: true
+        health:
+          allOf:
+            - $ref: "#/components/schemas/DeployHealthCheck"
+            - nullable: true
         steps:
           type: array
           items:
@@ -5316,6 +5340,9 @@ components:
             - settings
             - repo
             - none
+        healthAvailable:
+          type: boolean
+          description: "True when environments may have a `health` block: the project was created with the self-running option. Absent otherwise."
         environments:
           type: object
           additionalProperties:
@@ -5480,6 +5507,78 @@ components:
             $ref: "#/components/schemas/ReleaseNotificationRecipient"
       required:
         - recipients
+    DeploymentHealth:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+            - checking
+            - verified
+            - unhealthy
+            - rolling_back
+            - rolled_back
+            - rollback_failed
+            - stopped
+          description: "`rolled_back`: it failed and the last verified release is live again. `stopped`: a newer deployment replaced it, or self-running was turned off."
+        url:
+          type: string
+        expectedStatus:
+          type: integer
+        startTimeoutSeconds:
+          type: integer
+        windowSeconds:
+          type: integer
+        startedAt:
+          type: string
+        settledAt:
+          type: string
+          nullable: true
+        lastPolledAt:
+          type: string
+          nullable: true
+        lastStatus:
+          type: integer
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+        rollbackDeploymentId:
+          type: string
+          nullable: true
+        rollbackRef:
+          type: string
+          nullable: true
+        rollsBack:
+          type: object
+          nullable: true
+          properties:
+            deploymentId:
+              type: string
+            ref:
+              type: string
+          required:
+            - deploymentId
+            - ref
+          description: The failed deployment this one was started to undo.
+        cardId:
+          type: string
+          nullable: true
+      required:
+        - state
+        - url
+        - expectedStatus
+        - startTimeoutSeconds
+        - windowSeconds
+        - startedAt
+        - settledAt
+        - lastPolledAt
+        - lastStatus
+        - lastError
+        - rollbackDeploymentId
+        - rollbackRef
+        - rollsBack
+        - cardId
     Deployment:
       type: object
       properties:
@@ -5502,6 +5601,7 @@ components:
             - cancelled
         trigger:
           type: string
+          description: "`manual`, `push`, `schedule`, `release_gate`, `rollback`, or `auto_rollback` for one the Hub started because a health check failed."
         triggered_by:
           type: string
           nullable: true
@@ -5526,6 +5626,10 @@ components:
           nullable: true
         updated_at:
           type: string
+        health:
+          allOf:
+            - $ref: "#/components/schemas/DeploymentHealth"
+            - description: Absent when the deployment has no health check.
       required:
         - id
         - project_id
@@ -5795,6 +5899,8 @@ components:
         readiness:
           type: string
           nullable: true
+        health:
+          $ref: "#/components/schemas/DeployHealthCheck"
         steps:
           type: array
           items:
@@ -31153,6 +31259,7 @@ paths:
                         - todo
                         - log_issue
                         - finalize_review
+                        - deploy_health
                     sourceId:
                       type: string
                       nullable: true
@@ -36851,7 +36958,7 @@ paths:
       tags:
         - Deployments
       summary: Read the editable deploy environment settings
-      description: Returns the environments (steps, approval gate, runner, timeout, origin, readiness) and the PR environment preview block in the deploy.yaml wire shape. source is "settings" once they have been saved from the UI (they then replace deploy.yaml for every deploy path and PR environment), "repo" when they are still read from .agent-hub/deploy.yaml, or "none" when neither exists.
+      description: Returns the environments (steps, approval gate, runner, timeout, origin, readiness, health check) and the PR environment preview block in the deploy.yaml wire shape. source is "settings" once they have been saved from the UI (they then replace deploy.yaml for every deploy path and PR environment), "repo" when they are still read from .agent-hub/deploy.yaml, or "none" when neither exists.
       parameters:
         - schema:
             type: string

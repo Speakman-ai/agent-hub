@@ -56,6 +56,7 @@ describe('deployment schema', () => {
       [
         'deployment_approvals',
         'deployment_environments',
+        'deployment_health_checks',
         'deployment_release_items',
         'deployment_steps',
         'deployments',

@@ -378,6 +378,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
   ],
   'carries on work that had already started, which a pause lets finish': [
     'deployment-recovery',
+    'deploy-health-checks',
     'orphaned-task-recovery',
     'queue-drain',
     'finalize-retrigger',

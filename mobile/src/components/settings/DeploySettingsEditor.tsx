@@ -26,6 +26,8 @@ import {
   type DeployWorkflowInputForm,
   type DeploySettingsResponse,
   type DeployStepForm,
+  DEPLOY_HEALTH_FIELDS,
+  DEPLOY_HEALTH_HELP,
 } from '@shared/utils/deploySettings';
 
 function Field({
@@ -367,11 +369,13 @@ function StepEditor({
 
 function EnvironmentEditor({
   env,
+  healthAvailable,
   readOnly,
   onChange,
   onRemove,
 }: {
   env: DeployEnvironmentForm;
+  healthAvailable: boolean;
   readOnly: boolean;
   onChange: (next: DeployEnvironmentForm) => void;
   onRemove: () => void;
@@ -430,6 +434,22 @@ function EnvironmentEditor({
           accessibilityLabel="Require Admin approval"
         />
       </View>
+      {healthAvailable ? (
+        <View testID={`deploy-settings-health-${env.name || 'new'}`}>
+          <Text style={styles.label}>Health check (optional)</Text>
+          <Text style={styles.help}>{DEPLOY_HEALTH_HELP}</Text>
+          {DEPLOY_HEALTH_FIELDS.map(({ key, label, placeholder }) => (
+            <Field
+              key={key}
+              label={label}
+              value={env.health[key]}
+              placeholder={placeholder}
+              disabled={readOnly}
+              onChange={(value) => set({ health: { ...env.health, [key]: value } })}
+            />
+          ))}
+        </View>
+      ) : null}
       {env.steps.map((step, i) => (
         <StepEditor
           key={i}
@@ -617,6 +637,7 @@ export default function DeploySettingsEditor({
         <EnvironmentEditor
           key={i}
           env={env}
+          healthAvailable={settings?.healthAvailable === true}
           readOnly={readOnly}
           onChange={(next) => update(envs.map((e, j) => (j === i ? next : e)))}
           onRemove={() => update(envs.filter((_, j) => j !== i))}

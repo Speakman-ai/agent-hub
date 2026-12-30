@@ -1,3 +1,4 @@
+import { deployHealthBadge, failedItsHealthCheck } from '@shared/utils/deployHealth';
 import { deploymentReleaseLabel } from '@shared/utils/deploymentReleaseLabel';
 
 // Re-exported so the screen and tests import the canonical helper from one place.
@@ -22,7 +23,8 @@ export function releaseVersionDeployments(deployments: any[] = []) {
 export function releaseVersionLabel(deployment: any) {
   const { label } = deploymentReleaseLabel(deployment);
   const environment = deployment?.environment || 'environment';
-  return `${label} · ${environment}`;
+  const health = deployHealthBadge(deployment);
+  return `${label} · ${environment}${health ? ` · ${health.label}` : ''}`;
 }
 
 export async function loadReleaseVersionDeployments(loadHistory: () => Promise<any>) {
@@ -56,7 +58,9 @@ export function mergeDeploymentConfigWithSnapshot(config: any, snapshot: any) {
         currentDeployment,
         lastDeployment: deployment,
         rollbackTarget:
-          deployment.status === 'success' && env.currentDeployment?.id !== deployment.id
+          deployment.status === 'success' &&
+          env.currentDeployment?.id !== deployment.id &&
+          !failedItsHealthCheck(env.currentDeployment)
             ? env.currentDeployment
             : env.rollbackTarget,
       };

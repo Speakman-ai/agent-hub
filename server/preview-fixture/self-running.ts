@@ -33,6 +33,8 @@
  *     answer could not be passed on, and one for a request whose session is gone;
  *   - one on a repository this Hub hosts, for an unattended setup of its CI:
  *     `fake-agent-cli.sh` ends that run with a setup record;
+ *   - one with deploys whose app was checked: verified, rolled back and unhealthy
+ *     (`deploy-health.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -52,6 +54,7 @@ import {
   type SeedDeploy,
   type SeedSend,
 } from './always-ask.js';
+import { seedDeployHealth } from './deploy-health.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -163,6 +166,8 @@ const PROJECTS: Array<{
   spent?: { usd: number | null; when: SpentWhen; cursorModel?: string };
   /** A production deploy no person started, which waits for one. */
   deploy?: SeedDeploy;
+  /** Deploys with a health check, the last of which paused it. */
+  deployHealth?: true;
   /** An agent asked to send something the Owner once always allowed. */
   asksToSend?: SeedSend;
   /** Its repository is hosted here, which work that ships through Finalize needs. */
@@ -399,6 +404,15 @@ const PROJECTS: Array<{
     dailyCap: null,
     spent: { usd: null, when: 'today' },
   },
+  {
+    id: 'self-running-deploy-health',
+    name: 'Self-running (deploy health)',
+    color: '#10B981',
+    icon: '🩺',
+    level: 'supervised',
+    epics: [],
+    deployHealth: true,
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-undelivered-deploy',
@@ -618,7 +632,8 @@ export async function seedSelfRunningProjects(opts: {
       await send('POST', `${base}/autonomy/pause`, { reason });
     }
     // A container that stopped between the two leaves it paused.
-    if (!reason && project.autonomy?.paused) await send('POST', `${base}/autonomy/resume`);
+    if (!reason && !seed.deployHealth && project.autonomy?.paused)
+      await send('POST', `${base}/autonomy/resume`);
     if (off && project.autonomy?.enabled) {
       await send('PATCH', base, { autonomy: { enabled: false } });
     }
@@ -642,6 +657,7 @@ export async function seedSelfRunningProjects(opts: {
     if (deploy) {
       await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });
     }
+    if (seed.deployHealth) await seedDeployHealth(id, broadcast);
     if (asksToSend) {
       await seedRequestToSend({ send, broadcast, projectId: id, agentId, on: asksToSend });
     }

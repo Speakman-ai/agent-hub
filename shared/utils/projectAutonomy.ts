@@ -79,6 +79,9 @@ export const AUTONOMY_ERROR = {
 /** The refusal a paused project gives automatic work. */
 export const PROJECT_PAUSED = 'project_paused';
 
+/** `pausedReason` of a project the Hub paused after a bad deploy it could not undo. */
+export const DEPLOY_UNHEALTHY = 'deploy_unhealthy';
+
 /** The refusal while the person automatic work runs as has no account on this Hub. */
 export const AUTONOMY_OWNER_MISSING = 'autonomy_owner_missing';
 

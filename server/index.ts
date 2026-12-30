@@ -353,6 +353,8 @@ import {
   maybeRunDeployTriggers,
 } from './deploy/deploy-trigger-hook.js';
 import { initDeployPersonApproval } from './deploy/deploy-person-approval.js';
+import { createHubDeployHealthWatch } from './deploy/deploy-health-setup.js';
+import { HEALTH_POLL_MS } from './deploy/deploy-health.js';
 import { initDeploySchedules } from './deploy/deploy-schedule-ticker.js';
 import { initReleaseGates, requestReleaseGateSweep } from './deploy/release-gate-ticker.js';
 import { initDailySummarySchedules } from './daily-summary-schedule.js';
@@ -3048,6 +3050,8 @@ const spendLimitNotices = createSpendLimitNotices({
   notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
 });
 
+const deployHealthWatch = createHubDeployHealthWatch({ broadcast, config });
+
 /** Remove QA and PR environments that have no live owner. */
 async function sweepEnvironments(): Promise<void> {
   await environmentReaper.sweep().catch((err: unknown) => {
@@ -4230,6 +4234,7 @@ const browserScreencastWebSocket = attachBrowserScreencastWebSocket(server, {
 runHubJob('deployment-recovery', () =>
   recoverInFlightDeployments({
     broadcast,
+    findProject,
     orgId: getActiveOrgId(),
     resolveGithubToken: (userId: string) => resolveUserGithubToken(userId, config),
     resolveProjectGithubRepo: (projectId: string) => findProject(projectId)?.githubRepo ?? null,
@@ -5108,6 +5113,11 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           }),
         { name: 'unattended-setups' },
       );
+      hubJobInterval(
+        'deploy-health-checks',
+        () => void deployHealthWatch.tick(),
+        HEALTH_POLL_MS,
+      ).unref?.();
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is
     // non-destructive. Guarded out of tests (kicks off real git + orchestrators)

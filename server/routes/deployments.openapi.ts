@@ -1,5 +1,6 @@
 import cron from 'node-cron';
 import { z, registerComponent, registerPath } from '../openapi/registry.js';
+import { DEPLOY_HEALTH_STATES } from '../../shared/utils/deployHealth.js';
 import { RELEASE_DIGEST_PROMPT_MAX_LENGTH } from '../release-notification-settings.js';
 import {
   RELEASE_DIGEST_RESEND_BODY_MAX_LENGTH,
@@ -70,6 +71,33 @@ const DeploySettingsStepSchema = registerComponent(
   }),
 );
 
+const DeployHealthSchema = registerComponent(
+  'DeployHealthCheck',
+  z
+    .object({
+      url: z.string().openapi({
+        description:
+          'A path on `origin`, or a full URL. Must be a public address; redirects are not followed.',
+        example: '/healthz',
+      }),
+      status: z.number().int().optional().openapi({
+        description: 'The status that counts as healthy. Default 200.',
+      }),
+      start_timeout_seconds: z.number().int().optional().openapi({
+        description:
+          'How long the app may keep failing, from 30 to 3600. Default 300. A single failed request never ends the check.',
+      }),
+      window_seconds: z.number().int().optional().openapi({
+        description:
+          'How long the app has to stay healthy without a break, from 30 to 3600. Default 300.',
+      }),
+    })
+    .openapi({
+      description:
+        'Asked after each deploy. A release that fails is replaced by the last verified one (trigger `auto_rollback`). Only in projects created with the self-running option; refused with 400 in any other.',
+    }),
+);
+
 const DeploySettingsEnvironmentSchema = registerComponent(
   'DeploySettingsEnvironment',
   z.object({
@@ -78,6 +106,7 @@ const DeploySettingsEnvironmentSchema = registerComponent(
     timeout_minutes: z.number().int().optional(),
     origin: z.string().nullable().optional(),
     readiness: z.string().nullable().optional(),
+    health: DeployHealthSchema.nullable().optional(),
     steps: z.array(DeploySettingsStepSchema),
   }),
 );
@@ -105,6 +134,10 @@ const DeploySettingsResponseSchema = registerComponent(
   z.object({
     projectId: z.string(),
     source: z.enum(['settings', 'repo', 'none']),
+    healthAvailable: z.boolean().optional().openapi({
+      description:
+        'True when environments may have a `health` block: the project was created with the self-running option. Absent otherwise.',
+    }),
     environments: z.record(z.string(), DeploySettingsEnvironmentSchema),
     preview: DeploySettingsPreviewSchema.nullable(),
     updatedAt: z.string().nullable(),
@@ -303,6 +336,32 @@ export const DeploymentNotificationRecipientsResponseSchema = registerComponent(
   }),
 );
 
+const DeploymentHealthSchema = registerComponent(
+  'DeploymentHealth',
+  z.object({
+    state: z.enum(DEPLOY_HEALTH_STATES).openapi({
+      description:
+        '`rolled_back`: it failed and the last verified release is live again. `stopped`: a newer deployment replaced it, or self-running was turned off.',
+    }),
+    url: z.string(),
+    expectedStatus: z.number().int(),
+    startTimeoutSeconds: z.number().int(),
+    windowSeconds: z.number().int(),
+    startedAt: z.string(),
+    settledAt: z.string().nullable(),
+    lastPolledAt: z.string().nullable(),
+    lastStatus: z.number().int().nullable(),
+    lastError: z.string().nullable(),
+    rollbackDeploymentId: z.string().nullable(),
+    rollbackRef: z.string().nullable(),
+    rollsBack: z
+      .object({ deploymentId: z.string(), ref: z.string() })
+      .nullable()
+      .openapi({ description: 'The failed deployment this one was started to undo.' }),
+    cardId: z.string().nullable(),
+  }),
+);
+
 export const DeploymentSchema = registerComponent(
   'Deployment',
   z.object({
@@ -311,7 +370,10 @@ export const DeploymentSchema = registerComponent(
     environment: z.string(),
     ref: z.string(),
     status: DeploymentStatusEnum,
-    trigger: z.string(),
+    trigger: z.string().openapi({
+      description:
+        '`manual`, `push`, `schedule`, `release_gate`, `rollback`, or `auto_rollback` for one the Hub started because a health check failed.',
+    }),
     triggered_by: z.string().nullable(),
     source_deployment_id: z.string().nullable(),
     runner_job_id: z.string().nullable(),
@@ -321,6 +383,9 @@ export const DeploymentSchema = registerComponent(
     started_at: z.string().nullable(),
     completed_at: z.string().nullable(),
     updated_at: z.string(),
+    health: DeploymentHealthSchema.optional().openapi({
+      description: 'Absent when the deployment has no health check.',
+    }),
   }),
 );
 
@@ -429,6 +494,7 @@ const DeployConfigEnvironmentSchema = registerComponent(
     timeoutMinutes: z.number().int(),
     origin: z.string().nullable(),
     readiness: z.string().nullable(),
+    health: DeployHealthSchema.optional(),
     steps: z.array(DeployConfigStepSchema),
     currentRef: z.string().nullable(),
     currentDeploymentId: z.string().nullable(),
@@ -973,7 +1039,7 @@ registerPath({
   tags: ['Deployments'],
   summary: 'Read the editable deploy environment settings',
   description:
-    'Returns the environments (steps, approval gate, runner, timeout, origin, readiness) and the PR environment preview block in the deploy.yaml wire shape. source is "settings" once they have been saved from the UI (they then replace deploy.yaml for every deploy path and PR environment), "repo" when they are still read from .agent-hub/deploy.yaml, or "none" when neither exists.',
+    'Returns the environments (steps, approval gate, runner, timeout, origin, readiness, health check) and the PR environment preview block in the deploy.yaml wire shape. source is "settings" once they have been saved from the UI (they then replace deploy.yaml for every deploy path and PR environment), "repo" when they are still read from .agent-hub/deploy.yaml, or "none" when neither exists.',
   request: { params: projectParams },
   responses: {
     200: { description: 'Deploy settings.', content: jsonContent(DeploySettingsResponseSchema) },

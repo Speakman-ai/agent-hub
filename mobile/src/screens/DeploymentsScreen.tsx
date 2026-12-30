@@ -42,6 +42,14 @@ import {
   summarizeRecipientCounts,
 } from '@shared/utils/deployRecipients';
 import {
+  AUTO_ROLLBACK_TRIGGER,
+  configWithHealthUpdate,
+  deployHealthBadge,
+  deployHealthLines,
+  withHealthUpdate,
+  type DeployHealthTone,
+} from '@shared/utils/deployHealth';
+import {
   applyReleaseNotificationEvent,
   deploymentEventFromSnapshot,
   deploymentStepLogText,
@@ -112,6 +120,28 @@ function StatusBadge({ status }: any) {
   );
 }
 
+const HEALTH_STYLE: Record<DeployHealthTone, (typeof STATUS_STYLE)[string]> = {
+  ok: STATUS_STYLE.success,
+  busy: STATUS_STYLE.running,
+  bad: STATUS_STYLE.error,
+  undone: STATUS_STYLE.cancelled,
+  off: STATUS_STYLE.idle,
+};
+
+function HealthBadge({ deployment }: any) {
+  const badge = deployHealthBadge(deployment);
+  if (!badge) return null;
+  const { borderColor, backgroundColor, color } = HEALTH_STYLE[badge.tone];
+  return (
+    <View
+      style={[styles.statusBadge, { borderColor, backgroundColor }]}
+      testID="deploy-health-badge"
+    >
+      <Text style={[styles.statusBadgeText, { color }]}>{badge.label}</Text>
+    </View>
+  );
+}
+
 function StepIcon({ status }: any) {
   if (status === 'success') return <CheckCircle2 size={16} color={colors.emerald400} />;
   if (status === 'error') return <XCircle size={16} color={colors.red400} />;
@@ -142,7 +172,8 @@ function loadDeployBranches(projectId: string): Promise<any> {
 }
 
 export default function DeploymentsScreen({ route, navigation }: any) {
-  const { projects, lastDeploymentEvent, lastReleaseNotificationEvent } = useApp();
+  const { projects, lastDeploymentEvent, lastDeploymentHealthEvent, lastReleaseNotificationEvent } =
+    useApp();
   const projectId = route?.params?.projectId || projects?.[0]?.id;
   const project = route?.params?.project || projects?.find((p: any) => p.id === projectId);
   const [config, setConfig] = useState<any>(null);
@@ -297,6 +328,16 @@ export default function DeploymentsScreen({ route, navigation }: any) {
       logs: lastDeploymentEvent.logs || [],
     });
   }, [applySnapshot, lastDeploymentEvent, projectId]);
+
+  useEffect(() => {
+    const event = lastDeploymentHealthEvent;
+    if (!event || event.projectId !== projectId) return;
+    setConfig((prev: any) => configWithHealthUpdate(prev, event));
+    setReleaseDeployments((prev) => prev.map((d) => withHealthUpdate(d, event)));
+    setSelected((prev: any) =>
+      prev ? { ...prev, deployment: withHealthUpdate(prev.deployment, event) } : prev,
+    );
+  }, [lastDeploymentHealthEvent, projectId]);
 
   useEffect(() => {
     if (!lastReleaseNotificationEvent) return;
@@ -536,7 +577,10 @@ export default function DeploymentsScreen({ route, navigation }: any) {
                     {env.runsOn} · {env.timeoutMinutes}m · {env.steps?.length || 0} steps
                   </Text>
                 </View>
-                <StatusBadge status={active?.status || last?.status || 'idle'} />
+                <View style={styles.badgeStack}>
+                  <StatusBadge status={active?.status || last?.status || 'idle'} />
+                  <HealthBadge deployment={active || last} />
+                </View>
               </View>
 
               {branches.length > 0 ? (
@@ -719,11 +763,36 @@ export default function DeploymentsScreen({ route, navigation }: any) {
             <Terminal size={16} color={colors.gray400} />
             <Text style={styles.sectionTitle}>Selected Run</Text>
             {selectedDeployment ? <StatusBadge status={selectedDeployment.status} /> : null}
+            <HealthBadge deployment={selectedDeployment} />
           </View>
           {selectedDeployment ? (
             <Text style={styles.selectedMeta} numberOfLines={1}>
               {selectedDeployment.environment} / {deploymentReleaseLabel(selectedDeployment).label}
+              {selectedDeployment.trigger === AUTO_ROLLBACK_TRIGGER ? ' / automatic rollback' : ''}
             </Text>
+          ) : null}
+          {selectedDeployment?.health ? (
+            <View style={styles.stepCard} testID="deploy-health">
+              <Text style={styles.stepTitle}>Health check</Text>
+              <Text style={styles.stepMeta}>{selectedDeployment.health.url}</Text>
+              {deployHealthLines(selectedDeployment).map((line) => (
+                <Text key={line} style={styles.stepMeta}>
+                  {line}
+                </Text>
+              ))}
+              {selectedDeployment.health.cardId ? (
+                <TouchableOpacity
+                  onPress={() =>
+                    navigation.navigate('Kanban', {
+                      projectId,
+                      cardId: selectedDeployment.health.cardId,
+                    })
+                  }
+                >
+                  <Text style={styles.stepLink}>Open the card for this failure</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           ) : null}
 
           {!selectedDeployment ? (
@@ -1085,6 +1154,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.purple900_40,
   },
   gatedText: { color: colors.purple400, fontSize: 11, fontWeight: '600' },
+  badgeStack: { alignItems: 'flex-end', gap: 4 },
   statusBadge: {
     borderWidth: 1,
     borderRadius: 6,

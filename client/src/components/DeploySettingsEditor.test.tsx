@@ -179,4 +179,32 @@ describe('DeploySettingsEditor', () => {
     expect(savedEnvs).toEqual(environments);
     expect(savedPreview).toMatchObject({ compose: 'compose.yml', service: 'web', port: 3000 });
   });
+
+  it('offers a health check only where the project may have one, and keeps it on save', async () => {
+    (api.getDeploySettings as any).mockResolvedValue(REPO);
+    const { unmount } = render(<DeploySettingsEditor projectId="p1" canEdit />);
+    await waitFor(() => expect(screen.getByDisplayValue('production')).toBeTruthy());
+    expect(screen.queryByText('Health check (optional)')).toBeNull();
+    unmount();
+
+    const production = {
+      ...REPO.environments.production,
+      health: { url: '/healthz', status: 204, start_timeout_seconds: 60, window_seconds: 120 },
+    };
+    const settings = { ...REPO, healthAvailable: true, environments: { production } };
+    (api.getDeploySettings as any).mockResolvedValue(settings);
+    (api.saveDeploySettings as any).mockResolvedValue(settings);
+    render(<DeploySettingsEditor projectId="p1" canEdit />);
+    fireEvent.change(await screen.findByLabelText('Watch window (seconds)'), {
+      target: { value: '90' },
+    });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(api.saveDeploySettings).toHaveBeenCalled());
+    expect((api.saveDeploySettings as any).mock.calls[0][1].production.health).toEqual({
+      url: '/healthz',
+      status: 204,
+      start_timeout_seconds: 60,
+      window_seconds: 90,
+    });
+  });
 });

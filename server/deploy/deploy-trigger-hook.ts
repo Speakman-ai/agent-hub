@@ -80,6 +80,8 @@ export function buildDeployOrchestratorDeps({
     broadcast,
     orgId: overrides?.orgId,
     runnerBackend: overrides?.runnerBackend,
+    hostSpawnStep: overrides?.hostSpawnStep,
+    collectReleaseRangeLinks: overrides?.collectReleaseRangeLinks,
     now: overrides?.now,
     env: overrides?.env,
     resolveGithubToken:
@@ -204,7 +206,7 @@ async function runTriggeredDeployments(
   const loadRepoConfig = deps.loadConfig ?? loadDeployConfig;
   // Environments saved in the Deployments settings win over deploy.yaml.
   const loadConfig = (deployYamlPath: string): Promise<DeployConfig> =>
-    loadEffectiveDeployConfig(project.id, () => loadRepoConfig(deployYamlPath));
+    loadEffectiveDeployConfig(project, () => loadRepoConfig(deployYamlPath));
   const trigger = deps.triggerDeployment ?? defaultTriggerDeployment;
   const isDeployable = deps.isEnvironmentDeployable ?? defaultIsEnvironmentDeployable;
   const log = deps.log ?? ((msg: string) => console.log(msg));

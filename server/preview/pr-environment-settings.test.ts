@@ -18,14 +18,14 @@ afterEach(() => {
 
 describe('PR environments with saved Deployments settings', () => {
   it('settings without a preview block turn PR environments off', async () => {
-    saveDeploySettings(project.id, {}, null, null);
+    saveDeploySettings(project, {}, null, null);
     expect(await probePreviewConfigAtSha(project, SHA)).toBe('absent');
     expect(await readPreviewConfigAtSha(project, SHA)).toBeNull();
   });
 
   it('the saved preview block is what a PR environment boots', async () => {
     saveDeploySettings(
-      project.id,
+      project,
       {},
       { compose: 'compose.preview.yml', service: 'web', port: 8080 },
       null,

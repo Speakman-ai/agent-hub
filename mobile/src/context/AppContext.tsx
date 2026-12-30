@@ -321,6 +321,8 @@ export function AppProvider({ children }: any) {
   // Last deployment_update WS event. DeploymentsScreen consumes this to keep
   // environment status and step logs live without a project-wide refetch loop.
   const [lastDeploymentEvent, setLastDeploymentEvent] = useState<any>(null);
+  // Last deployment_health_update WS event, for the health badges there.
+  const [lastDeploymentHealthEvent, setLastDeploymentHealthEvent] = useState<any>(null);
   // Last release_notification_update WS event. DeploymentsScreen consumes this
   // to keep notification delivery state (queued/sent/failed) live.
   const [lastReleaseNotificationEvent, setLastReleaseNotificationEvent] = useState<any>(null);
@@ -1501,6 +1503,9 @@ export function AppProvider({ children }: any) {
             logs: data.logs || [],
             bump: Date.now(),
           });
+          break;
+        case 'deployment_health_update':
+          setLastDeploymentHealthEvent(data);
           break;
         case 'release_notification_update':
           setLastReleaseNotificationEvent({
@@ -3180,6 +3185,7 @@ export function AppProvider({ children }: any) {
     lastFinalizeRunEvent,
     // Deployments
     lastDeploymentEvent,
+    lastDeploymentHealthEvent,
     lastReleaseNotificationEvent,
     // Infrastructure (alert state transitions)
     lastInfraAlertEvent,

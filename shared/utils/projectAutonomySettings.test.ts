@@ -93,6 +93,17 @@ describe('autonomyStatus', () => {
     expect(autonomyStatus(state())).toEqual({ kind: 'running' });
   });
 
+  it('says when the Hub itself paused it after a bad deploy', () => {
+    const stop = { reason: 'project_paused', detail: null };
+    const status = autonomyStatus(
+      state({ stop }, { paused: true, pausedReason: 'deploy_unhealthy' }),
+    );
+    expect(status).toEqual({
+      kind: 'paused',
+      text: expect.stringMatching(/^Paused by Agent Hub: a deploy failed its health check/),
+    });
+  });
+
   it('names a person’s pause with its reason, and a cap that would still hold after it', () => {
     const stop = { reason: 'project_paused', detail: null };
     expect(autonomyStatus(state({ stop }, { paused: true }))).toEqual({

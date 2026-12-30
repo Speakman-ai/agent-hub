@@ -22,11 +22,14 @@
  *      self-running project that always asks before a production deploy parks
  *      every one no person started, whatever the environment or trigger says,
  *      and asks its owner (`always-ask.ts`, `deploy-person-approval.ts`).
+ *      An automatic rollback waits for nobody ({@link requireAutoRollback}).
  *   5. Otherwise run each step in declaration order as a single
  *      `bash -euo pipefail -c <run>` invocation via the lease's `spawnStep`,
  *      fail-fast on the first non-zero exit (remaining steps → `skipped`).
  *   6. On success: record the now-live ref on the environment and release the
- *      lock. On any terminal state: release the lease + lock (idempotent).
+ *      lock. On any terminal state: release the lease + lock (idempotent). A
+ *      self-running project's environment with a `health` block then starts its
+ *      check, which `deploy-health-watch.ts` carries on.
  *
  * Locked epic decisions encoded here:
  *   - Runner profile: deploy jobs run UNCONSTRAINED (full CPU/RAM + egress). The
@@ -74,6 +77,7 @@ import {
   macosRunnerMismatch,
   resolveRunsOnImage,
 } from '../finalize/runner-images.js';
+import { keepOrg } from '../org-context.js';
 import { getActiveOrgId } from '../orgs.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
 import { loadEnvironmentSecretsForDeploy } from './deployment-env-secrets-store.js';
@@ -102,6 +106,19 @@ import {
   updateDeploymentStepStatus,
 } from './deployment-store.js';
 import {
+  broadcastDeploymentHealth,
+  checksDeployHealth,
+  getHealthCheck,
+  healthCheckRolledBackBy,
+  lastVerifiedDeployment,
+  patchHealthCheck,
+  startHealthCheck,
+  withDeploymentHealth,
+} from './deploy-health-store.js';
+import { parseHealthSnapshot } from './deploy-health.js';
+import { AUTO_ROLLBACK_TRIGGER } from '../../shared/utils/deployHealth.js';
+import {
+  requireHealthAllowed,
   resolveDeployEnvironment,
   type DeployConfig,
   type DeployEnvironmentConfig,
@@ -301,6 +318,11 @@ export interface TriggerDeploymentInput {
   startedByAgent?: string | null;
   /** For rollback: the historical deployment whose ref this run re-runs. */
   sourceDeploymentId?: string | null;
+  /**
+   * The deployment whose failed health check this rollback answers. Only
+   * `deploy-health-watch.ts` sets it, and {@link requireAutoRollback} checks it.
+   */
+  autoRollbackOf?: string;
   /** Chat session driving the trigger (secret-decrypt audit attribution). */
   sessionId?: string | null;
   /** Free-form metadata stashed on the deployment row. */
@@ -361,6 +383,9 @@ const TERMINAL_DEPLOYMENT_STATUSES = new Set<DeploymentRow['status']>([
   'error',
   'cancelled',
 ]);
+
+/** How much step output a failed health check can quote. */
+const HEALTH_DEPLOY_LOG_MAX_CHARS = 6_000;
 
 const DEPLOYMENT_PLAN_META_KEY = 'agentHubDeploymentPlan';
 
@@ -442,6 +467,7 @@ function snapshotDeploymentPlan(
       timeoutMinutes: envConfig.timeoutMinutes,
       origin: envConfig.origin,
       readiness: envConfig.readiness,
+      ...(envConfig.health && { health: envConfig.health }),
       steps: envConfig.steps.map((step): DeploymentPlanStepSnapshot => {
         const snap: DeploymentPlanStepSnapshot = { name: step.name, run: step.run };
         if (step.githubWorkflow) snap.githubWorkflow = step.githubWorkflow;
@@ -474,6 +500,7 @@ function parseDeploymentPlan(deployment: DeploymentRow): DeploymentPlanSnapshot 
   const environment = plan.environment;
   if (!isRecord(environment)) return null;
   const { name, approval, runsOn, timeoutMinutes, origin, readiness, steps } = environment;
+  const health = parseHealthSnapshot(environment.health);
   if (
     typeof name !== 'string' ||
     typeof approval !== 'boolean' ||
@@ -511,6 +538,7 @@ function parseDeploymentPlan(deployment: DeploymentRow): DeploymentPlanSnapshot 
       timeoutMinutes,
       origin: typeof origin === 'string' ? origin : null,
       readiness: typeof readiness === 'string' ? readiness : null,
+      ...(health && { health }),
       steps: parsedSteps,
     },
   };
@@ -771,7 +799,12 @@ function emitDeploymentUpdate(
     const deployment = getDeployment(deploymentId);
     if (!deployment) return;
     const steps = listDeploymentSteps(deploymentId);
-    deps.broadcast({ type: 'deployment_update', projectId, deployment, steps });
+    deps.broadcast({
+      type: 'deployment_update',
+      projectId,
+      deployment: withDeploymentHealth(deployment),
+      steps,
+    });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     console.error(
@@ -1274,6 +1307,10 @@ export async function runDeployment(
   // Computed below while the deployment worktree still exists (the `finally`
   // removes it before the post-loop success block runs).
   let releaseRangeLinks: ReleaseRangeLinks | null = null;
+  const health = checksDeployHealth(deps.findProject?.(projectId)) ? envConfig.health : null;
+  const healthFrom = health ? lastVerifiedDeployment(projectId, environment) : null;
+  let healthRangeLinks: ReleaseRangeLinks | null = null;
+  const stepOutput: string[] = [];
 
   try {
     for (const stepRow of steps) {
@@ -1336,13 +1373,14 @@ export async function runDeployment(
           baseEnv,
           remaining,
           active,
-          (line) => {
+          // Output of a remote runner arrives in the runner's own request.
+          keepOrg((line: string) => {
             const githubRun = parseGithubRunMarker([line]);
             if (githubRun) {
               lastGithubRun = githubRun;
               setDeploymentStepGithubRun(stepRow.id, githubRun);
             }
-          },
+          }),
           redactOutput,
         );
 
@@ -1475,6 +1513,7 @@ export async function runDeployment(
 
       if (outcome.exitCode === 0) {
         updateDeploymentStepStatus(stepRow.id, 'success', { exitCode: 0 });
+        if (health) stepOutput.push(`# ${stepCfg.name}`, ...outcome.tail);
         emitDeploymentUpdate(deps, projectId, deploymentId);
         continue;
       }
@@ -1546,6 +1585,18 @@ export async function runDeployment(
         releaseRangeLinks = null;
       }
     }
+    if (!failure && !currentDeploymentIsCancelled() && health) {
+      try {
+        healthRangeLinks = await (deps.collectReleaseRangeLinks ?? collectReleaseRangeLinks)({
+          worktreePath,
+          previousRef: healthFrom?.ref ?? null,
+          currentRef: ref,
+          projectId,
+        });
+      } catch (err) {
+        console.warn(`[deploy-orchestrator] ${deploymentId}: release range for its health:`, err);
+      }
+    }
   } finally {
     try {
       await lease.release();
@@ -1569,9 +1620,27 @@ export async function runDeployment(
   }
 
   // Success: record the now-live ref on the environment, then mark success.
-  setEnvironmentCurrentRef(projectId, environment, ref, deploymentId);
-  const successDeployment = updateDeploymentStatus(deploymentId, 'success');
-  if (successDeployment) {
+  // The health check starts with it, so a restart in between cannot lose the check.
+  const successDeployment = getDb().transaction(() => {
+    setEnvironmentCurrentRef(projectId, environment, ref, deploymentId);
+    const deployed = updateDeploymentStatus(deploymentId, 'success');
+    if (deployed && health) {
+      startHealthCheck({
+        deployment: deployed,
+        health,
+        from: healthFrom,
+        rangeLinks: healthRangeLinks,
+        deployLog: stepOutput.join('\n').slice(-HEALTH_DEPLOY_LOG_MAX_CHARS),
+        now: now(),
+      });
+    }
+    return deployed;
+  })();
+  if (successDeployment?.trigger === AUTO_ROLLBACK_TRIGGER) {
+    // It released nothing new, so no customer hears of it.
+    const failed = healthCheckRolledBackBy(successDeployment.id);
+    if (failed) broadcastDeploymentHealth(deps.broadcast, failed.deployment_id);
+  } else if (successDeployment) {
     markReleasedSupportTicketsForDeployment(
       deps,
       successDeployment,
@@ -1617,37 +1686,42 @@ function failRecoverableDeployment(
   emitDeploymentUpdate(deps, deployment.project_id, deployment.id);
 }
 
-export function recoverInFlightDeployments(deps: DeployOrchestratorDeps): DeploymentRow[] {
-  const recovered: DeploymentRow[] = [];
-  for (const deployment of listRecoverableDeployments()) {
-    if (activeDeploymentRuns.has(deployment.id)) continue;
-    const plan = parseDeploymentPlan(deployment);
-    if (!plan) {
-      failRecoverableDeployment(
-        deployment,
-        deps,
-        'deployment recovery failed: missing trigger-time plan snapshot',
-      );
-      continue;
-    }
-    recovered.push(deployment);
-    void runDeployment(
-      deployment.id,
-      {
-        projectId: deployment.project_id,
-        environment: deployment.environment,
-        ref: deployment.ref,
-        worktreePath: plan.worktreePath,
-        envConfig: plan.environment,
-        cleanupWorktreeOnTerminal: plan.cleanupWorktreeOnTerminal === true,
-        recovering: true,
-      },
+/** Carry on a deployment whose process is gone. False when it runs here or cannot go on. */
+export function recoverDeployment(
+  deployment: DeploymentRow,
+  deps: DeployOrchestratorDeps,
+): boolean {
+  if (activeDeploymentRuns.has(deployment.id)) return false;
+  const plan = parseDeploymentPlan(deployment);
+  if (!plan) {
+    failRecoverableDeployment(
+      deployment,
       deps,
-    ).catch((err) => {
-      const detail = err instanceof Error ? err.message : String(err);
-      failRecoverableDeployment(deployment, deps, `deployment recovery failed: ${detail}`);
-    });
+      'deployment recovery failed: missing trigger-time plan snapshot',
+    );
+    return false;
   }
+  void runDeployment(
+    deployment.id,
+    {
+      projectId: deployment.project_id,
+      environment: deployment.environment,
+      ref: deployment.ref,
+      worktreePath: plan.worktreePath,
+      envConfig: plan.environment,
+      cleanupWorktreeOnTerminal: plan.cleanupWorktreeOnTerminal === true,
+      recovering: true,
+    },
+    deps,
+  ).catch((err) => {
+    const detail = err instanceof Error ? err.message : String(err);
+    failRecoverableDeployment(deployment, deps, `deployment recovery failed: ${detail}`);
+  });
+  return true;
+}
+
+export function recoverInFlightDeployments(deps: DeployOrchestratorDeps): DeploymentRow[] {
+  const recovered = listRecoverableDeployments().filter((d) => recoverDeployment(d, deps));
   if (recovered.length) {
     console.info(`[deploy-orchestrator] recovered ${recovered.length} interrupted deployment(s)`);
   }
@@ -1662,6 +1736,32 @@ export function recoverInFlightDeployments(deps: DeployOrchestratorDeps): Deploy
  * Admin/Owner to resume them.
  */
 const APPROVAL_BYPASS_TRIGGERS = new Set(['schedule', 'release_gate']);
+
+/**
+ * Whether this really is the rollback of a failed health check, which is all
+ * that skips the environment's approval and the project's always-ask list. It
+ * is read from what is stored: the check failed, the project has the option on,
+ * no rollback was started for it, it was no rollback itself, and the release is
+ * the last verified one. Anything else throws, whoever asks.
+ */
+function requireAutoRollback(input: TriggerDeploymentInput, deps: DeployOrchestratorDeps): void {
+  const failed = getHealthCheck(input.autoRollbackOf!);
+  const source = failed?.from_deployment_id ? getDeployment(failed.from_deployment_id) : null;
+  const allowed =
+    failed?.state === 'unhealthy' &&
+    failed.is_rollback === 0 &&
+    failed.rollback_deployment_id === null &&
+    failed.project_id === input.projectId &&
+    failed.environment === input.environment &&
+    checksDeployHealth(deps.findProject?.(input.projectId)) &&
+    source !== null &&
+    source.id === input.sourceDeploymentId &&
+    source.ref === input.ref &&
+    getHealthCheck(source.id)?.state === 'verified';
+  if (!allowed) {
+    throw new Error(`deployment ${input.autoRollbackOf} cannot be rolled back automatically`);
+  }
+}
 
 /** `waiting.type` of a deployment parked by the project's always-ask list. */
 export const DEPLOYMENT_WAITING_TYPE = 'deployment';
@@ -1747,10 +1847,20 @@ export async function triggerDeployment(
   deps: DeployOrchestratorDeps,
 ): Promise<DeploymentRow> {
   const { projectId, environment, ref, worktreePath } = input;
-  const trigger = input.trigger ?? 'manual';
+  const autoRollback = input.autoRollbackOf !== undefined;
+  if (autoRollback) requireAutoRollback(input, deps);
+  const trigger = autoRollback ? AUTO_ROLLBACK_TRIGGER : (input.trigger ?? 'manual');
+  if (!autoRollback && trigger === AUTO_ROLLBACK_TRIGGER) {
+    throw new Error('only a failed health check starts an automatic rollback');
+  }
 
   // Throws DeployConfigError('unknown_environment') for an undeclared env.
   const envConfig = resolveDeployEnvironment(input.config, environment);
+  if (envConfig.health) {
+    requireHealthAllowed(deps.findProject?.(projectId), {
+      environments: new Map([[environment, envConfig]]),
+    });
+  }
 
   ensureDeploymentEnvironment(projectId, environment);
 
@@ -1760,12 +1870,14 @@ export async function triggerDeployment(
     throw new EnvironmentBusyError(existing.active_deployment_id);
   }
 
-  const askingProject = input.startedByPerson
-    ? null
-    : projectAskingBeforeDeploy(deps, projectId, environment);
-  const environmentGate = envConfig.approval && !APPROVAL_BYPASS_TRIGGERS.has(trigger);
+  const askingProject =
+    input.startedByPerson || autoRollback
+      ? null
+      : projectAskingBeforeDeploy(deps, projectId, environment);
+  const environmentGate =
+    envConfig.approval && !autoRollback && !APPROVAL_BYPASS_TRIGGERS.has(trigger);
 
-  const deployment = createDeployment({
+  const newDeployment = {
     projectId,
     environment,
     ref,
@@ -1780,24 +1892,34 @@ export async function triggerDeployment(
         adminRequired: environmentGate,
       }),
     ),
-  });
+  } satisfies Parameters<typeof createDeployment>[0];
 
   // Atomic acquire closes the TOCTOU window: only one of two racing triggers
   // wins the lock; the loser cancels its just-created row and is rejected.
-  if (!acquireEnvironmentLock(projectId, environment, deployment.id)) {
-    updateDeploymentStatus(deployment.id, 'cancelled', {
-      error: LOCK_RACE_CANCEL_ERROR,
+  // One transaction, so a restart cannot leave a rollback that nothing resumes.
+  const { deployment, locked } = getDb().transaction(() => {
+    const deployment = createDeployment(newDeployment);
+    const locked = acquireEnvironmentLock(projectId, environment, deployment.id);
+    if (!locked) {
+      updateDeploymentStatus(deployment.id, 'cancelled', { error: LOCK_RACE_CANCEL_ERROR });
+      return { deployment, locked };
+    }
+    if (autoRollback) {
+      patchHealthCheck(input.autoRollbackOf!, { rollback_deployment_id: deployment.id });
+    }
+    // Register the step rows up front so the UI can render the full pipeline
+    // (pending) before the first step runs.
+    envConfig.steps.forEach((step, i) => {
+      addDeploymentStep({ deploymentId: deployment.id, name: step.name, stepOrder: i + 1 });
     });
+    return { deployment, locked };
+  })();
+  if (!locked) {
     if (input.cleanupWorktreeOnTerminal) cleanupDeploymentWorktree(worktreePath, deployment.id);
     const cur = getDeploymentEnvironment(projectId, environment);
     throw new EnvironmentBusyError(cur?.active_deployment_id ?? null);
   }
 
-  // Register the step rows up front so the UI can render the full pipeline
-  // (pending) before the first step runs.
-  envConfig.steps.forEach((step, i) => {
-    addDeploymentStep({ deploymentId: deployment.id, name: step.name, stepOrder: i + 1 });
-  });
   emitDeploymentUpdate(deps, projectId, deployment.id);
 
   // Gated environment: park awaiting approval. The lock stays held so the env

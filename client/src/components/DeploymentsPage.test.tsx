@@ -240,6 +240,62 @@ describe('DeploymentsPage', () => {
     expect(screen.getByRole('button', { name: 'Exclude' })).toBeInTheDocument();
   });
 
+  const health = (over: any = {}) => ({
+    state: 'verified',
+    url: 'https://shop.example.com/healthz',
+    expectedStatus: 200,
+    startTimeoutSeconds: 300,
+    windowSeconds: 300,
+    startedAt: '2026-06-25T12:00:00.000Z',
+    settledAt: null,
+    lastPolledAt: '2026-06-25T12:00:10.000Z',
+    lastStatus: 200,
+    lastError: null,
+    rollbackDeploymentId: null,
+    rollbackRef: null,
+    rollsBack: null,
+    cardId: null,
+    ...over,
+  });
+
+  it('shows no health check for a deployment without one', async () => {
+    render(<DeploymentsPage projectId="proj-1" onNotify={() => {}} />);
+    await screen.findByTestId('deploy-env-dev');
+    expect(screen.queryByTestId('deploy-health-badge')).toBeNull();
+    expect(screen.queryByTestId('deploy-health')).toBeNull();
+  });
+
+  it('shows verified, then a live update to unhealthy and rolled back', async () => {
+    const checked = deployment({ health: health() });
+    (api.getDeployConfig as any).mockResolvedValue(config([env({ lastDeployment: checked })]));
+    (api.listDeployments as any).mockResolvedValue({ deployments: [checked] });
+    (api.getDeployment as any).mockResolvedValue({ deployment: checked, steps: [] });
+    render(<DeploymentsPage projectId="proj-1" onNotify={() => {}} />);
+    const card = await screen.findByTestId('deploy-env-dev');
+    expect(within(card).getByTestId('deploy-health-badge')).toHaveTextContent('verified');
+    expect(await screen.findByTestId('deploy-health')).toHaveTextContent(
+      'Answered 200 for 5 minutes.',
+    );
+
+    const update = (over: any) =>
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('agenthub-deployment-health-ws', {
+            detail: { projectId: 'proj-1', deploymentId: 'dep-1', health: health(over) },
+          }),
+        );
+      });
+    update({ state: 'unhealthy', lastStatus: 500, cardId: 'card-9' });
+    expect(within(card).getByTestId('deploy-health-badge')).toHaveTextContent('unhealthy');
+    expect(screen.getByText('Open the card for this failure')).toHaveAttribute(
+      'href',
+      '/projects/proj-1/board?card=card-9',
+    );
+    update({ state: 'rolled_back', rollbackRef: 'a'.repeat(40), lastStatus: 500 });
+    expect(within(card).getByTestId('deploy-health-badge')).toHaveTextContent('rolled back');
+    expect(screen.getByTestId('deploy-health')).toHaveTextContent('restored aaaaaaaaaaaa.');
+  });
+
   it('selects a release version and lists that deployment changes', async () => {
     const release = deployment({
       id: 'dep-release',

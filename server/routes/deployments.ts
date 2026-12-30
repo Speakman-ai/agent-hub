@@ -30,6 +30,7 @@ import {
   DeployConfigError,
   loadDeployConfig,
   parseDeployConfig,
+  requireHealthAllowed,
   type DeployConfig,
   type DeployEnvironmentConfig,
 } from '../deploy/deploy-config.js';
@@ -50,6 +51,9 @@ import {
   triggerDeployment,
   type DeployOrchestratorDeps,
 } from '../deploy/deploy-orchestrator.js';
+import { withDeploymentHealth } from '../deploy/deploy-health-store.js';
+import { healthToDocument } from '../deploy/deploy-health.js';
+import { failedItsHealthCheck } from '../../shared/utils/deployHealth.js';
 import { buildDeployOrchestratorDeps } from '../deploy/deploy-trigger-hook.js';
 import {
   getDeployment,
@@ -179,7 +183,7 @@ function parseMeta(meta: string | null): unknown | null {
 }
 
 function deploymentDto(row: DeploymentRow): Record<string, unknown> {
-  return { ...row, meta: parseMeta(row.meta) };
+  return { ...withDeploymentHealth(row), meta: parseMeta(row.meta) };
 }
 
 function releaseItemDto(row: DeploymentReleaseItemDetailRow): Record<string, unknown> {
@@ -450,7 +454,10 @@ function rollbackTargetForEnvironment(
 ): DeploymentRow | null {
   return (
     listDeploymentsForEnvironment(projectId, environment, { limit: 50 }).find(
-      (deployment) => deployment.status === 'success' && deployment.id !== currentDeploymentId,
+      (deployment) =>
+        deployment.status === 'success' &&
+        deployment.id !== currentDeploymentId &&
+        !failedItsHealthCheck(withDeploymentHealth(deployment)),
     ) ?? null
   );
 }
@@ -478,6 +485,7 @@ function configEnvironmentDto(
     timeoutMinutes: env.timeoutMinutes,
     origin: env.origin,
     readiness: env.readiness,
+    ...(env.health && { health: healthToDocument(env.health) }),
     steps: env.steps,
     currentRef: state?.current_ref ?? null,
     currentDeploymentId: state?.current_deployment_id ?? null,
@@ -835,7 +843,7 @@ export default function createDeploymentRoutes(
   // checkout. Hosted-git projects (bare repo, no worktree) read the blob
   // directly; working-dir projects read the file off disk as before. The full
   // clone stays only on the actual deploy trigger, which needs a worktree.
-  const readRepoDeployConfig =
+  const readRepoFile =
     opts.readDeployConfig ??
     (async (project: Project): Promise<DeployConfig> => {
       if (projectUsesHostedGit(project)) {
@@ -847,12 +855,14 @@ export default function createDeploymentRoutes(
       }
       return loadRepoConfig(projectDeployYamlPath(project));
     });
+  const readRepoDeployConfig = async (project: Project): Promise<DeployConfig> =>
+    requireHealthAllowed(project, await readRepoFile(project));
   // Environments saved in the Deployments settings win over deploy.yaml for
   // every read and deploy path; deploy.yaml still supplies the preview block.
   const readDeployConfig = (project: Project): Promise<DeployConfig> =>
-    loadEffectiveDeployConfig(project.id, () => readRepoDeployConfig(project));
-  const loadConfig = (projectId: string, deployYamlPath: string): Promise<DeployConfig> =>
-    loadEffectiveDeployConfig(projectId, () => loadRepoConfig(deployYamlPath));
+    loadEffectiveDeployConfig(project, () => readRepoDeployConfig(project));
+  const loadConfig = (project: Project, deployYamlPath: string): Promise<DeployConfig> =>
+    loadEffectiveDeployConfig(project, () => loadRepoConfig(deployYamlPath));
   // Shared with the push/merge trigger hook so the manual-deploy and
   // trigger-driven paths never drift on GitHub-token / repo / recovery-checkout
   // / release-digest wiring.
@@ -992,8 +1002,11 @@ export default function createDeploymentRoutes(
   // environments everywhere, so changing a step, gate, or timeout needs no commit.
   const deploySettingsDto = async (project: Project): Promise<Record<string, unknown>> => {
     const stored = getDeploySettings(project.id);
+    // Only such a project's environments may have a health check.
+    const available = project.autonomy ? { healthAvailable: true } : {};
     if (stored) {
       return {
+        ...available,
         projectId: project.id,
         source: 'settings',
         environments: stored.document,
@@ -1003,7 +1016,7 @@ export default function createDeploymentRoutes(
         repoError: null,
       };
     }
-    const base = { projectId: project.id, updatedAt: null, updatedBy: null };
+    const base = { ...available, projectId: project.id, updatedAt: null, updatedBy: null };
     try {
       const repo = await readRepoDeployConfig(project);
       return {
@@ -1061,7 +1074,7 @@ export default function createDeploymentRoutes(
         const preview =
           'preview' in body ? body.preview : ((await deploySettingsDto(project)).preview ?? null);
         saveDeploySettings(
-          project.id,
+          project,
           body.environments,
           preview,
           actorUserId(req as AuthenticatedRequest),
@@ -1699,7 +1712,7 @@ export default function createDeploymentRoutes(
     try {
       checkout = await prepareCheckout({ project, ref: parsed.data.ref });
       const config = await loadConfig(
-        projectId,
+        project,
         path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml'),
       );
       const deployment = await triggerDeployment(
@@ -2005,7 +2018,7 @@ export default function createDeploymentRoutes(
       try {
         checkout = await prepareCheckout({ project, ref: source.ref });
         const config = await loadConfig(
-          projectId,
+          project,
           path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml'),
         );
         const deployment = await triggerDeployment(

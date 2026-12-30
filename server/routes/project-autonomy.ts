@@ -22,6 +22,7 @@ import { getEpicManager } from '../epic-manager.js';
 import { describeAlwaysAsk } from '../always-ask-kinds.js';
 import { GATEWAY_CALLER_HEADER, isAgentCaller, isPersonStart } from '../person-caller.js';
 import { autonomyOwnerProblem } from '../project-autonomy-owner.js';
+import { autonomyUpdatedEvent, storeAutonomy } from '../project-autonomy-pause.js';
 import { takeOverAutomaticWork } from '../project-autonomy-takeover.js';
 import {
   automaticWorkStop,
@@ -54,13 +55,6 @@ const refusal = (
   code: string,
   message: string,
 ): AutonomyRefusal => ({ status, body: { error: message, code } });
-
-/** Names the project, so a desktop app linked to this Hub hears of it too. */
-export const autonomyUpdatedEvent = (projectId: string) => ({
-  type: 'projects_updated',
-  reason: 'project-autonomy-updated',
-  projectId,
-});
 
 /** The option hands agents work to start on their own, so an agent may not take it. */
 export function autonomyPersonRefusal(req: Request): AutonomyRefusal | null {
@@ -385,16 +379,8 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
     return { project, autonomy: project.autonomy };
   }
 
-  function store(project: Project, next: ProjectAutonomy): void {
-    const previous = project.autonomy;
-    project.autonomy = next;
-    try {
-      deps.saveProjects();
-    } catch (err) {
-      project.autonomy = previous;
-      throw err;
-    }
-  }
+  const store = (project: Project, next: ProjectAutonomy) =>
+    storeAutonomy(project, next, deps.saveProjects);
 
   function answer(project: Project, res: Response): void {
     deps.broadcast(autonomyUpdatedEvent(project.id));

@@ -1225,6 +1225,7 @@ export interface KanbanCardRow {
     | 'todo'
     | 'log_issue'
     | 'finalize_review'
+    | 'deploy_health'
     | null;
   source_id?: string | null;
   source_meta?: string | null;

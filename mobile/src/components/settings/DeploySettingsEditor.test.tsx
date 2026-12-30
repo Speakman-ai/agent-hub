@@ -164,4 +164,24 @@ describe('mobile DeploySettingsEditor', () => {
     expect(api.saveDeploySettings.mock.calls[0][0]).toBe('p2');
     expect(Object.keys(api.saveDeploySettings.mock.calls[0][1])).toEqual(['staging']);
   });
+
+  it('offers a health check only where the project may have one', async () => {
+    const show = async (settings: any) => {
+      api.getDeploySettings.mockReset();
+      api.getDeploySettings.mockResolvedValue(settings);
+      let renderer!: ReactTestRenderer;
+      TestRenderer.act(() => {
+        renderer = TestRenderer.create(
+          <DeploySettingsEditor projectId="p1" canEdit />,
+          rendererOptions,
+        );
+      });
+      await flush();
+      return renderer.root.findAllByProps({ accessibilityLabel: 'Health URL or path' });
+    };
+    expect(await show(REPO)).toHaveLength(0);
+    const production = { ...REPO.environments.production, health: { url: '/healthz' } };
+    const [field] = await show({ ...REPO, healthAvailable: true, environments: { production } });
+    expect(field!.props.value).toBe('/healthz');
+  });
 });

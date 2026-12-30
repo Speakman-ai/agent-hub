@@ -4005,6 +4005,10 @@ function HubApp({
           window.dispatchEvent(new CustomEvent('agenthub-deployment-ws', { detail: data }));
           break;
 
+        case 'deployment_health_update':
+          window.dispatchEvent(new CustomEvent('agenthub-deployment-health-ws', { detail: data }));
+          break;
+
         // Release notification delivery state (queued/sent/failed) for a
         // deployment. Bridged to a window CustomEvent so the Deployments page
         // updates the notification history live without a refetch.

@@ -34,6 +34,7 @@ import {
   closeRunnerJobLogsDb,
 } from './finalize/runner-logs-db.js';
 import { USER_TODOS_SCHEMA } from './user-todos-schema.js';
+import { pinnedOrg } from './org-context.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { TODO_SOURCE_TYPES } from './source-provenance.js';
 import { ORG_TODOS_SCHEMA } from './org-todos-schema.js';
@@ -682,7 +683,10 @@ function seedOrgsFromDisk(): void {
   }
 }
 
+/** Inside `runInOrg` (`org-context.ts`) this is the organization the work belongs to. */
 export function getActiveOrgId(): string {
+  const pinned = pinnedOrg();
+  if (pinned) return pinned.orgId;
   const row = orgsStmts.getActiveOrgId.get();
   return row?.org_id || 'default';
 }

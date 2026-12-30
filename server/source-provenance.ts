@@ -19,6 +19,8 @@
  *       - `log_issue` (cards only) created from a grouped application error
  *       - `finalize_review` (cards only) filed by Finalize for review findings a
  *         run waived; `source_id` is the run id
+ *       - `deploy_health` (cards only) filed when a deploy failed its health
+ *         check; `source_id` is `<environment>:<from>..<to>`, the release range
  *     A todo can never originate from another todo, so the todo surface uses the
  *     narrower `TODO_SOURCE_TYPES`; cards additionally allow `todo`.
  *   - `source_id`: opaque id of the origin (Gmail message id, Calendar event id,
@@ -38,6 +40,7 @@ export const CARD_SOURCE_TYPES = [
   'todo',
   'log_issue',
   'finalize_review',
+  'deploy_health',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
 

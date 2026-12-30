@@ -127,11 +127,11 @@ import {
   autonomyForNewProject,
   patchedAutonomy,
 } from '../project-autonomy.js';
+import { autonomyUpdatedEvent } from '../project-autonomy-pause.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import {
   autonomyLooseningRefusal,
   autonomyPersonRefusal,
-  autonomyUpdatedEvent,
   autonomyWriteRefusal,
   spendCapRefusal,
 } from './project-autonomy.js';

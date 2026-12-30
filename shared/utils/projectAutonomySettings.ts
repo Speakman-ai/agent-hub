@@ -9,6 +9,7 @@ import {
   AUTONOMY_OWNER_MISSING,
   AUTONOMY_OWNER_NO_ACCESS,
   MODEL_SPEND_CAP,
+  DEPLOY_UNHEALTHY,
   PROJECT_PAUSED,
   type AutonomyLevel,
   type AutonomyOwnerProblem,
@@ -171,9 +172,12 @@ export function autonomyStatus(state: AutonomyStateWire | null | undefined): Aut
   const cap = reachedLimit(limits);
   const owner = ownerProblemText(state);
   if (stop.reason === PROJECT_PAUSED) {
-    const paused = autonomy.pausedReason
-      ? `Paused by a person: ${autonomy.pausedReason}`
-      : 'Paused by a person.';
+    const paused =
+      autonomy.pausedReason === DEPLOY_UNHEALTHY
+        ? 'Paused by Agent Hub: a deploy failed its health check and could not be undone. Fix it, then resume.'
+        : autonomy.pausedReason
+          ? `Paused by a person: ${autonomy.pausedReason}`
+          : 'Paused by a person.';
     const also = [cap && capReachedToo(cap), owner].filter(Boolean);
     return {
       kind: 'paused',
