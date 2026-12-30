@@ -118,6 +118,7 @@ import {
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
+import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
@@ -367,6 +368,7 @@ import createOrgTodosRoutes from './routes/org-todos.js';
 import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRunRoutes from './routes/qa-runs.js';
+import createCardAcceptanceCaseRoutes from './routes/card-acceptance-cases.js';
 import createQaGoneRoutes from './routes/qa-gone.js';
 import createQaHistoryRoutes from './routes/qa-history.js';
 import createQaRunVideoRoutes from './routes/qa-run-video.js';
@@ -3280,6 +3282,7 @@ app.use(
   createEpicRunTargetRoutes({ ...routeDeps, onTargetChanged: () => tryAutonomousDispatch() }),
 );
 app.use(createBoardRoutes(routeDeps));
+app.use(createCardAcceptanceCaseRoutes(routeDeps));
 app.use(createConfigRoutes(routeDeps));
 app.use(createSessionRoutes(routeDeps));
 app.use(createSessionDiscardRoutes(routeDeps));
@@ -4804,6 +4807,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId, broadcast });
           seedFixtureForwardCards(seeded.projectId);
+          seedFixtureAcceptanceCases(seeded.projectId);
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {

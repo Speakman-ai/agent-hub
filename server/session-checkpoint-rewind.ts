@@ -7,6 +7,10 @@ import {
   type SessionState,
 } from './session-state.js';
 import { finalizePhaseForSession } from '../shared/utils/sessionState.js';
+import {
+  acceptanceCaseSummary,
+  type AcceptanceCaseSummary,
+} from '../shared/utils/acceptanceCases.js';
 import type { NeedsInputKind } from './session-needs-input.js';
 import { sessionCanUseDesignMode } from './project-mode-guards.js';
 import { normalizeSessionMode } from './session-mode.js';
@@ -96,6 +100,9 @@ export type SessionWireRow = SessionRow & {
    * the Hub, so it is not a session that works in the project folder.
    */
   hub_runner_session: boolean;
+  /** Acceptance cases of the linked card, else the session's own. `none` when `stmts` is omitted. */
+  acceptance_case_state: AcceptanceCaseSummary['acceptance_case_state'];
+  acceptance_case_decided_by: AcceptanceCaseSummary['acceptance_case_decided_by'];
 };
 
 /**
@@ -109,6 +116,21 @@ function lookupCardIdForSession(stmts: Stmts, sessionId: string): string | null 
     return row?.id ?? null;
   } catch {
     return null;
+  }
+}
+
+/** Best-effort, as above: the linked card's cases, else the session's own. */
+function lookupAcceptanceCaseSummary(
+  stmts: Stmts,
+  sessionId: string,
+  cardId: string | null,
+): AcceptanceCaseSummary {
+  try {
+    return acceptanceCaseSummary(
+      cardId ? stmts.getCardCasePlan.get(cardId) : stmts.getSessionCasePlan.get(sessionId),
+    );
+  } catch {
+    return acceptanceCaseSummary(null);
   }
 }
 
@@ -289,6 +311,7 @@ export function enrichSessionForClient(
   const needsInputAt = Date.now();
   const signals = stmts ? gatherSessionStateSignals(stmts, row.id) : null;
   const poller = stmts ? lookupActivePoller(row.id) : null;
+  const cardId = stmts ? lookupCardIdForSession(stmts, row.id) : null;
   // Retired column; a stale value stays in the DB but never reaches clients.
   const wireRow: SessionRow & { autopilot_session_config?: unknown } = { ...row };
   delete wireRow.autopilot_session_config;
@@ -298,7 +321,8 @@ export function enrichSessionForClient(
     session_mode:
       row.session_mode == null ? row.session_mode : normalizeSessionMode(row.session_mode),
     checkpoint_rewind_supported: engineSupportsCheckpointRewind(row.engine),
-    card_id: stmts ? lookupCardIdForSession(stmts, row.id) : null,
+    card_id: cardId,
+    ...(stmts ? lookupAcceptanceCaseSummary(stmts, row.id, cardId) : acceptanceCaseSummary(null)),
     finalize_status: signals?.finalizeStatus ?? null,
     finalize_phase: signals?.finalizePhase ?? null,
     finalize_pushed_count: stmts ? lookupFinalizePushedCountForSession(stmts, row.id) : 0,

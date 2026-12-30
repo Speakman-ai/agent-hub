@@ -3418,6 +3418,24 @@ components:
           additionalProperties:
             nullable: true
           description: Parsed JSON deep-link blob preserving a pointer back to the capture origin so the dashboard can reopen it.
+        acceptance_case_state:
+          type: string
+          enum:
+            - none
+            - drafting
+            - draft
+            - approved
+            - stale
+            - not_needed
+          description: State of the card's acceptance cases. `none` when there is no list; see `AcceptanceCaseList`.
+        acceptance_case_decided_by:
+          type: string
+          nullable: true
+          enum:
+            - user
+            - auto
+            - null
+          description: Whether a person (`user`) or the Hub by itself (`auto`) approved them or decided that none are needed. Null in every other state.
         pr_url:
           type: string
           nullable: true
@@ -4080,6 +4098,127 @@ components:
       required:
         - title
       description: Multipart form fields for the bug-report intake. Documentation-only; the handler reads multipart bytes directly because the body is `application/octet-stream` to express.
+    AcceptanceCaseList:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+            - none
+            - drafting
+            - draft
+            - approved
+            - stale
+            - not_needed
+          description: "`none`: there is no list. `drafting`: a session is writing it. `draft`: it waits for approval. `approved`. `stale`: it was approved or not needed, and then a case or the card description changed; its approval is gone. `not_needed`: someone decided there is nothing to test."
+        planId:
+          type: string
+          nullable: true
+          description: Null when the state is `none`.
+        projectId:
+          type: string
+        cardId:
+          type: string
+          nullable: true
+          description: Null for the own list of a session without a card.
+        sessionId:
+          type: string
+          nullable: true
+          description: The session that drafted the list, or whose own list it is. Null when a person wrote a card's list.
+        revision:
+          type: integer
+          description: Goes up with every change. Send it back as `expectedRevision` so that nobody approves or overwrites what they have not seen. 0 when the state is `none`.
+        cases:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              steps:
+                type: string
+              expected:
+                type: string
+              screenSize:
+                type: string
+                enum:
+                  - desktop
+                  - tablet
+                  - phone
+              featureId:
+                type: string
+                nullable: true
+                description: The feature-map entry the case is about.
+              covers:
+                type: string
+                nullable: true
+                description: The acceptance criterion the case proves.
+            required:
+              - id
+              - title
+              - steps
+              - expected
+              - screenSize
+              - featureId
+              - covers
+        decision:
+          type: object
+          nullable: true
+          properties:
+            by:
+              type: string
+              enum:
+                - user
+                - auto
+              description: "`user`: a person decided. `auto`: the Hub did, by itself."
+            userId:
+              type: string
+              nullable: true
+              description: Null for `auto`, and on a Hub without accounts.
+            userName:
+              type: string
+              nullable: true
+            at:
+              type: string
+          required:
+            - by
+            - userId
+            - userName
+            - at
+          description: Who approved the list, or decided that it is not needed. Null in every other state.
+        noCasesReason:
+          type: string
+          nullable: true
+          description: Why nothing needs testing. In a `draft` without cases it is a proposal, to be confirmed with `not-needed`.
+        staleReason:
+          type: string
+          nullable: true
+          enum:
+            - cases_edited
+            - description_changed
+            - null
+        staleAt:
+          type: string
+          nullable: true
+        updatedAt:
+          type: string
+          nullable: true
+      required:
+        - state
+        - planId
+        - projectId
+        - cardId
+        - sessionId
+        - revision
+        - cases
+        - decision
+        - noCasesReason
+        - staleReason
+        - staleAt
+        - updatedAt
+      description: The acceptance cases of a card, or of a session without a card, agreed before the change is built.
     ChromeBrowser:
       type: object
       properties:
@@ -7181,6 +7320,24 @@ components:
             - merged
             - epic_complete
           description: Always-on lifecycle state of the session — exactly one value, surfaced as a single status icon in the clients. Resolved server-side at read time from active-task / Finalize-run / Done-column signals (see `server/session-state.ts`) and present on enriched session payloads (list, detail, `session_created`). The server also backfills the persisted `sessions.state` cache and emits a dedicated `session_state` WebSocket push at production signal boundaries (chat turn start/end, linked-card auto-close, kanban move to Done). Clients keep Finalize phases live from `finalize_run_phase_changed` and use `session_state` for persisted seed / terminal updates such as `merged`.
+        acceptance_case_state:
+          type: string
+          enum:
+            - none
+            - drafting
+            - draft
+            - approved
+            - stale
+            - not_needed
+          description: State of the acceptance cases of the session's card, or of its own when it has no card. `none` when there is no list; see `AcceptanceCaseList`.
+        acceptance_case_decided_by:
+          type: string
+          nullable: true
+          enum:
+            - user
+            - auto
+            - null
+          description: Whether a person (`user`) or the Hub by itself (`auto`) approved them or decided that none are needed. Null in every other state.
         has_active_poller:
           type: boolean
           description: Whether a session poller is running for this session (active and not past its end time). Drives the `polling` state; also carried on the `session_state` WebSocket push.
@@ -32935,6 +33092,641 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BugReportsErrorResponse"
+  /api/projects/{projectId}/board/cards/{cardId}/acceptance-cases:
+    get:
+      summary: Read a card's acceptance cases
+      description: Answers with state `none` when there is no list.
+      tags: &a4
+        - Acceptance cases
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "404":
+          description: Project or card not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      summary: Replace a card's acceptance cases
+      description: Creates the list as a `draft` when there is none. Changing an approved list makes it `stale` and clears the approval; sending it back unchanged does not. A `not_needed` list becomes a `draft` again.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cases:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        minLength: 1
+                        description: The case to keep and change. Leave it out for a new case.
+                      title:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      steps:
+                        type: string
+                        minLength: 1
+                        maxLength: 4000
+                      expected:
+                        type: string
+                        minLength: 1
+                        maxLength: 4000
+                      screenSize:
+                        type: string
+                        enum:
+                          - desktop
+                          - tablet
+                          - phone
+                        description: "Left out: unchanged, or `desktop` for a new case."
+                      featureId:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 100
+                      covers:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 500
+                    required:
+                      - title
+                      - steps
+                      - expected
+                  minItems: 1
+                  maxItems: 50
+                  description: The whole list, in order. Cases left out are deleted.
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+              required:
+                - cases
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: "Invalid body, or `code` `unknown_case`: an `id` that is not in this list."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or card not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/acceptance-cases/approve:
+    post:
+      summary: Approve a card's acceptance cases
+      description: Approves a `draft` or `stale` list as the calling user. Approving an approved list changes nothing.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: Invalid body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: An agent asked. Only a person can decide this.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or card not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/acceptance-cases/not-needed:
+    post:
+      summary: Decide that a card's acceptance cases are not needed
+      description: Allowed in every state, also when there is no list yet. Clears an approval.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 4000
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: Invalid body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: An agent asked. Only a person can decide this.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or card not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/acceptance-cases:
+    get:
+      summary: Read a session's acceptance cases
+      description: Answers with state `none` when there is no list. A session linked to a card uses the card's list, so this reads and changes that one. When a session is linked to a card without a list, its own list becomes the card's.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "404":
+          description: Session not found, or it belongs to someone else
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      summary: Replace a session's acceptance cases
+      description: Creates the list as a `draft` when there is none. Changing an approved list makes it `stale` and clears the approval; sending it back unchanged does not. A `not_needed` list becomes a `draft` again. A session linked to a card uses the card's list, so this reads and changes that one. When a session is linked to a card without a list, its own list becomes the card's.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cases:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        minLength: 1
+                        description: The case to keep and change. Leave it out for a new case.
+                      title:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      steps:
+                        type: string
+                        minLength: 1
+                        maxLength: 4000
+                      expected:
+                        type: string
+                        minLength: 1
+                        maxLength: 4000
+                      screenSize:
+                        type: string
+                        enum:
+                          - desktop
+                          - tablet
+                          - phone
+                        description: "Left out: unchanged, or `desktop` for a new case."
+                      featureId:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 100
+                      covers:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 500
+                    required:
+                      - title
+                      - steps
+                      - expected
+                  minItems: 1
+                  maxItems: 50
+                  description: The whole list, in order. Cases left out are deleted.
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+              required:
+                - cases
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: "Invalid body, or `code` `unknown_case`: an `id` that is not in this list."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Session not found, or it belongs to someone else
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/acceptance-cases/approve:
+    post:
+      summary: Approve a session's acceptance cases
+      description: Approves a `draft` or `stale` list as the calling user. Approving an approved list changes nothing. A session linked to a card uses the card's list, so this reads and changes that one. When a session is linked to a card without a list, its own list becomes the card's.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: Invalid body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: An agent asked. Only a person can decide this.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Session not found, or it belongs to someone else
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/acceptance-cases/not-needed:
+    post:
+      summary: Decide that a session's acceptance cases are not needed
+      description: Allowed in every state, also when there is no list yet. Clears an approval. A session linked to a card uses the card's list, so this reads and changes that one. When a session is linked to a card without a list, its own list becomes the card's.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 4000
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+      responses:
+        "200":
+          description: The list as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: Invalid body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: An agent asked. Only a person can decide this.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Session not found, or it belongs to someone else
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/chrome-extension/status:
     get:
       tags:
@@ -48168,7 +48960,7 @@ paths:
                         - nullable: true
                   minItems: 1
                   description: Row-major matrix of cell values to write.
-                  example: &a4
+                  example: &a5
                     - - Name
                       - Score
                     - - Alice
@@ -48303,7 +49095,7 @@ paths:
                         - nullable: true
                   minItems: 1
                   description: Row-major matrix of cell values to write.
-                  example: *a4
+                  example: *a5
                 valueInputOption:
                   type: string
                   enum:
@@ -55833,7 +56625,7 @@ paths:
         - Log Ingest
       summary: OTLP/HTTP logs ingest
       description: "OpenTelemetry OTLP/HTTP logs endpoint. Accepts `application/json` and binary `application/x-protobuf` `ExportLogsServiceRequest` bodies, each optionally gzip-compressed (`Content-Encoding: gzip` or a raw gzip-framed body). Requests are capped at 1 MiB on the wire; batches at 1,000 records; single records at 256 KiB. Rejected records are reported via `partialSuccess` — the HTTP status stays 200 so the source app is never blocked. Fields (severity, timestamps, resource, attributes, scope, trace_id, span_id) are preserved and redacted before persistence."
-      security: &a5
+      security: &a6
         - logIngestToken: []
       requestBody:
         content:
@@ -55896,7 +56688,7 @@ paths:
         - Log Ingest
       summary: Agent Hub JSON log batch ingest
       description: "Simple JSON batch endpoint mapped to the same canonical OTel LogRecord model. Body is `{ resource?, records: [...] }`, optionally gzip-compressed. Same 1 MiB request / 1,000-record batch / 256 KiB record caps, source-token auth, and pre-persistence redaction as the OTLP endpoint."
-      security: *a5
+      security: *a6
       requestBody:
         content:
           application/json:
@@ -60923,7 +61715,7 @@ paths:
                 $ref: "#/components/schemas/OrgTodosErrorResponse"
   /api/orgs:
     get:
-      tags: &a6
+      tags: &a7
         - Legacy Server Connections
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List saved Server connections
@@ -60981,7 +61773,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Create a Server connection (Owner)
       requestBody:
@@ -61060,7 +61852,7 @@ paths:
                   - error
   /api/orgs/{id}:
     get:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Get a Server connection
       parameters:
@@ -61121,7 +61913,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Update a Server connection
       parameters:
@@ -61201,7 +61993,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Delete a Server connection (target Owner)
       parameters:
@@ -61268,7 +62060,7 @@ paths:
                   - error
   /api/orgs/{id}/members:
     get:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List Server members (target Admin or Owner)
       parameters:
@@ -61358,7 +62150,7 @@ paths:
                   - error
   /api/orgs/{id}/switch:
     post:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate an existing Server partition (target member)
       parameters:
@@ -61445,7 +62237,7 @@ paths:
                   - error
   /api/org/switch:
     post:
-      tags: *a6
+      tags: *a7
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate a Server partition using a body ID
       requestBody:
@@ -61538,7 +62330,7 @@ paths:
                   - error
   /api/servers:
     get:
-      tags: &a7
+      tags: &a8
         - Servers
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List saved Server connections
@@ -61596,7 +62388,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Create a Server connection (Owner)
       requestBody:
@@ -61678,7 +62470,7 @@ paths:
                   - error
   /api/servers/{id}:
     get:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Get a Server connection
       parameters:
@@ -61739,7 +62531,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Update a Server connection
       parameters:
@@ -61822,7 +62614,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Delete a Server connection (target Owner)
       parameters:
@@ -61889,7 +62681,7 @@ paths:
                   - error
   /api/servers/{id}/members:
     get:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List Server members (target Admin or Owner)
       parameters:
@@ -61979,7 +62771,7 @@ paths:
                   - error
   /api/servers/{id}/switch:
     post:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate an existing Server partition (target member)
       parameters:
@@ -62066,7 +62858,7 @@ paths:
                   - error
   /api/server/switch:
     post:
-      tags: *a7
+      tags: *a8
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate a Server partition using a body ID
       requestBody:
@@ -70135,7 +70927,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/environments:
     get:
-      tags: &a8
+      tags: &a9
         - QA
       summary: List the project's QA environments
       parameters:
@@ -70184,7 +70976,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a8
+      tags: *a9
       summary: Create a QA environment
       parameters:
         - schema:
@@ -70357,7 +71149,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/environments/{environmentId}:
     patch:
-      tags: *a8
+      tags: *a9
       summary: Update a QA environment
       parameters:
         - schema:
@@ -70501,7 +71293,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a8
+      tags: *a9
       summary: Delete a QA environment and its test accounts
       parameters:
         - schema:
@@ -70720,7 +71512,7 @@ paths:
                   - code
   /api/projects/{projectId}/qa/history:
     get:
-      tags: &a9
+      tags: &a10
         - QA
       summary: List what Finalize QA tested
       description: Newest first, one entry per change. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
@@ -70855,7 +71647,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/history-link:
     get:
-      tags: *a9
+      tags: *a10
       summary: Find the entry a QA link points at
       description: "For `/projects/<id>/qa?plan=&run=` links, as pull request notes have them. `removed_plan`: a plan of the removed QA module. `not_found` also covers entries the caller may not read."
       parameters:
@@ -70919,7 +71711,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/history/{entryId}:
     get:
-      tags: *a9
+      tags: *a10
       summary: Read one QA result with its rounds
       description: Rounds are newest first, each as in a `finalize_qa_round` timeline message. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -70974,7 +71766,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/evidence:
     get:
-      tags: *a9
+      tags: *a10
       summary: What QA saw in the round a QA run belongs to
       description: The same report as `GET /api/sessions/{sessionId}/finalize-qa?qaRunId=`, without needing the session. Only for QA runs of Finalize. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -71008,7 +71800,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/screenshots/{artifactId}:
     get:
-      tags: *a9
+      tags: *a10
       summary: Download a screenshot of a QA run
       description: Only images attached to a result of a QA run of Finalize. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -71059,7 +71851,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/run-environments/{environmentId}/log:
     get:
-      tags: *a9
+      tags: *a10
       summary: Start log of an environment QA tested in
       description: What the app printed while it was brought up, known passwords removed. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -71114,7 +71906,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/report:
     get:
-      tags: *a9
+      tags: *a10
       summary: How well Finalize QA works
       description: Computed from the same entries as the history, over the ones the caller may read. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -71164,7 +71956,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/history/{entryId}/missed:
     put:
-      tags: *a9
+      tags: *a10
       summary: Mark that QA missed a problem in a change
       description: Counts as a miss in the report. Repeating it replaces the note. Who may read the entry may mark it. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -71240,7 +72032,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a9
+      tags: *a10
       summary: Undo "QA missed this"
       parameters:
         - schema:
@@ -71284,7 +72076,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness:
     get:
-      tags: &a10
+      tags: &a11
         - QA
       summary: Read how ready a project is for Finalize QA
       description: The newest finished check of the default branch, or with `sessionId` of that session's own commit. A session's result counts for the project once its work is merged.
@@ -71347,7 +72139,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a10
+      tags: *a11
       summary: Start a QA readiness check
       description: "Boots the QA environment and has the QA agent sign in and open the main screens. It takes minutes and runs in the background: read the state, or listen for `qa_update` events with action `readiness_updated`. A project has one check at a time; a second request joins it (200, `joined: true`), so compare `headSha` and `sessionId`."
       parameters:
@@ -71458,7 +72250,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness/cancel:
     post:
-      tags: *a10
+      tags: *a11
       summary: Cancel the running QA readiness check
       parameters:
         - schema:
@@ -71506,7 +72298,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness/{checkId}/screenshots/{artifactId}:
     get:
-      tags: *a10
+      tags: *a11
       summary: Read a screenshot of a QA readiness check
       parameters:
         - schema:
@@ -71560,7 +72352,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/video:
     get:
-      tags: &a11
+      tags: &a12
         - QA
       summary: Read the video of a QA run
       description: "Readable by whoever may read the screenshots of the run: the owner of its session, readers of the session whose Finalize run it tested (when that session is gone, whoever started the run, and Admins), and for a readiness check everyone in the project. A `qa_update` event with action `video_updated` is sent when `state` changes."
@@ -71595,7 +72387,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/video/parts/{index}:
     get:
-      tags: *a11
+      tags: *a12
       summary: Download a file of a QA run video
       description: Supports a single byte range.
       parameters:
@@ -71673,7 +72465,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: &a12
+      tags: &a13
         - QA
       summary: Get a run with its results
       parameters:
@@ -71723,7 +72515,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a12
+      tags: *a13
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -71767,7 +72559,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a12
+      tags: *a13
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, or with another verdict.
       parameters:
@@ -71874,7 +72666,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/sign-ins:
     post:
-      tags: *a12
+      tags: *a13
       summary: Report whether a test account could sign in during a Finalize QA run
       description: "The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed."
       parameters:
@@ -71967,7 +72759,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa-setup:
     get:
-      tags: &a13
+      tags: &a14
         - QA
       summary: Read what guided QA setup recorded for a project
       parameters:
@@ -71997,7 +72789,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a13
+      tags: *a14
       summary: Forget what guided QA setup recorded
       description: Undoes "QA does not apply", or cancels a turn-on that waits for a merge. Admin.
       parameters:
@@ -72041,7 +72833,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/offer:
     get:
-      tags: *a13
+      tags: *a14
       summary: Read whether to offer QA setup for a newly added project
       description: Null for people who may not start it, for projects without a web interface, and for projects that were not just added. An app without code is offered it once its dev-server preview first became ready. Scans the repository on the first call.
       parameters:
@@ -72082,7 +72874,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a13
+      tags: *a14
       summary: Dismiss the offer of QA setup for good
       description: Setup can still be started from settings. Admin.
       parameters:
@@ -72137,7 +72929,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/link:
     get:
-      tags: *a13
+      tags: *a14
       summary: Read whether to offer guided QA setup in session timelines
       parameters:
         - schema:
@@ -72166,7 +72958,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a13
+      tags: *a14
       summary: Hide or show the offer of guided QA setup in session timelines
       description: For everyone in the project. Admin.
       parameters:
@@ -72235,7 +73027,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/draft:
     get:
-      tags: *a13
+      tags: *a14
       summary: Read what a QA setup session would start from
       description: Scans the repository and the saved settings. Admin.
       parameters:
@@ -72297,7 +73089,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/wizard:
     post:
-      tags: *a13
+      tags: *a14
       summary: Start the guided QA setup session
       description: Opens a worktree session with the `qa-setup` skill and the draft in its first message. Admin.
       parameters:
@@ -72381,7 +73173,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/accounts:
     post:
-      tags: *a13
+      tags: *a14
       summary: Save test accounts for the QA environment
       description: Adds or updates logins of the project’s Finalize QA environment. The answer never holds a password. Admin; adding a secret to the dev server follows the rules of its commands.
       parameters:
@@ -72539,7 +73331,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/complete:
     post:
-      tags: *a13
+      tags: *a14
       summary: End the guided QA setup session
       description: "Refused until the readiness check passed at the session’s commit, unless QA does not apply. With `turnOn`, QA is turned on once that commit is on the default branch: at once when it is, else after the merge. Admin; the caller must own the session."
       parameters:

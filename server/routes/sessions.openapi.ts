@@ -34,6 +34,10 @@
  *   wire form and don't try to fold it in.
  */
 
+import {
+  ACCEPTANCE_CASE_DECIDERS,
+  ACCEPTANCE_CASE_STATES,
+} from '../../shared/utils/acceptanceCases.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { SESSION_MODES } from '../session-mode.js';
@@ -166,6 +170,14 @@ export const SessionComponent = registerComponent(
           description:
             'Always-on lifecycle state of the session — exactly one value, surfaced as a single status icon in the clients. Resolved server-side at read time from active-task / Finalize-run / Done-column signals (see `server/session-state.ts`) and present on enriched session payloads (list, detail, `session_created`). The server also backfills the persisted `sessions.state` cache and emits a dedicated `session_state` WebSocket push at production signal boundaries (chat turn start/end, linked-card auto-close, kanban move to Done). Clients keep Finalize phases live from `finalize_run_phase_changed` and use `session_state` for persisted seed / terminal updates such as `merged`.',
         }),
+      acceptance_case_state: z.enum(ACCEPTANCE_CASE_STATES).optional().openapi({
+        description:
+          "State of the acceptance cases of the session's card, or of its own when it has no card. `none` when there is no list; see `AcceptanceCaseList`.",
+      }),
+      acceptance_case_decided_by: z.enum(ACCEPTANCE_CASE_DECIDERS).nullable().optional().openapi({
+        description:
+          'Whether a person (`user`) or the Hub by itself (`auto`) approved them or decided that none are needed. Null in every other state.',
+      }),
       has_active_poller: z.boolean().optional().openapi({
         description:
           'Whether a session poller is running for this session (active and not past its end time). Drives the `polling` state; also carried on the `session_state` WebSocket push.',

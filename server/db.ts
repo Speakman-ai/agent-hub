@@ -77,6 +77,8 @@ import {
 } from './correction-checks-schema.js';
 import {
   QA_ENVIRONMENT_PURPOSES,
+  QA_CARD_PLAN_SCHEMA,
+  QA_PLAN_ADDED_COLUMNS,
   QA_PLAN_KINDS,
   QA_RESULT_ADDED_COLUMNS,
   QA_SCHEMA,
@@ -4997,8 +4999,16 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       /* column already present */
     }
   }
+  for (const col of QA_PLAN_ADDED_COLUMNS) {
+    try {
+      db.exec(`ALTER TABLE qa_plans ADD COLUMN ${col}`);
+    } catch (_e) {
+      /* column already present */
+    }
+  }
   // Installs whose CHECK predates newer plan kinds.
   widenInListCheck(db, { table: 'qa_plans', column: 'kind', values: QA_PLAN_KINDS });
+  db.exec(QA_CARD_PLAN_SCHEMA);
   try {
     db.exec('ALTER TABLE release_notification_outbox ADD COLUMN next_attempt_at TEXT');
   } catch (_e) {
@@ -5540,6 +5550,20 @@ function initDb(dataDir: string): void {
       `UPDATE qa_plans SET approved_at = datetime('now'),
          approval_seq = approval_seq + 1, updated_at = datetime('now')
        WHERE id = ?`,
+    ),
+    setQaPlanDecision: db.prepare(
+      `UPDATE qa_plans SET decided_by = ?, decided_by_user_id = ?, decided_at = datetime('now')
+        WHERE id = ?`,
+    ),
+    // Acceptance cases: at most one list per card, and the newest of a session's own.
+    getCardCasePlan: db.prepare("SELECT * FROM qa_plans WHERE kind = 'card' AND card_id = ?"),
+    getSessionCasePlan: db.prepare(
+      `SELECT * FROM qa_plans WHERE kind = 'card' AND card_id IS NULL AND session_id = ?
+        ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+    ),
+    listCasePlansForCardIds: db.prepare(
+      `SELECT card_id, case_state, decided_by FROM qa_plans
+        WHERE kind = 'card' AND card_id IN (SELECT value FROM json_each(?))`,
     ),
     insertQaCase: db.prepare(
       `INSERT INTO qa_cases (id, plan_id, position, title, steps, expected)

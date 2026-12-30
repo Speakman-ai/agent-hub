@@ -123,7 +123,8 @@ const tableNames = (db: Database.Database) =>
 
 function expectRemoved(dir: string, before: ReturnType<typeof keptRows>) {
   inspect(dir, (db) => {
-    expect(keptRows(db)).toEqual(before);
+    // Not toEqual: opening it also added the columns newer than that release.
+    expect(keptRows(db)).toMatchObject(before);
     expect(db.prepare('SELECT id FROM qa_plans ORDER BY id').pluck().all()).toEqual([
       'finalize-plan',
       'readiness-plan',
@@ -144,7 +145,7 @@ function expectRemoved(dir: string, before: ReturnType<typeof keptRows>) {
 
 function expectUntouched(dir: string, before: ReturnType<typeof keptRows>) {
   inspect(dir, (db) => {
-    expect(keptRows(db)).toEqual(before);
+    expect(keptRows(db)).toMatchObject(before);
     expect(db.prepare('SELECT COUNT(*) FROM qa_plans').pluck().get()).toBe(4);
     expect(db.prepare('SELECT COUNT(*) FROM qa_results').pluck().get()).toBe(6);
     expect(db.prepare('SELECT COUNT(*) FROM qa_environments').pluck().get()).toBe(2);
@@ -321,6 +322,24 @@ describe('opening a database of the newest release', () => {
     initDb(dir);
     expectRemoved(dir, before);
   });
+});
+
+it('keeps acceptance cases, which people also write', () => {
+  const dir = tempDir();
+  initDb(dir);
+  const db = getDb();
+  db.exec(`
+    DELETE FROM qa_old_data_removal;
+    INSERT INTO qa_plans (id, project_id, title, target_url, kind, case_state, created_by)
+      VALUES ('cases', 'shop', 'T', '', 'card', 'approved', 'person'),
+             ('hand-written', 'shop', 'T', '', 'manual', NULL, 'person');
+    INSERT INTO qa_cases (id, plan_id, title) VALUES ('c1', 'cases', 'Pay'), ('c2', 'hand-written', 'Old');
+  `);
+  expect(removeOldQaData(db, dir)).toBe(true);
+  expect(db.prepare('SELECT id, case_state FROM qa_plans').all()).toEqual([
+    { id: 'cases', case_state: 'approved' },
+  ]);
+  expect(db.prepare('SELECT id FROM qa_cases').pluck().all()).toEqual(['c1']);
 });
 
 describe('a second time', () => {

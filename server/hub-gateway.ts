@@ -1129,6 +1129,7 @@ export function agentFinalizeReadRoute(
   };
 }
 
+const ACCEPTANCE_DECISION_RE = /\/acceptance-cases\/(?:approve|not-needed)\/?$/i;
 const CARD_CREATE_RE = /^board\/cards$/;
 const EPIC_CREATE_RE = /^board\/epics$/;
 
@@ -2361,6 +2362,14 @@ export function createHubGatewayMiddleware(
       windowForward?.parentId && !isLocalChat(windowForward.parentId, deps)
         ? windowForward.parentId
         : null;
+    // The Hub sees this window's sign-in, not that an agent asked, and would
+    // record the decision as the person's.
+    if (ACCEPTANCE_DECISION_RE.test(pathname) && isAgentCaller(req)) {
+      return res.status(403).json({
+        error: 'Only a person can approve acceptance cases or decide that none are needed.',
+        code: 'person_only',
+      });
+    }
     const agentCaller = !windowForward && gatewayAgentCaller(req, pathname);
     const agentFinalize = agentCaller
       ? agentFinalizeReadRoute(deps, req.method, pathname, agentCallerSessionId(req))

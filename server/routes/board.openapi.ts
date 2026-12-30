@@ -39,6 +39,10 @@
  *   reusable schema namespace.
  */
 
+import {
+  ACCEPTANCE_CASE_DECIDERS,
+  ACCEPTANCE_CASE_STATES,
+} from '../../shared/utils/acceptanceCases.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { FinalizeRunComponent } from './finalize.openapi.js';
 import { CARD_SOURCE_TYPES } from '../source-provenance.js';
@@ -187,6 +191,14 @@ export const KanbanCardComponent = registerComponent(
       source_meta: z.record(z.string(), z.unknown()).nullable().optional().openapi({
         description:
           'Parsed JSON deep-link blob preserving a pointer back to the capture origin so the dashboard can reopen it.',
+      }),
+      acceptance_case_state: z.enum(ACCEPTANCE_CASE_STATES).optional().openapi({
+        description:
+          "State of the card's acceptance cases. `none` when there is no list; see `AcceptanceCaseList`.",
+      }),
+      acceptance_case_decided_by: z.enum(ACCEPTANCE_CASE_DECIDERS).nullable().optional().openapi({
+        description:
+          'Whether a person (`user`) or the Hub by itself (`auto`) approved them or decided that none are needed. Null in every other state.',
       }),
       pr_url: z.string().nullable(),
       review_status: ReviewStatusSchema,

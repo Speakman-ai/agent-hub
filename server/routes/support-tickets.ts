@@ -50,6 +50,10 @@ import {
   removeSupportTicketAttachment,
 } from '../support-ticket-attachments.js';
 import { getOrCreateBoard, serializeCardForRequest } from './board.js';
+import {
+  broadcastSessionAcceptanceCases,
+  cardAcceptanceCaseState,
+} from '../card-acceptance-cases.js';
 import { linkReplay } from '../replays/replay-store.js';
 import { getDb } from '../db.js';
 import {
@@ -1221,6 +1225,10 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
 
       const linked = getSupportTicket(ticket.id)!;
       broadcast({ type: 'kanban_update', projectId: project.id });
+      // The attachments changed the description, which outdates approved cases.
+      if (cardAcceptanceCaseState(cardId) === 'stale') {
+        broadcastSessionAcceptanceCases(broadcast, [card.session_id]);
+      }
       broadcastTicket('support_ticket_updated', project.id, { ticket: linked });
 
       res.status(200).json({

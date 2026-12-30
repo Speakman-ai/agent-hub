@@ -45,6 +45,12 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   'GET /api/sessions/:sessionId/sidebar': 'hub',
   'POST /api/sessions/:sessionId/sidebar': 'hub',
 
+  // Agreed on the session's card, which is on the Hub's board.
+  'GET /api/sessions/:sessionId/acceptance-cases': 'hub',
+  'PUT /api/sessions/:sessionId/acceptance-cases': 'hub',
+  'POST /api/sessions/:sessionId/acceptance-cases/approve': 'hub',
+  'POST /api/sessions/:sessionId/acceptance-cases/not-needed': 'hub',
+
   // Transcript, turns and history.
   'GET /api/sessions/:sessionId/messages': 'hub',
   'GET /api/messages/:messageId/events': 'hub',

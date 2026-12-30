@@ -1,0 +1,516 @@
+/**
+ * Acceptance cases: what a change must do, agreed before it is built. A list is
+ * one `qa_plans` row of kind `card` with its `qa_cases`.
+ *
+ * Whose list it is. A card has at most one. A session linked to a card uses the
+ * card's; only a session without a card has its own. When such a session is
+ * linked to a card, its list becomes the card's. If the card already has one,
+ * the card's wins, and the session's own is kept but not shown while it is
+ * linked. The database does the handover (`QA_CARD_PLAN_SCHEMA`), because cards
+ * are linked from many places.
+ *
+ * States (`ACCEPTANCE_CASE_STATES`):
+ *   none | draft | stale -> drafting     beginAcceptanceCaseDraft
+ *   drafting -> draft                    submitAcceptanceCaseDraft
+ *   drafting -> what it was before       abandonAcceptanceCaseDraft
+ *   draft | stale -> approved            approveAcceptanceCases (auto: draft only)
+ *   any -> not_needed                    markAcceptanceCasesNotNeeded (auto: only a
+ *                                        draft that says there is nothing to test)
+ *   none | drafting | not_needed -> draft, approved -> stale
+ *                                        editAcceptanceCases
+ *   approved | not_needed -> stale       a changed card description (a trigger)
+ * Leaving approved or not_needed clears who decided it. A person may edit or
+ * decide while a session is drafting; that session's answer is then refused.
+ *
+ * Runs of Finalize QA need a copy of the cases: editing a list changes and
+ * deletes its rows.
+ */
+import { randomUUID } from 'crypto';
+import {
+  acceptanceCaseSummary,
+  type AcceptanceCase,
+  type AcceptanceCaseList,
+  type AcceptanceCaseState,
+  type AcceptanceCaseSummary,
+} from '../shared/utils/acceptanceCases.js';
+import { qaScreenSizeOf, type QaScreenSize } from '../shared/utils/qaScreenSize.js';
+import { getDb, getStmts } from './db.js';
+import { approveQaPlan, type QaPlanApprover } from './qa-status.js';
+import { enrichSessionForClient } from './session-checkpoint-rewind.js';
+import { createOwnerNameResolver } from './session-ownership.js';
+import type {
+  BroadcastFn,
+  KanbanBoardRow,
+  KanbanCardRow,
+  QaCaseRow,
+  QaPlanRow,
+  SessionRow,
+  Stmts,
+} from './types.js';
+
+/** Whose list: a card's, or a session's own when `cardId` is null. */
+export type AcceptanceCaseTarget =
+  | { projectId: string; cardId: string }
+  | { projectId: string; cardId: null; sessionId: string };
+
+export interface AcceptanceCaseInput {
+  /** Keeps an existing case; left out for a new one. */
+  id?: string;
+  title: string;
+  steps: string;
+  expected: string;
+  screenSize?: QaScreenSize;
+  featureId?: string | null;
+  covers?: string | null;
+}
+
+/** What `submitAcceptanceCaseDraft` stores: cases, or why there are none. */
+export type AcceptanceCaseDraft = { cases: AcceptanceCaseInput[] } | { nothingToTest: string };
+
+/** Names one drafting; a later one of the same list has another. */
+export interface AcceptanceCaseDraftClaim {
+  planId: string;
+  revision: number;
+}
+
+export interface AcceptanceCaseDeps {
+  /** Tells clients about the change: `kanban_update` and `session-updated`. */
+  broadcast?: BroadcastFn;
+}
+
+export type AcceptanceCaseErrorCode =
+  | 'revision_conflict'
+  | 'illegal_state'
+  | 'no_cases'
+  | 'unknown_case';
+
+export class AcceptanceCaseError extends Error {
+  readonly status: 400 | 409;
+
+  constructor(
+    readonly code: AcceptanceCaseErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AcceptanceCaseError';
+    this.status = code === 'unknown_case' ? 400 : 409;
+  }
+}
+
+export function acceptanceCaseTargetForCard(card: KanbanCardRow): AcceptanceCaseTarget {
+  const board = getStmts().getKanbanBoardById.get(card.board_id) as KanbanBoardRow;
+  return { projectId: board.project_id, cardId: card.id };
+}
+
+/** `projectId` is the project of the session's agent. */
+export function acceptanceCaseTargetForSession(
+  sessionId: string,
+  projectId: string,
+): AcceptanceCaseTarget {
+  const card = getStmts().getKanbanCardBySession.get(sessionId) as KanbanCardRow | undefined;
+  return card ? acceptanceCaseTargetForCard(card) : { projectId, cardId: null, sessionId };
+}
+
+function planOf(target: AcceptanceCaseTarget): QaPlanRow | undefined {
+  const s = getStmts();
+  return target.cardId === null
+    ? s.getSessionCasePlan.get(target.sessionId)
+    : s.getCardCasePlan.get(target.cardId);
+}
+
+const stateOf = (plan: QaPlanRow | undefined): AcceptanceCaseState => plan?.case_state ?? 'none';
+
+const iso = (sqlTime: string): string => `${sqlTime.replace(' ', 'T')}Z`;
+
+function toCase(row: QaCaseRow): AcceptanceCase {
+  return {
+    id: row.id,
+    title: row.title,
+    steps: row.steps,
+    expected: row.expected,
+    screenSize: qaScreenSizeOf(row.screen_size),
+    featureId: row.feature_id,
+    covers: row.covers,
+  };
+}
+
+export function getAcceptanceCases(target: AcceptanceCaseTarget): AcceptanceCaseList {
+  const plan = planOf(target);
+  if (!plan) {
+    return {
+      state: 'none',
+      planId: null,
+      projectId: target.projectId,
+      cardId: target.cardId,
+      sessionId: null,
+      revision: 0,
+      cases: [],
+      decision: null,
+      noCasesReason: null,
+      staleReason: null,
+      staleAt: null,
+      updatedAt: null,
+    };
+  }
+  return {
+    state: stateOf(plan),
+    planId: plan.id,
+    projectId: plan.project_id,
+    cardId: plan.card_id,
+    sessionId: plan.session_id,
+    revision: plan.case_revision,
+    cases: getStmts().listQaCasesByPlan.all(plan.id).map(toCase),
+    decision:
+      plan.decided_by && plan.decided_at
+        ? {
+            by: plan.decided_by,
+            userId: plan.decided_by_user_id,
+            userName: createOwnerNameResolver()(plan.decided_by_user_id),
+            at: iso(plan.decided_at),
+          }
+        : null,
+    noCasesReason: plan.no_cases_reason,
+    staleReason: plan.stale_reason,
+    staleAt: plan.stale_at ? iso(plan.stale_at) : null,
+    updatedAt: iso(plan.updated_at),
+  };
+}
+
+/** For a page of cards, in one query. Cards without a list are left out. */
+export function loadAcceptanceCaseSummaries(
+  stmts: Stmts,
+  cardIds: readonly string[],
+): Map<string, AcceptanceCaseSummary> {
+  // Embedders of the board routes may bring only the statements they use.
+  if (cardIds.length === 0 || !stmts.listCasePlansForCardIds) return new Map();
+  return new Map(
+    stmts.listCasePlansForCardIds
+      .all(JSON.stringify(cardIds))
+      .map((row) => [row.card_id, acceptanceCaseSummary(row)]),
+  );
+}
+
+export function cardAcceptanceCaseState(cardId: string): AcceptanceCaseState {
+  return stateOf(getStmts().getCardCasePlan.get(cardId));
+}
+
+/** Send these sessions again: their payload carries the state of their list. */
+export function broadcastSessionAcceptanceCases(
+  broadcast: BroadcastFn,
+  sessionIds: ReadonlyArray<string | null | undefined>,
+): void {
+  const stmts = getStmts();
+  for (const id of new Set(sessionIds)) {
+    const row = id ? (stmts.getSession.get(id) as SessionRow | undefined) : undefined;
+    if (!row || row.deleted_at) continue;
+    broadcast({ type: 'session-updated', session: enrichSessionForClient(row, stmts) });
+  }
+}
+
+/** Run `write` in a transaction, then tell clients when it changed the list. */
+function change(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+  write: (plan: QaPlanRow | undefined) => void,
+): AcceptanceCaseList {
+  const version = () => {
+    const plan = planOf(target);
+    return plan ? `${plan.id}:${plan.case_revision}` : '';
+  };
+  const [changed, list] = getDb()
+    .transaction(() => {
+      const before = version();
+      write(planOf(target));
+      return [version() !== before, getAcceptanceCases(target)] as const;
+    })
+    .immediate();
+  if (changed && deps.broadcast) {
+    if (target.cardId === null) {
+      broadcastSessionAcceptanceCases(deps.broadcast, [target.sessionId]);
+    } else {
+      deps.broadcast({ type: 'kanban_update', projectId: target.projectId });
+      const card = getStmts().getKanbanCard.get(target.cardId) as KanbanCardRow | undefined;
+      broadcastSessionAcceptanceCases(deps.broadcast, [card?.session_id]);
+    }
+  }
+  return list;
+}
+
+function assertRevision(plan: QaPlanRow | undefined, expected: number | undefined): void {
+  const current = plan?.case_revision ?? 0;
+  if (expected === undefined || expected === current) return;
+  throw new AcceptanceCaseError(
+    'revision_conflict',
+    `The acceptance cases changed since revision ${expected}. Read them again (now ${current}).`,
+  );
+}
+
+type Fields = Partial<
+  Pick<
+    QaPlanRow,
+    | 'case_state'
+    | 'session_id'
+    | 'approved_at'
+    | 'decided_by'
+    | 'decided_by_user_id'
+    | 'decided_at'
+    | 'stale_at'
+    | 'stale_reason'
+    | 'no_cases_reason'
+  >
+>;
+
+const UNDECIDED = {
+  approved_at: null,
+  decided_by: null,
+  decided_by_user_id: null,
+  decided_at: null,
+} satisfies Fields;
+const NOT_STALE = { stale_at: null, stale_reason: null } satisfies Fields;
+
+/** Every change of a list goes through here, so each one has its own revision. */
+function writePlan(planId: string, fields: Fields): void {
+  const set = Object.keys(fields).map((column) => `${column} = @${column}`);
+  getDb()
+    .prepare(
+      `UPDATE qa_plans SET ${[...set, 'case_revision = case_revision + 1', "updated_at = datetime('now')"].join(', ')}
+        WHERE id = @id`,
+    )
+    .run({ ...fields, id: planId });
+}
+
+const now = (): string => getDb().prepare("SELECT datetime('now')").pluck().get() as string;
+
+function createPlan(
+  target: AcceptanceCaseTarget,
+  sessionId: string | null,
+  createdBy: string | null,
+): string {
+  const s = getStmts();
+  const planId = randomUUID();
+  const subject =
+    target.cardId === null
+      ? (s.getSession.get(target.sessionId) as SessionRow | undefined)?.name
+      : (s.getKanbanCard.get(target.cardId) as KanbanCardRow | undefined)?.title;
+  const title = `Acceptance cases: ${subject || 'Untitled'}`.slice(0, 200);
+  s.insertQaPlan.run(planId, target.projectId, 'card', title, '', target.cardId, createdBy);
+  // A session's own list is found by its session.
+  const owner = target.cardId === null ? target.sessionId : sessionId;
+  getDb().prepare('UPDATE qa_plans SET session_id = ? WHERE id = ?').run(owner, planId);
+  return planId;
+}
+
+/** Make the plan's cases `inputs`, in that order. Returns whether anything changed. */
+function writeCases(planId: string, inputs: readonly AcceptanceCaseInput[]): boolean {
+  const db = getDb();
+  const s = getStmts();
+  const existing = s.listQaCasesByPlan.all(planId);
+  const byId = new Map(existing.map((row) => [row.id, row]));
+  const kept = new Set<string>();
+  for (const { id } of inputs) {
+    if (id === undefined) continue;
+    if (!byId.has(id) || kept.has(id)) {
+      throw new AcceptanceCaseError('unknown_case', `Case ${id} is not in this list, or is twice.`);
+    }
+    kept.add(id);
+  }
+  let changed = false;
+  for (const row of existing) {
+    if (kept.has(row.id)) continue;
+    db.prepare('DELETE FROM qa_cases WHERE id = ?').run(row.id);
+    changed = true;
+  }
+  const update = db.prepare(
+    `UPDATE qa_cases SET title = @title, steps = @steps, expected = @expected,
+       screen_size = @screen_size, feature_id = @feature_id, covers = @covers,
+       position = @position, version = version + @edited, updated_at = datetime('now')
+      WHERE id = @id`,
+  );
+  inputs.forEach((input, position) => {
+    const row = input.id === undefined ? undefined : byId.get(input.id);
+    // A field left out keeps the value of an existing case.
+    const next = {
+      title: input.title,
+      steps: input.steps,
+      expected: input.expected,
+      screen_size: input.screenSize ?? qaScreenSizeOf(row?.screen_size),
+      feature_id: input.featureId === undefined ? (row?.feature_id ?? null) : input.featureId,
+      covers: input.covers === undefined ? (row?.covers ?? null) : input.covers,
+    };
+    const edited =
+      !row || (Object.keys(next) as Array<keyof typeof next>).some((k) => next[k] !== row[k]);
+    if (!edited && row.position === position) return;
+    const id = row?.id ?? randomUUID();
+    if (!row) s.insertQaCase.run(id, planId, position, next.title, next.steps, next.expected);
+    update.run({ ...next, id, position, edited: row && edited ? 1 : 0 });
+    changed = true;
+  });
+  return changed;
+}
+
+export interface EditAcceptanceCasesInput {
+  cases: AcceptanceCaseInput[];
+  expectedRevision?: number;
+  /** The session that writes the list, when one does. Recorded on a new list. */
+  sessionId?: string | null;
+  /** The user behind the edit. Recorded on a new list. */
+  userId?: string | null;
+}
+
+/** Replace the cases. Sending an approved list back unchanged keeps its approval. */
+export function editAcceptanceCases(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+  input: EditAcceptanceCasesInput,
+): AcceptanceCaseList {
+  return change(deps, target, (plan) => {
+    assertRevision(plan, input.expectedRevision);
+    const planId = plan?.id ?? createPlan(target, input.sessionId ?? null, input.userId ?? null);
+    const changed = writeCases(planId, input.cases);
+    const state = stateOf(plan);
+    if (state === 'approved' || state === 'stale') {
+      if (!changed) return;
+      writePlan(planId, {
+        ...UNDECIDED,
+        case_state: 'stale',
+        no_cases_reason: null,
+        ...(state === 'approved' ? { stale_at: now(), stale_reason: 'cases_edited' } : {}),
+      });
+    } else if (changed || state !== 'draft') {
+      writePlan(planId, {
+        ...UNDECIDED,
+        ...NOT_STALE,
+        case_state: 'draft',
+        no_cases_reason: null,
+      });
+    }
+  });
+}
+
+function illegal(state: AcceptanceCaseState, what: string): AcceptanceCaseError {
+  return new AcceptanceCaseError('illegal_state', `${what} (state: ${state}).`);
+}
+
+/**
+ * Approve the list as it is. The Hub (`auto`) may only approve a fresh draft: a
+ * stale list has to be drafted again or approved by a person.
+ */
+export function approveAcceptanceCases(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+  input: { approver: QaPlanApprover; expectedRevision?: number },
+): AcceptanceCaseList {
+  return change(deps, target, (plan) => {
+    assertRevision(plan, input.expectedRevision);
+    const state = stateOf(plan);
+    if (state === 'approved') return;
+    const allowed = state === 'draft' || (state === 'stale' && input.approver.by === 'user');
+    if (!plan || !allowed) throw illegal(state, 'There is no draft to approve');
+    if (getStmts().countQaCasesByPlan.get(plan.id)!.n === 0) {
+      throw new AcceptanceCaseError(
+        'no_cases',
+        'The draft has no cases. Add cases, or mark them as not needed.',
+      );
+    }
+    writePlan(plan.id, { ...NOT_STALE, case_state: 'approved', no_cases_reason: null });
+    approveQaPlan(plan.id, input.approver);
+  });
+}
+
+/** Record the decision that nothing needs testing. The cases, if any, are kept. */
+export function markAcceptanceCasesNotNeeded(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+  input: { decider: QaPlanApprover; reason?: string | null; expectedRevision?: number },
+): AcceptanceCaseList {
+  return change(deps, target, (plan) => {
+    assertRevision(plan, input.expectedRevision);
+    const state = stateOf(plan);
+    if (state === 'not_needed') return;
+    const { decider } = input;
+    if (decider.by === 'auto' && !(state === 'draft' && plan?.no_cases_reason)) {
+      throw illegal(state, 'The draft does not say that there is nothing to test');
+    }
+    const userId = decider.by === 'user' ? decider.userId : null;
+    const planId = plan?.id ?? createPlan(target, null, userId);
+    writePlan(planId, {
+      ...NOT_STALE,
+      case_state: 'not_needed',
+      approved_at: null,
+      no_cases_reason: input.reason?.trim() || plan?.no_cases_reason || null,
+    });
+    getStmts().setQaPlanDecision.run(decider.by, userId, planId);
+  });
+}
+
+/**
+ * `sessionId` starts drafting. The cases there are stay readable until its draft
+ * is submitted. Refused while another draft is written, and when the list is
+ * approved or not needed: that decision is to be used.
+ */
+export function beginAcceptanceCaseDraft(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+  input: { sessionId: string; userId?: string | null },
+): AcceptanceCaseDraftClaim {
+  const list = change(deps, target, (plan) => {
+    const state = stateOf(plan);
+    if (state !== 'none' && state !== 'draft' && state !== 'stale') {
+      throw illegal(state, 'Drafting cannot start');
+    }
+    const planId = plan?.id ?? createPlan(target, input.sessionId, input.userId ?? null);
+    const owner = target.cardId === null ? target.sessionId : input.sessionId;
+    writePlan(planId, { case_state: 'drafting', session_id: owner });
+  });
+  return { planId: list.planId!, revision: list.revision };
+}
+
+/** The list a draft claim is about, wherever it is now: its session may have been linked to a card. */
+function claimedTarget(claim: AcceptanceCaseDraftClaim): AcceptanceCaseTarget {
+  const plan = getStmts().getQaPlan.get(claim.planId);
+  if (plan?.kind === 'card' && plan.case_state === 'drafting') {
+    if (plan.case_revision === claim.revision) {
+      if (plan.card_id) return { projectId: plan.project_id, cardId: plan.card_id };
+      if (plan.session_id) {
+        return { projectId: plan.project_id, cardId: null, sessionId: plan.session_id };
+      }
+    }
+  }
+  throw new AcceptanceCaseError(
+    'revision_conflict',
+    'This draft is no longer wanted: someone changed the list, or it is gone.',
+  );
+}
+
+/** Store what the drafting session wrote, replacing the cases there were. */
+export function submitAcceptanceCaseDraft(
+  deps: AcceptanceCaseDeps,
+  claim: AcceptanceCaseDraftClaim,
+  draft: AcceptanceCaseDraft,
+): AcceptanceCaseList {
+  const cases = 'cases' in draft ? draft.cases.map(({ id: _id, ...c }) => c) : [];
+  const reason = 'nothingToTest' in draft ? draft.nothingToTest.trim() : null;
+  if (cases.length === 0 && !reason) {
+    throw new AcceptanceCaseError('no_cases', 'A draft needs cases, or why there are none.');
+  }
+  return change(deps, claimedTarget(claim), () => {
+    writeCases(claim.planId, cases);
+    writePlan(claim.planId, { ...NOT_STALE, case_state: 'draft', no_cases_reason: reason });
+  });
+}
+
+/** The session stopped without a draft: go back to the list there was before. */
+export function abandonAcceptanceCaseDraft(
+  deps: AcceptanceCaseDeps,
+  claim: AcceptanceCaseDraftClaim,
+): AcceptanceCaseList {
+  return change(deps, claimedTarget(claim), () => {
+    const s = getStmts();
+    const plan = s.getQaPlan.get(claim.planId);
+    if (plan?.stale_at) return writePlan(claim.planId, { case_state: 'stale' });
+    if (plan?.no_cases_reason || s.countQaCasesByPlan.get(claim.planId)!.n > 0) {
+      return writePlan(claim.planId, { case_state: 'draft' });
+    }
+    s.deleteQaPlan.run(claim.planId);
+  });
+}

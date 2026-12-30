@@ -223,6 +223,25 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       labels: ['qa-finding'],
       minutesAgo: 60 * 24 * 40,
     },
+    // Their acceptance cases are decided by acceptance-cases.ts.
+    {
+      key: 'column-count',
+      column: 'To Do',
+      title: 'Show the number of cards in a column header',
+      description: 'The header of each board column shows how many cards the column has.',
+      priority: 'low',
+      labels: ['board'],
+      minutesAgo: 400,
+    },
+    {
+      key: 'readme-typos',
+      column: 'To Do',
+      title: 'Fix typos in the README',
+      description: 'Correct the spelling mistakes in the setup section. No behavior changes.',
+      priority: 'low',
+      labels: ['docs'],
+      minutesAgo: 420,
+    },
   ],
   wiki: [
     {

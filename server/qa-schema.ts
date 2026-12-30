@@ -3,12 +3,16 @@
  *
  * qa_plans: what is tested for one unmerged change (`finalize`, see
  * finalize/qa-plan-source.ts) or one readiness check (`readiness`). The server
- * makes and approves them. `status` is `new` until the first run and then
+ * makes and approves them. A `card` plan is the list of acceptance cases of a
+ * card, or of a session without one, agreed before the change is built; see
+ * card-acceptance-cases.ts, which owns the columns from `session_id` to
+ * `no_cases_reason`. They are empty for other kinds. `status` is `new` until the first run and then
  * `in_progress`; it is written only through `qa-status.ts`. The kinds `manual` and
  * `release_sweep` and the status `done` belong to the plans of QA against deployed
  * servers, which `qa-old-data-removal.ts` deletes when the database is opened.
  *
- * qa_cases: the ordered case list, fixed once the plan is approved. `covers` names
+ * qa_cases: the ordered case list, fixed once the plan is approved (editing a
+ * `card` plan clears its approval). `covers` names
  * the acceptance criterion or changed behavior a drafted case proves, and
  * `feature_id` the feature-map entry it is about. `screen_size` is the screen the
  * host gives the browser for the case, one of QA_SCREEN_SIZES; read it with
@@ -55,8 +59,12 @@
  * must not erase QA history. Timestamps use `datetime('now')` like the kanban
  * tables.
  */
+import {
+  ACCEPTANCE_CASE_DECIDERS,
+  ACCEPTANCE_CASE_STATES,
+} from '../shared/utils/acceptanceCases.js';
 
-export const QA_PLAN_KINDS = ['manual', 'release_sweep', 'finalize', 'readiness'] as const;
+export const QA_PLAN_KINDS = ['manual', 'release_sweep', 'finalize', 'readiness', 'card'] as const;
 export type QaPlanKind = (typeof QA_PLAN_KINDS)[number];
 const QA_PLAN_STATUSES = ['new', 'in_progress', 'done'] as const;
 export const QA_ENVIRONMENT_PURPOSES = ['deployed', 'finalize'] as const;
@@ -88,6 +96,73 @@ export const QA_RESULT_ADDED_COLUMNS = [
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
+/**
+ * The columns of `card` plans, also for the db.ts migration. None may be named
+ * like a column `qa-old-data-removal.ts` drops. All are nullable or have a
+ * default, so the previous release can still write plans.
+ */
+export const QA_PLAN_ADDED_COLUMNS = [
+  'session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL',
+  `case_state TEXT CHECK (case_state IS NULL OR case_state IN (${inList(ACCEPTANCE_CASE_STATES.filter((s) => s !== 'none'))}))`,
+  'case_revision INTEGER NOT NULL DEFAULT 0',
+  `decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN (${inList(ACCEPTANCE_CASE_DECIDERS)}))`,
+  'decided_by_user_id TEXT',
+  'decided_at TEXT',
+  'stale_at TEXT',
+  'stale_reason TEXT',
+  'no_cases_reason TEXT',
+];
+
+/**
+ * Run after the columns exist. Triggers, so that no code path that writes a card
+ * can skip them:
+ *   - a changed description makes an approved or not-needed list stale;
+ *   - a session's own list moves to the card the session is linked to, unless
+ *     that card has a list, which then wins, or the session has another card.
+ */
+export const QA_CARD_PLAN_SCHEMA = `
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_plans_card_cases
+    ON qa_plans(card_id) WHERE kind = 'card' AND card_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_qa_plans_session
+    ON qa_plans(session_id) WHERE session_id IS NOT NULL;
+
+  CREATE TRIGGER IF NOT EXISTS kanban_cards_stale_acceptance_cases
+  AFTER UPDATE OF description ON kanban_cards
+  FOR EACH ROW WHEN COALESCE(NEW.description, '') <> COALESCE(OLD.description, '')
+  BEGIN
+    UPDATE qa_plans
+       SET case_state = 'stale', stale_reason = 'description_changed',
+           stale_at = datetime('now'), approved_at = NULL,
+           decided_by = NULL, decided_by_user_id = NULL, decided_at = NULL,
+           case_revision = case_revision + 1, updated_at = datetime('now')
+     WHERE kind = 'card' AND card_id = NEW.id AND case_state IN ('approved', 'not_needed');
+  END;
+${(
+  [
+    ['insert', 'INSERT'],
+    ['link', 'UPDATE OF session_id'],
+  ] as const
+)
+  .map(
+    ([name, event]) => `
+  CREATE TRIGGER IF NOT EXISTS kanban_cards_take_acceptance_cases_on_${name}
+  AFTER ${event} ON kanban_cards
+  FOR EACH ROW WHEN NEW.session_id IS NOT NULL
+  BEGIN
+    UPDATE qa_plans
+       SET card_id = NEW.id
+     WHERE id = (SELECT id FROM qa_plans
+                  WHERE kind = 'card' AND card_id IS NULL AND session_id = NEW.session_id
+                    AND project_id = (SELECT project_id FROM kanban_boards WHERE id = NEW.board_id)
+                  ORDER BY updated_at DESC, rowid DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM qa_plans WHERE kind = 'card' AND card_id = NEW.id)
+       AND NOT EXISTS (SELECT 1 FROM kanban_cards
+                        WHERE session_id = NEW.session_id AND id <> NEW.id);
+  END;`,
+  )
+  .join('\n')}
+`;
+
 export const QA_SCHEMA = `
   CREATE TABLE IF NOT EXISTS qa_plans (
     id                 TEXT PRIMARY KEY,
@@ -105,7 +180,8 @@ export const QA_SCHEMA = `
     kind               TEXT NOT NULL DEFAULT 'manual'
                        CHECK (kind IN (${inList(QA_PLAN_KINDS)})),
     created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    ${QA_PLAN_ADDED_COLUMNS.join(',\n    ')}
   );
   CREATE INDEX IF NOT EXISTS idx_qa_plans_project_status ON qa_plans(project_id, status);
   CREATE INDEX IF NOT EXISTS idx_qa_plans_epic ON qa_plans(epic_id) WHERE epic_id IS NOT NULL;

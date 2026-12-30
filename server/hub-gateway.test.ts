@@ -675,6 +675,18 @@ describe('project routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it("does not send an agent's decision on acceptance cases, which the Hub would take for the person's", async () => {
+      const app = makeApp({ agentCaller: true });
+      for (const path of ['approve', 'Not-Needed/']) {
+        const res = await request(app)
+          .post(`/api/projects/local-a/board/cards/c1/acceptance-cases/${path}`)
+          .send({});
+        expect(res.status).toBe(403);
+        expect(res.body.code).toBe('person_only');
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("links a card a Local session creates to its Hub session id, and drops any other session's id", async () => {
       const { setDesktopRunnerSystemPrompt, clearDesktopRunnerSystemPrompt } =
         await import('./desktop-runner/turn-context.js');

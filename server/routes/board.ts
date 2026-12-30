@@ -94,6 +94,15 @@ import {
 } from '../session-ownership.js';
 import { setEpicSessionPlanning } from '../epic-session-planning.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
+import {
+  broadcastSessionAcceptanceCases,
+  cardAcceptanceCaseState,
+  loadAcceptanceCaseSummaries,
+} from '../card-acceptance-cases.js';
+import {
+  acceptanceCaseSummary,
+  type AcceptanceCaseSummary,
+} from '../../shared/utils/acceptanceCases.js';
 import { recomputeEpicManagerState, recomputeSessionState } from '../session-state.js';
 import { requestReleaseGateSweep } from '../deploy/release-gate-ticker.js';
 import {
@@ -380,7 +389,8 @@ interface LinkedSupportTicketRow extends SupportTicketRow {
   card_id: string;
 }
 
-export interface SerializedKanbanCard extends Omit<KanbanCardRow, 'source_meta'> {
+export interface SerializedKanbanCard
+  extends Omit<KanbanCardRow, 'source_meta'>, AcceptanceCaseSummary {
   support_ticket_id: string | null;
   customer_report_id: string | null;
   linked_support_ticket: LinkedSupportTicketMetadata | null;
@@ -471,6 +481,10 @@ export function serializeCardsForRequest(
   cards: KanbanCardRow[],
 ): SerializedKanbanCard[] {
   const linkedByCardId = loadLinkedSupportTicketsForCards(req, stmts, cards);
+  const caseSummaries = loadAcceptanceCaseSummaries(
+    stmts,
+    cards.map((c) => c.id),
+  );
   return cards.map((card) => {
     const linked = linkedByCardId.get(card.id) ?? null;
     const linkedId = linked?.id ?? null;
@@ -482,6 +496,7 @@ export function serializeCardsForRequest(
       source_type: card.source_type ?? null,
       source_id: card.source_id ?? null,
       source_meta: parseSourceMeta(card.source_meta),
+      ...(caseSummaries.get(card.id) ?? acceptanceCaseSummary(null)),
     };
   });
 }
@@ -1577,6 +1592,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       normalizedAssignedUser = normalizedUser;
     }
 
+    const casesBefore = cardAcceptanceCaseState(card.id);
     stmts.updateKanbanCard.run(
       title ?? card.title,
       hasDescription ? (description ?? null) : card.description,
@@ -1611,6 +1627,11 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
     }
     broadcast({ type: 'kanban_update', projectId: req.params.projectId });
     const updated = stmts.getKanbanCard.get(req.params.cardId) as KanbanCardRow;
+    // A new description or session can change what the card's sessions show.
+    const cases = cardAcceptanceCaseState(card.id);
+    if (cases !== casesBefore || (cases !== 'none' && updated.session_id !== card.session_id)) {
+      broadcastSessionAcceptanceCases(broadcast, [card.session_id, updated.session_id]);
+    }
     if (
       parsed.assignedUserId !== undefined &&
       normalizedAssignedUser !== (card.assigned_user_id ?? null)

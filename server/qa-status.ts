@@ -1,7 +1,8 @@
 /**
  * QA plan and run lifecycle. Every write to plan approval, the case list, run
  * status, and results goes through this module, and each one checks the same
- * state rules first.
+ * state rules first. Acceptance cases (kind `card`) have their own states and
+ * edits in card-acceptance-cases.ts, which approves through here.
  *
  * The server makes every plan: it adds the cases, approves the plan, which
  * fixes them, and then starts runs of it.
@@ -120,8 +121,15 @@ function activeRun(planId: string): QaRunRow | undefined {
   return latest && ACTIVE_RUN_STATUSES.has(latest.status) ? latest : undefined;
 }
 
-/** Fix the case list, which a run needs. Approving again is a no-op. */
-export function approveQaPlan(planId: string): QaPlanRow {
+/** A person, whose id is null on a Hub without accounts, or the Hub by itself. */
+export type QaPlanApprover = { by: 'user'; userId: string | null } | { by: 'auto' };
+
+/**
+ * Fix the case list, which a run needs. Approving again is a no-op. `approver`
+ * is recorded on acceptance cases (kind `card`, through
+ * `approveAcceptanceCases`); the server's own plans have none.
+ */
+export function approveQaPlan(planId: string, approver?: QaPlanApprover): QaPlanRow {
   return getDb().transaction(() => {
     const plan = requirePlan(planId);
     if (plan.approved_at) return plan;
@@ -129,6 +137,10 @@ export function approveQaPlan(planId: string): QaPlanRow {
       throw new QaStatusError('no_cases', 'Cannot approve a QA plan with no cases');
     }
     getStmts().setQaPlanApproval.run(planId);
+    if (approver) {
+      const userId = approver.by === 'user' ? approver.userId : null;
+      getStmts().setQaPlanDecision.run(approver.by, userId, planId);
+    }
     return requirePlan(planId);
   })();
 }

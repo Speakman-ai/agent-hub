@@ -382,6 +382,32 @@ features:
       - server/routes/board.ts
       - server/kanban-*.ts
 
+  - id: acceptance-cases
+    name: Acceptance cases
+    aliases: [cases before the build, approve cases, case list, no cases needed]
+    description: >-
+      What a change must do, agreed before it is built, per card or per session without a card. API only: no screen
+      shows it yet. A list is none, drafting, draft, approved, stale or not_needed, and a person or the Hub approves it.
+    route: /projects/agent-hub/board
+    steps:
+      - 'Read the board with GET /api/projects/agent-hub/board/cards; every card has "acceptance_case_state" and "acceptance_case_decided_by"'
+      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has four lists: "Show why a forward card was refused" is a draft, "Wiki search ignores the category filter" is approved by a person, "Show the number of cards in a column header" by the Hub, and "Fix typos in the README" is not needed. Take the card id from the board'
+      - GET /api/projects/agent-hub/board/cards/<cardId>/acceptance-cases reads the list, PUT replaces its cases
+      - 'Signed in as a person, POST to the same path plus /approve or /not-needed'
+      - The same calls under /api/sessions/<sessionId>/acceptance-cases use the list of the session's card, or the session's own when it has no card
+    proof:
+      - 'Approving the draft answers with state "approved" and a decision that has by "user", the user and the time; one the Hub approved has by "auto"'
+      - 'Changing a case of the approved list, or the description of its card on the board, makes the state "stale" and the decision null'
+      - Changing only the card's title, labels, priority or column keeps the list approved
+      - 'POST /not-needed answers with state "not_needed", who decided it and the reason'
+      - 'An agent (global API key or session header) can read and edit, but gets 403 "person_only" from /approve and /not-needed'
+      - An `expectedRevision` older than the list answers 409 "revision_conflict"
+    paths:
+      - server/card-acceptance-cases.ts
+      - server/routes/card-acceptance-cases*.ts
+      - server/preview-fixture/acceptance-cases.ts
+      - shared/utils/acceptanceCases.ts
+
   - id: card-deep-link
     name: Card deep link
     aliases: [copy card link, open card by url]

@@ -2,6 +2,11 @@ import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
 import type { QaPlanKind } from './qa-schema.js';
+import type {
+  AcceptanceCaseDecider,
+  AcceptanceCaseStaleReason,
+  AcceptanceCaseState,
+} from '../shared/utils/acceptanceCases.js';
 import type { SecretsAllowlistConfig } from '../shared/utils/secretsAllowlist.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import type { Request, Response, NextFunction, Router } from 'express';
@@ -2115,6 +2120,16 @@ export interface QaPlanRow {
   kind: QaPlanKind;
   created_at: string;
   updated_at: string;
+  /** From here on only set for kind `card`; see card-acceptance-cases.ts. */
+  session_id: string | null;
+  case_state: Exclude<AcceptanceCaseState, 'none'> | null;
+  case_revision: number;
+  decided_by: AcceptanceCaseDecider | null;
+  decided_by_user_id: string | null;
+  decided_at: string | null;
+  stale_at: string | null;
+  stale_reason: AcceptanceCaseStaleReason | null;
+  no_cases_reason: string | null;
 }
 
 export interface QaCaseRow {
@@ -2223,6 +2238,13 @@ export interface Stmts {
   deleteFinalizeQaPlansByProject: Stmt<[string]>;
   setQaPlanStatus: Stmt<[QaPlanStatus, string]>;
   setQaPlanApproval: Stmt<[string]>;
+  setQaPlanDecision: Stmt<[AcceptanceCaseDecider, string | null, string]>;
+  getCardCasePlan: Stmt<[string], QaPlanRow>;
+  getSessionCasePlan: Stmt<[string], QaPlanRow>;
+  listCasePlansForCardIds: Stmt<
+    [string],
+    { card_id: string } & Pick<QaPlanRow, 'case_state' | 'decided_by'>
+  >;
   insertQaCase: Stmt<[string, string, number, string, string, string]>;
   setQaCaseScreenSize: Stmt<[string, string]>;
   getQaCase: Stmt<[string], QaCaseRow>;
