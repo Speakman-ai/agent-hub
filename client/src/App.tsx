@@ -3654,6 +3654,9 @@ function HubApp({
         case 'analyze-error':
           window.dispatchEvent(new CustomEvent('analyze-ws', { detail: data }));
           break;
+        case 'signals_updated':
+          window.dispatchEvent(new CustomEvent('agenthub:signals_updated', { detail: data }));
+          break;
         case 'log_issue_action':
           // Logs issue detail owns the project-scoped action state. Forward the
           // event without putting log-derived text into the global app store.

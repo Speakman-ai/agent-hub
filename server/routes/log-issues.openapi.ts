@@ -1,6 +1,8 @@
 /** Zod + OpenAPI contract for project-scoped error-issue grouping (LOG-GROUP). */
 import { z, registerComponent, registerPath } from '../openapi/registry.js';
 import { MAX_ISSUE_LIST_LIMIT, ISSUE_STATUSES } from '../logs/log-issues-store.js';
+import { LOG_ISSUE_FIX_OUTCOMES, MAX_ISSUE_IDS_QUERY } from '../../shared/utils/logIssueSignal.js';
+import { SIGNAL_HELD_REASONS } from '../../shared/utils/signals.js';
 
 const finiteInt = z.coerce.number().int().finite();
 
@@ -8,6 +10,15 @@ export const IssueListParamsSchema = z.object({
   status: z.enum(ISSUE_STATUSES as unknown as [string, ...string[]]).optional(),
   limit: finiteInt.min(1).max(MAX_ISSUE_LIST_LIMIT).optional(),
   cursor: z.string().min(1).max(200).optional(),
+  ids: z
+    .string()
+    .transform((ids) => ids.split(','))
+    .pipe(z.array(z.string().min(1).max(200)).max(MAX_ISSUE_IDS_QUERY))
+    .optional()
+    .openapi({
+      type: 'string',
+      description: `Only these issues: up to ${MAX_ISSUE_IDS_QUERY} ids, separated by commas.`,
+    }),
 });
 
 const LogIssueRelease = registerComponent(
@@ -18,6 +29,23 @@ const LogIssueRelease = registerComponent(
     firstSeen: z.number().int().describe('Epoch nanoseconds (record time_unix_nano), not millis.'),
     lastSeen: z.number().int().describe('Epoch nanoseconds (record time_unix_nano), not millis.'),
     eventCount: z.number().int(),
+  }),
+);
+
+const LogIssueSignalCard = registerComponent(
+  'LogIssueSignalCard',
+  z.object({
+    cardId: z.string().nullable().describe('Null while no card could be filed.'),
+    cardTitle: z.string().nullable(),
+    cardShortId: z.number().int().nullable(),
+    cardColumn: z.string().nullable(),
+    cardState: z.enum(['open', 'done', 'cancelled']).nullable(),
+    sessionId: z.string().nullable().describe('The session that works on the card.'),
+    heldReason: z
+      .enum(SIGNAL_HELD_REASONS)
+      .nullable()
+      .describe('Why there is no card, or the card has no session yet.'),
+    heldDetail: z.string().nullable(),
   }),
 );
 
@@ -43,6 +71,9 @@ const LogIssue = registerComponent(
     analyzeSessionId: z.string().nullable(),
     fixCardId: z.string().nullable(),
     fixSessionId: z.string().nullable(),
+    signalCard: LogIssueSignalCard.nullable().describe(
+      'The card the Hub filed for this issue as a production signal, or null.',
+    ),
     createdAt: z.number().int(),
     updatedAt: z.number().int(),
   }),
@@ -134,6 +165,11 @@ const FixResponse = registerComponent(
     agentId: z.string(),
     automation: z.enum(['manual', 'review', 'push', 'merge']),
     reused: z.boolean(),
+    outcome: z
+      .enum(LOG_ISSUE_FIX_OUTCOMES)
+      .describe(
+        'created: a new Fix card and session. reopened: the active Fix. signal_card_session_opened: the session of the signal card. signal_card_session_started: a new session on the signal card.',
+      ),
     issue: LogIssue,
     card: z.record(z.string(), z.unknown()),
   }),
@@ -145,7 +181,7 @@ registerPath({
   tags: ['Logs'],
   summary: 'Start or reuse a tracked Fix session for an error issue',
   description:
-    "Creates one In Progress kanban card and one isolated worktree chat session per active issue. The session inherits the initiating user's project Finalize automation preference, falling back to manual/Build. The prompt includes the bounded, redacted issue context and requires a regression test. This action never uses board assignment defaults. Set startAnother=true only when the user explicitly wants a second workflow; it becomes the canonical linked workflow.",
+    "When the issue has an open card from the production signals, opens that card's session, or starts one on that card for the caller, and creates no second card. Otherwise creates one In Progress kanban card and one isolated worktree chat session per active issue. The session inherits the initiating user's project Finalize automation preference, falling back to manual/Build. The prompt includes the bounded, redacted issue context and requires a regression test. This action never uses board assignment defaults. Set startAnother=true only when the user explicitly wants a second workflow; it becomes the canonical linked workflow (on a signal card: a new session on the same card).",
   request: {
     params: issueParam,
     body: { content: { 'application/json': { schema: LogIssueActionRequest } } },
@@ -168,7 +204,8 @@ registerPath({
       content: { 'application/json': { schema: ErrorResponse } },
     },
     409: {
-      description: 'Another Fix workflow is being created for this issue.',
+      description:
+        'Another Fix workflow is being created for this issue, or the session could not start on the signal card (no engine login, or its pull request is merged).',
       content: { 'application/json': { schema: ErrorResponse } },
     },
   },

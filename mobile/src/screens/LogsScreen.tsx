@@ -68,6 +68,15 @@ import {
   type LogIssue,
   type IssueAction,
 } from '../utils/logIssues';
+import { useIssueCardRefresh } from '@shared/hooks/useIssueCardRefresh';
+import { subscribeIssueCards } from '../utils/issueCardEvents';
+import {
+  LOG_ISSUE_FIX_MESSAGES,
+  fixSessionOf,
+  signalCardLabel,
+  signalHeldText,
+  type LogIssueFixOutcome,
+} from '@shared/utils/logIssueSignal';
 import {
   logIssueActionKey,
   logIssueActionLinks,
@@ -663,16 +672,44 @@ function IssueStatusChip({ status }: { status: LogIssue['status'] }) {
   return <Text style={[styles.issueStatus, { color: tone, borderColor: tone }]}>{status}</Text>;
 }
 
+/** The card the Hub filed for an issue, and why it has none or no session. */
+export function IssueSignalCard({
+  issue,
+  onOpenCard,
+}: {
+  issue: Pick<LogIssue, 'signalCard'>;
+  onOpenCard?: (cardId: string) => void;
+}) {
+  const label = signalCardLabel(issue);
+  const held = signalHeldText(issue);
+  return (
+    <>
+      {label ? (
+        <TouchableOpacity
+          onPress={() => onOpenCard?.(issue.signalCard!.cardId!)}
+          style={styles.fullWidth}
+          testID="log-issue-open-card"
+        >
+          <Text style={styles.signalCard}>{label}</Text>
+        </TouchableOpacity>
+      ) : null}
+      {held ? <Text style={styles.actionLinked}>{held}</Text> : null}
+    </>
+  );
+}
+
 export function IssuesView({
   projectId,
   showToast,
   onOpenSession,
   actionEvent,
+  onOpenCard,
 }: {
   projectId: string;
   showToast?: (message: string, kind?: string) => void;
   onOpenSession?: (target: { sessionId: string; agentId: string }) => void;
   actionEvent?: LogIssueActionEvent | null;
+  onOpenCard?: (cardId: string) => void;
 }) {
   const [status, setStatus] = useState('open');
   const [issues, setIssues] = useState<LogIssue[]>([]);
@@ -845,6 +882,12 @@ export function IssuesView({
     }
   }, [actionEvent, projectId]);
 
+  useIssueCardRefresh({
+    ...{ projectId, issues, setIssues },
+    subscribe: subscribeIssueCards,
+    list: api.listLogIssues,
+  });
+
   const openDetail = useCallback(
     async (issue: LogIssue) => {
       if (expandedId === issue.id) {
@@ -969,6 +1012,7 @@ export function IssuesView({
           reused: boolean;
           issue: LogIssue;
           cardId?: string;
+          outcome?: LogIssueFixOutcome;
         };
         setIssues((prev) => applyIssueUpdate(prev, issue.id, result.issue));
         setDetail((prev) => (prev && prev.id === issue.id ? { ...prev, ...result.issue } : prev));
@@ -986,9 +1030,11 @@ export function IssuesView({
         setActionEvents((prev) => ({ ...prev, [key]: completedEvent }));
         delete actionFallbackLinksRef.current[key];
         showToast?.(
-          result.reused
-            ? `${logIssueActionLabel(action)} ${action === 'analyze' ? 'session' : 'workflow'} reopened`
-            : `${logIssueActionLabel(action)} started`,
+          result.outcome
+            ? LOG_ISSUE_FIX_MESSAGES[result.outcome]
+            : result.reused
+              ? `${logIssueActionLabel(action)} ${action === 'analyze' ? 'session' : 'workflow'} reopened`
+              : `${logIssueActionLabel(action)} started`,
           'success',
         );
         onOpenSession?.({ sessionId: result.sessionId, agentId: result.agentId });
@@ -1065,6 +1111,11 @@ export function IssuesView({
             <Text style={styles.issueMeta} numberOfLines={1}>
               {issueMetaLine(issue)}
             </Text>
+            {signalCardLabel(issue) ? (
+              <Text style={styles.signalCard} testID="log-issue-card-label">
+                {signalCardLabel(issue)}
+              </Text>
+            ) : null}
           </View>
           <IssueStatusChip status={issue.status} />
         </TouchableOpacity>
@@ -1085,6 +1136,7 @@ export function IssuesView({
                   analyzingId === issue.id || actionEvents[analyzeKey]?.status === 'in_flight';
                 const fixBusy =
                   fixingId === issue.id || actionEvents[fixKey]?.status === 'in_flight';
+                const fixSessionId = fixSessionOf(issue);
                 const fixCompleted = actionEvents[fixKey]?.status === 'completed';
                 const analyzeCompleted = actionEvents[analyzeKey]?.status === 'completed';
                 return (
@@ -1097,10 +1149,10 @@ export function IssuesView({
                     >
                       {fixBusy ? <ActivityIndicator size="small" color={colors.amber400} /> : null}
                       <Text style={styles.issueActionText}>
-                        {fixBusy ? 'Starting Fix…' : fixLinks.sessionId ? 'Open fix' : 'Fix'}
+                        {fixBusy ? 'Starting Fix…' : fixSessionId ? 'Open fix' : 'Fix'}
                       </Text>
                     </TouchableOpacity>
-                    {fixLinks.sessionId ? (
+                    {fixSessionId ? (
                       <TouchableOpacity
                         onPress={() => void runAction('fix', detail ?? issue, true)}
                         style={styles.issueActionBtn}
@@ -1143,6 +1195,7 @@ export function IssuesView({
                         Analyze failed: {actionErrors[analyzeKey]}
                       </Text>
                     ) : null}
+                    <IssueSignalCard issue={issue} onOpenCard={onOpenCard} />
                     {fixLinks.cardId ? (
                       <Text style={styles.actionLinked}>
                         {fixCompleted ? 'Fix completed · ' : 'Fix card linked · '}
@@ -1382,6 +1435,7 @@ export default function LogsScreen({ route, navigation }: any) {
         <IssuesView
           projectId={projectId}
           actionEvent={lastLogIssueActionEvent}
+          onOpenCard={(cardId) => navigation.navigate('Kanban', { projectId, project, cardId })}
           onOpenSession={openSession}
           showToast={(message, kind) => {
             // No global toast on mobile; a successful transition is already
@@ -1604,6 +1658,8 @@ const styles = StyleSheet.create({
   issueActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   actionHint: { color: colors.gray400, fontSize: 11, lineHeight: 16 },
   actionError: { color: colors.red400, fontSize: 11, width: '100%' },
+  fullWidth: { width: '100%' },
+  signalCard: { color: colors.sky300, fontSize: 11, marginTop: 2 },
   actionLinked: { color: colors.gray400, fontSize: 11, width: '100%' },
   issueActionBtn: {
     borderWidth: 1,

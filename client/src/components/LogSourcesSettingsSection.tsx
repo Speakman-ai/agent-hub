@@ -32,6 +32,7 @@ import {
   Ban,
   Sparkles,
 } from 'lucide-react';
+import LogSpikeSetting from './logs/LogSpikeSetting';
 import { api } from '../utils/api';
 import { copyToClipboard } from '../utils/export';
 import { getServerBase } from '../utils/connection';
@@ -412,6 +413,8 @@ export default function LogSourcesSettingsSection({
           <p className="text-xs text-gray-600 italic">Storage metrics unavailable.</p>
         )}
       </div>
+
+      <LogSpikeSetting key={projectId} projectId={projectId} showToast={showToast} />
 
       {/* Create source */}
       <div className="bg-gray-800/30 border border-gray-700 rounded-xl p-4 space-y-3">

@@ -20,6 +20,7 @@ vi.mock('../components/ProjectScreenHeader', () => ({ default: 'ProjectScreenHea
 vi.mock('../utils/api', () => ({
   api: {
     getLogSources: vi.fn(() => Promise.resolve({ sources: [] })),
+    getLogSettings: vi.fn(() => Promise.resolve({ spikeThreshold: 20 })),
     getLogsMetrics: vi.fn(() => Promise.resolve({ storage: {} })),
     rotateLogSource: vi.fn(() => Promise.resolve({})),
     revokeLogSource: vi.fn(() => Promise.resolve({})),

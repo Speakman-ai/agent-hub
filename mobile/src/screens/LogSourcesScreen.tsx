@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
+import { LogSpikeSetting } from '../components/LogSpikeSetting';
 import { colors } from '../theme/colors';
 import { relativeTime } from '../utils/time';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
@@ -309,6 +310,8 @@ export function LogSourcesPanel({
       ) : (
         <Text style={styles.hint}>Storage metrics unavailable.</Text>
       )}
+
+      <LogSpikeSetting key={projectId} projectId={projectId} />
 
       {/* Create source */}
       <Text style={styles.sectionTitle}>Create a log source</Text>

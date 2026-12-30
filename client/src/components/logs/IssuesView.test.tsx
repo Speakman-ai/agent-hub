@@ -94,6 +94,108 @@ describe('IssuesView', () => {
     expect(api.getLogIssue).toHaveBeenCalledWith('p1', 'iss-1');
   });
 
+  it('shows the card of an issue, opens its session with Fix, and follows changes', async () => {
+    const signalCard = {
+      cardId: 'card-1',
+      cardTitle: 'Log issue: TypeError',
+      cardShortId: 12,
+      cardColumn: 'To Do',
+      cardState: 'open',
+      sessionId: null,
+      heldReason: 'session_limit',
+      heldDetail: null,
+    };
+    const issue = { ...openIssue, signalCard };
+    (api.listLogIssues as any).mockResolvedValue({ issues: [issue], nextCursor: null });
+    (api.getLogIssue as any).mockResolvedValue({ ...issue, releases: [], samples: [] });
+    const showToast = vi.fn();
+    const onOpenSession = vi.fn();
+    render(<IssuesView projectId="p1" showToast={showToast} onOpenSession={onOpenSession} />);
+    expect(await screen.findByText('Card #12 · To Do')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/cannot read property x of undefined/i));
+    expect(screen.getByRole('link', { name: 'Card #12 · To Do' })).toHaveAttribute(
+      'href',
+      '/projects/p1/board?card=card-1',
+    );
+    expect(screen.getByText('Waiting for a running signal session to finish')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Fix' })).toBeInTheDocument();
+
+    const started = {
+      ...openIssue,
+      signalCard: { ...signalCard, cardColumn: 'In Progress', sessionId: 's-1', heldReason: null },
+    };
+    (api.listLogIssues as any).mockResolvedValue({ issues: [started], nextCursor: null });
+    act(() => {
+      for (const projectId of ['other', 'p1']) {
+        window.dispatchEvent(
+          new CustomEvent('agenthub:signals_updated', { detail: { projectId } }),
+        );
+      }
+    });
+    expect(await screen.findByRole('button', { name: 'Open fix' })).toBeInTheDocument();
+    expect(api.listLogIssues).toHaveBeenCalledTimes(2);
+
+    (api.fixLogIssue as any).mockResolvedValue({
+      sessionId: 's-1',
+      agentId: 'dev',
+      reused: true,
+      outcome: 'signal_card_session_opened',
+      cardId: 'card-1',
+      issue: started,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open fix' }));
+    await waitFor(() =>
+      expect(onOpenSession).toHaveBeenCalledWith({ sessionId: 's-1', agentId: 'dev' }),
+    );
+    expect(showToast).toHaveBeenCalledWith("Opened the session of this issue's card", 'success');
+  });
+
+  it('follows a moved card of every loaded issue, also when new issues push it off its page', async () => {
+    const row = (n: number, cardColumn: string, cardState: string) => ({
+      ...{ ...openIssue, id: `iss-${n}`, title: `Problem ${n}` },
+      signalCard: {
+        ...{ cardId: `c${n}`, cardTitle: 'Log issue', cardShortId: n, cardColumn, cardState },
+        ...{ sessionId: `s${n}`, heldReason: null, heldDetail: null },
+      },
+    });
+    // The server's list: newest first, pages of `limit`, or the asked ids.
+    let stored = Array.from({ length: 120 }, (_, i) => row(i + 1, 'In Progress', 'open'));
+    const list = vi.mocked(api.listLogIssues);
+    list.mockImplementation(async (_projectId, { ids, limit = 50, cursor = 0 } = {}) => {
+      if (ids) {
+        const asked = String(ids).split(',');
+        expect(asked.length).toBeLessThanOrEqual(100);
+        return { issues: stored.filter((i) => asked.includes(i.id)), nextCursor: null };
+      }
+      const end = cursor + limit;
+      return {
+        issues: stored.slice(cursor, end),
+        nextCursor: end < stored.length ? end : null,
+      };
+    });
+    render(<IssuesView projectId="p1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByText('Problem 100');
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    fireEvent.click(await screen.findByText('Problem 120'));
+    expect(screen.getByRole('button', { name: 'Open fix' })).toBeInTheDocument();
+
+    stored = [
+      ...Array.from({ length: 200 }, (_, i) => row(i + 1000, 'To Do', 'open')),
+      ...stored.map((i) => (i.id === 'iss-120' ? row(120, 'Done', 'done') : i)),
+    ];
+    list.mockClear();
+    act(() => {
+      for (const projectId of ['other', 'p1', 'p1']) {
+        window.dispatchEvent(new CustomEvent('kanban_update', { detail: { projectId } }));
+      }
+    });
+    expect(await screen.findByRole('link', { name: 'Card #120 · Done' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Fix' })).toBeInTheDocument();
+    expect(screen.queryByText('Problem 1000')).not.toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('renders the real age of an issue instead of collapsing to "just now"', async () => {
     // Regression: `lastSeen` is epoch nanoseconds. Feeding it straight to a
     // Date formatter produced an Invalid Date, so every row read "just now"

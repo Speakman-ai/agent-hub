@@ -32,6 +32,11 @@ function issueRow(overrides: Partial<LogIssueRow> = {}): LogIssueRow {
     analyze_session_id: null,
     created_at: NOW,
     updated_at: NOW,
+    error_seen: 1,
+    resolved_in: null,
+    rate_since: null,
+    signal_pending: 0,
+    signal_at: null,
     ...overrides,
   };
 }

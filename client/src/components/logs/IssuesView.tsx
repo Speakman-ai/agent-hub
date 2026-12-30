@@ -34,6 +34,15 @@ import {
   type LogIssueActionEvent,
   type LogIssueActionLinks,
 } from '@shared/utils/logIssueActions';
+import {
+  LOG_ISSUE_FIX_MESSAGES,
+  fixSessionOf,
+  signalCardLabel,
+  signalHeldText,
+  type LogIssueFixOutcome,
+  type LogIssueSignalCard,
+} from '@shared/utils/logIssueSignal';
+import { useIssueCardRefresh } from '@shared/hooks/useIssueCardRefresh';
 import { logIssueSeenMs } from '@shared/utils/logIssueTime';
 import {
   BULK_ACTION_LABEL,
@@ -78,6 +87,7 @@ interface LogIssue {
   analyzeSessionId: string | null;
   fixCardId?: string | null;
   fixSessionId?: string | null;
+  signalCard?: LogIssueSignalCard | null;
   releases?: IssueRelease[];
   samples?: LogRecord[];
 }
@@ -86,6 +96,18 @@ interface IssuesViewProps {
   projectId: string;
   showToast?: (message: string, kind?: string) => void;
   onOpenSession?: (target: { sessionId: string; agentId: string }) => void;
+}
+
+/** The WebSocket events that can change an issue's card, as the app forwards them. */
+const ISSUE_CARD_EVENTS = ['agenthub:signals_updated', 'kanban_update'];
+
+function subscribeIssueCards(changed: (projectId: unknown) => void): () => void {
+  const onEvent = (event: Event) =>
+    changed((event as CustomEvent<{ projectId?: unknown } | null>).detail?.projectId);
+  for (const name of ISSUE_CARD_EVENTS) window.addEventListener(name, onEvent);
+  return () => {
+    for (const name of ISSUE_CARD_EVENTS) window.removeEventListener(name, onEvent);
+  };
 }
 
 const STATUS_TABS: ReadonlyArray<{ key: string; label: string }> = [
@@ -301,6 +323,12 @@ export default function IssuesView({
     return () => window.removeEventListener('agenthub:log_issue_action', onAction);
   }, [projectId]);
 
+  useIssueCardRefresh({
+    ...{ projectId, issues, setIssues },
+    subscribe: subscribeIssueCards,
+    list: api.listLogIssues,
+  });
+
   const openDetail = useCallback(
     async (issue: LogIssue) => {
       if (expandedId === issue.id) {
@@ -415,6 +443,7 @@ export default function IssuesView({
           reused: boolean;
           issue: LogIssue;
           cardId?: string;
+          outcome?: LogIssueFixOutcome;
         };
         setIssues((prev) => prev.map((i) => (i.id === issue.id ? { ...i, ...result.issue } : i)));
         setDetail((prev) => (prev && prev.id === issue.id ? { ...prev, ...result.issue } : prev));
@@ -432,9 +461,11 @@ export default function IssuesView({
         setActionEvents((prev) => ({ ...prev, [key]: completedEvent }));
         delete actionFallbackLinksRef.current[key];
         showToast?.(
-          result.reused
-            ? `${logIssueActionLabel(action)} ${action === 'analyze' ? 'session' : 'workflow'} reopened`
-            : `${logIssueActionLabel(action)} started`,
+          result.outcome
+            ? LOG_ISSUE_FIX_MESSAGES[result.outcome]
+            : result.reused
+              ? `${logIssueActionLabel(action)} ${action === 'analyze' ? 'session' : 'workflow'} reopened`
+              : `${logIssueActionLabel(action)} started`,
           'success',
         );
         onOpenSession?.({ sessionId: result.sessionId, agentId: result.agentId });
@@ -582,6 +613,8 @@ export default function IssuesView({
               const isOpen = expandedId === issue.id;
               const firstSeenMs = logIssueSeenMs(issue.firstSeen);
               const lastSeenMs = logIssueSeenMs(issue.lastSeen);
+              const cardLabel = signalCardLabel(issue);
+              const heldText = signalHeldText(issue);
               return (
                 <li key={issue.id} className="rounded border border-gray-800 bg-gray-900/40">
                   <div className="flex items-start">
@@ -623,6 +656,7 @@ export default function IssuesView({
                               last {relativeTime(lastSeenMs)}
                             </span>
                           ) : null}
+                          {cardLabel ? <span className="text-sky-300">{cardLabel}</span> : null}
                         </span>
                       </span>
                       {statusBadge(issue.status)}
@@ -646,6 +680,7 @@ export default function IssuesView({
                             actionEvents[analyzeKey]?.status === 'in_flight';
                           const fixBusy =
                             fixingId === issue.id || actionEvents[fixKey]?.status === 'in_flight';
+                          const fixSessionId = fixSessionOf(issue);
                           const fixCompleted = actionEvents[fixKey]?.status === 'completed';
                           const analyzeCompleted = actionEvents[analyzeKey]?.status === 'completed';
                           return (
@@ -654,7 +689,7 @@ export default function IssuesView({
                                 type="button"
                                 disabled={fixBusy}
                                 onClick={() => void runAction('fix', detail ?? issue)}
-                                aria-label={fixLinks.sessionId ? 'Open fix' : 'Fix'}
+                                aria-label={fixSessionId ? 'Open fix' : 'Fix'}
                                 className="inline-flex items-center gap-1 rounded border border-amber-600/40 bg-amber-600/10 px-2 py-1 text-xs text-amber-300 hover:bg-amber-600/20 disabled:opacity-50"
                               >
                                 {fixBusy ? (
@@ -662,13 +697,9 @@ export default function IssuesView({
                                 ) : (
                                   <Wrench size={13} />
                                 )}
-                                {fixBusy
-                                  ? 'Starting Fix…'
-                                  : fixLinks.sessionId
-                                    ? 'Open fix'
-                                    : 'Fix'}
+                                {fixBusy ? 'Starting Fix…' : fixSessionId ? 'Open fix' : 'Fix'}
                               </button>
-                              {fixLinks.sessionId ? (
+                              {fixSessionId ? (
                                 <button
                                   type="button"
                                   onClick={() => void runAction('fix', detail ?? issue, true)}
@@ -712,6 +743,22 @@ export default function IssuesView({
                               {actionErrors[analyzeKey] ? (
                                 <span role="alert" className="basis-full text-xs text-red-300">
                                   Analyze failed: {actionErrors[analyzeKey]}
+                                </span>
+                              ) : null}
+                              {cardLabel ? (
+                                <a
+                                  href={`/projects/${encodeURIComponent(projectId)}/board?card=${encodeURIComponent(
+                                    issue.signalCard!.cardId!,
+                                  )}`}
+                                  title={issue.signalCard!.cardTitle ?? undefined}
+                                  className="basis-full text-[11px] text-sky-300 hover:text-sky-200"
+                                >
+                                  {cardLabel}
+                                </a>
+                              ) : null}
+                              {heldText ? (
+                                <span className="basis-full text-[11px] text-gray-400">
+                                  {heldText}
                                 </span>
                               ) : null}
                               {fixLinks.cardId ? (

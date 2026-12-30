@@ -252,6 +252,18 @@ export const LOGS_SCHEMA = `
     fix_session_id    TEXT,
     created_at        INTEGER NOT NULL,
     updated_at        INTEGER NOT NULL,
+    -- What log-issue-signal.ts needs to decide whether an occurrence is news.
+    -- error_seen: a record at error level or above was grouped here.
+    error_seen        INTEGER NOT NULL DEFAULT 1,
+    -- JSON {at, builds}: set while the errors that arrive are still the ones
+    -- the issue was resolved for (same or older build). NULL otherwise.
+    resolved_in       TEXT,
+    -- When counting into log_issue_rates began (epoch ms).
+    rate_since        INTEGER,
+    -- 1 while a new or returned issue still has to reach its card.
+    signal_pending    INTEGER NOT NULL DEFAULT 0,
+    -- When the issue was last handed to the signal cards (epoch ms).
+    signal_at         INTEGER,
     UNIQUE (project_id, fingerprint)
   );
   -- Issue lists are project-scoped and default to open, newest-activity first.
@@ -304,6 +316,23 @@ export const LOGS_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_log_issue_releases_issue
     ON log_issue_releases(issue_id, last_seen DESC);
+
+  -- Error records per issue and minute (epoch ms / 60000) of the last day, for
+  -- spike detection without scanning log_records.
+  CREATE TABLE IF NOT EXISTS log_issue_rates (
+    issue_id     TEXT NOT NULL,
+    minute       INTEGER NOT NULL,
+    event_count  INTEGER NOT NULL,
+    PRIMARY KEY (issue_id, minute)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_log_issue_rates_minute ON log_issue_rates(minute);
+
+  -- Per-project log settings. Absent row: the defaults in log-settings-store.ts.
+  CREATE TABLE IF NOT EXISTS log_project_settings (
+    project_id       TEXT PRIMARY KEY,
+    spike_threshold  INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+  );
 `;
 
 /**

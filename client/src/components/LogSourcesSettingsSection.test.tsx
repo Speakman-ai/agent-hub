@@ -13,6 +13,7 @@ vi.mock('../utils/api', () => ({
   api: {
     getLogSources: vi.fn(),
     getLogsMetrics: vi.fn(),
+    getLogSettings: vi.fn().mockResolvedValue({ spikeThreshold: 20 }),
     createLogSource: vi.fn(),
     rotateLogSource: vi.fn(),
     revokeLogSource: vi.fn(),

@@ -502,12 +502,14 @@ features:
       The Hub files one card per production problem (a log issue, a bug report or an infra alert) and, when the
       project allows it, starts a session on it. Each source has its own switches for filing cards and starting
       sessions and its own build level. One project user owns the sessions, and two limits apply to the project:
-      cards per day and sessions at once. All of it is off by default. Infra alerts file cards for the alert rules
-      whose switch is on; the settings page is not there yet.
+      cards per day and sessions at once. All of it is off by default. Log issues are connected: a new error, one
+      that returns after it was resolved, and a spike reach the board. Infra alerts file cards for the alert rules
+      whose switch is on. The settings page is not there yet.
     route: /projects/night-kiosk/board
     steps:
       - 'In project Night Kiosk open Board; the cards named "Log issue: ...", "Bug report: ..." and "Infra alert: ..." were filed by the Hub'
-      - 'Open "Log issue: Payment provider timed out" for the card text, and "Bug report: The search finds nothing after midnight" for its comments'
+      - 'Open "Log issue: TimeoutError: Payment provider timed out" for the card text, and "Bug report: The search finds nothing after midnight" for its comments'
+      - 'Open "Log issue: SyncError: Inventory sync failed" for the comment of a spike'
       - 'API: GET /api/projects/night-kiosk/signals (filters `source` and `held=true`, pages with `limit` and `cursor`), and GET /api/projects/night-kiosk/signals/owners for who may own the sessions'
       - 'For the switch of each infra alert rule open Project settings of Night Kiosk, tab Alerts, "Cards from infrastructure alerts" (/#/project-settings%3Anight-kiosk%3Aalerts); on mobile it is on the Alerts tab of Infrastructure'
       - 'API: PATCH /api/projects/<id> with `signals`: `sources.logIssues`, `sources.bugReports` and `sources.infraAlerts` (each `fileCards`, `autoCreateSessions`, `buildLevel`), `sessionOwnerUserId`, `cardsPerDay`, `maxSessions`, `epicId`'
@@ -521,10 +523,12 @@ features:
       - '"Infra alert: Web server CPU high on i-0kiosk1" has the rule, the condition, the value and the recent transitions, one "resolved" comment and one "Seen again" comment'
       - 'In Night Kiosk "Web server CPU high" has its switch on and "Web server network quiet" has it off; a change stays after a reload'
       - 'In the main fixture project, which files no cards for infra alerts, the switch is disabled and a line above the rules says why'
-      - A preview files no cards and starts no sessions from signals by itself
+      - A preview files no cards and starts no sessions from signals by itself, so errors sent to it only show on the Logs page
     paths:
       - server/signals/**
       - server/routes/signal-cards*.ts
+      - server/logs/log-issue-signal*.ts
+      - server/logs/log-issue-activity.ts
       - server/preview-fixture/signals*.ts
       - server/preview-fixture/infra-alerts.ts
       - server/infra/infra-alert-signal.ts
@@ -2600,16 +2604,31 @@ features:
   - id: logs
     name: Logs
     aliases: [app logs, log issues]
-    description: Live application logs and grouped issues for a project.
+    description: >-
+      Live application logs and grouped issues for a project. An issue shows the card the Hub filed for it as a
+      production signal, and Fix works on that card. The Sources tab has the threshold for error spikes.
     route: /#/logs%3Aagent-hub
     steps:
       - In the sidebar click Logs
+      - 'With the preview fixture open project Night Kiosk (/#/logs%3Anight-kiosk), then the Issues tab: each issue names its card and column'
+      - 'Open "Payment provider timed out": the card link opens the board, and "Open fix" opens the session of the card'
+      - 'Open "Inventory sync failed", which spiked: its card is in To Do without a session, and Fix starts one on that card'
+      - 'On the Sources tab change "Errors in 10 minutes" under Error spikes and press Save'
     proof:
       - The "Logs" heading renders with live logs and an issues view
+      - 'Fix on an issue with an open card adds no card to the board, also with "Start another fix"'
+      - '"Price cache could not be rebuilt" has no card and says that the daily card limit is reached'
+      - '"Analytics beacon was blocked" is ignored and has no card, although 25 of its 28 errors came after that'
+      - '"Receipt printer is offline" was resolved in 2.14.0 and 25 more errors came from 2.14.0: it still has one card, whose only signal comment is the resolved one'
+      - Resolving an issue adds a "Log issue resolved" comment to its card, which stays open
     paths:
       - client/src/components/logs/**
       - server/logs/**
       - server/routes/log-*.ts
+      - client/src/components/LogSourcesSettingsSection.tsx
+      - mobile/src/screens/Log*.tsx
+      - mobile/src/components/LogSpikeSetting.tsx
+      - shared/utils/logIssue*.ts
 
   - id: security
     name: Security

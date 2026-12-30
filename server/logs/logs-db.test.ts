@@ -100,6 +100,43 @@ describe('initLogsDb', () => {
     expect(page.records[0].body).toBe('persisted');
   });
 
+  it('adds the signal state to an older file, whose issues are not news', () => {
+    const file = path.join(dir, 'logs.db');
+    closeLogsDb();
+    const old = new Database(file);
+    for (const column of [
+      'error_seen',
+      'resolved_in',
+      'rate_since',
+      'signal_pending',
+      'signal_at',
+    ]) {
+      old.exec(`ALTER TABLE log_issues DROP COLUMN ${column}`);
+    }
+    old.exec(`INSERT INTO log_issues
+      (id, project_id, fingerprint, title, first_seen, last_seen, event_count, created_at, updated_at)
+      VALUES ('i1', 'p1', 'f1', 'boom', 1, 1, 9, 1, 1)`);
+    old.close();
+    const db = initLogsDb(dir);
+    const grouping = {
+      ...{ fingerprint: 'f1', service: null, environment: null, exceptionType: null },
+      ...{ messageTemplate: 'boom', title: 'boom', release: null, commitSha: null, frames: [] },
+    };
+    const { issues } = insertLogRecords(
+      [
+        {
+          ...{ projectId: 'p1', sourceId: 's', timeUnixNano: 5e15, body: 'boom' },
+          ...{ severityNumber: SEVERITY_NUMBER.ERROR, fingerprint: 'f1', grouping },
+        },
+      ],
+      6e9,
+    );
+    expect(issues).toEqual([{ projectId: 'p1', issueId: 'i1', signal: null }]);
+    expect(db.prepare('SELECT * FROM log_issues').get()).toMatchObject({
+      ...{ event_count: 10, error_seen: 1, rate_since: 6e9, signal_pending: 0 },
+    });
+  });
+
   it('exposes FTS availability (enabled on a standard build)', () => {
     expect(isLogFtsAvailable()).toBe(true);
   });

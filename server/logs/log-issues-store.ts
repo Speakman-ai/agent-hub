@@ -24,7 +24,10 @@
 import type Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
 import { getLogsDb } from './logs-db.js';
+import { compareVersions, isValidVersion } from '../security-audit/version-compare.js';
 import type { IssueGrouping } from './log-fingerprint.js';
+import type { LogIssueSignalKind } from './log-issue-activity.js';
+import { ERROR_SEVERITY_FLOOR } from './logs-schema.js';
 
 export type IssueStatus = 'open' | 'resolved' | 'ignored';
 export const ISSUE_STATUSES: readonly IssueStatus[] = ['open', 'resolved', 'ignored'];
@@ -60,6 +63,12 @@ export interface LogIssueRow {
   fix_session_id?: string | null;
   created_at: number;
   updated_at: number;
+  /** Signal state, see `log_issues` in logs-schema.ts. */
+  error_seen: 0 | 1;
+  resolved_in: string | null;
+  rate_since: number | null;
+  signal_pending: 0 | 1;
+  signal_at: number | null;
 }
 
 export interface LogIssueReleaseRow {
@@ -73,11 +82,116 @@ export interface LogIssueReleaseRow {
 
 // Write path
 
+interface IssueBuild {
+  release: string;
+  commit: string;
+}
+
+/** The builds an issue was seen in up to the moment it was resolved. */
+interface ResolvedIn {
+  at: number;
+  builds: IssueBuild[];
+}
+
+/** Longest list of builds kept for one resolved issue, latest first. */
+const MAX_RESOLVED_BUILDS = 200;
+
+function resolvedInOf(db: Database.Database, issue: LogIssueRow): ResolvedIn | null {
+  if (issue.resolved_in) return JSON.parse(issue.resolved_in) as ResolvedIn;
+  if (issue.status !== 'resolved') return null;
+  const builds = db
+    .prepare(
+      `SELECT release, commit_sha AS "commit" FROM log_issue_releases
+        WHERE issue_id = ? ORDER BY last_seen DESC LIMIT ?`,
+    )
+    .all(issue.id, MAX_RESOLVED_BUILDS) as IssueBuild[];
+  return { at: issue.status_updated_at ?? 0, builds };
+}
+
+/**
+ * Whether an error says the resolved problem is back, rather than coming from a
+ * build that still had it. An error from before the resolve never does. One that
+ * names no build does, because nothing ties it to an old one.
+ */
+function isRegression(resolved: ResolvedIn, grouping: IssueGrouping, timeMs: number): boolean {
+  if (timeMs <= resolved.at) return false;
+  const release = grouping.release ?? '';
+  const commit = grouping.commitSha ?? '';
+  if (!release && !commit) return true;
+  const sameBuild = resolved.builds.some(
+    (b) => b.release === release && (!b.commit || !commit || b.commit === commit),
+  );
+  if (sameBuild) return false;
+  if (!isValidVersion(release)) return true;
+  return !resolved.builds.some(
+    (b) => isValidVersion(b.release) && compareVersions(b.release, release) > 0,
+  );
+}
+
+const MINUTE_MS = 60_000;
+/** How much of an issue's rate is kept, and the longest baseline of a spike. */
+export const ISSUE_RATE_KEPT_MS = 24 * 60 * MINUTE_MS;
+
+const minuteOf = (ms: number): number => Math.floor(ms / MINUTE_MS);
+
+/** Counts one error at the time it happened; a clock ahead of ours counts as now. */
+function countIssueRate(
+  db: Database.Database,
+  issueId: string,
+  timeMs: number,
+  nowMs: number,
+): void {
+  const at = Math.min(timeMs, nowMs);
+  if (at <= nowMs - ISSUE_RATE_KEPT_MS) return;
+  db.prepare(
+    `INSERT INTO log_issue_rates (issue_id, minute, event_count) VALUES (?, ?, 1)
+     ON CONFLICT(issue_id, minute) DO UPDATE SET event_count = event_count + 1`,
+  ).run(issueId, minuteOf(at));
+}
+
+export function pruneIssueRates(db: Database.Database, nowMs: number): void {
+  db.prepare('DELETE FROM log_issue_rates WHERE minute < ?').run(
+    minuteOf(nowMs - ISSUE_RATE_KEPT_MS),
+  );
+}
+
+/** Errors of an issue from `fromMs` up to `toMs`, in whole minutes; no `toMs` is up to now. */
+export function countIssueErrors(issueId: string, fromMs: number, toMs?: number): number {
+  return getLogsDb()
+    .prepare(
+      `SELECT COALESCE(SUM(event_count), 0) FROM log_issue_rates
+        WHERE issue_id = ? AND minute >= ? AND minute < ?`,
+    )
+    .pluck()
+    .get(
+      issueId,
+      minuteOf(fromMs),
+      toMs === undefined ? Number.MAX_SAFE_INTEGER : minuteOf(toMs),
+    ) as number;
+}
+
+/** Records that the issue is being handed to the signal cards, or has to be again. */
+export function markIssueSignal(
+  issueId: string,
+  change: { at: number } | { pending: boolean },
+): void {
+  const db = getLogsDb();
+  if ('at' in change) {
+    db.prepare('UPDATE log_issues SET signal_at = ? WHERE id = ?').run(change.at, issueId);
+  } else {
+    db.prepare('UPDATE log_issues SET signal_pending = ? WHERE id = ?').run(
+      change.pending ? 1 : 0,
+      issueId,
+    );
+  }
+}
+
 /**
  * Fold one committed record occurrence into its issue group. MUST be called
  * inside the record insert transaction (pass its `db`) so the group aggregate
- * and the raw row commit or roll back together. Returns the group id and
- * whether this occurrence reopened a resolved group.
+ * and the raw row commit or roll back together. Returns the group id, whether
+ * this occurrence reopened a resolved group, and what it is news of: the first
+ * error of the issue, or its return after it was resolved.
  */
 export function recordIssueOccurrence(
   db: Database.Database,
@@ -86,23 +200,33 @@ export function recordIssueOccurrence(
   recordId: number,
   timeUnixNano: number,
   nowMs: number,
-): { issueId: string; reopened: boolean } {
+  severityNumber: number,
+): {
+  issueId: string;
+  reopened: boolean;
+  errorLevel: boolean;
+  signal: LogIssueSignalKind | null;
+} {
+  const errorLevel = severityNumber >= ERROR_SEVERITY_FLOOR;
+  const timeMs = Math.floor(timeUnixNano / 1e6);
   const existing = db
     .prepare('SELECT * FROM log_issues WHERE project_id = ? AND fingerprint = ?')
     .get(projectId, grouping.fingerprint) as LogIssueRow | undefined;
 
   let issueId: string;
   let reopened = false;
+  let signal: LogIssueSignalKind | null = null;
 
   if (!existing) {
+    if (errorLevel) signal = 'new';
     issueId = uuidv4();
     db.prepare(
       `INSERT INTO log_issues
          (id, project_id, fingerprint, title, service, environment, exception_type,
           message_template, first_seen, last_seen, event_count, status,
           status_updated_at, status_updated_by, first_record_id, last_record_id,
-          created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'open', NULL, NULL, ?, ?, ?, ?)`,
+          created_at, updated_at, error_seen, rate_since, signal_pending)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'open', NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       issueId,
       projectId,
@@ -118,6 +242,9 @@ export function recordIssueOccurrence(
       recordId,
       nowMs,
       nowMs,
+      errorLevel ? 1 : 0,
+      nowMs,
+      signal ? 1 : 0,
     );
   } else {
     issueId = existing.id;
@@ -131,6 +258,17 @@ export function recordIssueOccurrence(
       statusUpdatedBy = RECURRENCE_ACTOR;
       reopened = true;
     }
+    let resolvedIn = resolvedInOf(db, existing);
+    if (errorLevel) {
+      if (resolvedIn) {
+        if (isRegression(resolvedIn, grouping, timeMs)) {
+          signal = 'returned';
+          resolvedIn = null;
+        }
+      } else if (!existing.error_seen) {
+        signal = 'new';
+      }
+    }
     // Records can arrive out of order — keep the true min/max and the record
     // ids representative of the earliest / most-recent occurrence.
     const firstSeen = Math.min(existing.first_seen, timeUnixNano);
@@ -143,7 +281,9 @@ export function recordIssueOccurrence(
              first_seen = ?, last_seen = ?,
              first_record_id = ?, last_record_id = ?,
              status = ?, status_updated_at = ?, status_updated_by = ?,
-             updated_at = ?
+             updated_at = ?, resolved_in = ?,
+             error_seen = MAX(error_seen, ?), signal_pending = MAX(signal_pending, ?),
+             rate_since = COALESCE(rate_since, ?)
        WHERE id = ?`,
     ).run(
       firstSeen,
@@ -154,9 +294,14 @@ export function recordIssueOccurrence(
       statusUpdatedAt,
       statusUpdatedBy,
       nowMs,
+      resolvedIn && JSON.stringify(resolvedIn),
+      errorLevel ? 1 : 0,
+      signal ? 1 : 0,
+      nowMs,
       issueId,
     );
   }
+  if (errorLevel) countIssueRate(db, issueId, timeMs, nowMs);
 
   // Release / commit facet (decision LOG-GROUP: tracked as a facet, never in
   // the fingerprint). Empty string stands in for an absent release/commit.
@@ -172,13 +317,15 @@ export function recordIssueOccurrence(
     ).run(issueId, grouping.release ?? '', grouping.commitSha ?? '', timeUnixNano, timeUnixNano);
   }
 
-  return { issueId, reopened };
+  return { issueId, reopened, errorLevel, signal };
 }
 
 // Read path
 
 export interface IssueListQuery {
   projectId: string;
+  /** Only these issues; ids that are not in the project are left out. */
+  ids?: string[];
   status?: IssueStatus;
   limit?: number;
   /** Opaque cursor from a prior page (`${last_seen}_${id}`). */
@@ -221,6 +368,10 @@ export function listIssues(query: IssueListQuery): IssueListPage {
   if (query.status) {
     where.push('status = ?');
     params.push(query.status);
+  }
+  if (query.ids) {
+    where.push(`id IN (${query.ids.map(() => '?').join(', ')})`);
+    params.push(...query.ids);
   }
   if (query.cursor) {
     const c = decodeCursor(query.cursor);
@@ -312,10 +463,12 @@ export function setIssueStatus(
   const info = db
     .prepare(
       `UPDATE log_issues
-         SET status = ?, status_updated_at = ?, status_updated_by = ?, updated_at = ?
+         SET status = ?, status_updated_at = ?, status_updated_by = ?, updated_at = ?,
+             resolved_in = NULL,
+             signal_pending = CASE WHEN ? = 'resolved' THEN 0 ELSE signal_pending END
        WHERE project_id = ? AND id = ?`,
     )
-    .run(status, nowMs, actorUserId, nowMs, projectId, issueId);
+    .run(status, nowMs, actorUserId, nowMs, status, projectId, issueId);
   if (info.changes === 0) return null;
   return getIssue(projectId, issueId);
 }
@@ -340,13 +493,15 @@ export function setIssueStatuses(
   return db.transaction(() => {
     const stmt = db.prepare(
       `UPDATE log_issues
-         SET status = ?, status_updated_at = ?, status_updated_by = ?, updated_at = ?
+         SET status = ?, status_updated_at = ?, status_updated_by = ?, updated_at = ?,
+             resolved_in = NULL,
+             signal_pending = CASE WHEN ? = 'resolved' THEN 0 ELSE signal_pending END
        WHERE project_id = ? AND id = ?`,
     );
     const updated: LogIssueRow[] = [];
     const notFound: string[] = [];
     for (const issueId of unique) {
-      const info = stmt.run(status, nowMs, actorUserId, nowMs, projectId, issueId);
+      const info = stmt.run(status, nowMs, actorUserId, nowMs, status, projectId, issueId);
       if (info.changes === 0) {
         notFound.push(issueId);
         continue;

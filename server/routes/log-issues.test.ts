@@ -60,6 +60,23 @@ describe('GET /api/projects/:projectId/logs/issues', () => {
     expect(res.body.issues[0].project_id).toBeUndefined();
   });
 
+  it('returns just the asked issues, and none of another project', async () => {
+    const issueOf = async (p: string) =>
+      (await request.get(`/api/projects/${p}/logs/issues`).expect(200)).body.issues[0].id as string;
+    const [mine, foreign] = [await issueOf(projectA), await issueOf(projectB)];
+    const url = `/api/projects/${projectA}/logs/issues`;
+    const ids = async (value: string) =>
+      (await request.get(url).query({ ids: value }).expect(200)).body.issues.map(
+        (i: { id: string }) => i.id,
+      );
+    expect(await ids(`${mine},${foreign},gone`)).toEqual([mine]);
+    expect(await ids('gone')).toEqual([]);
+    await request
+      .get(url)
+      .query({ ids: Array.from({ length: 101 }, (_, n) => n).join(',') })
+      .expect(400);
+  });
+
   it('never leaks another project’s issues', async () => {
     const res = await request.get(`/api/projects/${projectA}/logs/issues`).expect(200);
     expect(JSON.stringify(res.body)).not.toContain('other-project');

@@ -812,6 +812,13 @@ export const api = {
   deleteLogSource: (projectId: any, sourceId: any) =>
     fetchJSON(`/projects/${projectId}/log-sources/${sourceId}`, { method: 'DELETE' }),
   getLogsMetrics: (projectId: any) => fetchJSON(`/projects/${projectId}/logs/metrics`),
+  getLogSettings: (projectId: string): Promise<{ spikeThreshold: number }> =>
+    fetchJSON(`/projects/${projectId}/logs/settings`),
+  updateLogSettings: (projectId: string, settings: { spikeThreshold: number }) =>
+    fetchJSON(`/projects/${projectId}/logs/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
+    }),
   // Application log reads (LOG-QUERY) — mirrors client/src/utils/api.ts
   // Bounded, newest-first, cursor-paginated historical query. `params` is a
   // plain object of the query filters (severity, source, service, text, …).

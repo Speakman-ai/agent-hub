@@ -3,6 +3,7 @@
  * All issue text is UNTRUSTED (LOG-TRUST); callers render it as <Text> only.
  */
 import type { LogRecord } from './logStream';
+import type { LogIssueSignalCard } from '@shared/utils/logIssueSignal';
 import { logIssueSeenMs } from '@shared/utils/logIssueTime';
 import { relativeTime } from './time';
 
@@ -36,6 +37,7 @@ export interface LogIssue {
   analyzeSessionId: string | null;
   fixCardId?: string | null;
   fixSessionId?: string | null;
+  signalCard?: LogIssueSignalCard | null;
   releases?: IssueRelease[];
   samples?: LogRecord[];
 }

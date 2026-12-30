@@ -14955,6 +14955,59 @@ components:
         - firstSeen
         - lastSeen
         - eventCount
+    LogIssueSignalCard:
+      type: object
+      properties:
+        cardId:
+          type: string
+          nullable: true
+          description: Null while no card could be filed.
+        cardTitle:
+          type: string
+          nullable: true
+        cardShortId:
+          type: integer
+          nullable: true
+        cardColumn:
+          type: string
+          nullable: true
+        cardState:
+          type: string
+          nullable: true
+          enum:
+            - open
+            - done
+            - cancelled
+            - null
+        sessionId:
+          type: string
+          nullable: true
+          description: The session that works on the card.
+        heldReason:
+          type: string
+          nullable: true
+          enum:
+            - daily_limit
+            - card_cancelled
+            - missing_owner
+            - session_limit
+            - project_paused
+            - automatic_work
+            - start_failed
+            - null
+          description: Why there is no card, or the card has no session yet.
+        heldDetail:
+          type: string
+          nullable: true
+      required:
+        - cardId
+        - cardTitle
+        - cardShortId
+        - cardColumn
+        - cardState
+        - sessionId
+        - heldReason
+        - heldDetail
     LogIssue:
       type: object
       properties:
@@ -15013,6 +15066,11 @@ components:
         fixSessionId:
           type: string
           nullable: true
+        signalCard:
+          allOf:
+            - $ref: "#/components/schemas/LogIssueSignalCard"
+            - nullable: true
+              description: The card the Hub filed for this issue as a production signal, or null.
         createdAt:
           type: integer
         updatedAt:
@@ -15037,6 +15095,7 @@ components:
         - analyzeSessionId
         - fixCardId
         - fixSessionId
+        - signalCard
         - createdAt
         - updatedAt
     LogIssueDetail:
@@ -15136,6 +15195,14 @@ components:
             - merge
         reused:
           type: boolean
+        outcome:
+          type: string
+          enum:
+            - created
+            - reopened
+            - signal_card_session_opened
+            - signal_card_session_started
+          description: "created: a new Fix card and session. reopened: the active Fix. signal_card_session_opened: the session of the signal card. signal_card_session_started: a new session on the signal card."
         issue:
           $ref: "#/components/schemas/LogIssue"
         card:
@@ -15148,6 +15215,7 @@ components:
         - agentId
         - automation
         - reused
+        - outcome
         - issue
         - card
     LogIssueAnalyzeResponse:
@@ -15364,6 +15432,23 @@ components:
           minimum: 0
       required:
         - purged
+    LogProjectSettings:
+      type: object
+      properties:
+        spikeThreshold:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          description: Fewest errors of one issue in 10 minutes that can be a spike. It also has to be 5 times as many as usual.
+      required:
+        - spikeThreshold
+    LogSettingsErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
     LogSource:
       type: object
       properties:
@@ -58380,6 +58465,13 @@ paths:
           required: false
           name: cursor
           in: query
+        - schema:
+            type: string
+            description: "Only these issues: up to 100 ids, separated by commas."
+          required: false
+          description: "Only these issues: up to 100 ids, separated by commas."
+          name: ids
+          in: query
       responses:
         "200":
           description: Issue page.
@@ -58410,7 +58502,7 @@ paths:
       tags:
         - Logs
       summary: Start or reuse a tracked Fix session for an error issue
-      description: Creates one In Progress kanban card and one isolated worktree chat session per active issue. The session inherits the initiating user's project Finalize automation preference, falling back to manual/Build. The prompt includes the bounded, redacted issue context and requires a regression test. This action never uses board assignment defaults. Set startAnother=true only when the user explicitly wants a second workflow; it becomes the canonical linked workflow.
+      description: "When the issue has an open card from the production signals, opens that card's session, or starts one on that card for the caller, and creates no second card. Otherwise creates one In Progress kanban card and one isolated worktree chat session per active issue. The session inherits the initiating user's project Finalize automation preference, falling back to manual/Build. The prompt includes the bounded, redacted issue context and requires a regression test. This action never uses board assignment defaults. Set startAnother=true only when the user explicitly wants a second workflow; it becomes the canonical linked workflow (on a signal card: a new session on the same card)."
       parameters:
         - schema:
             type: string
@@ -58453,7 +58545,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/LogIssueErrorResponse"
         "409":
-          description: Another Fix workflow is being created for this issue.
+          description: Another Fix workflow is being created for this issue, or the session could not start on the signal card (no engine login, or its pull request is merged).
           content:
             application/json:
               schema:
@@ -58872,6 +58964,77 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LogQueryErrorResponse"
+  /api/projects/{projectId}/logs/settings:
+    get:
+      tags:
+        - Logs
+      summary: Get the log settings of a project
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogProjectSettings"
+        "403":
+          description: Insufficient role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSettingsErrorResponse"
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSettingsErrorResponse"
+    patch:
+      tags:
+        - Logs
+      summary: Change the log settings of a project
+      description: Requires Admin.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogProjectSettings"
+      responses:
+        "200":
+          description: The stored settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogProjectSettings"
+        "400":
+          description: Value out of range.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSettingsErrorResponse"
+        "403":
+          description: Insufficient role.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSettingsErrorResponse"
+        "404":
+          description: Project not found or not visible.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSettingsErrorResponse"
   /api/projects/{projectId}/log-sources:
     get:
       tags:

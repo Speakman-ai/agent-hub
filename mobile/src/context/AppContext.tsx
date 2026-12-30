@@ -156,6 +156,7 @@ import {
 } from '@shared/utils/queuedMessageAttachments';
 import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 import { appendImportEvent } from '@shared/utils/projectImportWizard';
+import { emitIssueCardsChanged } from '../utils/issueCardEvents';
 import { addKanbanRefreshProject, createRefreshScheduler } from '@shared/utils/kanbanRefresh';
 import { isSidebarWsEvent } from '@shared/utils/sessionSidebar';
 import { createQaUpdateHub } from '../utils/qaUpdateHub';
@@ -1177,6 +1178,7 @@ export function AppProvider({ children }: any) {
           });
           break;
         case 'kanban_update':
+          emitIssueCardsChanged(data.projectId);
           if (typeof data.projectId === 'string') {
             setKanbanRefreshProjectIds((pending) =>
               addKanbanRefreshProject(pending, data.projectId),
@@ -1415,6 +1417,9 @@ export function AppProvider({ children }: any) {
             projectId: data.projectId,
             bump: Date.now(),
           });
+          break;
+        case 'signals_updated':
+          emitIssueCardsChanged(data.projectId);
           break;
         case 'log_issue_action':
           setLastLogIssueActionEvent({ ...data, bump: Date.now() });

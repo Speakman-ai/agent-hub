@@ -10,6 +10,7 @@ import { getStmts } from '../db.js';
 import type { AssignCardDeps } from '../kanban-assign.js';
 import { getRequest } from '../test/helpers.js';
 import { SIGNAL_HELD_REASONS, type SignalList } from '../../shared/utils/signals.js';
+import type { LogIssueSignalCard } from '../../shared/utils/logIssueSignal.js';
 import type { HubRequest } from './seed.js';
 import { seedFixtureSignals } from './signals.js';
 
@@ -43,7 +44,6 @@ it('leaves a project with a signal in every state, once', async () => {
   expect(getStmts().getKanbanCardComments.all(of('after midnight').cardId)).toHaveLength(4);
   expect(of('falls back to English').previousCardId).toBeTruthy();
   expect(of('too green')).toMatchObject({ cardState: 'cancelled', heldReason: 'card_cancelled' });
-  expect(of('Cache rebuilt')).toMatchObject({ cardId: null, heldReason: 'daily_limit' });
   const cpu = of('Web server CPU high');
   expect(cpu).toMatchObject({ source: 'infra_alert', count: 2, cardState: 'open' });
   expect(cpu).toMatchObject({ sessionId: null, resolvedAt: null });
@@ -52,5 +52,35 @@ it('leaves a project with a signal in every state, once', async () => {
   expect(rules.map((r) => [r.name, r.fileCard]).sort()).toEqual([
     ['Web server CPU high', true],
     ['Web server network quiet', false],
+  ]);
+  expect(of('cache could not')).toMatchObject({ cardId: null, heldReason: 'daily_limit' });
+
+  const { issues } = (await agent.get(`/api/projects/${projectId}/logs/issues`).expect(200))
+    .body as {
+    issues: Array<{
+      title: string;
+      status: string;
+      eventCount: number;
+      signalCard: LogIssueSignalCard | null;
+    }>;
+  };
+  expect(issues).toHaveLength(7);
+  const cardOf = (title: string) => issues.find((i) => i.title.includes(title))!.signalCard!;
+  expect(cardOf('Payment provider')).toMatchObject({ sessionId: of('Payment provider').sessionId });
+  const spiking = cardOf('Inventory sync');
+  expect(spiking).toMatchObject({ cardColumn: 'To Do', sessionId: null, heldReason: null });
+  expect(getStmts().getKanbanCardComments.all(spiking.cardId)).toEqual([
+    expect.objectContaining({ content: expect.stringContaining('25 errors in the last 10') }),
+  ]);
+
+  expect(issues.find((i) => i.title.includes('Analytics beacon'))).toMatchObject({
+    ...{ status: 'ignored', eventCount: 28, signalCard: null },
+  });
+  expect(issues.find((i) => i.title.includes('Receipt printer'))!.eventCount).toBe(28);
+  const printer = cardOf('Receipt printer');
+  expect(printer).toMatchObject({ cardState: 'open', cardColumn: 'To Do' });
+  expect(signals.filter((s) => s.title.includes('Receipt printer'))).toHaveLength(1);
+  expect(getStmts().getKanbanCardComments.all(printer.cardId)).toEqual([
+    expect.objectContaining({ content: expect.stringContaining('Log issue resolved at') }),
   ]);
 });

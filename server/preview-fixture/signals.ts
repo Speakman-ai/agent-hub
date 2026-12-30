@@ -3,11 +3,23 @@
  * that wait for a person, one with a session, one seen several times, one that
  * came back after it was done, and one held back for each reason.
  *
- * Filed through `fileSignalCard`. Its sessions are created without starting an
- * agent, and a second Hub starts none by itself, so the held ones stay held.
+ * Filed through `fileSignalCard`, its log issues from errors in the project's logs.
+ * One of those issues spikes, and its card has no session. Two were dealt with
+ * before most of their errors came: one was ignored before it had a card, the
+ * other was resolved in the release that still has the error.
+ *
+ * Its sessions are created without starting an agent, and a second Hub starts
+ * none by itself, so the held ones stay held.
  */
 import { getStmts } from '../db.js';
 import type { AssignCardDeps } from '../kanban-assign.js';
+import { publishLogIssueActivity } from '../logs/log-issue-activity.js';
+import { resolveLogIssueSignals, startLogIssueSignals } from '../logs/log-issue-signal.js';
+import { setIssueStatus } from '../logs/log-issues-store.js';
+import { normalizeAhBatch } from '../logs/log-ingest.js';
+import { buildRedactionConfig } from '../logs/log-redaction.js';
+import { createLogSource } from '../logs/log-sources-store.js';
+import { insertLogRecords } from '../logs/logs-db.js';
 import { saveProjects } from '../project-model.js';
 import {
   fileSignalCard,
@@ -43,20 +55,60 @@ const signal = (
   more: Partial<SignalEvidence> = {},
 ): SeedSignal => ({ source, id, title, evidence: { whatHappened, ...more } });
 
-const WITH_SESSION = signal(
-  'log_issue',
-  'kiosk-payment-timeout',
-  'Payment provider timed out',
-  'TimeoutError: no answer from the payment provider after 30000 ms\n    at pay (src/checkout.ts:88)',
-  {
-    environment: 'production',
-    release: '2.14.0',
-    count: 37,
-    samples: ['POST /checkout/pay 504 30012ms', 'POST /checkout/pay 504 30007ms'],
-    reproSteps: ['Put one item in the basket', 'Pay by card', 'Wait 30 seconds'],
-    seedData: 'A basket with one item, and a payment provider that does not answer.',
-  },
-);
+/** Errors that reach the board as they do in production: written to the logs, then filed. */
+interface SeedErrors {
+  type: string;
+  message: string;
+  frame: string;
+  release: string;
+}
+
+const PAYMENT: SeedErrors = {
+  type: 'TimeoutError',
+  message: 'Payment provider timed out',
+  frame: 'pay (src/checkout.ts:88)',
+  release: '2.14.0',
+};
+/** Its card waits because the payment session is the one session allowed. */
+const STOCK: SeedErrors = {
+  type: 'TypeError',
+  message: 'Stock is null',
+  frame: 'list (src/stock.ts:12)',
+  release: '2.14.0',
+};
+const MAIL: SeedErrors = {
+  type: 'SmtpError',
+  message: 'Mail server refused the receipt',
+  frame: 'send (src/mail.ts:31)',
+  release: '2.14.0',
+};
+const CACHE: SeedErrors = {
+  type: 'CacheError',
+  message: 'Price cache could not be rebuilt',
+  frame: 'rebuild (src/prices.ts:54)',
+  release: '2.14.0',
+};
+/** Ignored before cards were filed; its errors go on, enough of them for a spike. */
+const IGNORED: SeedErrors = {
+  type: 'AnalyticsError',
+  message: 'Analytics beacon was blocked',
+  frame: 'track (src/analytics.ts:9)',
+  release: '2.14.0',
+};
+/** Resolved with a card; the same release then has many more of its errors. */
+const RESOLVED: SeedErrors = {
+  type: 'PrinterError',
+  message: 'Receipt printer is offline',
+  frame: 'print (src/printer.ts:47)',
+  release: '2.14.0',
+};
+/** One error an hour for eight hours, then many at once. */
+const SPIKING: SeedErrors = {
+  type: 'SyncError',
+  message: 'Inventory sync failed',
+  frame: 'sync (src/inventory.ts:20)',
+  release: '2.14.1',
+};
 
 const WAITING = signal(
   'bug_report',
@@ -88,26 +140,8 @@ const CANCELLED = signal(
   'Please make the buttons less green.',
 );
 
-/** Cards whose session waits, each for another reason. */
+/** Alerts whose session waits, each for another reason. */
 const HELD_SESSIONS: Array<SeedSignal & { reason: SignalHeldReason; detail?: string }> = [
-  {
-    ...signal(
-      'log_issue',
-      'kiosk-stock-null',
-      'Stock is null',
-      'TypeError: stock is null\n    at list (src/stock.ts:12)',
-    ),
-    reason: 'session_limit',
-  },
-  {
-    ...signal(
-      'log_issue',
-      'kiosk-mail-refused',
-      'Mail server refused the receipt',
-      'SMTP 550: mailbox unavailable',
-    ),
-    reason: 'missing_owner',
-  },
   {
     ...signal(
       'infra_alert',
@@ -137,13 +171,6 @@ const HELD_SESSIONS: Array<SeedSignal & { reason: SignalHeldReason; detail?: str
     detail: 'No Claude account is connected for the session owner.',
   },
 ];
-
-const PAST_LIMIT = signal(
-  'log_issue',
-  'kiosk-cache-miss',
-  'Cache rebuilt on every request',
-  'Warning: the price cache was rebuilt 1200 times in 5 minutes.',
-);
 
 /** Returns false when an earlier boot added the project. */
 export async function seedFixtureSignals(opts: {
@@ -200,22 +227,80 @@ export async function seedFixtureSignals(opts: {
   const move = (cardId: string, column: string) =>
     getStmts().moveKanbanCard.run(board.columns.find((c) => c.name === column)!.id, 0, cardId);
 
+  const signalDepsAt = (at: number): SignalCardDeps => ({
+    ...opts.deps,
+    handleChat: async () => {},
+    mayRun: () => true,
+    now: () => at,
+  });
+
   const file = async ({ source, id, title, evidence }: SeedSignal, minutesAgo: number) => {
     const at = Date.now() - minutesAgo * MINUTE;
-    const deps: SignalCardDeps = {
-      ...opts.deps,
-      handleChat: async () => {},
-      mayRun: () => true,
-      now: () => at,
-    };
-    const result = await fileSignalCard(deps, {
+    const result = await fileSignalCard(signalDepsAt(at), {
       ...{ projectId, source, sourceId: id, title },
       evidence: { ...evidence, lastSeen: at },
     });
     return result.cardId!;
   };
 
-  await file(WITH_SESSION, 200);
+  const source = createLogSource(
+    { projectId, name: 'kiosk-web', serviceName: 'kiosk-web', environment: 'production' },
+    Date.now(),
+  );
+  /** The error arrives that long ago. Returns the id of its issue. */
+  const logErrors = async (errors: SeedErrors, count: number, minutesAgo: number) => {
+    const at = Date.now() - minutesAgo * MINUTE;
+    const { records } = normalizeAhBatch(
+      {
+        records: Array.from({ length: count }, () => ({
+          timeUnixMillis: at,
+          severityText: 'ERROR',
+          body: errors.message,
+          attributes: {
+            'exception.type': errors.type,
+            'exception.stacktrace': `${errors.type}: ${errors.message}\n    at ${errors.frame}`,
+          },
+          resource: { 'service.version': errors.release },
+        })),
+      },
+      {
+        ...{ projectId, sourceId: source.id, nowMs: at, redaction: buildRedactionConfig() },
+        ...{ defaultServiceName: 'kiosk-web', defaultEnvironment: 'production' },
+      },
+    );
+    const signals = startLogIssueSignals(signalDepsAt(at));
+    const { issues } = insertLogRecords(records, at);
+    publishLogIssueActivity(issues);
+    signals.stop();
+    await signals.settled();
+    return issues[0]!.issueId;
+  };
+
+  project.signals = signalSettings(null);
+  let ignoredIssue = '';
+  for (const hours of [5, 4, 3]) ignoredIssue = await logErrors(IGNORED, 1, hours * 60);
+  setIssueStatus(projectId, ignoredIssue, 'ignored', null, Date.now() - 170 * MINUTE);
+
+  project.signals = {
+    ...settings,
+    sources: {
+      ...settings.sources,
+      logIssues: { ...sessions, autoCreateSessions: false, buildLevel: 'review' },
+    },
+  };
+  for (let hours = 8; hours > 0; hours--) await logErrors(SPIKING, 1, hours * 60);
+  await logErrors(SPIKING, 25, 2);
+  await logErrors(IGNORED, 25, 15);
+
+  let resolvedIssue = '';
+  for (const hours of [5, 4, 3]) resolvedIssue = await logErrors(RESOLVED, 1, hours * 60);
+  const resolvedAt = Date.now() - 170 * MINUTE;
+  const resolved = setIssueStatus(projectId, resolvedIssue, 'resolved', null, resolvedAt);
+  resolveLogIssueSignals(signalDepsAt(resolvedAt), [resolved!]);
+  await logErrors(RESOLVED, 25, 15);
+  project.signals = settings;
+
+  await logErrors(PAYMENT, 37, 200);
   await file(WAITING, 190);
   for (const minutesAgo of [260, 180, 110, 45]) await file(REPEATED, minutesAgo);
   resolveSignal(
@@ -226,6 +311,8 @@ export async function seedFixtureSignals(opts: {
   await file(CAME_BACK, 30);
   move(await file(CANCELLED, 160), 'Cancelled');
   await file(CANCELLED, 20);
+  await logErrors(STOCK, 4, 60);
+  const mailIssue = await logErrors(MAIL, 2, 60);
   for (const held of HELD_SESSIONS) await file(held, 60);
   project.signals = {
     ...settings,
@@ -240,9 +327,12 @@ export async function seedFixtureSignals(opts: {
     const row = currentSignal(projectId, source, id)!;
     updateSignal(row.id, { held_reason: reason, held_detail: detail ?? null });
   }
+  updateSignal(currentSignal(projectId, 'log_issue', mailIssue)!.id, {
+    held_reason: 'missing_owner',
+  });
   project.signals = { ...settings, cardsPerDay: 1 };
   // At the time of the last card, so that it counts on the same UTC day.
-  await file(PAST_LIMIT, 30);
+  await logErrors(CACHE, 12, 30);
   project.signals = settings;
   saveProjects();
   return true;

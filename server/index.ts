@@ -207,6 +207,7 @@ import createNoteRoutes from './routes/notes.js';
 import createWikiRoutes from './routes/wiki.js';
 import createLogSourceRoutes from './routes/log-sources.js';
 import createLogMetricsRoutes from './routes/log-metrics.js';
+import createLogSettingsRoutes from './routes/log-settings.js';
 import createLogIngestRoutes from './routes/log-ingest.js';
 import createLogQueryRoutes from './routes/log-query.js';
 import createLogIssueRoutes from './routes/log-issues.js';
@@ -771,6 +772,7 @@ import {
 } from './release-notification-worker.js';
 import { initLogsDb } from './logs/logs-db.js';
 import { startLogWriteQueue, flushLogWriteQueue } from './logs/log-write-queue.js';
+import { startLogIssueSignals } from './logs/log-issue-signal.js';
 import { runLogRetentionReaper, LOG_RETENTION_REAPER_CRON } from './logs/log-retention-reaper.js';
 import {
   countUnreadNotifications,
@@ -3375,6 +3377,7 @@ app.use(createNoteRoutes(routeDeps));
 app.use(createWikiRoutes(routeDeps));
 app.use(createLogSourceRoutes(routeDeps));
 app.use(createLogMetricsRoutes(routeDeps));
+app.use(createLogSettingsRoutes(routeDeps));
 app.use(createLogQueryRoutes(routeDeps));
 app.use(createLogIssueRoutes(routeDeps));
 // Write-only customer-log ingest (OTLP/HTTP + Agent Hub JSON batch). Public
@@ -5172,6 +5175,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         () => void sweepWaitingSignalSessions(routeDeps),
         { name: 'signal-cards' },
       );
+      runHubJob('signal-cards', () => startLogIssueSignals(routeDeps));
       scheduleHubJob(
         'unattended-setups',
         UNATTENDED_SETUP_SWEEP_CRON,

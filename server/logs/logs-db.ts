@@ -40,7 +40,8 @@ import {
   DEFAULT_QUERY_LIMIT,
 } from './logs-schema.js';
 import type { IssueGrouping } from './log-fingerprint.js';
-import { recordIssueOccurrence } from './log-issues-store.js';
+import { pruneIssueRates, recordIssueOccurrence } from './log-issues-store.js';
+import type { LogIssueActivity } from './log-issue-activity.js';
 
 let logsDb: Database.Database | null = null;
 /** True when the running SQLite build gave us the FTS5 message index. */
@@ -102,6 +103,18 @@ function migrateLogsSchema(db: Database.Database): void {
     } catch {
       db.exec(`ALTER TABLE log_issues ADD COLUMN ${column} TEXT`);
     }
+  }
+  const issueColumns = new Set(
+    (db.pragma('table_info(log_issues)') as Array<{ name: string }>).map((c) => c.name),
+  );
+  for (const [column, type] of [
+    ['error_seen', 'INTEGER NOT NULL DEFAULT 1'],
+    ['resolved_in', 'TEXT'],
+    ['rate_since', 'INTEGER'],
+    ['signal_pending', 'INTEGER NOT NULL DEFAULT 0'],
+    ['signal_at', 'INTEGER'],
+  ] as const) {
+    if (!issueColumns.has(column)) db.exec(`ALTER TABLE log_issues ADD COLUMN ${column} ${type}`);
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS log_issue_fix_claims (
@@ -375,6 +388,8 @@ export interface InsertResult {
   rejectedOversize: number;
   /** Canonical rows committed by this transaction, in input order. */
   records: LogRecordRow[];
+  /** Issues that got a record at error level or above, one entry per issue. */
+  issues: LogIssueActivity[];
 }
 
 /**
@@ -405,7 +420,13 @@ export function insertLogRecords(records: LogRecordInput[], nowMs: number): Inse
     // Keep every publication candidate local to the transaction. If any later
     // statement throws, better-sqlite3 rolls the DB back and this object never
     // escapes to the writer/live-tail path as a committed-looking result.
-    const result: InsertResult = { inserted: 0, rejectedOversize: 0, records: [] };
+    const result: InsertResult = {
+      inserted: 0,
+      rejectedOversize: 0,
+      records: [],
+      issues: [],
+    };
+    const issues = new Map<string, LogIssueActivity>();
     for (const r of rows) {
       const size = r.byteSize ?? recordByteSize(r);
       if (size > MAX_RECORD_BYTES) {
@@ -438,14 +459,19 @@ export function insertLogRecords(records: LogRecordInput[], nowMs: number): Inse
       // transaction (decision LOG-GROUP), so a raw row and its aggregate
       // commit or roll back together.
       if (r.fingerprint && r.grouping) {
-        recordIssueOccurrence(
+        const { issueId, errorLevel, signal } = recordIssueOccurrence(
           db,
           r.projectId,
           r.grouping,
           Number(info.lastInsertRowid),
           r.timeUnixNano,
           nowMs,
+          r.severityNumber ?? 0,
         );
+        if (errorLevel) {
+          const earlier = issues.get(issueId)?.signal ?? null;
+          issues.set(issueId, { projectId: r.projectId, issueId, signal: signal ?? earlier });
+        }
       }
       result.records.push({
         id: Number(info.lastInsertRowid),
@@ -469,6 +495,8 @@ export function insertLogRecords(records: LogRecordInput[], nowMs: number): Inse
       });
       result.inserted++;
     }
+    if (issues.size > 0) pruneIssueRates(db, nowMs);
+    result.issues = [...issues.values()];
     return result;
   });
   return run(records);
