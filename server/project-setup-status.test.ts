@@ -128,6 +128,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['production_environment', 'missing', undefined, undefined],
       ['database', 'missing', undefined, undefined],
       ['custom_domain', 'not_needed', undefined, undefined],
+      ['app_email', 'missing', undefined, undefined],
       ['logs', 'missing', 'logs/setup-wizard', false],
       ['session_replay', 'missing', 'rum/setup-wizard', false],
     ]);
@@ -145,6 +146,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
     expect(states(items)).toEqual({
       ...{ finalize_checks: 'ready', dev_server: 'ready', qa_readiness: 'ready' },
       ...{ production_environment: 'missing', database: 'missing', custom_domain: 'not_needed' },
+      app_email: 'missing',
       ...{ logs: 'ready', session_replay: 'ready' },
     });
     expect(items.every((i) => i.start === null)).toBe(true);
@@ -399,7 +401,7 @@ describe('the registry', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const project = await make('fresh');
     const first = await status(project);
-    expect(first.items).toHaveLength(9);
+    expect(first.items).toHaveLength(10);
     expect(first.items[1]).toMatchObject({ state: 'failing', start: null });
     await status(project);
     expect(check).toHaveBeenCalledTimes(2);

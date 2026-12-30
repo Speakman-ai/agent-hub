@@ -115,6 +115,8 @@ resource "aws_iam_role_policy" "gha_ecr_push" {
           "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_desktop_repo_name}",
           ], var.enable_production_edge ? [
           "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_edge_repo_name}",
+          ] : [], var.enable_production_mail ? [
+          "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_mail_relay_repo_name}",
         ] : [])
       }
     ]

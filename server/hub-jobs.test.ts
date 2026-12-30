@@ -178,6 +178,7 @@ const NOT_A_JOB: Record<string, string> = {
   initAlwaysAskAgent: 'wiring',
   initDeployPersonApproval: 'wiring',
   initDomainChangeApproval: 'wiring',
+  initAnnouncementApproval: 'wiring',
   initBackgroundAgentSessionHook: 'wiring',
   initAgentChannels: 'wiring',
   initHubRelay: 'wiring',
@@ -380,6 +381,8 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'replay-retention',
     'replay-bucket-lifecycle',
     'production-databases',
+    'production-email',
+    'mail-retention',
   ],
   'carries on work that had already started, which a pause lets finish': [
     'deployment-recovery',

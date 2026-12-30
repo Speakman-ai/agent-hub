@@ -58,11 +58,13 @@ import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomation
 import ProjectMembersSection from './ProjectMembersSection';
 import ProjectAutonomySection from './ProjectAutonomySection';
 import ProductionDomainSection from './ProductionDomainSection';
+import ProductionEmailSection from './ProductionEmailSection';
 import ProjectSetupStatus from './ProjectSetupStatus';
 import ProductionDatabaseSection from './ProductionDatabaseSection';
 import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
 import { PRODUCTION_DATABASE_COPY } from '@shared/utils/productionDatabase';
 import { DOMAIN_COPY } from '@shared/utils/productionDomain';
+import { EMAIL_COPY } from '@shared/utils/productionEmail';
 import ContextFilePanel from './ContextFilePanel';
 import InfraAlertCardsSection from './InfraAlertCardsSection';
 import SignalsSettingsTab, { type Navigate } from './SignalsSettingsTab';
@@ -956,6 +958,7 @@ const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   setup: SETUP_STATUS_COPY.hint,
   database: PRODUCTION_DATABASE_COPY.hint,
   domain: DOMAIN_COPY.intro,
+  email: EMAIL_COPY.intro,
   optimization: 'Budgets and learning loops that tune how agents work in this project.',
   secrets: "Environment secrets injected into this project's sessions.",
   members: 'Who can see and open this project. Only Owners can change members.',
@@ -1238,6 +1241,8 @@ export function ProjectsSection({
         return <ProductionDatabaseSection project={p} />;
       case 'domain':
         return <ProductionDomainSection key={p.id} project={p} revision={projects} />;
+      case 'email':
+        return <ProductionEmailSection key={p.id} project={p} revision={projects} />;
       case 'optimization':
         return (
           <>

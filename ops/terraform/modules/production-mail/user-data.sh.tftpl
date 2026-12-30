@@ -1,0 +1,73 @@
+#!/bin/bash
+# First boot of the mail relay: the disk with the lists and the queue, then the relay.
+set -euo pipefail
+
+# The AMI is the ECS one for its Docker and SSM agent. No ECS tasks run here.
+systemctl mask ecs
+systemctl stop --no-block ecs || true
+
+mkdir -p /etc/agent-hub-mail /var/lib/agent-hub-mail
+cat > /etc/agent-hub-mail/env <<'ENV'
+MAIL_REGION=${region}
+MAIL_CONFIGURATION_SET=${configuration_set}
+MAIL_QUEUE_URL=${queue_url}
+MAIL_HUB_URL=${hub_url}
+MAIL_ADDRESS=${address}
+MAIL_APP_PORT=${app_port}
+MAIL_UNSUBSCRIBE_PORT=${unsubscribe_port}
+MAIL_DATABASE=/data/relay.db
+MAIL_TOKEN_FILE=/run/relay-token
+ENV
+
+# The disk is attached after the machine has started.
+for i in $(seq 1 150); do [ -b /dev/sdf ] && break; sleep 2; done
+disk="$(readlink -f /dev/sdf)"
+blkid "$disk" >/dev/null 2>&1 || mkfs.xfs -q "$disk"
+grep -q ' /var/lib/agent-hub-mail ' /etc/fstab || \
+  echo "UUID=$(blkid -s UUID -o value "$disk") /var/lib/agent-hub-mail xfs defaults,nofail 0 2" >> /etc/fstab
+systemctl daemon-reload
+mountpoint -q /var/lib/agent-hub-mail || mount /var/lib/agent-hub-mail
+install -d -m 0700 -o 1000 -g 1000 /var/lib/agent-hub-mail/data
+
+cat > /usr/local/sbin/agent-hub-mail-run <<'RUN'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+aws secretsmanager get-secret-value --region '${region}' --secret-id '${token_secret_arn}' \
+  --query SecretString --output text > /run/agent-hub-mail-token
+chown 1000:1000 /run/agent-hub-mail-token
+docker image inspect '${image}' >/dev/null 2>&1 || docker pull -q '${image}'
+docker rm -f agent-hub-mail >/dev/null 2>&1 || true
+# On the host's network, because the machine's role is one hop away and no further.
+exec docker run --rm --name agent-hub-mail \
+  --network host --user 1000:1000 --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges --memory 512m \
+  -v /var/lib/agent-hub-mail/data:/data \
+  -v /run/agent-hub-mail-token:/run/relay-token:ro \
+  --env-file /etc/agent-hub-mail/env \
+  --log-opt max-size=10m --log-opt max-file=3 \
+  '${image}'
+RUN
+chmod 0755 /usr/local/sbin/agent-hub-mail-run
+
+cat > /etc/systemd/system/agent-hub-mail.service <<'UNIT'
+[Unit]
+Description=Agent Hub mail relay
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/agent-hub-mail
+AssertPathIsMountPoint=/var/lib/agent-hub-mail
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/sbin/agent-hub-mail-run
+ExecStop=/usr/bin/docker stop -t 30 agent-hub-mail
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now docker
+systemctl enable --now agent-hub-mail.service

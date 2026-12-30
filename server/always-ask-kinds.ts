@@ -100,6 +100,7 @@ export const OUTSIDE_MESSAGE = 'outside_message';
 export const PURCHASE = 'purchase';
 export const DEPLOYED_DATA_DELETION = 'deployed_data_deletion';
 export const RAISE_SPEND_CAP = 'raise_spend_cap';
+export const APP_ANNOUNCEMENT = 'app_announcement';
 
 registerAlwaysAskKind(PRODUCTION_DEPLOY, {
   label: 'Production deploy',
@@ -146,4 +147,11 @@ registerAlwaysAskKind(RAISE_SPEND_CAP, {
   description: "Raising or removing one of the project's spend caps.",
   verb: 'raise a spend cap of',
   default: true,
+});
+registerAlwaysAskKind(APP_ANNOUNCEMENT, {
+  label: 'Announcement to the users of the app',
+  description: 'Mailing everyone who agreed to get news from the app.',
+  verb: 'send the announcement',
+  default: true,
+  actionWords: ['announcement', 'newsletter'],
 });

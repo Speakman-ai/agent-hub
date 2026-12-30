@@ -43,6 +43,8 @@
  *   - five of the ones above with a production app, one in each state, four of them
  *     with a custom domain, and one whose agent asked for a domain, which waits for
  *     the Owner (`production-environment.ts`);
+ *   - three of the ones above with email: an announcement that waits and test mail, the
+ *     daily limit reached, announcements stopped (`production-email.ts`);
  *   - four of the ones above with a production database: ready, full with a failed
  *     restore test, being created and failed (`production-database.ts`);
  *   - one with a request left waiting while the Hub had another organization
@@ -66,6 +68,7 @@ import {
 } from './always-ask.js';
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
+import { seedProductionEmail } from './production-email.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
@@ -780,6 +783,7 @@ export async function seedSelfRunningProjects(opts: {
     seedProductionEnvironment(id);
     seedProductionDatabase(id);
     seedProductionDomain(id);
+    seedProductionEmail(id, name);
     if (id === ASKS_FOR_DOMAIN.projectId && project.autonomy?.enabled) {
       const domainUrl = `${base}/production/domain`;
       const { request } = await send<{ request: unknown }>('GET', domainUrl);

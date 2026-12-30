@@ -200,6 +200,8 @@ locals {
     local.production_database_hub_env,
     # Their public entrance; empty unless enable_production_edge.
     local.production_edge_hub_env,
+    # Their email; empty unless enable_production_mail.
+    local.production_mail_hub_env,
     # Self log-shipping (server/log-shipper.ts). Empty unless agent_hub_ahlog_token is set.
     local.agent_hub_ahlog_env_docker,
   ))
@@ -309,6 +311,10 @@ locals {
     "AGENT_HUB_PRODUCTION_EDGE_VISITOR_RPS",
     "AGENT_HUB_PRODUCTION_EDGE_MAX_BODY_MB",
     "AGENT_HUB_PRODUCTION_EDGE_LOG_GROUP",
+    "AGENT_HUB_PRODUCTION_MAIL_URL",
+    "AGENT_HUB_PRODUCTION_MAIL_UNSUBSCRIBE",
+    "AGENT_HUB_PRODUCTION_MAIL_DAILY_LIMIT",
+    "AGENT_HUB_PRODUCTION_MAIL_ANNOUNCEMENT_LIMIT",
     "AHLOG_ENDPOINT",
     "AHLOG_SERVICE",
     "AHLOG_ENVIRONMENT",

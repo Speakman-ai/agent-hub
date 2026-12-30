@@ -52,8 +52,15 @@ export interface RunnerPrEnvironmentRuntimeDeps {
   runner: EnvironmentRunner;
   /** The `preview:` block at exactly `headSha`; null when it has none. */
   readPreviewConfig: (project: Project, headSha: string) => Promise<PreviewConfig | null>;
-  /** Decrypted values of `preview.secrets`. Throws when one is missing. */
-  resolveSecrets: (preview: PreviewConfig, projectId: string) => Record<string, string>;
+  /**
+   * Decrypted values of `preview.secrets`, and what the Hub gives the environment
+   * itself. `label` names it, such as `pr-12`. Throws when a secret is missing.
+   */
+  resolveSecrets: (
+    preview: PreviewConfig,
+    project: Project,
+    label: string,
+  ) => Record<string, string>;
   /** Org that owns the environment (tenant of the runner queue job). */
   orgId: () => string;
   pollMs?: number;
@@ -286,7 +293,7 @@ export function createRunnerPrEnvironmentRuntime(
       }
       let secrets: Record<string, string>;
       try {
-        secrets = deps.resolveSecrets(preview, project.id);
+        secrets = deps.resolveSecrets(preview, project, `pr-${env.prNumber}`);
       } catch (err) {
         reporter.failed(message(err));
         return;

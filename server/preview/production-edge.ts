@@ -29,6 +29,7 @@ import {
 } from './production-domains-store.js';
 import { buildEdgeConfig, edgeConfigVersion, type EdgeApp } from './production-edge-config.js';
 import { edgeSetup, publicEdge } from './production-edge-settings.js';
+import { unsubscribeUpstream } from './production-email-settings.js';
 import { clearPoolNotice, raisePoolNotice } from './production-host-pool.js';
 
 const SECOND = 1000;
@@ -84,6 +85,7 @@ export function currentEdgeConfig(): EdgeConfig | null {
       limits,
       hubSecrets: hubSecrets(),
       apps: edgeApps(),
+      unsubscribe: unsubscribeUpstream(),
     }),
   );
   return { version: edgeConfigVersion(body), body };

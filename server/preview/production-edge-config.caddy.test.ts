@@ -82,6 +82,7 @@ describe.skipIf(!CADDY)('the edge configuration in a real Caddy', () => {
         limits: { appPerSecond: 50, visitorPerSecond: 3, maxBodyMb: 1 },
         hubSecrets: { salt: 'salt', fingerprints: hubSecretFingerprints('salt', [OPERATOR_KEY]) },
         apps,
+        unsubscribe: at(1),
       }),
     );
     const c = JSON.parse(text);
@@ -265,6 +266,24 @@ describe.skipIf(!CADDY)('the edge configuration in a real Caddy', () => {
     const plain = await ask('shop.apps.test', { path: '/x', plain: true });
     expect([plain.status, plain.headers.location]).toEqual([307, 'https://shop.apps.test/x']);
     await expect(ask('unknown.test', { plain: true })).rejects.toThrow();
+  });
+
+  it('passes unsubscribe links to the relay on every address, without a redirect or a log line', async () => {
+    out = '';
+    const link = '/_mail/unsubscribe/abcdefghijklmnopqrstuvwxyz';
+    const body = Buffer.from('List-Unsubscribe=One-Click');
+    for (const host of ['named.apps.test', 'example.test', 'www.example.test', 'down.apps.test']) {
+      const res = await ask(host, { path: link, body, headers: { Cookie: 'a=1' } });
+      expect(res.status, host).toBe(200);
+      const got = JSON.parse(res.body);
+      expect(got).toMatchObject({ name: 'two', url: link });
+      expect(got.headers).toMatchObject({ 'content-length': String(body.length) });
+      expect(got.headers).not.toHaveProperty('cookie');
+    }
+    // Everything else of the app stays with the app.
+    expect((await ask('named.apps.test', { path: '/_mail/other' })).status).toBe(307);
+    await expect.poll(() => out).toContain('/_mail/other');
+    expect(out).not.toContain('unsubscribe');
   });
 
   it('answers for an app that is down, and for one that does not exist', async () => {

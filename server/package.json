@@ -72,6 +72,8 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@aws-sdk/client-sesv2": "^3.1200.0",
+    "@aws-sdk/client-sqs": "^3.1200.0",
     "@smithy/types": "^4.16.1",
     "@types/archiver": "^7.0.0",
     "@types/better-sqlite3": "^7.6.13",

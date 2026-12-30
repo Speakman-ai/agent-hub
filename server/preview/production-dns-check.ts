@@ -128,6 +128,24 @@ export function checkAddress(
 
 const squash = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
+const isDmarc = (value: string): boolean => /^v=DMARC1\s*(;|$)/i.test(value.trim());
+
+/**
+ * A policy the domain has already is as good, also one of the domain it belongs to. A
+ * second record beside it would make both invalid.
+ */
+async function checkDmarc(dns: DnsLookup, r: DomainRecord, found: string[]): Promise<DnsVerdict> {
+  if (found.length > 1)
+    return wrong(`There are ${found.length} DMARC records for ${r.name}. Keep one.`);
+  if (found.length === 1) return right;
+  const above = `_dmarc.${registeredDomain(r.name.replace(/^_dmarc\./, ''))}`;
+  const policies =
+    above === r.name
+      ? []
+      : (await records(dns.resolveTxt(above))).filter((p) => isDmarc(p.join('')));
+  return policies.length === 1 ? right : wrong(`There is no DMARC record for ${r.name} yet.`);
+}
+
 /** Whether a record another module asked for is there. Others beside it are fine. */
 export function checkRecord(dns: DnsLookup, r: DomainRecord): Promise<DnsVerdict> {
   return judged(async () => {
@@ -147,6 +165,7 @@ export function checkRecord(dns: DnsLookup, r: DomainRecord): Promise<DnsVerdict
           );
       }
     })();
+    if (r.type === 'TXT' && isDmarc(r.value)) return checkDmarc(dns, r, found.filter(isDmarc));
     const want = r.type === 'TXT' ? squash(r.value) : clean(squash(r.value));
     const there = found.some(
       (f) => squash(f) === want || (r.type === 'AAAA' && sameAddress(f, r.value)),

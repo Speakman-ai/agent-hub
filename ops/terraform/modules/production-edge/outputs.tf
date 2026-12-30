@@ -13,3 +13,7 @@ output "security_group_id" {
 output "log_group" {
   value = aws_cloudwatch_log_group.requests.name
 }
+
+output "network_acl_id" {
+  value = aws_network_acl.edge.id
+}

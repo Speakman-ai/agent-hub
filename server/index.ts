@@ -351,6 +351,9 @@ import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-he
 import createProductionEnvironmentRoutes from './routes/production-environment.js';
 import createProductionDomainRoutes from './routes/production-domain.js';
 import createProductionEdgeRoutes from './routes/production-edge.js';
+import createProductionMailRelayRoutes from './routes/production-mail-relay.js';
+import createMailSinkRoutes from './routes/mail-sink.js';
+import createProductionEmailRoutes from './routes/production-email.js';
 import createRunningEnvironmentsRoutes from './routes/running-environments.js';
 import createFinalizeQaSetupRoutes from './routes/finalize-qa-setup.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
@@ -761,6 +764,9 @@ import {
 } from './preview/production-environment.js';
 import { checkDueDomains, initDomainChangeApproval } from './preview/production-domains.js';
 import { syncAddresses, watchEdge } from './preview/production-edge.js';
+import { initAnnouncementApproval } from './preview/production-email.js';
+import { mailSetup } from './preview/production-email-settings.js';
+import { createProductionEmailWatch, deleteOldMail } from './preview/production-email-watch.js';
 import {
   PRODUCTION_SUPERVISE_MS,
   createProductionSupervisor,
@@ -2022,6 +2028,12 @@ const inProductionOrg: Pick<
 const productionApps = createProductionSupervisor(inProductionOrg);
 
 app.use(createProductionEdgeRoutes());
+app.use(
+  createProductionMailRelayRoutes({
+    projectIn: (orgId, id) => findProjectIn(orgDataDir(orgId), id),
+  }),
+);
+app.use(createMailSinkRoutes());
 
 // Remote runner-fleet control plane (pull-based agents). Mounted BEFORE
 // authMiddleware: fleet agents have no Hub session — these routes self-auth via
@@ -2454,6 +2466,7 @@ initAlwaysAskAgent({
     postSessionSystemNote({ stmts: stmts!, broadcast }, sessionId, text),
 });
 initDomainChangeApproval();
+initAnnouncementApproval();
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
     broadcast,
@@ -3118,6 +3131,8 @@ const productionDatabases = createProductionDatabaseSupervisor({
     listProductionInstances(projectId, orgId).map((i) => i.id),
 });
 
+const productionEmail = createProductionEmailWatch(inProductionOrg);
+
 const spendLimitNotices = createSpendLimitNotices({
   projects: getProjects,
   projectViewers: (id) => listProjectViewerUserIds(id, findProject),
@@ -3561,6 +3576,7 @@ app.use(createProjectAutonomyRoutes(routeDeps));
 app.use(createRunningEnvironmentsRoutes(routeDeps));
 app.use(createProductionEnvironmentRoutes(routeDeps));
 app.use(createProductionDomainRoutes(routeDeps));
+app.use(createProductionEmailRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
 app.use(createInfraRoutes(routeDeps));
@@ -5217,6 +5233,17 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         () => void productionDatabases.tick(),
         { name: 'production-databases' },
       );
+      // Also without the relay: test environments have their mail kept either way.
+      runHubJob('mail-retention', () => deleteOldMail());
+      scheduleHubJob('mail-retention', '23 * * * *', () => deleteOldMail(), {
+        name: 'mail-retention',
+      });
+      // Set by Terraform before the Hub starts. The relay is not watched without it.
+      if (mailSetup().state !== 'off') {
+        scheduleHubJob('production-email', '* * * * *', () => void productionEmail.tick(), {
+          name: 'production-email',
+        });
+      }
       runHubJob('production-databases', () =>
         onProductionDatabaseChange(() => void productionDatabases.tick()),
       );

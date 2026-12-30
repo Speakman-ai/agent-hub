@@ -36,7 +36,7 @@ export { FEATURE_MAP_RELATIVE_PATH };
 export type { FeatureEntry, FeatureMapError };
 
 /** Cap on file size; a feature map is prose, not data. */
-export const FEATURE_MAP_MAX_BYTES = 256 * 1024;
+export const FEATURE_MAP_MAX_BYTES = 512 * 1024;
 
 const FEATURE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 

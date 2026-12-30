@@ -55,6 +55,11 @@ It runs in the image of the commit, signed in as the app, before visitors reach 
 commit. When it fails the deploy stops, so write migrations the running version can
 live with. `docs/deployment/production-database.md` has the rest.
 
+An app that sends mail gets `MAIL_API_URL` and `MAIL_API_TOKEN` the same way, in
+production and in pull request and QA environments, whose mail is kept in the Hub
+and never sent. Pass them on in the compose file and leave them out of `secrets`.
+`docs/deployment/production-mail.md` has the requests.
+
 See the `deploy-setup` skill for the full environment and step reference
 (`approval`, `runs-on`, `timeout_minutes`, `origin`, `readiness`,
 `github_workflow` steps).

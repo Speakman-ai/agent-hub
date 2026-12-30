@@ -24,6 +24,7 @@ import { deleteAllPreviewSecretsForProject } from './preview/preview-secrets-sto
 import { deleteProjectHealthChecks } from './deploy/deploy-health-store.js';
 import { deleteAllEnvironmentSecretsForProject } from './deploy/deployment-env-secrets-store.js';
 import { removeProductionEnvironment } from './preview/production-environment.js';
+import { removeProductionEmail } from './preview/production-email.js';
 import { removeProductionDatabase } from './preview/production-database.js';
 import { deleteProjectSkillsDir } from './project-skill-paths.js';
 import { deleteProjectBrandingDir } from './project-branding.js';
@@ -109,6 +110,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   if (project.autonomy) removeProductionEnvironment(project.id);
   // No other project can have one. A last backup is made first and kept for a while.
   if (project.autonomy) removeProductionDatabase(project.id);
+  if (project.autonomy) removeProductionEmail(project.id);
   // A reused project id must not treat a bundle as already imported.
   deleteProjectTransferImports(getDb(), project.id);
   deleteProjectSpend(getDb(), project.id);

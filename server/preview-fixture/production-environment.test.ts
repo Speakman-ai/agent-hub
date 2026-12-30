@@ -8,6 +8,7 @@ import { readProductionEnvironment } from '../preview/production-environment.js'
 import { PRODUCTION_STATES } from '../../shared/utils/productionEnvironment.js';
 import { readProductionDomain } from '../preview/production-domains.js';
 import { PRODUCTION_DOMAIN_STATES, domainHasEnded } from '../../shared/utils/productionDomain.js';
+import { readProductionEmail } from '../preview/production-email.js';
 import type { Project } from '../types.js';
 import {
   DOMAIN_SEEDS,
@@ -15,6 +16,7 @@ import {
   seedProductionDomain,
   seedProductionEnvironment,
 } from './production-environment.js';
+import { EMAIL_SEEDS, seedProductionEmail } from './production-email.js';
 
 let dir: string;
 beforeEach(() => {
@@ -58,4 +60,26 @@ it('shows web addresses, and domains in the states a person can meet', () => {
     redirectsTo: 'https://example.com',
   });
   expect(read()).toEqual(first);
+});
+
+it('shows email with an announcement that waits, at the daily limit and stopped', () => {
+  vi.stubEnv('AGENT_HUB_PREVIEW_FIXTURE', '1');
+  const read = (id: string) => {
+    seedProductionDomain(id);
+    seedProductionEmail(id, id);
+    return readProductionEmail({ id, name: id, autonomy: {} } as Project, { canManage: true });
+  };
+  const [ready, full, stopped] = Object.keys(EMAIL_SEEDS).map(read);
+  expect(ready).toMatchObject({
+    ...{ state: 'ready', address: 'self-running-paused@example-apps.com' },
+    domain: { hostname: 'example.com', ready: true },
+    announcements: [{ state: 'waiting', recipients: 31 }],
+    testMail: [{ environment: 'pr-12' }],
+  });
+  expect(ready!.domain!.records).toHaveLength(6);
+  expect(full!.today!.sent).toBe(full!.today!.limit);
+  expect(full!.domain).toMatchObject({ ready: false, detail: expect.stringMatching(/^Missing: /) });
+  expect(stopped).toMatchObject({ state: 'stopped', rates: { complaints: 2, sent: 3 } });
+  expect(Object.keys(EMAIL_SEEDS).map(read)).toEqual([ready, full, stopped]);
+  expect(read('self-running-supervised')).toMatchObject({ state: 'no_app', today: null });
 });

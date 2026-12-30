@@ -80,6 +80,12 @@ import {
   releaseMigration,
   reserveMigration,
 } from './production-database-store.js';
+import {
+  ensureMailSender,
+  mailSecretsToMask,
+  withMailCredentials,
+  withMailPlaceholders,
+} from './production-email.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './production-environment-event.js';
 import { PRODUCTION_ENVIRONMENT, removeProductionEnvironment } from './production-environment.js';
 import {
@@ -255,9 +261,9 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   const scale = deps.scale ?? (() => void reconcileFleetCapacity());
   const secretsOf =
     deps.secrets ?? ((id) => loadEnvironmentSecretsForDeploy(id, PRODUCTION_ENVIRONMENT));
-  /** What a build gets. The CI fleet runs code agents wrote, so no database address. */
+  /** What a build gets. The CI fleet runs code agents wrote, so no database and no mail. */
   const buildVariables = (i: ProductionInstance): Record<string, string> =>
-    withBuildPlaceholder(i.orgId, i.projectId, secretsOf(i.projectId).env);
+    withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, secretsOf(i.projectId).env));
   const prepareBuild =
     deps.prepareBuild ??
     (async (project, instance) => {
@@ -281,6 +287,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       const redact = createSecretRedactor([
         ...secretsOf(i.projectId).redactValues,
         ...databaseSecretsToMask(i.orgId, i.projectId),
+        ...mailSecretsToMask(i),
       ]);
       return keptLogs(text.split('\n').map(redact).join('\n'));
     } catch (err) {
@@ -342,6 +349,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     const project = deps.findProject(i.projectId);
     if (!project) return;
     const buildAttempts = i.buildAttempts + 1;
+    ensureMailSender(project, i.orgId, now());
     // Before the build, which has to know that there is one. It is made meanwhile.
     const database = ensureProductionDatabase({ project, orgId: i.orgId, now: now() });
     // Built without one, the app would fall back to a database of its compose file, whose
@@ -803,7 +811,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         });
         const archiveUrl = await store.downloadUrl(imageKey);
         const productionStart = {
-          ...{ instanceId: i.id, plan, archiveUrl },
+          ...{ instanceId: i.id, plan: withMailCredentials(i, plan), archiveUrl },
           ...(i.edgePort ? { edgePort: i.edgePort } : {}),
         };
         return { ...spec, productionStart };

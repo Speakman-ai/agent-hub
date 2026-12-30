@@ -16,6 +16,7 @@ import {
   HUB_CREDENTIAL_SHAPES,
   HUB_HEADER_PREFIXES,
 } from '../hub-credentials.js';
+import { UNSUBSCRIBE_PATH } from '../mail-relay/mail-rules.js';
 
 export interface EdgeLimits {
   /** Requests per second to one app, all visitors together. */
@@ -51,6 +52,8 @@ export interface EdgeConfigInput {
   /** The Hub's secrets that have no shape, as `hubSecretFingerprints` gives them. */
   hubSecrets: { salt: string; fingerprints: readonly string[] };
   apps: readonly EdgeApp[];
+  /** Where unsubscribe links of the apps' announcements are answered. Left out without email. */
+  unsubscribe?: { host: string; port: number } | null;
 }
 
 /** Ports of apps on their hosts, which the network opens to the edge alone. */
@@ -197,6 +200,37 @@ function appRoutes(input: EdgeConfigInput, app: EdgeApp): Json[] {
   ];
 }
 
+/**
+ * The unsubscribe links in announcements of the apps, on every address an app has. They
+ * go to the mail relay and never to the app, which could ignore them or be down. Before
+ * the routes of the apps, because such a request may not be redirected. The link says
+ * who unsubscribes, so it is not logged.
+ */
+function unsubscribeRoutes({ appsBase, apps, unsubscribe }: EdgeConfigInput): Json[] {
+  if (!unsubscribe || !apps.length) return [];
+  const hosts = apps.flatMap((a) => [
+    `${a.label}.${appsBase}`,
+    ...a.domains.map((d) => d.hostname),
+  ]);
+  const limit = { key: '{http.request.remote.host}', window: '10s', max_events: 50 };
+  return [
+    {
+      match: [{ host: hosts.sort(), path: [`${UNSUBSCRIBE_PATH}*`] }],
+      handle: [
+        UNLOGGED,
+        { handler: 'rate_limit', rate_limits: { unsubscribe: limit } },
+        { handler: 'request_body', max_size: 16 * 1024 },
+        {
+          handler: 'headers',
+          request: { delete: [...DROPPED_HEADERS, 'Cookie', 'Authorization'] },
+        },
+        proxy(unsubscribe),
+      ],
+      terminal: true,
+    },
+  ];
+}
+
 const byText = <T>(list: readonly T[], key: (item: T) => string): T[] =>
   [...list].sort((a, b) => (key(a) < key(b) ? -1 : 1));
 
@@ -318,7 +352,11 @@ export function buildEdgeConfig(input: EdgeConfigInput): Json {
             automatic_https: { disable: true },
             tls_connection_policies: [{}],
             logs: {},
-            routes: [...apps.flatMap((app) => appRoutes(input, app)), nothingHere],
+            routes: [
+              ...unsubscribeRoutes(input),
+              ...apps.flatMap((app) => appRoutes(input, app)),
+              nothingHere,
+            ],
             errors: {
               routes: [
                 failed(429, 'Too many requests', 'Please wait a moment and try again.'),

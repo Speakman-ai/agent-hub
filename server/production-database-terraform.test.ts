@@ -77,7 +77,7 @@ describe('the database service in Terraform', () => {
       /production_database_destinations = var\.enable_production_database \? \[\s+for cidr in var\.production_database_subnet_cidr_blocks/,
     );
     expect(read('ops/terraform/production-pool.tf')).toMatch(
-      /allowed_private_destinations = local\.production_database_destinations/,
+      /allowed_private_destinations = concat\(\s+local\.production_database_destinations,/,
     );
   });
 

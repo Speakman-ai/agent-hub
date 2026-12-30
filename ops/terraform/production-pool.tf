@@ -86,8 +86,12 @@ module "production_pool" {
   hub_port         = var.agent_hub_target_port
   token_secret_arn = aws_secretsmanager_secret.production_pool_token[0].arn
 
-  # Empty without a database service (production-database.tf).
-  allowed_private_destinations = local.production_database_destinations
+  # Empty without a database service (production-database.tf) and a mail relay
+  # (production-mail.tf).
+  allowed_private_destinations = concat(
+    local.production_database_destinations,
+    local.production_mail_destinations,
+  )
 
   # The Hub finds the cost of the hosts in the AWS bill by this tag, once it is
   # activated as a cost allocation tag (docs/deployment/production-costs.md).

@@ -5,6 +5,7 @@ import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/project
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '@shared/utils/productionEnvironment';
 import type { ProductionDomainResponse } from '@shared/utils/productionDomain';
+import type { ProductionEmailResponse } from '@shared/utils/productionEmail';
 import type {
   RunningEnvironmentKind,
   RunningEnvironmentsWire,
@@ -1021,6 +1022,21 @@ export const api = {
     ),
   checkProductionDomain: (projectId: string): Promise<ProductionDomainResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/domain/check`, {
+      method: 'POST',
+    }),
+  getProductionEmail: (projectId: string): Promise<ProductionEmailResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/email`),
+  answerAnnouncement: (
+    projectId: string,
+    announcementId: string,
+    allow: boolean,
+  ): Promise<ProductionEmailResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/production/email/announcements/${encodeURIComponent(announcementId)}/answer`,
+      { method: 'POST', body: JSON.stringify({ allow }) },
+    ),
+  resumeAnnouncements: (projectId: string): Promise<ProductionEmailResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/email/announcements/resume`, {
       method: 'POST',
     }),
   startProductionApp: (

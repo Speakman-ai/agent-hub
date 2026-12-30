@@ -826,6 +826,7 @@ describe('editing the list', () => {
       'purchase',
       'deployed_data_deletion',
       'raise_spend_cap',
+      'app_announcement',
     ]);
     expect(body.alwaysAsk.every((k: { asks: boolean; label: string }) => k.asks && k.label)).toBe(
       true,

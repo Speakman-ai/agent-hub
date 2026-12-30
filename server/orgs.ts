@@ -30,6 +30,7 @@ import { ENVIRONMENT_CLEANUP_SCHEMA } from './preview/environment-cleanup-schema
 import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
 import { PRODUCTION_DOMAINS_SCHEMA } from './preview/production-domains-schema.js';
 import { PRODUCTION_ENVIRONMENT_SCHEMA } from './preview/production-environment-schema.js';
+import { PRODUCTION_EMAIL_SCHEMA } from './preview/production-email-schema.js';
 import { PRODUCTION_DATABASE_SCHEMA } from './preview/production-database-schema.js';
 import { PRODUCTION_POOL_SCHEMA } from './preview/production-pool-schema.js';
 import {
@@ -372,6 +373,7 @@ export function initOrgsDb(): void {
   orgsDb.exec(PRODUCTION_ENVIRONMENT_SCHEMA);
   orgsDb.exec(PRODUCTION_DATABASE_SCHEMA);
   orgsDb.exec(PRODUCTION_DOMAINS_SCHEMA);
+  orgsDb.exec(PRODUCTION_EMAIL_SCHEMA);
   // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
   for (const [column, type] of [
     ['edge_host', 'TEXT'],

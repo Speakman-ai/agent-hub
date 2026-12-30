@@ -72,7 +72,7 @@ Disk limits need Docker's `overlay2` driver on XFS mounted with `pquota`, so `/v
 
 What stays open: a person with root on one machine holds the pool's token and could register as another machine of the pool. That gives access to other production apps, not to the Hub or CI.
 
-DNS from apps goes to public resolvers, because the VPC's resolver is a private address. AWS databases still resolve. To let apps reach one, add its range (at most a /24) and port to `allowed_private_destinations` of the module; that opens the firewall and the network ACL for it together.
+DNS from apps goes to public resolvers, because the VPC's resolver is a private address. AWS databases still resolve. Apps reach two services in the VPC this way, each at its own address and port only: their [database](production-database.md) and the [mail relay](production-mail.md). To let apps reach one, add its range (at most a /24) and port to `allowed_private_destinations` of the module; that opens the firewall and the network ACL for it together.
 
 ## Checking a machine
 

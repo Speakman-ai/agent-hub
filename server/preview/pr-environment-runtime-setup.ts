@@ -15,6 +15,7 @@ import { resolveBundleStore, resolveRunnerBackendKind } from '../finalize/runner
 import { saveEnvironmentBoot } from '../finalize/environment-boot-metrics.js';
 import { createEnvironmentLayerCacheStore } from '../finalize/environment-layer-cache-store.js';
 import { getActiveOrgId } from '../orgs.js';
+import { withTestMail } from './mail-sink.js';
 import { setPrEnvironmentRuntime } from './pr-environments.js';
 import {
   createLocalEnvironmentRunner,
@@ -71,7 +72,8 @@ export function registerPrEnvironmentRuntime(): RunnerPrEnvironmentRuntime | nul
   const runtime = createRunnerPrEnvironmentRuntime({
     runner,
     readPreviewConfig: (project, headSha) => readPreviewConfigAtSha(project, headSha),
-    resolveSecrets: (preview, projectId) => resolvePreviewSecretEnv(preview, projectId),
+    resolveSecrets: (preview, project, label) =>
+      withTestMail(project, label, resolvePreviewSecretEnv(preview, project.id)),
     orgId: () => {
       try {
         return getActiveOrgId();

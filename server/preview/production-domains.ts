@@ -434,6 +434,12 @@ export async function checkDomain(id: string, deps = realDeps(), now = Date.now)
         if (v.verdict.certain) patchName(id, v.hostname, v.verdict);
       }
       moveOn(d, own, noCertificate, now());
+      const after = getDomain(id)!;
+      // Someone may be at their DNS provider for the records of a domain that is live.
+      if (after.state === 'live' && others.some((o) => !o.verdict.ok)) {
+        const soon = now() + 10 * MINUTE;
+        patchDomain(id, { nextCheckAt: Math.min(after.nextCheckAt, soon) });
+      }
     })();
     changed();
   } finally {

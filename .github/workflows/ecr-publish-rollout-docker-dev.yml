@@ -355,6 +355,35 @@ jobs:
           platforms: linux/amd64
           tags: ${{ steps.edge_repo.outputs.uri }}
 
+      # As the edge: its repo exists only where email is turned on
+      # (ops/terraform/production-mail.tf), and an unchanged relay keeps its tag.
+      - name: Check mail relay ECR repo
+        id: mail_relay_repo
+        env:
+          REGISTRY: ${{ vars.ECR_REGISTRY || 'public.ecr.aws/h9t4v7h0' }}
+        run: |
+          tag="$(git rev-parse HEAD:server/mail-relay HEAD:ops/mail-relay HEAD:server/package-lock.json |
+            sha256sum | cut -c1-12)"
+          echo "uri=${REGISTRY}/agent-hub-mail-relay:${tag}" >> "$GITHUB_OUTPUT"
+          publish=false
+          if aws ecr-public describe-repositories --region "$AWS_REGION" \
+              --repository-names agent-hub-mail-relay >/dev/null 2>&1 &&
+            ! aws ecr-public describe-images --region "$AWS_REGION" \
+              --repository-name agent-hub-mail-relay --image-ids "imageTag=${tag}" >/dev/null 2>&1; then
+            publish=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+      - name: Build + push mail relay image
+        if: steps.mail_relay_repo.outputs.publish == 'true'
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ops/mail-relay/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.mail_relay_repo.outputs.uri }}
+
       # Runs after every primary push so a mirror problem never costs the
       # primary images. A failure here fails the job, which holds the rollout:
       # the point of dual publish is that both registries hold the same tags.

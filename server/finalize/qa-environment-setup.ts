@@ -15,6 +15,7 @@ import {
   type ManagedEnvironmentRunner,
 } from '../preview/pr-environment-runner.js';
 import { previewToComposeSpec } from '../preview/pr-environment-runner-runtime.js';
+import { withTestMail } from '../preview/mail-sink.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { saveEnvironmentBoot } from './environment-boot-metrics.js';
 import { createEnvironmentLayerCacheStore } from './environment-layer-cache-store.js';
@@ -49,7 +50,12 @@ export const resolvePreviewQaPlan = async (
         captureContainerLogs: true,
         verifyTeardown: true,
       },
-      env: withDbHandle(org, () => resolvePreviewSecretEnv(preview, project.id)),
+      env: withTestMail(
+        project,
+        `qa-${sha}`,
+        withDbHandle(org, () => resolvePreviewSecretEnv(preview, project.id)),
+        () => orgIdOfHandle(org),
+      ),
     };
   } catch (err) {
     // Invalid YAML and unknown secret names; anything else is not the project's doing.
@@ -124,7 +130,11 @@ function serviceOf(org: DbHandle, orgId: string): QaEnvironmentService {
         resolvers: {
           preview: (req) => resolvePreviewQaPlan(org, req),
           // Reads its secrets before it first awaits.
-          dev_server: (req) => withDbHandle(org, () => resolveDevServerQaPlan(req)),
+          dev_server: async (req) => {
+            const plan = await withDbHandle(org, () => resolveDevServerQaPlan(req));
+            const label = `qa-${req.headSha.slice(0, 12)}`;
+            return { ...plan, env: withTestMail(req.project, label, plan.env, () => orgId) };
+          },
         },
         orgId,
         slots,

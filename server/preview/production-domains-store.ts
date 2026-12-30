@@ -73,7 +73,21 @@ const LABEL = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 const RESERVED = new Set([
   ...['www', 'api', 'app', 'apps', 'admin', 'hub', 'edge', 'status', 'preview', 'login', 'auth'],
   ...['account', 'accounts', 'billing', 'support', 'help', 'security', 'abuse', 'postmaster'],
-  ...['mail', 'email', 'smtp', 'imap', 'pop', 'mx', 'ns', 'ns1', 'ns2', 'dns', 'ftp', 'cdn'],
+  ...[
+    'mail',
+    'bounces',
+    'email',
+    'smtp',
+    'imap',
+    'pop',
+    'mx',
+    'ns',
+    'ns1',
+    'ns2',
+    'dns',
+    'ftp',
+    'cdn',
+  ],
   ...['static', 'assets', 'localhost', 'wpad', 'autoconfig', 'autodiscover', 'isatap'],
 ]);
 
