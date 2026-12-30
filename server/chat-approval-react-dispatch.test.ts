@@ -24,6 +24,8 @@ import {
   answerApprovalRequest,
   type ApprovalDecision,
 } from './approval-requests.js';
+import { setHubApprovalClient } from './desktop-runner/desktop-approvals.js';
+import { setDesktopRunnerSystemPrompt } from './desktop-runner/turn-context.js';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
 
@@ -51,6 +53,7 @@ afterAll(() => {
 
 afterEach(() => {
   __resetApprovalWaitersForTests();
+  setHubApprovalClient(null);
 });
 
 interface Captured {
@@ -139,12 +142,10 @@ async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
   }
 }
 
-/**
- * Run one turn whose CLI asks for approval then renders a design, answer the
- * approval with `answer`, and return what happened.
- */
-async function runTurn(answer: (approvalId: string) => void) {
+/** Start one turn whose CLI asks for approval then renders a design. */
+async function startTurn(prepare: (sessionId: string) => void = () => {}) {
   const sessionId = `${testPrefix}-session-${randomUUID().slice(0, 8)}`;
+  prepare(sessionId);
   getStmts().createSession.run(sessionId, agentId, 'Approval', 'claude-code', 'auto', 1, 0, 1);
   const html = '<h1>Guarded side effect</h1>';
   const reactBlock = `<agenthub:react>${JSON.stringify({
@@ -166,6 +167,22 @@ async function runTurn(answer: (approvalId: string) => void) {
 
   await handleChat(null, { type: 'chat', agentId, sessionId, content: 'Publish the post.' });
 
+  const hostSteps = () =>
+    captured.broadcasts.filter(
+      (m) => m.type === 'react_loop_step' && (m as { phase?: unknown }).phase === 'host_action',
+    );
+  const finished = async () => {
+    await waitFor(() => hostSteps().some((m) => (m as { tool?: unknown }).tool === 'approval'));
+    await waitFor(() => activeProcesses.size === 0);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return { captured, html, hostSteps: hostSteps() };
+  };
+  return { sessionId, captured, finished };
+}
+
+/** Run that turn, answer the approval with `answer`, and return what happened. */
+async function runTurn(answer: (approvalId: string) => void) {
+  const { captured, finished } = await startTurn();
   await waitFor(() => captured.broadcasts.some((m) => m.type === APPROVAL_REQUESTED_EVENT));
   const requested = captured.broadcasts.find((m) => m.type === APPROVAL_REQUESTED_EVENT)!;
   const approvalId = (requested.approval as { id: string }).id;
@@ -173,15 +190,7 @@ async function runTurn(answer: (approvalId: string) => void) {
   expect(captured.renderCalls).toHaveLength(0);
 
   answer(approvalId);
-
-  const hostSteps = () =>
-    captured.broadcasts.filter(
-      (m) => m.type === 'react_loop_step' && (m as { phase?: unknown }).phase === 'host_action',
-    );
-  await waitFor(() => hostSteps().some((m) => (m as { tool?: unknown }).tool === 'approval'));
-  await waitFor(() => activeProcesses.size === 0);
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  return { captured, html, hostSteps: hostSteps() };
+  return finished();
 }
 
 function answerWith(decision: ApprovalDecision) {
@@ -210,5 +219,29 @@ describe('chat handler — approval ReAct tool halts the batch', () => {
     const { captured, html } = await runTurn(answerWith('allow_once'));
     expect(captured.renderCalls).toHaveLength(1);
     expect(captured.renderCalls[0]).toContain(html);
+  });
+});
+
+describe('chat handler: approval in a session this computer runs for a Hub', () => {
+  it.each([
+    { hostDetail: 'allow_once', hostExit: 0, allowedByHub: true, rendered: 1 },
+    { hostDetail: 'waiting_for_person', hostExit: 0, allowedByHub: false, rendered: 0 },
+  ])('takes $hostDetail from the Hub', async ({ rendered, ...answer }) => {
+    const request = vi.fn(async () => ({
+      ok: true as const,
+      outcome: { markdown: '## Approval', ...answer },
+    }));
+    setHubApprovalClient({ decidedBy: () => 'hub', projectOf: () => null, request });
+    const { sessionId, finished } = await startTurn((id) =>
+      setDesktopRunnerSystemPrompt(id, 'HUB PROMPT'),
+    );
+    const { captured } = await finished();
+    expect(request).toHaveBeenCalledWith(
+      sessionId,
+      expect.objectContaining({ action: 'publish', domain: 'blog.example.com' }),
+      expect.anything(),
+    );
+    expect(captured.broadcasts.some((m) => m.type === APPROVAL_REQUESTED_EVENT)).toBe(false);
+    expect(captured.renderCalls).toHaveLength(rendered);
   });
 });

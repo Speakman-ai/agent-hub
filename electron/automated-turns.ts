@@ -19,6 +19,7 @@ const SOURCE_LABELS: Record<DesktopTurnSourceKind, string> = {
   'finalize-automation': 'Finalize fix',
   reviewer: 'Review',
   'hub-relay': 'Hub assistant',
+  'approval-answer': 'Approval answer',
 };
 
 /** What started an automated turn, in plain words. */

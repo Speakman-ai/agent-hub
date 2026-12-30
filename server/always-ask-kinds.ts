@@ -75,18 +75,23 @@ export function withAlwaysAsk(autonomy: ProjectAutonomy, list: readonly string[]
   };
 }
 
+/** The first kind an agent's `approval` action is that `asks` accepts, or null. */
+export function kindOfAction(action: string, asks: (id: string) => boolean): string | null {
+  const words = action.split(/[_.-]+/);
+  for (const [id, kind] of kinds) {
+    const named = action === id || words.some((word) => kind.actionWords?.includes(word));
+    if (named && asks(id)) return id;
+  }
+  return null;
+}
+
 /** The kind on this project's list that an agent's `approval` action is, or null. */
 export function askedKindOfAction(
   project: Project | null | undefined,
   action: string,
 ): string | null {
-  if (!project?.autonomy?.enabled) return null;
-  const words = action.split(/[_.-]+/);
-  for (const [id, kind] of kinds) {
-    const named = action === id || words.some((word) => kind.actionWords?.includes(word));
-    if (named && onList(project.autonomy, id)) return id;
-  }
-  return null;
+  const autonomy = project?.autonomy;
+  return autonomy?.enabled ? kindOfAction(action, (id) => onList(autonomy, id)) : null;
 }
 
 export const PRODUCTION_DEPLOY = 'production_deploy';

@@ -76,6 +76,7 @@ import {
   type HubVerifyReplyFrame,
   type HubSiteApprovalReplyFrame,
   type HubSitePolicyReplyFrame,
+  type HubApprovalRequestReplyFrame,
   type HubFlowSecretReplyFrame,
   type HubChromeOpReplyFrame,
   type FlowSecretSourceRequest,
@@ -86,6 +87,7 @@ import {
   RUNNER_FRAME_MAX_CHARS,
   type PtyDataFrame,
   type RunnerToHubFrame,
+  type TurnApprovals,
   type RunnerVerifyRecordFrame,
   type VerifyEvidenceEntry,
   type VerifyFeatureRef,
@@ -123,6 +125,7 @@ import type {
   HubSitePolicyClient,
   HubSitePolicyLookup,
 } from '../devtools/devtools-site-policy.js';
+import type { HubApprovalClient, HubApprovalResult } from './desktop-approvals.js';
 import type { FlowValuesResult, HubFlowSecretClient } from '../devtools/devtools-flows.js';
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { LocalFinalizeGitError } from './local-finalize-git.js';
@@ -663,6 +666,16 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
   // Sessions whose Hub said, on their latest turn, that it answers site
   // policy requests; keyed to that Hub.
   const sitePolicyHubs = new Map<string, string>();
+  // Who decides each session's approval requests, as its Hub said on the
+  // latest turn (null: it did not say), and the Hub project it is for.
+  const approvalDeciders = new Map<
+    string,
+    { hubKey: string; hubUrl: string; projectId: string; decidedBy: TurnApprovals | null }
+  >();
+  const pendingApprovals = new Map<
+    string,
+    { hubKey: string; sessionId: string; settle: (r: HubApprovalResult) => void }
+  >();
   const flowSecretTimeoutMs = deps.flowSecretTimeoutMs ?? 15_000;
   // Values travel in the reply: only the request's own Hub and session settle it.
   const pendingFlowSecret = new Map<
@@ -1944,6 +1957,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     else sitePolicyHubs.delete(sessionId);
     if (frame.flowSecrets) flowSecretHubs.set(sessionId, hubKey);
     else flowSecretHubs.delete(sessionId);
+    approvalDeciders.set(sessionId, {
+      hubKey,
+      hubUrl: hub.hubUrl,
+      projectId: frame.remoteProjectId,
+      decidedBy: frame.approvals ?? null,
+    });
     if (frame.chrome) chromeHubs.set(sessionId, hubKey);
     else chromeHubs.delete(sessionId);
     const existing = deps.getSession(sessionId);
@@ -2309,6 +2328,11 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       if (p.hubKey === key)
         settleSite(requestId, 'the connection to the Hub ended before it answered');
     }
+    for (const p of [...pendingApprovals.values()]) {
+      if (p.hubKey === key) {
+        p.settle({ ok: false, error: 'the connection to the Hub ended', dropped: true });
+      }
+    }
     for (const [requestId, p] of [...pendingChrome]) {
       if (p.hubKey === key) settleChrome(requestId, notConnectedChrome(p.op));
     }
@@ -2462,6 +2486,73 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       });
     },
   };
+
+  const approvals: HubApprovalClient = {
+    decidedBy: (sessionId) => approvalDeciders.get(sessionId)?.decidedBy ?? null,
+    projectOf: (sessionId) => approvalDeciders.get(sessionId) ?? null,
+    request(sessionId, input, opts = {}) {
+      const link = sessionLink(sessionId);
+      const hubKey = approvalDeciders.get(sessionId)?.hubKey;
+      if (!link || hubKeyOf(link) !== hubKey) {
+        return Promise.resolve({ ok: false, error: 'this session is not connected to its Hub' });
+      }
+      const requestId = randomUUID();
+      return new Promise<HubApprovalResult>((resolve) => {
+        const settle = (r: HubApprovalResult) => {
+          if (!pendingApprovals.delete(requestId)) return;
+          clearTimeout(timer);
+          clearInterval(poll);
+          resolve(r);
+        };
+        // The Hub's own 24 hours end first; this only covers one that went quiet.
+        const timer = setTimeout(
+          () => settle({ ok: false, error: 'the Hub did not answer in time' }),
+          siteApprovalTimeoutMs,
+        );
+        const poll = setInterval(() => {
+          if (!opts.isCancelled?.()) return;
+          out(link.hubUrl, { type: 'approval-request-cancel', requestId, sessionId });
+          settle({
+            ok: false,
+            error: 'the turn was stopped while it waited for approval',
+            stopped: true,
+          });
+        }, siteApprovalCancelPollMs);
+        poll.unref?.();
+        pendingApprovals.set(requestId, { hubKey, sessionId, settle });
+        out(link.hubUrl, {
+          type: 'approval-request',
+          requestId,
+          sessionId,
+          action: input.action,
+          target: input.target,
+          details: input.details,
+          ...(input.domain ? { domain: input.domain } : {}),
+        });
+      });
+    },
+  };
+
+  function approvalReply(hub: { hubUrl: string }, frame: HubApprovalRequestReplyFrame) {
+    const p = pendingApprovals.get(frame.requestId);
+    if (!p || p.hubKey !== hubKeyOf(hub) || p.sessionId !== frame.sessionId) return;
+    if (frame.outcome === 'local') {
+      p.settle({ ok: true, outcome: 'local' });
+    } else if (frame.outcome === 'error' || !frame.markdown) {
+      p.settle({ ok: false, error: frame.markdown || 'the Hub gave no answer' });
+    } else {
+      const granted = frame.outcome === 'granted';
+      p.settle({
+        ok: true,
+        outcome: {
+          markdown: frame.markdown,
+          hostExit: granted ? 0 : (frame.hostExit ?? 1),
+          hostDetail: frame.hostDetail || frame.outcome,
+          ...(granted ? { allowedByHub: true } : {}),
+        },
+      });
+    }
+  }
 
   function settleFlowSecret(
     requestId: string,
@@ -3328,6 +3419,9 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
       case 'site-approval-reply':
         sitePolicyReply(hub, frame);
         break;
+      case 'approval-request-reply':
+        approvalReply(hub, frame);
+        break;
       case 'flow-secret-reply':
         flowSecretReply(hub, frame);
         break;
@@ -3388,6 +3482,8 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     agentActive,
     /** Site policy and approvals of desktop-run sessions, from their Hub. */
     sitePolicy,
+    /** The agent's approval requests in desktop-run sessions, for their Hub to decide. */
+    approvals,
     /** Flow run values of desktop-run sessions, from their Hub. */
     flowSecrets,
     /** The chrome tool of desktop-run sessions, relayed to the owner's Chrome through their Hub. */

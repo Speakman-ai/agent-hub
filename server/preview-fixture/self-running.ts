@@ -15,7 +15,8 @@
  *   - a supervised one with no cap and a run whose cost nobody reported, for
  *     changing its Autonomy settings;
  *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
- *     answered for a day, and an agent that asks to send (`always-ask.ts`).
+ *     answered for a day, an agent that asks to send, and one that asks from a
+ *     session on a computer that is not connected (`always-ask.ts`).
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
@@ -121,7 +122,7 @@ const PROJECTS: Array<{
   /** A production deploy no person started, which waits for one. */
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
-  asksToSend?: boolean;
+  asksToSend?: 'hub' | 'offline-computer';
 }> = [
   {
     id: 'self-running-paused',
@@ -193,7 +194,16 @@ const PROJECTS: Array<{
     icon: '✉️',
     level: 'supervised',
     epics: [],
-    asksToSend: true,
+    asksToSend: 'hub',
+  },
+  {
+    id: 'self-running-computer',
+    name: 'Self-running (asks from a computer)',
+    color: '#0D9488',
+    icon: '💻',
+    level: 'supervised',
+    epics: [],
+    asksToSend: 'offline-computer',
   },
   {
     id: 'self-running-capped',
@@ -371,7 +381,9 @@ export async function seedSelfRunningProjects(opts: {
     if (deploy) {
       await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });
     }
-    if (asksToSend) await seedRequestToSend({ send, broadcast, projectId: id, agentId });
+    if (asksToSend) {
+      await seedRequestToSend({ send, broadcast, projectId: id, agentId, on: asksToSend });
+    }
 
     const known = await send<Array<{ name: string }>>('GET', `${base}/board/epics`);
     const { columns } = await send<{ columns: Array<{ id: string; name: string }> }>(

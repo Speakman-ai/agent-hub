@@ -514,6 +514,8 @@ import {
 import { createDesktopVerifyHub } from './desktop-runner/hub-verify.js';
 import { hubDevServerSpecOf } from './desktop-runner/hub-dev-server-spec.js';
 import { createDesktopSitePolicyHub } from './desktop-runner/hub-site-policy.js';
+import { approvalAnswerTurn, createDesktopApprovalsHub } from './desktop-runner/hub-approvals.js';
+import { setHubApprovalClient } from './desktop-runner/desktop-approvals.js';
 import { createDesktopFlowSecretsHub } from './desktop-runner/hub-flow-secrets.js';
 import { createDesktopWorkspaceHub } from './desktop-runner/hub-workspace.js';
 import { createAdoptedBranchStore } from './desktop-runner/adopted-branches.js';
@@ -2369,7 +2371,16 @@ const qaReadinessWakeDeps: QaReadinessWakeDeps = {
 
 // Work that waits for a person on a self-running project hears the answer here.
 initAlwaysAsk({ broadcast });
-initAlwaysAskAgent({ ...qaReadinessWakeDeps, findProject });
+initAlwaysAskAgent({
+  ...qaReadinessWakeDeps,
+  findProject,
+  desktopTurn: (session) =>
+    approvalAnswerTurn(session, {
+      registry: desktopRunnerRegistry,
+      ownerOf: getSessionOwner,
+      workerRefusal: desktopWorkerTurnRefusal,
+    }),
+});
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
     broadcast,
@@ -4054,6 +4065,20 @@ createDesktopSitePolicyHub({
   broadcast,
 });
 
+// On a project with a list of actions that always wait for a person, the
+// `approval` tool of desktop-run sessions is decided here.
+createDesktopApprovalsHub({
+  registry: desktopRunnerRegistry,
+  getSession: (sessionId) => stmts!.getSession.get(sessionId) as SessionRow | undefined,
+  ownerOf: getSessionOwner,
+  agentOf: (agentId) => {
+    const found = findAgent(agentId);
+    return found ? { name: found.agent.name ?? null, projectId: found.project?.id ?? null } : null;
+  },
+  findProject,
+  broadcast,
+});
+
 // Flow runs of desktop-run sessions take credential request and skill
 // credential values from here; only the owner's machine gets them.
 createDesktopFlowSecretsHub({
@@ -4481,6 +4506,7 @@ localTurnSnapshots = localRunnerHost
 // The devtools tool reads the debug browser of a session's Code mode window.
 if (localRunnerHost) {
   setChromeMachineRelay(localRunnerHost.driveChrome);
+  setHubApprovalClient(localRunnerHost.approvals);
   setDevtoolsContext({
     drive: localRunnerHost.driveDevtools,
     hubSitePolicy: localRunnerHost.sitePolicy,

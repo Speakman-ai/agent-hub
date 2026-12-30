@@ -101,6 +101,11 @@ export const DESKTOP_RUNNER_CAPABILITIES = [
    * naming a source it does not know, so the Hub leaves the source off for it.
    */
   'turn-source-hub-relay',
+  /**
+   * Sends the agent's `approval` requests to the Hub when the turn says
+   * `approvals: 'hub'`, and knows the `approval-answer` turn source.
+   */
+  'hub-approvals',
 ] as const;
 export type DesktopRunnerCapability = (typeof DESKTOP_RUNNER_CAPABILITIES)[number];
 
@@ -906,6 +911,47 @@ export interface HubSiteApprovalReplyFrame {
   halt?: string;
 }
 
+// Agent approvals: on a project with a list of actions that always wait for a
+// person, the Hub decides a desktop-run session's `approval` requests.
+
+/**
+ * Ask the Hub about the agent's `approval` request. The fields are normalized
+ * by the machine (`parseApprovalInput`). The reply comes once a person in the
+ * chat answers, which may take hours, or at once when nobody is there.
+ */
+export interface RunnerApprovalRequestFrame {
+  type: 'approval-request';
+  requestId: string;
+  sessionId: string;
+  action: string;
+  target: string;
+  details: string;
+  domain?: string;
+}
+
+/** The turn waiting on an `approval-request` stopped on the machine: close the request. */
+export interface RunnerApprovalRequestCancelFrame {
+  type: 'approval-request-cancel';
+  requestId: string;
+  sessionId: string;
+}
+
+export interface HubApprovalRequestReplyFrame {
+  type: 'approval-request-reply';
+  requestId: string;
+  sessionId: string;
+  /**
+   * `local`: not on the project's list, the machine asks its own person.
+   * `granted`: the agent may act. `not_granted`: it may not, as `markdown`
+   * says. `error`: the Hub could not judge it, so the agent may not act.
+   */
+  outcome: 'local' | 'granted' | 'not_granted' | 'error';
+  /** What the agent reads; for `error`, the reason. */
+  markdown?: string;
+  hostDetail?: string;
+  hostExit?: number;
+}
+
 // Flow secrets: a desktop-run session's flow run takes placeholder values
 // from the session's Hub, where its credential requests and the owner's
 // skill credentials are stored. The values go to the machine's local server
@@ -1110,6 +1156,13 @@ export interface HubTurnFrame {
    */
   flowSecrets?: boolean;
   /**
+   * Who decides the agent's `approval` requests. `hub`: send each as
+   * `approval-request`; the project was created with the self-running option.
+   * `local`: any other project; the machine asks its own person. Absent: the
+   * Hub is too old to say, so the machine looks the project up when asked.
+   */
+  approvals?: TurnApprovals;
+  /**
    * The Hub answers `chrome-op` for this session. Without it the machine
    * answers the chrome tool with "your Chrome is not connected".
    */
@@ -1139,6 +1192,9 @@ export interface HubTurnFrame {
    */
   attachments?: TurnAttachment[];
 }
+
+export const TURN_APPROVALS = ['hub', 'local'] as const;
+export type TurnApprovals = (typeof TURN_APPROVALS)[number];
 
 /** One file attached to a turn's message, stored under its upload filename. */
 export interface TurnAttachment {
@@ -1456,6 +1512,7 @@ export const DESKTOP_TURN_SOURCE_KINDS = [
   'finalize-automation',
   'reviewer',
   'hub-relay',
+  'approval-answer',
 ] as const;
 export type DesktopTurnSourceKind = (typeof DESKTOP_TURN_SOURCE_KINDS)[number];
 
@@ -1578,6 +1635,8 @@ export type RunnerToHubFrame =
   | RunnerSitePolicyFrame
   | RunnerSiteApprovalFrame
   | RunnerSiteApprovalCancelFrame
+  | RunnerApprovalRequestFrame
+  | RunnerApprovalRequestCancelFrame
   | RunnerFlowSecretFrame
   | RunnerChromeOpFrame
   | PingFrame
@@ -1609,6 +1668,7 @@ export type HubToRunnerFrame =
   | HubCodeFilesFrame
   | HubSitePolicyReplyFrame
   | HubSiteApprovalReplyFrame
+  | HubApprovalRequestReplyFrame
   | HubFlowSecretReplyFrame
   | HubChromeOpReplyFrame
   | PingFrame
@@ -2634,6 +2694,24 @@ function runnerFrame(o: Obj): RunnerToHubFrame {
         requestId: id(o, 'requestId'),
         sessionId: id(o, 'sessionId'),
       };
+    case 'approval-request': {
+      const domain = optText(o, 'domain', 253);
+      return {
+        type: 'approval-request',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        action: text(o, 'action', 64),
+        target: text(o, 'target', 500),
+        details: text(o, 'details', 2000),
+        ...(domain ? { domain } : {}),
+      };
+    }
+    case 'approval-request-cancel':
+      return {
+        type: 'approval-request-cancel',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+      };
     case 'chrome-op': {
       const action = o.action;
       if (!action || typeof action !== 'object' || Array.isArray(action)) {
@@ -2861,6 +2939,9 @@ function hubFrame(o: Obj): HubToRunnerFrame {
           : {}),
         ...(o.sitePolicy === true ? { sitePolicy: true } : {}),
         ...(o.flowSecrets === true ? { flowSecrets: true } : {}),
+        ...((TURN_APPROVALS as readonly unknown[]).includes(o.approvals)
+          ? { approvals: o.approvals as TurnApprovals }
+          : {}),
         ...(o.chrome === true ? { chrome: true } : {}),
         ...(o.toolImages === true ? { toolImages: true } : {}),
         ...(typeof o.baseBranch === 'string' && o.baseBranch.trim()
@@ -3022,6 +3103,19 @@ function hubFrame(o: Obj): HubToRunnerFrame {
         ...(markdown !== null ? { markdown } : {}),
         ...(hostDetail !== null ? { hostDetail } : {}),
         ...(halt !== null ? { halt } : {}),
+      };
+    }
+    case 'approval-request-reply': {
+      const markdown = optText(o, 'markdown', 8000);
+      const hostDetail = optText(o, 'hostDetail', 128);
+      return {
+        type: 'approval-request-reply',
+        requestId: id(o, 'requestId'),
+        sessionId: id(o, 'sessionId'),
+        outcome: oneOf(o, 'outcome', ['local', 'granted', 'not_granted', 'error'] as const),
+        ...(markdown !== null ? { markdown } : {}),
+        ...(hostDetail !== null ? { hostDetail } : {}),
+        ...(o.hostExit !== undefined ? { hostExit: int(o, 'hostExit', 0, 255) } : {}),
       };
     }
     case 'chrome-op-reply': {

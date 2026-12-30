@@ -38,13 +38,16 @@ import type { BroadcastFn, StreamEvent, ToolResultEvent } from '../types.js';
 import {
   RUNNER_FRAME_MAX_CHARS,
   turnRulesFitTransport,
+  type DesktopRunnerCapability,
   type DesktopTurnAccess,
   type LocalDevServerSpec,
+  type TurnApprovals,
   type TurnAutomation,
   type TurnSentFrom,
   type TurnRulesContext,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import {
+  DESKTOP_RUN_UPDATE_APP_APPROVALS_REFUSAL,
   DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL,
   DESKTOP_RUN_UPDATE_APP_REFUSAL,
 } from '../../shared/utils/desktopRunModes.js';
@@ -126,6 +129,10 @@ export interface DesktopTurnArgs {
   devServer?: LocalDevServerSpec | null;
   /** Workspace access from the session's mode; null or absent runs unrestricted. */
   access?: DesktopTurnAccess | null;
+  /** Who decides the agent's approval requests (see the frame field). */
+  approvals?: TurnApprovals;
+  /** The project asks a person before some actions now, which an app that cannot ask the Hub would skip. */
+  requiresHubApprovals?: boolean;
   /** Sent only to runners that list `turn-mode` (see the frame field). */
   sessionMode?: string;
   /** Sent with `sessionMode`. */
@@ -232,8 +239,9 @@ export function withAutomation(raw: unknown, automation: TurnAutomation | null):
 }
 
 /** Sources an older app may not know, and the capability that says it does. */
-const SOURCE_CAPABILITY: Partial<Record<TurnAutomation['source'], 'turn-source-hub-relay'>> = {
+const SOURCE_CAPABILITY: Partial<Record<TurnAutomation['source'], DesktopRunnerCapability>> = {
   'hub-relay': 'turn-source-hub-relay',
+  'approval-answer': 'hub-approvals',
 };
 
 /**
@@ -550,6 +558,17 @@ async function runDesktopRunnerTurnUnsignalled(
     deps.recomputeState(sessionId);
     return { status: 'failed', disconnected: false, delivered: false };
   }
+  if (
+    args.requiresHubApprovals &&
+    deps.registry.getRunner(args.ownerUserId, target.machineId) &&
+    !deps.registry.supports(args.ownerUserId, target.machineId, 'hub-approvals')
+  ) {
+    if (args.onUndelivered) {
+      args.onUndelivered({ code: 'update_app', reason: DESKTOP_RUN_UPDATE_APP_APPROVALS_REFUSAL });
+    } else fail(DESKTOP_RUN_UPDATE_APP_APPROVALS_REFUSAL);
+    deps.recomputeState(sessionId);
+    return { status: 'failed', disconnected: false, delivered: false };
+  }
   // Rules over the transport budget are resolved here instead: the runner
   // would refuse the frame, and the Hub's fill keeps every rule.
   const rulesFit = !!args.rules && turnRulesFitTransport(args.rules.context);
@@ -594,6 +613,7 @@ async function runDesktopRunnerTurnUnsignalled(
         : {}),
       ...(args.devServer ? { devServer: args.devServer } : {}),
       ...(args.access ? { access: args.access } : {}),
+      ...(args.approvals ? { approvals: args.approvals } : {}),
       ...(args.newConversation ? { newConversation: true } : {}),
       ...(args.sessionMode &&
       deps.registry.supports(args.ownerUserId, target.machineId, 'turn-mode')

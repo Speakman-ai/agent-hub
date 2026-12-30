@@ -27,6 +27,7 @@ import {
   insertApprovalRequest,
   saveApprovalRule,
   saveCommandApprovalRule,
+  setApprovalWaiting,
   settleApprovalRequest,
   type ApprovalRequest,
   type ApprovalRule,
@@ -90,7 +91,7 @@ export interface ApprovalDeps {
   askKind?: string | null;
   timeoutMs?: number;
   now?: () => number;
-  /** Called with the pending row before the wait starts (host approvals only). */
+  /** Called with the pending row before the wait starts. */
   onPending?: (approval: ApprovalRequest) => void;
 }
 
@@ -107,6 +108,8 @@ export interface ApprovalStepOutcome {
   hostExit: number;
   hostDetail: string;
   approval?: ApprovalRequest;
+  /** The session's Hub decided it and a person there allowed it (desktop-run sessions). */
+  allowedByHub?: boolean;
 }
 
 interface Wake {
@@ -261,6 +264,19 @@ export function cancelApprovalRequest(id: string, detail: string): boolean {
   return release(id, { approval: settled ?? getApprovalRequest(id)!, detail });
 }
 
+/**
+ * Release the turn parked on a request and leave the request open for stored
+ * work, which hears the answer instead. False when nothing was parked on it.
+ */
+export function unparkApprovalRequest(
+  id: string,
+  waiting: { type: string; ref: string; orgId: string },
+): boolean {
+  if (!waiters.has(id)) return false;
+  const kept = setApprovalWaiting(id, waiting);
+  return kept ? release(id, { approval: kept }) : false;
+}
+
 /** Stop: end every wait in this session without an answer. */
 export function abortApprovalsForSession(sessionId: string, detail: string): number {
   let n = 0;
@@ -395,6 +411,14 @@ function body(lines: string[]): string {
 export function approvalObservation(w: Wake, timeoutMs: number): ApprovalStepOutcome {
   const a = w.approval;
   const what = describe(a);
+  if (a.status === 'pending') {
+    return {
+      markdown: body([`${what} still waits for a person. Do not perform it.`]),
+      hostExit: 0,
+      hostDetail: 'waiting_for_person',
+      approval: a,
+    };
+  }
   switch (a.resolution) {
     case 'allow_once':
       return {
@@ -479,7 +503,10 @@ export function approvalObservation(w: Wake, timeoutMs: number): ApprovalStepOut
  * the request in the same batch.
  */
 export function approvalGranted(outcome: ApprovalStepOutcome): boolean {
-  return outcome.hostExit === 0 && outcome.approval?.status === 'allowed';
+  return (
+    outcome.hostExit === 0 &&
+    (outcome.approval?.status === 'allowed' || outcome.allowedByHub === true)
+  );
 }
 
 function errorOutcome(text: string, detail: string): ApprovalStepOutcome {
@@ -589,6 +616,7 @@ export async function runApprovalReActStep(
   }
 
   const approval = insertApprovalRequest(base);
+  deps.onPending?.(approval);
   return approvalObservation(await waitForAnswer(approval, ctx, deps, timeoutMs, grant), timeoutMs);
 }
 
@@ -633,6 +661,7 @@ async function waitForAnswer(
   }
 
   const wake = await settled;
+  if (wake.approval.status === 'pending') return wake;
   try {
     deps.broadcast?.({
       type: APPROVAL_RESOLVED_EVENT,

@@ -323,6 +323,29 @@ describe('runDesktopRunnerTurn', () => {
     expect(error?.error).toMatch(/^Update the Agent Hub desktop app/);
   });
 
+  it('refuses a turn whose approvals the Hub must decide to an app that cannot ask it', async () => {
+    const approvals = { approvals: 'hub' as const, requiresHubApprovals: true };
+    const old = setup({ capabilities: ['turn-access'] });
+    expect(await runDesktopRunnerTurn(old.deps, { ...old.args, ...approvals })).toMatchObject({
+      status: 'failed',
+      delivered: false,
+    });
+    expect(old.sent.some((f) => f.type === 'turn')).toBe(false);
+    expect(old.broadcasts.find((b) => b.type === 'error')?.error).toContain(
+      'always asks a person before some actions',
+    );
+
+    const current = setup({ capabilities: ['hub-approvals'] });
+    void runDesktopRunnerTurn(current.deps, { ...current.args, ...approvals });
+    await tick();
+    expect(current.sent.find((f) => f.type === 'turn')).toMatchObject({ approvals: 'hub' });
+
+    const ordinary = setup();
+    void runDesktopRunnerTurn(ordinary.deps, { ...ordinary.args, approvals: 'local' });
+    await tick();
+    expect(ordinary.sent.some((f) => f.type === 'turn')).toBe(true);
+  });
+
   it('still sends an unrestricted turn to an older app, without access', async () => {
     const t = setup();
     const run = runDesktopRunnerTurn(t.deps, t.args);

@@ -5,6 +5,9 @@
  * the request goes to the person automatic work reports to and the turn may end:
  * the session is woken with the answer.
  *
+ * For a session that runs on a person's desktop app this still runs on the Hub
+ * (`desktop-runner/hub-approvals.ts`).
+ *
  * Any other request, and every request on a project without the self-running
  * option, is `runApprovalReActStep` unchanged.
  */
@@ -17,9 +20,12 @@ import {
   type ApprovalDeps,
   type ApprovalReActInput,
   type ApprovalStepOutcome,
+  unparkApprovalRequest,
 } from './approval-requests.js';
 import type { ApprovalRequest } from './approvals-store.js';
+import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import { lastMessageFromPerson } from './message-person.js';
+import { getActiveOrgId } from './orgs.js';
 import { automaticWorkRefusal } from './project-autonomy.js';
 import type { ChatMessage, Project, SessionRow } from './types.js';
 
@@ -66,6 +72,18 @@ export async function runApprovalAction(
   };
 }
 
+/**
+ * The turn a person was being asked in is lost, not stopped: keep the request
+ * open, and start the session again with the answer.
+ */
+export function leaveRequestToSession(approvalId: string, sessionId: string): boolean {
+  return unparkApprovalRequest(approvalId, {
+    type: WAITING_SESSION,
+    ref: sessionId,
+    orgId: getActiveOrgId(),
+  });
+}
+
 type WakeMessage = ChatMessage & {
   _backgroundShellWake: true;
   _onUserMessagePersisted: (accepted: boolean) => void;
@@ -77,6 +95,11 @@ export interface AlwaysAskAgentDeps {
   isSessionBusy: (id: string) => boolean;
   isSessionFinalizing: (id: string) => boolean;
   isAwaitingUser: (id: string) => boolean;
+  /**
+   * The turn source a session that runs on a desktop machine needs, or `wait`
+   * while that machine cannot take the turn. Null for a session the Hub runs.
+   */
+  desktopTurn?: (session: SessionRow) => DesktopTurnSource | 'wait' | null;
   dispatchChat: (msg: WakeMessage) => Promise<unknown> | unknown;
 }
 
@@ -116,6 +139,8 @@ export async function wakeAskingSession(
   ) {
     return false;
   }
+  const source = deps.desktopTurn?.(session) ?? null;
+  if (source === 'wait') return false;
   return new Promise<boolean>((resolve, reject) => {
     // The dispatch lasts the whole turn; the stored message is what counts.
     Promise.resolve(
@@ -125,6 +150,7 @@ export async function wakeAskingSession(
         sessionId,
         content: answerMessage(approval),
         _backgroundShellWake: true,
+        ...(source ? { _desktopTurnSource: { ...source, ref: approval.id } } : {}),
         _onUserMessagePersisted: resolve,
       }),
     ).then(() => resolve(true), reject);

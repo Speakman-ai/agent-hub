@@ -119,6 +119,7 @@ export interface DesktopRunnerRegistryEvents {
   screencast: [{ userId: string; machineId: string; frame: RunnerScreencastFrameUp }];
   verify: [{ userId: string; machineId: string; frame: RunnerVerifyFrame }];
   'site-policy': [{ userId: string; machineId: string; frame: RunnerSitePolicyRequestFrame }];
+  'approval-request': [{ userId: string; machineId: string; frame: RunnerApprovalFrame }];
   'flow-secret': [{ userId: string; machineId: string; frame: RunnerFlowSecretFrame }];
   'chrome-op': [{ userId: string; machineId: string; frame: RunnerChromeOpFrame }];
   workspace: [{ userId: string; machineId: string; frame: RunnerWorkspaceFrame }];
@@ -133,6 +134,11 @@ export type RunnerScreencastFrameUp =
   | RunnerScreencastFrame
   | RunnerScreencastInputResultFrame;
 export type RunnerVerifyFrame = RunnerVerifyRecordFrame | RunnerVerifyEvidenceFrame;
+export type RunnerApprovalFrame = Extract<
+  RunnerToHubFrame,
+  { type: 'approval-request' | 'approval-request-cancel' }
+>;
+
 export type RunnerSitePolicyRequestFrame =
   | RunnerSitePolicyFrame
   | RunnerSiteApprovalFrame
@@ -624,6 +630,10 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
       case 'site-approval':
       case 'site-approval-cancel':
         this.emit('site-policy', { userId, machineId, frame });
+        return;
+      case 'approval-request':
+      case 'approval-request-cancel':
+        this.emit('approval-request', { userId, machineId, frame });
         return;
       case 'flow-secret':
         this.emit('flow-secret', { userId, machineId, frame });
@@ -1346,6 +1356,16 @@ export class DesktopRunnerRegistry extends EventEmitter<DesktopRunnerRegistryEve
     userId: string,
     machineId: string,
     frame: Extract<HubToRunnerFrame, { type: 'site-policy-reply' | 'site-approval-reply' }>,
+  ): boolean {
+    const entry = this.#byUser.get(userId)?.get(machineId);
+    return entry ? entry.transport.send(frame) : false;
+  }
+
+  /** Answer a runner's approval request. False when the machine went away. */
+  sendApprovalReply(
+    userId: string,
+    machineId: string,
+    frame: Extract<HubToRunnerFrame, { type: 'approval-request-reply' }>,
   ): boolean {
     const entry = this.#byUser.get(userId)?.get(machineId);
     return entry ? entry.transport.send(frame) : false;

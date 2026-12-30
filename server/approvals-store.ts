@@ -281,6 +281,23 @@ export function cancelOrphanedApprovalRequests(now: number = Date.now()): number
     .run(now).changes;
 }
 
+/**
+ * Keep a pending request whose parked turn is gone, as one that stored work
+ * waits for. Its deadline stays. Null when it already settled.
+ */
+export function setApprovalWaiting(
+  id: string,
+  waiting: { type: string; ref: string; orgId: string },
+): ApprovalRequest | null {
+  const info = getOrgsDb()
+    .prepare(
+      `UPDATE approval_requests SET waiting_type = ?, waiting_ref = ?, org_id = ?
+        WHERE id = ? AND status = 'pending' AND waiting_type IS NULL`,
+    )
+    .run(waiting.type, waiting.ref, waiting.orgId, id);
+  return info.changes === 1 ? getApprovalRequest(id) : null;
+}
+
 /** The pending request this work already waits for, if any. */
 export function findPendingWaiting(key: {
   askKind?: string;

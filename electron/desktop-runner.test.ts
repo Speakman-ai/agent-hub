@@ -311,6 +311,7 @@ describe('desktop runner (Electron main)', () => {
         'session-rules',
         'turn-attachments',
         'turn-source-hub-relay',
+        'hub-approvals',
       ],
       automatedTurns: true,
     });
@@ -726,6 +727,7 @@ describe('desktop runner (Electron main)', () => {
         'session-rules',
         'turn-attachments',
         'turn-source-hub-relay',
+        'hub-approvals',
       ],
     });
   });

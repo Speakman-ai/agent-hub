@@ -59,6 +59,14 @@ export const DESKTOP_RUN_UPDATE_APP_MODE_SWITCH_REFUSAL =
   'Update the Agent Hub desktop app on this machine to switch modes: the installed version keeps the previous mode in a running conversation.';
 
 /**
+ * Shown when the desktop app connected for the session is too old to send
+ * approval requests to the Hub, on a project that always asks a person before
+ * some actions: its own saved rules could answer for them.
+ */
+export const DESKTOP_RUN_UPDATE_APP_APPROVALS_REFUSAL =
+  'Update the Agent Hub desktop app on this machine to run this session: this project always asks a person before some actions, and the installed version cannot send those requests to the Hub.';
+
+/**
  * Why `mode` (a `session_mode` value) is closed for a desktop-run session, or
  * null when it is open. Unknown values are treated as chat.
  */

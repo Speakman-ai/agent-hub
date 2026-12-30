@@ -17,6 +17,8 @@
  * - `hub-relay`: a follow-up the owner's hub assistant sends to a session it
  *   relayed from one of their channels (`actingForUserId` = the relay owner,
  *   `hub_relay_sessions.owner_user_id`).
+ * - `approval-answer`: the answer to a request the session's own agent made
+ *   (`actingForUserId` = the session owner, whose machine ran the asking turn).
  *
  * The caller resolves `actingForUserId` from what it stored when the
  * automation was set up. When it cannot (null), the turn is refused: the Hub
@@ -53,6 +55,7 @@ const SOURCE_LABELS: Record<DesktopTurnSourceKind, string> = {
   'finalize-automation': 'Finalize automation',
   reviewer: 'Review automation',
   'hub-relay': "The user's hub assistant",
+  'approval-answer': 'The answer to an approval request',
 };
 
 export function desktopTurnSourceLabel(kind: DesktopTurnSourceKind): string {

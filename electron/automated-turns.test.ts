@@ -37,6 +37,7 @@ describe('automatedTurnSourceLabel', () => {
       'Finalize fix',
       'Review',
       'Hub assistant',
+      'Approval answer',
     ]);
     expect(automatedTurnSourceLabel('something-new')).toBe('Automation');
   });

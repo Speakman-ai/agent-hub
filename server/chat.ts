@@ -580,6 +580,8 @@ import {
 import { browserLoginHandoffDeps } from './browser-login-broadcast.js';
 import { approvalGranted } from './approval-requests.js';
 import { runApprovalAction } from './always-ask-agent.js';
+import { runDesktopRunApproval } from './desktop-runner/desktop-approvals.js';
+import { turnApprovalsFor } from './desktop-runner/hub-approvals.js';
 import { createBrowserDomainGate } from './browser-domain-policy.js';
 import { devtoolsSitePolicyFor } from './devtools/devtools-site-policy.js';
 import { hubFlowValues } from './devtools/devtools-flows.js';
@@ -5232,6 +5234,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   },
                 }
               : {}),
+            ...turnApprovalsFor(project as Project),
             sessionMode: normalizeSessionMode(session!.session_mode),
             finalizeAutomation: resolveSessionFinalizeAutomation(session),
             cliSessionId: session!.engine_session_id || null,
@@ -8360,25 +8363,34 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               }
 
               if (action.tool === 'approval') {
-                const ap = await runApprovalAction(
-                  {
-                    op: action.op ?? '',
-                    action: action.action,
-                    target: action.target,
-                    details: action.details,
-                    domain: action.domain,
-                  },
-                  {
-                    sessionId,
-                    ownerUserId: session!.owner_user_id ?? null,
-                    agentId: agent.id,
-                    agentName: agent.name,
-                    projectId: project?.id ?? null,
-                    sessionName: session!.name ?? null,
-                  },
-                  { broadcast, isCancelled: () => isReactChainCancelRequested(sessionId) },
-                  project,
-                );
+                const approvalInput = {
+                  op: action.op ?? '',
+                  action: action.action,
+                  target: action.target,
+                  details: action.details,
+                  domain: action.domain,
+                };
+                const approvalStopped = () => isReactChainCancelRequested(sessionId);
+                const askHere = () =>
+                  runApprovalAction(
+                    approvalInput,
+                    {
+                      sessionId,
+                      ownerUserId: session!.owner_user_id ?? null,
+                      agentId: agent.id,
+                      agentName: agent.name,
+                      projectId: project?.id ?? null,
+                      sessionName: session!.name ?? null,
+                    },
+                    { broadcast, isCancelled: approvalStopped },
+                    project,
+                  );
+                const ap = isCloudRunLocalSession(sessionId)
+                  ? await runDesktopRunApproval(approvalInput, sessionId, {
+                      local: askHere,
+                      isCancelled: approvalStopped,
+                    })
+                  : await askHere();
                 assistantContextToAppend = assistantContextToAppend
                   ? `${assistantContextToAppend}\n\n${ap.markdown.trim()}`
                   : ap.markdown.trim();

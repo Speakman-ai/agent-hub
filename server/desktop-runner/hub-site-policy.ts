@@ -59,7 +59,7 @@ type Frame<T extends RunnerSitePolicyRequestFrame['type']> = Extract<
 >;
 
 /** The approval context of a session this runner may ask about, or null. */
-function sessionContext(
+export function runnerSessionContext(
   deps: Pick<DesktopSitePolicyHubDeps, 'getSession' | 'ownerOf' | 'agentOf'>,
   userId: string,
   machineId: string,
@@ -121,7 +121,7 @@ export function createDesktopSitePolicyHub(deps: DesktopSitePolicyHubDeps) {
 
   function answerPolicy(userId: string, machineId: string, frame: Frame<'site-policy'>) {
     const base = { type: 'site-policy-reply' as const, requestId: frame.requestId };
-    const ctx = sessionContext(deps, userId, machineId, frame.sessionId);
+    const ctx = runnerSessionContext(deps, userId, machineId, frame.sessionId);
     if (!ctx) {
       send(userId, machineId, {
         ...base,
@@ -158,7 +158,7 @@ export function createDesktopSitePolicyHub(deps: DesktopSitePolicyHubDeps) {
         sessionId: frame.sessionId,
         ...r,
       });
-    const ctx = sessionContext(deps, userId, machineId, frame.sessionId);
+    const ctx = runnerSessionContext(deps, userId, machineId, frame.sessionId);
     if (!ctx) {
       reply({ ok: false, proceed: false, error: 'Session not found on the Hub.' });
       return;
@@ -253,7 +253,7 @@ export function createDesktopSitePolicyHub(deps: DesktopSitePolicyHubDeps) {
         return;
       case 'site-approval-cancel': {
         // Only the runner that asked can cancel; the key carries its identity.
-        const ctx = sessionContext(deps, userId, machineId, frame.sessionId);
+        const ctx = runnerSessionContext(deps, userId, machineId, frame.sessionId);
         if (ctx) cancel(userId, machineId, frame.requestId);
         return;
       }

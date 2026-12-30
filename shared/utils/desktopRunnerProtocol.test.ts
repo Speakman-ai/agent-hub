@@ -686,6 +686,7 @@ describe('screencast and verify frames', () => {
       'session-adopt',
       'turn-attachments',
       'turn-source-hub-relay',
+      'hub-approvals',
     ]);
   });
 });

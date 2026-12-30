@@ -144,15 +144,18 @@ export async function seedProductionDeploy(opts: {
 /**
  * The Owner once chose Always allow for "send" on a site. The agent of a session
  * nobody is in now asks to send something there, which waits all the same.
+ * `on: 'offline-computer'`: that session runs on a computer of the Owner's that
+ * never connects, so the answer has to be kept.
  */
 export async function seedRequestToSend(opts: {
   send: Send;
   broadcast: BroadcastFn;
   projectId: string;
   agentId: string;
+  on: 'hub' | 'offline-computer';
 }): Promise<void> {
-  const { send, broadcast, projectId, agentId } = opts;
-  const name = 'Tell customers about the launch';
+  const { send, broadcast, projectId, agentId, on } = opts;
+  const name = on === 'hub' ? 'Tell customers about the launch' : 'Tell customers from my computer';
   const known = await send<Array<{ name: string }>>('GET', `/api/agents/${agentId}/sessions`);
   if (known.some((s) => s.name === name)) return;
   const project = findProject(projectId)!;
@@ -165,6 +168,9 @@ export async function seedRequestToSend(opts: {
     action: 'send',
   });
   const sessionId = await newSession(send, agentId, name);
+  if (on === 'offline-computer') {
+    getStmts().setSessionDesktopRunner.run('preview-offline-computer', 'Owner Laptop', sessionId);
+  }
   const say = (role: 'user' | 'assistant', content: string) =>
     getStmts().addMessage.run(
       `${sessionId}-${role}`,
