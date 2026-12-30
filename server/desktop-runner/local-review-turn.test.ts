@@ -11,6 +11,9 @@ import {
   reviewSpawnEnv,
 } from './local-review-turn.js';
 import { ReviewTurnError } from './local-host.js';
+import { createReviewSpendCollector } from './review-spend.js';
+import { createStreamParser } from '../stream-parser.js';
+import type { ReviewSpend } from '../../shared/utils/desktopRunnerProtocol.js';
 import { CODEX_LAUNCHER_DUMP } from '../../shared/utils/__fixtures__/codexLauncherDump.js';
 import { BLOCK_GIT_WRITES_ENV } from '../finalize/spawn-ship-guards.js';
 import type { AppConfig } from '../types.js';
@@ -441,5 +444,114 @@ describe('createLocalReviewTurnRunner: read counts for the Hub', () => {
       ),
     )({ ...baseArgs, signal: new AbortController().signal, onText: () => {}, readStats: mixed });
     expect(mixed).toEqual({ readAttempts: 2, readSuccesses: 1, sandboxDenials: 1 });
+  });
+});
+
+describe('createLocalReviewTurnRunner: spend for the Hub', () => {
+  /** Runs a review on recorded CLI lines and returns the figures it collected. */
+  async function spendOf(engine: string, model: string, lines: unknown[], code = 0) {
+    const spawn = () => {
+      const proc = fakeProc();
+      setImmediate(() => {
+        for (const line of lines) {
+          (proc.stdout as EventEmitter).emit('data', Buffer.from(JSON.stringify(line) + '\n'));
+        }
+        proc.emit('close', code);
+      });
+      return proc as unknown as ChildProcess;
+    };
+    const spend: ReviewSpend = { threadId: null, results: [] };
+    const run = runner(spawn)({
+      ...baseArgs,
+      engine,
+      model,
+      signal: new AbortController().signal,
+      onText: () => {},
+      spend,
+    });
+    await (code === 0 ? run : expect(run).rejects.toThrow());
+    return spend;
+  }
+
+  const claudeResult = {
+    type: 'result',
+    subtype: 'success',
+    result: 'approved',
+    total_cost_usd: 0.42,
+    usage: {
+      input_tokens: 100,
+      cache_read_input_tokens: 2000,
+      cache_creation_input_tokens: 300,
+      output_tokens: 50,
+    },
+  };
+  const claudeFigures = {
+    costUsd: 0.42,
+    inputTokens: 100,
+    cachedInputTokens: 2000,
+    cacheWriteTokens: 300,
+    outputTokens: 50,
+  };
+
+  it('collects the cost and tokens of a Claude review, and no text', async () => {
+    const spend = await spendOf('claude-code', 'opus', [
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'approved' }] } },
+      claudeResult,
+    ]);
+    expect(spend.results).toEqual([claudeFigures]);
+  });
+
+  it('collects them from a review that fails', async () => {
+    const spend = await spendOf('claude-code', 'opus', [{ ...claudeResult, is_error: true }], 1);
+    expect(spend.results).toEqual([claudeFigures]);
+  });
+
+  it('collects the thread and its running totals from Codex', async () => {
+    const spend = await spendOf('codex-cli', 'gpt-5.4', [
+      { type: 'thread.started', thread_id: 'th-1' },
+      { type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'approved' } },
+      {
+        type: 'turn.completed',
+        usage: { input_tokens: 900, cached_input_tokens: 600, output_tokens: 40 },
+      },
+    ]);
+    expect(spend.threadId).toBe('th-1');
+    expect(spend.results).toMatchObject([
+      { costUsd: null, inputTokens: 900, cachedInputTokens: 600, outputTokens: 40 },
+    ]);
+  });
+
+  it('leaves out a result without figures', async () => {
+    const spend = await spendOf('claude-code', 'opus', [
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'approved' }] } },
+      { type: 'result', subtype: 'success', result: 'approved' },
+    ]);
+    expect(spend.results).toEqual([]);
+  });
+});
+
+describe('createReviewSpendCollector', () => {
+  it('keeps the counts Cursor reports for the ledger only', () => {
+    const spend: ReviewSpend = { threadId: null, results: [] };
+    const collector = createReviewSpendCollector(spend);
+    const line = {
+      type: 'result',
+      subtype: 'success',
+      result: 'approved',
+      usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 70, cacheWriteTokens: 0 },
+    };
+    const parser = createStreamParser('cursor-agent');
+    for (const ev of parser.feed(Buffer.from(JSON.stringify(line) + '\n'))) collector.onEvent(ev);
+    expect(spend.results).toMatchObject([
+      {
+        costUsd: null,
+        spendTokens: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedInputTokens: 70,
+          cacheWriteTokens: 0,
+        },
+      },
+    ]);
   });
 });

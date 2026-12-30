@@ -31,6 +31,7 @@ import {
 import type { AppConfig } from '../types.js';
 import { gitFailureReason } from './local-worktree.js';
 import { ReviewTurnError, type LocalReviewTurnArgs } from './local-host.js';
+import { createReviewSpendCollector } from './review-spend.js';
 import {
   coerceReviewerSandboxMode,
   emptyReviewerToolStats,
@@ -203,6 +204,7 @@ export function createLocalReviewTurnRunner(deps: LocalReviewTurnDeps) {
         reviewerReadOnly: true,
         reviewerSandbox: access.mode,
         toolStats,
+        ...(args.spend ? { spend: createReviewSpendCollector(args.spend) } : {}),
         tailReminder: args.tailReminder,
         timeoutMs: deps.timeoutMs ?? 10 * 60_000,
         signal: {

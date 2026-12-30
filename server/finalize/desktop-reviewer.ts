@@ -42,9 +42,11 @@ import { placeholderRunnerSkillPaths, type HubSkillRoots } from '../desktop-runn
 import { decideDesktopTurn, type DesktopTurnRefusalCode } from '../desktop-runner/turn-policy.js';
 import {
   parseReviewReadStats,
+  parseReviewSpend,
   type DesktopTurnAccess,
   type ReviewDiffPayload,
   type ReviewReadStats,
+  type ReviewSpend,
   type TurnAutomation,
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import type { ReviewerCancelSignal } from './reviewer-dispatch.js';
@@ -312,6 +314,11 @@ export interface DesktopReviewerTurnArgs {
    * them; an older desktop app sends none, so it is not called.
    */
   onReadStats?(stats: ReviewReadStats): void;
+  /**
+   * Called with what the review cost, also when it then fails. Not called when
+   * the machine sends nothing (an older desktop app) or a malformed figure.
+   */
+  onSpend?(spend: ReviewSpend): void;
 }
 
 /**
@@ -352,6 +359,7 @@ export async function runDesktopReviewerTurn(
         reviewCorpus: args.reviewCorpus,
         tailReminder: args.tailReminder,
         ...(args.onReadStats ? { reportReadStats: true } : {}),
+        ...(args.onSpend ? { reportSpend: true } : {}),
         ...(prepared.rememberEngine && prepared.engine === args.engine
           ? { rememberEngine: true }
           : {}),
@@ -391,6 +399,10 @@ export async function runDesktopReviewerTurn(
   let readStats: ReviewReadStats | null = null;
   try {
     for await (const event of turn.events) {
+      if (event.type === 'review-reply' || event.type === 'review-spend') {
+        const spend = parseReviewSpend(event.spend);
+        if (spend) args.onSpend?.(spend);
+      }
       if (event.type === 'stream' && typeof event.content === 'string') {
         streamed = event.content;
         args.onText(streamed);

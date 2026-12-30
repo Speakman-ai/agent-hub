@@ -113,6 +113,7 @@ import { desktopRunnerTarget, machineLabel } from '../desktop-runner/session-run
 import { DEFAULT_SKILLS_DIR } from '../routes/skills.js';
 import { finalizeAutomationActingFor } from '../desktop-runner/turn-policy.js';
 import { withAutomation } from '../desktop-runner/cloud-turn.js';
+import { recordReviewSpend } from '../desktop-runner/review-spend.js';
 import {
   collectDesktopReviewDiff,
   DesktopReviewError,
@@ -731,7 +732,11 @@ export async function runReviewerTurn(
     let lastError: unknown = null;
 
     // The machine's turn, streamed into the same message the Hub path uses.
-    const runOnMachine = (prepared: PreparedDesktopReview, prompt: string): Promise<string> =>
+    const runOnMachine = (
+      prepared: PreparedDesktopReview,
+      prompt: string,
+      spend: SpendRecorder,
+    ): Promise<string> =>
       runDesktopReviewerTurn(desktopDeps!, prepared, {
         reviewer: { id: reviewer.id, role: 'reviewer' },
         engine,
@@ -747,6 +752,7 @@ export async function runReviewerTurn(
         onReadStats: (stats) => {
           machineTurn.stats = stats;
         },
+        onSpend: (figures) => recordReviewSpend(spend, figures),
         onText: (content) => {
           if (content.trim()) attemptOutput = true;
           deps.broadcast({
@@ -832,10 +838,10 @@ export async function runReviewerTurn(
         const spend = createSpendRecorder(getDb(), spendRun());
         let reply: string;
         try {
-          reply = await runOnMachine(desktopReview, prompt);
+          reply = await runOnMachine(desktopReview, prompt, spend);
         } catch (err) {
-          // The machine relays only text, so without any a failed run counts
-          // only when it used up its time.
+          // Without relayed figures or text, a failed run counts only when it
+          // used up its time.
           const timedOut =
             err instanceof Error && err.message.startsWith('reviewer turn timed out');
           spend.finish(attemptOutput || timedOut);
@@ -1656,7 +1662,7 @@ export interface OneTurnArgs {
   /** Reviewer spawn owner + data dir — used to warm Cursor's OAuth token. */
   ownerUserId?: string | null;
   dataDir?: string | null;
-  /** Books what the run cost. Absent on a desktop machine, whose Hub books it. */
+  /** Books what the run cost. On a desktop machine it only collects the figures for the Hub. */
   spend?: SpendRecorder;
 }
 

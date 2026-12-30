@@ -769,3 +769,62 @@ describe('review turns: read counts for the Hub', () => {
     expect(replyOf(t.sent)?.event).not.toHaveProperty('readStats');
   });
 });
+
+describe('review turns: spend for the Hub', () => {
+  const eventsOf = (sent: HostOutboundMessage[]) =>
+    frames(sent).flatMap((f) => (f.type === 'event' ? [f.event as Record<string, unknown>] : []));
+  const asked = {
+    userPrompt: 'REVIEW PROMPT',
+    reviewCorpus: 'CORPUS',
+    tailReminder: 'TAIL',
+    reportSpend: true,
+  };
+  const figures = { costUsd: 0.42, inputTokens: 100, outputTokens: 50 };
+
+  it('sends what the CLI reported on review-reply', async () => {
+    const t = makeDeps({
+      runReviewTurn: vi.fn(async (args: LocalReviewTurnArgs) => {
+        args.spend!.results.push(figures);
+        return 'approved';
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn({ review: asked })));
+    await settled(t.sent);
+    expect(eventsOf(t.sent)).toEqual([
+      expect.objectContaining({
+        type: 'review-reply',
+        text: 'approved',
+        spend: { threadId: null, results: [figures] },
+      }),
+    ]);
+  });
+
+  it('sends it before the error of a review that fails', async () => {
+    const t = makeDeps({
+      runReviewTurn: vi.fn(async (args: LocalReviewTurnArgs) => {
+        args.spend!.results.push(figures);
+        throw new Error('overloaded');
+      }),
+    });
+    createLocalRunnerHost(t.deps).handleMessage(inbound(reviewTurn({ review: asked })));
+    await settled(t.sent);
+    expect(frames(t.sent).slice(-2)).toMatchObject([
+      { type: 'event', event: { type: 'review-spend', spend: { results: [figures] } } },
+      { type: 'turn-error', code: 'failed' },
+    ]);
+  });
+
+  it('sends nothing when the CLI reported nothing or the Hub did not ask', async () => {
+    const silent = makeDeps({ runReviewTurn: vi.fn(async () => 'approved') });
+    createLocalRunnerHost(silent.deps).handleMessage(inbound(reviewTurn({ review: asked })));
+    await settled(silent.sent);
+    expect(eventsOf(silent.sent)[0]).not.toHaveProperty('spend');
+
+    const runReviewTurn = vi.fn(async (_args: LocalReviewTurnArgs) => 'approved');
+    const older = makeDeps({ runReviewTurn });
+    createLocalRunnerHost(older.deps).handleMessage(inbound(reviewTurn()));
+    await settled(older.sent);
+    expect(runReviewTurn.mock.calls[0]![0].spend).toBeUndefined();
+    expect(eventsOf(older.sent)[0]).not.toHaveProperty('spend');
+  });
+});

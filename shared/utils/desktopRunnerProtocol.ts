@@ -1234,6 +1234,11 @@ export interface ReviewTurnSpec {
    * refused. Older apps ignore it, send no counts and keep failing the turn.
    */
   reportReadStats?: boolean;
+  /**
+   * The Hub records what the review cost: the machine sends the figures its
+   * CLI reported. Older apps ignore it and send none.
+   */
+  reportSpend?: boolean;
 }
 
 /**
@@ -1253,6 +1258,80 @@ export interface ReviewReplyEvent {
   text: string;
   /** Sent when the turn asked for `reportReadStats`; absent from older apps. */
   readStats?: ReviewReadStats;
+  /** Sent when the turn asked for `reportSpend` and the CLI reported figures. */
+  spend?: ReviewSpend;
+}
+
+/** Sent before the end of a review turn that has no reply, when its CLI reported figures. */
+export interface ReviewSpendEvent {
+  type: 'review-spend';
+  sessionId: string;
+  spend: ReviewSpend;
+}
+
+/** Token counts of a CLI result. Null: the engine did not report that count. */
+export interface ReviewSpendTokens {
+  inputTokens: number | null;
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
+  outputTokens: number | null;
+}
+
+/** The figures of one `result` event of the CLI, under the names the event has. */
+export interface ReviewSpendResult extends Partial<ReviewSpendTokens> {
+  costUsd: number | null;
+  spendTokens?: ReviewSpendTokens;
+}
+
+/** What a machine review turn cost, as its CLI reported it. */
+export interface ReviewSpend {
+  /** The CLI conversation: Codex counts are running totals of it. */
+  threadId: string | null;
+  /** In the order reported. */
+  results: ReviewSpendResult[];
+}
+
+export const MAX_REVIEW_SPEND_RESULTS = 50;
+/** Far above what one review can use; a larger figure is an error, not a cost. */
+const MAX_REVIEW_COST_USD = 1_000;
+const MAX_REVIEW_INPUT_TOKENS = 500_000_000;
+const MAX_REVIEW_OUTPUT_TOKENS = 10_000_000;
+
+/**
+ * The `spend` of a machine review, or null when it is absent or any figure in
+ * it is malformed: the review is then recorded as one that reported nothing.
+ */
+export function parseReviewSpend(raw: unknown): ReviewSpend | null {
+  const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!isObj(raw) || !Array.isArray(raw.results)) return null;
+  if (raw.results.length === 0 || raw.results.length > MAX_REVIEW_SPEND_RESULTS) return null;
+  const threadId = raw.threadId ?? null;
+  if (threadId !== null && (typeof threadId !== 'string' || threadId.length > 256)) return null;
+
+  let valid = true;
+  const figure = (v: unknown, max: number, whole: boolean): number | null => {
+    if (v == null) return null;
+    if (typeof v === 'number' && v >= 0 && v <= max && (!whole || Number.isInteger(v))) return v;
+    valid = false;
+    return null;
+  };
+  const tokens = (o: Obj): ReviewSpendTokens => ({
+    inputTokens: figure(o.inputTokens, MAX_REVIEW_INPUT_TOKENS, true),
+    cachedInputTokens: figure(o.cachedInputTokens, MAX_REVIEW_INPUT_TOKENS, true),
+    cacheWriteTokens: figure(o.cacheWriteTokens, MAX_REVIEW_INPUT_TOKENS, true),
+    outputTokens: figure(o.outputTokens, MAX_REVIEW_OUTPUT_TOKENS, true),
+  });
+  const results: ReviewSpendResult[] = [];
+  for (const o of raw.results) {
+    if (!isObj(o)) return null;
+    if (o.spendTokens != null && !isObj(o.spendTokens)) return null;
+    results.push({
+      costUsd: figure(o.costUsd, MAX_REVIEW_COST_USD, false),
+      ...tokens(o),
+      ...(o.spendTokens != null ? { spendTokens: tokens(o.spendTokens) } : {}),
+    });
+  }
+  return valid ? { threadId, results } : null;
 }
 
 const MAX_READ_COUNT = 1_000_000;
@@ -2147,6 +2226,7 @@ function reviewTurnSpec(raw: unknown): ReviewTurnSpec {
     tailReminder: text(o, 'tailReminder', 16_000),
     ...(o.rememberEngine === true ? { rememberEngine: true } : {}),
     ...(o.reportReadStats === true ? { reportReadStats: true } : {}),
+    ...(o.reportSpend === true ? { reportSpend: true } : {}),
   };
 }
 

@@ -1018,3 +1018,93 @@ describe('machine review read counts', () => {
     expect(round?.[3]).toContain('diff only');
   });
 });
+
+describe('machine review spend', () => {
+  type Row = Record<string, unknown>;
+  const allRows = () =>
+    getDb().prepare('SELECT * FROM model_spend_turns ORDER BY rowid').all() as Row[];
+  const claude = {
+    costUsd: 0.42,
+    inputTokens: 100,
+    cachedInputTokens: 2000,
+    cacheWriteTokens: 300,
+    outputTokens: 50,
+  };
+
+  /** Runs one review whose machine sends `spend`, and returns the rows it added. */
+  async function rowsAfter(
+    spend: unknown,
+    opts: { fails?: boolean; engine?: string } = {},
+  ): Promise<Row[]> {
+    const laptop = makeLaptop((t, reply) => {
+      const ids = { turnId: t.turnId, sessionId: t.sessionId };
+      const sent = spend === undefined ? {} : { spend };
+      if (opts.fails) {
+        reply({ type: 'event', ...ids, event: { type: 'review-spend', ...sent } });
+        reply({ type: 'turn-error', ...ids, code: 'automation_disabled', message: 'off' });
+        return;
+      }
+      const event = { type: 'review-reply', sessionId: t.sessionId, text: REPLY, ...sent };
+      reply({ type: 'event', ...ids, event });
+      reply({ type: 'turn-done', ...ids });
+    });
+    laptop.connect(opts.engine ? { reviewerEngine: opts.engine } : {});
+    const before = allRows().length;
+    const run = runReviewerTurn(makeDeps(laptop).deps as never, runArgs);
+    if (opts.fails) await expect(run).rejects.toThrow();
+    else expect((await run).verdict).toBe('changes_requested');
+    expect(turnFrames(laptop)[0]!.review).toMatchObject({ reportSpend: true });
+    return allRows().slice(before);
+  }
+
+  it('records the relayed cost and tokens in exactly one row', async () => {
+    const rows = await rowsAfter({ threadId: 'conv', results: [claude] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      project_id: 'proj-1',
+      session_id: 'sess-1',
+      agent_id: 'rev-1',
+      cost_usd: 0.42,
+      input_tokens: 100,
+      cached_input_tokens: 2000,
+      cache_write_tokens: 300,
+      output_tokens: 50,
+    });
+  });
+
+  it('records them when the review then fails', async () => {
+    const rows = await rowsAfter({ threadId: null, results: [claude] }, { fails: true });
+    expect(rows).toMatchObject([{ cost_usd: 0.42 }]);
+  });
+
+  it('counts each Codex review by its own thread', async () => {
+    const codex = (threadId: string) => ({
+      threadId,
+      results: [{ costUsd: null, inputTokens: 900, cachedInputTokens: 600, outputTokens: 40 }],
+    });
+    const engine = 'codex-cli';
+    const first = await rowsAfter(codex('review-th-1'), { engine });
+    const second = await rowsAfter(codex('review-th-2'), { engine });
+    for (const rows of [first, second]) {
+      expect(rows).toMatchObject([
+        { engine, input_tokens: 300, cached_input_tokens: 600, output_tokens: 40 },
+      ]);
+    }
+  });
+
+  it.each([
+    ['an older app that sends none', undefined],
+    ['a negative cost', { threadId: null, results: [{ ...claude, costUsd: -5 }] }],
+    ['an absurd cost', { threadId: null, results: [{ ...claude, costUsd: 1e12 }] }],
+    ['garbage', 'free'],
+  ])('finishes the review and leaves it unpriced with %s', async (_what, spend) => {
+    const rows = await rowsAfter(spend);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      cost_usd: null,
+      estimated_usd: null,
+      input_tokens: null,
+      output_tokens: null,
+    });
+  });
+});

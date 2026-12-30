@@ -71,6 +71,8 @@ import {
   type FinalizeGitState,
   type ReviewDiffPayload,
   type ReviewReadStats,
+  type ReviewSpend,
+  type ReviewSpendEvent,
   type ReviewReplyEvent,
   type ReviewTurnSpec,
   type HubVerifyReplyFrame,
@@ -237,6 +239,8 @@ export interface LocalReviewTurnArgs {
    * it and leaves judging a turn whose reads were all refused to the Hub.
    */
   readStats?: ReviewReadStats;
+  /** Set when the Hub asked what the review cost: the runner fills it, also for a run that fails. */
+  spend?: ReviewSpend;
 }
 
 /** A failure the Hub shows as is; the code becomes the turn error code. */
@@ -1721,6 +1725,19 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
     const relay = (f: RunnerToHubFrame) => {
       if (!state.detached) out(hub.hubUrl, f);
     };
+    const spend: ReviewSpend | undefined = review.reportSpend
+      ? { threadId: null, results: [] }
+      : undefined;
+    // A review that ends without a reply has still cost something.
+    const relaySpendWithoutReply = () => {
+      if (!spend?.results.length) return;
+      relay({
+        type: 'event',
+        turnId,
+        sessionId,
+        event: { type: 'review-spend', sessionId, spend } satisfies ReviewSpendEvent,
+      });
+    };
     try {
       const unavailable = deps.enginePreflight
         ? await preflightFailure(frame.engine, 'review')
@@ -1770,8 +1787,10 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
             event: { type: 'stream', sessionId, content: relative(text) },
           }),
         ...(readStats ? { readStats } : {}),
+        ...(spend ? { spend } : {}),
       });
       if (state.cancelled) {
+        relaySpendWithoutReply();
         relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
         return;
       }
@@ -1784,10 +1803,12 @@ export function createLocalRunnerHost(deps: LocalRunnerHostDeps) {
           sessionId,
           text: relative(reply),
           ...(readStats ? { readStats: { ...readStats } } : {}),
+          ...(spend?.results.length ? { spend } : {}),
         } satisfies ReviewReplyEvent,
       });
       relay({ type: 'turn-done', turnId, sessionId });
     } catch (err) {
+      relaySpendWithoutReply();
       if (state.cancelled) {
         relay({ type: 'turn-done', turnId, sessionId, cancelled: true });
         return;
