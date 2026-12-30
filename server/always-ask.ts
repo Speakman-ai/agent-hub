@@ -7,7 +7,9 @@
  * the caller must stop there. `waiting` names the stored work that waits, and
  * the handler its module registered with {@link registerWaitingWork} hears the
  * answer: allowed, denied, or denied because a day passed. The work is told even
- * when the Hub restarted in between.
+ * when the Hub restarted in between. Work that cannot be told after
+ * {@link MAX_TELL_TRIES} failures is ended, never left waiting and never started
+ * later, and the person is told how it ended.
  *
  * An answer given while another turn is parked on it goes through the same
  * routes and inbox; only the waiting differs (`approval-requests.ts`).
@@ -21,22 +23,34 @@ import {
   serializeApproval,
   setWaitingSettledListener,
 } from './approval-requests.js';
+import { APPROVAL_UNDELIVERED_EVENT } from './approval-undelivered-event.js';
 import {
   findPendingWaiting,
+  findUntoldWaiting,
   insertApprovalRequest,
   listExpiredWaiting,
   listUntoldWaiting,
+  markStuckTold,
   markWaitingTold,
+  markWaitingUndelivered,
+  recordTellFailure,
   settleApprovalRequest,
   type ApprovalRequest,
+  type WaitingDelivery,
 } from './approvals-store.js';
 import { asksPersonFor, getAlwaysAskKind } from './always-ask-kinds.js';
 import {
   claimDesktopOnlyNotice,
   defaultGetPrefs,
+  handleBroadcastForNotifications,
+  listProjectViewerUserIds,
   NOTIFICATION_CREATED_EVENT,
 } from './notification-fanout.js';
-import { countUnreadNotifications, insertNotification } from './notifications-store.js';
+import {
+  countUnreadNotifications,
+  insertNotification,
+  listUserIdsBySourceKey,
+} from './notifications-store.js';
 import { getActiveOrgId } from './orgs.js';
 import { automaticWorkOwner } from './project-autonomy.js';
 import type { Project } from './types.js';
@@ -45,8 +59,8 @@ export { asksPersonFor, registerAlwaysAskKind } from './always-ask-kinds.js';
 
 export const ALWAYS_ASK_SWEEP_MS = 60_000;
 
-/** Failed deliveries of one answer before its work is given up. */
-const MAX_TELL_TRIES = 10;
+/** Failed tries to tell the work before it is ended instead. */
+export const MAX_TELL_TRIES = 10;
 
 export interface PersonRequest {
   /** What it acts on, read after the kind's verb: "deploy <target>". */
@@ -70,11 +84,21 @@ export interface PersonRequest {
 /** `required`: do not act. The registered handler hears the answer. */
 export type PersonRequirement = { required: false } | { required: true; approvalId: string };
 
-/**
- * Tell the waiting work how its request ended. False means it cannot hear it
- * yet; it is told again on a later sweep, so telling it twice must be harmless.
- */
-export type WaitingWorkHandler = (approval: ApprovalRequest) => boolean | Promise<boolean>;
+export interface WaitingWorkHandler {
+  /**
+   * Tell the waiting work how its request ended. False means it cannot hear it
+   * yet; it is told again on a later sweep, so telling it twice must be
+   * harmless. Throwing counts as a failed try.
+   */
+  tell: (approval: ApprovalRequest) => boolean | Promise<boolean>;
+  /**
+   * Telling it failed too often: end the work without doing what was asked, also
+   * when that was allowed, and let go of anything it holds. Returns how it ended,
+   * in full sentences for the person who was asked, or null when it no longer
+   * waited. Throwing means it did not end; it is called again on a later sweep.
+   */
+  end: (approval: ApprovalRequest) => string | null;
+}
 
 const handlers = new Map<string, WaitingWorkHandler>();
 
@@ -86,10 +110,15 @@ export function registerWaitingWork(type: string, handler: WaitingWorkHandler): 
   };
 }
 
-let broadcast: (data: Record<string, unknown>) => void = () => {};
+export interface AlwaysAskDeps {
+  broadcast: (data: Record<string, unknown>) => void;
+  findProject: (id: string) => Project | null;
+}
 
-export function initAlwaysAsk(deps: { broadcast: typeof broadcast }): void {
-  broadcast = deps.broadcast;
+let { broadcast, findProject }: AlwaysAskDeps = { broadcast: () => {}, findProject: () => null };
+
+export function initAlwaysAsk(deps: AlwaysAskDeps): void {
+  ({ broadcast, findProject } = deps);
 }
 
 /** Throws when the request cannot be stored: the caller must not act then. */
@@ -233,36 +262,129 @@ function announceSettled(approval: ApprovalRequest): void {
   }
 }
 
-const telling = new Set<string>();
-const failures = new Map<string, number>();
+/**
+ * Tell the person a project reports to that an answer did not reach what waited
+ * for it. `how` says how that ended. True when nobody is left to tell. Whoever
+ * has the notice does not get it again.
+ */
+async function notifyUndelivered(
+  approval: ApprovalRequest,
+  how: string,
+  sourceKey = `${APPROVAL_UNDELIVERED_EVENT}:${approval.id}`,
+): Promise<boolean> {
+  const project = approval.projectId ? findProject(approval.projectId) : null;
+  if (!project) return true;
+  const owner = automaticWorkOwner(project) ?? approval.userId;
+  const had = new Set(listUserIdsBySourceKey(sourceKey));
+  const missing = (owner ? [owner] : listProjectViewerUserIds(project.id, findProject)).filter(
+    (userId) => !had.has(userId),
+  );
+  if (missing.length === 0) return true;
+  const answer =
+    approval.status === 'allowed'
+      ? 'was allowed'
+      : approval.resolution === 'timeout'
+        ? 'was not answered in time'
+        : 'was denied';
+  const { settled } = await handleBroadcastForNotifications(
+    {
+      type: APPROVAL_UNDELIVERED_EVENT,
+      projectId: project.id,
+      title: `${project.name}: an answer did not get through`,
+      message: `"${approval.action} ${approval.target}" ${answer}, but Agent Hub could not pass that on. ${how}`,
+      sourceKey,
+      notifyUserIds: missing,
+    },
+    { broadcast },
+  );
+  return missing.every((userId) => settled.includes(userId));
+}
 
-async function tell(approval: ApprovalRequest): Promise<void> {
-  const handler = approval.waiting && handlers.get(approval.waiting.type);
-  if (!handler || telling.has(approval.id)) return;
-  telling.add(approval.id);
+const telling = new Set<string>();
+
+async function tell(id: string): Promise<void> {
+  if (telling.has(id)) return;
+  telling.add(id);
   try {
-    if (!(await handler(approval))) return;
-    markWaitingTold(approval.id);
-    failures.delete(approval.id);
+    // Work in another organization's database is told once that one is active.
+    const orgId = getActiveOrgId();
+    const delivery = findUntoldWaiting(orgId, id);
+    if (!delivery) return;
+    const { approval, undelivered } = delivery;
+    if (undelivered !== null) {
+      if (await notifyUndelivered(approval, undelivered)) markWaitingTold(id);
+      return;
+    }
+    const handler = handlers.get(approval.waiting!.type);
+    if (!handler) return;
+    // Once the tries ran out it is only ever ended, also after a restart.
+    if (delivery.failures < MAX_TELL_TRIES) {
+      let heard = false;
+      try {
+        heard = await handler.tell(approval);
+      } catch (err) {
+        if (countFailure(approval, 'telling', err) < MAX_TELL_TRIES) return;
+        if (getActiveOrgId() === orgId) await endUntold(delivery, handler, orgId);
+        return;
+      }
+      if (heard) markWaitingTold(id);
+      return;
+    }
+    await endUntold(delivery, handler, orgId);
   } catch (err) {
-    const tries = (failures.get(approval.id) ?? 0) + 1;
-    failures.set(approval.id, tries);
-    console.error(
-      `[always-ask] telling ${approval.waiting!.type} ${approval.waiting!.ref} about approval ${approval.id} failed (${tries} of ${MAX_TELL_TRIES}):`,
-      err,
-    );
-    if (tries < MAX_TELL_TRIES) return;
-    failures.delete(approval.id);
-    markWaitingTold(approval.id);
+    console.error(`[always-ask] approval ${id} stays open for the next sweep:`, err);
   } finally {
-    telling.delete(approval.id);
+    telling.delete(id);
   }
+}
+
+function countFailure(approval: ApprovalRequest, what: string, err: unknown): number {
+  const failures = recordTellFailure(approval.id);
+  console.error(
+    `[always-ask] ${what} ${approval.waiting!.type} ${approval.waiting!.ref} about approval ${approval.id} failed (${failures}):`,
+    err,
+  );
+  return failures;
+}
+
+async function endUntold(
+  { approval, stuckTold }: WaitingDelivery,
+  handler: WaitingWorkHandler,
+  orgId: string,
+): Promise<void> {
+  let how: string | null;
+  try {
+    how = handler.end(approval);
+  } catch (err) {
+    if (countFailure(approval, 'ending', err) < 2 * MAX_TELL_TRIES || stuckTold) return;
+    const told = await notifyUndelivered(
+      approval,
+      'It will not be done, but what waited for it could not be ended yet and may still hold its place. Agent Hub keeps trying.',
+      `${APPROVAL_UNDELIVERED_EVENT}:${approval.id}:stuck`,
+    );
+    if (told) markStuckTold(approval.id);
+    return;
+  }
+  if (how === null) {
+    markWaitingTold(approval.id);
+    return;
+  }
+  markWaitingUndelivered(approval.id, how, orgId);
+  if (await notifyUndelivered(approval, how)) markWaitingTold(approval.id);
+}
+
+/**
+ * What an answered request was for did not happen, and nothing tries it again.
+ * The notice to the project's owner is stored, and sent again until it gets through.
+ */
+export async function reportUndelivered(approval: ApprovalRequest, how: string): Promise<void> {
+  markWaitingUndelivered(approval.id, how, getActiveOrgId());
+  await tell(approval.id);
 }
 
 setWaitingSettledListener((approval) => {
   announceSettled(approval);
-  // Work in another organization's database is told once that one is active.
-  if (listUntoldWaiting(getActiveOrgId()).some((a) => a.id === approval.id)) void tell(approval);
+  void tell(approval.id);
 });
 
 /** Deny what nobody answered within a day, and tell work that has not heard its answer. */
@@ -272,5 +394,5 @@ export async function sweepWaitingApprovals(now: number = Date.now()): Promise<v
     const settled = settleApprovalRequest(id, { status: 'denied', resolution: 'timeout' }, now);
     if (settled) announceSettled(settled);
   }
-  for (const approval of listUntoldWaiting(orgId)) await tell(approval);
+  for (const approval of listUntoldWaiting(orgId)) await tell(approval.id);
 }

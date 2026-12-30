@@ -49,6 +49,7 @@
  * stdout/close events (see `deploy-orchestrator.test.ts`).
  */
 import { existsSync, rmSync } from 'fs';
+import { getDb } from '../db.js';
 import type { AppConfig, BroadcastFn, DeploymentRow, Project } from '../types.js';
 import { asksPersonFor, requirePersonFor, settleWaitingWork } from '../always-ask.js';
 import { PRODUCTION_DEPLOY } from '../always-ask-kinds.js';
@@ -1854,6 +1855,21 @@ export async function triggerDeployment(
   return runPromise;
 }
 
+/**
+ * Close what the always-ask list asked about a deployment that is decided. Left
+ * open by a failure here, the request does nothing: its deployment no longer waits.
+ */
+function closePersonRequest(
+  deploymentId: string,
+  outcome: Parameters<typeof settleWaitingWork>[1],
+): void {
+  try {
+    settleWaitingWork({ type: DEPLOYMENT_WAITING_TYPE, ref: deploymentId }, outcome);
+  } catch (err) {
+    console.error(`[deploy-orchestrator] closing the request for ${deploymentId} failed:`, err);
+  }
+}
+
 export function cancelDeployment(
   input: CancelDeploymentInput,
   deps: DeployOrchestratorDeps,
@@ -1870,26 +1886,27 @@ export function cancelDeployment(
   }
 
   const activeCancelRequested = requestActiveDeploymentCancel(deployment.id);
-  for (const step of listDeploymentSteps(deployment.id)) {
-    if (step.status === 'pending' || step.status === 'running') {
-      updateDeploymentStepStatus(step.id, 'cancelled', {
-        error: input.reason ?? 'Deployment cancelled.',
-      });
+  const plan = parseDeploymentPlan(deployment);
+  // Together, so a failure cannot leave a cancelled deployment holding its environment.
+  getDb().transaction(() => {
+    for (const step of listDeploymentSteps(deployment.id)) {
+      if (step.status === 'pending' || step.status === 'running') {
+        updateDeploymentStepStatus(step.id, 'cancelled', {
+          error: input.reason ?? 'Deployment cancelled.',
+        });
+      }
     }
-  }
-  updateDeploymentStatus(deployment.id, 'cancelled', {
-    error: input.reason ?? 'Deployment cancelled.',
-  });
-  if (parseDeploymentPlan(deployment)?.personRequired) {
-    settleWaitingWork({ type: DEPLOYMENT_WAITING_TYPE, ref: deployment.id }, 'withdrawn');
-  }
-  if (!activeCancelRequested) {
-    const plan = parseDeploymentPlan(deployment);
-    releaseEnvironmentLock(deployment.project_id, deployment.environment, deployment.id);
-    if (plan?.cleanupWorktreeOnTerminal) {
-      cleanupDeploymentWorktree(plan.worktreePath, deployment.id);
+    updateDeploymentStatus(deployment.id, 'cancelled', {
+      error: input.reason ?? 'Deployment cancelled.',
+    });
+    if (!activeCancelRequested) {
+      releaseEnvironmentLock(deployment.project_id, deployment.environment, deployment.id);
     }
+  })();
+  if (!activeCancelRequested && plan?.cleanupWorktreeOnTerminal) {
+    cleanupDeploymentWorktree(plan.worktreePath, deployment.id);
   }
+  if (plan?.personRequired) closePersonRequest(deployment.id, 'withdrawn');
   emitDeploymentUpdate(deps, deployment.project_id, deployment.id);
   return getDeployment(deployment.id) as DeploymentRow;
 }
@@ -1996,10 +2013,7 @@ export async function approveDeployment(
     );
   }
   if (plan.personRequired) {
-    settleWaitingWork(
-      { type: DEPLOYMENT_WAITING_TYPE, ref: deployment.id },
-      { allowedBy: input.approverUserId },
-    );
+    closePersonRequest(deployment.id, { allowedBy: input.approverUserId });
   }
   emitDeploymentUpdate(deps, deployment.project_id, deployment.id);
 

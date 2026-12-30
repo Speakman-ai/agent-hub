@@ -4,10 +4,10 @@
  * nobody can wait a day. Each goes through the code the real event runs.
  */
 import path from 'node:path';
-import { sweepWaitingApprovals } from '../always-ask.js';
-import { runApprovalAction } from '../always-ask-agent.js';
+import { MAX_TELL_TRIES, sweepWaitingApprovals } from '../always-ask.js';
+import { runApprovalAction, WAITING_SESSION } from '../always-ask-agent.js';
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
-import { findPendingWaiting, saveApprovalRule } from '../approvals-store.js';
+import { findPendingWaiting, saveApprovalRule, settleApprovalRequest } from '../approvals-store.js';
 import { getOrCreateBrowserProfile } from '../browser-profiles-store.js';
 import config from '../config.js';
 import { getDb, getStmts } from '../db.js';
@@ -35,7 +35,10 @@ export type Send = <T>(
 ) => Promise<T>;
 
 /** What asked for the one production deploy of a seeded project. */
-export type SeedDeploy = 'agent' | 'schedule' | 'merge' | 'merge-unanswered';
+export type SeedDeploy = 'agent' | 'schedule' | 'merge' | 'merge-unanswered' | 'merge-undelivered';
+
+/** Which session asks to send something, and what became of the request. */
+export type SeedSend = 'hub' | 'offline-computer' | 'undelivered';
 
 async function newSession(send: Send, agentId: string, name: string): Promise<string> {
   return (await send<{ id: string }>('POST', `/api/agents/${agentId}/sessions`, { name })).id;
@@ -93,6 +96,22 @@ async function leaveUnanswered(deploymentId: string): Promise<void> {
   await sweepWaitingApprovals();
 }
 
+/** The Owner allowed it, every try to pass that on failed, and the sweep ends what waited. */
+async function leaveUndelivered(waiting: { type: string; ref: string }): Promise<void> {
+  const approval = findPendingWaiting({ waiting });
+  if (!approval) throw new Error(`Preview fixture: ${waiting.type} ${waiting.ref} did not ask`);
+  // Failures first: a sweep in between would pass the answer on.
+  getOrgsDb()
+    .prepare('UPDATE approval_requests SET tell_failures = ? WHERE id = ?')
+    .run(MAX_TELL_TRIES, approval.id);
+  settleApprovalRequest(approval.id, {
+    status: 'allowed',
+    resolution: 'allow_once',
+    resolvedBy: approval.userId,
+  });
+  await sweepWaitingApprovals();
+}
+
 /** One production deploy to an environment that needs no approval of its own. */
 export async function seedProductionDeploy(opts: {
   send: Send;
@@ -139,6 +158,9 @@ export async function seedProductionDeploy(opts: {
   } else {
     const id = await deployAsMerge(projectId, broadcast);
     if (by === 'merge-unanswered') await leaveUnanswered(id);
+    if (by === 'merge-undelivered') {
+      await leaveUndelivered({ type: DEPLOYMENT_WAITING_TYPE, ref: id });
+    }
   }
 }
 
@@ -146,17 +168,22 @@ export async function seedProductionDeploy(opts: {
  * The Owner once chose Always allow for "send" on a site. The agent of a session
  * nobody is in now asks to send something there, which waits all the same.
  * `on: 'offline-computer'`: that session runs on a computer of the Owner's that
- * never connects, so the answer has to be kept.
+ * never connects, so the answer has to be kept. `on: 'undelivered'`: it was
+ * allowed, but the session could not be started with the answer.
  */
 export async function seedRequestToSend(opts: {
   send: Send;
   broadcast: BroadcastFn;
   projectId: string;
   agentId: string;
-  on: 'hub' | 'offline-computer';
+  on: SeedSend;
 }): Promise<void> {
   const { send, broadcast, projectId, agentId, on } = opts;
-  const name = on === 'hub' ? 'Tell customers about the launch' : 'Tell customers from my computer';
+  const name = {
+    hub: 'Tell customers about the launch',
+    'offline-computer': 'Tell customers from my computer',
+    undelivered: 'Tell customers, answer lost',
+  }[on];
   // Not through the route, which does not list another person's session.
   const known = getDb().prepare('SELECT 1 FROM sessions WHERE agent_id = ? AND name = ?');
   if (known.get(agentId, name)) return;
@@ -203,4 +230,5 @@ export async function seedRequestToSend(opts: {
     { broadcast },
     project,
   );
+  if (on === 'undelivered') await leaveUndelivered({ type: WAITING_SESSION, ref: sessionId });
 }

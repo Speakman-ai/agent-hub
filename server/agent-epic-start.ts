@@ -11,6 +11,7 @@
  * A project without the option is never refused anything here.
  */
 import type { Request } from 'express';
+import { reportUndelivered } from './always-ask.js';
 import { requestHostApproval } from './approval-requests.js';
 import type { ApprovalRequest } from './approvals-store.js';
 import type { AuthenticatedRequest } from './auth.js';
@@ -239,8 +240,27 @@ export function requestEpicStartApproval(
       );
       return;
     }
-    const result = await args.start(approval.resolvedBy ?? ownerUserId);
-    if (!result.ok) note(`"${epic.name}" was approved but did not start: ${result.error}`);
+    let error: string;
+    try {
+      const result = await args.start(approval.resolvedBy ?? ownerUserId);
+      if (result.ok) return;
+      error = result.error;
+    } catch (err) {
+      console.error(`[autonomy] starting approved epic ${epic.id} failed:`, err);
+      // It can fail after the epic started, e.g. while telling open clients.
+      if (epicIsRunning(deps.stmts, epic)) return;
+      error = err instanceof Error ? err.message : String(err);
+    }
+    // Nothing tries again, so the approval cannot start the epic later.
+    const how = `The epic did not start: ${error}`;
+    try {
+      await reportUndelivered(
+        approval,
+        `${how.replace(/[.\s]+$/, '')}. Start it again if it is still wanted.`,
+      );
+    } finally {
+      note(`"${epic.name}" was approved but did not start: ${error}`);
+    }
   };
   void answered.then(settle).catch((err: unknown) => {
     console.error(`[autonomy] start approval for epic ${epic.id} failed:`, err);

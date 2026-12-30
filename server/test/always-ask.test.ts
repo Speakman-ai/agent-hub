@@ -11,10 +11,12 @@ import type supertest from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initAlwaysAsk,
+  MAX_TELL_TRIES,
   registerAlwaysAskKind,
   registerWaitingWork,
   requirePersonFor,
   sweepWaitingApprovals,
+  type WaitingWorkHandler,
 } from '../always-ask.js';
 import {
   initAlwaysAskAgent,
@@ -49,7 +51,10 @@ import {
 } from '../deploy/deployment-store.js';
 import type { RunnerBackend } from '../finalize/runner-backend.js';
 import type { SpawnedStep } from '../finalize/step-runner.js';
+import * as deploymentStore from '../deploy/deployment-store.js';
+import * as memberships from '../memberships-store.js';
 import { createMembership } from '../memberships-store.js';
+import * as notificationsStore from '../notifications-store.js';
 import { markMessageFromPerson } from '../message-person.js';
 import { listNotifications } from '../notifications-store.js';
 import { getActiveOrgId } from '../orgs.js';
@@ -90,7 +95,7 @@ beforeAll(async () => {
 const broadcasts: Array<Record<string, unknown>> = [];
 beforeEach(() => {
   broadcasts.length = 0;
-  initAlwaysAsk({ broadcast: (data) => broadcasts.push(data) });
+  initAlwaysAsk({ broadcast: (data) => broadcasts.push(data), findProject });
 });
 afterEach(() => {
   config.apiKey = originalApiKey;
@@ -114,6 +119,21 @@ const pendingFor = (p: Project) =>
 
 /** As the person in the app, whose desktop gateway vouches for them. */
 const person = (key: string) => ({ 'x-api-key': key, [GATEWAY]: 'person' });
+
+const undeliveredNotices = (p: Project) =>
+  listNotifications(owner).items.filter(
+    (n) => n.projectId === p.id && n.sourceKey.startsWith('approval_undelivered:'),
+  );
+
+/** Answer, and let the first try to pass it on finish. */
+async function answered(id: string, decision: 'allow_once' | 'deny') {
+  answerApprovalRequest(id, decision, owner);
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+async function sweeps(n: number) {
+  for (let i = 0; i < n; i++) await sweepWaitingApprovals();
+}
 
 const answer = (id: string, headers: Record<string, string>, decision = 'allow_once') => {
   config.apiKey = SECRET;
@@ -246,6 +266,54 @@ environments:
     expect(getDeploymentEnvironment(p.id, 'production')!.active_deployment_id).toBeNull();
   });
 
+  describe('whose answer cannot be passed on', () => {
+    const lock = (p: Project) => getDeploymentEnvironment(p.id, 'production')!.active_deployment_id;
+
+    it('is cancelled after an allow, frees the environment, tells the owner once and never runs', async () => {
+      const p = await project(true);
+      const deployment = await merge(p);
+      const [approval] = pendingFor(p);
+      const role = vi.spyOn(memberships, 'getMembershipRole').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      await answered(approval!.id, 'allow_once');
+      await sweeps(MAX_TELL_TRIES - 2);
+      expect(status(deployment.id)).toBe('awaiting_approval');
+      expect(undeliveredNotices(p)).toEqual([]);
+
+      await sweeps(1);
+      expect(status(deployment.id)).toBe('cancelled');
+      expect(getDeployment(deployment.id)!.error).toContain('Agent Hub could not start it');
+      expect(lock(p)).toBeNull();
+
+      role.mockRestore();
+      await sweeps(3);
+      expect(status(deployment.id)).toBe('cancelled');
+      expect(ran).toEqual([]);
+      expect(undeliveredNotices(p)).toEqual([
+        expect.objectContaining({
+          category: 'escalation',
+          body: expect.stringMatching(/to production" was allowed.*The deployment was cancelled/),
+        }),
+      ]);
+    });
+
+    it('does not keep the environment when cancelling fails halfway', async () => {
+      const p = await project(true);
+      const deployment = await merge(p);
+      const release = vi.spyOn(deploymentStore, 'releaseEnvironmentLock');
+      release.mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      await answered(pendingFor(p)[0]!.id, 'deny');
+      expect(status(deployment.id)).toBe('awaiting_approval');
+      await sweeps(1);
+      expect(status(deployment.id)).toBe('cancelled');
+      expect(lock(p)).toBeNull();
+      expect(undeliveredNotices(p)).toEqual([]);
+    });
+  });
+
   it('is denied a day later when nobody answers, and not before', async () => {
     const p = await project(true);
     const deployment = await merge(p);
@@ -370,9 +438,12 @@ describe('answering', () => {
     const p = await project(true);
     const heard: string[] = [];
     let ready = false;
-    const stop = registerWaitingWork('test_work', (a) => {
-      heard.push(`${a.waiting!.ref}:${a.resolution}`);
-      return ready;
+    const stop = registerWaitingWork('test_work', {
+      tell: (a) => {
+        heard.push(`${a.waiting!.ref}:${a.resolution}`);
+        return ready;
+      },
+      end: () => null,
     });
     const asked = ask(p, 'domain-1') as { required: true; approvalId: string };
     // The same work asks once at a time.
@@ -387,6 +458,138 @@ describe('answering', () => {
     await sweepWaitingApprovals();
     expect(heard).toEqual(['domain-1:allow_once', 'domain-1:allow_once']);
     stop();
+  });
+
+  describe('when telling the work fails', () => {
+    /** Work whose handler throws until `failing` is false. */
+    function work() {
+      const state = { failing: true, endFails: false, tries: 0, heard: 0, ended: 0 };
+      const handler: WaitingWorkHandler = {
+        tell: () => {
+          state.tries++;
+          if (state.failing) throw new Error('not now');
+          state.heard++;
+          return true;
+        },
+        end: () => {
+          if (state.endFails) throw new Error('still not');
+          state.ended++;
+          return 'The domain was not changed.';
+        },
+      };
+      return { state, handler, listen: () => registerWaitingWork('test_work', handler) };
+    }
+    let stop = () => {};
+    beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
+    afterEach(() => stop());
+
+    async function asked(ref: string) {
+      const p = await project(true);
+      const { approvalId } = ask(p, ref) as { approvalId: string };
+      return { p, approvalId };
+    }
+
+    it('tells it exactly once when a later try works', async () => {
+      const { state, listen } = work();
+      stop = listen();
+      const { p, approvalId } = await asked('later');
+      await answered(approvalId, 'allow_once');
+      await sweeps(3);
+      state.failing = false;
+      await sweeps(3);
+      expect(state).toMatchObject({ tries: 5, heard: 1, ended: 0 });
+      expect(undeliveredNotices(p)).toEqual([]);
+    });
+
+    it.each([
+      ['allow_once', 'was allowed'],
+      ['deny', 'was denied'],
+    ] as const)(
+      'ends it once after %s, also when it could be told by then',
+      async (decision, said) => {
+        const { state, listen } = work();
+        stop = listen();
+        const { p, approvalId } = await asked(`never-${decision}`);
+        await answered(approvalId, decision);
+        await sweeps(MAX_TELL_TRIES - 1);
+        state.failing = false;
+        await sweeps(3);
+        expect(state).toMatchObject({ tries: MAX_TELL_TRIES, heard: 0, ended: 1 });
+        expect(undeliveredNotices(p).map((n) => n.body)).toEqual([
+          `"change the domain of Shop to shop.example.com" ${said}, but Agent Hub could not pass that on. The domain was not changed.`,
+        ]);
+      },
+    );
+
+    it('goes on where it was after a restart', async () => {
+      const { state, listen } = work();
+      stop = listen();
+      const { p, approvalId } = await asked('restart');
+      await answered(approvalId, 'allow_once');
+      await sweeps(3);
+      stop();
+
+      // Fresh modules on the same database file, as after a restart.
+      vi.resetModules();
+      (await import('../orgs.js')).initOrgsDb();
+      const restarted = await import('../always-ask.js');
+      expect(restarted.sweepWaitingApprovals).not.toBe(sweepWaitingApprovals);
+      restarted.initAlwaysAsk({ broadcast: () => {}, findProject });
+      const again = work();
+      restarted.registerWaitingWork('test_work', again.handler);
+      const left = MAX_TELL_TRIES - state.tries;
+      for (let i = 0; i < left - 1; i++) await restarted.sweepWaitingApprovals();
+      expect(again.state).toMatchObject({ tries: left - 1, ended: 0 });
+      again.state.failing = false;
+      for (let i = 0; i < 3; i++) await restarted.sweepWaitingApprovals();
+      expect(again.state).toMatchObject({ tries: left, heard: 1, ended: 0 });
+      expect(undeliveredNotices(p)).toEqual([]);
+    });
+
+    it('keeps trying to end it, and says so once while that fails', async () => {
+      const { state, listen } = work();
+      state.endFails = true;
+      stop = listen();
+      const { p, approvalId } = await asked('stuck');
+      await answered(approvalId, 'allow_once');
+      // The answer was the first try, and the last one also tried to end it.
+      await sweeps(2 * MAX_TELL_TRIES - 3);
+      expect(undeliveredNotices(p)).toEqual([]);
+      const insert = vi.spyOn(notificationsStore, 'insertNotification');
+      insert.mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      await sweeps(1);
+      expect(insert).toHaveBeenCalledTimes(1);
+      expect(undeliveredNotices(p)).toEqual([]);
+      await sweeps(5);
+      expect(insert).toHaveBeenCalledTimes(2);
+      expect(state).toMatchObject({ tries: MAX_TELL_TRIES, heard: 0, ended: 0 });
+      expect(undeliveredNotices(p)).toEqual([
+        expect.objectContaining({ body: expect.stringContaining('Agent Hub keeps trying') }),
+      ]);
+      state.endFails = false;
+      await sweeps(2);
+      expect(state.ended).toBe(1);
+      expect(undeliveredNotices(p)).toHaveLength(2);
+    });
+
+    it('repeats only the notice when the inbox could not be written', async () => {
+      const { state, listen } = work();
+      stop = listen();
+      const { p, approvalId } = await asked('notice');
+      await answered(approvalId, 'allow_once');
+      await sweeps(MAX_TELL_TRIES - 2);
+      const insert = vi.spyOn(notificationsStore, 'insertNotification');
+      insert.mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      await sweeps(1);
+      expect(undeliveredNotices(p)).toEqual([]);
+      await sweeps(2);
+      expect(undeliveredNotices(p)).toHaveLength(1);
+      expect(state.ended).toBe(1);
+    });
   });
 
   it('lets another module add a kind, on the list of projects that never saw it', async () => {
@@ -505,10 +708,12 @@ describe('the approval tool', () => {
 
   describe('with no person behind the turn', () => {
     const dispatched: string[] = [];
+    const notes: string[] = [];
     let deps: AlwaysAskAgentDeps;
     let stop: () => void;
     beforeEach(() => {
       dispatched.length = 0;
+      notes.length = 0;
       deps = {
         findProject,
         getSession: (id) => getStmts().getSession.get(id) as never,
@@ -519,6 +724,7 @@ describe('the approval tool', () => {
           dispatched.push(msg.content);
           msg._onUserMessagePersisted(true);
         },
+        postNote: (_id, text) => notes.push(text),
       };
       stop = initAlwaysAskAgent(deps);
     });
@@ -556,6 +762,22 @@ describe('the approval tool', () => {
       p.autonomy!.paused = false;
       await sweepWaitingApprovals();
       expect(dispatched).toEqual([expect.stringContaining('within 24 hours')]);
+    });
+
+    it('leaves a note instead of the answer when it cannot be started', async () => {
+      const p = await project(true);
+      await request_(p, await session(p, false)).outcome;
+      const start = deps.dispatchChat;
+      deps.dispatchChat = async () => {
+        throw new Error('no turn');
+      };
+      await answered(pendingFor(p)[0]!.id, 'allow_once');
+      await sweeps(MAX_TELL_TRIES);
+      deps.dispatchChat = start;
+      await sweeps(2);
+      expect(dispatched).toEqual([]);
+      expect(notes).toEqual([expect.stringContaining('so it was not done')]);
+      expect(undeliveredNotices(p)).toHaveLength(1);
     });
 
     it('withdraws what a deleted session asked', async () => {

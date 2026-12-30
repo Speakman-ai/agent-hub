@@ -23,7 +23,9 @@
  *     asked to send something, which waits for the person who lost access;
  *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
  *     answered for a day, an agent that asks to send, and one that asks from a
- *     session on a computer that is not connected (`always-ask.ts`).
+ *     session on a computer that is not connected (`always-ask.ts`);
+ *   - one each for a deploy and a request to send that the Owner allowed, where the
+ *     answer could not be passed on.
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
@@ -33,7 +35,12 @@ import path from 'node:path';
 import { getDb, getStmts } from '../db.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import type { BroadcastFn, KanbanEpicRow } from '../types.js';
-import { seedProductionDeploy, seedRequestToSend, type SeedDeploy } from './always-ask.js';
+import {
+  seedProductionDeploy,
+  seedRequestToSend,
+  type SeedDeploy,
+  type SeedSend,
+} from './always-ask.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -146,7 +153,7 @@ const PROJECTS: Array<{
   /** A production deploy no person started, which waits for one. */
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
-  asksToSend?: 'hub' | 'offline-computer';
+  asksToSend?: SeedSend;
   /** Who it ran as, set once it exists: no route can store someone else. */
   goneOwnerId?: string;
 }> = [
@@ -329,6 +336,25 @@ const PROJECTS: Array<{
     epics: [],
     dailyCap: null,
     spent: { usd: null, when: 'today' },
+  },
+  // Last, so their notices are among the newest in the bell.
+  {
+    id: 'self-running-undelivered-deploy',
+    name: 'Self-running (undelivered deploy)',
+    color: '#EF4444',
+    icon: '📭',
+    level: 'supervised',
+    epics: [],
+    deploy: 'merge-undelivered',
+  },
+  {
+    id: 'self-running-undelivered-send',
+    name: 'Self-running (undelivered send)',
+    color: '#F97316',
+    icon: '📪',
+    level: 'supervised',
+    epics: [],
+    asksToSend: 'undelivered',
   },
 ];
 

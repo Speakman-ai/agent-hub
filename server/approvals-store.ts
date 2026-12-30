@@ -373,17 +373,82 @@ export function listExpiredWaiting(orgId: string, now: number): ApprovalRequest[
   ).map(toRequest);
 }
 
-/** Settled requests whose work, in this organization, has not heard the answer. */
+/**
+ * Settled requests of this organization whose work has not heard the answer, or
+ * whose notice that it never will is still to be sent.
+ */
 export function listUntoldWaiting(orgId: string): ApprovalRequest[] {
   return (
     getOrgsDb()
       .prepare(
         `SELECT * FROM approval_requests
-          WHERE status != 'pending' AND waiting_type IS NOT NULL AND org_id = ? AND told_at IS NULL
+          WHERE status != 'pending' AND (waiting_type IS NOT NULL OR undelivered IS NOT NULL)
+            AND org_id = ? AND told_at IS NULL
           ORDER BY resolved_at`,
       )
       .all(orgId) as RequestRow[]
   ).map(toRequest);
+}
+
+/** Where telling the work about a settled request stands. */
+export interface WaitingDelivery {
+  approval: ApprovalRequest;
+  failures: number;
+  /** How the work was ended because it could not be told; null before that. */
+  undelivered: string | null;
+  /** A person heard that the work cannot be ended. */
+  stuckTold: boolean;
+}
+
+/** One of {@link listUntoldWaiting}, read again; null once nothing is left to do about it. */
+export function findUntoldWaiting(orgId: string, id: string): WaitingDelivery | null {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT * FROM approval_requests
+        WHERE id = ? AND status != 'pending'
+          AND (waiting_type IS NOT NULL OR undelivered IS NOT NULL)
+          AND org_id = ? AND told_at IS NULL`,
+    )
+    .get(id, orgId) as
+    | (RequestRow & {
+        tell_failures: number;
+        undelivered: string | null;
+        stuck_told_at: number | null;
+      })
+    | undefined;
+  return (
+    (row && {
+      approval: toRequest(row),
+      failures: row.tell_failures,
+      undelivered: row.undelivered,
+      stuckTold: row.stuck_told_at !== null,
+    }) ??
+    null
+  );
+}
+
+/** Count one more failed try, and return how many there were. */
+export function recordTellFailure(id: string): number {
+  return getOrgsDb()
+    .prepare(
+      `UPDATE approval_requests SET tell_failures = tell_failures + 1
+        WHERE id = ? RETURNING tell_failures`,
+    )
+    .pluck()
+    .get(id) as number;
+}
+
+/** The work was ended without hearing the answer. `how` is what a person is told. */
+export function markWaitingUndelivered(id: string, how: string, orgId: string): void {
+  getOrgsDb()
+    .prepare(
+      'UPDATE approval_requests SET undelivered = ?, org_id = COALESCE(org_id, ?) WHERE id = ?',
+    )
+    .run(how, orgId, id);
+}
+
+export function markStuckTold(id: string, now: number = Date.now()): void {
+  getOrgsDb().prepare('UPDATE approval_requests SET stuck_told_at = ? WHERE id = ?').run(now, id);
 }
 
 export function markWaitingTold(id: string, now: number = Date.now()): void {

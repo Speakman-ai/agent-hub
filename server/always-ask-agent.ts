@@ -101,6 +101,8 @@ export interface AlwaysAskAgentDeps {
    */
   desktopTurn?: (session: SessionRow) => DesktopTurnSource | 'wait' | null;
   dispatchChat: (msg: WakeMessage) => Promise<unknown> | unknown;
+  /** Store a system note in the session. */
+  postNote: (sessionId: string, text: string) => void;
 }
 
 function answerMessage(approval: ApprovalRequest): string {
@@ -157,8 +159,26 @@ export async function wakeAskingSession(
   });
 }
 
+/**
+ * The session cannot be started with the answer. Its agent was told not to act
+ * without one, so nothing happens; the note says so to whoever reads the chat.
+ */
+function endAskingSession(deps: AlwaysAskAgentDeps, approval: ApprovalRequest): string | null {
+  const session = deps.getSession(approval.waiting!.ref);
+  if (!session || session.deleted_at) return null;
+  const how = 'The agent was not told to go ahead, so it was not done.';
+  deps.postNote(
+    session.id,
+    `Agent Hub could not pass on the answer to the request for \`${approval.action}\` on ${approval.target}. ${how} If it is still wanted, the agent has to request approval again.`,
+  );
+  return how;
+}
+
 export function initAlwaysAskAgent(deps: AlwaysAskAgentDeps): () => void {
-  return registerWaitingWork(WAITING_SESSION, (approval) => wakeAskingSession(deps, approval));
+  return registerWaitingWork(WAITING_SESSION, {
+    tell: (approval) => wakeAskingSession(deps, approval),
+    end: (approval) => endAskingSession(deps, approval),
+  });
 }
 
 /** The session is archived or deleted, so nothing would act on an answer. */

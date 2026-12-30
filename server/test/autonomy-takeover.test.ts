@@ -4,7 +4,7 @@
  */
 import type supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initAlwaysAsk, requirePersonFor } from '../always-ask.js';
+import { initAlwaysAsk, requirePersonFor, sweepWaitingApprovals } from '../always-ask.js';
 import { requestEpicStartApproval } from '../agent-epic-start.js';
 import { __resetApprovalWaitersForTests } from '../approval-requests.js';
 import {
@@ -22,12 +22,12 @@ import { getEpicManager } from '../epic-manager.js';
 import { dispatchBackgroundCustomAgent } from '../heartbeat.js';
 import { createMembership, deleteMembership } from '../memberships-store.js';
 import { markMessageFromPerson } from '../message-person.js';
-import { listNotifications } from '../notifications-store.js';
+import * as notificationsStore from '../notifications-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
 import * as projectModel from '../project-model.js';
 import { addProjectMember, removeProjectMember } from '../project-members-store.js';
-import type { KanbanEpicRow, Project, SessionRow } from '../types.js';
+import type { KanbanEpicRow, MessageRow, Project, SessionRow } from '../types.js';
 import { createUser, getUserById } from '../users-store.js';
 import { createAgent, createCard, createProject, getRequest } from './helpers.js';
 
@@ -38,6 +38,7 @@ vi.mock('../background-agent-session.js', async (importOriginal) => ({
 }));
 
 const { findProject } = projectModel;
+const { listNotifications } = notificationsStore;
 const SECRET = 'takeover-secret';
 const GATEWAY = 'x-agent-hub-gateway-caller';
 const GONE = 'deleted-user';
@@ -65,7 +66,7 @@ beforeAll(async () => {
   member = user('User');
 }, 60_000);
 beforeEach(() => {
-  initAlwaysAsk({ broadcast: () => {} });
+  initAlwaysAsk({ broadcast: () => {}, findProject });
   mocks.dispatchSession.mockReset().mockReturnValue({ sessionId: 's', skippedSkills: [] });
 });
 afterEach(() => {
@@ -330,6 +331,62 @@ describe('what waits for the previous owner', () => {
     await vi.waitFor(() => expect(start).toHaveBeenCalledWith(admin.id));
     setPendingEpicStartApproval(`epic-${p.id}`, null);
   });
+
+  it.each([
+    ['at once', false],
+    ['on a later sweep when the inbox could not be written', true],
+  ])(
+    'tells the owner once, %s, when an epic they approved does not start',
+    async (_when, inboxFails) => {
+      const p = await project(admin.id, { level: 'supervised' });
+      const agent = await createAgent({ projectId: p.id, role: 'dev' });
+      const sessionId = `planner-${++seq}`;
+      getStmts().createSession.run(
+        ...[sessionId, agent.id, 'Plan', 'claude-code', 'auto', 1, 0, 1],
+      );
+      const start = vi.fn(async () => {
+        throw new Error('database is locked');
+      });
+      const { approvalId } = requestEpicStartApproval(
+        { stmts: getStmts(), broadcast: () => {} },
+        {
+          project: p,
+          epic: { id: `epic-${p.id}`, name: 'Checkout' } as KanbanEpicRow,
+          session: getStmts().getSession.get(sessionId) as SessionRow,
+          agent: { agentId: agent.id as string, sessionId },
+          fallbackOwnerUserId: admin.id,
+          start,
+        },
+      );
+      config.apiKey = SECRET;
+      if (inboxFails) {
+        vi.spyOn(notificationsStore, 'insertNotification').mockImplementationOnce(() => {
+          throw new Error('database is locked');
+        });
+      }
+      await request
+        .post(`/api/me/approvals/${approvalId}/answer`)
+        .set(person(admin.key))
+        .send({ decision: 'allow_once' })
+        .expect(200);
+      const notices = () =>
+        listNotifications(admin.id).items.filter((n) => n.sourceKey.endsWith(approvalId));
+      const notes = () =>
+        (getStmts().getMessages.all(sessionId) as MessageRow[]).map((m) => m.content);
+      await vi.waitFor(() =>
+        expect(notes()).toEqual(['"Checkout" was approved but did not start: database is locked']),
+      );
+      if (inboxFails) expect(notices()).toEqual([]);
+      await sweepWaitingApprovals();
+      await sweepWaitingApprovals();
+      expect(notices()).toEqual([
+        expect.objectContaining({
+          body: expect.stringContaining('The epic did not start: database is locked.'),
+        }),
+      ]);
+      expect(start).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe('work held because of the owner', () => {

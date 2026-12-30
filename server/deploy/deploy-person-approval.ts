@@ -21,8 +21,15 @@ function refusedReason(approval: ApprovalRequest): string {
     : 'A person denied this deployment.';
 }
 
+/** Recorded on the deployment, and how a second try sees that this ended it. */
+function undeliveredReason(approval: ApprovalRequest): string {
+  return approval.status === 'allowed'
+    ? 'A person allowed this deployment, but Agent Hub could not start it, so it was cancelled. Start it again if it is still wanted.'
+    : `${refusedReason(approval)} Agent Hub could not pass that on at first, so it was cancelled late.`;
+}
+
 export function initDeployPersonApproval(deps: DeployOrchestratorDeps): () => void {
-  return registerWaitingWork(DEPLOYMENT_WAITING_TYPE, async (approval) => {
+  const tell = async (approval: ApprovalRequest) => {
     const deploymentId = approval.waiting!.ref;
     // Cancelled, already approved on the Deployments page, or deleted.
     if (getDeployment(deploymentId)?.status !== 'awaiting_approval') return true;
@@ -51,5 +58,17 @@ export function initDeployPersonApproval(deps: DeployOrchestratorDeps): () => vo
       return stop(`The approval could not be used: ${err.message}.`);
     }
     return true;
-  });
+  };
+  const end = (approval: ApprovalRequest) => {
+    const deploymentId = approval.waiting!.ref;
+    const deployment = getDeployment(deploymentId);
+    const reason = undeliveredReason(approval);
+    if (deployment?.status === 'awaiting_approval') {
+      cancelDeployment({ deploymentId, reason }, deps);
+    } else if (deployment?.status !== 'cancelled' || deployment.error !== reason) {
+      return null;
+    }
+    return 'The deployment was cancelled, nothing was deployed, and the environment is free for the next one.';
+  };
+  return registerWaitingWork(DEPLOYMENT_WAITING_TYPE, { tell, end });
 }

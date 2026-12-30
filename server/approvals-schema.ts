@@ -23,8 +23,12 @@
  * `ask_kind` is set on a request raised because the project's always-ask list
  * names that kind of action (`always-ask.ts`). With `waiting_type` and
  * `waiting_ref` as well, no turn is parked on it: they name the work that waits,
- * the row outlives a restart, and `told_at` is set once that work has heard the
- * answer. `org_id` is the organization whose database holds the work.
+ * the row outlives a restart, and `told_at` is set once nothing is left to do
+ * about the answer. `org_id` is the organization whose database holds the work.
+ * `tell_failures` counts failed tries to tell the work. Once they ran out and
+ * the work was ended instead, `undelivered` says how it ended, and `told_at` waits
+ * for the notice about it. An approval no stored work waited for can have it too.
+ * `stuck_told_at` is set once a person heard that the work cannot be ended.
  */
 export const APPROVALS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS approval_requests (
@@ -98,6 +102,15 @@ export function migrateApprovalsSchema(db: {
   }
   if (!have.has('told_at')) {
     db.exec('ALTER TABLE approval_requests ADD COLUMN told_at INTEGER');
+  }
+  if (!have.has('tell_failures')) {
+    db.exec('ALTER TABLE approval_requests ADD COLUMN tell_failures INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!have.has('stuck_told_at')) {
+    db.exec('ALTER TABLE approval_requests ADD COLUMN stuck_told_at INTEGER');
+  }
+  if (!have.has('undelivered')) {
+    db.exec('ALTER TABLE approval_requests ADD COLUMN undelivered TEXT');
   }
   // Set when a server gate spends an Allow once answer, so it covers one action.
   if (!have.has('consumed_at')) {

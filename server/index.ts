@@ -426,6 +426,7 @@ import createApprovalsRoutes from './routes/approvals.js';
 import { clearSessionApprovalGrants } from './approval-requests.js';
 import { ALWAYS_ASK_SWEEP_MS, initAlwaysAsk, sweepWaitingApprovals } from './always-ask.js';
 import { initAlwaysAskAgent, withdrawSessionRequests } from './always-ask-agent.js';
+import { postSessionSystemNote } from './finalize/desktop-reviewer.js';
 import createLocalRemoteHubsRoutes from './routes/local-remote-hubs.js';
 import createDesktopSetupRoutes from './routes/desktop-setup.js';
 import { runOneShotPrompt } from './one-shot-spawn.js';
@@ -2370,7 +2371,7 @@ const qaReadinessWakeDeps: QaReadinessWakeDeps = {
 };
 
 // Work that waits for a person on a self-running project hears the answer here.
-initAlwaysAsk({ broadcast });
+initAlwaysAsk({ broadcast, findProject });
 initAlwaysAskAgent({
   ...qaReadinessWakeDeps,
   findProject,
@@ -2380,6 +2381,8 @@ initAlwaysAskAgent({
       ownerOf: getSessionOwner,
       workerRefusal: desktopWorkerTurnRefusal,
     }),
+  postNote: (sessionId, text) =>
+    postSessionSystemNote({ stmts: stmts!, broadcast }, sessionId, text),
 });
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
