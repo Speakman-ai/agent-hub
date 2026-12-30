@@ -599,6 +599,8 @@ function normalizeClaudeFrame(
           inputTokens: typeof inputTok === 'number' && Number.isFinite(inputTok) ? inputTok : null,
           outputTokens:
             typeof outputTok === 'number' && Number.isFinite(outputTok) ? outputTok : null,
+          cachedInputTokens: (usage.cache_read_input_tokens as number) ?? null,
+          cacheWriteTokens: (usage.cache_creation_input_tokens as number) ?? null,
         },
       ];
     }
@@ -1178,6 +1180,7 @@ function finalizeGrokAgentMessageTurn(
   agentMessage: { text: string },
   stopReason: string | null,
   usage?: Record<string, unknown>,
+  spend?: { totalCostUsd: unknown; numTurns: unknown },
 ): StreamEvent[] {
   // Only the burst since the last tool. Earlier `text` / `agent_message_chunk`
   // deltas already streamed as partial assistant_text; concatenating them here
@@ -1205,12 +1208,16 @@ function finalizeGrokAgentMessageTurn(
     type: 'result',
     text: finalText,
     durationMs: null,
-    costUsd: null,
-    numTurns: null,
+    // Reported for this run alone, and left out when any part of it is unknown.
+    costUsd: typeof spend?.totalCostUsd === 'number' ? spend.totalCostUsd : null,
+    numTurns: typeof spend?.numTurns === 'number' ? spend.numTurns : null,
     isError: reasonLower === 'error' || reasonLower === 'failed',
     stopReason,
     inputTokens: typeof inTok === 'number' && Number.isFinite(inTok) ? inTok : null,
     outputTokens: typeof outTok === 'number' && Number.isFinite(outTok) ? outTok : null,
+    // Only the native stream counts cached input apart from `input_tokens`.
+    cachedInputTokens: (usage?.cache_read_input_tokens as number) ?? null,
+    cacheWriteTokens: (usage?.cache_creation_input_tokens as number) ?? null,
   });
   return out;
 }
@@ -1222,7 +1229,12 @@ function grokNativeStreamChunk(raw: Record<string, unknown>): string {
   return '';
 }
 
-function finalizeGrokError(agentMessage: { text: string }, message: string): StreamEvent[] {
+function finalizeGrokError(
+  agentMessage: { text: string },
+  message: string,
+  raw: Record<string, unknown> = {},
+): StreamEvent[] {
+  const usage = (raw.usage as Record<string, unknown> | undefined) ?? {};
   const out: StreamEvent[] = [];
   // Preserve any assistant text streamed before the error so a partial answer
   // isn't lost, and reset the buffer.
@@ -1247,12 +1259,14 @@ function finalizeGrokError(agentMessage: { text: string }, message: string): Str
     type: 'result',
     text: `grok error: ${message}`,
     durationMs: null,
-    costUsd: null,
-    numTurns: null,
+    costUsd: (raw.total_cost_usd as number) ?? null,
+    numTurns: (raw.num_turns as number) ?? null,
     isError: true,
     stopReason: 'error',
-    inputTokens: null,
-    outputTokens: null,
+    inputTokens: (usage.input_tokens as number) ?? null,
+    outputTokens: (usage.output_tokens as number) ?? null,
+    cachedInputTokens: (usage.cache_read_input_tokens as number) ?? null,
+    cacheWriteTokens: (usage.cache_creation_input_tokens as number) ?? null,
   });
   return out;
 }
@@ -1354,14 +1368,17 @@ function normalizeGrokNativeStream(
       const stopReason =
         (raw.stopReason as string | undefined) ?? (raw.stop_reason as string | undefined) ?? null;
       const usage = (raw.usage as Record<string, unknown> | undefined) ?? undefined;
-      return finalizeGrokAgentMessageTurn(agentMessage, stopReason, usage);
+      return finalizeGrokAgentMessageTurn(agentMessage, stopReason, usage, {
+        totalCostUsd: raw.total_cost_usd,
+        numTurns: raw.num_turns,
+      });
     }
     case 'error': {
       const message =
         (raw.message as string | undefined) ||
         grokNativeStreamChunk(raw) ||
         JSON.stringify(raw).slice(0, 200);
-      return finalizeGrokError(agentMessage, message);
+      return finalizeGrokError(agentMessage, message, raw);
     }
     default:
       return null;
@@ -1688,8 +1705,11 @@ function normalizeCodex(
               : null,
           isError: false,
           stopReason: null,
+          // Running totals of the thread, earlier `exec resume` runs included.
           inputTokens: typeof inTok === 'number' && Number.isFinite(inTok) ? inTok : null,
           outputTokens: typeof outTok === 'number' && Number.isFinite(outTok) ? outTok : null,
+          cachedInputTokens: (usage.cached_input_tokens as number) ?? null,
+          cacheWriteTokens: (usage.cache_write_input_tokens as number) ?? null,
         },
       ];
     }

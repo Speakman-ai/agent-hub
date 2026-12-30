@@ -14,6 +14,7 @@ vi.mock('../per-user-cli-spawn.js', () => ({
   resolveSessionCliSpawnEnv: vi.fn(() => ({})),
 }));
 
+import { getDb } from '../db.js';
 import { reviewerTransportFor, runReviewerTurn } from './in-session-reviewer.js';
 import { ReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { ReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
@@ -701,6 +702,33 @@ describe('runReviewerTurn on a desktop-run session', () => {
     await expect(runReviewerTurn(deps as never, runArgs)).rejects.toBeInstanceOf(
       DesktopReviewError,
     );
+  });
+
+  it.each([
+    ['after it streamed text', true, 1],
+    ['before any sign of work', false, 0],
+  ])('books a review that fails on the machine %s', async (_when, streams, booked) => {
+    const laptop = makeLaptop((t, reply) => {
+      const ids = { turnId: t.turnId, sessionId: t.sessionId };
+      if (streams) {
+        const event = { type: 'stream', sessionId: t.sessionId, content: 'Reading the diff' };
+        reply({ type: 'event', ...ids, event });
+      }
+      reply({ type: 'turn-error', ...ids, code: 'automation_disabled', message: 'off' });
+    });
+    laptop.connect();
+    const { deps } = makeDeps(laptop);
+    const unpriced = () =>
+      getDb()
+        .prepare(
+          `SELECT COUNT(*) FROM model_spend_turns
+            WHERE session_id = 'sess-1' AND agent_id = 'rev-1' AND cost_usd IS NULL`,
+        )
+        .pluck()
+        .get() as number;
+    const before = unpriced();
+    await expect(runReviewerTurn(deps as never, runArgs)).rejects.toThrow();
+    expect(unpriced() - before).toBe(booked);
   });
 
   it('cancelling the review cancels the turn on the machine', async () => {

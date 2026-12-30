@@ -139,6 +139,7 @@ import { computeSessionNeedsInput } from './session-needs-input.js';
 import { askHubForwardRefusal } from './hub-forward-check.js';
 import { gatewayLinkFor, refreshHubAgents } from './hub-gateway.js';
 import { createStreamParser, forwardEvent } from './stream-parser.js';
+import { createSpendRecorder, type SpendRecorder } from './spend-ledger.js';
 import { shouldPersistStreamEvent } from './benign-stream-events.js';
 import { clampPayload } from './session-events-store.js';
 import { buildSessionEventBroadcast } from './session-event-broadcast.js';
@@ -5054,6 +5055,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           recomputeSessionState(stmts, sessionId, { agentId, broadcast });
           return;
         }
+        const machineSpend = new Map<string, SpendRecorder>();
         const desktopOutcome = await runDesktopRunnerTurn(
           {
             registry: desktopRunnerRegistry,
@@ -5063,6 +5065,21 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             recomputeState: (id) => recomputeSessionState(stmts, id, { agentId, broadcast }),
             drainQueue,
             uploadsDir,
+            onSessionEvent: (messageId, event) => {
+              let recorder = machineSpend.get(messageId);
+              if (!recorder) {
+                recorder = createSpendRecorder(getDb(), {
+                  turnId: messageId,
+                  projectId: (project as Project).id,
+                  sessionId,
+                  agentId: agent.id,
+                  engine,
+                  model: model || null,
+                });
+                machineSpend.set(messageId, recorder);
+              }
+              recorder.onEvent(event);
+            },
           },
           {
             sessionId,
@@ -5166,6 +5183,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               : {}),
           },
         );
+        for (const recorder of machineSpend.values()) recorder.finish();
         noteDesktopWorkerTurn?.(sessionId, desktopOutcome, desktopSource?.kind ?? null);
         // Only a finished turn proves the machine's CLI got the pending context.
         if (desktopOutcome.status === 'completed') undeliveredPendingContext = null;
@@ -6882,6 +6900,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // A tool called past a card the person can press, once that is known.
       let toolPastOpenCard: string | null = null;
       let cliExited = false;
+      const spend = createSpendRecorder(getDb(), {
+        turnId: assistantMsgId,
+        projectId: (project as Project).id,
+        sessionId,
+        agentId: agent.id,
+        engine,
+        model: model || null,
+      });
       const handleEvent = (incoming: StreamEvent, hubRefusal?: string | null): void => {
         // A Hub session run on this computer: the Hub starts its cards, so the
         // Hub is asked before one is posted.
@@ -6913,6 +6939,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             });
           return;
         }
+        spend.onEvent(incoming);
         if (rulesDeliveryPending !== null && incoming.type !== 'error') {
           noteRulesDelivered(sessionId, rulesDeliveryPending);
           rulesDeliveryPending = null;
@@ -7295,6 +7322,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         cliExited = true;
         handleParsedEvents(parser.flush());
         await codexEventHandler?.drain();
+        spend.finish();
         await heldForwards;
         postTextForwards(finalText || partialFallback);
         await heldForwards;

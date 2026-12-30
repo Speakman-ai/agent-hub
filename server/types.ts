@@ -4783,6 +4783,9 @@ export interface ResultEvent extends BaseStreamEvent {
   /** Present when the upstream engine reports usage on the terminal result. */
   inputTokens?: number | null;
   outputTokens?: number | null;
+  /** Codex counts these inside `inputTokens`; the other engines report them apart. */
+  cachedInputTokens?: number | null;
+  cacheWriteTokens?: number | null;
 }
 
 /**

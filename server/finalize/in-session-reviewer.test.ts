@@ -22,6 +22,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { getDb } from '../db.js';
 import type { Readable } from 'stream';
 import type { ChildProcess } from 'child_process';
 
@@ -657,6 +658,11 @@ describe('runReviewerTurn — happy path (approved)', () => {
       inputs: fakeInputs,
       sessionId: 'sess-1',
     });
+    expect(
+      getDb()
+        .prepare('SELECT project_id, agent_id, engine FROM model_spend_turns WHERE session_id = ?')
+        .all(fakeSession.id),
+    ).toContainEqual({ project_id: fakeProject.id, agent_id: 'rev-1', engine: 'claude-code' });
 
     expect(result.verdict).toBe('approved');
     expect(result.threads).toEqual([]);

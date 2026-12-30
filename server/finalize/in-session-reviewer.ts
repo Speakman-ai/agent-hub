@@ -46,6 +46,8 @@ import { mergeSkillCredentialSpawnEnv } from '../skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
 import { mergeProjectAwsSpawnEnv } from '../project-aws-spawn.js';
 import { createStreamParser } from '../stream-parser.js';
+import { createSpendRecorder, type SpendRecorder, type SpendRun } from '../spend-ledger.js';
+import { getDb } from '../db.js';
 import {
   buildSessionMultiSpawnArgs,
   normalizeSessionMultiEngine,
@@ -813,11 +815,33 @@ export async function runReviewerTurn(
       return classifyReviewerProviderError(err, { producedOutput: attemptOutput });
     };
 
+    // A review can take several CLI runs, so each is booked under its own id.
+    const spendRun = (): SpendRun => ({
+      turnId: uuidv4(),
+      projectId: project.id,
+      sessionId,
+      agentId: reviewer.id,
+      engine,
+      model: model || null,
+    });
+
     const runOneTurn = async (prompt: string, logSuffix: string): Promise<string> => {
       attemptOutput = false;
       if (desktopReview) {
         machineTurn.stats = null;
-        const reply = await runOnMachine(desktopReview, prompt);
+        const spend = createSpendRecorder(getDb(), spendRun());
+        let reply: string;
+        try {
+          reply = await runOnMachine(desktopReview, prompt);
+        } catch (err) {
+          // The machine relays only text, so without any a failed run counts
+          // only when it used up its time.
+          const timedOut =
+            err instanceof Error && err.message.startsWith('reviewer turn timed out');
+          spend.finish(attemptOutput || timedOut);
+          throw err;
+        }
+        spend.finish(true);
         if (machineTurn.stats) addReviewerToolStats(toolStatsTotal, machineTurn.stats);
         else machineReadStatsUnknown = true;
         return reply;
@@ -882,6 +906,7 @@ export async function runReviewerTurn(
           config,
           ownerUserId: roomOwnerId,
           dataDir: config.dataDir,
+          spend: createSpendRecorder(getDb(), spendRun()),
         });
       } finally {
         hubReadKey?.revoke();
@@ -1631,6 +1656,8 @@ export interface OneTurnArgs {
   /** Reviewer spawn owner + data dir — used to warm Cursor's OAuth token. */
   ownerUserId?: string | null;
   dataDir?: string | null;
+  /** Books what the run cost. Absent on a desktop machine, whose Hub books it. */
+  spend?: SpendRecorder;
 }
 
 /**
@@ -1772,6 +1799,7 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
 
       proc.stdout!.on('data', (chunk: Buffer) => {
         for (const ev of parser.feed(chunk)) {
+          args.spend?.onEvent(ev);
           if (ev.type === 'assistant_text') {
             const text = typeof ev.text === 'string' ? ev.text : JSON.stringify(ev.text ?? '');
             if (ev.replacesAssistantBuffer) {
@@ -1823,12 +1851,15 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
           }
         }
         releaseProcessSlot();
+        const lastEvents = parser.flush();
+        for (const ev of lastEvents) args.spend?.onEvent(ev);
+        args.spend?.finish();
         if (cancelled) {
           reject(new Error('cancelled'));
           return;
         }
         if (spawnErrored) return;
-        for (const ev of parser.flush()) {
+        for (const ev of lastEvents) {
           if (ev.type === 'assistant_text') {
             const text = typeof ev.text === 'string' ? ev.text : JSON.stringify(ev.text ?? '');
             if (ev.replacesAssistantBuffer) {

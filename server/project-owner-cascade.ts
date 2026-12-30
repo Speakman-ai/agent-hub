@@ -30,6 +30,7 @@ import { queueDesktopWorktreeCleanupsForAgent } from './desktop-runner/worktree-
 import { getDb } from './db.js';
 import { deleteQaPlansOfProject } from './qa-status.js';
 import { deleteProjectTransferImports } from './project-transfer.js';
+import { deleteProjectSpend } from './spend-ledger.js';
 import { deleteProjectGroupLabelsForProject } from './project-groups-store.js';
 
 export interface CascadeDeps {
@@ -99,6 +100,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
     .run(Date.now(), project.id);
   // A reused project id must not treat a bundle as already imported.
   deleteProjectTransferImports(getDb(), project.id);
+  deleteProjectSpend(getDb(), project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.
   deleteProjectGroupLabelsForProject(project.id);
   for (const agent of project.agents ?? []) {

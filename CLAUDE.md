@@ -95,6 +95,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 
 - **sessions**: Chat sessions linked to agents with engine/model info
 - **messages**: Individual chat messages with role (user/assistant)
+- **model_spend_turns**: What each CLI run cost, by project, epic, session and agent (`server/spend-ledger.ts`, read through `server/project-spend.ts`). Has no foreign keys, so spend stays counted after a session is deleted. New code that runs an engine for a session records it with `createSpendRecorder`
 - **heartbeat_logs**: Historical per-agent check-in rows (no longer written)
 - **crons** / **cron_logs** (unused): left from the removed project crons feature; nothing reads or writes them
 - **escalations**, **ios_builds**, **ios_build_artifacts**, **code_chunks**, **replay_playlist\***, **skill_eval_runs**, **lesson_eval_requests**, **workflows** / **workflow\_\***, **google_chat_event_subscriptions** and its companion push tables (unused): left from removed features; nothing reads or writes them, except that an instance backup still exports the workflow tables

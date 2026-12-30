@@ -68447,6 +68447,414 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectRulesErrorResponse"
+  /api/projects/{projectId}/spend:
+    get:
+      tags:
+        - Projects
+      summary: Model spend of a project
+      description: Totals, per epic, per agent and per UTC day, each split into priced, estimated and unpriced runs. Sessions that were deleted stay counted. A run counts toward the epic its session worked for when it ran, so moving a card to another epic does not move past spend.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: "A UTC day (`YYYY-MM-DD`) or an ISO time with an offset. Omitted: from the first record."
+          required: false
+          description: "A UTC day (`YYYY-MM-DD`) or an ISO time with an offset. Omitted: from the first record."
+          name: from
+          in: query
+        - schema:
+            type: string
+            description: "A UTC day (`YYYY-MM-DD`) or an ISO time with an offset. A day is included whole, a time is excluded. Omitted: until now."
+          required: false
+          description: "A UTC day (`YYYY-MM-DD`) or an ISO time with an offset. A day is included whole, a time is excluded. Omitted: until now."
+          name: to
+          in: query
+      responses:
+        "200":
+          description: Model spend.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id:
+                    type: string
+                  from:
+                    type: string
+                    nullable: true
+                    description: Start of the window in UTC, included.
+                  to:
+                    type: string
+                    nullable: true
+                    description: End of the window in UTC, excluded.
+                  totals:
+                    type: object
+                    properties:
+                      total_usd:
+                        type: number
+                        description: "`priced.usd` plus `estimated.usd`."
+                      complete:
+                        type: boolean
+                        description: False when some runs have no known cost, so `total_usd` is a lower bound.
+                      priced:
+                        type: object
+                        properties:
+                          turns:
+                            type: integer
+                          usd:
+                            type: number
+                        required:
+                          - turns
+                          - usd
+                        description: Runs whose engine reported a cost.
+                      estimated:
+                        type: object
+                        properties:
+                          turns:
+                            type: integer
+                          usd:
+                            type: number
+                          input_tokens:
+                            type: integer
+                            description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                          cached_input_tokens:
+                            type: integer
+                          cache_write_tokens:
+                            type: integer
+                          output_tokens:
+                            type: integer
+                        required:
+                          - turns
+                          - usd
+                          - input_tokens
+                          - cached_input_tokens
+                          - cache_write_tokens
+                          - output_tokens
+                        description: Runs that reported only tokens, valued at list price.
+                      unpriced:
+                        type: object
+                        properties:
+                          turns:
+                            type: integer
+                          turns_without_tokens:
+                            type: integer
+                          input_tokens:
+                            type: integer
+                            description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                          cached_input_tokens:
+                            type: integer
+                          cache_write_tokens:
+                            type: integer
+                          output_tokens:
+                            type: integer
+                        required:
+                          - turns
+                          - turns_without_tokens
+                          - input_tokens
+                          - cached_input_tokens
+                          - cache_write_tokens
+                          - output_tokens
+                        description: Runs with no reported cost and no estimate, including runs stopped before they reported a result.
+                    required:
+                      - total_usd
+                      - complete
+                      - priced
+                      - estimated
+                      - unpriced
+                  by_epic:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        epic_id:
+                          type: string
+                          nullable: true
+                          description: "Null: work outside any epic."
+                        name:
+                          type: string
+                          nullable: true
+                          description: Null also when the epic was deleted.
+                        total_usd:
+                          type: number
+                          description: "`priced.usd` plus `estimated.usd`."
+                        complete:
+                          type: boolean
+                          description: False when some runs have no known cost, so `total_usd` is a lower bound.
+                        priced:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            usd:
+                              type: number
+                          required:
+                            - turns
+                            - usd
+                          description: Runs whose engine reported a cost.
+                        estimated:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            usd:
+                              type: number
+                            input_tokens:
+                              type: integer
+                              description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                            cached_input_tokens:
+                              type: integer
+                            cache_write_tokens:
+                              type: integer
+                            output_tokens:
+                              type: integer
+                          required:
+                            - turns
+                            - usd
+                            - input_tokens
+                            - cached_input_tokens
+                            - cache_write_tokens
+                            - output_tokens
+                          description: Runs that reported only tokens, valued at list price.
+                        unpriced:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            turns_without_tokens:
+                              type: integer
+                            input_tokens:
+                              type: integer
+                              description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                            cached_input_tokens:
+                              type: integer
+                            cache_write_tokens:
+                              type: integer
+                            output_tokens:
+                              type: integer
+                          required:
+                            - turns
+                            - turns_without_tokens
+                            - input_tokens
+                            - cached_input_tokens
+                            - cache_write_tokens
+                            - output_tokens
+                          description: Runs with no reported cost and no estimate, including runs stopped before they reported a result.
+                      required:
+                        - epic_id
+                        - name
+                        - total_usd
+                        - complete
+                        - priced
+                        - estimated
+                        - unpriced
+                  by_agent:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        agent_id:
+                          type: string
+                        name:
+                          type: string
+                          nullable: true
+                        total_usd:
+                          type: number
+                          description: "`priced.usd` plus `estimated.usd`."
+                        complete:
+                          type: boolean
+                          description: False when some runs have no known cost, so `total_usd` is a lower bound.
+                        priced:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            usd:
+                              type: number
+                          required:
+                            - turns
+                            - usd
+                          description: Runs whose engine reported a cost.
+                        estimated:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            usd:
+                              type: number
+                            input_tokens:
+                              type: integer
+                              description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                            cached_input_tokens:
+                              type: integer
+                            cache_write_tokens:
+                              type: integer
+                            output_tokens:
+                              type: integer
+                          required:
+                            - turns
+                            - usd
+                            - input_tokens
+                            - cached_input_tokens
+                            - cache_write_tokens
+                            - output_tokens
+                          description: Runs that reported only tokens, valued at list price.
+                        unpriced:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            turns_without_tokens:
+                              type: integer
+                            input_tokens:
+                              type: integer
+                              description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                            cached_input_tokens:
+                              type: integer
+                            cache_write_tokens:
+                              type: integer
+                            output_tokens:
+                              type: integer
+                          required:
+                            - turns
+                            - turns_without_tokens
+                            - input_tokens
+                            - cached_input_tokens
+                            - cache_write_tokens
+                            - output_tokens
+                          description: Runs with no reported cost and no estimate, including runs stopped before they reported a result.
+                      required:
+                        - agent_id
+                        - name
+                        - total_usd
+                        - complete
+                        - priced
+                        - estimated
+                        - unpriced
+                  by_day:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        day:
+                          type: string
+                          description: UTC day.
+                        total_usd:
+                          type: number
+                          description: "`priced.usd` plus `estimated.usd`."
+                        complete:
+                          type: boolean
+                          description: False when some runs have no known cost, so `total_usd` is a lower bound.
+                        priced:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            usd:
+                              type: number
+                          required:
+                            - turns
+                            - usd
+                          description: Runs whose engine reported a cost.
+                        estimated:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            usd:
+                              type: number
+                            input_tokens:
+                              type: integer
+                              description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                            cached_input_tokens:
+                              type: integer
+                            cache_write_tokens:
+                              type: integer
+                            output_tokens:
+                              type: integer
+                          required:
+                            - turns
+                            - usd
+                            - input_tokens
+                            - cached_input_tokens
+                            - cache_write_tokens
+                            - output_tokens
+                          description: Runs that reported only tokens, valued at list price.
+                        unpriced:
+                          type: object
+                          properties:
+                            turns:
+                              type: integer
+                            turns_without_tokens:
+                              type: integer
+                            input_tokens:
+                              type: integer
+                              description: Uncached input. Includes cached input for unpriced runs whose engine did not report it apart.
+                            cached_input_tokens:
+                              type: integer
+                            cache_write_tokens:
+                              type: integer
+                            output_tokens:
+                              type: integer
+                          required:
+                            - turns
+                            - turns_without_tokens
+                            - input_tokens
+                            - cached_input_tokens
+                            - cache_write_tokens
+                            - output_tokens
+                          description: Runs with no reported cost and no estimate, including runs stopped before they reported a result.
+                      required:
+                        - day
+                        - total_usd
+                        - complete
+                        - priced
+                        - estimated
+                        - unpriced
+                required:
+                  - project_id
+                  - from
+                  - to
+                  - totals
+                  - by_epic
+                  - by_agent
+                  - by_day
+        "400":
+          description: Malformed or reversed window.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project, or one the caller cannot open.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Spend could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/stats:
     get:
       tags:

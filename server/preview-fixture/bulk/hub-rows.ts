@@ -212,6 +212,24 @@ function writeReplyEvents(
     add({ type: 'tool_result', toolUseId, output, isError: r.chance(0.04) });
   }
   add({ type: 'assistant_text', text: message.content, partial: false });
+  add(resultEvent(ctx, messageId));
+}
+
+/** Most runs report a cost; some, as Cursor's, report neither cost nor tokens. */
+function resultEvent(ctx: Context, messageId: string) {
+  const r = random(ctx.seed, `${messageId}:result`);
+  const priced = r.chance(0.9);
+  return {
+    type: 'result',
+    text: '',
+    durationMs: r.int(5_000, 900_000),
+    costUsd: priced ? r.int(20_000, 6_000_000) / 1_000_000 : null,
+    numTurns: priced ? r.int(1, 60) : null,
+    isError: false,
+    stopReason: null,
+    inputTokens: priced ? r.int(200, 40_000) : null,
+    outputTokens: priced ? r.int(100, 30_000) : null,
+  };
 }
 
 function writeMessages(ctx: Context, project: BulkProject, sessions: readonly Session[]): void {

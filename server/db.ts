@@ -44,6 +44,7 @@ import { PR_ENVIRONMENT_SHARE_SCHEMA } from './preview/pr-environment-share.js';
 import { PR_ENVIRONMENT_COMMENTS_SCHEMA } from './preview/pr-environment-comment.js';
 import { BACKGROUND_SHELLS_SCHEMA } from './background-shells/background-shell-schema.js';
 import { FINALIZE_METRICS_SCHEMA } from './finalize/metrics-schema.js';
+import { SPEND_LEDGER_SCHEMA } from './spend-ledger.js';
 import { migrateFinalizeOutcomes, UPSERT_FINALIZE_OUTCOME_SQL } from './finalize/outcomes.js';
 import { TEST_INVENTORY_SCHEMA_SQL } from './finalize/test-inventory-schema.js';
 import { FAILED_TESTS_SCHEMA_SQL } from './finalize/failed-tests-schema.js';
@@ -1503,6 +1504,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // `server/finalize/metrics.ts` for the emitter / aggregation surface.
   db.exec(TOOL_ERRORS_SCHEMA);
   db.exec(FINALIZE_METRICS_SCHEMA);
+  db.exec(SPEND_LEDGER_SCHEMA);
   migrateFinalizeOutcomes(db);
   db.exec(REFLECTOR_RUNS_SCHEMA);
   db.exec(SKILL_EVAL_RUNS_SCHEMA);

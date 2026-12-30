@@ -7,6 +7,8 @@ import Database from 'better-sqlite3';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb, initDb, openDbHandle } from '../../db.js';
 import { assertOwnDataDir, isCopiedDatabase } from '../../hub-data-owner.js';
+import { projectSpend } from '../../project-spend.js';
+import { backfillSpendLedger } from '../../spend-ledger.js';
 import { createReleasedDatabase } from '../../test/released-database.js';
 import { previewBulkEnabled } from '../readiness.js';
 import { createBulkHub, fillBulkDatabase } from './create-hub.js';
@@ -121,6 +123,32 @@ describe('the generated Hub', () => {
       .pluck()
       .get();
     expect(found).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('answers the spend of its largest project fast', async () => {
+    initDb(hub);
+    const db = getDb();
+    const { id } = BULK_PROJECTS[0]!;
+    const agents = db.prepare('SELECT DISTINCT agent_id FROM sessions').pluck().all() as string[];
+    const own = new Set(agents.filter((a) => a.startsWith(id)));
+    await backfillSpendLedger(db, (agentId) => (own.has(agentId) ? id : null));
+    const reported = db
+      .prepare(
+        `SELECT COUNT(*) AS turns, SUM(json_extract(e.payload, '$.costUsd')) AS usd
+           FROM session_events e JOIN messages m ON m.id = e.parent_id
+           JOIN sessions s ON s.id = m.session_id
+          WHERE e.event_type = 'result' AND s.agent_id IN (SELECT value FROM json_each(?))`,
+      )
+      .get(JSON.stringify([...own])) as { turns: number; usd: number };
+
+    const started = performance.now();
+    const { totals, by_epic } = projectSpend(db, id);
+    const took = performance.now() - started;
+    expect(totals.priced.turns + totals.unpriced.turns).toBe(reported.turns);
+    expect(reported.turns).toBeGreaterThan(1000);
+    expect(totals.total_usd).toBeCloseTo(reported.usd, 4);
+    expect(by_epic.length).toBeGreaterThan(10);
+    expect(took).toBeLessThan(200);
   }, 60_000);
 
   it('has the text of a reply among its events, where the chat takes it from', () => {

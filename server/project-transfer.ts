@@ -47,6 +47,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { deriveCardPrefix } from './kanban-short-id.js';
 import type { Project } from './types.js';
+import { deleteSessionSpend, recordImportedSpend } from './spend-ledger.js';
 
 export const TRANSFER_FORMAT = 'agent-hub-project-transfer';
 export const TRANSFER_VERSION = 1;
@@ -989,6 +990,11 @@ export class ProjectBundleImporter {
         await new Promise((resolve) => setImmediate(resolve));
       }
 
+      recordImportedSpend(
+        this.db,
+        this.ctx.project.id,
+        (this.ctx.project.agents ?? []).map((a) => a.id),
+      );
       this.db.transaction(() => {
         this.current();
         this.db
@@ -1537,6 +1543,7 @@ export function forgetImportedSession(
       "DELETE FROM session_events WHERE parent_kind = 'message' AND parent_id IN (SELECT id FROM messages WHERE session_id = ?)",
     ).run(sessionId);
     db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+    deleteSessionSpend(db, sessionId);
     db.prepare('DELETE FROM session_agents WHERE session_id = ?').run(sessionId);
     db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
     db.prepare(

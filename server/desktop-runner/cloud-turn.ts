@@ -34,7 +34,7 @@ import {
   shouldNotifyFinalizeOfTermination,
 } from '../finalize/turn-end.js';
 import type { TurnEndDetail } from '../finalize/fix-dispatch.js';
-import type { BroadcastFn, ToolResultEvent } from '../types.js';
+import type { BroadcastFn, StreamEvent, ToolResultEvent } from '../types.js';
 import {
   RUNNER_FRAME_MAX_CHARS,
   turnRulesFitTransport,
@@ -94,6 +94,8 @@ export interface DesktopTurnDeps {
    * page loads them from this Hub. Absent: the machine keeps its own URLs.
    */
   uploadsDir?: string;
+  /** Each engine event the machine relays, once, for the spend ledger. */
+  onSessionEvent?(messageId: string, event: StreamEvent): void;
   logger?: { warn: (m: string) => void };
 }
 
@@ -427,6 +429,7 @@ async function runDesktopRunnerTurnUnsignalled(
     const key = `${messageId}:${seq}`;
     if (storedEvents.has(key)) return;
     storedEvents.add(key);
+    deps.onSessionEvent?.(messageId, inner as unknown as StreamEvent);
     try {
       deps.stmts.addSessionEvent.run(
         'message',

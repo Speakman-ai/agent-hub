@@ -28,6 +28,8 @@ import createGitHostRoutes from './routes/git-host.js';
 import createSecurityAuditRoutes from './routes/security-audit.js';
 import createCiRunsRoutes from './routes/ci-runs.js';
 import createProjectStatsRoutes from './routes/project-stats.js';
+import createProjectSpendRoutes from './routes/project-spend.js';
+import { backfillSpendLedger } from './spend-ledger.js';
 import createPullsNativeRoutes from './routes/pulls-native.js';
 import createSessionHandoffRoutes from './routes/session-handoffs.js';
 import createPrEnvironmentShareRoutes from './routes/pr-environment-share.js';
@@ -3407,6 +3409,7 @@ app.use(createGitHostRoutes(routeDeps));
 app.use(createSecurityAuditRoutes(routeDeps));
 app.use(createCiRunsRoutes(routeDeps));
 app.use(createProjectStatsRoutes(routeDeps));
+app.use(createProjectSpendRoutes(routeDeps));
 app.use(createPullsNativeRoutes(routeDeps));
 app.use(createSessionHandoffRoutes(routeDeps));
 app.use(createPrEnvironmentShareRoutes(routeDeps));
@@ -4827,6 +4830,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // Wiki pages with no vectors under the active embedding model (first run
     // without a Gemini key, or a provider switch) re-embed in the background.
     runHubJob('embedding-maintenance', () => startEmbeddingMaintenance());
+
+    void runHubJob('spend-ledger-backfill', () =>
+      backfillSpendLedger(getDb(), (agentId) => findAgent(agentId)?.project?.id ?? null).catch(
+        (err: unknown) => console.error('[spend] recording past spend failed:', err),
+      ),
+    );
 
     // Hosted-git notify hooks embed this process's port — refresh on every
     // boot so post-receive notifications reach the current process.

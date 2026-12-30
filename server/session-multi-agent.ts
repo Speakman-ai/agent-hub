@@ -11,6 +11,8 @@ import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
 import { mergeProjectAwsSpawnEnv } from './project-aws-spawn.js';
 import { getSessionOwner, getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { createStreamParser } from './stream-parser.js';
+import { createSpendRecorder } from './spend-ledger.js';
+import { getDb } from './db.js';
 import { coerceAskModeSandboxMode, resolveCodexAskModeAccess } from './codex-ask-mode-access.js';
 import { landlockLaunch } from './finalize/reviewer-read-access.js';
 import {
@@ -768,6 +770,16 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
       }
 
       const parser = createStreamParser(engine);
+      const spend = sessionProject
+        ? createSpendRecorder(getDb(), {
+            turnId: assistantMsgId,
+            projectId: sessionProject.id,
+            sessionId,
+            agentId: advisor.id,
+            engine,
+            model: model || null,
+          })
+        : null;
       let finalText = '';
       let partialFallback = '';
       let errorOutput = '';
@@ -838,6 +850,7 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
       }, timeout);
 
       const handleEvent = (event: StreamEvent): void => {
+        spend?.onEvent(event);
         if (event.type === 'assistant_text') {
           const text =
             typeof event.text === 'string' ? event.text : JSON.stringify(event.text ?? '');
@@ -879,12 +892,13 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
           systemPromptFileCleanup();
           systemPromptFileCleanup = null;
         }
+        for (const ev of parser.flush()) handleEvent(ev);
+        spend?.finish();
         if (roundState.cancelled) {
           reject(new Error('Cancelled'));
           return;
         }
         if (spawnErrored) return;
-        for (const ev of parser.flush()) handleEvent(ev);
         const assembled = (finalText || partialFallback).trim();
         if (code !== 0 && !assembled) {
           reject(new Error(streamErrorMessage || errorOutput.trim() || `Exited with code ${code}`));

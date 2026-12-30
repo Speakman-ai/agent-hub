@@ -321,6 +321,28 @@ describe('Finalize auto-start', () => {
   });
 });
 
+describe('model spend', () => {
+  it('books the reported cost of a turn, and a turn without a result as unpriced', async () => {
+    const spendOf = (sessionId: string) =>
+      getDb()
+        .prepare(
+          'SELECT project_id, agent_id, engine, cost_usd FROM model_spend_turns WHERE session_id = ?',
+        )
+        .all(sessionId);
+    const booked = {
+      project_id: `${testPrefix}-project`,
+      agent_id: agentId,
+      engine: 'claude-code',
+    };
+    const done = JSON.stringify({ type: 'result', result: 'Done', total_cost_usd: 0.42 });
+
+    const priced = await runTurn([textLine('Done'), done]);
+    expect(spendOf(priced.sessionId)).toEqual([{ ...booked, cost_usd: 0.42 }]);
+    const silent = await runTurn([textLine('Done')]);
+    expect(spendOf(silent.sessionId)).toEqual([{ ...booked, cost_usd: null }]);
+  });
+});
+
 describe('linking during an admitted interaction', () => {
   it.each(['ReAct', 'transient retry'] as const)(
     '%s finishes before the transfer snapshot',
