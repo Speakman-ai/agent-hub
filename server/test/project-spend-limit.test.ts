@@ -482,6 +482,111 @@ describe('the notices', () => {
     expect(notify.mock.calls[1]![0].message).toContain('$4.00 of $5.00 is used');
   });
 
+  describe('for spend after the last check of a window', () => {
+    const setup = async (modelSpend: object) => {
+      const project = await capped(modelSpend);
+      const me = member();
+      project.autonomy!.ownerUserId = me;
+      return { project, me, check: () => only(project).check() };
+    };
+    const LAST_CHECK = new Date('2026-05-31T23:59:00Z');
+    const LATE = '2026-05-31 23:59:30';
+
+    it.each([
+      ['daily', { dailyUsd: 5 }, 'on 2026-05-31', 'day'],
+      ['monthly', { monthlyUsd: 5 }, 'in 2026-05', 'month'],
+    ])(
+      'come once each after the %s window ended, and say that it did',
+      async (name, caps, when, window) => {
+        const { project, me, check } = await setup(caps);
+        vi.setSystemTime(LAST_CHECK);
+        spend(project.id, { cost: 3, at: '2026-05-31 09:00:00' });
+        await check();
+        expect(titles(me)).toEqual([]);
+
+        spend(project.id, { cost: 2, at: LATE });
+        vi.setSystemTime(new Date('2026-06-01T00:00:00Z'));
+        // Not part of the window that ended.
+        spend(project.id, { cost: 1, at: '2026-06-01 00:00:00' });
+        // A new instance each time, as after a restart.
+        for (let i = 0; i < 3; i++) await check();
+        expect(titles(me).sort()).toEqual([
+          `${project.name} reached its ${name} model spend cap ${when}`,
+          `${project.name} used 80% of its ${name} model spend cap ${when}`,
+        ]);
+        const reached = listNotifications(me).items.find((n) => n.title.includes('reached'))!;
+        expect(reached.body).toBe(
+          `$5.00 of $5.00 was used. That stopped automatic work until the ${window} ended at 2026-06-01 00:00 UTC. The stop is over: the new ${window} counts from zero.`,
+        );
+
+        // The new window still has its own.
+        spend(project.id, { cost: 4, at: '2026-06-01 00:00:20' });
+        for (let i = 0; i < 2; i++) await check();
+        expect(titles(me)).toHaveLength(4);
+      },
+    );
+
+    it('come when the Hub was down over the rollover, without the one already sent', async () => {
+      const { project, me, check } = await setup({ dailyUsd: 5 });
+      vi.setSystemTime(LAST_CHECK);
+      spend(project.id, { cost: 4, at: '2026-05-31 09:00:00' });
+      await check();
+      spend(project.id, { cost: 1, at: LATE });
+      vi.setSystemTime(new Date('2026-06-01T15:00:00Z'));
+      for (let i = 0; i < 2; i++) await check();
+      expect(titles(me).sort()).toEqual([
+        `${project.name} has used 80% of its daily model spend cap`,
+        `${project.name} reached its daily model spend cap on 2026-05-31`,
+      ]);
+    });
+
+    it('do not come for a day before the last one', async () => {
+      const { project, me, check } = await setup({ dailyUsd: 5 });
+      vi.setSystemTime(LAST_CHECK);
+      await check();
+      spend(project.id, { cost: 5, at: LATE });
+      vi.setSystemTime(new Date('2026-06-02T00:00:10Z'));
+      await check();
+      expect(titles(me)).toEqual([]);
+    });
+
+    it.each([
+      ['lowered', { dailyUsd: 10 }, 10],
+      ['set', { monthlyUsd: 100 }, null],
+    ])('go by the cap of that day, not one %s since', async (_name, caps, capThen) => {
+      const { project, me, check } = await setup(caps);
+      vi.setSystemTime(LAST_CHECK);
+      await check();
+      spend(project.id, { cost: 6, at: LATE });
+      vi.setSystemTime(new Date('2026-06-01T00:00:10Z'));
+      project.autonomy!.modelSpend!.dailyUsd = 5;
+      // What the check after the rollover goes by.
+      expect(
+        getDb()
+          .prepare(
+            `SELECT window_start, cap_usd FROM spend_limit_checks
+              WHERE project_id = ? AND window = 'day'`,
+          )
+          .get(project.id),
+      ).toEqual({ window_start: '2026-05-31T00:00:00.000Z', cap_usd: capThen });
+      for (let i = 0; i < 2; i++) await check();
+      expect(titles(me)).toEqual([]);
+    });
+
+    it('do not come once the option was off in between', async () => {
+      const { project, me, check } = await setup({ dailyUsd: 5 });
+      vi.setSystemTime(LAST_CHECK);
+      await check();
+      project.autonomy!.enabled = false;
+      await check();
+      spend(project.id, { cost: 5, at: LATE });
+      vi.setSystemTime(new Date('2026-06-01T00:00:10Z'));
+      project.autonomy!.enabled = true;
+      await check();
+      expect(titles(me)).toEqual([]);
+    });
+  });
+
   it('never look at a project without the option, or with it turned off', async () => {
     const plain = findProject((await createProject()).id as string)!;
     const off = await capped();
@@ -494,5 +599,10 @@ describe('the notices', () => {
       projectViewers: () => [],
     }).check();
     expect(notify).not.toHaveBeenCalled();
+    expect(
+      getDb()
+        .prepare('SELECT 1 FROM spend_limit_checks WHERE project_id IN (?, ?)')
+        .all(plain.id, off.id),
+    ).toEqual([]);
   });
 });

@@ -3582,6 +3582,15 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       told_at TEXT,
       PRIMARY KEY (project_id, limit_name, window, window_start, percent)
     );
+    -- The window and cap the last check saw, to finish that window once it ended.
+    CREATE TABLE IF NOT EXISTS spend_limit_checks (
+      project_id TEXT NOT NULL,
+      limit_name TEXT NOT NULL,
+      window TEXT NOT NULL,
+      window_start TEXT NOT NULL,
+      cap_usd REAL,
+      PRIMARY KEY (project_id, limit_name, window)
+    );
   `);
   // The epic manager's outbox: events, ready cards, and the kickoff brief
   // waiting to wake the manager. A row is deleted only once its wake was

@@ -51,8 +51,13 @@ export interface CountedSpend {
   estimatedRuns: number;
 }
 
-/** Everything the project's runs count for since `from`, an SQLite UTC time. */
-export function countedModelSpend(db: Db, projectId: string, from: string): CountedSpend {
+/** Everything the project's runs count for since `from` and before `to`, SQLite UTC times. */
+export function countedModelSpend(
+  db: Db,
+  projectId: string,
+  from: string,
+  to?: string,
+): CountedSpend {
   const rows = db
     .prepare(
       `SELECT CASE WHEN cost_usd IS NOT NULL THEN 'reported'
@@ -70,10 +75,10 @@ export function countedModelSpend(db: Db, projectId: string, from: string): Coun
               COALESCE(SUM(cache_write_tokens), 0) AS cacheWrite,
               COALESCE(SUM(output_tokens), 0) AS output
          FROM model_spend_turns
-        WHERE project_id = ? AND recorded_at >= ?
+        WHERE project_id = ? AND recorded_at >= ?${to ? ' AND recorded_at < ?' : ''}
         GROUP BY kind, model, split`,
     )
-    .all(projectId, from) as Array<{
+    .all(projectId, from, ...(to ? [to] : [])) as Array<{
     kind: 'reported' | 'list_price' | 'nothing' | 'tokens';
     model: string | null;
     split: 0 | 1;
@@ -113,9 +118,10 @@ function modelSpendStatus(
   window: 'day' | 'month',
   capUsd: number | null,
   now: Date,
+  to?: string,
 ): ProjectLimitStatus {
   const from = currentSpendWindow(window === 'day' ? 'today' : 'month', now).from!;
-  const spent = countedModelSpend(getDb(), project.id, from);
+  const spent = countedModelSpend(getDb(), project.id, from, to);
   return {
     limit: 'model_spend',
     window,
@@ -136,6 +142,18 @@ export function modelSpendLimits(project: Project, now = new Date()): ProjectLim
     modelSpendStatus(project, 'day', caps?.dailyUsd ?? null, now),
     modelSpendStatus(project, 'month', caps?.monthlyUsd ?? null, now),
   ];
+}
+
+/** The window before `current`, over its whole length, against the cap it had. */
+export function endedModelSpendLimit(
+  project: Project,
+  current: ProjectLimitStatus,
+  capUsd: number,
+): ProjectLimitStatus {
+  const end = current.windowStart;
+  const lastMoment = new Date(Date.parse(end) - 1);
+  const to = end.slice(0, 19).replace('T', ' ');
+  return modelSpendStatus(project, current.window, capUsd, lastMoment, to);
 }
 
 /** The reached cap that holds the project longest, or null. Reads only windows that have a cap. */
@@ -162,11 +180,11 @@ export const limitWindowName = (status: ProjectLimitStatus) =>
   status.window === 'day' ? 'daily' : 'monthly';
 
 /** "$5.10 of $5.00 is used", and how much of it nobody measured. */
-export function describeLimitUse(status: ProjectLimitStatus): string {
-  const used = `${usd(status.spentUsd)} of ${usd(status.capUsd ?? 0)} is used`;
+export function describeLimitUse(status: ProjectLimitStatus, verb: 'is' | 'was' = 'is'): string {
+  const used = `${usd(status.spentUsd)} of ${usd(status.capUsd ?? 0)} ${verb} used`;
   if (status.estimatedRuns === 0) return `${used}.`;
   const runs = status.estimatedRuns === 1 ? '1 run' : `${status.estimatedRuns} runs`;
-  return `${used}, of which ${usd(status.estimatedUsd)} is an estimate for ${runs} that reported no cost.`;
+  return `${used}, of which ${usd(status.estimatedUsd)} ${verb} an estimate for ${runs} that reported no cost.`;
 }
 
 export function describeLimitStop(status: ProjectLimitStatus): string {

@@ -10,6 +10,7 @@
  *     production, which waits for the Owner because the project always asks;
  *   - one whose runs today cost as much as its daily model spend cap, and one
  *     whose runs did so yesterday, so its epic is offered today;
+ *   - one whose runs cost its monthly cap on the last day of last month;
  *   - one with nothing spent, where the message "write a long reply" and the
  *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
  *   - a supervised one with no cap and a run whose cost nobody reported, for
@@ -45,6 +46,8 @@ interface SeedEpic {
   /** What happens to it once it is made. */
   then?: 'agent-starts' | 'person-starts' | 'finishes-while-paused';
 }
+
+type SpentWhen = 'today' | 'yesterday' | 'last-month';
 
 /** One epic per case that changes its ticket. */
 const PAUSED_EPICS: SeedEpic[] = [
@@ -130,8 +133,9 @@ const PROJECTS: Array<{
   off?: boolean;
   /** USD per UTC day, 100 unless given. Null: no cap. */
   dailyCap?: number | null;
+  monthlyCap?: number;
   /** What its earlier run cost, null when it reported nothing, and how many UTC days ago that was. */
-  spent?: { usd: number | null; daysAgo: number };
+  spent?: { usd: number | null; when: SpentWhen };
   /** A production deploy no person started, which waits for one. */
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
@@ -227,7 +231,7 @@ const PROJECTS: Array<{
     icon: '💰',
     epics: CAPPED_EPICS,
     dailyCap: 5,
-    spent: { usd: 5, daysAgo: 0 },
+    spent: { usd: 5, when: 'today' },
   },
   {
     id: 'self-running-capped-yesterday',
@@ -236,7 +240,17 @@ const PROJECTS: Array<{
     icon: '🌅',
     epics: CAPPED_YESTERDAY_EPICS,
     dailyCap: 5,
-    spent: { usd: 5, daysAgo: 1 },
+    spent: { usd: 5, when: 'yesterday' },
+  },
+  {
+    id: 'self-running-capped-last-month',
+    name: 'Self-running (cap reached last month)',
+    color: '#8B5CF6',
+    icon: '📅',
+    epics: [],
+    dailyCap: null,
+    monthlyCap: 5,
+    spent: { usd: 5, when: 'last-month' },
   },
   // `fake-agent-cli.sh` knows this id.
   {
@@ -277,7 +291,7 @@ const PROJECTS: Array<{
     members: [BULK_USERS.admin.id, BULK_USERS.user.id],
     epics: [],
     dailyCap: null,
-    spent: { usd: null, daysAgo: 0 },
+    spent: { usd: null, when: 'today' },
   },
 ];
 
@@ -292,6 +306,13 @@ async function until(done: () => boolean, ms: number): Promise<boolean> {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return true;
+}
+
+/** `last-month` is noon on its last UTC day. */
+function spentAt(when: SpentWhen, now: Date): Date {
+  if (when === 'last-month')
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0, 12));
+  return new Date(now.getTime() - (when === 'yesterday' ? 86_400_000 : 0));
 }
 
 /** Adds what is missing, so a container that restarts keeps what QA changed. */
@@ -368,7 +389,10 @@ export async function seedSelfRunningProjects(opts: {
         commands: { install: 'true' },
         autonomy: {
           level: level ?? 'self_running',
-          modelSpend: { dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap },
+          modelSpend: {
+            dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap,
+            monthlyUsd: seed.monthlyCap ?? null,
+          },
         },
       });
       if (seed.goneOwnerId) {
@@ -376,7 +400,7 @@ export async function seedSelfRunningProjects(opts: {
         saveProjects();
       }
       if (seed.spent) {
-        const at = new Date(Date.now() - seed.spent.daysAgo * 86_400_000)
+        const at = spentAt(seed.spent.when, new Date())
           .toISOString()
           .slice(0, 19)
           .replace('T', ' ');
@@ -396,6 +420,21 @@ export async function seedSelfRunningProjects(opts: {
           numTurns: 1,
           isError: false,
         });
+        // As if the Hub last checked the caps before that spend.
+        const checked: Array<[window: string, start: string, cap: number | null | undefined]> = [
+          ['day', at.slice(0, 10), seed.dailyCap],
+          ['month', `${at.slice(0, 7)}-01`, seed.monthlyCap],
+        ];
+        for (const [window, start, cap] of checked) {
+          if (seed.spent.when === 'today' || !cap) continue;
+          getDb()
+            .prepare(
+              `INSERT OR REPLACE INTO spend_limit_checks
+                 (project_id, limit_name, window, window_start, cap_usd)
+               VALUES (?, 'model_spend', ?, ?, ?)`,
+            )
+            .run(id, window, `${start}T00:00:00.000Z`, cap);
+        }
       }
     }
     for (const userId of members ?? []) await send('POST', `${base}/members`, { userId });
