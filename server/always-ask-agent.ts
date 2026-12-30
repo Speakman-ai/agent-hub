@@ -30,7 +30,7 @@ import { automaticWorkRefusal } from './project-autonomy.js';
 import type { ChatMessage, Project, SessionRow } from './types.js';
 
 /** `waiting.type` of a session whose agent asked and ended its turn. */
-const WAITING_SESSION = 'session';
+export const WAITING_SESSION = 'session';
 
 export async function runApprovalAction(
   input: ApprovalReActInput,

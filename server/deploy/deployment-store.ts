@@ -148,6 +148,26 @@ export function updateDeploymentStatus(
   return getDeployment(id);
 }
 
+/**
+ * Deploys still waiting for approval run as `toUserId`: those a trigger started
+ * as `fromUserId`, and those in `alsoIds`, whoever they would have run as.
+ */
+export function reassignWaitingDeployments(input: {
+  projectId: string;
+  fromUserId: string | null;
+  toUserId: string;
+  alsoIds: string[];
+}): void {
+  getDb()
+    .prepare(
+      `UPDATE deployments SET triggered_by = @toUserId, updated_at = datetime('now')
+        WHERE project_id = @projectId AND status = 'awaiting_approval'
+          AND ((triggered_by IS @fromUserId AND trigger IN ('push', 'schedule', 'release_gate'))
+            OR id IN (SELECT value FROM json_each(@alsoIds)))`,
+    )
+    .run({ ...input, alsoIds: JSON.stringify(input.alsoIds) });
+}
+
 export function setDeploymentRunnerJob(id: string, runnerJobId: string): DeploymentRow | null {
   getStmts().setDeploymentRunnerJob.run(runnerJobId, id);
   return getDeployment(id);

@@ -35,6 +35,7 @@
 import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 import { QA_HEALTH_EVENT } from './qa-health-event.js';
 import { SPEND_LIMIT_EVENT } from './spend-limit-event.js';
+import { AUTONOMY_OWNER_CHANGED_EVENT } from './autonomy-owner-event.js';
 import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -862,6 +863,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       };
     }
 
+    case AUTONOMY_OWNER_CHANGED_EVENT:
     case SPEND_LIMIT_EVENT: {
       const projectId = str(data.projectId);
       const title = str(data.title);

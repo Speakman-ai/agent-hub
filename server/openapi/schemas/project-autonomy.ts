@@ -15,7 +15,7 @@ export const ProjectAutonomySchema = registerComponent(
       }),
       ownerUserId: z.string().nullable().openapi({
         description:
-          'The person automatic work runs as and reports to: whoever created the project. Null on installs with no sign-in.',
+          'The person automatic work runs as and reports to: whoever created the project, or took over since. Null on installs with no sign-in.',
       }),
       paused: z.boolean(),
       pausedReason: z.string().nullable(),
@@ -35,6 +35,18 @@ export const ProjectAutonomySchema = registerComponent(
         description:
           'Kinds a person took off the list. A default kind in neither list came with a later version and is asked about.',
       }),
+      ownerChanges: z
+        .array(
+          z.object({
+            fromUserId: z.string().nullable(),
+            toUserId: z.string(),
+            at: z.string().openapi({ description: 'ISO time.' }),
+          }),
+        )
+        .optional()
+        .openapi({
+          description: 'Every time a person took over as `ownerUserId`, oldest first.',
+        }),
     })
     .openapi({
       description:

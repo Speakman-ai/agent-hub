@@ -19,6 +19,7 @@ export interface AutonomySource {
   update: (projectId: string, patch: AutonomyPatch) => Promise<unknown>;
   pause: (projectId: string, reason?: string) => Promise<unknown>;
   resume: (projectId: string) => Promise<unknown>;
+  takeOver: (projectId: string) => Promise<unknown>;
 }
 
 /** The calls both clients' `api` objects have. */
@@ -28,6 +29,7 @@ interface AutonomyApi {
   updateProject: (projectId: string, data: Record<string, unknown>) => Promise<unknown>;
   pauseProject: AutonomySource['pause'];
   resumeProject: AutonomySource['resume'];
+  takeOverProject: AutonomySource['takeOver'];
 }
 
 /** Call it once per module: the hooks load again for a new source. */
@@ -38,6 +40,7 @@ export function autonomySourceFrom(api: AutonomyApi): AutonomySource {
     update: (projectId, autonomy) => api.updateProject(projectId, { autonomy }),
     pause: (projectId, reason) => api.pauseProject(projectId, reason),
     resume: (projectId) => api.resumeProject(projectId),
+    takeOver: (projectId) => api.takeOverProject(projectId),
   };
 }
 
@@ -159,6 +162,7 @@ export function useProjectAutonomy(
     problem,
     pause: () => save(() => source.pause(projectId!)),
     resume: () => save(() => source.resume(projectId!)),
+    takeOver: () => save(() => source.takeOver(projectId!)),
   };
 }
 
@@ -237,5 +241,6 @@ export function useAutonomySettings(
       if (await save(() => source.pause(projectId!, reason.trim() || undefined))) setReason('');
     },
     resume: () => save(() => source.resume(projectId!)),
+    takeOver: () => save(() => source.takeOver(projectId!)),
   };
 }

@@ -294,7 +294,7 @@ export function withdrawEpicManagerOffer(db: Database, cardId: string): void {
 const KICKED_OFF_BY_ANOTHER =
   'This epic was kicked off again by another person, so this manager now runs as them. New workers start under their account; workers already running keep theirs.';
 const RUNS_AS_PROJECT_OWNER =
-  'Automatic work on this project runs as the person who set it up, so this manager now runs as them, and so do the workers it starts.';
+  'Automatic work on this project runs as the person named in its Autonomy settings, so this manager now runs as them, and so do the workers it starts.';
 
 export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();

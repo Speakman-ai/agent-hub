@@ -1,11 +1,13 @@
 /**
  * Read a self-running project's option, its limits and which actions always
- * wait for a person, and pause and resume its automatic work.
+ * wait for a person, pause and resume its automatic work, and take over as the
+ * person it runs as.
  *
  *   GET  /api/projects/:projectId/autonomy
  *   GET  /api/projects/:projectId/autonomy/always-ask
  *   POST /api/projects/:projectId/autonomy/pause
  *   POST /api/projects/:projectId/autonomy/resume
+ *   POST /api/projects/:projectId/autonomy/take-over
  *
  * Turning the option off and on, changing its level and caps and editing that
  * list go through the project PATCH, which uses {@link autonomyWriteRefusal} and
@@ -19,18 +21,24 @@ import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
 import { getEpicManager } from '../epic-manager.js';
 import { describeAlwaysAsk } from '../always-ask-kinds.js';
 import { GATEWAY_CALLER_HEADER, isAgentCaller, isPersonStart } from '../person-caller.js';
+import { autonomyOwnerProblem } from '../project-autonomy-owner.js';
+import { takeOverAutomaticWork } from '../project-autonomy-takeover.js';
 import {
   automaticWorkStop,
   AutonomyPauseSchema,
+  AutonomyTakeOverSchema,
   patchMayLoosen,
   pausedAutonomy,
   resumedAutonomy,
+  takenOverAutonomy,
   type AutonomyPatchSchema,
 } from '../project-autonomy.js';
 import { modelSpendLimits } from '../project-spend-limit.js';
 import { getUserById } from '../users-store.js';
 import {
   AUTONOMY_ERROR,
+  AUTONOMY_OWNER_MISSING,
+  AUTONOMY_OWNER_NO_ACCESS,
   hasModelSpendCap,
   type ProjectAutonomy,
 } from '../../shared/utils/projectAutonomy.js';
@@ -124,6 +132,38 @@ export function autonomyLooseningRefusal(
     : null;
 }
 
+/**
+ * Why this caller may not become the person automatic work runs as, or null.
+ * They must pass the test the gate asks of that person, or work would be
+ * refused again at once.
+ */
+export function autonomyTakeOverRefusal(req: Request, project: Project): AutonomyRefusal | null {
+  const refused = autonomyWriteRefusal(req, project);
+  if (refused) return refused;
+  if (!isPersonStart(req)) {
+    return refusal(
+      403,
+      AUTONOMY_ERROR.requiresPerson,
+      'Only a person signed in to Agent Hub can take over, not an agent or an API key.',
+    );
+  }
+  const { authUserId } = req as AuthenticatedRequest;
+  if (!authUserId || !getUserById(authUserId)) {
+    return refusal(
+      409,
+      AUTONOMY_OWNER_MISSING,
+      'Automatic work needs an account to run as. Sign in with your Agent Hub account to take over.',
+    );
+  }
+  return autonomyOwnerProblem(project, authUserId)
+    ? refusal(
+        409,
+        AUTONOMY_OWNER_NO_ACCESS,
+        'You are not a member who can open this project, so automatic work could not run as you. Ask an Owner to add you to the project first.',
+      )
+    : null;
+}
+
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
 });
@@ -164,6 +204,17 @@ registerPath({
           ownerName: z.string().nullable().openapi({
             description:
               'Name of the person automatic work runs as. Null when none is stored or the account is gone.',
+          }),
+          ownerProblem: z
+            .enum([AUTONOMY_OWNER_MISSING, AUTONOMY_OWNER_NO_ACCESS])
+            .nullable()
+            .openapi({
+              description:
+                'Why automatic work cannot run as this person, also while something else stops it: the account is gone, or it can no longer open the project. Null when it can.',
+            }),
+          canTakeOver: z.boolean().openapi({
+            description:
+              'Whether this caller may make themselves the person automatic work runs as. False when they already are.',
           }),
           canChange: z.boolean().openapi({
             description:
@@ -280,6 +331,37 @@ registerPath({
   },
 });
 
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/autonomy/take-over',
+  tags: ['Projects'],
+  summary: 'Become the person automatic work on a self-running project runs as',
+  description:
+    'Admin or Owner, signed in as a person and able to open the project; only for themselves. Automatic work, approvals and reports go through them from now on. Approvals that wait for the previous person move to the caller, and that person is told when they can still open the project. Work that was held because of them is offered right away. Does nothing for the current one.',
+  request: {
+    params: Params,
+    body: { content: jsonContent(AutonomyTakeOverSchema), required: false },
+  },
+  responses: {
+    200: { description: 'The caller is the owner now.', content: jsonContent(AutonomyResponse) },
+    400: {
+      description: 'The body names someone else (`autonomy_owner_self_only`) or is invalid.',
+      content: jsonContent(ErrorSchema),
+    },
+    403: {
+      description:
+        'The caller is an agent or a bare API key (`autonomy_requires_person`), or below Admin (`autonomy_requires_admin`).',
+      content: jsonContent(ErrorSchema),
+    },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorSchema) },
+    409: {
+      description:
+        'The project was created without the option (`autonomy_only_at_creation`), or automatic work could not run as the caller (`autonomy_owner_missing`, `autonomy_owner_no_access`).',
+      content: jsonContent(ErrorSchema),
+    },
+  },
+});
+
 type Deps = Pick<RouteDeps, 'findProject' | 'saveProjects' | 'broadcast' | 'runAutonomousLoop'>;
 
 export default function createProjectAutonomyRoutes(deps: Deps): Router {
@@ -303,7 +385,7 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
     return { project, autonomy: project.autonomy };
   }
 
-  function save(project: Project, next: ProjectAutonomy, res: Response): void {
+  function store(project: Project, next: ProjectAutonomy): void {
     const previous = project.autonomy;
     project.autonomy = next;
     try {
@@ -312,8 +394,19 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       project.autonomy = previous;
       throw err;
     }
+  }
+
+  function answer(project: Project, res: Response): void {
     deps.broadcast(autonomyUpdatedEvent(project.id));
-    res.json({ projectId: project.id, autonomy: next });
+    res.json({ projectId: project.id, autonomy: project.autonomy });
+  }
+
+  /** What held automatic work is gone: offer it now instead of on the next tick. */
+  function startHeldWork(projectId: string): void {
+    getEpicManager()?.releaseHeldWakes(projectId);
+    deps.runAutonomousLoop(projectId).catch((err: unknown) => {
+      console.error(`[autonomy] dispatch of held work failed for ${projectId}:`, err);
+    });
   }
 
   router.get('/api/projects/:projectId/autonomy', (req: Request, res: Response) => {
@@ -326,6 +419,10 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       projectId: project.id,
       autonomy: project.autonomy,
       ownerName: getUserById(project.autonomy.ownerUserId ?? '')?.username ?? null,
+      ownerProblem: autonomyOwnerProblem(project, project.autonomy.ownerUserId),
+      canTakeOver:
+        (req as AuthenticatedRequest).authUserId !== project.autonomy.ownerUserId &&
+        autonomyTakeOverRefusal(req, project) === null,
       canChange: autonomyWriteRefusal(req, project) === null,
       stop: automaticWorkStop(project),
       limits: modelSpendLimits(project),
@@ -358,17 +455,53 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid reason' });
       return;
     }
-    save(found.project, pausedAutonomy(found.autonomy, parsed.data.reason ?? null), res);
+    store(found.project, pausedAutonomy(found.autonomy, parsed.data.reason ?? null));
+    answer(found.project, res);
   });
 
   router.post('/api/projects/:projectId/autonomy/resume', (req: Request, res: Response) => {
     const found = writable(req, res);
     if (!found) return;
-    save(found.project, resumedAutonomy(found.project, found.autonomy), res);
-    getEpicManager()?.releaseHeldWakes(found.project.id);
-    deps.runAutonomousLoop(found.project.id).catch((err: unknown) => {
-      console.error(`[autonomy] dispatch after resume failed for ${found.project.id}:`, err);
+    store(found.project, resumedAutonomy(found.project, found.autonomy));
+    answer(found.project, res);
+    startHeldWork(found.project.id);
+  });
+
+  router.post('/api/projects/:projectId/autonomy/take-over', (req: Request, res: Response) => {
+    const found = writable(req, res);
+    if (!found) return;
+    const { project, autonomy } = found;
+    const refused = autonomyTakeOverRefusal(req, project);
+    if (refused) {
+      res.status(refused.status).json(refused.body);
+      return;
+    }
+    const userId = (req as AuthenticatedRequest).authUserId!;
+    const parsed = AutonomyTakeOverSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid body' });
+      return;
+    }
+    if (parsed.data.ownerUserId !== undefined && parsed.data.ownerUserId !== userId) {
+      res.status(400).json({
+        error: 'You can only take over yourself. The other person has to do it when signed in.',
+        code: AUTONOMY_ERROR.ownerSelfOnly,
+      });
+      return;
+    }
+    if (autonomy.ownerUserId === userId) {
+      res.json({ projectId: project.id, autonomy });
+      return;
+    }
+    takeOverAutomaticWork(project, userId, {
+      store: () => store(project, takenOverAutonomy(autonomy, userId)),
+      broadcast: deps.broadcast,
     });
+    console.log(
+      `[autonomy] ${project.id}: ${userId} took over from ${autonomy.ownerUserId ?? 'nobody'}`,
+    );
+    answer(project, res);
+    startHeldWork(project.id);
   });
 
   return router;

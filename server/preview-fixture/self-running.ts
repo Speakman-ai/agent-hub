@@ -14,6 +14,9 @@
  *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
  *   - a supervised one with no cap and a run whose cost nobody reported, for
  *     changing its Autonomy settings;
+ *   - two whose owner is gone, one removed and one who can no longer open it, each
+ *     with an epic the Owner started and nothing offered. In the second an agent
+ *     asked to send something, which waits for the person who lost access;
  *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
  *     answered for a day, an agent that asks to send, and one that asks from a
  *     session on a computer that is not connected (`always-ask.ts`).
@@ -28,7 +31,8 @@ import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import type { BroadcastFn, KanbanEpicRow } from '../types.js';
 import { seedProductionDeploy, seedRequestToSend, type SeedDeploy } from './always-ask.js';
 import { createCheckout } from './bulk/create-hub.js';
-import { BULK_USERS } from './bulk/projects.js';
+import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
+import { findProject, saveProjects } from '../project-model.js';
 import { createSpendRecorder } from '../spend-ledger.js';
 import type { HubRequest } from './seed.js';
 
@@ -103,6 +107,15 @@ const CAPPED_YESTERDAY_EPICS: SeedEpic[] = [
   },
 ];
 
+const OWNER_GONE_EPICS: SeedEpic[] = [
+  {
+    name: 'Held until someone takes over',
+    phase: 'Build',
+    ticket: 'Add an about page',
+    then: 'person-starts',
+  },
+];
+
 const PROJECTS: Array<{
   id: string;
   name: string;
@@ -123,6 +136,8 @@ const PROJECTS: Array<{
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
   asksToSend?: 'hub' | 'offline-computer';
+  /** Who it ran as, set once it exists: no route can store someone else. */
+  goneOwnerId?: string;
 }> = [
   {
     id: 'self-running-paused',
@@ -233,6 +248,26 @@ const PROJECTS: Array<{
     dailyCap: 5,
   },
   {
+    id: 'self-running-owner-removed',
+    name: 'Self-running (owner removed)',
+    color: '#EF4444',
+    icon: '👻',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: OWNER_GONE_EPICS,
+    goneOwnerId: 'removed-account',
+  },
+  {
+    id: 'self-running-owner-no-access',
+    name: 'Self-running (owner lost access)',
+    color: '#F97316',
+    icon: '🚪',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: OWNER_GONE_EPICS,
+    asksToSend: 'hub',
+    // Has an account, but is not a member of this project.
+    goneOwnerId: BULK_COLLEAGUES[1]!.id,
+  },
+  {
     id: 'self-running-settings',
     name: 'Self-running (settings)',
     color: '#6366F1',
@@ -336,6 +371,10 @@ export async function seedSelfRunningProjects(opts: {
           modelSpend: { dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap },
         },
       });
+      if (seed.goneOwnerId) {
+        findProject(id)!.autonomy!.ownerUserId = seed.goneOwnerId;
+        saveProjects();
+      }
       if (seed.spent) {
         const at = new Date(Date.now() - seed.spent.daysAgo * 86_400_000)
           .toISOString()

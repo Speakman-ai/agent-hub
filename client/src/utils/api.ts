@@ -972,6 +972,8 @@ export const api = {
     }),
   resumeProject: (projectId: string) =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/resume`, { method: 'POST' }),
+  takeOverProject: (projectId: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/take-over`, { method: 'POST' }),
   updateProject: (projectId: string, data: Record<string, unknown>) =>
     saveProjectSettings(projectId, data, (path, body) =>
       fetchJSON<ProjectWire>(path, { method: 'PATCH', body: JSON.stringify(body) }),

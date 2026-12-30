@@ -24,6 +24,14 @@ export interface ModelSpendCaps {
   monthlyUsd: number | null;
 }
 
+/** A person took over as the one automatic work runs as. */
+export interface AutonomyOwnerChange {
+  fromUserId: string | null;
+  toUserId: string;
+  /** ISO time. */
+  at: string;
+}
+
 export interface ProjectAutonomy {
   /** Off means the project works like one created without the option. */
   enabled: boolean;
@@ -46,6 +54,8 @@ export interface ProjectAutonomy {
    * Hub learned later, and is asked about.
    */
   alwaysAskRemoved?: string[];
+  /** Every takeover, oldest first. Absent: the project still has its first owner. */
+  ownerChanges?: AutonomyOwnerChange[];
 }
 
 /** Fields a person may change after creation. Pausing has its own routes. */
@@ -63,10 +73,19 @@ export const AUTONOMY_ERROR = {
   requiresPerson: 'autonomy_requires_person',
   requiresAdmin: 'autonomy_requires_admin',
   spendCapRequired: 'autonomy_model_spend_cap_required',
+  ownerSelfOnly: 'autonomy_owner_self_only',
 } as const;
 
 /** The refusal a paused project gives automatic work. */
 export const PROJECT_PAUSED = 'project_paused';
+
+/** The refusal while the person automatic work runs as has no account on this Hub. */
+export const AUTONOMY_OWNER_MISSING = 'autonomy_owner_missing';
+
+/** The refusal while that person can no longer open the project. */
+export const AUTONOMY_OWNER_NO_ACCESS = 'autonomy_owner_no_access';
+
+export type AutonomyOwnerProblem = typeof AUTONOMY_OWNER_MISSING | typeof AUTONOMY_OWNER_NO_ACCESS;
 
 /** The refusal a project over its model spend cap gives automatic work. */
 export const MODEL_SPEND_CAP = 'model_spend_cap';

@@ -52,6 +52,7 @@ export function AutonomyStatusStrip({
   busy,
   problem,
   resume,
+  takeOver,
   onOpenSettings,
 }: Loaded & { onOpenSettings?: () => void }) {
   const held: Exclude<AutonomyStatus, { kind: 'running' }> | null =
@@ -77,6 +78,17 @@ export function AutonomyStatusStrip({
           className={STRIP_BUTTON}
         >
           Resume
+        </button>
+      )}
+      {held && state?.ownerProblem && state.canTakeOver && (
+        <button
+          type="button"
+          onClick={() => void takeOver()}
+          disabled={busy}
+          data-testid="topbar-autonomy-take-over"
+          className={STRIP_BUTTON}
+        >
+          {AUTONOMY_COPY.takeOver}
         </button>
       )}
       {held?.kind === 'stopped' && held.atCap && onOpenSettings && (

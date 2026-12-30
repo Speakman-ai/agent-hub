@@ -28,6 +28,7 @@ function source(over: Partial<AutonomySource> = {}) {
     update: vi.fn(async () => ({})),
     pause: vi.fn(async () => ({})),
     resume: vi.fn(async () => ({})),
+    takeOver: vi.fn(async () => ({})),
     ...over,
   };
 }

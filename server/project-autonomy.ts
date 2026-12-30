@@ -229,6 +229,14 @@ export function patchMayLoosen(patch: z.infer<typeof AutonomyPatchSchema>): bool
   );
 }
 
+export const AutonomyTakeOverSchema = z
+  .object({
+    ownerUserId: z.string().optional().openapi({
+      description: 'Not needed. Anyone but the caller is refused.',
+    }),
+  })
+  .strict();
+
 export const AutonomyPauseSchema = z.object({
   reason: z.string().trim().max(AUTONOMY_PAUSE_REASON_MAX).optional(),
 });
@@ -292,6 +300,20 @@ export function resumedAutonomy(project: Project, current: ProjectAutonomy): Pro
   // The next pause is a new one, even if nothing was tried in between.
   forgetLogged(project.id);
   return { ...current, paused: false, pausedReason: null, pausedAt: null };
+}
+
+/** `userId` becomes the person automatic work runs as and reports to. */
+export function takenOverAutonomy(
+  current: ProjectAutonomy,
+  userId: string,
+  now: Date = new Date(),
+): ProjectAutonomy {
+  const change = { fromUserId: current.ownerUserId, toUserId: userId, at: now.toISOString() };
+  return {
+    ...current,
+    ownerUserId: userId,
+    ownerChanges: [...(current.ownerChanges ?? []), change],
+  };
 }
 
 /** Test seam. */

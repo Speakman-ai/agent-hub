@@ -324,6 +324,43 @@ export function findPendingWaiting(key: {
   return row ? toRequest(row) : null;
 }
 
+/**
+ * Hand a project's open requests from one person to another, and return them:
+ * those stored work waits for, and those in `alsoIds`. `keep` names ones that
+ * stay. Call it in a transaction.
+ */
+export function movePendingApprovals(input: {
+  orgId: string;
+  projectId: string;
+  fromUserId: string | null;
+  toUserId: string;
+  alsoIds: string[];
+  keep: (approval: ApprovalRequest) => boolean;
+}): ApprovalRequest[] {
+  const db = getOrgsDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM approval_requests
+        WHERE status = 'pending' AND project_id = @projectId AND user_id IS @fromUserId
+          AND ((waiting_type IS NOT NULL AND org_id = @orgId)
+            OR id IN (SELECT value FROM json_each(@alsoIds)))`,
+    )
+    .all({
+      orgId: input.orgId,
+      projectId: input.projectId,
+      fromUserId: input.fromUserId,
+      alsoIds: JSON.stringify(input.alsoIds),
+    }) as RequestRow[];
+  const update = db.prepare('UPDATE approval_requests SET user_id = ? WHERE id = ?');
+  return rows
+    .map(toRequest)
+    .filter((approval) => !input.keep(approval))
+    .map((approval) => {
+      update.run(input.toUserId, approval.id);
+      return { ...approval, userId: input.toUserId };
+    });
+}
+
 /** Waiting requests of this organization nobody answered in time. */
 export function listExpiredWaiting(orgId: string, now: number): ApprovalRequest[] {
   return (

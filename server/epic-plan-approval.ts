@@ -36,6 +36,10 @@ export function pendingEpicStartApproval(epicId: string): string | null {
   return pendingApprovals.get(epicId) ?? null;
 }
 
+export function pendingEpicStartApprovals(): string[] {
+  return [...pendingApprovals.values()];
+}
+
 export function setPendingEpicStartApproval(epicId: string, approvalId: string | null): void {
   if (approvalId) pendingApprovals.set(epicId, approvalId);
   else pendingApprovals.delete(epicId);

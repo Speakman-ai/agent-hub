@@ -236,6 +236,6 @@ describe('an epic someone other than the project owner starts', () => {
       .post(`${epic.board}/epics/${epic.epicId}/session-planning`)
       .send({ sessionId: epic.sessionId, planning: false })
       .expect(400);
-    expect(res.body.error).toContain('runs as the person who set it up');
+    expect(res.body.error).toContain('runs as the person named in its Autonomy settings');
   });
 });

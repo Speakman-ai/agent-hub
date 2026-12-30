@@ -11,7 +11,7 @@ import {
   EpicManager,
   type EpicManagerDeps,
 } from './epic-manager.js';
-import { registerAutomaticWorkCheck } from './project-autonomy.js';
+import { registerAutomaticWorkCheck, takenOverAutonomy } from './project-autonomy.js';
 import { PAUSED, autonomy } from './test/autonomy.js';
 import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from './types.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
@@ -2526,6 +2526,26 @@ describe('EpicManager on a paused project', () => {
     expect(h.dispatchChat.mock.calls[0]![0].content).toContain('all done');
   });
 
+  it('delivers a completion held because its owner is gone, as whoever took over', async () => {
+    const project = { id: 'p', name: 'P', autonomy: autonomy() } as unknown as Project;
+    const remove = registerAutomaticWorkCheck('test_owner', (p) =>
+      p.autonomy!.ownerUserId === 'gone' ? 'autonomy_owner_missing' : null,
+    );
+    const h = await completedWhilePaused(project);
+    project.autonomy = autonomy({ ownerUserId: 'gone' });
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    project.autonomy = takenOverAutonomy(project.autonomy!, 'new-owner');
+    h.manager.releaseHeldWakes(h.projectId);
+    await h.runTimers();
+    remove();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0]![0].content).toContain('all done');
+    expect(session(h.dispatchChat.mock.calls[0]![0].sessionId as string).owner_user_id).toBe(
+      'new-owner',
+    );
+  });
+
   it('delivers it without a resume too, once whatever held it is gone', async () => {
     const project = { id: 'p', name: 'P', autonomy: autonomy() } as unknown as Project;
     const h = await completedWhilePaused(project);
@@ -2565,7 +2585,7 @@ describe('who the automatic manager runs as', () => {
     expect(owners).toEqual(['creator']);
     expect(h.persistSystemMessage).toHaveBeenCalledWith(
       h.managerId,
-      expect.stringContaining('runs as the person who set it up'),
+      expect.stringContaining('runs as the person named in its Autonomy settings'),
       expect.objectContaining({ previousOwnerUserId: OWNER, ownerUserId: 'creator' }),
     );
     const plain = await wakeOwner(undefined);

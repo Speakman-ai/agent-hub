@@ -23,6 +23,7 @@ import { getOrgsDb } from '../orgs.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
 import { findProject } from '../project-model.js';
 import { activeServerProfileKey } from '../server-profile-scope.js';
+import { setSessionOwner } from '../session-ownership.js';
 import type { BroadcastFn } from '../types.js';
 
 /** Sends a request as the Owner and throws unless it succeeded. */
@@ -156,8 +157,9 @@ export async function seedRequestToSend(opts: {
 }): Promise<void> {
   const { send, broadcast, projectId, agentId, on } = opts;
   const name = on === 'hub' ? 'Tell customers about the launch' : 'Tell customers from my computer';
-  const known = await send<Array<{ name: string }>>('GET', `/api/agents/${agentId}/sessions`);
-  if (known.some((s) => s.name === name)) return;
+  // Not through the route, which does not list another person's session.
+  const known = getDb().prepare('SELECT 1 FROM sessions WHERE agent_id = ? AND name = ?');
+  if (known.get(agentId, name)) return;
   const project = findProject(projectId)!;
   const userId = automaticWorkOwner(project);
   if (!userId) throw new Error(`Preview fixture: ${projectId} has no owner to ask`);
@@ -168,6 +170,8 @@ export async function seedRequestToSend(opts: {
     action: 'send',
   });
   const sessionId = await newSession(send, agentId, name);
+  // A scheduled run belongs to the person automatic work runs as.
+  setSessionOwner(sessionId, userId);
   if (on === 'offline-computer') {
     getStmts().setSessionDesktopRunner.run('preview-offline-computer', 'Owner Laptop', sessionId);
   }

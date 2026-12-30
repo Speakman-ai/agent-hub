@@ -268,11 +268,27 @@ export default function ProjectAutonomySection({
         </div>
       )}
 
-      <Row title={AUTONOMY_COPY.runsAs} hint={AUTONOMY_COPY.runsAsHint}>
-        <span className="break-all text-sm text-gray-300" data-testid="autonomy-owner">
-          {autonomyOwnerLabel(state)}
-        </span>
-      </Row>
+      <div className="space-y-2">
+        <Row title={AUTONOMY_COPY.runsAs} hint={AUTONOMY_COPY.runsAsHint}>
+          <span className="break-all text-sm text-gray-300" data-testid="autonomy-owner">
+            {autonomyOwnerLabel(state)}
+          </span>
+        </Row>
+        {state.canTakeOver && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="min-w-0 flex-1 text-xs text-gray-500">{AUTONOMY_COPY.takeOverHint}</p>
+            <button
+              type="button"
+              className={state.ownerProblem ? PRIMARY : SECONDARY}
+              disabled={locked}
+              onClick={() => void s.takeOver()}
+              data-testid="autonomy-take-over"
+            >
+              {AUTONOMY_COPY.takeOver}
+            </button>
+          </div>
+        )}
+      </div>
 
       <div className="space-y-2">
         <span className="text-sm text-gray-200">{AUTONOMY_COPY.capsTitle}</span>

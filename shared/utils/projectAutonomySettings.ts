@@ -6,9 +6,12 @@
 import { formatUsd } from './infraSpend.js';
 import {
   AUTONOMY_LEVELS,
+  AUTONOMY_OWNER_MISSING,
+  AUTONOMY_OWNER_NO_ACCESS,
   MODEL_SPEND_CAP,
   PROJECT_PAUSED,
   type AutonomyLevel,
+  type AutonomyOwnerProblem,
   type ModelSpendCaps,
   type ProjectAutonomy,
 } from './projectAutonomy.js';
@@ -33,6 +36,10 @@ export interface AutonomyStateWire {
   autonomy: ProjectAutonomy;
   ownerName: string | null;
   canChange: boolean;
+  /** Why automatic work cannot run as its owner, whatever else stops it. */
+  ownerProblem?: AutonomyOwnerProblem | null;
+  /** This caller may become the owner, and is not. */
+  canTakeOver?: boolean;
   /** What keeps all automatic work from starting now. */
   stop: { reason: string; detail: string | null } | null;
   limits: AutonomyLimitWire[];
@@ -76,6 +83,10 @@ export const AUTONOMY_COPY = {
     'Off, the project works like any other and nothing is limited. The caps and the list below are kept.',
   runsAs: 'Runs as',
   runsAsHint: 'Automatic work uses this person’s sign-ins and reports to them.',
+  takeOver: 'Take over',
+  takeOverHint:
+    'If you take over, automatic work runs with your sign-ins, and approvals and reports go to you.',
+  takeOverAsk: 'An Admin or Owner of this Hub can take over.',
   capsTitle: 'Model spend caps',
   capsHint:
     'Automatic work stops when a cap is reached. Running turns finish. Days and months are UTC. Leave a field empty for no cap.',
@@ -105,6 +116,21 @@ export function autonomyOwnerLabel(state: AutonomyStateWire): string {
     : 'No account (no sign-in)';
 }
 
+/** Why the owner holds automatic work, in words for anyone who can open the project. */
+export function ownerProblemText(state: AutonomyStateWire): string | null {
+  const next = state.canTakeOver ? AUTONOMY_COPY.takeOverHint : AUTONOMY_COPY.takeOverAsk;
+  switch (state.ownerProblem) {
+    case AUTONOMY_OWNER_MISSING:
+      return state.autonomy.ownerUserId
+        ? `Automatic work is held: the account it ran as was removed. ${next}`
+        : `Automatic work is held: it has no account to run as. ${next}`;
+    case AUTONOMY_OWNER_NO_ACCESS:
+      return `Automatic work is held: it runs as ${state.ownerName ?? 'someone'}, who can no longer open this project. ${next}`;
+    default:
+      return null;
+  }
+}
+
 /** "$3.00 of $5.00 used", and how much of it is an estimate when the server says so. */
 export function limitUseText(limit: AutonomyLimitWire): string {
   const spent = formatUsd(limit.spentUsd);
@@ -126,12 +152,16 @@ function reachedLimit(limits: readonly AutonomyLimitWire[]): AutonomyLimitWire |
 const capName = (limit: AutonomyLimitWire) =>
   `${WINDOW_NAME[limit.window]} ${limit.limit.replace(/_/g, ' ')} cap`;
 
+const capReachedToo = (limit: AutonomyLimitWire) => `The ${capName(limit)} is reached too.`;
+
 export type AutonomyStatus =
   | { kind: 'running' }
   /** A person paused it: only this one can be resumed. */
   | { kind: 'paused'; text: string }
   /** A limit stopped it. `atCap`: raising a cap in the settings lifts it. */
-  | { kind: 'stopped'; text: string; atCap: boolean };
+  | { kind: 'stopped'; text: string; atCap: boolean }
+  /** The person it runs as is gone. Someone else can take over. */
+  | { kind: 'owner'; text: string };
 
 /** Null while the option is off: the project then works like any other. */
 export function autonomyStatus(state: AutonomyStateWire | null | undefined): AutonomyStatus | null {
@@ -139,14 +169,20 @@ export function autonomyStatus(state: AutonomyStateWire | null | undefined): Aut
   const { stop, autonomy, limits } = state;
   if (!stop) return { kind: 'running' };
   const cap = reachedLimit(limits);
+  const owner = ownerProblemText(state);
   if (stop.reason === PROJECT_PAUSED) {
     const paused = autonomy.pausedReason
       ? `Paused by a person: ${autonomy.pausedReason}`
       : 'Paused by a person.';
+    const also = [cap && capReachedToo(cap), owner].filter(Boolean);
     return {
       kind: 'paused',
-      text: cap ? `${paused.replace(/[.\s]*$/, '.')} The ${capName(cap)} is reached too.` : paused,
+      text: also.length ? [paused.replace(/[.\s]*$/, '.'), ...also].join(' ') : paused,
     };
+  }
+  // Before the cap: this one does not end by itself.
+  if (owner) {
+    return { kind: 'owner', text: cap ? `${owner} ${capReachedToo(cap)}` : owner };
   }
   if (stop.reason === MODEL_SPEND_CAP && cap) {
     return {

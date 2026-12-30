@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   updateProject: vi.fn(),
   pauseProject: vi.fn(),
   resumeProject: vi.fn(),
+  takeOverProject: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api }));
 
@@ -80,6 +81,43 @@ describe('ProjectAutonomySection', () => {
     for (const role of ['button', 'switch', 'radio', 'textbox']) {
       for (const control of screen.getAllByRole(role)) expect(control).toBeDisabled();
     }
+  });
+
+  it('says work is held because of the owner, and takes over', async () => {
+    Object.assign(server, {
+      ...{ ownerName: null, ownerProblem: 'autonomy_owner_missing', canTakeOver: true },
+      stop: { reason: 'autonomy_owner_missing', detail: null },
+    });
+    api.takeOverProject.mockImplementation(async () => {
+      Object.assign(server, { ownerName: 'me@example.com', ownerProblem: null });
+      Object.assign(server, { canTakeOver: false, stop: null });
+    });
+    await shown();
+    expect(byId('autonomy-status')).toHaveTextContent('the account it ran as was removed');
+    fireEvent.click(byId('autonomy-take-over'));
+    await waitFor(() => expect(byId('autonomy-owner')).toHaveTextContent('me@example.com'));
+    expect(api.takeOverProject).toHaveBeenCalledWith('p1');
+    expect(screen.queryByTestId('autonomy-take-over')).toBeNull();
+    expect(screen.queryByTestId('autonomy-status')).toBeNull();
+    await settled();
+  });
+
+  it('offers to replace an owner who is fine, with what changes, and only to who may', async () => {
+    server.canTakeOver = true;
+    const { unmount } = await shown();
+    expect(byId('autonomy-take-over')).toBeEnabled();
+    expect(byId('project-autonomy-section')).toHaveTextContent('approvals and reports go to you');
+    expect(screen.queryByTestId('autonomy-status')).toBeNull();
+    unmount();
+
+    Object.assign(server, { canChange: false, canTakeOver: false });
+    server.ownerProblem = 'autonomy_owner_no_access';
+    server.stop = { reason: 'autonomy_owner_no_access', detail: null };
+    await shown();
+    expect(byId('autonomy-status')).toHaveTextContent(
+      'it runs as ana@example.com, who can no longer open this project. An Admin or Owner',
+    );
+    expect(screen.queryByTestId('autonomy-take-over')).toBeNull();
   });
 
   it('switches to Self-running only from the review, with a cap set', async () => {

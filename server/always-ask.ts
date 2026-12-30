@@ -127,12 +127,19 @@ export function requirePersonFor(
     askKind: kind,
     waiting: { ...request.waiting, orgId: getActiveOrgId() },
   });
-  announce(project, approval, request);
+  announceApproval(project, approval, request);
   return { required: true, approvalId: approval.id };
 }
 
-/** The request is stored and in the approvals list by now, so a failure here loses only the notice. */
-function announce(project: Project, approval: ApprovalRequest, request: PersonRequest): void {
+/**
+ * Tell the person who has to answer. The request is stored and in the approvals
+ * list by now, so a failure here loses only the notice.
+ */
+export function announceApproval(
+  project: Project,
+  approval: ApprovalRequest,
+  request: Pick<PersonRequest, 'agent' | 'session' | 'route'>,
+): void {
   try {
     broadcast({
       type: APPROVAL_REQUESTED_EVENT,

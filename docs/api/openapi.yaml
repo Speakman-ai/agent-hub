@@ -6829,7 +6829,7 @@ components:
         ownerUserId:
           type: string
           nullable: true
-          description: "The person automatic work runs as and reports to: whoever created the project. Null on installs with no sign-in."
+          description: "The person automatic work runs as and reports to: whoever created the project, or took over since. Null on installs with no sign-in."
         paused:
           type: boolean
         pausedReason:
@@ -6862,6 +6862,24 @@ components:
           items:
             type: string
           description: Kinds a person took off the list. A default kind in neither list came with a later version and is asked about.
+        ownerChanges:
+          type: array
+          items:
+            type: object
+            properties:
+              fromUserId:
+                type: string
+                nullable: true
+              toUserId:
+                type: string
+              at:
+                type: string
+                description: ISO time.
+            required:
+              - fromUserId
+              - toUserId
+              - at
+          description: Every time a person took over as `ownerUserId`, oldest first.
       required:
         - enabled
         - level
@@ -38741,6 +38759,17 @@ paths:
                     type: string
                     nullable: true
                     description: Name of the person automatic work runs as. Null when none is stored or the account is gone.
+                  ownerProblem:
+                    type: string
+                    nullable: true
+                    enum:
+                      - autonomy_owner_missing
+                      - autonomy_owner_no_access
+                      - null
+                    description: "Why automatic work cannot run as this person, also while something else stops it: the account is gone, or it can no longer open the project. Null when it can."
+                  canTakeOver:
+                    type: boolean
+                    description: Whether this caller may make themselves the person automatic work runs as. False when they already are.
                   canChange:
                     type: boolean
                     description: "Whether this caller may change the option: an Admin or Owner, as a person."
@@ -38807,6 +38836,8 @@ paths:
                   - projectId
                   - autonomy
                   - ownerName
+                  - ownerProblem
+                  - canTakeOver
                   - canChange
                   - stop
                   - limits
@@ -39025,6 +39056,96 @@ paths:
                   - error
         "409":
           description: The project was created without the option (`autonomy_only_at_creation`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/autonomy/take-over:
+    post:
+      tags:
+        - Projects
+      summary: Become the person automatic work on a self-running project runs as
+      description: Admin or Owner, signed in as a person and able to open the project; only for themselves. Automatic work, approvals and reports go through them from now on. Approvals that wait for the previous person move to the caller, and that person is told when they can still open the project. Work that was held because of them is offered right away. Does nothing for the current one.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ownerUserId:
+                  type: string
+                  description: Not needed. Anyone but the caller is refused.
+              additionalProperties: false
+      responses:
+        "200":
+          description: The caller is the owner now.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  autonomy:
+                    $ref: "#/components/schemas/ProjectAutonomy"
+                required:
+                  - projectId
+                  - autonomy
+        "400":
+          description: The body names someone else (`autonomy_owner_self_only`) or is invalid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller is an agent or a bare API key (`autonomy_requires_person`), or below Admin (`autonomy_requires_admin`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The project was created without the option (`autonomy_only_at_creation`), or automatic work could not run as the caller (`autonomy_owner_missing`, `autonomy_owner_no_access`).
           content:
             application/json:
               schema:

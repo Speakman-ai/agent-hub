@@ -12,14 +12,19 @@ import { assignedProjectIdsForUser, restrictedProjectIds } from './project-membe
 import { canViewProject } from './project-visibility.js';
 import { getUserById } from './users-store.js';
 import type { Project } from './types.js';
+import {
+  AUTONOMY_OWNER_MISSING,
+  AUTONOMY_OWNER_NO_ACCESS,
+  type AutonomyOwnerProblem,
+} from '../shared/utils/projectAutonomy.js';
 
-export const AUTONOMY_OWNER_MISSING = 'autonomy_owner_missing';
-export const AUTONOMY_OWNER_NO_ACCESS = 'autonomy_owner_no_access';
-
-export function automaticWorkOwnerRefusal(project: Project): string | null {
+/** Why automatic work on this project could not run as `userId`, or null when it could. */
+export function autonomyOwnerProblem(
+  project: Project,
+  userId: string | null,
+): AutonomyOwnerProblem | null {
   // The desktop app has one person, who sees every project.
   if (isLocalBundledServer()) return null;
-  const userId = automaticWorkOwner(project);
   if (!userId) return getAuthRecord() ? AUTONOMY_OWNER_MISSING : null;
   if (!getUserById(userId)) return AUTONOMY_OWNER_MISSING;
   const role = getMembershipRole(userId, getActiveOrgId());
@@ -33,14 +38,15 @@ export function automaticWorkOwnerRefusal(project: Project): string | null {
   return canView ? null : AUTONOMY_OWNER_NO_ACCESS;
 }
 
+const TAKE_OVER = 'an Admin or Owner can take over in the Autonomy settings of the project';
+
 const EXPLANATIONS: Record<string, string> = {
-  [AUTONOMY_OWNER_MISSING]: 'Automatic work has no account to run as on this Hub.',
-  [AUTONOMY_OWNER_NO_ACCESS]:
-    'The person automatic work runs as can no longer open this project. Give them access again to continue.',
+  [AUTONOMY_OWNER_MISSING]: `Automatic work has no account to run as on this Hub. To continue, ${TAKE_OVER}.`,
+  [AUTONOMY_OWNER_NO_ACCESS]: `The person automatic work runs as can no longer open this project. To continue, give them access again, or ${TAKE_OVER}.`,
 };
 
 registerAutomaticWorkCheck(
   'autonomy_owner',
-  automaticWorkOwnerRefusal,
+  (project) => autonomyOwnerProblem(project, automaticWorkOwner(project)),
   (_project, reason) => EXPLANATIONS[reason] ?? null,
 );

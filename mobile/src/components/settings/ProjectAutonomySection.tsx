@@ -252,6 +252,18 @@ export default function ProjectAutonomySection({
           {autonomyOwnerLabel(state)}
         </Text>
       </View>
+      {state.canTakeOver ? (
+        <View style={styles.row}>
+          <Text style={[styles.hint, styles.textCol]}>{AUTONOMY_COPY.takeOverHint}</Text>
+          <Button
+            primary={!!state.ownerProblem}
+            label={AUTONOMY_COPY.takeOver}
+            testID="autonomy-take-over"
+            disabled={locked}
+            onPress={() => void s.takeOver()}
+          />
+        </View>
+      ) : null}
 
       <Text style={styles.title}>{AUTONOMY_COPY.capsTitle}</Text>
       <Text style={styles.hint}>{AUTONOMY_COPY.capsHint}</Text>

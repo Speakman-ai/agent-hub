@@ -27,7 +27,7 @@ export default function ProjectAutonomyBar({
   onProjectsChange?: () => void;
   onOpenSettings: () => void;
 }) {
-  const { state, busy, problem, pause, resume, reload } = useProjectAutonomy(
+  const { state, busy, problem, pause, resume, takeOver, reload } = useProjectAutonomy(
     autonomySource,
     project,
     revision,
@@ -62,6 +62,15 @@ export default function ProjectAutonomyBar({
         </Text>
         {problem ? <Text style={styles.problem}>Not changed: {problem}</Text> : null}
       </View>
+      {held && state.ownerProblem && state.canTakeOver
+        ? button(
+            AUTONOMY_COPY.takeOver,
+            'Take over automatic work',
+            'autonomy-bar-take-over',
+            busy,
+            () => void takeOver(),
+          )
+        : null}
       {status.kind === 'stopped' && status.atCap
         ? button(
             state.canChange ? 'Change cap' : 'View caps',

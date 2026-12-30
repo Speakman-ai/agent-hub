@@ -44,6 +44,49 @@ function state(over: Partial<AutonomyStateWire> = {}, autonomy = {}): AutonomySt
 }
 
 describe('autonomyStatus', () => {
+  describe('when the owner is gone', () => {
+    const missing = {
+      ownerName: null,
+      ownerProblem: 'autonomy_owner_missing',
+      stop: { reason: 'autonomy_owner_missing', detail: 'server text' },
+    } as const;
+
+    it('says why, and what taking over means to whoever can', () => {
+      expect(autonomyStatus(state({ ...missing, canTakeOver: true }))).toEqual({
+        kind: 'owner',
+        text: 'Automatic work is held: the account it ran as was removed. If you take over, automatic work runs with your sign-ins, and approvals and reports go to you.',
+      });
+      expect(autonomyStatus(state(missing, { ownerUserId: null }))!).toMatchObject({
+        text: expect.stringContaining('it has no account to run as'),
+      });
+    });
+
+    it('names a person who lost access, to someone who cannot take over', () => {
+      const lost = { ownerName: 'ana', ownerProblem: 'autonomy_owner_no_access' } as const;
+      const stop = { reason: 'autonomy_owner_no_access', detail: null };
+      expect(autonomyStatus(state({ ...lost, stop }))).toEqual({
+        kind: 'owner',
+        text: 'Automatic work is held: it runs as ana, who can no longer open this project. An Admin or Owner of this Hub can take over.',
+      });
+    });
+
+    it('is told next to a pause and a reached cap', () => {
+      const limits = [limit({ spentUsd: 5, reached: true })];
+      const stop = { reason: 'project_paused', detail: null };
+      expect(autonomyStatus(state({ ...missing, stop, limits }, { paused: true }))).toEqual({
+        kind: 'paused',
+        text: expect.stringMatching(
+          /^Paused by a person\. The daily model spend cap is reached too\. Automatic work is held/,
+        ),
+      });
+      expect(
+        autonomyStatus(
+          state({ ...missing, limits, stop: { reason: 'model_spend_cap', detail: null } }),
+        ),
+      ).toMatchObject({ kind: 'owner', text: expect.stringMatching(/cap is reached too\.$/) });
+    });
+  });
+
   it('is nothing without the option or with it off, and running when nothing stops it', () => {
     expect(autonomyStatus(null)).toBeNull();
     expect(autonomyStatus(state({}, { enabled: false, paused: true }))).toBeNull();

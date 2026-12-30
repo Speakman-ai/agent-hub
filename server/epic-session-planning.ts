@@ -126,7 +126,7 @@ export async function setEpicSessionPlanning(
     if ((automaticWorkOwner(project) ?? sessionOwner) !== sessionOwner) {
       return fail(
         400,
-        'Automatic work on this project runs as the person who set it up, so the epic cannot run from a session on your machine. Start it from a cloud session.',
+        'Automatic work on this project runs as the person named in its Autonomy settings, so the epic cannot run from a session on your machine. Start it from a cloud session.',
         'desktop_run_session',
       );
     }

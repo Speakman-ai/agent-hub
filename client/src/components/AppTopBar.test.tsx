@@ -5,6 +5,7 @@ import AppTopBar from './AppTopBar';
 const api = vi.hoisted(() => ({
   getProjectAutonomy: vi.fn(),
   pauseProject: vi.fn(),
+  takeOverProject: vi.fn(),
   resumeProject: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api }));
@@ -266,6 +267,25 @@ describe('AppTopBar on a self-running project', () => {
     expect(screen.queryByTestId('topbar-autonomy-resume')).toBeNull();
     fireEvent.click(screen.getByTestId('topbar-autonomy-caps'));
     expect(onOpenAutonomySettings).toHaveBeenCalled();
+  });
+
+  it('offers taking over when the owner is gone, but not to a User', async () => {
+    state.ownerProblem = 'autonomy_owner_missing';
+    state.stop = { reason: 'autonomy_owner_missing', detail: null };
+    state.canTakeOver = true;
+    const { unmount } = render(bar([selfRunning]));
+    expect(await screen.findByTestId('topbar-autonomy-status')).toHaveTextContent(
+      'Automatic work is held',
+    );
+    expect(screen.queryByTestId('topbar-autonomy-resume')).toBeNull();
+    fireEvent.click(screen.getByTestId('topbar-autonomy-take-over'));
+    await waitFor(() => expect(api.takeOverProject).toHaveBeenCalledWith('p1'));
+    unmount();
+
+    Object.assign(state, { canChange: false, canTakeOver: false });
+    render(bar([selfRunning]));
+    await screen.findByTestId('topbar-autonomy-status');
+    expect(screen.queryByTestId('topbar-autonomy-take-over')).toBeNull();
   });
 
   it('gives a User the state without a working button', async () => {

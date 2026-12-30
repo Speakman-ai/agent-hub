@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   updateProject: vi.fn(),
   pauseProject: vi.fn(),
   resumeProject: vi.fn(),
+  takeOverProject: vi.fn(),
 }));
 vi.mock('../../utils/api', () => ({ api }));
 
@@ -58,6 +59,7 @@ beforeEach(() => {
   api.updateProject.mockResolvedValue({});
   api.pauseProject.mockResolvedValue({});
   api.resumeProject.mockResolvedValue({});
+  api.takeOverProject.mockResolvedValue({});
 });
 
 async function mount(element: any) {
@@ -111,6 +113,17 @@ describe('ProjectAutonomySection', () => {
     expect(api.updateProject).toHaveBeenLastCalledWith('p1', { autonomy: { enabled: false } });
   });
 
+  it('names the owner problem and takes over, as on web', async () => {
+    server.ownerProblem = 'autonomy_owner_no_access';
+    server.stop = { reason: 'autonomy_owner_no_access', detail: null };
+    expect((await mount(section())).find('autonomy-take-over')).toBeUndefined();
+    server.canTakeOver = true;
+    const { find, text, run } = await mount(section());
+    expect(text('autonomy-status')).toContain('it runs as ana@example.com, who can no longer open');
+    await run(() => find('autonomy-take-over').props.onPress());
+    expect(api.takeOverProject).toHaveBeenCalledWith('p1');
+  });
+
   it('disables every control for someone who may not change it', async () => {
     server.canChange = false;
     const { tree, find } = await mount(section());
@@ -142,6 +155,17 @@ describe('ProjectAutonomyBar', () => {
     expect(text('autonomy-bar-text')).toBe('Paused by a person.');
     await run(() => find('autonomy-bar-resume').props.onPress());
     expect(api.resumeProject).toHaveBeenCalledWith('p1');
+  });
+
+  it('offers taking over when the owner is gone, only to who may', async () => {
+    server.ownerProblem = 'autonomy_owner_missing';
+    server.stop = { reason: 'autonomy_owner_missing', detail: null };
+    expect((await mount(bar())).find('autonomy-bar-take-over')).toBeUndefined();
+    server.canTakeOver = true;
+    const { find, text, run } = await mount(bar());
+    expect(text('autonomy-bar-text')).toContain('the account it ran as was removed');
+    await run(() => find('autonomy-bar-take-over').props.onPress());
+    expect(api.takeOverProject).toHaveBeenCalledWith('p1');
   });
 
   it('names the cap that stopped it and opens the settings instead of resuming', async () => {
