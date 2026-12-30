@@ -24,7 +24,9 @@
  * names that kind of action (`always-ask.ts`). With `waiting_type` and
  * `waiting_ref` as well, no turn is parked on it: they name the work that waits,
  * the row outlives a restart, and `told_at` is set once nothing is left to do
- * about the answer. `org_id` is the organization whose database holds the work.
+ * about the answer. `org_id` is the organization a request of a project with the
+ * self-running option was raised in: its database holds the session and the work,
+ * and only there is the request seen, answered and told.
  * `tell_failures` counts failed tries to tell the work. Once they ran out and
  * the work was ended instead, `undelivered` says how it ended, and `told_at` waits
  * for the notice about it. An approval no stored work waited for can have it too.

@@ -79,6 +79,8 @@ export interface PersonRequest {
   session?: { id: string; name: string | null } | null;
   /** Hash path the notice opens when no session raised it, e.g. "#/deployments/shop". */
   route?: string;
+  /** The organization it belongs to, when an await since then may have changed the active one. */
+  orgId?: string;
 }
 
 /** `required`: do not act. The registered handler hears the answer. */
@@ -154,7 +156,8 @@ export function requirePersonFor(
     requestedAt: now,
     expiresAt: now + APPROVAL_TIMEOUT_MS,
     askKind: kind,
-    waiting: { ...request.waiting, orgId: getActiveOrgId() },
+    waiting: request.waiting,
+    orgId: request.orgId ?? getActiveOrgId(),
   });
   announceApproval(project, approval, request);
   return { required: true, approvalId: approval.id };
@@ -203,7 +206,7 @@ function notifyOwner(project: Project, approval: ApprovalRequest, route?: string
     sourceKey,
   };
   if (prefs.in_app) {
-    const { notification } = insertNotification({ userId, orgId: getActiveOrgId(), ...content });
+    const { notification } = insertNotification({ userId, orgId: approval.orgId, ...content });
     broadcast({
       type: NOTIFICATION_CREATED_EVENT,
       ownerUserId: userId,
@@ -324,13 +327,13 @@ async function tell(id: string): Promise<void> {
         heard = await handler.tell(approval);
       } catch (err) {
         if (countFailure(approval, 'telling', err) < MAX_TELL_TRIES) return;
-        if (getActiveOrgId() === orgId) await endUntold(delivery, handler, orgId);
+        if (getActiveOrgId() === orgId) await endUntold(delivery, handler);
         return;
       }
       if (heard) markWaitingTold(id);
       return;
     }
-    await endUntold(delivery, handler, orgId);
+    await endUntold(delivery, handler);
   } catch (err) {
     console.error(`[always-ask] approval ${id} stays open for the next sweep:`, err);
   } finally {
@@ -350,7 +353,6 @@ function countFailure(approval: ApprovalRequest, what: string, err: unknown): nu
 async function endUntold(
   { approval, stuckTold }: WaitingDelivery,
   handler: WaitingWorkHandler,
-  orgId: string,
 ): Promise<void> {
   let how: string | null;
   try {
@@ -369,7 +371,7 @@ async function endUntold(
     markWaitingTold(approval.id);
     return;
   }
-  markWaitingUndelivered(approval.id, how, orgId);
+  markWaitingUndelivered(approval.id, how);
   if (await notifyUndelivered(approval, how)) markWaitingTold(approval.id);
 }
 
@@ -378,7 +380,7 @@ async function endUntold(
  * The notice to the project's owner is stored, and sent again until it gets through.
  */
 export async function reportUndelivered(approval: ApprovalRequest, how: string): Promise<void> {
-  markWaitingUndelivered(approval.id, how, getActiveOrgId());
+  markWaitingUndelivered(approval.id, how);
   await tell(approval.id);
 }
 

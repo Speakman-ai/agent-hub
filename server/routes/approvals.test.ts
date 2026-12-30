@@ -30,6 +30,7 @@ const { default: createApprovalsRoutes } = await import('./approvals.js');
 
 interface Caller {
   userId?: string;
+  orgId?: string;
   role?: string;
   viaApiKey?: boolean;
   spawnSessionId?: string;
@@ -43,6 +44,7 @@ function makeApp(caller: Caller, findProject?: (id: string) => { name: string } 
   app.use((req: Request, _res: Response, next: NextFunction) => {
     const r = req as unknown as Record<string, unknown>;
     if (caller.userId) r.authUserId = caller.userId;
+    if (caller.orgId) r.authOrgId = caller.orgId;
     r.authRole = caller.role ?? 'User';
     if (caller.viaApiKey) r.authViaApiKey = true;
     if (caller.spawnSessionId) r.authSpawnSessionId = caller.spawnSessionId;
@@ -273,6 +275,19 @@ describe('/api/me/approvals', () => {
       .expect(200);
     const after = await request(makeApp({ userId: alice })).get('/api/me/approval-rules');
     expect(after.body.rules).toHaveLength(0);
+  });
+
+  it('an approval that names no organization stays visible in all of them', async () => {
+    const { id, done } = pending();
+    expect(store.getApprovalRequest(id)!.orgId).toBeNull();
+    for (const orgId of ['org-a', 'org-b']) {
+      const app = makeApp({ userId: alice, orgId });
+      const list = await request(app).get('/api/me/approvals').expect(200);
+      expect(list.body.approvals).toHaveLength(1);
+      await request(app).get(`/api/me/approvals/${id}`).expect(200);
+    }
+    ap.abortApprovalsForSession('sess-1', 'test');
+    await done;
   });
 
   it('an ownerless approval is answerable by an Admin, not a User', async () => {

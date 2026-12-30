@@ -4,7 +4,8 @@
  *
  * An approval belongs to the owner of the session that raised it; only that
  * user may read or answer it. A request from a session with no owner can be
- * answered by an Admin or Owner. Agents must never answer their own
+ * answered by an Admin or Owner. One from a self-running project exists only in
+ * the organization it was raised in. Agents must never answer their own
  * approvals, so calls made with agent credentials (the global API key, a
  * per-session spawn key, or the `X-Agent-Hub-Session-Id` header the bundled
  * wrappers send) are refused, with one exception: the list is readable by an
@@ -36,6 +37,7 @@ import {
 } from '../approval-requests.js';
 import { getBrowserProfileForUser } from '../browser-profiles-store.js';
 import { normalizeBrowserLoginDomain } from '../browser-login-handoff.js';
+import { getActiveOrgId } from '../orgs.js';
 import type { RouteDeps } from '../types.js';
 
 const STATUSES: readonly ApprovalStatus[] = ['pending', 'allowed', 'denied', 'cancelled'];
@@ -108,10 +110,15 @@ export default function createApprovalsRoutes(deps: ApprovalsRouteDeps = {}): Ro
     }
   }
 
+  const callerOrg = (req: Request) => (req as AuthenticatedRequest).authOrgId || getActiveOrgId();
+
   function visibleApproval(req: Request, res: Response, userId: string): ApprovalRequest | null {
     const a = getApprovalRequest(String(req.params.approvalId ?? ''));
     const role = (req as AuthenticatedRequest).authRole;
-    const allowed = a && (a.userId ? a.userId === userId : hasAtLeastRole(role, 'Admin'));
+    const allowed =
+      a &&
+      (!a.orgId || a.orgId === callerOrg(req)) &&
+      (a.userId ? a.userId === userId : hasAtLeastRole(role, 'Admin'));
     if (!a || !allowed) {
       res.status(404).json({ error: 'Approval not found' });
       return null;
@@ -131,6 +138,7 @@ export default function createApprovalsRoutes(deps: ApprovalsRouteDeps = {}): Ro
     const approvals = listApprovalRequestsForUser(userId, {
       status: status as ApprovalStatus | undefined,
       sessionId,
+      orgId: callerOrg(req),
       // Asked by a person only: an agent reads its session owner's list.
       includeUnownedAsks:
         !isAgentCaller(req) && hasAtLeastRole((req as AuthenticatedRequest).authRole, 'Admin'),

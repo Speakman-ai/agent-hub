@@ -17,6 +17,7 @@ import type {
 import { leaveRequestToSession, runApprovalAction } from '../always-ask-agent.js';
 import { askedKindOfAction } from '../always-ask-kinds.js';
 import { approvalGranted, cancelApprovalRequest } from '../approval-requests.js';
+import { getActiveOrgId } from '../orgs.js';
 import type { Project, SessionRow } from '../types.js';
 import { runnerSessionContext, type DesktopSitePolicyHubDeps } from './hub-site-policy.js';
 import type { DesktopRunnerRegistry, RunnerApprovalFrame } from './registry.js';
@@ -71,6 +72,8 @@ export function createDesktopApprovalsHub(deps: DesktopApprovalsHubDeps) {
       });
       if (!sent) logger.warn(`[desktop-runner] approval reply for ${frame.sessionId} not sent`);
     };
+    // Its session is looked up in the active organization, so the request belongs to that one.
+    const orgId = getActiveOrgId();
     const ctx = runnerSessionContext(deps, userId, machineId, frame.sessionId);
     if (!ctx) {
       reply({ outcome: 'error', markdown: 'the session was not found on the Hub' });
@@ -97,6 +100,7 @@ export function createDesktopApprovalsHub(deps: DesktopApprovalsHubDeps) {
         ctx,
         {
           broadcast: deps.broadcast,
+          orgId,
           isCancelled: () => state.cancelled,
           onPending: (a) => {
             state.approvalId = a.id;

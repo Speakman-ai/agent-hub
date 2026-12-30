@@ -5,7 +5,6 @@
 import { registerWaitingWork } from '../always-ask.js';
 import type { ApprovalRequest } from '../approvals-store.js';
 import { getMembershipRole } from '../memberships-store.js';
-import { getActiveOrgId } from '../orgs.js';
 import {
   approveDeployment,
   cancelDeployment,
@@ -44,7 +43,9 @@ export function initDeployPersonApproval(deps: DeployOrchestratorDeps): () => vo
           deploymentId,
           approverUserId: approval.resolvedBy ?? 'unknown',
           approverRole:
-            (approval.resolvedBy && getMembershipRole(approval.resolvedBy, getActiveOrgId())) ||
+            (approval.resolvedBy &&
+              approval.orgId &&
+              getMembershipRole(approval.resolvedBy, approval.orgId)) ||
             'User',
           approvedBy: 'project-owner',
           deferRun: true,

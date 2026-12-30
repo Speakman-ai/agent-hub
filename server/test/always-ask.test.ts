@@ -780,6 +780,24 @@ describe('the approval tool', () => {
       expect(undeliveredNotices(p)).toHaveLength(1);
     });
 
+    it('belongs to the organization its turn started in, also when another is active', async () => {
+      for (const enabled of [true, false]) {
+        const p = await project(true);
+        p.autonomy!.enabled = enabled;
+        const s = await session(p, false);
+        void runApprovalAction(
+          { op: 'request', action: 'purchase', target: 'a domain' },
+          { sessionId: s.id, ownerUserId: owner, agentId: s.agentId, projectId: p.id },
+          { orgId: 'org-of-the-turn' },
+          p,
+        );
+        expect(pendingFor(p)).toEqual([expect.objectContaining({ orgId: 'org-of-the-turn' })]);
+      }
+      const ordinary = await project(false);
+      const { seen } = request_(ordinary, await session(ordinary, false));
+      expect(getApprovalRequest(seen[0]!)!.orgId).toBeNull();
+    });
+
     it('withdraws what a deleted session asked', async () => {
       const p = await project(true);
       const s = await session(p, false);

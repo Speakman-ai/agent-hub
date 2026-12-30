@@ -3562,6 +3562,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         return;
       }
       const { project, agent } = found;
+      // The Hub may switch organization while this turn runs.
+      const approvalOrgId = project.autonomy ? getActiveOrgId() : null;
       if (isLocalBundledServer()) {
         // A Local session moving to the Hub, or whose move is unconfirmed,
         // takes no turn: its worktree and transcript are what the Hub gets.
@@ -8382,7 +8384,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                       projectId: project?.id ?? null,
                       sessionName: session!.name ?? null,
                     },
-                    { broadcast, isCancelled: approvalStopped },
+                    { broadcast, isCancelled: approvalStopped, orgId: approvalOrgId },
                     project,
                   );
                 const ap = isCloudRunLocalSession(sessionId)

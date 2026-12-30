@@ -37,6 +37,11 @@ export interface ApprovalRequest {
   askKind: string | null;
   /** The work that waits for the answer without a parked turn, e.g. a deployment. */
   waiting: { type: string; ref: string } | null;
+  /**
+   * The organization it was raised in, which never changes. Set on every request
+   * of a project created with the self-running option; null for any other.
+   */
+  orgId: string | null;
   status: ApprovalStatus;
   resolution: ApprovalResolution | null;
   ruleId: string | null;
@@ -73,6 +78,7 @@ interface RequestRow {
   ask_kind?: string | null;
   waiting_type?: string | null;
   waiting_ref?: string | null;
+  org_id?: string | null;
   status: ApprovalStatus;
   resolution: ApprovalResolution | null;
   rule_id: string | null;
@@ -109,6 +115,7 @@ function toRequest(r: RequestRow): ApprovalRequest {
     commandKey: r.command_key ?? null,
     askKind: r.ask_kind ?? null,
     waiting: r.waiting_type ? { type: r.waiting_type, ref: r.waiting_ref ?? '' } : null,
+    orgId: r.org_id ?? null,
     status: r.status,
     resolution: r.resolution,
     ruleId: r.rule_id,
@@ -147,7 +154,8 @@ export interface InsertApprovalRequestInput {
   commandTool?: string | null;
   commandKey?: string | null;
   askKind?: string | null;
-  waiting?: { type: string; ref: string; orgId: string } | null;
+  waiting?: { type: string; ref: string } | null;
+  orgId?: string | null;
   /** Insert already settled (a matching allow rule). */
   autoAllowedByRuleId?: string;
   /** Insert already settled by an earlier Allow for this session answer, given by `answeredBy`. */
@@ -189,7 +197,7 @@ export function insertApprovalRequest(input: InsertApprovalRequestInput): Approv
       input.askKind ?? null,
       input.waiting?.type ?? null,
       input.waiting?.ref ?? null,
-      input.waiting?.orgId ?? null,
+      input.orgId ?? null,
     );
   return getApprovalRequest(id)!;
 }
@@ -209,6 +217,8 @@ export function listApprovalRequestsForUser(
     limit?: number;
     /** Also always-ask requests of a project that stores no owner (no sign-in). */
     includeUnownedAsks?: boolean;
+    /** Leaves out requests raised in another organization. */
+    orgId?: string;
   } = {},
 ): ApprovalRequest[] {
   const where = [
@@ -224,6 +234,10 @@ export function listApprovalRequestsForUser(
   if (filter.sessionId) {
     where.push('session_id = ?');
     args.push(filter.sessionId);
+  }
+  if (filter.orgId) {
+    where.push('(org_id IS NULL OR org_id = ?)');
+    args.push(filter.orgId);
   }
   const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
   const rows = getOrgsDb()
@@ -287,14 +301,14 @@ export function cancelOrphanedApprovalRequests(now: number = Date.now()): number
  */
 export function setApprovalWaiting(
   id: string,
-  waiting: { type: string; ref: string; orgId: string },
+  waiting: { type: string; ref: string },
 ): ApprovalRequest | null {
   const info = getOrgsDb()
     .prepare(
-      `UPDATE approval_requests SET waiting_type = ?, waiting_ref = ?, org_id = ?
+      `UPDATE approval_requests SET waiting_type = ?, waiting_ref = ?
         WHERE id = ? AND status = 'pending' AND waiting_type IS NULL`,
     )
-    .run(waiting.type, waiting.ref, waiting.orgId, id);
+    .run(waiting.type, waiting.ref, id);
   return info.changes === 1 ? getApprovalRequest(id) : null;
 }
 
@@ -439,12 +453,8 @@ export function recordTellFailure(id: string): number {
 }
 
 /** The work was ended without hearing the answer. `how` is what a person is told. */
-export function markWaitingUndelivered(id: string, how: string, orgId: string): void {
-  getOrgsDb()
-    .prepare(
-      'UPDATE approval_requests SET undelivered = ?, org_id = COALESCE(org_id, ?) WHERE id = ?',
-    )
-    .run(how, orgId, id);
+export function markWaitingUndelivered(id: string, how: string): void {
+  getOrgsDb().prepare('UPDATE approval_requests SET undelivered = ? WHERE id = ?').run(how, id);
 }
 
 export function markStuckTold(id: string, now: number = Date.now()): void {

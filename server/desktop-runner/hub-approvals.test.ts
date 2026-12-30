@@ -20,7 +20,7 @@ import {
   type HubTurnFrame,
   type RunnerToHubFrame,
 } from '../../shared/utils/desktopRunnerProtocol.js';
-import { sweepWaitingApprovals } from '../always-ask.js';
+import { MAX_TELL_TRIES, sweepWaitingApprovals } from '../always-ask.js';
 import { createApiKey } from '../api-keys-store.js';
 import {
   __resetApprovalWaitersForTests,
@@ -37,11 +37,13 @@ import {
 } from '../approvals-store.js';
 import { getOrCreateBrowserProfile } from '../browser-profiles-store.js';
 import config from '../config.js';
-import { getStmts } from '../db.js';
+import { getDb, getStmts } from '../db.js';
 import { createMembership } from '../memberships-store.js';
 import { markMessageFromPerson } from '../message-person.js';
-import { getActiveOrgId } from '../orgs.js';
+import { listNotifications } from '../notifications-store.js';
+import { createOrg, getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { findProject } from '../project-model.js';
+import { SECOND_HUB_ENV } from '../second-hub.js';
 import { activeServerProfileKey } from '../server-profile-scope.js';
 import { setSessionOwner } from '../session-ownership.js';
 import { createAgent, createProject, getRequest } from '../test/helpers.js';
@@ -68,9 +70,9 @@ let dev: string;
 let owner: string;
 let ownerKey: string;
 
-function user(name: string) {
+function user(name: string, role: 'User' | 'Admin' = 'User') {
   const { id } = createUser({ username: `${name}-${Date.now()}@example.com`, passwordHash: 'h' });
-  createMembership(id, getActiveOrgId(), 'User');
+  createMembership(id, getActiveOrgId(), role);
   return { id, key: createApiKey(id, name).token };
 }
 
@@ -377,6 +379,124 @@ describe('a listed action on a self-running project', () => {
     expect(outcome.markdown).toContain('session was not found on the Hub');
     expect(pendingFor(dev, s.project)).toEqual([]);
   });
+});
+
+describe('when the Hub switches organization while a person is asked', () => {
+  let home: string;
+  let other: string;
+  beforeAll(() => {
+    home = getActiveOrgId();
+    vi.stubEnv(SECOND_HUB_ENV, '1');
+    other = createOrg({ name: 'Other org' })!.id;
+    vi.unstubAllEnvs();
+  });
+  const switchTo = async (orgId: string) => {
+    config.apiKey = null;
+    // A second Hub keeps its organizations in its own data folder, not in the home folder.
+    vi.stubEnv(SECOND_HUB_ENV, '1');
+    await request.post(`/api/orgs/${orgId}/switch`).expect(200);
+    vi.unstubAllEnvs();
+    expect(getActiveOrgId()).toBe(orgId);
+  };
+  afterEach(() => switchTo(home));
+
+  /** Asked at home; the machine disconnects while the other organization is active. */
+  async function droppedElsewhere() {
+    const s = await desktopSession({ selfRunning: true, byPerson: true });
+    const m = machine(s);
+    const pending = m.ask('send_email');
+    await vi.waitFor(() => expect(pendingFor(dev, s.project)).toHaveLength(1));
+    const approval = pendingFor(dev, s.project)[0]!;
+    await switchTo(other);
+    m.drop();
+    expect((await pending).hostDetail).toBe('waiting_for_person');
+    expect(getApprovalRequest(approval.id)).toMatchObject({
+      status: 'pending',
+      waiting: { type: 'session', ref: s.id },
+      orgId: home,
+    });
+    return { s, approval };
+  }
+
+  it('starts the session that asked with the answer, once', async () => {
+    const { s, approval } = await droppedElsewhere();
+    await sweepWaitingApprovals();
+    await switchTo(home);
+    const back = machine(s);
+    expect(answerApprovalRequest(approval.id, 'allow_once', dev).ok).toBe(true);
+    await vi.waitFor(() => expect(back.turns).toHaveLength(1), { timeout: 10_000 });
+    expect(back.turns[0]!.message).toContain('A person allowed `send_email`');
+    await sweepWaitingApprovals();
+    await sweepWaitingApprovals();
+    expect(back.turns).toHaveLength(1);
+  }, 20_000);
+
+  it('keeps an answer the other organization cannot pass on', async () => {
+    const { s, approval } = await droppedElsewhere();
+    await switchTo(home);
+    answerApprovalRequest(approval.id, 'allow_once', dev);
+    await switchTo(other);
+    for (let i = 0; i <= MAX_TELL_TRIES; i++) await sweepWaitingApprovals();
+    await switchTo(home);
+    const back = machine(s);
+    await sweepWaitingApprovals();
+    await vi.waitFor(() => expect(back.turns).toHaveLength(1), { timeout: 10_000 });
+  }, 20_000);
+
+  it('tells the session that asked when nobody answered for a day', async () => {
+    const { s, approval } = await droppedElsewhere();
+    await sweepWaitingApprovals(approval.requestedAt + DAY);
+    expect(getApprovalRequest(approval.id)!.status).toBe('pending');
+    await switchTo(home);
+    const back = machine(s);
+    await sweepWaitingApprovals(approval.requestedAt + DAY);
+    await vi.waitFor(() => expect(back.turns).toHaveLength(1), { timeout: 10_000 });
+    expect(back.turns[0]!.message).toContain('within 24 hours');
+    expect(getApprovalRequest(approval.id)).toMatchObject({ resolution: 'timeout' });
+  }, 20_000);
+
+  it('hides the request from the other organization, also from its Admins', async () => {
+    const { approval } = await droppedElsewhere();
+    const admin = user('desk-other-admin', 'Admin');
+    createMembership(owner, other, 'User');
+    // As on an install that stores no owner, where any Admin may answer.
+    const setUser = getOrgsDb().prepare('UPDATE approval_requests SET user_id = ? WHERE id = ?');
+    for (const [userId, key] of [
+      [null, admin.key],
+      [owner, ownerKey],
+    ] as const) {
+      setUser.run(userId, approval.id);
+      const as = { 'x-api-key': key, 'x-agent-hub-gateway-caller': 'person' };
+      config.apiKey = 'hub-approvals-secret';
+      const list = await request.get('/api/me/approvals').set(as).expect(200);
+      expect(list.body.approvals.map((a: { id: string }) => a.id)).not.toContain(approval.id);
+      await request.get(`/api/me/approvals/${approval.id}`).set(as).expect(404);
+      await request
+        .post(`/api/me/approvals/${approval.id}/answer`)
+        .set(as)
+        .send({ decision: 'allow_once' })
+        .expect(404);
+    }
+    expect(getApprovalRequest(approval.id)!.status).toBe('pending');
+    await switchTo(home);
+    await answer(approval.id).expect(200);
+  }, 20_000);
+});
+
+it('tells the owner when the session that asked no longer exists', async () => {
+  const s = await desktopSession({ selfRunning: true });
+  await machine(s).ask('send_email');
+  const { id } = pendingFor(owner, s.project)[0]!;
+  getDb().prepare('DELETE FROM messages WHERE session_id = ?').run(s.id);
+  getDb().prepare('DELETE FROM sessions WHERE id = ?').run(s.id);
+  answerApprovalRequest(id, 'allow_once', owner);
+  const notices = () => listNotifications(owner).items.filter((n) => n.sourceKey.endsWith(id));
+  const before = notices().length;
+  for (let i = 0; i <= MAX_TELL_TRIES; i++) await sweepWaitingApprovals();
+  expect(notices()).toHaveLength(before + 1);
+  expect(notices().map((n) => n.body)).toContainEqual(
+    expect.stringContaining('The session that asked no longer exists, so it was not done.'),
+  );
 });
 
 describe('a project created without the option', () => {

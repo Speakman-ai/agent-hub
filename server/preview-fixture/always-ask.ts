@@ -5,7 +5,7 @@
  */
 import path from 'node:path';
 import { MAX_TELL_TRIES, sweepWaitingApprovals } from '../always-ask.js';
-import { runApprovalAction, WAITING_SESSION } from '../always-ask-agent.js';
+import { leaveRequestToSession, runApprovalAction, WAITING_SESSION } from '../always-ask-agent.js';
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { findPendingWaiting, saveApprovalRule, settleApprovalRequest } from '../approvals-store.js';
 import { getOrCreateBrowserProfile } from '../browser-profiles-store.js';
@@ -19,7 +19,8 @@ import { buildDeployOrchestratorDeps } from '../deploy/deploy-trigger-hook.js';
 import { prepareDeploymentCheckout } from '../deploy/deployment-checkout.js';
 import { getSchedule } from '../deploy/deployment-schedule-store.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
-import { getOrgsDb } from '../orgs.js';
+import { markMessageFromPerson } from '../message-person.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
 import { findProject } from '../project-model.js';
 import { activeServerProfileKey } from '../server-profile-scope.js';
@@ -38,7 +39,34 @@ export type Send = <T>(
 export type SeedDeploy = 'agent' | 'schedule' | 'merge' | 'merge-unanswered' | 'merge-undelivered';
 
 /** Which session asks to send something, and what became of the request. */
-export type SeedSend = 'hub' | 'offline-computer' | 'undelivered';
+export type SeedSend =
+  | 'hub'
+  | 'offline-computer'
+  | 'undelivered'
+  | 'session-gone'
+  | 'after-switch'
+  | 'other-organization';
+
+const OTHER_ORGANIZATION = { id: 'second-organization', name: 'Second organization' };
+
+/** Through the switch route, so nothing may be running yet: a turn would go on in the wrong one. */
+export async function inOtherOrganization<T>(send: Send, work: () => T | Promise<T>): Promise<T> {
+  const home = getActiveOrgId();
+  await send('POST', '/api/orgs', OTHER_ORGANIZATION);
+  await send('POST', `/api/orgs/${OTHER_ORGANIZATION.id}/switch`);
+  try {
+    return await work();
+  } finally {
+    await send('POST', `/api/orgs/${home}/switch`);
+  }
+}
+
+/** Whether an agent of this project asked for something, in whichever organization it is. */
+export function askedBefore(projectId: string): boolean {
+  return !!getOrgsDb()
+    .prepare('SELECT 1 FROM approval_requests WHERE project_id = ?')
+    .get(projectId);
+}
 
 async function newSession(send: Send, agentId: string, name: string): Promise<string> {
   return (await send<{ id: string }>('POST', `/api/agents/${agentId}/sessions`, { name })).id;
@@ -169,7 +197,11 @@ export async function seedProductionDeploy(opts: {
  * nobody is in now asks to send something there, which waits all the same.
  * `on: 'offline-computer'`: that session runs on a computer of the Owner's that
  * never connects, so the answer has to be kept. `on: 'undelivered'`: it was
- * allowed, but the session could not be started with the answer.
+ * allowed, but the session could not be started with the answer. `on: 'session-gone'`:
+ * it was allowed after the session was removed from the database. `on: 'after-switch'`:
+ * a person was asked in the chat, and the connection to the computer the turn ran on
+ * dropped while another organization was active. `on: 'other-organization'`: call it
+ * while that one is active.
  */
 export async function seedRequestToSend(opts: {
   send: Send;
@@ -183,10 +215,13 @@ export async function seedRequestToSend(opts: {
     hub: 'Tell customers about the launch',
     'offline-computer': 'Tell customers from my computer',
     undelivered: 'Tell customers, answer lost',
+    'session-gone': 'Tell customers, session removed',
+    'after-switch': 'Tell customers after a switch',
+    'other-organization': 'Tell partners from the second organization',
   }[on];
   // Not through the route, which does not list another person's session.
   const known = getDb().prepare('SELECT 1 FROM sessions WHERE agent_id = ? AND name = ?');
-  if (known.get(agentId, name)) return;
+  if (known.get(agentId, name) || (on === 'session-gone' && askedBefore(projectId))) return;
   const project = findProject(projectId)!;
   const userId = automaticWorkOwner(project);
   if (!userId) throw new Error(`Preview fixture: ${projectId} has no owner to ask`);
@@ -196,7 +231,14 @@ export async function seedRequestToSend(opts: {
     domain: 'mail.example.com',
     action: 'send',
   });
-  const sessionId = await newSession(send, agentId, name);
+  let sessionId: string;
+  if (on === 'other-organization') {
+    // The route would store it in the database of the organization the Hub started in.
+    sessionId = `${agentId}-session`;
+    getStmts().createSession.run(sessionId, agentId, name, 'claude-code', 'auto', 1, 0, 1);
+  } else {
+    sessionId = await newSession(send, agentId, name);
+  }
   // A scheduled run belongs to the person automatic work runs as.
   setSessionOwner(sessionId, userId);
   if (on === 'offline-computer') {
@@ -212,11 +254,16 @@ export async function seedRequestToSend(opts: {
     );
   say('user', 'Scheduled run: tell the customers on the list that the app is live.');
   say('assistant', 'The announcement is written. I asked a person to allow sending it.');
-  await runApprovalAction(
+  if (on === 'after-switch') markMessageFromPerson(project, `${sessionId}-user`);
+  let parkedId = '';
+  const outcome = runApprovalAction(
     {
       op: 'request',
       action: 'send',
-      target: 'https://mail.example.com/compose',
+      target:
+        on === 'other-organization'
+          ? 'https://partners.example.org/newsletter'
+          : 'https://mail.example.com/compose',
       details: 'The launch announcement, to the 12 customers on the waiting list.',
     },
     {
@@ -227,8 +274,19 @@ export async function seedRequestToSend(opts: {
       projectId,
       sessionName: name,
     },
-    { broadcast },
+    { broadcast, onPending: (approval) => (parkedId = approval.id) },
     project,
   );
-  if (on === 'undelivered') await leaveUndelivered({ type: WAITING_SESSION, ref: sessionId });
+  if (on === 'after-switch') {
+    // What the Hub does when that computer disconnects (`desktop-runner/hub-approvals.ts`).
+    const left = await inOtherOrganization(send, () => leaveRequestToSession(parkedId, sessionId));
+    if (!left) throw new Error(`Preview fixture: ${projectId} has no request to leave waiting`);
+  }
+  await outcome;
+  if (on === 'session-gone') {
+    getDb().prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+    getDb().prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+  }
+  if (on === 'undelivered' || on === 'session-gone')
+    await leaveUndelivered({ type: WAITING_SESSION, ref: sessionId });
 }

@@ -38,12 +38,14 @@ export async function runApprovalAction(
   deps: ApprovalDeps,
   project: Project | null | undefined,
 ): Promise<ApprovalStepOutcome> {
-  if (!project?.autonomy?.enabled) return runApprovalReActStep(input, ctx, deps);
+  if (!project?.autonomy) return runApprovalReActStep(input, ctx, deps);
+  const orgId = deps.orgId ?? getActiveOrgId();
+  if (!project.autonomy.enabled) return runApprovalReActStep(input, ctx, { ...deps, orgId });
   const parsed = parseApprovalInput(input);
   if ('error' in parsed) return parsed.error;
   const askKind = askedKindOfAction(project, parsed.action);
   if (!askKind || lastMessageFromPerson(ctx.sessionId) || deps.isCancelled?.()) {
-    return runApprovalReActStep(input, ctx, { ...deps, askKind });
+    return runApprovalReActStep(input, ctx, { ...deps, askKind, orgId });
   }
 
   const agentName = ctx.agentName || 'An agent';
@@ -59,6 +61,7 @@ export async function runApprovalAction(
     waiting: { type: WAITING_SESSION, ref: ctx.sessionId },
     agent: { id: ctx.agentId, name: ctx.agentName ?? null },
     session: { id: ctx.sessionId, name: ctx.sessionName ?? null },
+    orgId,
   });
   return {
     markdown: [
@@ -77,11 +80,7 @@ export async function runApprovalAction(
  * open, and start the session again with the answer.
  */
 export function leaveRequestToSession(approvalId: string, sessionId: string): boolean {
-  return unparkApprovalRequest(approvalId, {
-    type: WAITING_SESSION,
-    ref: sessionId,
-    orgId: getActiveOrgId(),
-  });
+  return unparkApprovalRequest(approvalId, { type: WAITING_SESSION, ref: sessionId });
 }
 
 type WakeMessage = ChatMessage & {
@@ -117,14 +116,17 @@ function answerMessage(approval: ApprovalRequest): string {
     : `A person denied ${what}, which you asked for earlier. ${end}`;
 }
 
-/** Start a turn in the session that asked, or false while it cannot take one. */
+/**
+ * Start a turn in the session that asked, or false while it cannot take one.
+ * Throws when the session is gone, since nobody hears the answer then.
+ */
 export async function wakeAskingSession(
   deps: AlwaysAskAgentDeps,
   approval: ApprovalRequest,
 ): Promise<boolean> {
   const sessionId = approval.waiting!.ref;
   const session = deps.getSession(sessionId);
-  if (!session || session.deleted_at) return true;
+  if (!session || session.deleted_at) throw new Error('the session that asked no longer exists');
   // An answer is a person's go-ahead. A day passing is not, so a pause holds that turn.
   const project = approval.projectId ? deps.findProject(approval.projectId) : null;
   if (
@@ -163,9 +165,11 @@ export async function wakeAskingSession(
  * The session cannot be started with the answer. Its agent was told not to act
  * without one, so nothing happens; the note says so to whoever reads the chat.
  */
-function endAskingSession(deps: AlwaysAskAgentDeps, approval: ApprovalRequest): string | null {
+function endAskingSession(deps: AlwaysAskAgentDeps, approval: ApprovalRequest): string {
   const session = deps.getSession(approval.waiting!.ref);
-  if (!session || session.deleted_at) return null;
+  if (!session || session.deleted_at) {
+    return 'The session that asked no longer exists, so it was not done.';
+  }
   const how = 'The agent was not told to go ahead, so it was not done.';
   deps.postNote(
     session.id,

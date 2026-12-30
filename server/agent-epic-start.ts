@@ -29,6 +29,7 @@ import {
 import { epicIsRunning } from './epic-worker-manager.js';
 import { postSessionSystemNote } from './finalize/desktop-reviewer.js';
 import { lastMessageFromPerson } from './message-person.js';
+import { getActiveOrgId } from './orgs.js';
 import {
   automaticWorkOwner,
   automaticWorkRefusal,
@@ -222,6 +223,7 @@ export function requestEpicStartApproval(
     },
     {
       broadcast: deps.broadcast,
+      orgId: getActiveOrgId(),
       onPending: (approval) => {
         approvalId = approval.id;
         setPendingEpicStartApproval(epic.id, approval.id);

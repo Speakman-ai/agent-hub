@@ -89,6 +89,11 @@ export interface ApprovalDeps {
    * grants do not answer it, and its answer is not remembered.
    */
   askKind?: string | null;
+  /**
+   * The organization the request belongs to, for a project created with the
+   * self-running option. It can be answered only there.
+   */
+  orgId?: string | null;
   timeoutMs?: number;
   now?: () => number;
   /** Called with the pending row before the wait starts. */
@@ -268,10 +273,7 @@ export function cancelApprovalRequest(id: string, detail: string): boolean {
  * Release the turn parked on a request and leave the request open for stored
  * work, which hears the answer instead. False when nothing was parked on it.
  */
-export function unparkApprovalRequest(
-  id: string,
-  waiting: { type: string; ref: string; orgId: string },
-): boolean {
+export function unparkApprovalRequest(id: string, waiting: { type: string; ref: string }): boolean {
   if (!waiters.has(id)) return false;
   const kept = setApprovalWaiting(id, waiting);
   return kept ? release(id, { approval: kept }) : false;
@@ -593,6 +595,7 @@ export async function runApprovalReActStep(
     domain,
     details,
     askKind,
+    orgId: deps.orgId ?? null,
     requestedAt: now,
     expiresAt: now + timeoutMs,
   };
@@ -735,6 +738,7 @@ export async function requestHostApproval(
     expiresAt: now + timeoutMs,
     commandTool: input.commandTool ?? null,
     commandKey: input.commandKey ?? null,
+    orgId: deps.orgId ?? null,
   };
   const sessionGrant =
     grant && !requireRule ? findSessionGrant(ctx.sessionId, ctx.ownerUserId, grant) : null;

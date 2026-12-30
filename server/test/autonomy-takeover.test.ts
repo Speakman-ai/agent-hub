@@ -301,7 +301,8 @@ describe('what waits for the previous owner', () => {
       ...{ sessionId, userId: asker, agentId: agent.id as string, projectId: p.id },
       ...{ profileId: null, action: 'send', target: 'x', domain: null, details: '' },
       ...{ requestedAt: Date.now(), expiresAt: Date.now() + 60_000, askKind: 'outside_message' },
-      waiting: { type: 'session', ref: sessionId, orgId: getActiveOrgId() },
+      waiting: { type: 'session', ref: sessionId },
+      orgId: getActiveOrgId(),
     });
     await takeOver(p.id, person(admin.key)).expect(200);
     expect(getApprovalRequest(id)!.userId).toBe(asker);

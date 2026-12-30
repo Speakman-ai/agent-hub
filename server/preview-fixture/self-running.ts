@@ -27,7 +27,9 @@
  *     answered for a day, an agent that asks to send, and one that asks from a
  *     session on a computer that is not connected (`always-ask.ts`);
  *   - one each for a deploy and a request to send that the Owner allowed, where the
- *     answer could not be passed on.
+ *     answer could not be passed on, and one for a request whose session is gone;
+ *   - one with a request left waiting while the Hub had another organization
+ *     active, and in that second organization one whose agent asks to send.
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
@@ -38,6 +40,8 @@ import { getDb, getStmts } from '../db.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import type { BroadcastFn, KanbanEpicRow } from '../types.js';
 import {
+  askedBefore,
+  inOtherOrganization,
   seedProductionDeploy,
   seedRequestToSend,
   type SeedDeploy,
@@ -159,6 +163,16 @@ const PROJECTS: Array<{
   /** Who it ran as, set once it exists: no route can store someone else. */
   goneOwnerId?: string;
 }> = [
+  // First: it switches organization, which no running epic may see.
+  {
+    id: 'self-running-switched',
+    name: 'Self-running (asked before a switch)',
+    color: '#0EA5E9',
+    icon: '🔁',
+    level: 'supervised',
+    epics: [],
+    asksToSend: 'after-switch',
+  },
   {
     id: 'self-running-paused',
     name: 'Self-running (paused)',
@@ -369,7 +383,19 @@ const PROJECTS: Array<{
     epics: [],
     asksToSend: 'undelivered',
   },
+  {
+    id: 'self-running-session-gone',
+    name: 'Self-running (session removed)',
+    color: '#64748B',
+    icon: '🫥',
+    level: 'supervised',
+    epics: [],
+    asksToSend: 'session-gone',
+  },
 ];
+
+/** In the second organization, so it is not in the project list. */
+const ELSEWHERE = { id: 'self-running-elsewhere', name: 'Self-running (second organization)' };
 
 /** Created without the option: its scheduled deploy asks nobody. */
 const ORDINARY_PROJECT = 'harbor-ledger';
@@ -461,6 +487,30 @@ export async function seedSelfRunningProjects(opts: {
 
   // Signs the Owner in to the stand-in Cursor CLI.
   await send('PUT', '/api/auth/me/cursor-auth', { apiKey: 'preview-stand-in' });
+
+  if (!askedBefore(ELSEWHERE.id)) {
+    await inOtherOrganization(send, async () => {
+      const { id: projectId, name } = ELSEWHERE;
+      const agentId = `${projectId}-dev`;
+      const cwd = path.join(opts.dataDir, 'fixture-checkouts', projectId);
+      if (!existsSync(path.join(cwd, '.git'))) createCheckout(cwd, name);
+      if (!findProject(projectId)) {
+        await send('POST', '/api/projects', {
+          ...{ ...ELSEWHERE, color: '#A855F7', icon: '🏢', cwd },
+          commands: { install: 'true' },
+          autonomy: { level: 'supervised', modelSpend: { dailyUsd: 100, monthlyUsd: null } },
+        });
+      }
+      if (!findProject(projectId)!.agents.some((a) => a.id === agentId)) {
+        await send('POST', '/api/agents', {
+          ...{ id: agentId, projectId, name: 'Dev', role: 'dev', color: '#A855F7' },
+          engine: 'claude-code',
+          systemPrompt: `You are the engineer of ${name}.`,
+        });
+      }
+      await seedRequestToSend({ send, broadcast, projectId, agentId, on: 'other-organization' });
+    });
+  }
 
   for (const seed of PROJECTS) {
     const { id, name, color, icon, level, members, reason, epics, off } = seed;
