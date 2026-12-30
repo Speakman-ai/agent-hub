@@ -510,6 +510,9 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       port: null,
       edgeHost: null,
       edgePort: takeAppPort(),
+      checkStatus: null,
+      checkError: null,
+      silent: 0,
       liveSince: null,
     });
   }
@@ -712,6 +715,11 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
 
   async function sendNotices(): Promise<void> {
     for (const i of listUnsentNotices()) {
+      // Visitors are not on it, so the app is not down. Its deploy reports what went wrong.
+      if (getCurrentInstanceId(i.orgId, i.projectId) !== i.id) {
+        patchInstance(i.id, { noticeSentAt: now() }, now());
+        continue;
+      }
       await inOrgOf(i, async () => {
         const project = deps.findProject(i.projectId);
         if (!project) return;
@@ -813,6 +821,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         const productionStart = {
           ...{ instanceId: i.id, plan: withMailCredentials(i, plan), archiveUrl },
           ...(i.edgePort ? { edgePort: i.edgePort } : {}),
+          ...(i.checkUrl ? { checkUrl: i.checkUrl } : {}),
         };
         return { ...spec, productionStart };
       }
@@ -919,6 +928,9 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           // Any other port would be one it was not given.
           edgeHost: app.edge && app.edge.port === i.edgePort ? app.edge.host : null,
           restarts: app.restarts,
+          silent: app.silent ? 1 : 0,
+          checkStatus: app.check?.status ?? null,
+          checkError: app.check?.error?.slice(0, 500) ?? null,
           ...(app.logs ? { logs: inOrgOf(i, () => redacted(i, app.logs!)) } : {}),
         });
       }

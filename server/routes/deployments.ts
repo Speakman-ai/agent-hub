@@ -4,7 +4,9 @@ import { Router, type Request, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import type { AuthenticatedRequest } from '../auth.js';
 import { isPersonStart } from '../person-caller.js';
-import { requireRole, type Role } from '../roles.js';
+import { hasAtLeastRole, requireRole, type Role } from '../roles.js';
+import { asksPersonFor, PRODUCTION_DEPLOY } from '../always-ask-kinds.js';
+import { undeclaredHostedEnvironment } from '../preview/production-release.js';
 import { agentCallerSession } from '../agent-epic-start.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
@@ -670,6 +672,28 @@ function describeCallingAgent(req: Request, project: Project): string | null {
   if (!session) return null;
   const agent = project.agents.find((a) => a.id === session.agent_id)?.name ?? 'An agent';
   return session.name ? `${agent} in "${session.name}"` : agent;
+}
+
+/**
+ * Changing the production app is for an Admin, as starting and stopping it is. An agent
+ * may ask on behalf of someone else only where a person has to allow it.
+ */
+function hostedDeployRefusal(
+  req: Request,
+  project: Project,
+  environment: string,
+  config: DeployConfig,
+): { error: string; code: string } | null {
+  const env =
+    config.environments.get(environment) ??
+    undeclaredHostedEnvironment(config, environment, project);
+  if (!env?.hosting) return null;
+  if (hasAtLeastRole((req as AuthenticatedRequest).authRole, 'Admin')) return null;
+  if (!isPersonStart(req) && asksPersonFor(project, PRODUCTION_DEPLOY)) return null;
+  return {
+    error: 'Only an Admin or Owner can deploy the production app.',
+    code: 'production_requires_admin',
+  };
 }
 
 function mapConfigError(err: DeployConfigError, res: Response): Response {
@@ -1717,6 +1741,11 @@ export default function createDeploymentRoutes(
         project,
         path.join(checkout.worktreePath, '.agent-hub', 'deploy.yaml'),
       );
+      const refusal = hostedDeployRefusal(req, project, parsed.data.environment, config);
+      if (refusal) {
+        await cleanupPreparedCheckout(checkout);
+        return res.status(403).json(refusal);
+      }
       const deployment = await triggerDeployment(
         {
           projectId,

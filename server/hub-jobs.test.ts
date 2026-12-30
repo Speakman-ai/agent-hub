@@ -314,6 +314,8 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
   'always-ask-approvals': [['always-ask-agent.ts', 'wakeAskingSession']],
   'wiki-memory-sync': [['heartbeat.ts', 'runWikiMemorySync']],
   'deploy-schedules': [['deploy/deploy-schedule-ticker.ts', 'runScheduledDeployment']],
+  // Finishing a deploy, watching it and switching back go on during a pause.
+  'production-deploys': [['preview/production-deploy.ts', 'startQueued']],
   'release-gates': [['deploy/release-gate-ticker.ts', 'fireReleaseGate']],
   'default-branch-watch': [
     ['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix'],

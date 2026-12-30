@@ -1152,7 +1152,7 @@ features:
         health check,
         deploy_unhealthy,
       ]
-    description: Only in projects created with the self-running option. An environment in .agent-hub/deploy.yaml or in the Deployments settings can have a health block with url (a path on origin, or a public URL), status (default 200), start_timeout_seconds and window_seconds (default 300, from 30 to 3600). After a deploy's steps pass, the Hub asks the address every 10 seconds. The deployment is verified once it answered with that status for the whole window without a break. When it keeps failing for the start timeout, an urgent card with the source deploy_health names the release range, the failing checks, the shipped cards and the deploy output, the project's owner gets a notice, and the last verified release is deployed again as an automatic rollback, without waiting for any approval and also while the project is paused. A deploy that waits for approval is cancelled for it. There is one automatic rollback per failed deploy, and a rollback is never rolled back. With no verified release before it, or when the rollback fails too, the project is paused. The same release failing again comments on the same card. The check goes on after a Hub restart. Any other project deploys as before, and a health block there is refused with a message.
+    description: Only in projects created with the self-running option. An environment in .agent-hub/deploy.yaml or in the Deployments settings can have a health block with url, status, start_timeout_seconds and window_seconds (30 to 3600). After a deploy the Hub asks the address every 10 seconds. It is verified once it answered with that status for the whole window. When it keeps failing, an urgent card is filed, the owner gets a notice and the last verified release is deployed again, without approval and also while the project is paused. With no verified release before it, or when the rollback fails too, the project is paused. The same release failing again comments on the same card. Any other project deploys as before, and a health block there is refused.
     route: /projects/self-running-deploy-health/deployments
     steps:
       - Select "Self-running (deploy health)" in the top bar, click Repository, then the Deployments tab
@@ -1162,8 +1162,7 @@ features:
       - 'In the QA environment, production shows verified and the Release version list has one deployment each ending in verified, rolled back and verified; the newest says "automatic rollback" and "Started by Agent Hub"; staging shows unhealthy'
       - 'The board of that project has one card per failed release, starting with "Fix ", with the release range, the 500 or 503 answers and a comment that the rollback is live and verified'
       - 'The bar under the top bar reads "Paused by Agent Hub: a deploy failed its health check and could not be undone. Fix it, then resume." with Resume'
-      - 'Pressing Deploy on staging, whose address never resolves, shows checking health and within a minute unhealthy; on production an automatic rollback starts within a minute, and within another one it is unhealthy too: the Release version list then shows the first as rollback failed'
-      - 'Pressing Deploy on demo, which asks https://example.com/, shows verified within a minute where the environment reaches the internet'
+      - 'Pressing Deploy on staging, whose address never resolves, shows checking health and within a minute unhealthy; on production an automatic rollback follows and fails too, and the list shows rollback failed'
       - 'In the ordinary project Harbor Ledger the Deployments settings have no health check fields, and PUT /api/projects/harbor-ledger/deploy/settings with a health block returns 400 "only available in projects created with the self-running option"'
       - 'A health url of http://127.0.0.1/ or http://169.254.169.254/ is refused when the settings are saved'
     paths:
@@ -1171,6 +1170,26 @@ features:
       - server/deploy/deploy-health*.ts
       - server/project-autonomy-pause.ts
       - server/preview-fixture/deploy-health.ts
+
+  - id: production-deploy
+    name: Production deploys without downtime
+    aliases: [zero downtime, blue green, deploy latest commit, switch back, watch window]
+    description: Only in projects created with the self-running option. The Production app card lists the deploys of the live app. A new version is started beside the running one and gets visitors once healthy; the old one stays for the watch window and gets them back when the new one fails. One deploy at a time; of the commits that arrive meanwhile only the last is deployed.
+    route: /projects/self-running-paused/deployments
+    steps:
+      - On the Deployments tab of "Self-running (paused)" read Deploys in the "Production app" card and press Show steps
+      - As an Admin press Deploy latest commit
+    proof:
+      - 'It lists five: verified ("1a7c0de to 4f1c2a9, 5 commits"), failed (its migration, with output in the steps), verified with "switched back", rolled back, verified; self-running-deploy-waits has one that waits for approval'
+      - 'Deploy latest commit answers "the production hosts belong to the live Hub"; the User has no such button'
+    paths:
+      - shared/utils/productionDeploy.ts
+      - shared/hooks/useProductionDeploys.ts
+      - client/src/components/ProductionDeployList.tsx
+      - mobile/src/components/ProductionDeployList.tsx
+      - server/preview/production-deploy*.ts
+      - server/preview/production-release*.ts
+      - server/preview-fixture/production-deploys.ts
 
   - id: production-environment
     name: Production app (Agent Hub hosting)
@@ -1185,7 +1204,7 @@ features:
         stop production,
         production_app_unhealthy,
       ]
-    description: Only in projects created with the self-running option. The live app of the project, built from the default branch with the compose file of the preview block in .agent-hub/deploy.yaml and the variables of the "production" environment, and run on the production host pool. It has no time limit. A container that ends is restarted with growing waits; after 5 restarts the app is unhealthy, its logs are kept and the owner gets one notice. An app whose host is lost is started on another one from its stored images. Pausing the project does not touch it. An Admin starts and stops it; agents and bare API keys are refused. An environment of deploy.yaml with hosting set to hub names it. On any other project the routes return 404 and nothing is shown.
+    description: Only in projects created with the self-running option. The live app of the project, built from the default branch with the compose file of the preview block in .agent-hub/deploy.yaml and the variables of the "production" environment, and run on the production host pool with no time limit. A container that ends is restarted; after 5 restarts the app is unhealthy, its logs are kept and the owner gets one notice. Pausing the project does not touch it. An Admin starts and stops it; agents and bare API keys are refused.
     route: /projects/self-running-paused/deployments
     steps:
       - Select "Self-running (paused)" in the top bar, click Repository, then the Deployments tab
@@ -1199,7 +1218,7 @@ features:
       - 'Each says that data in db is not durable and that "Load example data" is not run in production'
       - 'Stop on the live one asks first, then the card reads Stopping'
       - 'Start in the QA environment answers "The production hosts belong to the live Hub", because a preview has none'
-      - 'Running environments lists the four that are not stopped as Production, with "No time limit"'
+      - 'Running environments lists the five that are not stopped as Production, with "No time limit"'
       - 'GET /api/projects/harbor-ledger/production returns 404, and its Deployments page has no such card'
       - 'POST /api/projects/self-running-paused/production/stop with an X-Agent-Hub-Session-Id header (an agent) returns 403 production_requires_person'
     paths:

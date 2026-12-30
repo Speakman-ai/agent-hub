@@ -11,6 +11,11 @@
  * `image_id` is the instance whose build made the images; one that was started
  * again without a build has an earlier one's. `plan_ciphertext` holds what the
  * containers are started with, the app's variables included.
+ *
+ * `check_url` is the address of the environment's `health` block, which the host asks of
+ * this instance directly, before any visitor. `check_status` or `check_error` is the answer.
+ * `silent` is 1 when the health path did not answer the host's last request, which a live
+ * instance may miss for a while before its host gives it up.
  */
 export const PRODUCTION_ENVIRONMENT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS production_environments (
@@ -44,6 +49,10 @@ export const PRODUCTION_ENVIRONMENT_SCHEMA = `
     port              INTEGER,
     edge_host         TEXT,
     edge_port         INTEGER,
+    check_url         TEXT,
+    check_status      INTEGER,
+    check_error       TEXT,
+    silent            INTEGER NOT NULL DEFAULT 0,
     reported_status   TEXT,
     reported_detail   TEXT,
     reported_at       INTEGER,

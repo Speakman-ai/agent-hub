@@ -35,8 +35,10 @@ environments:
     hosting: hub
 ```
 
-It is built from the `preview` block below, and started and stopped under
-**Production app** on the Deployments page. What production refuses in the
+It is built from the `preview` block below, and started, deployed and stopped under
+**Production app** on the Deployments page. A deploy starts the new version beside the
+running one and switches visitors once it is healthy
+(`docs/deployment/production-deploy.md`). What production refuses in the
 compose file is in `docs/deployment/production-host-pool.md`.
 
 It can also name the command that migrates its database:
@@ -52,8 +54,10 @@ environments:
 ```
 
 It runs in the image of the commit, signed in as the app, before visitors reach that
-commit. When it fails the deploy stops, so write migrations the running version can
-live with. `docs/deployment/production-database.md` has the rest.
+commit. When it fails the deploy stops, and what it changed until then is not undone.
+The version before runs during a migration and may get the visitors back after it, so a
+migration must keep that version working: remove or rename what it uses in a later
+deploy. `docs/deployment/production-database.md` has the rest.
 
 An app that sends mail gets `MAIL_API_URL` and `MAIL_API_TOKEN` the same way, in
 production and in pull request and QA environments, whose mail is kept in the Hub

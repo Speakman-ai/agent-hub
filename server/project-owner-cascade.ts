@@ -25,6 +25,7 @@ import { deleteProjectHealthChecks } from './deploy/deploy-health-store.js';
 import { deleteAllEnvironmentSecretsForProject } from './deploy/deployment-env-secrets-store.js';
 import { removeProductionEnvironment } from './preview/production-environment.js';
 import { removeProductionEmail } from './preview/production-email.js';
+import { deleteProjectReleases } from './preview/production-release-store.js';
 import { removeProductionDatabase } from './preview/production-database.js';
 import { deleteProjectSkillsDir } from './project-skill-paths.js';
 import { deleteProjectBrandingDir } from './project-branding.js';
@@ -116,6 +117,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteProjectSpend(getDb(), project.id);
   deleteProjectSpendLimitNotices(project.id);
   if (project.autonomy) forgetProjectCosts(project.id);
+  deleteProjectReleases(project.id);
   deleteProjectHealthChecks(project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.
   deleteProjectGroupLabelsForProject(project.id);

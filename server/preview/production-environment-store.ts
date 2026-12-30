@@ -37,6 +37,12 @@ export interface ProductionInstance {
   /** The machine's address in the VPC, where the edge finds the app at `edgePort`. */
   edgeHost: string | null;
   edgePort: number | null;
+  /** What its host asks of it directly, besides the health path, and the last answer. */
+  checkUrl: string | null;
+  checkStatus: number | null;
+  checkError: string | null;
+  /** 1: live, but its health path did not answer last time. */
+  silent: 0 | 1;
   /** What the machine last said: a `ProductionAppStatus`, `incomplete` or `missing`. */
   reportedStatus: string | null;
   reportedDetail: string | null;
@@ -71,6 +77,10 @@ const COLUMNS = {
   port: 'port',
   edgeHost: 'edge_host',
   edgePort: 'edge_port',
+  checkUrl: 'check_url',
+  checkStatus: 'check_status',
+  checkError: 'check_error',
+  silent: 'silent',
   reportedStatus: 'reported_status',
   reportedDetail: 'reported_detail',
   reportedAt: 'reported_at',

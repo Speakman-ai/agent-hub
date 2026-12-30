@@ -5615,6 +5615,37 @@ components:
         - rollbackRef
         - rollsBack
         - cardId
+    ProductionRelease:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - deploy
+            - switch_back
+            - started
+          description: "`switch_back`: visitors got the version before back, because this one failed its health check. `started`: a person had started the app before its first deploy."
+        fromRef:
+          type: string
+          nullable: true
+          description: What was live before.
+        commits:
+          type: integer
+          nullable: true
+          description: Commits since `fromRef`.
+        migration:
+          type: string
+          enum:
+            - none
+            - done
+            - failed
+            - unknown
+          description: "How the migration of the new version went; on a switch back, that of the version that failed. Agent Hub undoes none. `unknown`: it began, and nobody can say how it ended."
+      required:
+        - kind
+        - fromRef
+        - commits
+        - migration
     Deployment:
       type: object
       properties:
@@ -5666,6 +5697,10 @@ components:
           allOf:
             - $ref: "#/components/schemas/DeploymentHealth"
             - description: Absent when the deployment has no health check.
+        release:
+          allOf:
+            - $ref: "#/components/schemas/ProductionRelease"
+            - description: Only on a deploy of a production app to Agent Hub's own hosts, in a project created with the self-running option.
       required:
         - id
         - project_id
@@ -38608,6 +38643,12 @@ paths:
                 $ref: "#/components/schemas/DeploymentActionResponse"
         "400":
           description: Invalid body, deploy.yaml, or ref.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentErrorResponse"
+        "403":
+          description: The environment is the production app Agent Hub hosts, and the caller is not an Admin (`production_requires_admin`). An agent of someone else may ask while the project always asks a person before a production deploy.
           content:
             application/json:
               schema:
@@ -73105,7 +73146,7 @@ paths:
                 required:
                   - error
         "409":
-          description: "Not possible now. `code` says why: `production_environment_running`, `production_pool_off`, `production_pool_full` and so on."
+          description: "Not possible now. `code` says why: `production_environment_running`, `production_deploy_running`, `production_pool_off`, `production_pool_full` and so on."
           content:
             application/json:
               schema:
@@ -73122,7 +73163,7 @@ paths:
       tags:
         - Environments
       summary: Stop the production app (Admin)
-      description: "People only: agent credentials are refused."
+      description: "People only: agent credentials are refused. Stops every version of it, and cancels a deploy under way and one that waits."
       parameters:
         - schema:
             type: string

@@ -18,7 +18,8 @@ export class DeploymentCheckoutError extends Error {
   }
 }
 
-function projectWorkspace(project: Project): string | null {
+/** The repository deployments are checked out from. Null when the project has none. */
+export function projectWorkspace(project: Project): string | null {
   if (project.gitHost === 'agenthub') {
     const hostedRepo = gitHostRepoPath(project.id);
     if (existsSync(path.join(hostedRepo, 'HEAD'))) return hostedRepo;

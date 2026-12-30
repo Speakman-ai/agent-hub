@@ -12,6 +12,7 @@ const { alert, api } = vi.hoisted(() => ({
     getProductionAppLogs: vi.fn(),
     startProductionApp: vi.fn(),
     stopProductionApp: vi.fn(),
+    listDeployments: vi.fn(async () => ({ deployments: [] })),
   },
 }));
 vi.mock('react-native', () => ({

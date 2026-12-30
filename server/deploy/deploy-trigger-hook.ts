@@ -20,6 +20,8 @@
  *      `environments-config`).
  *   3. The project must not hold automatic work (`automaticWorkRefusal`). A move
  *      that arrives during a pause is not deployed after it.
+ *      An environment Agent Hub hosts is handed to `requestProductionDeploy`, which
+ *      keeps the newest commit when a deploy is under way instead of skipping it.
  *   4. The per-environment concurrency lock inside {@link triggerDeployment}: a
  *      busy environment rejects with {@link EnvironmentBusyError}, which we treat
  *      as a normal skip.
@@ -49,6 +51,7 @@ import {
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { secondaryHubReason } from '../second-hub.js';
 import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
+import { requestProductionDeploy } from '../preview/production-release.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -276,6 +279,19 @@ async function runTriggeredDeployments(
       if (automaticWorkRefusal(project, 'deploy', `${event} trigger`)) {
         await cleanupCheckout(checkout);
         return;
+      }
+
+      if (config.environments.get(env)?.hosting) {
+        await cleanupCheckout(checkout);
+        const asked = requestProductionDeploy({
+          project,
+          commit: checkout.resolvedRef,
+          meta: { triggeredByEvent: event, branch },
+        });
+        log(
+          `[deploy-trigger] ${project.id} ${event}/${branch}: ${checkout.resolvedRef.slice(0, 12)} ${asked.ok ? 'is deployed to the production hosts, after any deploy under way' : `not deployed: ${asked.message}`}`,
+        );
+        continue;
       }
 
       try {

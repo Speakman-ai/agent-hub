@@ -115,11 +115,12 @@ import {
   startHealthCheck,
   withDeploymentHealth,
 } from './deploy-health-store.js';
-import { parseHealthSnapshot } from './deploy-health.js';
+import { parseHealthSnapshot, type DeployHealthConfig } from './deploy-health.js';
 import { AUTO_ROLLBACK_TRIGGER } from '../../shared/utils/deployHealth.js';
+import { DeployConfigError } from './deploy-config-error.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 import {
   requireHealthAllowed,
-  DeployConfigError,
   resolveDeployEnvironment,
   type DeployConfig,
   type DeployEnvironmentConfig,
@@ -140,6 +141,16 @@ import {
   ticketsOfReleaseItem,
 } from '../support-tickets-store.js';
 import { serializeSupportTicketForBroadcast } from '../support-ticket-serialization.js';
+import {
+  addRelease,
+  beginRelease,
+  deployUnderWay,
+  recordStartedApp,
+  releaseSteps,
+  requireHosted,
+  undeclaredHostedEnvironment,
+} from '../preview/production-release.js';
+import { getRelease } from '../preview/production-release-store.js';
 import { enqueueReleaseNotificationsForDeployment } from '../release-notification-outbox.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 
@@ -469,6 +480,7 @@ function snapshotDeploymentPlan(
       origin: envConfig.origin,
       readiness: envConfig.readiness,
       ...(envConfig.health && { health: envConfig.health }),
+      ...(envConfig.hosting && { hosting: envConfig.hosting }),
       steps: envConfig.steps.map((step): DeploymentPlanStepSnapshot => {
         const snap: DeploymentPlanStepSnapshot = { name: step.name, run: step.run };
         if (step.githubWorkflow) snap.githubWorkflow = step.githubWorkflow;
@@ -540,10 +552,16 @@ function parseDeploymentPlan(deployment: DeploymentRow): DeploymentPlanSnapshot 
       origin: typeof origin === 'string' ? origin : null,
       readiness: typeof readiness === 'string' ? readiness : null,
       ...(health && { health }),
+      ...(environment.hosting === 'hub' && { hosting: 'hub' as const }),
       steps: parsedSteps,
     },
   };
 }
+
+/** The environment as it was when the deployment was triggered. */
+export const deploymentEnvironmentConfig = (
+  deployment: DeploymentRow,
+): DeployEnvironmentConfig | null => parseDeploymentPlan(deployment)?.environment ?? null;
 
 function stringListFromMetaValue(value: unknown, keys: string[] = ['id']): string[] {
   if (typeof value === 'string') return [value.trim()].filter(Boolean);
@@ -779,8 +797,8 @@ function requestActiveDeploymentCancel(deploymentId: string): boolean {
  * (and log) any broadcast/read failure — the SQLite state transitions and lock
  * cleanup remain the source of truth; the UI reconciles on its next fetch/event.
  */
-function emitDeploymentUpdate(
-  deps: DeployOrchestratorDeps,
+export function emitDeploymentUpdate(
+  deps: Pick<DeployOrchestratorDeps, 'broadcast'>,
   projectId: string,
   deploymentId: string,
 ): void {
@@ -1022,6 +1040,13 @@ export async function runDeployment(
   const { projectId, environment, ref, envConfig } = ctx;
   let worktreePath = ctx.worktreePath;
   const now = deps.now ?? Date.now;
+  if (envConfig.hosting) {
+    // No runner and no steps: `preview/production-deploy.ts` carries it on from here.
+    const running = updateDeploymentStatus(deploymentId, 'running') as DeploymentRow;
+    emitDeploymentUpdate(deps, projectId, deploymentId);
+    beginRelease(deploymentId, now());
+    return running;
+  }
   const active: ActiveDeploymentRun = activeDeploymentRuns.get(deploymentId) ?? {
     cancelRequested: false,
   };
@@ -1608,7 +1633,41 @@ export async function runDeployment(
     return getDeployment(deploymentId) as DeploymentRow;
   }
 
-  // Success: record the now-live ref on the environment, then mark success.
+  return completeDeployment(
+    {
+      deploymentId,
+      health,
+      healthFrom,
+      healthRangeLinks,
+      releaseRangeLinks,
+      deployLog: stepOutput.join('\n'),
+      sessionId: ctx.sessionId ?? null,
+    },
+    deps,
+  );
+}
+
+/**
+ * The deployment is live: record its ref on the environment, start its health check and
+ * tell whoever waits for what it ships.
+ */
+export async function completeDeployment(
+  input: {
+    deploymentId: string;
+    health: DeployHealthConfig | null | undefined;
+    healthFrom: Pick<DeploymentRow, 'id' | 'ref'> | null;
+    healthRangeLinks: ReleaseRangeLinks | null;
+    releaseRangeLinks: ReleaseRangeLinks | null;
+    deployLog: string;
+    sessionId: string | null;
+    wasHealthy?: boolean;
+    /** Done in the same transaction. */
+    also?: () => void;
+  },
+  deps: DeployOrchestratorDeps,
+): Promise<DeploymentRow> {
+  const { deploymentId, health, healthFrom, healthRangeLinks, releaseRangeLinks } = input;
+  const { project_id: projectId, environment, ref } = getDeployment(deploymentId)!;
   // The health check starts with it, so a restart in between cannot lose the check.
   const successDeployment = getDb().transaction(() => {
     setEnvironmentCurrentRef(projectId, environment, ref, deploymentId);
@@ -1619,10 +1678,12 @@ export async function runDeployment(
         health,
         from: healthFrom,
         rangeLinks: healthRangeLinks,
-        deployLog: stepOutput.join('\n').slice(-HEALTH_DEPLOY_LOG_MAX_CHARS),
-        now: now(),
+        deployLog: input.deployLog.slice(-HEALTH_DEPLOY_LOG_MAX_CHARS),
+        now: (deps.now ?? Date.now)(),
+        ...(input.wasHealthy && { wasHealthy: true }),
       });
     }
+    input.also?.();
     return deployed;
   })();
   if (successDeployment?.trigger === AUTO_ROLLBACK_TRIGGER) {
@@ -1633,7 +1694,7 @@ export async function runDeployment(
     markReleasedSupportTicketsForDeployment(
       deps,
       successDeployment,
-      ctx.sessionId ?? null,
+      input.sessionId,
       releaseRangeLinks,
     );
     try {
@@ -1654,16 +1715,18 @@ export async function runDeployment(
   return getDeployment(deploymentId) as DeploymentRow;
 }
 
-function failRecoverableDeployment(
+/** End a deployment that did not go live. `stepError` can say more than the row does. */
+export function failDeployment(
   deployment: DeploymentRow,
   deps: DeployOrchestratorDeps,
   error: string,
+  stepError = error,
 ): void {
   let erroredOne = false;
   for (const step of listDeploymentSteps(deployment.id)) {
     if (step.status === 'success' || step.status === 'error' || step.status === 'skipped') continue;
     if (!erroredOne) {
-      updateDeploymentStepStatus(step.id, 'error', { error });
+      updateDeploymentStepStatus(step.id, 'error', { error: stepError });
       erroredOne = true;
     } else {
       updateDeploymentStepStatus(step.id, 'skipped');
@@ -1681,9 +1744,11 @@ export function recoverDeployment(
   deps: DeployOrchestratorDeps,
 ): boolean {
   if (activeDeploymentRuns.has(deployment.id)) return false;
+  // Its own supervision reads where it was from the database.
+  if (getRelease(deployment.id)) return false;
   const plan = parseDeploymentPlan(deployment);
   if (!plan) {
-    failRecoverableDeployment(
+    failDeployment(
       deployment,
       deps,
       'deployment recovery failed: missing trigger-time plan snapshot',
@@ -1704,7 +1769,7 @@ export function recoverDeployment(
     deps,
   ).catch((err) => {
     const detail = err instanceof Error ? err.message : String(err);
-    failRecoverableDeployment(deployment, deps, `deployment recovery failed: ${detail}`);
+    failDeployment(deployment, deps, `deployment recovery failed: ${detail}`);
   });
   return true;
 }
@@ -1794,12 +1859,12 @@ function describeDeploySource(
 function askPersonToDeploy(
   project: Project,
   deployment: DeploymentRow,
-  envConfig: DeployEnvironmentConfig,
   liveRef: string | null,
   input: TriggerDeploymentInput,
+  stepNames: string[],
 ): void {
   const short = (ref: string) => (/^[0-9a-f]{40}$/i.test(ref) ? ref.slice(0, 12) : ref);
-  const steps = envConfig.steps.map((step) => step.name).join(', ');
+  const steps = stepNames.join(', ');
   requirePersonFor(project, PRODUCTION_DEPLOY, {
     target: `${short(deployment.ref)} of ${project.name} to ${deployment.environment}`,
     evidence: [
@@ -1844,13 +1909,11 @@ export async function triggerDeployment(
   }
 
   // Throws DeployConfigError('unknown_environment') for an undeclared env.
-  const envConfig = resolveDeployEnvironment(input.config, environment);
-  if (envConfig.hosting) {
-    throw new DeployConfigError(
-      'hosted_by_hub',
-      `environment "${environment}" runs on Agent Hub's own hosts. Start it under Production app on the Deployments page.`,
-    );
-  }
+  const envConfig =
+    undeclaredHostedEnvironment(input.config, environment, deps.findProject?.(projectId)) ??
+    resolveDeployEnvironment(input.config, environment);
+  const hosted = envConfig.hosting !== undefined;
+  if (hosted) requireHosted(deps.findProject?.(projectId), envConfig);
   if (envConfig.health) {
     requireHealthAllowed(deps.findProject?.(projectId), {
       environments: new Map([[environment, envConfig]]),
@@ -1864,6 +1927,15 @@ export async function triggerDeployment(
   if (existing?.active_deployment_id) {
     throw new EnvironmentBusyError(existing.active_deployment_id);
   }
+  if (hosted && !autoRollback) {
+    // The version before is kept until the watch window ends, so there is no place for a third.
+    const underWay = deployUnderWay(projectId);
+    if (underWay) throw new EnvironmentBusyError(underWay);
+    recordStartedApp(deps.findProject!(projectId)!, (deps.now ?? Date.now)());
+  }
+  const stepNames = hosted
+    ? releaseSteps(envConfig, autoRollback)
+    : envConfig.steps.map((step) => step.name);
 
   const askingProject =
     input.startedByPerson || autoRollback
@@ -1871,6 +1943,18 @@ export async function triggerDeployment(
       : projectAskingBeforeDeploy(deps, projectId, environment);
   const environmentGate =
     envConfig.approval && !autoRollback && !APPROVAL_BYPASS_TRIGGERS.has(trigger);
+
+  // Asked once, here: a deploy that has begun is finished also when a pause comes. One
+  // that a person has to allow is theirs.
+  if (hosted && !autoRollback && !input.startedByPerson && !askingProject && !environmentGate) {
+    const held = automaticWorkRefusal(deps.findProject!(projectId)!, 'deploy', environment);
+    if (held) {
+      throw new DeployConfigError(
+        'automatic_work_held',
+        `Automatic work on this project is held: ${held}. A person can start this deploy.`,
+      );
+    }
+  }
 
   const newDeployment = {
     projectId,
@@ -1882,10 +1966,12 @@ export async function triggerDeployment(
     status: 'pending',
     meta: mergeDeploymentPlanMeta(
       input.meta,
-      snapshotDeploymentPlan(worktreePath, envConfig, input.cleanupWorktreeOnTerminal === true, {
-        personRequired: askingProject !== null,
-        adminRequired: environmentGate,
-      }),
+      snapshotDeploymentPlan(
+        hosted ? '' : worktreePath,
+        envConfig,
+        !hosted && input.cleanupWorktreeOnTerminal === true,
+        { personRequired: askingProject !== null, adminRequired: environmentGate },
+      ),
     ),
   } satisfies Parameters<typeof createDeployment>[0];
 
@@ -1904,15 +1990,26 @@ export async function triggerDeployment(
     }
     // Register the step rows up front so the UI can render the full pipeline
     // (pending) before the first step runs.
-    envConfig.steps.forEach((step, i) => {
-      addDeploymentStep({ deploymentId: deployment.id, name: step.name, stepOrder: i + 1 });
+    stepNames.forEach((name, i) => {
+      addDeploymentStep({ deploymentId: deployment.id, name, stepOrder: i + 1 });
     });
+    if (hosted) {
+      addRelease(deployment, {
+        env: envConfig,
+        undoes: input.autoRollbackOf ?? null,
+        restores: input.sourceDeploymentId ?? null,
+      });
+    }
     return { deployment, locked };
   })();
   if (!locked) {
     if (input.cleanupWorktreeOnTerminal) cleanupDeploymentWorktree(worktreePath, deployment.id);
     const cur = getDeploymentEnvironment(projectId, environment);
     throw new EnvironmentBusyError(cur?.active_deployment_id ?? null);
+  }
+  // It is built on the runner fleet, from a checkout of its own.
+  if (hosted && input.cleanupWorktreeOnTerminal) {
+    cleanupDeploymentWorktree(worktreePath, deployment.id);
   }
 
   emitDeploymentUpdate(deps, projectId, deployment.id);
@@ -1928,9 +2025,9 @@ export async function triggerDeployment(
         askPersonToDeploy(
           askingProject,
           deployment,
-          envConfig,
-          existing?.current_ref ?? null,
+          getDeploymentEnvironment(projectId, environment)?.current_ref ?? null,
           input,
+          stepNames,
         );
       } catch (err) {
         // Nobody was asked, so nothing would ever release the environment.

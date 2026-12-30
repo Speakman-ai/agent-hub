@@ -219,6 +219,14 @@ export async function moveProductionTraffic(
     : fail('edge_not_confirmed', 'The edge has not confirmed the change.');
 }
 
+/**
+ * Whether the edge has said since then which configuration it runs. It may have loaded
+ * one and lost contact before it could say so. A caller that takes a change back sees
+ * the version from before that as confirmed already, and has to wait for this as well.
+ */
+export const edgeReportedSince = (at: number): boolean =>
+  Number(getEdgeState('last_seen_at') ?? 0) > at;
+
 /** Null when the edge is in touch and has what the Hub wants. */
 export function edgeProblem(now = Date.now()): string | null {
   const setup = edgeSetup();

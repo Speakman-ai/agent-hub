@@ -377,6 +377,10 @@ export function initOrgsDb(): void {
   // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
   for (const [column, type] of [
     ['edge_host', 'TEXT'],
+    ['check_url', 'TEXT'],
+    ['check_status', 'INTEGER'],
+    ['check_error', 'TEXT'],
+    ['silent', 'INTEGER NOT NULL DEFAULT 0'],
     ['edge_port', 'INTEGER'],
   ]) {
     try {

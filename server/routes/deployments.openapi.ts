@@ -391,6 +391,22 @@ const DeploymentHealthSchema = registerComponent(
   }),
 );
 
+const ProductionReleaseSchema = registerComponent(
+  'ProductionRelease',
+  z.object({
+    kind: z.enum(['deploy', 'switch_back', 'started']).openapi({
+      description:
+        '`switch_back`: visitors got the version before back, because this one failed its health check. `started`: a person had started the app before its first deploy.',
+    }),
+    fromRef: z.string().nullable().openapi({ description: 'What was live before.' }),
+    commits: z.number().int().nullable().openapi({ description: 'Commits since `fromRef`.' }),
+    migration: z.enum(['none', 'done', 'failed', 'unknown']).openapi({
+      description:
+        'How the migration of the new version went; on a switch back, that of the version that failed. Agent Hub undoes none. `unknown`: it began, and nobody can say how it ended.',
+    }),
+  }),
+);
+
 export const DeploymentSchema = registerComponent(
   'Deployment',
   z.object({
@@ -414,6 +430,10 @@ export const DeploymentSchema = registerComponent(
     updated_at: z.string(),
     health: DeploymentHealthSchema.optional().openapi({
       description: 'Absent when the deployment has no health check.',
+    }),
+    release: ProductionReleaseSchema.optional().openapi({
+      description:
+        "Only on a deploy of a production app to Agent Hub's own hosts, in a project created with the self-running option.",
     }),
   }),
 );
@@ -1520,6 +1540,9 @@ registerPath({
       content: jsonContent(DeploymentActionResponseSchema),
     },
     400: errorResponse('Invalid body, deploy.yaml, or ref.'),
+    403: errorResponse(
+      'The environment is the production app Agent Hub hosts, and the caller is not an Admin (`production_requires_admin`). An agent of someone else may ask while the project always asks a person before a production deploy.',
+    ),
     404: errorResponse('Project or environment not found.'),
     409: errorResponse('Environment is already busy.'),
   },

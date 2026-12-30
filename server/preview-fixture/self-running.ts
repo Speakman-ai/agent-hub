@@ -45,6 +45,9 @@
  *     the Owner (`production-environment.ts`);
  *   - three of the ones above with email: an announcement that waits and test mail, the
  *     daily limit reached, announcements stopped (`production-email.ts`);
+ *   - the paused one also with deploys of its production app: verified, switched
+ *     back, and one whose migration failed (`production-deploys.ts`);
+ *   - one whose live production app has a deploy that waits for approval;
  *   - four of the ones above with a production database: ready, full with a failed
  *     restore test, being created and failed (`production-database.ts`);
  *   - one with a request left waiting while the Hub had another organization
@@ -69,12 +72,14 @@ import {
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { seedProductionEmail } from './production-email.js';
+import { seedProductionDeploys } from './production-deploys.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
   seedProductionDomain,
   seedProductionEnvironment,
+  COMMIT as PRODUCTION_COMMIT,
 } from './production-environment.js';
 import {
   COST_EPICS,
@@ -526,6 +531,15 @@ const PROJECTS: Array<{
     epics: [],
     deployHealth: true,
   },
+  {
+    id: 'self-running-deploy-waits',
+    name: 'Self-running (deploy waits)',
+    color: '#8B5CF6',
+    icon: '🚦',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-undelivered-deploy',
@@ -781,6 +795,7 @@ export async function seedSelfRunningProjects(opts: {
     }
     if (seed.deployHealth) await seedDeployHealth(id, broadcast);
     seedProductionEnvironment(id);
+    seedProductionDeploys(id, PRODUCTION_COMMIT);
     seedProductionDatabase(id);
     seedProductionDomain(id);
     seedProductionEmail(id, name);

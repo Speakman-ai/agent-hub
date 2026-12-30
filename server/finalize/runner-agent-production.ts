@@ -13,6 +13,7 @@
  */
 import { spawn } from 'child_process';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
@@ -64,6 +65,8 @@ interface HealthTarget {
   port: number;
   path: string;
   timeoutMs: number;
+  /** The address of the environment's `health` block. */
+  check?: string;
 }
 
 const SECOND = 1000;
@@ -178,6 +181,8 @@ export interface ProductionHostDeps {
   docker: ProductionDocker;
   /** Whether the app answers its health path. */
   probe?: (url: string) => Promise<boolean>;
+  /** What the app answers to a request for `url` that is sent to `address`. */
+  ask?: typeof askAs;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   tmpDir?: string;
@@ -208,9 +213,46 @@ async function httpProbe(url: string): Promise<boolean> {
   }
 }
 
+/**
+ * Ask an app for one of its public addresses without going there. The request looks as
+ * the edge passes it on, so an app that checks its host name or redirects to HTTPS
+ * answers as it would to a visitor. Redirects are not followed.
+ */
+export function askAs(
+  url: string,
+  address: { host: string; port: number },
+): Promise<{ status: number | null; error: string | null }> {
+  return new Promise((resolve) => {
+    const failed = (err: Error) => resolve({ status: null, error: err.message });
+    try {
+      const { host, pathname, search, protocol } = new URL(url);
+      http
+        .get(
+          {
+            ...{ host: address.host, port: address.port, path: `${pathname}${search}` },
+            headers: {
+              ...{ Host: host, 'X-Forwarded-Host': host },
+              'X-Forwarded-Proto': protocol.slice(0, -1),
+            },
+            agent: false,
+            signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+          },
+          (res) => {
+            resolve({ status: res.statusCode ?? null, error: null });
+            res.destroy();
+          },
+        )
+        .on('error', failed);
+    } catch (err) {
+      failed(err as Error);
+    }
+  });
+}
+
 export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
   const { docker } = deps;
   const probe = deps.probe ?? httpProbe;
+  const ask = deps.ask ?? askAs;
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? sleepUnlessAborted;
 
@@ -492,6 +534,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
           port: plan.port,
           path: plan.health,
           timeoutMs: plan.healthTimeoutMs,
+          ...(spec.checkUrl ? { check: spec.checkUrl } : {}),
         };
         await runContainer({
           ...{ spec, service, dir, suffix: String(i), what: service.name },
@@ -589,12 +632,15 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     ) {
       health.answered = true;
       health.silentSince = null;
-      return say('running');
+      const report = await say('running');
+      return target.check ? { ...report, check: await ask(target.check, address) } : report;
     }
     const silent = `${front?.service ?? 'The app'}:${target?.port ?? ''}${target?.path ?? ''} does not answer.`;
     if (health.answered) {
       health.silentSince ??= now();
-      if (now() - health.silentSince < HEALTH_GRACE_MS) return say('running');
+      if (now() - health.silentSince < HEALTH_GRACE_MS) {
+        return { ...(await say('running')), silent: true };
+      }
       return say('unhealthy', silent, list);
     }
     return now() - health.since < (target?.timeoutMs ?? 0)

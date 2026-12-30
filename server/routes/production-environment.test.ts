@@ -7,6 +7,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
 import { initDb } from '../db.js';
+import { parseDeployConfig } from '../deploy/deploy-config.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { getStmts } from '../db.js';
 import { getActiveOrgId, getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
@@ -18,11 +19,17 @@ import {
 import { autonomy } from '../test/autonomy.js';
 import type { Project } from '../types.js';
 import createProductionEnvironmentRoutes from './production-environment.js';
+import createDeploymentRoutes from './deployments.js';
 import createRunningEnvironmentsRoutes from './running-environments.js';
 
 const URL = '/api/projects/shop/production';
 let dir: string;
 let projects: Project[];
+const SHA = 'b'.repeat(40);
+/** Says what to run, and nothing about production. */
+const deployYaml = parseDeployConfig(
+  'version: 1\npreview: { compose: compose.yml, service: web, port: 80 }\n',
+);
 
 const setConfig = (key: string, value: unknown) =>
   Object.defineProperty(config, key, { value, writable: true, configurable: true });
@@ -40,8 +47,15 @@ function app(caller: { role?: string; agent?: boolean; apiKey?: boolean } = {}) 
     if (caller.agent) req.headers['x-agent-hub-session-id'] = 's1';
     next();
   });
-  const deps = { findProject: (id: string) => projects.find((p) => p.id === id) ?? null } as never;
+  const findProject = (id: string) => projects.find((p) => p.id === id) ?? null;
+  const deps = { findProject, broadcast: () => {}, config } as never;
   a.use(createProductionEnvironmentRoutes(deps));
+  a.use(
+    createDeploymentRoutes(deps, {
+      prepareCheckout: async () => ({ worktreePath: path.join(dir, 'checkout'), resolvedRef: SHA }),
+      loadConfig: async () => deployYaml,
+    }),
+  );
   a.use(createRunningEnvironmentsRoutes(deps));
   return a;
 }
@@ -145,6 +159,56 @@ describe('the production app routes', () => {
     const { body } = await request(app()).post(`${URL}/start`).send({}).expect(202);
     expect(body.environment.instanceId).not.toBe(first);
     expect(getInstance(first)!.stopRequestedAt).not.toBeNull();
+  });
+});
+
+describe('deploying a commit', () => {
+  const DEPLOYMENTS = '/api/projects/shop/deployments';
+  const deploy = (caller: Parameters<typeof app>[0] = {}, url = DEPLOYMENTS) =>
+    request(app(caller)).post(url).send({ environment: 'production', ref: 'HEAD' });
+
+  it('adds a deployment with its release, and stopping the app cancels it', async () => {
+    const { body } = await deploy().expect(202);
+    expect(body.deployment).toMatchObject({
+      ...{ ref: SHA, status: 'running', environment: 'production' },
+      release: { kind: 'deploy', fromRef: null, commits: null, migration: 'none' },
+    });
+    expect(body.steps).toHaveLength(3);
+    await deploy().expect(409);
+    const start = await request(app()).post(`${URL}/start`).send({}).expect(409);
+    expect(start.body.code).toBe('production_deploy_running');
+
+    await request(app()).post(`${URL}/stop`).expect(200);
+    const list = await request(app()).get(DEPLOYMENTS).expect(200);
+    expect(list.body.deployments).toEqual([
+      expect.objectContaining({ status: 'cancelled', error: 'The production app was stopped.' }),
+    ]);
+  });
+
+  it('is refused to a User, whatever the project asks about, and leaves nothing', async () => {
+    for (const alwaysAskRemoved of [[], ['production_deploy']]) {
+      projects[0]!.autonomy = autonomy({ alwaysAskRemoved });
+      const res = await deploy({ role: 'User' }).expect(403);
+      expect(res.body.code).toBe('production_requires_admin');
+    }
+    // Nobody would have to allow what this one asks for.
+    await deploy({ role: 'User', agent: true }).expect(403);
+    projects[0]!.autonomy = autonomy();
+    expect((await request(app()).get(DEPLOYMENTS)).body.deployments).toEqual([]);
+    expect(listOpenInstances()).toEqual([]);
+    const { body } = await deploy({ role: 'User', agent: true }).expect(202);
+    expect(body.deployment.status).toBe('awaiting_approval');
+  });
+
+  it('waits for a person when an agent asks and the project always asks', async () => {
+    const { body } = await deploy({ agent: true }).expect(202);
+    expect(body.deployment.status).toBe('awaiting_approval');
+    expect(listOpenInstances()).toEqual([]);
+  });
+
+  it('is not there for a project created without the option', async () => {
+    const res = await deploy({}, '/api/projects/plain/deployments').expect(404);
+    expect(res.body.error).toContain('no environment "production"');
   });
 });
 

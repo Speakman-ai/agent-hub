@@ -27,6 +27,11 @@ export interface ProductionStartSpec {
   archiveUrl: string;
   /** Its port on the machine, for the edge. */
   edgePort?: number;
+  /**
+   * An address of the app, of the environment's `health` block. The host asks the app for
+   * it directly, as the edge would pass such a request on.
+   */
+  checkUrl?: string;
 }
 
 export type ProductionJobResult =
@@ -65,6 +70,10 @@ export interface ProductionAppReport {
   /** Where the edge reaches it, on the host's address in the VPC. */
   edge?: { host: string; port: number } | null;
   restarts: number;
+  /** Still `running`, but the health path did not answer this time. */
+  silent?: true;
+  /** The answer to `checkUrl` while the app is `running`. Any status counts as an answer. */
+  check?: { status: number | null; error: string | null };
   /** The end of the containers' output, sent when the app is not well. */
   logs?: string;
 }

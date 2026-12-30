@@ -14,7 +14,8 @@ import {
 } from '../finalize/qa-environment-setup.js';
 import { createQaEnvironmentStore, type QaEnvironment } from '../finalize/qa-environment-store.js';
 import { getActiveOrgId, getAllOrgs, getOrg } from '../orgs.js';
-import { getInstance } from '../preview/production-environment-store.js';
+import { getCurrentInstanceId, getInstance } from '../preview/production-environment-store.js';
+import { stopProductionApp } from '../preview/production-deploy.js';
 import { stopProductionInstance } from '../preview/production-environment.js';
 import { createPrEnvironmentStore } from '../preview/pr-environments.js';
 import { readEnvironmentSweep, readRunningEnvironments } from '../preview/running-environments.js';
@@ -128,7 +129,13 @@ export default function createRunningEnvironmentsRoutes(
       if (kind === 'production') {
         const instance = getInstance(id);
         if (instance?.orgId !== getActiveOrgId()) return notFound();
-        res.json({ stopped: stopProductionInstance(id) });
+        // The one visitors get stands for the app, a second one only for itself.
+        const isApp = getCurrentInstanceId(instance.orgId, instance.projectId) === id;
+        res.json({
+          stopped: isApp
+            ? stopProductionApp(instance.projectId, deps.broadcast)
+            : stopProductionInstance(id),
+        });
         return;
       }
       if (kind === 'qa') {

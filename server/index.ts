@@ -767,6 +767,9 @@ import { syncAddresses, watchEdge } from './preview/production-edge.js';
 import { initAnnouncementApproval } from './preview/production-email.js';
 import { mailSetup } from './preview/production-email-settings.js';
 import { createProductionEmailWatch, deleteOldMail } from './preview/production-email-watch.js';
+import { PRODUCTION_DEPLOY_MS } from './preview/production-deploy.js';
+import { createHubProductionDeploys } from './preview/production-deploy-setup.js';
+import { onProductionDeployChange } from './preview/production-release.js';
 import {
   PRODUCTION_SUPERVISE_MS,
   createProductionSupervisor,
@@ -3140,6 +3143,7 @@ const spendLimitNotices = createSpendLimitNotices({
 });
 
 const deployHealthWatch = createHubDeployHealthWatch({ broadcast, config });
+const productionDeploys = createHubProductionDeploys({ broadcast, config });
 
 /** Remove QA and PR environments that have no live owner. */
 async function sweepEnvironments(): Promise<void> {
@@ -5212,6 +5216,15 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         'production-environments',
         () => void productionApps.tick(),
         PRODUCTION_SUPERVISE_MS,
+      ).unref?.();
+      runHubJob('production-deploys', () => {
+        onProductionDeployChange(() => void productionDeploys.tick());
+        void productionDeploys.tick();
+      });
+      hubJobInterval(
+        'production-deploys',
+        () => void productionDeploys.tick(),
+        PRODUCTION_DEPLOY_MS,
       ).unref?.();
       const edgeWatchedSince = Date.now();
       scheduleHubJob(

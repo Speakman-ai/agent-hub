@@ -14,12 +14,13 @@ import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { isPersonStart } from '../person-caller.js';
+import { stopProductionApp } from '../preview/production-deploy.js';
+import { deployUnderWay } from '../preview/production-release.js';
 import {
   getProductionEnvironment,
   readProductionEnvironment,
   replaceUnhealthyInstance,
   startProductionInstance,
-  stopProductionInstance,
 } from '../preview/production-environment.js';
 import { publicUrlOf } from '../preview/production-domains.js';
 import { PRODUCTION_APP_SIZES, type ProductionAppSize } from '../preview/production-app-size.js';
@@ -126,7 +127,7 @@ registerPath({
     403: personOnly,
     404: notHere,
     409: err(
-      'Not possible now. `code` says why: `production_environment_running`, `production_pool_off`, `production_pool_full` and so on.',
+      'Not possible now. `code` says why: `production_environment_running`, `production_deploy_running`, `production_pool_off`, `production_pool_full` and so on.',
     ),
   },
 });
@@ -136,7 +137,8 @@ registerPath({
   path: '/api/projects/{projectId}/production/stop',
   tags: ['Environments'],
   summary: 'Stop the production app (Admin)',
-  description: 'People only: agent credentials are refused.',
+  description:
+    'People only: agent credentials are refused. Stops every version of it, and cancels a deploy under way and one that waits.',
   request: { params: Params },
   responses: {
     200: { description: 'It is being taken down.', content: json(Body) },
@@ -147,7 +149,7 @@ registerPath({
 });
 
 export default function createProductionEnvironmentRoutes(
-  deps: Pick<RouteDeps, 'findProject'>,
+  deps: Pick<RouteDeps, 'findProject' | 'broadcast'>,
 ): Router {
   const router = Router();
   const BASE = '/api/projects/:projectId/production';
@@ -203,6 +205,13 @@ export default function createProductionEnvironmentRoutes(
       });
       return;
     }
+    if (deployUnderWay(project.id)) {
+      res.status(409).json({
+        error: 'A deploy of the app is under way. Wait until it is over, or stop the app.',
+        code: 'production_deploy_running',
+      });
+      return;
+    }
     const { version, size } = parsed.data;
     const result = startProductionInstance({
       project,
@@ -220,8 +229,7 @@ export default function createProductionEnvironmentRoutes(
   router.post(`${BASE}/stop`, requireRole('Admin'), (req: Request, res: Response) => {
     const project = forPerson(req, res);
     if (!project) return;
-    const current = getProductionEnvironment(project.id);
-    if (!current || !stopProductionInstance(current.id)) {
+    if (!stopProductionApp(project.id, deps.broadcast)) {
       res.status(409).json({
         error: 'The app is not running.',
         code: 'production_environment_not_running',

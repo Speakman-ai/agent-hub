@@ -70,7 +70,9 @@ export type StartResult =
 export type StartedBy =
   | { kind: 'person'; userId: string | null }
   /** No person asked. Refused while the project's automatic work is held. */
-  | { kind: 'automatic' };
+  | { kind: 'automatic' }
+  /** Part of a deploy that has begun. The gate was asked then, and a pause ends none. */
+  | { kind: 'deploy'; userId: string | null };
 
 let wake: () => void = () => {};
 /** Called after a change the supervisor should act on now rather than at its next tick. */
@@ -105,7 +107,8 @@ function restartable(orgId: string, projectId: string): ProductionInstance | nul
  * SHA or ref of the default branch (its head when null). `restart` takes the last
  * built version again, or that of `restart.instanceId`, and builds nothing.
  *
- * It becomes the current instance when there is none.
+ * It becomes the current instance when there is none, unless `beside`: then visitors get
+ * it only once {@link makeProductionInstanceCurrent} says so.
  */
 export function startProductionInstance(args: {
   project: Project;
@@ -114,6 +117,11 @@ export function startProductionInstance(args: {
   commit?: string | null;
   restart?: { instanceId?: string };
   size?: ProductionAppSize;
+  beside?: boolean;
+  /** An address of the app its host has to ask it for directly, and report the answer. */
+  checkUrl?: string | null;
+  /** Its id, for a caller that has to find it again after a restart in between. */
+  id?: string;
   now?: number;
 }): StartResult {
   const { project, by, now = Date.now() } = args;
@@ -164,7 +172,7 @@ export function startProductionInstance(args: {
   }
 
   ensureAddressLabel({ orgId, projectId: project.id }, now);
-  const id = randomUUID();
+  const id = args.id ?? randomUUID();
   insertInstance({
     id,
     orgId,
@@ -174,11 +182,14 @@ export function startProductionInstance(args: {
     commitSha: source?.commitSha ?? args.commit ?? null,
     imageId: source?.imageId ?? id,
     copyPlanOf: source?.id ?? null,
-    startedBy: by.kind === 'person' ? by.userId : null,
+    startedBy: by.kind === 'automatic' ? null : by.userId,
     now,
   });
+  if (args.checkUrl) patchInstance(id, { checkUrl: args.checkUrl }, now);
   const current = currentInstance(orgId, project.id);
-  if (!current || current.stopRequestedAt !== null || current.endedAt !== null) {
+  if (args.beside) {
+    // `production-deploy.ts` moves the visitors once it is healthy.
+  } else if (!current || current.stopRequestedAt !== null || current.endedAt !== null) {
     setCurrentInstanceId(orgId, project.id, id, now);
   }
   wake();

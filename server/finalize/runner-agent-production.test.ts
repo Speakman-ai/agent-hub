@@ -6,11 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { planProductionApp, type ProductionAppPlan } from '../preview/production-app-plan.js';
 import { FakeProductionDocker, flagValues } from '../test/fake-production-docker.js';
 import type { ProductionStartSpec } from './production-job-wire.js';
+import http from 'http';
+import type { AddressInfo } from 'net';
 import {
   AppStartError,
   MIGRATION_SERVICE,
   HEALTH_GRACE_MS,
   RESTART_DELAYS_MS,
+  askAs,
   STABLE_AFTER_MS,
   createProductionHost,
   reportProductionHost,
@@ -80,6 +83,64 @@ function makeHost() {
     tmpDir: dir,
   });
 }
+
+describe("the address of the environment's health block", () => {
+  it('is asked of the app directly, also by an agent that was restarted', async () => {
+    const asked: unknown[] = [];
+    const ask = async (url: string, address: unknown) => {
+      asked.push([url, address]);
+      return { status: 503, error: null };
+    };
+    const make = () =>
+      (host = createProductionHost({
+        ...{ docker, ask, now: () => clock, sleep: async (ms) => void (clock += ms) },
+        ...{ probe: async () => answers, tmpDir: dir },
+      }));
+    make();
+    await start({ ...spec(), checkUrl: 'https://shop.example.com/ready' });
+    // It says what the app answered, and leaves the verdict to the Hub.
+    expect(await app()).toMatchObject({ status: 'running', check: { status: 503, error: null } });
+    make();
+    const report = await app();
+    expect(report.check?.status).toBe(503);
+    expect(asked).toEqual(Array(2).fill(['https://shop.example.com/ready', report.address]));
+  });
+
+  it('is asked as the edge would pass it on, and a redirect is an answer', async () => {
+    let seen: http.IncomingMessage | null = null;
+    const server = http.createServer((req, res) => {
+      seen = req;
+      res.writeHead(302, { Location: '/elsewhere' }).end();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const { port } = server.address() as AddressInfo;
+    const address = { host: '127.0.0.1', port };
+    expect(await askAs('https://shop.example.com/ready?a=1', address)).toEqual({
+      status: 302,
+      error: null,
+    });
+    expect(seen!.url).toBe('/ready?a=1');
+    expect(seen!.headers).toMatchObject({
+      ...{ host: 'shop.example.com', 'x-forwarded-proto': 'https' },
+    });
+    await new Promise((r) => server.close(r));
+    expect((await askAs('https://shop.example.com/', address)).status).toBeNull();
+  });
+
+  it('is told apart from a health path that misses an answer, which the host still allows', async () => {
+    await start();
+    expect(await app()).not.toHaveProperty('silent');
+    answers = false;
+    expect(await app()).toMatchObject({ status: 'running', silent: true });
+    answers = true;
+    expect(await app()).not.toHaveProperty('silent');
+  });
+
+  it('is not asked when there is none', async () => {
+    await start();
+    expect(await app()).not.toHaveProperty('check');
+  });
+});
 
 describe('starting an app', () => {
   it('runs every container inside its limits, with no way to the host', async () => {

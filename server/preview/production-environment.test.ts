@@ -229,6 +229,7 @@ async function boot(id: string) {
   docker.archives = archives;
   const host = createProductionHost({
     ...{ docker, probe: async () => answers, tmpDir: dir },
+    ask: async () => ({ status: 503, error: null }),
     address: `10.0.153.${10 + Number(id.slice(2))}`,
   });
   machines.set(id, { docker, host, hub: httpTransport(hubUrl, token) });
@@ -300,6 +301,22 @@ const state = () => {
 };
 const slot = (name = 'live') => getProductionSlot({ projectId: project.id, slot: name });
 const onlyMachine = () => machines.get(group.ids[0]!)!;
+
+it('asks a version for the address it was started with, and keeps the answer', async () => {
+  const checkUrl = 'https://shop.example.com/ready';
+  const id = await goLive({ checkUrl });
+  expect(getInstance(id)).toMatchObject({ checkUrl, checkStatus: 503 });
+});
+
+it('stays live while its health path misses answers for a while, and says so', async () => {
+  const id = await goLive();
+  answers = false;
+  await hostsWork();
+  expect(getInstance(id)).toMatchObject({ state: 'live', silent: 1 });
+  answers = true;
+  await hostsWork();
+  expect(getInstance(id)).toMatchObject({ state: 'live', silent: 0 });
+});
 
 describe('the address the edge gets', () => {
   const edgeOf = (id: string) => {
@@ -1110,6 +1127,8 @@ describe('the database of the app', () => {
     );
     expect(raw).toContain('cannot reach');
     expect(raw).not.toContain(new URL(url()).password);
+    // The app is not down, so nobody is told that it is.
+    expect(notices).toEqual([]);
     // It cannot be made the current one.
     expect(makeProductionInstanceCurrent(next)).toBe(false);
     expect(getInstance(old)).toMatchObject({ state: 'live' });

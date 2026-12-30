@@ -96,7 +96,7 @@ No address of the visitor, no other header and no cookie is written. Addresses a
 
 ## For code that builds on it
 
-- `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back.
+- `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back, and wait for `edgeReportedSince` when the move before was not confirmed. [Deploys](production-deploy.md) do all of that.
 - `setDomainRecords(domainId, source, records)` in `production-domains-store.ts` shows more DNS records on a domain and looks them up with its own.
 - `publicUrlOf(projectId)` and `readProductionDomain` in `production-domains.ts` say where an app is reached.
 - With [email](production-mail.md) turned on, `/_mail/unsubscribe/*` on every address of an app goes to the mail relay instead of the app.

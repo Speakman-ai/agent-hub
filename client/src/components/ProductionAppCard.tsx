@@ -15,6 +15,7 @@ import {
   type ProductionTone,
 } from '@shared/utils/productionEnvironment';
 import { api } from '../utils/api';
+import ProductionDeployList from './ProductionDeployList';
 
 const TONE_CLASS: Record<ProductionTone, string> = {
   ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
@@ -236,6 +237,11 @@ export default function ProductionAppCard({
           {logs}
         </pre>
       )}
+      <ProductionDeployList
+        projectId={projectId}
+        canManage={canManage}
+        canDeploy={env?.state === 'live'}
+      />
     </section>
   );
 }

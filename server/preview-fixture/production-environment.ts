@@ -28,7 +28,7 @@ import {
 } from '../preview/production-environment-store.js';
 
 const MINUTE = 60_000;
-const COMMIT = '4f1c2a9be0d35f7788aa1122334455667788990a';
+export const COMMIT = '4f1c2a9be0d35f7788aa1122334455667788990a';
 const HOST = 'i-0123456789abcdef0';
 
 export const PRODUCTION_SEEDS: Record<string, (now: number) => ProductionInstancePatch> = {
@@ -38,6 +38,14 @@ export const PRODUCTION_SEEDS: Record<string, (now: number) => ProductionInstanc
     liveSince: now - 90 * MINUTE,
     hostInstanceId: HOST,
     address: '172.30.0.2',
+    port: 3000,
+  }),
+  // Its next version waits for approval (`production-deploys.ts`).
+  'self-running-deploy-waits': (now) => ({
+    state: 'live',
+    liveSince: now - 175 * MINUTE,
+    hostInstanceId: HOST,
+    address: '172.30.0.3',
     port: 3000,
   }),
   'self-running-active': () => ({ state: 'building' }),

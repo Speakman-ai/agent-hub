@@ -25,6 +25,7 @@ import {
 } from '../../../shared/utils/productionEnvironment';
 import { colors } from '../theme/colors';
 import { api } from '../utils/api';
+import ProductionDeployList from './ProductionDeployList';
 
 const TONE_COLOR: Record<ProductionTone, string> = {
   ok: colors.emerald400,
@@ -189,6 +190,12 @@ export default function ProductionAppCard({
         </View>
       ) : null}
       {logs !== null ? <Text style={styles.logs}>{logs}</Text> : null}
+      <ProductionDeployList
+        projectId={projectId}
+        canManage={canManage}
+        canDeploy={env?.state === 'live'}
+        navigation={navigation}
+      />
     </View>
   );
 }

@@ -173,6 +173,7 @@ export function environmentToDocument(env: DeployEnvironmentConfig): Record<stri
       ...(env.origin && { origin: env.origin }),
       ...(env.readiness && { readiness: env.readiness }),
       ...(env.health && { health: healthToDocument(env.health) }),
+      ...(env.migrate && { migrate: migrateToDocument(env.migrate) }),
     };
   }
   const out: Record<string, unknown> = {
@@ -183,7 +184,6 @@ export function environmentToDocument(env: DeployEnvironmentConfig): Record<stri
   if (env.origin) out.origin = env.origin;
   if (env.readiness) out.readiness = env.readiness;
   if (env.health) out.health = healthToDocument(env.health);
-  if (env.migrate) out.migrate = migrateToDocument(env.migrate);
   out.steps = env.steps.map((step) => {
     if (!step.githubWorkflow) return { name: step.name, run: step.run };
     const gw = step.githubWorkflow;

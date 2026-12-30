@@ -173,6 +173,7 @@ function parseProductionReport(
       if (!isText(a?.instanceId) || !isText(a.status)) return [];
       const edge = a.edge as { host?: unknown; port?: unknown } | null | undefined;
       const to = a.address as { host?: unknown; port?: unknown } | null | undefined;
+      const check = a.check as { status?: unknown; error?: unknown } | null | undefined;
       const address =
         to && isText(to.host) && /^[0-9.]{7,15}$/.test(to.host) && Number.isInteger(to.port)
           ? { host: to.host, port: to.port as number }
@@ -188,6 +189,15 @@ function parseProductionReport(
               ? { host: edge!.host as string, port: edge!.port as number }
               : null,
           restarts: Number.isInteger(a.restarts) ? (a.restarts as number) : 0,
+          ...(a.silent === true ? { silent: true as const } : {}),
+          ...(check
+            ? {
+                check: {
+                  status: Number.isInteger(check.status) ? (check.status as number) : null,
+                  error: isText(check.error) ? check.error : null,
+                },
+              }
+            : {}),
           ...(isText(a.logs) ? { logs: a.logs } : {}),
         },
       ];

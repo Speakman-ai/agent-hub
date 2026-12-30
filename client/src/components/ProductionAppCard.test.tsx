@@ -10,6 +10,7 @@ vi.mock('../utils/api', () => ({
     getProductionAppLogs: vi.fn(),
     startProductionApp: vi.fn(),
     stopProductionApp: vi.fn(),
+    listDeployments: vi.fn(),
   },
 }));
 const mocked = vi.mocked(api);
@@ -35,7 +36,10 @@ const answer = (e: ProductionEnvironmentWire | null, canRestart = false) => ({
 const show = (canManage = true) =>
   render(<ProductionAppCard projectId="shop" canManage={canManage} />);
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocked.listDeployments.mockResolvedValue({ deployments: [] });
+});
 
 describe('ProductionAppCard', () => {
   it('starts the first version', async () => {

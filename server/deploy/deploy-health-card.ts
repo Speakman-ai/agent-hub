@@ -8,10 +8,12 @@
  */
 import { randomUUID } from 'crypto';
 import { secondsText } from '../../shared/utils/deployHealth.js';
+import { switchedBackSchemaNote } from '../../shared/utils/productionDeploy.js';
 import { getDb, getStmts } from '../db.js';
 import { isColumnDone } from '../kanban-blockers.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { serializeSourceMeta } from '../source-provenance.js';
+import { getRelease } from '../preview/production-release-store.js';
 import type { BroadcastFn, DeploymentRow, KanbanCardRow, KanbanColumnRow } from '../types.js';
 import { patchHealthCheck, storedPolls, type DeploymentHealthRow } from './deploy-health-store.js';
 import { getDeployment, resolveDeploymentReleaseCandidates } from './deployment-store.js';
@@ -55,8 +57,9 @@ function whatHappens(row: DeploymentHealthRow): string {
   if (row.is_rollback) {
     return 'This deployment was itself a rollback, so it is not rolled back again. Automatic work is paused.';
   }
+  const schema = switchedBackSchemaNote(getRelease(row.deployment_id)?.migration ?? 'none');
   return row.from_ref
-    ? `Agent Hub goes back to \`${shortRef(row.from_ref)}\`, the last verified release. The result follows in a comment.`
+    ? `Agent Hub goes back to \`${shortRef(row.from_ref)}\`, the last verified release. The result follows in a comment.${schema ? `\n\n${schema} Its next migration has to work from there.` : ''}`
     : 'No release in this environment was verified before, so there is nothing to go back to. Automatic work is paused.';
 }
 

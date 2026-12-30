@@ -43,6 +43,11 @@
  *     on where it stopped. `rollback_deployment_id` holds the one rollback a
  *     failed deployment may get: it is written once, and never on a rollback.
  *
+ *   - Production apps on the Hub's own hosts: `production_releases` says which
+ *     instance (`production_instances` in orgs.db) a deployment put up, and how far
+ *     the traffic got. `production_deploy_queue` keeps, per project, the newest commit
+ *     that has to wait for the deploy before it (`preview/production-deploy.ts`).
+ *
  * `status` carries a CHECK (well-defined state machine — same convention as
  * `workflow_runs` / `delegations`). `trigger` deliberately has NO CHECK so new
  * trigger sources can be added without a CHECK-rewrite migration (same reasoning
@@ -221,6 +226,46 @@ export const DEPLOYMENT_SCHEMA = `
     BEGIN
       SELECT RAISE(ABORT, 'a failed deployment gets one automatic rollback');
     END;
+
+  CREATE TABLE IF NOT EXISTS production_releases (
+    deployment_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('deploy', 'switch_back', 'started')),
+    -- The version visitors get. Written before it is started, so a restart in
+    -- between starts no second one.
+    instance_id TEXT,
+    -- What they had until then. Written before the traffic is moved.
+    previous_instance_id TEXT,
+    from_ref TEXT,
+    commits INTEGER,
+    migration TEXT NOT NULL DEFAULT 'none'
+      CHECK(migration IN ('none', 'done', 'failed', 'unknown')),
+    -- host: the production host asks the app. url: the environment's health block.
+    watched_by TEXT NOT NULL CHECK(watched_by IN ('host', 'url')),
+    -- Epoch ms. began_at: it may start. switch_started_at: the edge was asked to move
+    -- the traffic. switched_at: it did. undo_started_at, undone_at: the same for moving
+    -- it back when the deploy was given up in between.
+    began_at INTEGER,
+    switch_started_at INTEGER,
+    switched_at INTEGER,
+    undo_started_at INTEGER,
+    undone_at INTEGER,
+    -- Neither version has to be kept or taken down for it any more.
+    finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0, 1)),
+    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_production_releases_open
+    ON production_releases(project_id) WHERE finished = 0;
+  CREATE INDEX IF NOT EXISTS idx_production_releases_instance
+    ON production_releases(instance_id);
+
+  CREATE TABLE IF NOT EXISTS production_deploy_queue (
+    project_id TEXT PRIMARY KEY,
+    commit_sha TEXT NOT NULL,
+    meta TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    requested_at INTEGER NOT NULL
+  );
 
   CREATE TABLE IF NOT EXISTS release_notification_outbox (
     id TEXT PRIMARY KEY,

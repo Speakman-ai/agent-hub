@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseDeployConfig } from './deploy-config.js';
 import { migrateToDocument, parseMigrateConfig } from './deploy-migrate.js';
+import { environmentToDocument } from './deploy-settings-store.js';
 
 const parse = (raw: unknown, hosting: unknown = 'hub') =>
   parseMigrateConfig(raw, hosting, 'production');
@@ -15,6 +16,20 @@ describe('migrate', () => {
     expect(parse(migrateToDocument(full))).toEqual(full);
     expect(parse(undefined)).toBeNull();
     expect(parse(null, undefined)).toBeNull();
+  });
+
+  it('stays when the environment is opened and saved in the settings', () => {
+    const env = parseDeployConfig(`
+version: 1
+environments:
+  production:
+    hosting: hub
+    migrate: { run: npm run migrate }
+`).environments.get('production')!;
+    expect(environmentToDocument(env)).toEqual({
+      ...{ approval: false, hosting: 'hub' },
+      migrate: { run: 'npm run migrate', timeout_minutes: 10 },
+    });
   });
 
   it.each([

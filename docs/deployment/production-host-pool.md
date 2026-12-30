@@ -48,6 +48,8 @@ Visitors come through the [production edge](production-edge.md), a machine of it
 
 A size is reserved in full, so a machine is never overbooked. The default machine (`c7i.xlarge`, 160 GiB disk of which 60 GiB is kept for images) offers 3.5 CPU, 6.5 GiB and 100 GiB: six small apps, limited by memory.
 
+A deploy needs the size of its app a second time until the new version is verified ([deploys](production-deploy.md)), so leave that much free.
+
 An app goes to the fullest machine with room. When none has room the Hub starts one, up to `productionPoolMaxHosts` and never above Terraform's `production_pool_max_hosts`. At the limit the app is refused with `production_pool_full`, and the Hub's Owners get one notification until there has been room again. A machine that has held no app for 15 minutes is ended. One that has an app never is. A machine whose agent has been silent for five minutes gets no new apps until it is heard again, and the Owners are told if apps are on it. When a machine is lost, Auto Scaling replaces it; its apps move to another machine with room or wait for the new one. Each machine reports what it offers, so one that comes back smaller keeps only the apps that fit. The others get another machine, or wait for room while the Owners are told.
 
 All machines are in one availability zone, so an outage of that zone takes the apps down.

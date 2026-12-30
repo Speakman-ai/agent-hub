@@ -16,6 +16,8 @@ import {
   type HealthProgress,
 } from './deploy-health.js';
 import type { ReleaseRangeLinks } from './release-range.js';
+import { productionReleaseWire } from '../preview/production-release-store.js';
+import type { ProductionReleaseWire } from '../../shared/utils/productionDeploy.js';
 
 export const DEPLOYMENT_HEALTH_EVENT = 'deployment_health_update';
 
@@ -108,6 +110,8 @@ export function startHealthCheck(input: {
   rangeLinks: ReleaseRangeLinks | null;
   deployLog: string;
   now: number;
+  /** It was seen healthy before the check starts. */
+  wasHealthy?: boolean;
 }): void {
   const { deployment, health, from } = input;
   getDb()
@@ -124,7 +128,10 @@ export function startHealthCheck(input: {
       id: deployment.id,
       projectId: deployment.project_id,
       environment: deployment.environment,
-      progress: JSON.stringify(startHealthProgress(input.now)),
+      progress: JSON.stringify({
+        ...startHealthProgress(input.now),
+        ...(input.wasHealthy && { everHealthy: true, lastOk: true }),
+      }),
       isRollback: ['rollback', AUTO_ROLLBACK_TRIGGER].includes(deployment.trigger) ? 1 : 0,
       fromId: from?.id ?? null,
       fromRef: from?.ref ?? null,
@@ -223,12 +230,16 @@ export function deploymentHealth(deploymentId: string): DeploymentHealthWire | n
   };
 }
 
-/** The deployment with its check, as the API and the live updates send it. */
+/**
+ * The deployment as the API and the live updates send it: with its check, and with its
+ * release when it is one of a production app.
+ */
 export function withDeploymentHealth<T extends DeploymentRow>(
   deployment: T,
-): T & { health?: DeploymentHealthWire } {
+): T & { health?: DeploymentHealthWire; release?: ProductionReleaseWire } {
   const health = deploymentHealth(deployment.id);
-  return health ? { ...deployment, health } : deployment;
+  const release = productionReleaseWire(deployment.id);
+  return { ...deployment, ...(health && { health }), ...(release && { release }) };
 }
 
 /**

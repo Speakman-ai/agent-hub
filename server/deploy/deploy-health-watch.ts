@@ -2,7 +2,7 @@
  * Watches deployments whose environment has a `health` block, and undoes one
  * that does not stay healthy.
  *
- * Each tick takes every open check one step (`checkHealth`). Healthy for the
+ * Each tick takes every open check one step (`advanceHealth`). Healthy for the
  * whole window marks the deployment verified. Otherwise a card is filed, the
  * project's owner is told, and the last verified release is deployed again as
  * `auto_rollback`. When there is none, when the failed deployment was a rollback
@@ -13,6 +13,9 @@
  *
  * It covers every organization, not just the active one: each check runs inside
  * `runInOrg`, so it stays in its organization's database over all its awaits.
+ *
+ * A production app on the Hub's own hosts is watched by its host as well, and going back
+ * to the last release only moves the traffic (`preview/production-deploy.ts`).
  *
  * This finishes work a deploy started, so a paused project is checked and
  * rolled back all the same. With the self-running option absent nothing is ever
@@ -42,7 +45,12 @@ import {
   type DeploymentHealthRow,
   type HealthCheckPatch,
 } from './deploy-health-store.js';
-import { checkHealth, type HealthPoll, type HealthProgress } from './deploy-health.js';
+import {
+  advanceHealth,
+  pollHealth,
+  type HealthPoll,
+  type HealthProgress,
+} from './deploy-health.js';
 import {
   cancelDeployment,
   EnvironmentBusyError,
@@ -52,6 +60,13 @@ import {
 } from './deploy-orchestrator.js';
 import { loadEffectiveDeployConfig } from './deploy-settings-store.js';
 import { getDeployment, getDeploymentEnvironment } from './deployment-store.js';
+import {
+  hostedEnvironment,
+  productionWatch,
+  WATCH_WINDOW_SECONDS,
+} from '../preview/production-release.js';
+import { getRelease } from '../preview/production-release-store.js';
+import { switchedBackSchemaNote } from '../../shared/utils/productionDeploy.js';
 
 /** Tries to start a rollback before it counts as failed. */
 const MAX_ROLLBACK_ATTEMPTS = 3;
@@ -104,24 +119,51 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     return id ? getDeployment(id) : null;
   }
 
-  async function watch(row: DeploymentHealthRow): Promise<void> {
-    if (!checksDeployHealth(deps.findProject(row.project_id)) || replaced(row)) return stop(row);
+  /**
+   * How a check stands by what is known here, without asking the app: over, not now, or
+   * going on. `answer` is what the production host of a hosted app has to say, which
+   * counts before anything its address answers; `down` when that settles it.
+   */
+  function look(
+    row: DeploymentHealthRow,
+  ): 'over' | 'not_now' | { answer: HealthPoll | null; down: boolean } {
+    if (!checksDeployHealth(deps.findProject(row.project_id)) || replaced(row)) return 'over';
     // The app may be down while the next one is put in place.
     const other = holder(row);
-    if (other && other.status !== 'awaiting_approval') return;
+    if (other && other.status !== 'awaiting_approval') return 'not_now';
+    const hosted = productionWatch(row.deployment_id, now());
+    if (!hosted) return { answer: null, down: false };
+    if (hosted.kind === 'ended') return 'over';
+    if (hosted.kind === 'unseen') return 'not_now';
+    return { answer: hosted.answer, down: hosted.kind === 'down' };
+  }
 
-    const { progress, outcome, poll } = await checkHealth(
-      row.url,
+  async function watch(row: DeploymentHealthRow): Promise<void> {
+    let seen = look(row);
+    if (seen === 'over') return stop(row);
+    if (seen === 'not_now') return;
+    let polled = seen.answer;
+    if (!polled) {
+      polled = await (deps.poll ?? pollHealth)(row.url);
+      // Hosts report, and people act, while the address is asked. The result counts only
+      // for what is so now.
+      if (getHealthCheck(row.deployment_id)?.state !== 'checking') return;
+      seen = look(row);
+      if (seen === 'over') return stop(row);
+      if (seen === 'not_now') return;
+    }
+    const poll = seen.answer ?? polled;
+    const { progress, outcome: counted } = advanceHealth(
+      JSON.parse(row.progress) as HealthProgress,
+      poll.status === row.expected_status,
       {
         status: row.expected_status,
         startTimeoutSeconds: row.start_timeout_seconds,
         windowSeconds: row.window_seconds,
       },
-      JSON.parse(row.progress) as HealthProgress,
-      { now, ...(deps.poll && { poll: deps.poll }) },
+      now(),
     );
-    if (getHealthCheck(row.deployment_id)?.state !== 'checking') return;
-    if (replaced(row)) return stop(row);
+    const outcome = seen.down ? 'unhealthy' : counted;
     getDb().transaction(() => {
       recordPoll(row, poll, progress);
       if (outcome === 'healthy') {
@@ -149,8 +191,10 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
         change(row, { rollback_result: 'stopped' });
         return false;
       }
-      // It would use the sign-ins of this person. A takeover lets it go on.
-      if (heldForNewOwner(current, automaticWorkOwner(current))) return false;
+      // It would use the sign-ins of this person. A takeover lets it go on. Moving the
+      // traffic of a hosted app uses nobody's.
+      const usesSignIns = !getRelease(row.deployment_id);
+      if (usesSignIns && heldForNewOwner(current, automaticWorkOwner(current))) return false;
       const other = holder(row);
       return !other || other.status === 'awaiting_approval';
     };
@@ -159,14 +203,21 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     let worktreePath: string | null = null;
     try {
       if (!source) throw new Error('the last verified deployment is no longer stored');
-      const checkout = await deps.prepareCheckout({ project, ref: source.ref });
-      worktreePath = checkout.worktreePath;
-      const yaml = path.join(worktreePath, '.agent-hub', 'deploy.yaml');
-      const config = await loadEffectiveDeployConfig(project, () => loadRepoConfig(yaml));
-      const environment = resolveDeployEnvironment(config, row.environment);
-      if (!mayStart()) {
-        await rm(worktreePath, { recursive: true, force: true });
-        return;
+      let ref = source.ref;
+      let config: DeployConfig = { version: 1, environments: new Map(), preview: null };
+      let environment = hostedEnvironment();
+      // The version before still runs on its host, so there is nothing to check out.
+      if (!getRelease(row.deployment_id)) {
+        const checkout = await deps.prepareCheckout({ project, ref });
+        ref = checkout.resolvedRef;
+        worktreePath = checkout.worktreePath;
+        const yaml = path.join(worktreePath, '.agent-hub', 'deploy.yaml');
+        config = await loadEffectiveDeployConfig(project, () => loadRepoConfig(yaml));
+        environment = resolveDeployEnvironment(config, row.environment);
+        if (!mayStart()) {
+          await rm(worktreePath, { recursive: true, force: true });
+          return;
+        }
       }
       const verified = getHealthCheck(source.id)!;
       const waiting = holder(row);
@@ -183,8 +234,8 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
         {
           projectId: project.id,
           environment: row.environment,
-          ref: checkout.resolvedRef,
-          worktreePath,
+          ref,
+          worktreePath: worktreePath ?? '',
           config: {
             ...config,
             environments: new Map(config.environments).set(row.environment, {
@@ -194,7 +245,11 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
                 url: verified.url,
                 status: verified.expected_status,
                 startTimeoutSeconds: verified.start_timeout_seconds,
-                windowSeconds: verified.window_seconds,
+                // Of an app a person started, that is how long it had been up by then.
+                windowSeconds:
+                  getRelease(source.id)?.kind === 'started'
+                    ? WATCH_WINDOW_SECONDS
+                    : verified.window_seconds,
               },
             }),
           },
@@ -202,7 +257,7 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
           sourceDeploymentId: source.id,
           triggeredBy: automaticWorkOwner(project),
           deferRun: true,
-          cleanupWorktreeOnTerminal: true,
+          cleanupWorktreeOnTerminal: worktreePath !== null,
         },
         deps.orchestrator,
       );
@@ -280,6 +335,8 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     }
     const failed = shortRef(getDeployment(deploymentId)!.ref);
     const back = row.from_ref ? shortRef(row.from_ref) : null;
+    const schema = switchedBackSchemaNote(getRelease(deploymentId)?.migration ?? 'none');
+    const schemaNote = schema && back ? ` ${schema}` : '';
 
     if (!row.card_id) {
       await attempt('filing the card', () => {
@@ -312,7 +369,7 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
         const plan = row.is_rollback
           ? 'It was a rollback itself, so it is not rolled back again. Automatic work is paused.'
           : back
-            ? `Agent Hub goes back to ${back}, the last verified release.`
+            ? `Agent Hub goes back to ${back}, the last verified release.${schemaNote}`
             : 'No release was verified before it, so there is nothing to go back to. Automatic work is paused.';
         const told = await tell(
           row,
@@ -331,7 +388,7 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
         const why = row.rollback_error ? ` (${row.rollback_error})` : '';
         const report = {
           none: null,
-          verified: `The rollback to ${back} is live and verified.`,
+          verified: `The rollback to ${back} is live and verified.${schemaNote}`,
           failed: `The rollback to ${back} failed too${why}. ${row.environment} needs a person. Automatic work is paused.`,
           stopped: `The rollback to ${back} was not finished or not verified: another deployment replaced it.`,
         }[result];
