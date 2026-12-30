@@ -4,8 +4,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
+import { autonomy } from '../test/autonomy.js';
 import {
   parseDeployConfig,
+  requireHealthAllowed,
   resolveDeployEnvironment,
   DeployConfigError,
   DEPLOY_DEFAULT_RUNS_ON,
@@ -363,5 +365,30 @@ describe('resolveDeployEnvironment', () => {
       expect(err).toBeInstanceOf(DeployConfigError);
       expect((err as DeployConfigError).reason).toBe('unknown_environment');
     }
+  });
+});
+
+describe('an environment hosted by Agent Hub', () => {
+  const yaml = (body: string) => `version: 1\nenvironments:\n  production:\n${body}`;
+  const HOSTED = yaml('    hosting: hub\n');
+
+  it('has no steps', () => {
+    const env = parseDeployConfig(HOSTED).environments.get('production')!;
+    expect(env).toMatchObject({ hosting: 'hub', steps: [], approval: false });
+  });
+
+  it('refuses what only a deploy by steps has, and other hosts', () => {
+    for (const extra of ['steps: [{ run: x }]', 'runs-on: host', 'timeout_minutes: 5']) {
+      expect(() => parseDeployConfig(yaml(`    hosting: hub\n    ${extra}\n`))).toThrow(
+        /cannot be used with "hosting: hub"/,
+      );
+    }
+    expect(() => parseDeployConfig(yaml('    hosting: vercel\n'))).toThrow(/must be "hub"/);
+  });
+
+  it('is only for projects created with the self-running option', () => {
+    const config = parseDeployConfig(HOSTED);
+    expect(requireHealthAllowed({ autonomy: autonomy({ enabled: false }) }, config)).toBe(config);
+    expect(() => requireHealthAllowed({}, config)).toThrow(/"hosting" is only available/);
   });
 });

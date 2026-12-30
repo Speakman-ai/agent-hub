@@ -31,6 +31,7 @@ import {
 } from './worktree-bundle.js';
 import { isMacosRunsOn, runnerClassForRunsOn } from './runner-images.js';
 import { resolveFleetNativePlatforms } from './runner-fleet-constants.js';
+import type { ProductionBuildSpec, ProductionStartSpec } from './production-job-wire.js';
 import type { RunnerEnvironmentSpec } from './runner-environment.js';
 
 // How long a dispatched job waits for an agent to claim it before it's marked
@@ -91,10 +92,13 @@ export interface RunnerJobWireSpec {
   /**
    * `environment` marks a long-lived PR environment job: the agent boots
    * {@link RunnerJobWireSpec.environment} itself instead of waiting for step
-   * directives. Omitted for Finalize and deploy jobs.
+   * directives. The two production kinds are described in production-job-wire.ts.
+   * Omitted for Finalize and deploy jobs.
    */
-  kind?: 'environment';
+  kind?: 'environment' | 'production_build' | 'production_app';
   environment?: RunnerEnvironmentSpec;
+  productionBuild?: ProductionBuildSpec;
+  productionStart?: ProductionStartSpec;
   /** Commit the worktree bundle must be checked out at (environment jobs). */
   headSha?: string;
 }

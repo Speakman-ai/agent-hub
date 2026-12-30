@@ -1,0 +1,87 @@
+/**
+ * A production app in every state, on projects that exist for other cases. The rows
+ * are written directly: a preview is a second Hub, which has no production hosts and
+ * runs no supervisor, so they stay as they are. Stop works on them; Start answers
+ * that the hosts belong to the live Hub.
+ */
+import { getActiveOrgId } from '../orgs.js';
+import { planProductionApp } from '../preview/production-app-plan.js';
+import {
+  getCurrentInstanceId,
+  insertInstance,
+  patchInstance,
+  savePlan,
+  saveSkippedSteps,
+  setCurrentInstanceId,
+  type ProductionInstancePatch,
+} from '../preview/production-environment-store.js';
+
+const MINUTE = 60_000;
+const COMMIT = '4f1c2a9be0d35f7788aa1122334455667788990a';
+const HOST = 'i-0123456789abcdef0';
+
+export const PRODUCTION_SEEDS: Record<string, (now: number) => ProductionInstancePatch> = {
+  // Its project is paused, which does not touch the live app.
+  'self-running-paused': (now) => ({
+    state: 'live',
+    liveSince: now - 90 * MINUTE,
+    hostInstanceId: HOST,
+    address: '172.30.0.2',
+    port: 3000,
+  }),
+  'self-running-active': () => ({ state: 'building' }),
+  'self-running-supervised': () => ({
+    state: 'starting',
+    detail: 'Waiting for a production host to start.',
+  }),
+  'self-running-settings': () => ({
+    state: 'unhealthy',
+    reason: 'keeps_crashing',
+    detail: 'Service "web" ended with exit code 1 and kept ending after 5 restarts.',
+    hostInstanceId: HOST,
+    restarts: 5,
+    logs: '==> web\n2026-12-30T10:00:00Z starting\n2026-12-30T10:00:01Z Error: connect ECONNREFUSED db:5432\n',
+  }),
+  'self-running-off': (now) => ({
+    state: 'stopped',
+    archive: 'stored',
+    stopRequestedAt: now - MINUTE,
+    endedAt: now,
+  }),
+};
+
+export function seedProductionEnvironment(projectId: string, now = Date.now()): void {
+  const seed = PRODUCTION_SEEDS[projectId];
+  const orgId = getActiveOrgId();
+  if (!seed || getCurrentInstanceId(orgId, projectId)) return;
+  const id = `fixture-${projectId}`;
+  insertInstance({
+    id,
+    orgId,
+    projectId,
+    slot: 'live',
+    size: 'small',
+    commitSha: COMMIT,
+    imageId: id,
+    copyPlanOf: null,
+    startedBy: null,
+    now: now - 2 * 60 * MINUTE,
+  });
+  const image = (n: number, volumes: string[] = []) => ({
+    image: `agent-hub-app/${id}:${n}`,
+    volumes,
+    hasHealthcheck: false,
+  });
+  savePlan(
+    id,
+    planProductionApp(
+      { services: { web: {}, db: {} } },
+      { size: 'small', service: 'web', port: 3000, health: '/', healthTimeoutMs: 5 * MINUTE },
+      { web: image(0), db: image(1, ['/var/lib/postgresql/data']) },
+    ),
+    now,
+  );
+  saveSkippedSteps(id, ['Load example data']);
+  patchInstance(id, seed(now), now);
+  setCurrentInstanceId(orgId, projectId, id, now);
+}

@@ -111,8 +111,28 @@ export interface AppContainerOptions {
   imageVolumes: readonly string[];
   /** A file on the host with the app's variables, so none show in a process list. */
   envFile?: string;
+  /**
+   * Variables taken from the environment of the `docker` call, for values with a
+   * line break, which an env file cannot hold.
+   */
+  passEnv?: readonly string[];
   labels?: Record<string, string>;
+  /** The name the app's other containers call this one by. */
+  alias?: string;
+  entrypoint?: string;
   command?: readonly string[];
+  user?: string;
+  workdir?: string;
+  health?: AppHealthcheck;
+}
+
+export interface AppHealthcheck {
+  /** Run by a shell inside the container. */
+  command: string;
+  interval?: string;
+  timeout?: string;
+  startPeriod?: string;
+  retries?: number;
 }
 
 export function buildAppContainerArgv(opts: AppContainerOptions): string[] {
@@ -135,9 +155,42 @@ export function buildAppContainerArgv(opts: AppContainerOptions): string[] {
     ...productionAppLimitArgs(limits),
     ...opts.imageVolumes.flatMap((path) => ['--tmpfs', tmpfsPath(path)]),
     ...(opts.envFile ? ['--env-file', opts.envFile] : []),
+    ...(opts.passEnv ?? []).flatMap((name) => ['--env', envName(name)]),
+    ...(opts.alias
+      ? ['--network-alias', flagValue('alias', opts.alias, /^[A-Za-z0-9][\w.-]*$/)]
+      : []),
+    ...(opts.entrypoint ? ['--entrypoint', opts.entrypoint] : []),
+    ...(opts.user ? ['--user', flagValue('user', opts.user, /^[\w][\w.-]*(:[\w][\w.-]*)?$/)] : []),
+    ...(opts.workdir ? ['--workdir', flagValue('workdir', opts.workdir, /^\/[^\n]*$/)] : []),
+    ...healthArgs(opts.health),
     ...labelArgs(opts.labels),
     opts.image,
     ...(opts.command ?? []),
+  ];
+}
+
+function flagValue(what: string, value: string, shape: RegExp): string {
+  if (!shape.test(value)) throw new Error(`Not a usable ${what}: ${JSON.stringify(value)}`);
+  return value;
+}
+
+/** With `NAME=value` the value would show in a process list. */
+const envName = (name: string): string => flagValue('variable name', name, /^[A-Za-z_]\w*$/);
+
+const DURATION = /^(\d+(\.\d+)?(ns|us|ms|s|m|h))+$/;
+
+function healthArgs(health: AppHealthcheck | undefined): string[] {
+  if (!health) return [];
+  const { command, interval, timeout, startPeriod, retries } = health;
+  const time = (flag: string, value: string | undefined): string[] =>
+    value ? [flag, flagValue('duration', value, DURATION)] : [];
+  return [
+    '--health-cmd',
+    command,
+    ...time('--health-interval', interval),
+    ...time('--health-timeout', timeout),
+    ...time('--health-start-period', startPeriod),
+    ...(retries ? ['--health-retries', String(Math.floor(retries))] : []),
   ];
 }
 

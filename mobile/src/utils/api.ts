@@ -6,6 +6,7 @@ import {
   type ReviewedCaseList,
 } from '@shared/utils/acceptanceCaseReview';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
+import type { ProductionEnvironmentResponse } from '../../../shared/utils/productionEnvironment';
 import type {
   RunningEnvironmentKind,
   RunningEnvironmentsWire,
@@ -547,6 +548,20 @@ export const api = {
     }),
   getProjectAutonomy: (projectId: string) =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy`),
+  getProductionApp: (projectId: string): Promise<ProductionEnvironmentResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production`),
+  getProductionAppLogs: (projectId: string): Promise<{ logs: string | null }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/logs`),
+  startProductionApp: (
+    projectId: string,
+    version: 'latest' | 'last',
+  ): Promise<ProductionEnvironmentResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/start`, {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    }),
+  stopProductionApp: (projectId: string): Promise<ProductionEnvironmentResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/stop`, { method: 'POST' }),
   getProjectAlwaysAsk: (projectId: string) =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/always-ask`),
   pauseProject: (projectId: string, reason?: string) =>

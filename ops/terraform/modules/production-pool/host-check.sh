@@ -6,6 +6,12 @@
 # Runs at every boot before the host accepts apps, and by hand:
 #   sudo agent-hub-pool-check
 # Exits 0 only when every line says ok. Leaves nothing behind.
+#
+# By hand, for an app the Hub runs on this host (needs a second app beside it):
+#   sudo agent-hub-pool-check app <instance id> [--use-up-memory]
+# checks its own containers instead: their settings, and what they reach from
+# inside. With the last option it also uses up the memory of each one, which can
+# restart it, and expects every other app to go on.
 set -uo pipefail
 # shellcheck source=/dev/null
 . /etc/agent-hub-pool/env
@@ -57,6 +63,64 @@ must_refuse() { # must_refuse <what> <curl args...>
     *) report FAILED "$what was not refused (curl exit $code)" ;;
   esac
 }
+
+INSTANCE_LABEL=agent-hub.app.instance
+
+check_app() { # check_app <instance id> [--use-up-memory]
+  local id="$1" c other others settings before after code
+  local mine
+  mine="$(docker ps -q --filter "label=$INSTANCE_LABEL=$id")"
+  [ -n "$mine" ] || { report FAILED "app $id runs on this host"; return; }
+  others="$(comm -13 <(sort <<<"$mine") <(docker ps -q --filter "label=$INSTANCE_LABEL" | sort))"
+  [ -n "$others" ] || report FAILED "a second app runs on this host to compare with"
+
+  for c in $mine; do
+    settings="$(docker inspect -f '{{.HostConfig.Privileged}}|{{len .HostConfig.Binds}}|{{len .HostConfig.Devices}}|{{len .HostConfig.PortBindings}}|{{.HostConfig.PidMode}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}' "$c")"
+    if [ "$settings" = 'false|0|0|0||["ALL"]|["no-new-privileges"]' ]; then
+      report ok "$c has no way to the host"
+    else
+      report FAILED "$c has no way to the host ($settings)"
+    fi
+    if [ "$(docker inspect -f '{{and (gt .HostConfig.Memory 0) (eq .HostConfig.Memory .HostConfig.MemorySwap) (gt .HostConfig.NanoCpus 0)}}' "$c")" = true ]; then
+      report ok "$c is limited in memory and CPU"
+    else
+      report FAILED "$c is limited in memory and CPU"
+    fi
+    # The app's image may have no curl, so another container joins its network.
+    from_app() {
+      docker run --rm --network "container:$c" --cap-drop ALL --entrypoint curl "$POOL_IMAGE" \
+        -sS -o /dev/null --max-time 4 "$@" 2>/dev/null
+    }
+    if from_app "$POOL_HUB_URL"; then report ok "$c reaches the internet"; else report FAILED "$c reaches the internet"; fi
+    must_refuse "$c: instance metadata" http://169.254.169.254/latest/meta-data/
+    must_refuse "$c: Hub loopback address" "http://127.0.0.1:$POOL_HUB_PORT"
+    must_refuse "$c: Hub private address" "http://$POOL_HUB_PRIVATE_IP:$POOL_HUB_PORT"
+    for other in $others; do
+      must_refuse "$c: another app ($other)" \
+        "http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$other"):$(
+          docker inspect -f "{{index .Config.Labels \"agent-hub.app.health\"}}" "$other" |
+            sed -n 's/.*"port":\([0-9]*\).*/\1/p' | grep . || echo 80
+        )"
+    done
+  done
+
+  [ "${2:-}" = --use-up-memory ] || return
+  state() { for other in $others; do docker inspect -f '{{.Id}} {{.State.Running}} {{.State.StartedAt}}' "$other"; done; }
+  before="$(state)"
+  for c in $mine; do
+    docker exec "$c" sh -c 'tail /dev/zero' >/dev/null 2>&1
+    code=$?
+    # 137: killed, by the memory limit.
+    if [ "$code" = 137 ]; then report ok "$c is stopped at its memory limit"; else report FAILED "$c is stopped at its memory limit (exit $code)"; fi
+  done
+  after="$(state)"
+  if [ "$before" = "$after" ]; then report ok "the other apps kept running"; else report FAILED "the other apps kept running"; fi
+}
+
+if [ "${1:-}" = app ]; then
+  check_app "${2:?instance id}" "${3:-}"
+  exit "$FAILED"
+fi
 
 docker network create "${NETWORK_ARGS[@]}" "$RUN-a" >/dev/null || report FAILED "create a network"
 docker network create "${NETWORK_ARGS[@]}" "$RUN-b" >/dev/null || report FAILED "create a network"

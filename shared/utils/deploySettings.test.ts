@@ -181,3 +181,8 @@ describe('preview form', () => {
     ]);
   });
 });
+
+it('keeps an environment hosted by Agent Hub, which has no steps', () => {
+  const doc = { production: { approval: false, hosting: 'hub', origin: 'https://shop.example' } };
+  expect(deployFormToDocument(deployDocumentToForm(doc))).toEqual({ document: doc, errors: [] });
+});

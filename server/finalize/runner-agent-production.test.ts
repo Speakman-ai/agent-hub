@@ -1,0 +1,379 @@
+/** The executor of a production host, with Docker as a fake that records every call. */
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { planProductionApp, type ProductionAppPlan } from '../preview/production-app-plan.js';
+import { FakeProductionDocker, flagValues } from '../test/fake-production-docker.js';
+import type { ProductionStartSpec } from './production-job-wire.js';
+import {
+  AppStartError,
+  HEALTH_GRACE_MS,
+  RESTART_DELAYS_MS,
+  STABLE_AFTER_MS,
+  createProductionHost,
+  reportProductionHost,
+  runProductionHostJob,
+  type ProductionHost,
+  type ProductionHostTransport,
+} from './runner-agent-production.js';
+import type { RunnerJobWireSpec } from './runner-backend-remote.js';
+
+const ID = '0f0e0d0c-0000-4000-8000-000000000001';
+const URL = 'https://bucket.example/archive';
+const never = new AbortController().signal;
+
+let clock: number;
+let docker: FakeProductionDocker;
+let host: ProductionHost;
+let answers: boolean;
+let probed: string[];
+let dir: string;
+
+const tag = (n: number) => `agent-hub-app/${ID}:${n}`;
+
+function plan(): ProductionAppPlan {
+  const built = (n: number, volumes: string[] = []) => ({
+    image: tag(n),
+    volumes,
+    hasHealthcheck: false,
+  });
+  return planProductionApp(
+    {
+      services: {
+        web: {
+          environment: { SECRET: 'hunter2hunter2', PEM: 'line1\nline2' },
+          depends_on: { migrate: { condition: 'service_completed_successfully' } },
+        },
+        migrate: { depends_on: { db: { condition: 'service_healthy' } } },
+        db: { healthcheck: { test: ['CMD', 'pg_isready'] } },
+      },
+    },
+    { size: 'small', service: 'web', port: 3000, health: '/healthz', healthTimeoutMs: 60_000 },
+    { web: built(0), migrate: built(1), db: built(2, ['/var/lib/data']) },
+  );
+}
+
+const spec = (): ProductionStartSpec => ({ instanceId: ID, plan: plan(), archiveUrl: URL });
+const start = (s = spec()) => host.start(s, never, () => {});
+const app = async () => (await host.check()).apps[0]!;
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), 'prod-host-'));
+  clock = 1_000_000;
+  answers = true;
+  probed = [];
+  docker = new FakeProductionDocker(() => clock);
+  docker.archives.set(URL, [tag(0), tag(1), tag(2)]);
+  docker.finishes.set('migrate', 0);
+  makeHost();
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function makeHost() {
+  host = createProductionHost({
+    docker,
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+    probe: async (url) => (probed.push(url), answers),
+    tmpDir: dir,
+  });
+}
+
+describe('starting an app', () => {
+  it('runs every container inside its limits, with no way to the host', async () => {
+    await start();
+    expect(docker.containers.map((c) => c.labels['agent-hub.app.service'])).toEqual([
+      'db',
+      'migrate',
+      'web',
+    ]);
+    let memory = 0;
+    let cpus = 0;
+    let disk = 0;
+    for (const { argv } of docker.containers) {
+      memory += Number(flagValues(argv, '--memory')[0]);
+      cpus += Number(flagValues(argv, '--cpus')[0]);
+      disk += parseInt(flagValues(argv, '--storage-opt')[0]!.slice('size='.length), 10);
+      expect(flagValues(argv, '--memory-swap')).toEqual(flagValues(argv, '--memory'));
+      expect(flagValues(argv, '--pids-limit')).toEqual(['512']);
+      expect(flagValues(argv, '--cap-drop')).toEqual(['ALL']);
+      expect(flagValues(argv, '--security-opt')).toEqual(['no-new-privileges']);
+      expect(flagValues(argv, '--network')).toEqual([`app-${ID}`]);
+    }
+    // The three together get what one small app has reserved.
+    expect(memory).toBeLessThanOrEqual(1024 * 1024 * 1024);
+    expect(cpus).toBeLessThanOrEqual(0.5);
+    expect(disk).toBeLessThanOrEqual(10);
+    expect(docker.networks.map((n) => n.argv.slice(0, 7))).toEqual([
+      [
+        'docker',
+        'network',
+        'create',
+        '--driver',
+        'bridge',
+        '--opt',
+        'com.docker.network.bridge.enable_icc=true',
+      ],
+    ]);
+    // In no call at all.
+    const forbidden = /^(--privileged|-v|--volume|--mount|--device|--publish|-p|-P|--pid|--ipc)$/;
+    const removing = (c: string[]) => c[1] === 'rm';
+    for (const call of docker.calls.filter((c) => !removing(c))) {
+      expect(call.filter((a) => forbidden.test(a))).toEqual([]);
+      expect(call.join(' ')).not.toContain('docker.sock');
+    }
+  });
+
+  it('gives variables through a private file that is gone afterwards', async () => {
+    let seen = '';
+    docker.onRun = (argv) => {
+      const file = flagValues(argv, '--env-file')[0]!;
+      if (!readFileSync(file, 'utf8').includes('SECRET')) return;
+      seen = readFileSync(file, 'utf8');
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    };
+    await start();
+    expect(seen).toBe('SECRET=hunter2hunter2\n');
+    expect(readdirSync(dir)).toEqual([]);
+    const web = docker.service('web').argv;
+    expect(flagValues(web, '--env')).toEqual(['PEM']);
+    expect(docker.envs[docker.calls.indexOf(web)]).toEqual({ PEM: 'line1\nline2' });
+    expect(docker.calls.flat().join(' ')).not.toMatch(/hunter2|line1/);
+  });
+
+  it('downloads the images once', async () => {
+    await start();
+    await start();
+    expect(docker.loaded).toEqual([URL]);
+    expect(docker.containers).toHaveLength(3);
+    expect(docker.networks).toHaveLength(1);
+  });
+
+  it('refuses an image or an archive that is not this app', async () => {
+    const s = spec();
+    s.plan.services[0]!.image = 'agent-hub:latest';
+    await expect(start(s)).rejects.toThrow(/not an image the Hub built/);
+    docker.archives.set(URL, [tag(0), tag(1), tag(2), 'agent-hub:latest']);
+    await expect(start()).rejects.toThrow(/not this app's: agent-hub:latest/);
+    expect(docker.images.has('agent-hub:latest')).toBe(false);
+    expect(docker.containers).toEqual([]);
+  });
+
+  it('leaves nothing behind when a service another one waits for fails', async () => {
+    docker.finishes.set('migrate', 3);
+    const lines: string[] = [];
+    const failed = host.start(spec(), never, (l) => lines.push(l));
+    await expect(failed).rejects.toThrow(AppStartError);
+    await expect(failed).rejects.toThrow('Service "migrate" ended with exit code 3.');
+    expect(lines.join('\n')).toContain('==> migrate');
+    expect(docker.containers).toEqual([]);
+    expect(docker.networks).toEqual([]);
+  });
+
+  it('gives up on a dependency that never gets healthy', async () => {
+    docker.onRun = () =>
+      queueMicrotask(() => docker.containers.forEach((c) => (c.health = 'starting')));
+    await expect(start()).rejects.toThrow(/"db" was not healthy after 5 minutes/);
+  });
+});
+
+describe('keeping an app running', () => {
+  it('reports it running once its health path answers, with its address', async () => {
+    answers = false;
+    await start();
+    expect(await app()).toMatchObject({ status: 'starting', detail: null });
+    answers = true;
+    expect(await app()).toEqual({
+      instanceId: ID,
+      status: 'running',
+      detail: null,
+      address: { host: docker.service('web').ip, port: 3000 },
+      restarts: 0,
+    });
+    expect(probed.at(-1)).toBe(`http://${docker.service('web').ip}:3000/healthz`);
+  });
+
+  it('starts a killed container again', async () => {
+    await start();
+    await app();
+    docker.end(docker.service('web'), 137);
+    expect(await app()).toMatchObject({
+      status: 'starting',
+      detail: 'Service "web" ended with exit code 137. Restart 1 of 5.',
+    });
+    expect(docker.service('web').running).toBe(true);
+    expect(await app()).toMatchObject({ status: 'running', restarts: 1 });
+    // The one that had done its work is not started again.
+    expect(docker.service('migrate').running).toBe(false);
+  });
+
+  it('waits longer before each restart, and gives up with the logs', async () => {
+    await start();
+    docker.crashing.add('web');
+    docker.end(docker.service('web'));
+    const began = clock;
+    const startedAt: number[] = [];
+    let report = await app();
+    for (let i = 0; report.status !== 'crashed' && i < 200; i++) {
+      const n = docker.calls.filter((c) => c[1] === 'start').length;
+      if (n > startedAt.length) startedAt.push(clock - began);
+      clock += 1000;
+      report = await app();
+    }
+    const gaps = startedAt.map((t, i) => t - (startedAt[i - 1] ?? 0));
+    expect(gaps).toEqual(RESTART_DELAYS_MS);
+    expect(report).toMatchObject({
+      status: 'crashed',
+      detail: 'Service "web" ended with exit code 1 and kept ending after 5 restarts.',
+    });
+    expect(report.logs).toContain('==> web');
+    clock += 10 * STABLE_AFTER_MS;
+    await app();
+    expect(docker.calls.filter((c) => c[1] === 'start')).toHaveLength(RESTART_DELAYS_MS.length);
+  });
+
+  it('says when a container used up its memory', async () => {
+    await start();
+    docker.end(docker.service('web'), 137, true);
+    expect((await app()).detail).toMatch(/used more memory than it has/);
+  });
+
+  it('counts from the start again after a container ran for a while', async () => {
+    await start();
+    for (let i = 0; i < 8; i++) {
+      docker.end(docker.service('web'));
+      expect((await app()).status).toBe('starting');
+      clock += STABLE_AFTER_MS + 1;
+      expect((await app()).status).toBe('running');
+    }
+  });
+
+  it('is unhealthy when it stops answering, not at the first miss, and recovers', async () => {
+    await start();
+    await app();
+    answers = false;
+    expect((await app()).status).toBe('running');
+    clock += HEALTH_GRACE_MS;
+    const report = await app();
+    expect(report).toMatchObject({
+      status: 'unhealthy',
+      detail: 'web:3000/healthz does not answer.',
+    });
+    expect(report.logs).toBeDefined();
+    host.delivered([report]);
+    expect((await app()).logs).toBeUndefined();
+    answers = true;
+    expect((await app()).status).toBe('running');
+  });
+
+  it('finds its apps after the agent restarted, and starts them after a reboot', async () => {
+    await start();
+    makeHost();
+    expect((await app()).status).toBe('running');
+    for (const c of docker.containers) if (c.running) docker.end(c, 255);
+    makeHost();
+    await app();
+    expect((await app()).status).toBe('running');
+    expect(docker.loaded).toHaveLength(1);
+  });
+
+  it('does not call an app whose start was cut short complete', async () => {
+    await start();
+    docker.containers.pop();
+    expect(await host.check()).toEqual({ apps: [], partial: [ID] });
+  });
+});
+
+describe('images on the host', () => {
+  const removals = () => docker.calls.filter((c) => c[1] === 'image' && c[2] === 'rm');
+
+  it('do not stay after a start that failed, whether or not the app is deleted then', async () => {
+    docker.finishes.set('migrate', 3);
+    await expect(start()).rejects.toThrow(AppStartError);
+    expect(docker.images.size).toBe(3);
+    // Nothing of the app is left to name it to the Hub.
+    expect(await host.check()).toEqual({ apps: [], partial: [] });
+    expect([...docker.images]).toEqual([]);
+    await host.remove(ID);
+    await host.check();
+    expect(removals()).toHaveLength(1);
+  });
+
+  it('stay while an app has them, and never touch any other image', async () => {
+    docker.images.add('agent-hub:latest');
+    await start();
+    await app();
+    expect(docker.images.size).toBe(4);
+    await host.remove(ID);
+    await host.check();
+    expect([...docker.images]).toEqual(['agent-hub:latest']);
+  });
+
+  it('are left alone while an app is being started', async () => {
+    let checked: Promise<unknown> | undefined;
+    docker.onRun = () => (checked ??= host.check());
+    await start();
+    await checked;
+    expect(removals()).toEqual([]);
+    expect(docker.containers).toHaveLength(3);
+  });
+});
+
+it('removes what the Hub does not want on this host, with its images', async () => {
+  await start();
+  const postProductionReport = vi.fn().mockResolvedValue({ remove: [ID] });
+  await reportProductionHost(host, { postProductionReport });
+  expect(postProductionReport).toHaveBeenCalledWith({
+    apps: [expect.objectContaining({ instanceId: ID, status: 'running' })],
+    partial: [],
+  });
+  expect(docker.containers).toEqual([]);
+  expect(docker.networks).toEqual([]);
+  await host.check();
+  expect([...docker.images]).toEqual([]);
+});
+
+describe('jobs on a production host', () => {
+  const transport = () => ({
+    postLogs: vi.fn().mockResolvedValue(undefined),
+    heartbeat: vi.fn().mockResolvedValue({ gone: false }),
+    postProductionResult: vi.fn().mockResolvedValue(undefined),
+    postProductionReport: vi.fn(),
+  });
+  const run = (over: Partial<RunnerJobWireSpec>, t: ProductionHostTransport = transport()) =>
+    runProductionHostJob({
+      jobId: 'j',
+      spec: { env: {}, steps: [], ...over } as unknown as RunnerJobWireSpec,
+      host,
+      transport: t,
+    });
+
+  it('refuses everything but an app', async () => {
+    for (const kind of [undefined, 'environment', 'production_build'] as const) {
+      await expect(run({ kind, productionStart: spec() })).rejects.toThrow(/starts no CI job/);
+    }
+    await expect(run({ kind: 'production_app' })).rejects.toThrow(/starts no CI job/);
+    expect(docker.calls).toEqual([]);
+  });
+
+  it('reports a start, and whose fault it is when it did not work', async () => {
+    const t = transport();
+    await run({ kind: 'production_app', productionStart: spec() }, t);
+    expect(t.postProductionResult).toHaveBeenLastCalledWith('j', { status: 'started' });
+    docker.finishes.set('migrate', 1);
+    await run({ kind: 'production_app', productionStart: spec() }, t);
+    expect(t.postProductionResult).toHaveBeenLastCalledWith(
+      'j',
+      expect.objectContaining({ status: 'failed', appFault: true }),
+    );
+    docker.images.clear();
+    docker.archives.clear();
+    await run({ kind: 'production_app', productionStart: spec() }, t);
+    expect(t.postProductionResult).toHaveBeenLastCalledWith(
+      'j',
+      expect.objectContaining({ status: 'failed', appFault: false }),
+    );
+    expect(existsSync(dir)).toBe(true);
+  });
+});

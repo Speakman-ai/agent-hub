@@ -98,6 +98,11 @@ const DeployHealthSchema = registerComponent(
     }),
 );
 
+const HostingSchema = z.enum(['hub']).openapi({
+  description:
+    'Agent Hub builds and runs this environment on its own hosts (`/api/projects/{projectId}/production`), so it has no steps, runner or timeout. Only in projects created with the self-running option; refused with 400 in any other.',
+});
+
 const DeploySettingsEnvironmentSchema = registerComponent(
   'DeploySettingsEnvironment',
   z.object({
@@ -107,7 +112,10 @@ const DeploySettingsEnvironmentSchema = registerComponent(
     origin: z.string().nullable().optional(),
     readiness: z.string().nullable().optional(),
     health: DeployHealthSchema.nullable().optional(),
-    steps: z.array(DeploySettingsStepSchema),
+    hosting: HostingSchema.nullable().optional(),
+    steps: z.array(DeploySettingsStepSchema).optional().openapi({
+      description: 'At least one, or none at all with `hosting`.',
+    }),
   }),
 );
 
@@ -495,6 +503,7 @@ const DeployConfigEnvironmentSchema = registerComponent(
     origin: z.string().nullable(),
     readiness: z.string().nullable(),
     health: DeployHealthSchema.optional(),
+    hosting: HostingSchema.optional(),
     steps: z.array(DeployConfigStepSchema),
     currentRef: z.string().nullable(),
     currentDeploymentId: z.string().nullable(),
@@ -566,6 +575,7 @@ const ResolvedEnvironmentSchema = registerComponent(
     timeoutMinutes: z.number().int().nullable(),
     origin: z.string().nullable(),
     readiness: z.string().nullable(),
+    hosting: HostingSchema.optional(),
     steps: z.array(DeployConfigStepSchema),
     currentRef: z.string().nullable(),
     currentDeploymentId: z.string().nullable(),

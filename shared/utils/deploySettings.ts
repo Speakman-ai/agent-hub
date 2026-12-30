@@ -57,6 +57,8 @@ export interface DeployEnvironmentForm {
   origin: string;
   readiness: string;
   health: DeployHealthForm;
+  /** Agent Hub runs it on its own hosts, so it has no steps. */
+  hosting?: 'hub';
   steps: DeployStepForm[];
 }
 
@@ -65,6 +67,10 @@ export const DEPLOY_DEFAULT_TIMEOUT_MINUTES = 60;
 export const DEPLOY_TIMEOUT_MAX_MINUTES = 240;
 
 export const DEPLOY_HEALTH_DEFAULT_SECONDS = 300;
+
+/** Shown in place of the runner and steps of an environment with `hosting: hub`. */
+export const DEPLOY_HUB_HOSTED =
+  "Runs on Agent Hub's own hosts. Start and stop it under Production app on the Deployments page.";
 
 export function emptyDeployHealth(): DeployHealthForm {
   return {
@@ -207,6 +213,7 @@ export function deployDocumentToForm(
     origin: str(env.origin),
     readiness: str(env.readiness),
     health: healthToForm(env.health),
+    ...(env.hosting === 'hub' && { hosting: 'hub' as const }),
     steps: Array.isArray(env.steps) ? env.steps.map(stepToForm) : [],
   }));
 }
@@ -245,9 +252,10 @@ export function deployFormToDocument(envs: DeployEnvironmentForm[]): DeployFormR
     else if (hasOwn(document, name)) errors.push(`${label}: duplicate environment name.`);
 
     const out: Record<string, unknown> = { approval: env.approval };
-    out['runs-on'] = env.runsOn.trim() || DEPLOY_DEFAULT_RUNS_ON;
+    if (env.hosting) out.hosting = env.hosting;
+    else out['runs-on'] = env.runsOn.trim() || DEPLOY_DEFAULT_RUNS_ON;
 
-    const timeoutText = env.timeoutMinutes.trim();
+    const timeoutText = env.hosting ? '' : env.timeoutMinutes.trim();
     if (timeoutText) {
       const timeout = Number(timeoutText);
       if (!Number.isInteger(timeout) || timeout < 1 || timeout > DEPLOY_TIMEOUT_MAX_MINUTES) {
@@ -263,6 +271,10 @@ export function deployFormToDocument(envs: DeployEnvironmentForm[]): DeployFormR
     const health = healthToDocument(env.health, label, errors);
     if (health) out.health = health;
 
+    if (env.hosting) {
+      if (name && !hasOwn(document, name)) document[name] = out;
+      return;
+    }
     if (env.steps.length === 0) errors.push(`${label}: add at least one step.`);
     out.steps = env.steps.map((step, stepIndex) => {
       const where = `${label} step ${stepIndex + 1}`;

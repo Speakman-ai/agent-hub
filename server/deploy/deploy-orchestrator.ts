@@ -119,6 +119,7 @@ import { parseHealthSnapshot } from './deploy-health.js';
 import { AUTO_ROLLBACK_TRIGGER } from '../../shared/utils/deployHealth.js';
 import {
   requireHealthAllowed,
+  DeployConfigError,
   resolveDeployEnvironment,
   type DeployConfig,
   type DeployEnvironmentConfig,
@@ -1856,6 +1857,12 @@ export async function triggerDeployment(
 
   // Throws DeployConfigError('unknown_environment') for an undeclared env.
   const envConfig = resolveDeployEnvironment(input.config, environment);
+  if (envConfig.hosting) {
+    throw new DeployConfigError(
+      'hosted_by_hub',
+      `environment "${environment}" runs on Agent Hub's own hosts. Start it under Production app on the Deployments page.`,
+    );
+  }
   if (envConfig.health) {
     requireHealthAllowed(deps.findProject?.(projectId), {
       environments: new Map([[environment, envConfig]]),

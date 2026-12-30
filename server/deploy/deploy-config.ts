@@ -49,6 +49,10 @@
  *     goes back to the last verified release when it fails (`deploy-health.ts`).
  *     Only projects created with the self-running option may have one: every
  *     loader passes the config through {@link requireHealthAllowed}.
+ *   - `hosting: hub` says that the environment is the app Agent Hub itself runs on
+ *     its production hosts (`preview/production-environment.ts`). It has no steps,
+ *     runner or timeout, and is not deployed through the orchestrator. Allowed in
+ *     the same projects as `health`.
  *   - `preview` is an optional block declaring what a PR environment boots
  *     (compose file, exposed service + port, post-up steps, health path,
  *     preview-secret names). See `deploy-preview-config.ts`. When present,
@@ -97,6 +101,7 @@ const SUPPORTED_ENV_KEYS = new Set([
   'origin',
   'readiness',
   'health',
+  'hosting',
   'steps',
 ]);
 const SUPPORTED_STEP_KEYS = new Set(['name', 'run', 'github_workflow']);
@@ -139,7 +144,9 @@ export interface DeployEnvironmentConfig {
   readiness: string | null;
   /** What the Hub asks after a deploy. Absent or null: nothing. */
   health?: DeployHealthConfig | null;
-  /** Ordered steps (at least one). */
+  /** Agent Hub runs this environment on its own hosts. Absent: the steps deploy it. */
+  hosting?: 'hub';
+  /** Ordered steps: at least one, or none with `hosting`. */
   steps: DeployStep[];
 }
 
@@ -318,6 +325,24 @@ function parseOptionalReadiness(
   return u.href;
 }
 
+function parseHosting(raw: Record<string, unknown>, envName: string): 'hub' | null {
+  if (raw.hosting === undefined || raw.hosting === null) return null;
+  if (raw.hosting !== 'hub') {
+    throw new DeployConfigError(
+      'invalid_hosting',
+      `environment "${envName}": "hosting", when present, must be "hub".`,
+    );
+  }
+  for (const key of ['steps', 'runs-on', 'timeout_minutes']) {
+    if (raw[key] === undefined) continue;
+    throw new DeployConfigError(
+      'invalid_hosting',
+      `environment "${envName}": "${key}" cannot be used with "hosting: hub", because Agent Hub builds and runs the app itself.`,
+    );
+  }
+  return 'hub';
+}
+
 function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
   if (!isPlainObject(raw)) {
     throw new DeployConfigError('invalid_environment', `environment "${name}": must be a mapping.`);
@@ -339,7 +364,8 @@ function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
       `environment "${name}": "runs-on" must be a non-empty string.`,
     );
   }
-  if (!Array.isArray(steps) || steps.length === 0) {
+  const hosting = parseHosting(raw, name);
+  if (!hosting && (!Array.isArray(steps) || steps.length === 0)) {
     throw new DeployConfigError(
       'missing_steps',
       `environment "${name}": "steps" is required and must be a non-empty list.`,
@@ -358,7 +384,8 @@ function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
     origin,
     readiness,
     ...(health && { health }),
-    steps: steps.map((step, i) => parseStep(step, i + 1, name)),
+    ...(hosting && { hosting }),
+    steps: (hosting ? [] : (steps as unknown[])).map((step, i) => parseStep(step, i + 1, name)),
   };
 }
 
@@ -434,18 +461,19 @@ export function parseDeployEnvironments(raw: unknown): Map<string, DeployEnviron
 
 /**
  * The config itself, when this project may use it. Throws
- * {@link DeployConfigError} when it has a health check and the project was
- * created without the self-running option.
+ * {@link DeployConfigError} when it has a health check, or an app hosted by Agent
+ * Hub, and the project was created without the self-running option.
  */
 export function requireHealthAllowed<
   T extends { environments: ReadonlyMap<string, DeployEnvironmentConfig> },
 >(project: Pick<Project, 'autonomy'> | null | undefined, config: T): T {
   if (project?.autonomy) return config;
   for (const env of config.environments.values()) {
-    if (!env.health) continue;
+    const setting = env.health ? 'health' : env.hosting ? 'hosting' : null;
+    if (!setting) continue;
     throw new DeployConfigError(
-      'health_not_available',
-      `environment "${env.name}": "health" is only available in projects created with the self-running option. Remove it to deploy.`,
+      `${setting}_not_available`,
+      `environment "${env.name}": "${setting}" is only available in projects created with the self-running option. Remove it to deploy.`,
     );
   }
   return config;

@@ -31,6 +31,7 @@ import type { RunnerJobWireSpec } from './runner-backend-remote.js';
 import {
   DEV_SERVER_ENVIRONMENT_CAPABILITY,
   ENVIRONMENT_CAPABILITY,
+  PRODUCTION_BUILD_CAPABILITY,
 } from './runner-fleet-constants.js';
 import { runDockerCommand } from '../preview/docker-run.js';
 import {
@@ -58,6 +59,14 @@ import {
   runAgentEnvironment,
   type EnvironmentTransport,
 } from './runner-agent-environment.js';
+import {
+  createProductionHost,
+  realProductionDocker,
+  runProductionHostJob,
+  superviseProductionHost,
+  type ProductionHostTransport,
+} from './runner-agent-production.js';
+import { runAgentProductionBuild } from './runner-agent-production-build.js';
 import { timePhase, type AgentBringupTimings } from './job-startup.js';
 
 export interface AgentLogFrame {
@@ -944,7 +953,8 @@ export function runExecStepChild(args: {
 }
 
 export type HttpAgentTransport = AgentTransport &
-  EnvironmentTransport & {
+  EnvironmentTransport &
+  ProductionHostTransport & {
     /** Use the token of a new registration from now on. */
     setToken(token: string): void;
     /** Report environment jobs that left nothing on this host. Throws unless accepted. */
@@ -969,6 +979,25 @@ export function httpTransport(hubUrl: string, token: string): HttpAgentTransport
       if (!res.ok && res.status !== 404) {
         throw new Error(`environments cleaned post failed: ${res.status}`);
       }
+    },
+    async postProductionResult(jobId, result) {
+      const res = await fetch(`${base}/api/runners/jobs/${jobId}/production-result`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify(result),
+        signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`production result post failed: ${res.status}`);
+    },
+    async postProductionReport(report) {
+      const res = await fetch(`${base}/api/runners/production/report`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify(report),
+        signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`the Hub answered ${res.status}`);
+      return (await res.json()) as { remove: string[] };
     },
     async claim() {
       const res = await fetch(`${base}/api/runners/claim`, {
@@ -1339,8 +1368,38 @@ export async function runAgentClaimLoop(args: {
   }
 }
 
-const PRODUCTION_HOST_REFUSAL =
-  'this agent runs on a production app host and starts no CI job or environment';
+/** Apps a production host may start at the same time, so one slow start holds up no other. */
+const PRODUCTION_HOST_CLAIMS = 3;
+
+/**
+ * What an agent does on a production host, in place of everything below it in
+ * {@link runAgentMain}: it holds no container executor that could start a CI job.
+ */
+export async function runProductionHostAgent(args: {
+  transport: AgentTransport & ProductionHostTransport;
+  reregister: () => Promise<void>;
+  shutdown: AbortSignal;
+  host?: ReturnType<typeof createProductionHost>;
+}): Promise<void> {
+  const { transport, shutdown } = args;
+  const host = args.host ?? createProductionHost({ docker: realProductionDocker() });
+  let registering: Promise<void> | null = null;
+  const reregister = () =>
+    (registering ??= args.reregister().finally(() => {
+      registering = null;
+    }));
+  const claims = Array.from({ length: PRODUCTION_HOST_CLAIMS }, () =>
+    runAgentClaimLoop({
+      transport,
+      shutdown,
+      reregister,
+      // On-demand machines that hold live apps: nothing to drain for.
+      isDraining: async () => false,
+      runJob: ({ jobId, spec }) => runProductionHostJob({ jobId, spec, host, transport }),
+    }),
+  );
+  await Promise.all([...claims, superviseProductionHost(host, transport, shutdown)]);
+}
 
 /** CLI entry: register, then claim → run → repeat (one job at a time). */
 export async function runAgentMain(): Promise<void> {
@@ -1371,7 +1430,7 @@ export async function runAgentMain(): Promise<void> {
   const capabilities =
     native || isProductionHostClass(runnerClass)
       ? []
-      : [ENVIRONMENT_CAPABILITY, DEV_SERVER_ENVIRONMENT_CAPABILITY];
+      : [ENVIRONMENT_CAPABILITY, DEV_SERVER_ENVIRONMENT_CAPABILITY, PRODUCTION_BUILD_CAPABILITY];
   // What the machine offers apps, from the same Terraform apply that made it.
   const hostCapacity = isProductionHostClass(runnerClass)
     ? parseProductionResources(process.env.AGENT_HUB_PRODUCTION_HOST_CAPACITY)
@@ -1380,6 +1439,15 @@ export async function runAgentMain(): Promise<void> {
     registerAgent(hubUrl, fleetToken, orgScope, runnerClass, capabilities, hostCapacity);
   const { token } = await register();
   const transport = httpTransport(hubUrl, token);
+  if (isProductionHostClass(runnerClass)) {
+    console.log(`[runner-agent] registered; running production apps for ${hubUrl}`);
+    await runProductionHostAgent({
+      transport,
+      reregister: async () => transport.setToken((await register()).token),
+      shutdown: installShutdownSignals(),
+    });
+    return;
+  }
   // A native (macOS) runner runs steps directly on the host; a default runner
   // uses the Linux DinD container executor.
   const docker = native ? nativeHostOps() : realDockerOps();
@@ -1392,10 +1460,7 @@ export async function runAgentMain(): Promise<void> {
   const store: BundleStore | undefined = bundleDir ? new LocalDirBundleStore(bundleDir) : undefined;
   const materialize = (spec: RunnerJobWireSpec, dest: string) =>
     materializeWorktree({ ref: spec.worktreeRef!, store, destPath: dest, rev: spec.headSha });
-  // A production host runs public apps: no privileged job containers, no leftovers
-  // of them to clean.
-  const productionHost = isProductionHostClass(runnerClass);
-  const environmentDocker = native || productionHost ? null : realEnvironmentDockerOps();
+  const environmentDocker = native ? null : realEnvironmentDockerOps();
   const leftovers = environmentDocker
     ? createAgentLeftovers({
         workspaceDir,
@@ -1415,7 +1480,25 @@ export async function runAgentMain(): Promise<void> {
     ...(leftovers ? { beforeClaim: () => leftovers.prepare() } : {}),
     reregister: async () => transport.setToken((await register()).token),
     runJob: (job) => {
-      if (productionHost) throw new Error(PRODUCTION_HOST_REFUSAL);
+      if (job.spec.kind === 'production_app') {
+        throw new Error('production apps run on production hosts only');
+      }
+      if (job.spec.kind === 'production_build') {
+        if (!environmentDocker || !job.spec.productionBuild) {
+          throw new Error('building a production app needs a DinD (non-native) runner');
+        }
+        return runAgentProductionBuild({
+          jobId: job.jobId,
+          spec: job.spec,
+          build: job.spec.productionBuild,
+          workspaceDir,
+          transport,
+          docker: environmentDocker,
+          materialize,
+          protection,
+          ...(leftovers ? { leftovers } : {}),
+        });
+      }
       // A PR environment holds this agent until the Hub stops it.
       if (job.spec.kind === 'environment') {
         if (!environmentDocker) {

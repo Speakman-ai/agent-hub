@@ -170,3 +170,25 @@ it('durationWords', () => {
     '3 days',
   ]);
 });
+
+it('shows a production app with its own states and no time limit', () => {
+  const app = env({
+    kind: 'production',
+    purpose: null,
+    runId: null,
+    runsOn: 'production_host',
+    status: 'unhealthy',
+    waitingReason: 'It kept ending.',
+    deadlineAt: null,
+  });
+  expect(runningEnvironmentView(app, NOW)).toMatchObject({
+    kindLabel: 'Production',
+    state: 'Unhealthy',
+    tone: 'error',
+    note: 'It kept ending.',
+    limit: 'No time limit',
+    where: 'Production host (i-1)',
+    stopLabel: 'Stop',
+  });
+  expect(stopEnvironmentConfirm(app).title).toBe('Stop the production app?');
+});

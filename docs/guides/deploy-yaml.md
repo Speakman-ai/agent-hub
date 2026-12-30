@@ -26,6 +26,19 @@ environments:
       - run: ./scripts/deploy-production.sh
 ```
 
+In a project created with the self-running option, an environment can be the app
+Agent Hub runs on its own hosts. It then has no steps, runner or timeout:
+
+```yaml
+environments:
+  production:
+    hosting: hub
+```
+
+It is built from the `preview` block below, and started and stopped under
+**Production app** on the Deployments page. What production refuses in the
+compose file is in `docs/deployment/production-host-pool.md`.
+
 See the `deploy-setup` skill for the full environment and step reference
 (`approval`, `runs-on`, `timeout_minutes`, `origin`, `readiness`,
 `github_workflow` steps).

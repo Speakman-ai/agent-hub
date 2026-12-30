@@ -5301,12 +5301,18 @@ components:
           allOf:
             - $ref: "#/components/schemas/DeployHealthCheck"
             - nullable: true
+        hosting:
+          type: string
+          nullable: true
+          enum:
+            - hub
+            - null
+          description: Agent Hub builds and runs this environment on its own hosts (`/api/projects/{projectId}/production`), so it has no steps, runner or timeout. Only in projects created with the self-running option; refused with 400 in any other.
         steps:
           type: array
           items:
             $ref: "#/components/schemas/DeploySettingsStep"
-      required:
-        - steps
+          description: At least one, or none at all with `hosting`.
     DeploySettingsPreview:
       type: object
       properties:
@@ -5911,6 +5917,11 @@ components:
           nullable: true
         health:
           $ref: "#/components/schemas/DeployHealthCheck"
+        hosting:
+          type: string
+          enum:
+            - hub
+          description: Agent Hub builds and runs this environment on its own hosts (`/api/projects/{projectId}/production`), so it has no steps, runner or timeout. Only in projects created with the self-running option; refused with 400 in any other.
         steps:
           type: array
           items:
@@ -6070,6 +6081,11 @@ components:
         readiness:
           type: string
           nullable: true
+        hosting:
+          type: string
+          enum:
+            - hub
+          description: Agent Hub builds and runs this environment on its own hosts (`/api/projects/{projectId}/production`), so it has no steps, runner or timeout. Only in projects created with the self-running option; refused with 400 in any other.
         steps:
           type: array
           items:
@@ -22084,6 +22100,7 @@ components:
           enum:
             - qa
             - pr
+            - production
         id:
           type: string
         project:
@@ -22157,6 +22174,7 @@ components:
           enum:
             - hub
             - fleet
+            - production_host
         runner:
           type: string
           nullable: true
@@ -22166,6 +22184,7 @@ components:
         waitingReason:
           type: string
           nullable: true
+          description: "Why it waits. Production: what is wrong with it."
         createdAt:
           type: number
           description: Epoch ms, like every time here.
@@ -22217,7 +22236,7 @@ components:
         - deadlineAt
         - cleanup
         - canStop
-      description: A QA or PR environment that exists or may still exist.
+      description: A QA, PR or production environment that exists or may still exist. Production ones exist only in projects created with the self-running option.
     EnvironmentSweepEntry:
       type: object
       properties:
@@ -22242,6 +22261,7 @@ components:
               enum:
                 - qa
                 - pr
+                - production
                 - null
             project:
               oneOf:
@@ -68855,6 +68875,445 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PreviewSecretsErrorResponse"
+  /api/projects/{projectId}/production:
+    get:
+      tags:
+        - Environments
+      summary: The production app of a self-running project
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Its state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  environment:
+                    type: object
+                    nullable: true
+                    properties:
+                      instanceId:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - building
+                          - starting
+                          - live
+                          - unhealthy
+                          - stopped
+                      reason:
+                        type: string
+                        nullable: true
+                        description: "`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                      detail:
+                        type: string
+                        nullable: true
+                      stopping:
+                        type: boolean
+                        description: Stopped, and its host has not confirmed that it is gone.
+                      commit:
+                        type: string
+                        nullable: true
+                      size:
+                        type: string
+                      restarts:
+                        type: integer
+                        description: Recent restarts of its containers.
+                      ephemeralServices:
+                        type: array
+                        items:
+                          type: string
+                        description: Services whose data is lost when the app is started again or moved.
+                      skippedSteps:
+                        type: array
+                        items:
+                          type: string
+                        description: Steps of the `preview` block in deploy.yaml, which production does not run.
+                      createdAt:
+                        type: number
+                        description: Epoch ms.
+                      liveSince:
+                        type: number
+                        nullable: true
+                    required:
+                      - instanceId
+                      - state
+                      - reason
+                      - detail
+                      - stopping
+                      - commit
+                      - size
+                      - restarts
+                      - ephemeralServices
+                      - skippedSteps
+                      - createdAt
+                      - liveSince
+                    description: Null while nothing was started.
+                  canRestart:
+                    type: boolean
+                    description: Whether `last` has a version to start.
+                required:
+                  - environment
+                  - canRestart
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/logs:
+    get:
+      tags:
+        - Environments
+      summary: The kept output of a production app that is not well (Admin)
+      description: The end of the output of its containers, or of its build, from when it last failed. Secrets of the production environment are masked.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The output, null when none was kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  logs:
+                    type: string
+                    nullable: true
+                required:
+                  - logs
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/start:
+    post:
+      tags:
+        - Environments
+      summary: Start the production app (Admin)
+      description: "People only: agent credentials are refused. The build and start go on in the background. An app that is unhealthy is replaced; one that runs or is starting is not."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version:
+                  type: string
+                  enum:
+                    - latest
+                    - last
+                  default: latest
+                  description: "`latest` builds the head of the default branch. `last` starts the last built version again without a build."
+                size:
+                  type: string
+                  enum:
+                    - small
+                    - medium
+                    - large
+                  description: What the whole app may use, shared by its services. Default `small`. Not used with `last`, which keeps its size.
+              additionalProperties: false
+      responses:
+        "202":
+          description: It is on its way.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  environment:
+                    type: object
+                    nullable: true
+                    properties:
+                      instanceId:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - building
+                          - starting
+                          - live
+                          - unhealthy
+                          - stopped
+                      reason:
+                        type: string
+                        nullable: true
+                        description: "`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                      detail:
+                        type: string
+                        nullable: true
+                      stopping:
+                        type: boolean
+                        description: Stopped, and its host has not confirmed that it is gone.
+                      commit:
+                        type: string
+                        nullable: true
+                      size:
+                        type: string
+                      restarts:
+                        type: integer
+                        description: Recent restarts of its containers.
+                      ephemeralServices:
+                        type: array
+                        items:
+                          type: string
+                        description: Services whose data is lost when the app is started again or moved.
+                      skippedSteps:
+                        type: array
+                        items:
+                          type: string
+                        description: Steps of the `preview` block in deploy.yaml, which production does not run.
+                      createdAt:
+                        type: number
+                        description: Epoch ms.
+                      liveSince:
+                        type: number
+                        nullable: true
+                    required:
+                      - instanceId
+                      - state
+                      - reason
+                      - detail
+                      - stopping
+                      - commit
+                      - size
+                      - restarts
+                      - ephemeralServices
+                      - skippedSteps
+                      - createdAt
+                      - liveSince
+                    description: Null while nothing was started.
+                  canRestart:
+                    type: boolean
+                    description: Whether `last` has a version to start.
+                required:
+                  - environment
+                  - canRestart
+        "400":
+          description: Not a valid request.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or not a person signed in to Agent Hub.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "Not possible now. `code` says why: `production_environment_running`, `production_pool_off`, `production_pool_full` and so on."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/stop:
+    post:
+      tags:
+        - Environments
+      summary: Stop the production app (Admin)
+      description: "People only: agent credentials are refused."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: It is being taken down.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  environment:
+                    type: object
+                    nullable: true
+                    properties:
+                      instanceId:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - building
+                          - starting
+                          - live
+                          - unhealthy
+                          - stopped
+                      reason:
+                        type: string
+                        nullable: true
+                        description: "`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                      detail:
+                        type: string
+                        nullable: true
+                      stopping:
+                        type: boolean
+                        description: Stopped, and its host has not confirmed that it is gone.
+                      commit:
+                        type: string
+                        nullable: true
+                      size:
+                        type: string
+                      restarts:
+                        type: integer
+                        description: Recent restarts of its containers.
+                      ephemeralServices:
+                        type: array
+                        items:
+                          type: string
+                        description: Services whose data is lost when the app is started again or moved.
+                      skippedSteps:
+                        type: array
+                        items:
+                          type: string
+                        description: Steps of the `preview` block in deploy.yaml, which production does not run.
+                      createdAt:
+                        type: number
+                        description: Epoch ms.
+                      liveSince:
+                        type: number
+                        nullable: true
+                    required:
+                      - instanceId
+                      - state
+                      - reason
+                      - detail
+                      - stopping
+                      - commit
+                      - size
+                      - restarts
+                      - ephemeralServices
+                      - skippedSteps
+                      - createdAt
+                      - liveSince
+                    description: Null while nothing was started.
+                  canRestart:
+                    type: boolean
+                    description: Whether `last` has a version to start.
+                required:
+                  - environment
+                  - canRestart
+        "403":
+          description: Not an Admin, or not a person signed in to Agent Hub.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Nothing is running (`production_environment_not_running`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/aws-profiles:
     get:
       tags:
@@ -77877,7 +78336,7 @@ paths:
     get:
       tags:
         - Environments
-      summary: List running QA and PR environments (Admin)
+      summary: List running QA, PR and production environments (Admin)
       description: Every environment of the active organization that is waiting, starting, running, or not confirmed removed, and what the leftover sweep did in the last 7 days.
       responses:
         "200":
@@ -77909,6 +78368,7 @@ paths:
             enum:
               - qa
               - pr
+              - production
           required: true
           name: kind
           in: path

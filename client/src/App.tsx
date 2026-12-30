@@ -9689,6 +9689,7 @@ function HubApp({
                       <DeploymentsPage
                         embedded
                         projectId={deploymentsProjectId}
+                        selfRunning={Boolean(project?.autonomy)}
                         onNotify={(message: any, type: any = 'info') =>
                           showToast(message, type, 8000)
                         }

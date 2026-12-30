@@ -28,6 +28,7 @@ import {
   type DeployStepForm,
   DEPLOY_HEALTH_FIELDS,
   DEPLOY_HEALTH_HELP,
+  DEPLOY_HUB_HOSTED,
 } from '@shared/utils/deploySettings';
 
 function Field({
@@ -399,16 +400,16 @@ function EnvironmentEditor({
       />
       <Field
         label="Runner"
-        value={env.runsOn}
-        placeholder="ubuntu-24.04 or host"
-        disabled={readOnly}
+        value={env.hosting ? '' : env.runsOn}
+        placeholder={env.hosting ? 'Agent Hub' : 'ubuntu-24.04 or host'}
+        disabled={readOnly || !!env.hosting}
         onChange={(runsOn) => set({ runsOn })}
       />
       <Field
         label="Timeout (minutes)"
-        value={env.timeoutMinutes}
+        value={env.hosting ? '' : env.timeoutMinutes}
         numeric
-        disabled={readOnly}
+        disabled={readOnly || !!env.hosting}
         onChange={(timeoutMinutes) => set({ timeoutMinutes })}
       />
       <Field
@@ -450,6 +451,7 @@ function EnvironmentEditor({
           ))}
         </View>
       ) : null}
+      {env.hosting ? <Text style={styles.help}>{DEPLOY_HUB_HOSTED}</Text> : null}
       {env.steps.map((step, i) => (
         <StepEditor
           key={i}
@@ -466,7 +468,7 @@ function EnvironmentEditor({
         <SmallButton
           label="Add step"
           onPress={() => set({ steps: [...env.steps, emptyDeployStep()] })}
-          disabled={readOnly}
+          disabled={readOnly || !!env.hosting}
         >
           <Plus size={13} color={colors.gray300} />
           <Text style={styles.smallText}>Add step</Text>

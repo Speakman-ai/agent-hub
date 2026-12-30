@@ -1,5 +1,5 @@
 /**
- * Rows for what the Hub's own hosting will provide. None of it can be set up yet,
+ * Rows for what the Hub's own hosting will still provide. Neither can be set up yet,
  * so each says so. The module that adds one registers its own check under the same
  * id, and the placeholder here is deleted with it.
  */
@@ -7,12 +7,8 @@ import { registerSetupItem, type SetupCheckResult } from '../setup-status-regist
 
 const notAvailable = (what: string): SetupCheckResult => ({
   state: 'missing',
-  reason: `${what} needs the Hub's own app hosting, which is not available yet.`,
+  reason: `${what} on the Hub's own hosting is not available yet.`,
 });
-
-function checkProductionEnvironment(): SetupCheckResult {
-  return notAvailable('A production environment');
-}
 
 function checkDatabase(): SetupCheckResult {
   return notAvailable('A database');
@@ -22,12 +18,6 @@ function checkCustomDomain(): SetupCheckResult {
   return notAvailable('A custom domain');
 }
 
-registerSetupItem({
-  id: 'production_environment',
-  label: 'Production environment',
-  order: 40,
-  check: checkProductionEnvironment,
-});
 registerSetupItem({ id: 'database', label: 'Database', order: 50, check: checkDatabase });
 registerSetupItem({
   id: 'custom_domain',

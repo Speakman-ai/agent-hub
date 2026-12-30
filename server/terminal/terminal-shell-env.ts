@@ -43,8 +43,10 @@ import type { Project } from '../types.js';
 import type { SessionEnvKind } from '../session-env/session-env.js';
 import {
   AWS_AMBIENT_CREDENTIAL_KEYS,
+  AWS_AMBIENT_ROLE_KEYS,
   mergeProjectAwsSpawnEnv,
   projectHasAwsSsoProfiles,
+  projectWithholdsAws,
 } from '../project-aws-spawn.js';
 
 /** Overlay merged over the SessionEnv base env when opening the terminal PTY. */
@@ -106,7 +108,9 @@ export function buildTerminalShellEnv(
   // terminal keeps the real HOME so the login shell reads their own profile.
   const owner = isLocalBundledServer() ? null : opts.ownerUserId?.trim() || null;
   if (owner) pinOwnerHome(overlay, owner, opts.serverHome ?? process.env.HOME ?? os.homedir());
-  if (!project || !projectHasAwsSsoProfiles(project)) return overlay;
+  if (!project || !(projectHasAwsSsoProfiles(project) || projectWithholdsAws(project))) {
+    return overlay;
+  }
 
   // Without a pinned HOME the isolation check sees no HOME for the owner and
   // disables AWS, which is the intended fail-closed result.
@@ -119,7 +123,10 @@ export function buildTerminalShellEnv(
   // lets the inherited value through. Re-state them as explicit unsets, but
   // never clobber a key the merge deliberately set afterwards (`AWS_PROFILE`,
   // the project's default profile).
-  for (const key of AWS_AMBIENT_CREDENTIAL_KEYS) {
+  const scrubbed = projectWithholdsAws(project)
+    ? [...AWS_AMBIENT_CREDENTIAL_KEYS, ...AWS_AMBIENT_ROLE_KEYS]
+    : AWS_AMBIENT_CREDENTIAL_KEYS;
+  for (const key of scrubbed) {
     if (!Object.prototype.hasOwnProperty.call(overlay, key)) overlay[key] = undefined;
   }
   return overlay;

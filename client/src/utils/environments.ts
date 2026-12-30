@@ -7,6 +7,8 @@ export interface ResolvedEnvironment {
   deployable: boolean;
   approval: boolean | null;
   runsOn: string | null;
+  /** `hub`: Agent Hub runs it on its own hosts. */
+  hosting?: string;
   origin: string | null;
   readiness: string | null;
   timeoutMinutes: number | null;

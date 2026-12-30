@@ -237,8 +237,9 @@ export default function EnvironmentsManagementSection({
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-500">
                       <span>live {shortRef(env.currentRef)}</span>
-                      {env.runsOn ? <span>{env.runsOn}</span> : null}
-                      {env.steps ? <span>{env.steps.length} steps</span> : null}
+                      {env.hosting ? <span>hosted by Agent Hub</span> : null}
+                      {env.runsOn && !env.hosting ? <span>{env.runsOn}</span> : null}
+                      {env.steps && !env.hosting ? <span>{env.steps.length} steps</span> : null}
                       {!env.active ? (
                         <span className="text-gray-400">no longer configured</span>
                       ) : null}

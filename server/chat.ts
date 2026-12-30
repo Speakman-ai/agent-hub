@@ -628,6 +628,7 @@ import {
   getProjectAwsSsoProfiles,
   getProjectAwsMonitoringProfile,
   projectHasAwsSsoProfiles,
+  projectWithholdsAws,
 } from './project-aws-spawn.js';
 import { resolveProjectAwsMonitoringProfile } from './project-aws-profiles.js';
 import { effectiveSessionPrBaseBranch, resolveSessionPrBaseBranch } from './kanban-pr-base.js';
@@ -1436,7 +1437,8 @@ The generic \`browser\` tool is off for this agent, but you can still verify **t
 
   if (projectId) {
     const awsProject = findProject(projectId);
-    const awsProfiles = awsProject ? getProjectAwsSsoProfiles(awsProject) : {};
+    const awsProfiles =
+      awsProject && !projectWithholdsAws(awsProject) ? getProjectAwsSsoProfiles(awsProject) : {};
     const awsNames = Object.keys(awsProfiles).sort((a, b) => a.localeCompare(b));
     // Resolved, not raw: a designation that stopped naming a live non-SSO
     // profile must not be advertised as the unattended fallback.

@@ -60,9 +60,13 @@ export const ENVIRONMENT_CAPABILITY = 'environment';
  */
 export const DEV_SERVER_ENVIRONMENT_CAPABILITY = 'dev-server-environment';
 
+/** Capability for building the images of a production app. */
+export const PRODUCTION_BUILD_CAPABILITY = 'production-build';
+
 const KNOWN_AGENT_CAPABILITIES: readonly string[] = [
   ENVIRONMENT_CAPABILITY,
   DEV_SERVER_ENVIRONMENT_CAPABILITY,
+  PRODUCTION_BUILD_CAPABILITY,
 ];
 
 /** Keep only known capability names from an untrusted register body. */

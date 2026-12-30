@@ -19,6 +19,7 @@ import {
 import './setup-status/finalize-checks.js';
 import './setup-status/dev-server.js';
 import './setup-status/qa-readiness.js';
+import './setup-status/production-environment.js';
 import './setup-status/hosting.js';
 import './setup-status/logs.js';
 import './setup-status/session-replay.js';

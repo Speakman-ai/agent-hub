@@ -44,7 +44,7 @@ import { resolveSessionCliSpawnEnv } from '../per-user-cli-spawn.js';
 import { resolveEffectiveModel } from '../effective-model.js';
 import { mergeSkillCredentialSpawnEnv } from '../skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
-import { mergeProjectAwsSpawnEnv } from '../project-aws-spawn.js';
+import { mergeProjectAwsSpawnEnv, withholdProjectAws } from '../project-aws-spawn.js';
 import { createStreamParser } from '../stream-parser.js';
 import { createSpendRecorder, type SpendRecorder, type SpendRun } from '../spend-ledger.js';
 import { getDb } from '../db.js';
@@ -647,6 +647,8 @@ export async function runReviewerTurn(
           sessionId,
         });
         mergeProjectAwsSpawnEnv(spawnEnv, reviewerProject, { ownerUserId: roomOwnerId ?? null });
+      } else {
+        withholdProjectAws(spawnEnv, reviewerProject);
       }
       // The bundled scripts need both to read the project's wiki and board.
       spawnEnv.AGENT_HUB_URL = resolveAgentHubApiBaseForSpawn(config);

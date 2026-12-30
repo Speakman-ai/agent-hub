@@ -23,6 +23,7 @@ import type { Stmts } from './types.js';
 import { deleteAllPreviewSecretsForProject } from './preview/preview-secrets-store.js';
 import { deleteProjectHealthChecks } from './deploy/deploy-health-store.js';
 import { deleteAllEnvironmentSecretsForProject } from './deploy/deployment-env-secrets-store.js';
+import { removeProductionEnvironment } from './preview/production-environment.js';
 import { deleteProjectSkillsDir } from './project-skill-paths.js';
 import { deleteProjectBrandingDir } from './project-branding.js';
 import { removeAllProjectMembers } from './project-members-store.js';
@@ -102,6 +103,8 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
         WHERE project_id = ? AND status != 'stopped'`,
     )
     .run(Date.now(), project.id);
+  // No other project can have one.
+  if (project.autonomy) removeProductionEnvironment(project.id);
   // A reused project id must not treat a bundle as already imported.
   deleteProjectTransferImports(getDb(), project.id);
   deleteProjectSpend(getDb(), project.id);

@@ -392,6 +392,8 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'background-shell-watch',
     'unattended-setups',
   ],
+  'protects a live app, which a pause leaves running; putting a commit live asks in startProductionInstance':
+    ['production-environments'],
   'a person set it up in their own chat; epic workers it starts go through startWorkerForCard': [
     'session-pollers',
     'orchestrate-auto-start',

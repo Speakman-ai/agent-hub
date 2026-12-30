@@ -220,6 +220,43 @@ export function disableProjectAwsSpawnEnv(env: NodeJS.ProcessEnv, reason: string
   env.AGENT_HUB_AWS_DISABLED_REASON = reason;
 }
 
+/** What AWS SDKs can take a machine's or a workload's own credentials from. */
+export const AWS_AMBIENT_ROLE_KEYS = [
+  'AWS_WEB_IDENTITY_TOKEN_FILE',
+  'AWS_ROLE_ARN',
+  'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+  'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+] as const;
+
+const NO_CLOUD_FOR_AGENTS =
+  'The Hub builds, runs and routes the app of a self-running project itself. Its sessions hold no cloud credentials.';
+
+/**
+ * Whether a project's sessions get no AWS access, whatever is configured. True for
+ * every project created with the self-running option, also while it is turned off.
+ */
+export function projectWithholdsAws(project: Pick<Project, 'autonomy'> | null | undefined) {
+  return Boolean(project?.autonomy);
+}
+
+/**
+ * Take every AWS login out of a spawn for a project that withholds them. The null
+ * device keeps the CLI off `~/.aws`, and the last variable keeps the SDKs off the
+ * role of the Hub's machine. True when it did.
+ */
+export function withholdProjectAws(
+  env: NodeJS.ProcessEnv,
+  project: Pick<Project, 'autonomy'> | null | undefined,
+): boolean {
+  if (!projectWithholdsAws(project)) return false;
+  disableProjectAwsSpawnEnv(env, NO_CLOUD_FOR_AGENTS);
+  for (const key of AWS_AMBIENT_ROLE_KEYS) delete env[key];
+  env.AWS_EC2_METADATA_DISABLED = 'true';
+  return true;
+}
+
 /**
  * Point spawned CLIs at a generated config ini for this project's profiles,
  * and keep the owner's SSO state private (`ensurePrivateAwsSsoCache`). When
@@ -236,6 +273,7 @@ export function mergeProjectAwsSpawnEnv(
   project: Project,
   opts: MergeProjectAwsSpawnEnvOpts,
 ): string | null {
+  if (withholdProjectAws(base, project)) return null;
   const profiles = getProjectAwsSsoProfiles(project);
   const names = Object.keys(profiles);
   if (names.length === 0) return null;
@@ -277,7 +315,7 @@ export function mergeProjectAwsSpawnEnv(
   }
 }
 
-/** True when the project has at least one configured AWS SSO profile name. */
+/** True when the project's sessions get at least one configured AWS profile. */
 export function projectHasAwsSsoProfiles(project: Project): boolean {
-  return Object.keys(getProjectAwsSsoProfiles(project)).length > 0;
+  return !projectWithholdsAws(project) && Object.keys(getProjectAwsSsoProfiles(project)).length > 0;
 }

@@ -63,6 +63,48 @@ describe('buildTerminalShellEnv', () => {
     expect(readFileSync(overlay.AWS_CONFIG_FILE!, 'utf-8')).toContain('[profile dev]');
   });
 
+  it('leaves the shell of a self-running project no AWS login of the Hub', async () => {
+    const { HostSessionEnv } = await import('../session-env/host-session-env.js');
+    const inherited = {
+      PATH: '/bin',
+      AWS_ACCESS_KEY_ID: 'AKIA',
+      AWS_SECRET_ACCESS_KEY: 'x',
+      AWS_SESSION_TOKEN: 'x',
+      AWS_PROFILE: 'hub',
+      AWS_ROLE_ARN: 'arn',
+      AWS_WEB_IDENTITY_TOKEN_FILE: '/t',
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: '/c',
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: 'http://169.254.170.23/v1/credentials',
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: 'x',
+      AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: '/a',
+    };
+    const awsOf = async (project: Project) => {
+      let seen: Record<string, string> = {};
+      const session = new HostSessionEnv({
+        sessionId: 's',
+        worktreePath: tmpDataDir,
+        baseEnv: inherited,
+        openPty: async ({ env }) => {
+          seen = env;
+          throw new Error('far enough');
+        },
+      });
+      const env = buildTerminalShellEnv(project, { envKind: 'host', ownerUserId: null });
+      await expect(session.openPty({ env })).rejects.toThrow('far enough');
+      return Object.fromEntries(Object.entries(seen).filter(([k]) => k.startsWith('AWS_')));
+    };
+    for (const profiles of [{}, { prod: STATIC_PROFILE }]) {
+      const project = { ...projectWith(profiles), autonomy: { enabled: true } } as Project;
+      expect(await awsOf(project)).toEqual({
+        AWS_CONFIG_FILE: os.devNull,
+        AWS_SHARED_CREDENTIALS_FILE: os.devNull,
+        AWS_EC2_METADATA_DISABLED: 'true',
+      });
+    }
+    // Any other project's shell is as before.
+    expect(await awsOf(projectWith({}))).toMatchObject({ AWS_ROLE_ARN: 'arn' });
+  });
+
   it('renders static profiles into the credentials file the shell reads', () => {
     const overlay = buildTerminalShellEnv(projectWith({ prod: STATIC_PROFILE }), {
       envKind: 'host',

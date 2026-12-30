@@ -27,6 +27,12 @@ import { SETUP_STATUS_CACHE_MS, readSetupStatus } from './project-setup-status.j
 import { recordQaNotApplicable } from './qa-setup-turn-on.js';
 import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import { mintRumClient } from './rum-clients-store.js';
+import { getActiveOrgId } from './orgs.js';
+import {
+  insertInstance,
+  patchInstance,
+  setCurrentInstanceId,
+} from './preview/production-environment-store.js';
 import { registerSetupItem, setupItems, type SetupItem } from './setup-status-registry.js';
 import type { Project, RouteDeps } from './types.js';
 import type { SetupStatusItem, SetupStatusWire } from '../shared/utils/setupStatus.js';
@@ -120,7 +126,8 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['session_replay', 'missing', 'rum/setup-wizard', false],
     ]);
     expect(body.items[0]!.reason).toMatch(/placeholder/);
-    expect(body.items[3]!.reason).toMatch(/hosting, which is not available yet/);
+    expect(body.items[3]!.reason).toBe('Production hosting is not turned on for this Hub.');
+    expect(body.items[4]!.reason).toMatch(/hosting is not available yet/);
     for (const item of body.items) expect(Date.parse(item.checkedAt)).toBeGreaterThan(0);
   });
 
@@ -132,6 +139,25 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ...{ logs: 'ready', session_replay: 'ready' },
     });
     expect(items.every((i) => i.start === null)).toBe(true);
+  });
+
+  it.each([
+    ['live', null, 'ready', /^Commit abcdef0 is live\.$/],
+    ['unhealthy', 'It kept ending.', 'failing', /^It kept ending\.$/],
+    ['starting', null, 'missing', /is starting/],
+    ['stopped', null, 'missing', /not turned on/],
+  ] as const)('says how a %s production app stands', async (state, detail, row, reason) => {
+    const project = await make('fresh');
+    const orgId = getActiveOrgId();
+    insertInstance({
+      ...{ id: `app-${project.id}`, orgId, projectId: project.id, slot: 'live', size: 'small' },
+      ...{ commitSha: 'abcdef0123', imageId: 'x', copyPlanOf: null, startedBy: null, now: 1 },
+    });
+    patchInstance(`app-${project.id}`, { state, detail });
+    setCurrentInstanceId(orgId, project.id, `app-${project.id}`);
+    const { production_environment } = await fresh(project);
+    expect(production_environment).toMatchObject({ state: row, start: null });
+    expect(production_environment!.reason).toMatch(reason);
   });
 
   it('says why a setup run stopped, and what fails', async () => {

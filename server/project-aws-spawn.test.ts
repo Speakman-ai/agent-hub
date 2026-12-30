@@ -43,6 +43,7 @@ const {
   mergeProjectAwsSpawnEnv,
   projectHasAwsSsoProfiles,
   scrubAwsCredentialEnv,
+  withholdProjectAws,
 } = await import('./project-aws-spawn.js');
 const configMod = await import('./config.js');
 
@@ -56,6 +57,49 @@ describe('project-aws-spawn', () => {
 
   afterEach(() => {
     rmSync(tmpDataDir, { recursive: true, force: true });
+  });
+
+  it('gives a project created with the self-running option no AWS access, on or off', () => {
+    const profiles = {
+      prod: { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 's'.repeat(40) },
+    };
+    for (const enabled of [true, false]) {
+      const project = {
+        id: 'p1',
+        awsSsoProfiles: profiles,
+        awsDefaultProfile: 'prod',
+        autonomy: { enabled },
+      } as unknown as Project;
+      const env: NodeJS.ProcessEnv = {
+        PATH: '/bin',
+        // As a project secret would put them there.
+        AWS_ACCESS_KEY_ID: 'AKIA',
+        AWS_SECRET_ACCESS_KEY: 'x',
+        AWS_SESSION_TOKEN: 'x',
+        AWS_PROFILE: 'prod',
+        AWS_ROLE_ARN: 'arn',
+        AWS_WEB_IDENTITY_TOKEN_FILE: '/t',
+        AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: '/c',
+        AGENT_HUB_AWS_PROFILE_NAMES: 'prod',
+      };
+      expect(mergeProjectAwsSpawnEnv(env, project, { ownerUserId: null })).toBeNull();
+      expect(projectHasAwsSsoProfiles(project)).toBe(false);
+      expect(env).toEqual({
+        PATH: '/bin',
+        AWS_CONFIG_FILE: os.devNull,
+        AWS_SHARED_CREDENTIALS_FILE: os.devNull,
+        AWS_EC2_METADATA_DISABLED: 'true',
+        AGENT_HUB_AWS_DISABLED_REASON: expect.stringContaining('no cloud credentials'),
+      });
+    }
+    // Nothing was written that a session could read either.
+    expect(readdirSync(tmpDataDir)).toEqual([]);
+  });
+
+  it('leaves every other project as it was', () => {
+    const env = { AWS_PROFILE: 'mine' };
+    expect(withholdProjectAws(env, { autonomy: undefined })).toBe(false);
+    expect(env).toEqual({ AWS_PROFILE: 'mine' });
   });
 
   it('projectHasAwsSsoProfiles is false when map is empty', () => {

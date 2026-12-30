@@ -7,6 +7,35 @@ Machines that run the public apps of self-running projects and nothing else. Off
 
 With either one off the Hub starts no machine. Turning the Hub setting off later leaves running apps where they are and still ends machines that hold no app.
 
+## How an app runs
+
+`server/preview/production-environment.ts` starts, lists and stops apps; `production-environment-supervisor.ts` keeps them running.
+
+1. **Place.** `reserveProductionSlot` reserves the app's size first, so a full or switched-off pool refuses at once with its reason.
+2. **Build.** A `production_build` job on the CI fleet checks out a commit of the default branch, reads the compose file named by the `preview` block of `deploy.yaml` with the variables of the `production` environment, builds the images and uploads them as one archive to the artifacts bucket (`production-apps/`). Nothing is built on a production machine. The newest three archives per project are kept, and those of running apps.
+3. **Start.** The machine the app was placed on takes a `production_app` job, loads the archive and starts one container per service (`server/finalize/runner-agent-production.ts`). That agent has no code path for any other job.
+4. **Watch.** Every ten seconds the machine reports each app and gets back which ones to remove. It restarts a container that ends by itself, also while the Hub is down: at once, then after 5, 15, 30 and 60 seconds. After that the app is `unhealthy`, its logs are kept and the project's owner gets one notice. Ten minutes of running reset the count.
+
+After a Hub restart the next report shows the apps running, and nothing is started or built. When a machine is lost, the pool places the app elsewhere and it starts there from the archive.
+
+The variables of an app are stored encrypted. The job rows hold none: they are filled in when a runner takes the job.
+
+### What production refuses that a pull request environment runs
+
+A pull request environment runs the compose file as it is, in a throwaway Docker of its own. Production shares a machine, so `production-app-plan.ts` refuses these with the service and the setting named: `privileged`, `network_mode`, `pid`, `ipc`, `uts`, `userns_mode`, `cap_add`, `devices`, `security_opt`, `sysctls`, `runtime`, bind mounts, the Docker socket, published host ports, external or non-bridge networks, a volume shared by two services, more than one copy of a service, an empty `entrypoint` or `command` that leaves the image's default to run, and any setting it does not know.
+
+The services share the app's one size: a service with `cpus`, `mem_limit` or `deploy.resources.limits` gets that, and the others split the rest evenly.
+
+The `steps` of the `preview` block are not run, because they usually load example data. The page names them.
+
+### Data
+
+A database in the compose file has no durable storage. Volume paths an image declares are memory, other named volumes are the container's own disk, and both are gone when the app is started again or moved. The page says so for each such service.
+
+### Reaching an app
+
+No address is public yet. The network lets nothing into a machine, the Hub included, so unlike a pull request environment an app cannot be opened through the Hub either. The machine's agent checks the health path from beside it. `listProductionInstances` gives the machine and the address on it.
+
 ## Sizes and room
 
 `server/preview/production-app-size.ts` is the only list of sizes.
@@ -54,6 +83,23 @@ sudo agent-hub-pool-check
 ```
 
 It starts two small apps and expects `ok` on every line: the internet is reached; instance metadata, the Hub's loopback and private address, the other app and the machine itself are refused; too much disk is refused; a container that takes more memory than its size is killed while the other app keeps answering.
+
+### Checking an app the Hub runs
+
+The boot check uses containers of its own. This one looks at what the Hub really started. It needs a person, two throwaway self-running projects and a Hub with the pool on:
+
+1. In each project open Deployments, press **Start latest commit** under **Production app** and wait for **Live**. `GET /api/projects/<id>/production` gives the `instanceId`, and Settings, Running environments the machine.
+2. Open a shell on that machine with SSM Session Manager and run the check for the first app:
+
+   ```bash
+   sudo agent-hub-pool-check app <instanceId> --use-up-memory
+   ```
+
+   Expect `ok` on every line: no privileged mode, mounts, devices or published ports; memory and CPU limited; the internet is reached; instance metadata, the Hub's loopback and private address and the other app are refused; using up the memory is stopped by the limit while the other app goes on. A `FAILED` for exit 126 or 127 in the memory step means that the image has no shell or no `tail`; use one that does.
+
+3. `sudo docker kill` a container of the app. The page shows **Starting** and then **Live** again, with one restart.
+4. End the machine in the EC2 console. Both apps come back on another one, and no build runs.
+5. Delete one of the projects. Its containers go away within half a minute, and its place on the machine is free: `docker ps` no longer lists it, and another app fits.
 
 `journalctl -u agent-hub-pool-agent` shows why a machine did not register.
 

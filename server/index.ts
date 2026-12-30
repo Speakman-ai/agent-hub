@@ -92,6 +92,7 @@ import {
   getProjects,
   setProjects,
   findProject,
+  findProjectIn,
   findAgent,
   allAgents,
   getEnrichedAgent,
@@ -340,6 +341,7 @@ import { defaultOriginFor } from './desktop-runner/finalize-handoff.js';
 import { resolveFinalizeBaseBranchForCard } from './finalize/resolve-base-branch.js';
 import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.js';
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
+import createProductionEnvironmentRoutes from './routes/production-environment.js';
 import createRunningEnvironmentsRoutes from './routes/running-environments.js';
 import createFinalizeQaSetupRoutes from './routes/finalize-qa-setup.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
@@ -743,6 +745,11 @@ import {
   createProductionHostScaler,
 } from './preview/production-host-scaler.js';
 import { onProductionPoolChange } from './preview/production-host-pool.js';
+import { onProductionEnvironmentChange } from './preview/production-environment.js';
+import {
+  PRODUCTION_SUPERVISE_MS,
+  createProductionSupervisor,
+} from './preview/production-environment-supervisor.js';
 import { ENVIRONMENT_REAPER_CRON, createEnvironmentReaper } from './preview/environment-reaper.js';
 import { createLocalEnvironmentRunner } from './preview/pr-environment-runner.js';
 import {
@@ -767,6 +774,7 @@ import {
   countUnreadNotifications,
   runNotificationsPrune,
   NOTIFICATIONS_PRUNE_CRON,
+  insertNotification,
 } from './notifications-store.js';
 import {
   handleBroadcastForNotifications,
@@ -1973,12 +1981,26 @@ app.use((req, _res, next) => {
   return next();
 });
 
+const productionApps = createProductionSupervisor({
+  // Also of an organization that is not the active one.
+  findProject: (id) => findProjectIn(orgDataDir(getActiveOrgId()), id),
+  notify: (event) =>
+    handleBroadcastForNotifications(event, {
+      broadcast,
+      findProjectById: (id) => findProjectIn(orgDataDir(getActiveOrgId()), id),
+      insert: (notification) => insertNotification({ ...notification, orgId: getActiveOrgId() }),
+    }),
+  projectViewers: (id) =>
+    listProjectViewerUserIds(id, (p) => findProjectIn(orgDataDir(getActiveOrgId()), p)),
+});
+
 // Remote runner-fleet control plane (pull-based agents). Mounted BEFORE
 // authMiddleware: fleet agents have no Hub session — these routes self-auth via
 // the fleet token (/register) and HMAC agent tokens (all others). Inert until a
 // fleet token is configured (FINALIZE_RUNNER_FLEET_TOKEN); /register 404s otherwise.
 app.use(
   createRunnerRoutes({
+    production: productionApps,
     onEnvironmentBoot: saveEnvironmentBoot,
     layerCacheSaveUrl: createEnvironmentLayerCacheStore().saveUrl,
     // Persist + surface a runner's per-job resource summary (peak mem / CPU).
@@ -3496,6 +3518,7 @@ app.use(createPrEnvironmentShareRoutes(routeDeps));
 app.use(createPrEnvironmentSettingsRoutes(routeDeps));
 app.use(createProjectAutonomyRoutes(routeDeps));
 app.use(createRunningEnvironmentsRoutes(routeDeps));
+app.use(createProductionEnvironmentRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
 app.use(createInfraRoutes(routeDeps));
@@ -5120,6 +5143,15 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       runHubJob('production-host-pool', () =>
         onProductionPoolChange(() => void productionHosts.sync()),
       );
+      runHubJob('production-environments', () => {
+        onProductionEnvironmentChange(() => void productionApps.tick());
+        void productionApps.tick();
+      });
+      hubJobInterval(
+        'production-environments',
+        () => void productionApps.tick(),
+        PRODUCTION_SUPERVISE_MS,
+      ).unref?.();
       scheduleHubJob(
         'spend-limit-notices',
         SPEND_LIMIT_NOTICES_CRON,

@@ -30,6 +30,7 @@ import {
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import EnvironmentsManagementSection from '../components/settings/EnvironmentsManagementSection';
 import ReleaseNotificationSettingsSection from '../components/settings/ReleaseNotificationSettingsSection';
+import ProductionAppCard from '../components/ProductionAppCard';
 import DeploySettingsEditor from '../components/settings/DeploySettingsEditor';
 import ReleaseDigestResendPanel from '../components/ReleaseDigestResendPanel';
 import { useApp } from '../context/AppContext';
@@ -368,7 +369,8 @@ export default function DeploymentsScreen({ route, navigation }: any) {
     [applySnapshot, load],
   );
 
-  const environments = config?.environments || [];
+  // One hosted by Agent Hub is the production app above, not something steps deploy.
+  const environments = (config?.environments || []).filter((env: any) => !env.hosting);
   const selectedDeployment = selected?.deployment;
   const selectedSteps = selected?.steps || [];
   const selectedLogs = selected?.logs || [];
@@ -500,6 +502,10 @@ export default function DeploymentsScreen({ route, navigation }: any) {
             />
             <ReleaseNotificationSettingsSection projectId={projectId} />
           </View>
+        ) : null}
+
+        {project?.autonomy ? (
+          <ProductionAppCard projectId={projectId} canManage={isAdmin} navigation={navigation} />
         ) : null}
 
         {loading && !config ? <ActivityIndicator color={colors.gray400} /> : null}

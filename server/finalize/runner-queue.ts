@@ -49,6 +49,7 @@ export interface EnqueueRunnerJobInput {
 
 export interface ClaimedRunnerJob {
   id: string;
+  kind: RunnerJobKind;
   orgId: string;
   projectId: string;
   runId: string;
@@ -73,6 +74,7 @@ interface RunnerJobRow {
   secrets_ref: string | null;
   attempt: number;
   lease_expires_at: number;
+  kind: RunnerJobKind | null;
   state: RunnerJobState;
 }
 
@@ -171,6 +173,12 @@ export function getRunnerJobStatus(jobId: string): RunnerJobStatus | null {
     enqueuedAt: row.enqueued_at,
     runnerClass: row.runner_class ?? 'default',
   };
+}
+
+/** When a job ended, or null while it has not, or is not known. */
+export function runnerJobEndedAt(jobId: string): number | null {
+  return (getOrgsDb().prepare('SELECT ended_at FROM runner_jobs WHERE id = ?').pluck().get(jobId) ??
+    null) as number | null;
 }
 
 /**
@@ -316,6 +324,8 @@ export function claimRunnerJob(args: {
   canRunEnvironments?: boolean;
   /** False for agents that can boot compose environments only. */
   canRunDevServerEnvironments?: boolean;
+  /** Only agents that declared it get builds of production apps. */
+  canBuildProductionApps?: boolean;
   leaseMs: number;
   now: number;
 }): ClaimedRunnerJob | null {
@@ -327,6 +337,7 @@ export function claimRunnerJob(args: {
                THEN json_extract(spec_json, '$.environment.kind') IS NOT 'dev_server'
                ELSE 1 END`
       : '',
+    args.canBuildProductionApps ? '' : "AND kind != 'production_build'",
     // No runner takes desktop jobs; one left in the queue is never handed out.
     "AND kind != 'desktop'",
     isProductionHostClass(args.runnerClass ?? 'default')
@@ -345,7 +356,7 @@ export function claimRunnerJob(args: {
            LIMIT 1
         ) AND state='queued'
         RETURNING id, org_id, project_id, run_id, job_id, matrix_key, image,
-                  spec_json, secrets_ref, attempt, lease_expires_at`,
+                  spec_json, secrets_ref, attempt, lease_expires_at, kind`,
     )
     .get({
       agentId: args.agentId,
@@ -357,6 +368,7 @@ export function claimRunnerJob(args: {
   if (!row) return null;
   return {
     id: row.id,
+    kind: row.kind ?? 'job',
     orgId: row.org_id,
     projectId: row.project_id,
     runId: row.run_id,

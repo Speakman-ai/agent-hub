@@ -8,6 +8,8 @@
  *   POST /api/runners/jobs/:jobId/step-result   report a step's exit code
  *   POST /api/runners/jobs/:jobId/finish        agent torn down
  *   POST /api/runners/environments/cleaned      leftovers of dead agents were removed
+ *   POST /api/runners/jobs/:jobId/production-result  a production app was built or started, or not
+ *   POST /api/runners/production/report         what runs on a production host -> what should not
  *   POST /api/runners/jobs/:jobId/environment   PR environment ready (host:port), failed, or lost,
  *                                               with its boot timings; a ready one may get an upload
  *                                               URL for its image layers back
@@ -61,11 +63,15 @@ import {
 import {
   DEV_SERVER_ENVIRONMENT_CAPABILITY,
   ENVIRONMENT_CAPABILITY,
+  PRODUCTION_BUILD_CAPABILITY,
   parseAgentCapabilities,
 } from './runner-fleet-constants.js';
 import { spotReclaimDetail, spotRequeueOnNoticeEnabled } from './spot-interruption.js';
 import { parseAgentBringupTimings } from './job-startup.js';
 import { newEnvironmentBoot, parseEnvironmentBoot } from './environment-boot.js';
+import type { ProductionJobResult, ProductionAppReport } from './production-job-wire.js';
+import type { RunnerJobWireSpec } from './runner-backend-remote.js';
+import type { ClaimedRunnerJob } from './runner-queue.js';
 import type { EnvironmentBootEvent } from './environment-boot-metrics.js';
 
 interface RunnerReq extends Request {
@@ -84,7 +90,19 @@ export interface JobResourcesEvent {
   summary: JobResourceSummary;
 }
 
+/** The Hub's side of production apps (`preview/production-environment-supervisor.ts`). */
+export interface ProductionRunnerHooks {
+  fillJob(job: ClaimedRunnerJob): Promise<RunnerJobWireSpec | null>;
+  recordResult(jobId: string, result: ProductionJobResult): void;
+  recordReport(
+    hostInstanceId: string,
+    report: { apps: ProductionAppReport[]; partial: string[] },
+  ): string[];
+}
+
 export interface RunnerRoutesOptions {
+  /** Without it no production job is handed out. */
+  production?: ProductionRunnerHooks;
   claimWaitMs?: number;
   pollWaitMs?: number;
   leaseMs?: number;
@@ -123,6 +141,49 @@ export function parseResourceSummary(raw: unknown): JobResourceSummary | null {
     avgCpuPercent: r.avgCpuPercent === null ? null : num(r.avgCpuPercent),
     samples: num(r.samples) ?? 0,
     durationMs: num(r.durationMs) ?? 0,
+  };
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+
+function parseProductionResult(raw: unknown): ProductionJobResult | null {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  if (r.status === 'started') return { status: 'started' };
+  // The plan itself is checked by whoever stores it.
+  if (r.status === 'built') return raw as ProductionJobResult;
+  if (r.status !== 'failed') return null;
+  return {
+    status: 'failed',
+    detail: isText(r.detail) ? r.detail : 'The runner gave no reason.',
+    appFault: r.appFault === true,
+  };
+}
+
+function parseProductionReport(
+  raw: unknown,
+): { apps: ProductionAppReport[]; partial: string[] } | null {
+  const { apps, partial } = (raw ?? {}) as { apps?: unknown; partial?: unknown };
+  if (!Array.isArray(apps) || !Array.isArray(partial)) return null;
+  return {
+    partial: partial.filter(isText),
+    apps: apps.flatMap((a: Record<string, unknown>): ProductionAppReport[] => {
+      if (!isText(a?.instanceId) || !isText(a.status)) return [];
+      const to = a.address as { host?: unknown; port?: unknown } | null | undefined;
+      const address =
+        to && isText(to.host) && /^[0-9.]{7,15}$/.test(to.host) && Number.isInteger(to.port)
+          ? { host: to.host, port: to.port as number }
+          : null;
+      return [
+        {
+          instanceId: a.instanceId,
+          status: a.status as ProductionAppReport['status'],
+          detail: isText(a.detail) ? a.detail : null,
+          address,
+          restarts: Number.isInteger(a.restarts) ? (a.restarts as number) : 0,
+          ...(isText(a.logs) ? { logs: a.logs } : {}),
+        },
+      ];
+    }),
   };
 }
 
@@ -249,6 +310,24 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
         | { ecs_task_arn?: string | null }
         | undefined
     )?.ecs_task_arn ?? null;
+
+  /** What the agent is sent for a job. Null when it is not to run, and then it has ended. */
+  async function specFor(job: ClaimedRunnerJob): Promise<unknown> {
+    if (job.kind !== 'production_app' && job.kind !== 'production_build') {
+      return JSON.parse(job.specJson);
+    }
+    const end = (state: 'cancelled' | 'lost', detail: string): null => {
+      reportRunnerJob({ jobId: job.id, state, detail, now: Date.now() });
+      return null;
+    };
+    try {
+      const spec = await opts.production?.fillJob(job);
+      return spec ?? end('cancelled', 'the app is no longer wanted');
+    } catch (err) {
+      console.error(`[runner-routes] production job ${job.id} cannot be handed out:`, err);
+      return end('lost', err instanceof Error ? err.message : String(err));
+    }
+  }
 
   router.post('/api/runners/register', (req: Request, res: Response) => {
     if (!isRunnerFleetEnabled()) {
@@ -378,10 +457,14 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
           canRunEnvironments: agent.capabilities?.includes(ENVIRONMENT_CAPABILITY) ?? false,
           canRunDevServerEnvironments:
             agent.capabilities?.includes(DEV_SERVER_ENVIRONMENT_CAPABILITY) ?? false,
+          canBuildProductionApps:
+            agent.capabilities?.includes(PRODUCTION_BUILD_CAPABILITY) === true && !!opts.production,
           leaseMs,
           now: Date.now(),
         });
         if (job) {
+          const spec = await specFor(job);
+          if (!spec) continue;
           getOrgsDb()
             .prepare(
               "UPDATE runner_agents SET state='busy', current_job_id=?, last_seen_at=? WHERE id=?",
@@ -421,7 +504,7 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
           getJobChannel(job.id)?.attach();
           res.json({
             jobId: job.id,
-            spec: JSON.parse(job.specJson),
+            spec,
             secretsRef: job.secretsRef,
             leaseExpiresAt: job.leaseExpiresAt,
           });
@@ -758,6 +841,42 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
       res.status(400).json({ error: "status must be 'ready', 'failed' or 'lost'" });
     }),
   );
+
+  router.post(
+    '/api/runners/jobs/:jobId/production-result',
+    requireAgent,
+    (req: RunnerReq, res: Response) => {
+      const jobId = req.params.jobId as string;
+      if (!authorizeJob(req.agent!, jobId, res)) return;
+      const result = parseProductionResult(req.body);
+      if (!result || !opts.production) {
+        res.status(400).json({ error: 'not a production result' });
+        return;
+      }
+      opts.production.recordResult(jobId, result);
+      markAgentIdle(req.agent!.agentId);
+      void clearHubTaskProtection(agentTaskArn(req.agent!.agentId), taskProtectionCfg);
+      res.status(204).end();
+    },
+  );
+
+  // A production host says every few seconds what runs on it, and is told what
+  // should not. Only its own token names the host.
+  router.post('/api/runners/production/report', requireAgent, (req: RunnerReq, res: Response) => {
+    const runnerClass = req.agent!.runnerClass ?? '';
+    if (!isValidProductionHostClass(runnerClass) || !opts.production) {
+      res.status(403).json({ error: 'only production hosts report apps' });
+      return;
+    }
+    const report = parseProductionReport(req.body);
+    if (!report) {
+      res.status(400).json({ error: 'apps and partial (arrays) required' });
+      return;
+    }
+    touchAgent(req.agent!.agentId);
+    const host = runnerClass.slice('production-'.length);
+    res.json({ remove: opts.production.recordReport(host, report) });
+  });
 
   // An agent that is killed cannot confirm its teardown. The next agent on the
   // host removes what it left and reports the jobs here, under its own id, so

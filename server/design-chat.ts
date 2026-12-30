@@ -21,7 +21,11 @@ import { applySessionTmpDir, designSessionId } from './session-tmp-dir.js';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { mergeSkillCredentialSpawnEnv } from './skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
-import { mergeProjectAwsSpawnEnv, projectHasAwsSsoProfiles } from './project-aws-spawn.js';
+import {
+  mergeProjectAwsSpawnEnv,
+  projectHasAwsSsoProfiles,
+  withholdProjectAws,
+} from './project-aws-spawn.js';
 import { DESIGN_SKILL_PRINCIPAL_AGENT_ID } from './design-skill-principal.js';
 import { getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { appendDesignMessage, listDesignMessages, listDesignFiles } from './designs-store.js';
@@ -296,6 +300,8 @@ export async function handleDesignChat(
         sessionId: designSessionId(designId),
       });
       mergeProjectAwsSpawnEnv(spawnEnv, linkedProject, { ownerUserId: designOwnerId });
+    } else {
+      withholdProjectAws(spawnEnv, linkedProject);
     }
 
     if (engine === 'cursor-agent') {

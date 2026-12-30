@@ -27,6 +27,7 @@ import {
   type DeployStepForm,
   DEPLOY_HEALTH_FIELDS,
   DEPLOY_HEALTH_HELP,
+  DEPLOY_HUB_HOSTED,
 } from '@shared/utils/deploySettings';
 
 const inputClass =
@@ -409,18 +410,18 @@ function EnvironmentEditor({
         <Field label="Runner">
           <input
             className={inputClass}
-            value={env.runsOn}
-            placeholder="ubuntu-24.04 or host"
-            disabled={readOnly}
+            value={env.hosting ? '' : env.runsOn}
+            placeholder={env.hosting ? 'Agent Hub' : 'ubuntu-24.04 or host'}
+            disabled={readOnly || !!env.hosting}
             onChange={(e) => set({ runsOn: e.target.value })}
           />
         </Field>
         <Field label="Timeout (minutes)">
           <input
             className={inputClass}
-            value={env.timeoutMinutes}
+            value={env.hosting ? '' : env.timeoutMinutes}
             inputMode="numeric"
-            disabled={readOnly}
+            disabled={readOnly || !!env.hosting}
             onChange={(e) => set({ timeoutMinutes: e.target.value })}
           />
         </Field>
@@ -472,6 +473,7 @@ function EnvironmentEditor({
           </div>
         </div>
       ) : null}
+      {env.hosting ? <p className="mt-3 text-xs text-gray-400">{DEPLOY_HUB_HOSTED}</p> : null}
       <div className="mt-3 space-y-2">
         {env.steps.map((step, i) => (
           <StepEditor
@@ -490,7 +492,7 @@ function EnvironmentEditor({
         <button
           type="button"
           className={smallButton}
-          disabled={readOnly}
+          disabled={readOnly || !!env.hosting}
           onClick={() => set({ steps: [...env.steps, emptyDeployStep()] })}
         >
           <Plus size={12} />

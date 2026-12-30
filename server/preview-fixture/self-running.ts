@@ -38,6 +38,8 @@
  *     completed (`setup-status.ts`);
  *   - one with deploys whose app was checked: verified, rolled back and unhealthy
  *     (`deploy-health.ts`);
+ *   - five of the ones above with a production app, one in each state
+ *     (`production-environment.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -59,6 +61,7 @@ import {
 } from './always-ask.js';
 import { seedDeployHealth } from './deploy-health.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
+import { seedProductionEnvironment } from './production-environment.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -714,6 +717,7 @@ export async function seedSelfRunningProjects(opts: {
       await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });
     }
     if (seed.deployHealth) await seedDeployHealth(id, broadcast);
+    seedProductionEnvironment(id);
     if (asksToSend) {
       await seedRequestToSend({ send, broadcast, projectId: id, agentId, on: asksToSend });
     }

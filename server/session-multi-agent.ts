@@ -8,7 +8,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { EngineAuthRequiredError, resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { mergeSkillCredentialSpawnEnv } from './skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
-import { mergeProjectAwsSpawnEnv } from './project-aws-spawn.js';
+import { mergeProjectAwsSpawnEnv, withholdProjectAws } from './project-aws-spawn.js';
 import { getSessionOwner, getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { createStreamParser } from './stream-parser.js';
 import { createSpendRecorder } from './spend-ledger.js';
@@ -668,6 +668,8 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
     });
     mergeProjectSecretsSpawnEnv(spawnEnv, { projectId: sessionProject.id, sessionId });
     mergeProjectAwsSpawnEnv(spawnEnv, sessionProject, { ownerUserId: actingUserId ?? null });
+  } else {
+    withholdProjectAws(spawnEnv, sessionProject);
   }
 
   // Codex advisors use Codex's read-only sandbox. Where it cannot start

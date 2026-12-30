@@ -27,6 +27,7 @@ import {
 } from '@shared/utils/deployRecipients';
 import { buildNavigationHash } from '../utils/navigation';
 import EnvironmentsManagementSection from './EnvironmentsManagementSection';
+import ProductionAppCard from './ProductionAppCard';
 import DeploySettingsEditor from './DeploySettingsEditor';
 import ReleaseNotificationSettingsSection from './ReleaseNotificationSettingsSection';
 import ProjectEmailLogoSection from './ProjectEmailLogoSection';
@@ -245,6 +246,7 @@ export default function DeploymentsPage({
   onNotify,
   onOpenSession,
   embedded = false,
+  selfRunning = false,
 }: any) {
   const [config, setConfig] = useState<any>(null);
   const [branchData, setBranchData] = useState<any>(null);
@@ -470,7 +472,8 @@ export default function DeploymentsPage({
     }
   };
 
-  const environments = config?.environments || [];
+  // One hosted by Agent Hub is the production app above, not something steps deploy.
+  const environments = (config?.environments || []).filter((env: any) => !env.hosting);
   const selectedDeployment = selected?.deployment;
   const selectedSteps = selected?.steps || [];
   const selectedReleaseItems = selected?.releaseItems || [];
@@ -647,6 +650,10 @@ export default function DeploymentsPage({
             <ReleaseNotificationSettingsSection projectId={projectId} showToast={onNotify} />
             <ProjectEmailLogoSection projectId={projectId} showToast={onNotify} />
           </div>
+        )}
+
+        {selfRunning && projectId && (
+          <ProductionAppCard projectId={projectId} canManage={isAdmin} />
         )}
 
         {error ? (

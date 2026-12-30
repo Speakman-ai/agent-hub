@@ -16,7 +16,7 @@ const EnvironmentProject = z.discriminatedUnion('state', [
   z.object({ state: z.literal('gone'), id: z.string() }),
   z.object({ state: z.literal('hidden') }),
 ]);
-const EnvironmentKind = z.enum(['qa', 'pr']);
+const EnvironmentKind = z.enum(['qa', 'pr', 'production']);
 
 const RunningEnvironment = registerComponent(
   'RunningEnvironment',
@@ -35,10 +35,12 @@ const RunningEnvironment = registerComponent(
       session: z.object({ id: z.string(), agentId: z.string() }).nullable(),
       prNumber: z.number().int().nullable(),
       commit: z.string().nullable().openapi({ description: 'Short SHA.' }),
-      runsOn: z.enum(['hub', 'fleet']),
+      runsOn: z.enum(['hub', 'fleet', 'production_host']),
       runner: z.string().nullable().openapi({ description: 'The fleet machine that took it.' }),
       status: z.string(),
-      waitingReason: z.string().nullable(),
+      waitingReason: z.string().nullable().openapi({
+        description: 'Why it waits. Production: what is wrong with it.',
+      }),
       createdAt: z.number().openapi({ description: 'Epoch ms, like every time here.' }),
       deadlineAt: z.number().nullable().openapi({
         description: 'When it ends by itself, or when one that waits gives up. Null: no limit.',
@@ -55,7 +57,10 @@ const RunningEnvironment = registerComponent(
         .openapi({ description: 'Set while a wanted teardown is not confirmed.' }),
       canStop: z.boolean(),
     })
-    .openapi({ description: 'A QA or PR environment that exists or may still exist.' }),
+    .openapi({
+      description:
+        'A QA, PR or production environment that exists or may still exist. Production ones exist only in projects created with the self-running option.',
+    }),
 );
 
 const EnvironmentSweepEntry = registerComponent(
@@ -113,7 +118,7 @@ registerPath({
   method: 'get',
   path: '/api/running-environments',
   tags: ['Environments'],
-  summary: 'List running QA and PR environments (Admin)',
+  summary: 'List running QA, PR and production environments (Admin)',
   description:
     'Every environment of the active organization that is waiting, starting, running, or not confirmed removed, and what the leftover sweep did in the last 7 days.',
   responses: {

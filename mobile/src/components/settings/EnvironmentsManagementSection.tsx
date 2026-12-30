@@ -249,7 +249,7 @@ export default function EnvironmentsManagementSection({
               </View>
               <Text style={styles.meta}>
                 live {shortDeploymentRef(env.currentRef)}
-                {env.runsOn ? ` · ${env.runsOn}` : ''}
+                {env.hosting ? ' · hosted by Agent Hub' : env.runsOn ? ` · ${env.runsOn}` : ''}
                 {!env.active ? ' · no longer configured' : ''}
               </Text>
 

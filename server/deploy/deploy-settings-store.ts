@@ -165,6 +165,15 @@ export async function loadEffectiveDeployConfig(
 
 /** Inverse of the parser: a parsed environment back to the editable wire shape. */
 export function environmentToDocument(env: DeployEnvironmentConfig): Record<string, unknown> {
+  if (env.hosting) {
+    return {
+      approval: env.approval,
+      hosting: env.hosting,
+      ...(env.origin && { origin: env.origin }),
+      ...(env.readiness && { readiness: env.readiness }),
+      ...(env.health && { health: healthToDocument(env.health) }),
+    };
+  }
   const out: Record<string, unknown> = {
     approval: env.approval,
     'runs-on': env.runsOn,

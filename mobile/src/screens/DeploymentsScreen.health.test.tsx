@@ -39,6 +39,7 @@ for (const file of [
   '../components/settings/ReleaseNotificationSettingsSection',
   '../components/settings/DeploySettingsEditor',
   '../components/ReleaseDigestResendPanel',
+  '../components/ProductionAppCard',
 ]) {
   vi.doMock(file, () => ({ default: () => null }));
 }

@@ -3,22 +3,27 @@
  * `/api/running-environments` and the words web and mobile show for it.
  *
  * These are the short-lived copies of an app that Finalize QA and pull requests
- * start. Not the deployment environments.
+ * start, and the live apps of self-running projects. Not the deployment environments.
  */
+import {
+  PRODUCTION_STATE_VIEW,
+  STOP_PRODUCTION_CONFIRM,
+  type ProductionState,
+} from './productionEnvironment.js';
 
 export const RUNNING_ENVIRONMENTS_TITLE = 'Running environments';
 /** The Settings tab, on web and mobile. */
 export const RUNNING_ENVIRONMENTS_TAB = 'running-environments';
 export const RUNNING_ENVIRONMENTS_POLL_MS = 10_000;
 export const RUNNING_ENVIRONMENTS_INTRO =
-  'Copies of your apps that Finalize QA, QA readiness checks and pull requests started. Each one is removed when it is no longer needed, or when its time limit runs out.';
+  'Copies of your apps that Finalize QA, QA readiness checks and pull requests started. Each one is removed when it is no longer needed, or when its time limit runs out. The production apps of self-running projects are listed too, and have no time limit.';
 export const RUNNING_ENVIRONMENTS_EMPTY = 'Nothing is running.';
 export const ENVIRONMENT_SWEEP_TITLE = 'Recent cleanups';
 export const ENVIRONMENT_SWEEP_INTRO =
   'Leftovers a check every 5 minutes found. The normal cleanup missed these, so a growing number means something is wrong.';
 export const ENVIRONMENT_SWEEP_EMPTY = 'The normal cleanup has missed nothing recently.';
 
-export type RunningEnvironmentKind = 'qa' | 'pr';
+export type RunningEnvironmentKind = 'qa' | 'pr' | 'production';
 /** `gone`: the project was removed. `hidden`: the viewer has no access, or nobody can tell any more. */
 export type EnvironmentProjectRef =
   | { state: 'known'; id: string; name: string }
@@ -37,10 +42,11 @@ export interface RunningEnvironmentWire {
   prNumber: number | null;
   /** Short commit SHA. */
   commit: string | null;
-  runsOn: 'hub' | 'fleet';
+  runsOn: 'hub' | 'fleet' | 'production_host';
   /** The fleet machine, once one took it. */
   runner: string | null;
   status: string;
+  /** Production: what is wrong with it. */
   waitingReason: string | null;
   createdAt: number;
   /** When it ends by itself; for one that waits, when it gives up. Null: no limit. */
@@ -140,6 +146,10 @@ function stateOf(
       note: cleanup.error,
     };
   }
+  if (env.kind === 'production') {
+    const view = PRODUCTION_STATE_VIEW[env.status as ProductionState];
+    return { state: view.label, tone: view.tone, note: env.waitingReason };
+  }
   if (env.waitingReason) return { state: 'Waiting', tone: 'idle', note: env.waitingReason };
   switch (env.status) {
     case 'pending':
@@ -164,14 +174,26 @@ function limitOf(env: RunningEnvironmentWire, now: number): string {
     : `Time limit in ${durationWords(left)}`;
 }
 
+const WHERE: Record<RunningEnvironmentWire['runsOn'], string> = {
+  fleet: 'Runner fleet',
+  hub: 'This Hub’s own machine',
+  production_host: 'Production host',
+};
+
+const KIND_LABEL: Record<RunningEnvironmentKind, string> = {
+  qa: 'QA',
+  pr: 'PR',
+  production: 'Production',
+};
+
 export function runningEnvironmentView(
   env: RunningEnvironmentWire,
   now: number,
 ): RunningEnvironmentView {
-  const where = env.runsOn === 'fleet' ? 'Runner fleet' : 'This Hub’s own machine';
+  const where = WHERE[env.runsOn];
   return {
     key: `${env.kind}:${env.id}`,
-    kindLabel: env.kind === 'qa' ? 'QA' : 'PR',
+    kindLabel: KIND_LABEL[env.kind],
     project: projectName(env.project),
     source:
       env.prNumber !== null
@@ -269,6 +291,7 @@ export function stopEnvironmentConfirm(env: RunningEnvironmentWire): {
       action: 'Stop',
     };
   }
+  if (env.kind === 'production') return STOP_PRODUCTION_CONFIRM;
   if (env.kind === 'qa') {
     return {
       title: 'Stop this QA environment?',

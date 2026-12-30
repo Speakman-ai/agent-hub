@@ -1,6 +1,10 @@
 import { isolateCheckoutHome } from '../child-env.js';
 import config, { buildSpawnEnv, resolveAgentHubApiBaseForSpawn } from '../config.js';
-import { mergeProjectAwsSpawnEnv, projectHasAwsSsoProfiles } from '../project-aws-spawn.js';
+import {
+  mergeProjectAwsSpawnEnv,
+  projectHasAwsSsoProfiles,
+  withholdProjectAws,
+} from '../project-aws-spawn.js';
 import type { Project, SessionRow } from '../types.js';
 
 /** Background shells use the same profile files and SSO cache HOME as their owner. */
@@ -18,6 +22,7 @@ export function buildBackgroundShellEnv(
   delete env.PROJECT_ID;
   if (project) {
     env.PROJECT_ID = project.id;
+    if (withholdProjectAws(env, project)) return env;
     if (
       projectHasAwsSsoProfiles(project) &&
       !mergeProjectAwsSpawnEnv(env, project, { ownerUserId: session.owner_user_id ?? null })

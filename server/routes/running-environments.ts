@@ -1,5 +1,5 @@
 /**
- * Admin view of running QA and PR environments (`/api/running-environments`).
+ * Admin view of running QA, PR and production environments (`/api/running-environments`).
  *
  * Works on the active organization, which is the one the caller's role was
  * checked in. Stopping is for people: an agent holds its owner's role through
@@ -14,6 +14,8 @@ import {
 } from '../finalize/qa-environment-setup.js';
 import { createQaEnvironmentStore, type QaEnvironment } from '../finalize/qa-environment-store.js';
 import { getActiveOrgId, getAllOrgs, getOrg } from '../orgs.js';
+import { getInstance } from '../preview/production-environment-store.js';
+import { stopProductionInstance } from '../preview/production-environment.js';
 import { createPrEnvironmentStore } from '../preview/pr-environments.js';
 import { readEnvironmentSweep, readRunningEnvironments } from '../preview/running-environments.js';
 import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
@@ -123,6 +125,12 @@ export default function createRunningEnvironmentsRoutes(
       const org = currentDbHandle();
       const notFound = () => void res.status(404).json({ error: 'Environment not found.' });
 
+      if (kind === 'production') {
+        const instance = getInstance(id);
+        if (instance?.orgId !== getActiveOrgId()) return notFound();
+        res.json({ stopped: stopProductionInstance(id) });
+        return;
+      }
       if (kind === 'qa') {
         const env = createQaEnvironmentStore(org.db).get(id);
         if (!env) return notFound();

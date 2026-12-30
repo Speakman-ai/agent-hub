@@ -1,9 +1,9 @@
 /**
- * What the "Running environments" admin page shows: every QA and PR environment
- * of one organization that exists or may still exist, and what the sweep
+ * What the "Running environments" admin page shows: every QA, PR and production
+ * environment of one organization that exists or may still exist, and what the sweep
  * (environment-reaper.ts) did lately.
  *
- * Everything is read from that organization's database. The sweep's log covers
+ * QA and PR environments are read from that organization's database. The sweep's log covers
  * all organizations, so entries of the others are left out, and entries nobody
  * can be named for are listed without their details. A project the viewer has no
  * access to is listed as hidden: an admin can see and stop its environment, but
@@ -26,6 +26,7 @@ import {
   type EnvironmentCleanupRecord,
 } from './environment-cleanup-log.js';
 import { isCleanupStuck } from './environment-cleanup-stuck.js';
+import { listOpenInstances, type ProductionInstance } from './production-environment-store.js';
 import { isLive, resolvePrEnvironmentLimits } from './pr-environment-limits.js';
 import { createPrEnvironmentStore, type PrEnvironmentRow } from './pr-environments.js';
 
@@ -147,6 +148,41 @@ function fromPr(ctx: RunningEnvironmentsContext, row: PrEnvironmentRow): Running
   };
 }
 
+/** The live app of a self-running project. It has no time limit, and nothing here ends it but a person. */
+function fromProduction(
+  ctx: RunningEnvironmentsContext,
+  i: ProductionInstance,
+): RunningEnvironmentWire {
+  const project = projectRef(ctx, i.projectId);
+  const visible = project.state !== 'hidden';
+  const stopping = i.stopRequestedAt !== null;
+  return {
+    kind: 'production',
+    id: i.id,
+    project,
+    purpose: null,
+    runId: null,
+    session: null,
+    prNumber: null,
+    commit: visible && i.commitSha ? shortSha(i.commitSha) : null,
+    runsOn: 'production_host',
+    runner: i.hostInstanceId,
+    status: i.state,
+    waitingReason: visible ? i.detail : null,
+    createdAt: i.createdAt,
+    deadlineAt: null,
+    cleanup: stopping
+      ? cleanupWire(ctx, visible, {
+          attempts: 0,
+          since: i.stopRequestedAt!,
+          nextAt: null,
+          error: null,
+        })
+      : null,
+    canStop: !stopping,
+  };
+}
+
 function cleanupWire(
   ctx: RunningEnvironmentsContext,
   visible: boolean,
@@ -165,6 +201,9 @@ export function readRunningEnvironments(ctx: RunningEnvironmentsContext): Runnin
       .listOwed()
       .map((env) => fromQa(ctx, env)),
     ...listRunningPrEnvironments(ctx.org).map((row) => fromPr(ctx, row)),
+    ...listOpenInstances()
+      .filter((i) => i.orgId === ctx.orgId)
+      .map((i) => fromProduction(ctx, i)),
   ];
   // What needs attention first, then the newest.
   const rank = (e: RunningEnvironmentWire) => (e.cleanup?.stuck ? 0 : e.cleanup ? 1 : 2);
