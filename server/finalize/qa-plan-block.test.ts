@@ -48,6 +48,13 @@ describe('parseQaCasesAnswer', () => {
     expect(parseQaCasesAnswer(block(body))).toMatchObject({ kind: 'invalid' });
   });
 
+  it('passes on a feature id only when the case names one', () => {
+    const answer = parseQaCasesAnswer(block({ cases: [{ ...c, featureId: ' board ' }, c] }));
+    if (answer?.kind !== 'cases') throw new Error(JSON.stringify(answer));
+    expect(answer.cases[0]!.featureId).toBe('board');
+    expect(answer.cases[1]).not.toHaveProperty('featureId');
+  });
+
   it('refuses a block that was cut off', () => {
     expect(parseQaCasesAnswer('<agenthub:qa-cases>{"cases":[]}')).toMatchObject({
       kind: 'invalid',

@@ -2133,6 +2133,8 @@ export interface QaPlanRow {
   stale_at: string | null;
   stale_reason: AcceptanceCaseStaleReason | null;
   no_cases_reason: string | null;
+  drafting_session_id: string | null;
+  draft_error: string | null;
 }
 
 export interface QaCaseRow {

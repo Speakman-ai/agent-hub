@@ -15,14 +15,14 @@ const FILE_LIST_CHARS = 8_000;
 const FEATURES_CHARS = 10_000;
 
 /** A fence longer than any run of backticks in `body`, so `body` cannot close it. */
-function dataBlock(body: string, info = 'text'): string {
+export function dataBlock(body: string, info = 'text'): string {
   const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
   return `${fence}${info}\n${body}\n${fence}`;
 }
 
 /** As many whole entries as fit in `max` characters, and how many did not. */
-function fit(entries: readonly string[], max: number): { kept: string[]; left: number } {
+export function fit(entries: readonly string[], max: number): { kept: string[]; left: number } {
   const kept: string[] = [];
   let used = 0;
   for (const entry of entries) {

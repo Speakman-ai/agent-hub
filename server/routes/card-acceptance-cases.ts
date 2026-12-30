@@ -6,7 +6,7 @@
  * visibility gate in front). The session routes follow the session routes:
  * readers may read, only the owner changes. Agents may read and edit, but not
  * approve or mark as not needed, because both are recorded as a person's
- * decision. What the Hub approves by itself does not come through here.
+ * decision. Agents may also start a draft, which nobody has approved yet. What the Hub approves by itself does not come through here.
  */
 import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -20,13 +20,20 @@ import {
   markAcceptanceCasesNotNeeded,
   type AcceptanceCaseTarget,
 } from '../card-acceptance-cases.js';
-import { resolveOwnerUserId, userCanReadSession, userOwnsSession } from '../session-ownership.js';
+import { startAcceptanceCaseDraft } from '../card-case-drafting.js';
+import {
+  getSessionOwner,
+  resolveOwnerUserId,
+  userCanReadSession,
+  userOwnsSession,
+} from '../session-ownership.js';
 import type { KanbanCardRow, RouteDeps, SessionRow } from '../types.js';
 import type { AcceptanceCaseList } from '../../shared/utils/acceptanceCases.js';
 import { isAgentCaller } from './approvals.js';
 import {
   AcceptanceCasesNotNeededRequestSchema,
   ApproveAcceptanceCasesRequestSchema,
+  DraftAcceptanceCasesRequestSchema,
   EditAcceptanceCasesRequestSchema,
 } from './card-acceptance-cases.openapi.js';
 import { callingSessionId } from './qa-route-helpers.js';
@@ -34,7 +41,10 @@ import { callingSessionId } from './qa-route-helpers.js';
 type Access = 'read' | 'write';
 
 export default function createCardAcceptanceCaseRoutes(
-  deps: Pick<RouteDeps, 'stmts' | 'findProject' | 'findAgent' | 'broadcast'>,
+  deps: Pick<
+    RouteDeps,
+    'stmts' | 'findProject' | 'findAgent' | 'broadcast' | 'config' | 'handleChat' | 'handleCancel'
+  >,
 ): Router {
   const router = Router();
   const { stmts, broadcast } = deps;
@@ -62,7 +72,7 @@ export default function createCardAcceptanceCaseRoutes(
     return null;
   }
 
-  /** The session an agent writes a card's list from, when the caller owns it. */
+  /** The session an agent calls from, when the caller owns it. */
   function draftingSession(req: Request): string | null {
     const id = isAgentCaller(req) ? callingSessionId(req) : null;
     return id && stmts.getSession.get(id) && userOwnsSession(req as AuthenticatedRequest, id)
@@ -75,12 +85,16 @@ export default function createCardAcceptanceCaseRoutes(
     { base: '/api/sessions/:sessionId/acceptance-cases', targetOf: sessionTarget },
   ]) {
     const handle =
-      (access: Access, run: (req: Request, target: AcceptanceCaseTarget) => AcceptanceCaseList) =>
+      (
+        access: Access,
+        run: (req: Request, target: AcceptanceCaseTarget) => AcceptanceCaseList,
+        status = 200,
+      ) =>
       (req: Request, res: Response) => {
         const target = targetOf(req, res, access);
         if (!target) return;
         try {
-          res.json(run(req, target));
+          res.status(status).json(run(req, target));
         } catch (e) {
           if (!(e instanceof AcceptanceCaseError)) throw e;
           res.status(e.status).json({ error: e.message, code: e.code });
@@ -129,6 +143,23 @@ export default function createCardAcceptanceCaseRoutes(
           sessionId: draftingSession(req),
           userId: resolveOwnerUserId(req as AuthenticatedRequest),
         }),
+      )(req, res);
+    });
+    router.post(`${base}/draft`, (req, res) => {
+      const parsed = DraftAcceptanceCasesRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return res.status(400).json({ error: 'Invalid request body' });
+      return handle(
+        'write',
+        (_req, target) => {
+          const caller = draftingSession(req);
+          return startAcceptanceCaseDraft(deps, target, {
+            ...parsed.data,
+            userId:
+              resolveOwnerUserId(req as AuthenticatedRequest) ??
+              (caller ? getSessionOwner(caller) : null),
+          }).list;
+        },
+        202,
       )(req, res);
     });
     router.post(

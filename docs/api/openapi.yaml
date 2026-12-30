@@ -4187,7 +4187,7 @@ components:
             - userId
             - userName
             - at
-          description: Who approved the list, or decided that it is not needed. Null in every other state.
+          description: "Who approved the list, or decided that it is not needed. Still there while a new draft of such a list is written: the decision holds until that draft is ready. Null in every other state."
         noCasesReason:
           type: string
           nullable: true
@@ -4202,6 +4202,10 @@ components:
         staleAt:
           type: string
           nullable: true
+        draftError:
+          type: string
+          nullable: true
+          description: Why the last drafting failed, for a person to read. The list is then what it was before. The next draft or edit clears it.
         updatedAt:
           type: string
           nullable: true
@@ -4217,6 +4221,7 @@ components:
         - noCasesReason
         - staleReason
         - staleAt
+        - draftError
         - updatedAt
       description: The acceptance cases of a card, or of a session without a card, agreed before the change is built.
     ChromeBrowser:
@@ -33253,6 +33258,81 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/board/cards/{cardId}/acceptance-cases/draft:
+    post:
+      summary: Have the QA agent draft a card's acceptance cases
+      description: Starts a hidden QA session that writes the cases from the card, or from the first request of a session without one, and answers with the list in state `drafting`. When it is done the state is `draft`, with cases or with a `noCasesReason`; clients get `kanban_update` or `session-updated`. When it fails, the list goes back to what it was and `draftError` says why. An approved list keeps its cases and its approval until the new draft is ready.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                replaceApproved:
+                  type: boolean
+                  description: "Needed when the list is `approved` or `not_needed`: a new draft may replace it."
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+      responses:
+        "202":
+          description: Drafting has started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: Invalid body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project or card not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `already_drafting`, `approved_needs_confirmation` (the list is approved or not needed, and `replaceApproved` is not true), or `revision_conflict`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/board/cards/{cardId}/acceptance-cases/approve:
     post:
       summary: Approve a card's acceptance cases
@@ -33559,6 +33639,76 @@ paths:
                   - error
         "409":
           description: "`code`: `revision_conflict` (the list changed since `expectedRevision`), `illegal_state`, or `no_cases`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/sessions/{sessionId}/acceptance-cases/draft:
+    post:
+      summary: Have the QA agent draft a session's acceptance cases
+      description: Starts a hidden QA session that writes the cases from the card, or from the first request of a session without one, and answers with the list in state `drafting`. When it is done the state is `draft`, with cases or with a `noCasesReason`; clients get `kanban_update` or `session-updated`. When it fails, the list goes back to what it was and `draftError` says why. An approved list keeps its cases and its approval until the new draft is ready. A session linked to a card uses the card's list, so this reads and changes that one. When a session is linked to a card without a list, its own list becomes the card's.
+      tags: *a4
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: sessionId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                replaceApproved:
+                  type: boolean
+                  description: "Needed when the list is `approved` or `not_needed`: a new draft may replace it."
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                  description: The `revision` the caller has seen. Answered with 409 when the list has changed.
+      responses:
+        "202":
+          description: Drafting has started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptanceCaseList"
+        "400":
+          description: Invalid body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Session not found, or it belongs to someone else
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`code`: `already_drafting`, `approved_needs_confirmation` (the list is approved or not needed, and `replaceApproved` is not true), or `revision_conflict`."
           content:
             application/json:
               schema:

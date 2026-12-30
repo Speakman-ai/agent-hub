@@ -399,7 +399,7 @@ export default function AcceptanceCasesCard({
           {stale}
         </p>
       ) : null}
-      {list.draftError ? (
+      {list.draftError && state !== 'drafting' ? (
         <p
           className="rounded-lg border border-red-800/60 bg-red-950/30 px-2.5 py-1.5 text-xs text-red-300"
           data-testid="acceptance-cases-draft-error"

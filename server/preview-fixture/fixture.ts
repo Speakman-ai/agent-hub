@@ -266,6 +266,25 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       session: 'cases-to-approve',
       minutesAgo: 110,
     },
+    {
+      key: 'pin-card',
+      column: 'To Do',
+      title: 'Pin a card to the top of its column',
+      description:
+        'Cards can be pinned from their menu.\n\n**Acceptance Criteria**\n- [ ] A pinned card stays at the top of its column after a refresh\n- [ ] Unpinning puts it back in the normal order',
+      priority: 'medium',
+      labels: ['board'],
+      minutesAgo: 440,
+    },
+    {
+      key: 'rename-cache',
+      column: 'To Do',
+      title: 'Rename the internal session cache',
+      description: 'Rename `SessCache` to `SessionCache` in the server. No behavior changes.',
+      priority: 'low',
+      labels: ['refactor'],
+      minutesAgo: 460,
+    },
   ],
   wiki: [
     {

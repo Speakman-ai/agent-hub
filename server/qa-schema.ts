@@ -6,7 +6,10 @@
  * makes and approves them. A `card` plan is the list of acceptance cases of a
  * card, or of a session without one, agreed before the change is built; see
  * card-acceptance-cases.ts, which owns the columns from `session_id` to
- * `no_cases_reason`. They are empty for other kinds. `status` is `new` until the first run and then
+ * `draft_error`. They are empty for other kinds. A `card` plan without a `case_state`
+ * is no list yet: it only keeps the `draft_error` of a drafting that failed.
+ * `drafting_session_id` is the hidden session of the latest drafting, without a
+ * foreign key because it is claimed before that session exists. `status` is `new` until the first run and then
  * `in_progress`; it is written only through `qa-status.ts`. The kinds `manual` and
  * `release_sweep` and the status `done` belong to the plans of QA against deployed
  * servers, which `qa-old-data-removal.ts` deletes when the database is opened.
@@ -111,14 +114,19 @@ export const QA_PLAN_ADDED_COLUMNS = [
   'stale_at TEXT',
   'stale_reason TEXT',
   'no_cases_reason TEXT',
+  'drafting_session_id TEXT',
+  'draft_error TEXT',
 ];
 
 /**
  * Run after the columns exist. Triggers, so that no code path that writes a card
  * can skip them:
- *   - a changed description makes an approved or not-needed list stale;
+ *   - a changed description makes an approved or not-needed list stale. While a
+ *     new draft of it is written only the decision goes, so the draft still lands;
  *   - a session's own list moves to the card the session is linked to, unless
  *     that card has a list, which then wins, or the session has another card.
+ *     What a failed drafting left on the card is no list and makes way.
+ * Dropped first, so that an existing database gets the current ones.
  */
 export const QA_CARD_PLAN_SCHEMA = `
   CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_plans_card_cases
@@ -126,16 +134,21 @@ export const QA_CARD_PLAN_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_qa_plans_session
     ON qa_plans(session_id) WHERE session_id IS NOT NULL;
 
-  CREATE TRIGGER IF NOT EXISTS kanban_cards_stale_acceptance_cases
+  DROP TRIGGER IF EXISTS kanban_cards_stale_acceptance_cases;
+  CREATE TRIGGER kanban_cards_stale_acceptance_cases
   AFTER UPDATE OF description ON kanban_cards
   FOR EACH ROW WHEN COALESCE(NEW.description, '') <> COALESCE(OLD.description, '')
   BEGIN
     UPDATE qa_plans
-       SET case_state = 'stale', stale_reason = 'description_changed',
+       SET case_state = CASE case_state WHEN 'drafting' THEN 'drafting' ELSE 'stale' END,
+           stale_reason = 'description_changed',
            stale_at = datetime('now'), approved_at = NULL,
            decided_by = NULL, decided_by_user_id = NULL, decided_at = NULL,
-           case_revision = case_revision + 1, updated_at = datetime('now')
-     WHERE kind = 'card' AND card_id = NEW.id AND case_state IN ('approved', 'not_needed');
+           case_revision = case_revision + (case_state <> 'drafting'),
+           updated_at = datetime('now')
+     WHERE kind = 'card' AND card_id = NEW.id
+       AND (case_state IN ('approved', 'not_needed')
+            OR (case_state = 'drafting' AND decided_by IS NOT NULL));
   END;
 ${(
   [
@@ -145,10 +158,16 @@ ${(
 )
   .map(
     ([name, event]) => `
-  CREATE TRIGGER IF NOT EXISTS kanban_cards_take_acceptance_cases_on_${name}
+  DROP TRIGGER IF EXISTS kanban_cards_take_acceptance_cases_on_${name};
+  CREATE TRIGGER kanban_cards_take_acceptance_cases_on_${name}
   AFTER ${event} ON kanban_cards
   FOR EACH ROW WHEN NEW.session_id IS NOT NULL
   BEGIN
+    DELETE FROM qa_plans
+     WHERE kind = 'card' AND card_id = NEW.id AND case_state IS NULL
+       AND EXISTS (SELECT 1 FROM qa_plans
+                    WHERE kind = 'card' AND card_id IS NULL AND session_id = NEW.session_id
+                      AND case_state IS NOT NULL);
     UPDATE qa_plans
        SET card_id = NEW.id
      WHERE id = (SELECT id FROM qa_plans

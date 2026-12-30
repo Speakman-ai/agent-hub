@@ -388,6 +388,7 @@ import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
+import { closeInterruptedAcceptanceCaseDrafts } from './card-case-drafting.js';
 import createHubChatRoutes from './routes/hub-chat.js';
 import createProjectChatTriggerRoutes from './routes/project-chat-triggers.js';
 import createMeDashboardRoutes from './routes/me-dashboard.js';
@@ -4872,9 +4873,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     );
 
     try {
-      runHubJob('qa-draft-recovery', () => closeInterruptedFinalizeQaDrafts(broadcast));
+      runHubJob('qa-draft-recovery', () => {
+        closeInterruptedFinalizeQaDrafts(broadcast);
+        closeInterruptedAcceptanceCaseDrafts(broadcast);
+      });
     } catch (e) {
-      console.error('[qa] closing interrupted Finalize drafts', (e as Error).message);
+      console.error('[qa] closing interrupted QA drafts', (e as Error).message);
     }
 
     const sessionsToResume =

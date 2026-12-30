@@ -21,7 +21,7 @@ beforeAll(async () => {
 it('leaves a list of each kind, on cards and in sessions, once', async () => {
   const projectId = `preview-cases-${Date.now()}`;
   await seedPreviewFixture({ request, cwd: '/tmp', projectId });
-  expect(seedFixtureAcceptanceCases(projectId)).toBe(7);
+  expect(seedFixtureAcceptanceCases(projectId)).toBe(9);
   expect(seedFixtureAcceptanceCases(projectId)).toBe(0);
   const res = await agent.get(`/api/projects/${projectId}/board/cards`).expect(200);
   const states = (res.body as Array<Record<string, unknown>>)
@@ -30,6 +30,7 @@ it('leaves a list of each kind, on cards and in sessions, once', async () => {
   expect(states.sort()).toEqual([
     'approved auto',
     'approved user',
+    'draft null',
     'draft null',
     'draft null',
     'not_needed user',
@@ -42,4 +43,18 @@ it('leaves a list of each kind, on cards and in sessions, once', async () => {
     .filter((s) => s.acceptance_case_state !== 'none')
     .map((s) => `${s.acceptance_case_approval} ${s.acceptance_case_state} ${s.card_id !== null}`);
   expect(inSessions.sort()).toEqual(['auto approved false', 'person draft true']);
+  const cases = async (title: string) => {
+    const card = (res.body as Array<{ id: string; title: string }>).find((c) => c.title === title)!;
+    return (await agent.get(`/api/projects/${projectId}/board/cards/${card.id}/acceptance-cases`))
+      .body;
+  };
+  expect(await cases('Pin a card to the top of its column')).toMatchObject({
+    state: 'none',
+    draftError: expect.any(String),
+  });
+  expect(await cases('Rename the internal session cache')).toMatchObject({
+    state: 'draft',
+    cases: [],
+    noCasesReason: expect.any(String),
+  });
 });

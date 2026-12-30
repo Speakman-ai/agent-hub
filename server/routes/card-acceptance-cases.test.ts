@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import { existsSync, unlinkSync } from 'fs';
 import path from 'path';
 import type supertest from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateJwtSecret, reloadAuthRecord, saveAuthRecord } from '../auth-store.js';
 import config from '../config.js';
 import { signJwt } from '../jwt.js';
@@ -12,6 +12,14 @@ import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { getRequest } from '../test/helpers.js';
 import { createUser } from '../users-store.js';
+
+/** Called with the owner of each drafting session, whose turn then never ends. */
+const started = vi.hoisted(() => vi.fn());
+vi.mock('../qa-session-context.js', async (original) => ({
+  ...(await original<object>()),
+  openQaDraftingSession: async (_deps: unknown, args: { ownerUserId: string | null }) =>
+    void started(args.ownerUserId),
+}));
 
 const authPath = path.join(config.dataDir, 'auth.json');
 const PROJECT = `cases-${Date.now()}`;
@@ -46,6 +54,17 @@ beforeAll(async () => {
     .post('/api/agents')
     .set(ann.auth)
     .send({ id: AGENT, projectId: PROJECT, name: 'Dev', engine: 'claude-code' })
+    .expect(201);
+  await request
+    .post('/api/agents')
+    .set(ann.auth)
+    .send({
+      id: `${PROJECT}-qa`,
+      projectId: PROJECT,
+      name: 'QA',
+      role: 'qa',
+      engine: 'claude-code',
+    })
     .expect(201);
 }, 60_000);
 afterAll(() => {
@@ -144,6 +163,40 @@ describe('by card', () => {
       noCasesReason: 'Docs',
       decision: { by: 'user', userId: ann.id },
     });
+  });
+});
+
+describe('drafting', () => {
+  it('starts in state drafting and refuses a second start; who may write the list may start', async () => {
+    const { cases } = await newCard();
+    await request.post(`${cases}/draft`).set(ann.auth).send({ replaceApproved: 1 }).expect(400);
+    const res = await request.post(`${cases}/draft`).set(ann.auth).send({ expectedRevision: 0 });
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ state: 'drafting', draftError: null });
+    await vi.waitFor(() => expect(started).toHaveBeenLastCalledWith(ann.id));
+    const again = await request.post(`${cases}/draft`).set(viaAgent()).send({}).expect(409);
+    expect(again.body.code).toBe('already_drafting');
+
+    const session = `/api/sessions/${await newSession()}/acceptance-cases/draft`;
+    await request.post(session).set(bob.auth).send({}).expect(404);
+    await request.post(session).set(viaAgent()).send({}).expect(202);
+  });
+
+  it('asks before it replaces an approved list', async () => {
+    const { cases } = await newCard();
+    await request.put(cases).set(ann.auth).send({ cases: CASES }).expect(200);
+    await request.post(`${cases}/approve`).set(ann.auth).send({}).expect(200);
+    const old = { expectedRevision: 0, replaceApproved: true };
+    const conflict = await request.post(`${cases}/draft`).set(ann.auth).send(old).expect(409);
+    expect(conflict.body.code).toBe('revision_conflict');
+    const refused = await request.post(`${cases}/draft`).set(ann.auth).send({}).expect(409);
+    expect(refused.body.code).toBe('approved_needs_confirmation');
+    const res = await request
+      .post(`${cases}/draft`)
+      .set(ann.auth)
+      .send({ replaceApproved: true })
+      .expect(202);
+    expect(res.body).toMatchObject({ state: 'drafting', cases: CASES, decision: { by: 'user' } });
   });
 });
 

@@ -166,6 +166,11 @@ describe('states', () => {
     );
   });
 
+  it('draftError of an earlier attempt is not shown while the next one runs', async () => {
+    await show({ ...NONE, state: 'drafting', draftError: 'The agent did not answer' });
+    expect(screen.queryByTestId('acceptance-cases-draft-error')).toBeNull();
+  });
+
   it('hides every action from someone who may not change the list', async () => {
     await show(list(), { canEdit: false });
     expect(titles()).toEqual(['First', 'Second']);

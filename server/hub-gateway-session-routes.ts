@@ -48,6 +48,7 @@ export const SESSION_ROUTE_OWNERS: Readonly<Record<string, SessionRouteOwner>> =
   // Agreed on the session's card, which is on the Hub's board.
   'GET /api/sessions/:sessionId/acceptance-cases': 'hub',
   'PUT /api/sessions/:sessionId/acceptance-cases': 'hub',
+  'POST /api/sessions/:sessionId/acceptance-cases/draft': 'hub',
   'POST /api/sessions/:sessionId/acceptance-cases/approve': 'hub',
   'POST /api/sessions/:sessionId/acceptance-cases/not-needed': 'hub',
 

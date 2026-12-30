@@ -11,6 +11,7 @@
  *
  * States (`ACCEPTANCE_CASE_STATES`):
  *   none | draft | stale -> drafting     beginAcceptanceCaseDraft
+ *   approved | not_needed -> drafting    the same, with `replaceApproved`
  *   drafting -> draft                    submitAcceptanceCaseDraft
  *   drafting -> what it was before       abandonAcceptanceCaseDraft
  *   draft | stale -> approved            approveAcceptanceCases (auto: draft only)
@@ -19,8 +20,10 @@
  *   none | drafting | not_needed -> draft, approved -> stale
  *                                        editAcceptanceCases
  *   approved | not_needed -> stale       a changed card description (a trigger)
- * Leaving approved or not_needed clears who decided it. A person may edit or
- * decide while a session is drafting; that session's answer is then refused.
+ * Leaving approved or not_needed clears who decided it, except for drafting: the
+ * decision (and `approved_at`) holds until the new draft is submitted, and with it
+ * the cases there are. A person may edit or decide while a session is drafting;
+ * that session's answer is then refused.
  *
  * Runs of Finalize QA need a copy of the cases: editing a list changes and
  * deletes its rows.
@@ -80,6 +83,8 @@ export interface AcceptanceCaseDeps {
 
 export type AcceptanceCaseErrorCode =
   | 'revision_conflict'
+  | 'already_drafting'
+  | 'approved_needs_confirmation'
   | 'illegal_state'
   | 'no_cases'
   | 'unknown_case';
@@ -120,6 +125,10 @@ function planOf(target: AcceptanceCaseTarget): QaPlanRow | undefined {
 
 const stateOf = (plan: QaPlanRow | undefined): AcceptanceCaseState => plan?.case_state ?? 'none';
 
+/** 0 without a list, also when a failed drafting left its error. */
+const revisionOf = (plan: QaPlanRow | undefined): number =>
+  plan?.case_state ? plan.case_revision : 0;
+
 const iso = (sqlTime: string): string => `${sqlTime.replace(' ', 'T')}Z`;
 
 function toCase(row: QaCaseRow): AcceptanceCase {
@@ -136,7 +145,7 @@ function toCase(row: QaCaseRow): AcceptanceCase {
 
 export function getAcceptanceCases(target: AcceptanceCaseTarget): AcceptanceCaseList {
   const plan = planOf(target);
-  if (!plan) {
+  if (!plan?.case_state) {
     return {
       state: 'none',
       planId: null,
@@ -149,6 +158,7 @@ export function getAcceptanceCases(target: AcceptanceCaseTarget): AcceptanceCase
       noCasesReason: null,
       staleReason: null,
       staleAt: null,
+      draftError: plan?.draft_error ?? null,
       updatedAt: null,
     };
   }
@@ -172,6 +182,7 @@ export function getAcceptanceCases(target: AcceptanceCaseTarget): AcceptanceCase
     noCasesReason: plan.no_cases_reason,
     staleReason: plan.stale_reason,
     staleAt: plan.stale_at ? iso(plan.stale_at) : null,
+    draftError: plan.draft_error,
     updatedAt: iso(plan.updated_at),
   };
 }
@@ -237,7 +248,7 @@ function change(
 }
 
 function assertRevision(plan: QaPlanRow | undefined, expected: number | undefined): void {
-  const current = plan?.case_revision ?? 0;
+  const current = revisionOf(plan);
   if (expected === undefined || expected === current) return;
   throw new AcceptanceCaseError(
     'revision_conflict',
@@ -257,6 +268,8 @@ type Fields = Partial<
     | 'stale_at'
     | 'stale_reason'
     | 'no_cases_reason'
+    | 'drafting_session_id'
+    | 'draft_error'
   >
 >;
 
@@ -298,6 +311,18 @@ function createPlan(
   const owner = target.cardId === null ? target.sessionId : sessionId;
   getDb().prepare('UPDATE qa_plans SET session_id = ? WHERE id = ?').run(owner, planId);
   return planId;
+}
+
+/** The plan to write a list into. What a failed drafting left is not one. */
+function planForList(
+  target: AcceptanceCaseTarget,
+  plan: QaPlanRow | undefined,
+  sessionId: string | null,
+  createdBy: string | null,
+): string {
+  if (plan?.case_state) return plan.id;
+  if (plan) getStmts().deleteQaPlan.run(plan.id);
+  return createPlan(target, sessionId, createdBy);
 }
 
 /** Make the plan's cases `inputs`, in that order. Returns whether anything changed. */
@@ -365,23 +390,32 @@ export function editAcceptanceCases(
 ): AcceptanceCaseList {
   return change(deps, target, (plan) => {
     assertRevision(plan, input.expectedRevision);
-    const planId = plan?.id ?? createPlan(target, input.sessionId ?? null, input.userId ?? null);
+    const planId = planForList(target, plan, input.sessionId ?? null, input.userId ?? null);
     const changed = writeCases(planId, input.cases);
-    const state = stateOf(plan);
+    // The edit ends a drafting, so what counts is the approval under it.
+    const drafting = plan?.case_state === 'drafting';
+    const state = drafting && plan.approved_at ? 'approved' : stateOf(plan);
     if (state === 'approved' || state === 'stale') {
-      if (!changed) return;
+      if (!changed) {
+        if (drafting || plan?.draft_error) {
+          writePlan(planId, { case_state: state, draft_error: null });
+        }
+        return;
+      }
       writePlan(planId, {
         ...UNDECIDED,
         case_state: 'stale',
         no_cases_reason: null,
+        draft_error: null,
         ...(state === 'approved' ? { stale_at: now(), stale_reason: 'cases_edited' } : {}),
       });
-    } else if (changed || state !== 'draft') {
+    } else if (changed || state !== 'draft' || plan?.draft_error) {
       writePlan(planId, {
         ...UNDECIDED,
         ...NOT_STALE,
         case_state: 'draft',
         no_cases_reason: null,
+        draft_error: null,
       });
     }
   });
@@ -412,7 +446,12 @@ export function approveAcceptanceCases(
         'The draft has no cases. Add cases, or mark them as not needed.',
       );
     }
-    writePlan(plan.id, { ...NOT_STALE, case_state: 'approved', no_cases_reason: null });
+    writePlan(plan.id, {
+      ...NOT_STALE,
+      case_state: 'approved',
+      no_cases_reason: null,
+      draft_error: null,
+    });
     approveQaPlan(plan.id, input.approver);
   });
 }
@@ -432,35 +471,51 @@ export function markAcceptanceCasesNotNeeded(
       throw illegal(state, 'The draft does not say that there is nothing to test');
     }
     const userId = decider.by === 'user' ? decider.userId : null;
-    const planId = plan?.id ?? createPlan(target, null, userId);
+    const planId = planForList(target, plan, null, userId);
     writePlan(planId, {
       ...NOT_STALE,
       case_state: 'not_needed',
       approved_at: null,
       no_cases_reason: input.reason?.trim() || plan?.no_cases_reason || null,
+      draft_error: null,
     });
     getStmts().setQaPlanDecision.run(decider.by, userId, planId);
   });
 }
 
 /**
- * `sessionId` starts drafting. The cases there are stay readable until its draft
- * is submitted. Refused while another draft is written, and when the list is
- * approved or not needed: that decision is to be used.
+ * The session `sessionId`, which need not exist yet, starts drafting. The cases
+ * there are stay until its draft is submitted, and so does a decision about them.
+ * Refused while another draft is written, and when the list is approved or not
+ * needed unless `replaceApproved` says that it may go.
  */
 export function beginAcceptanceCaseDraft(
   deps: AcceptanceCaseDeps,
   target: AcceptanceCaseTarget,
-  input: { sessionId: string; userId?: string | null },
+  input: {
+    sessionId: string;
+    userId?: string | null;
+    replaceApproved?: boolean;
+    expectedRevision?: number;
+  },
 ): AcceptanceCaseDraftClaim {
   const list = change(deps, target, (plan) => {
     const state = stateOf(plan);
-    if (state !== 'none' && state !== 'draft' && state !== 'stale') {
-      throw illegal(state, 'Drafting cannot start');
+    // Before the revision, which the drafting raised: this says what is going on.
+    if (state === 'drafting') {
+      throw new AcceptanceCaseError('already_drafting', 'The cases are being drafted already.');
     }
-    const planId = plan?.id ?? createPlan(target, input.sessionId, input.userId ?? null);
-    const owner = target.cardId === null ? target.sessionId : input.sessionId;
-    writePlan(planId, { case_state: 'drafting', session_id: owner });
+    assertRevision(plan, input.expectedRevision);
+    if ((state === 'approved' || state === 'not_needed') && !input.replaceApproved) {
+      throw new AcceptanceCaseError(
+        'approved_needs_confirmation',
+        state === 'approved'
+          ? 'These cases are approved. Confirm that a new draft may replace them.'
+          : 'It was decided that no cases are needed. Confirm that a new draft may replace that.',
+      );
+    }
+    const planId = plan?.id ?? createPlan(target, null, input.userId ?? null);
+    writePlan(planId, { case_state: 'drafting', drafting_session_id: input.sessionId });
   });
   return { planId: list.planId!, revision: list.revision };
 }
@@ -482,6 +537,19 @@ function claimedTarget(claim: AcceptanceCaseDraftClaim): AcceptanceCaseTarget {
   );
 }
 
+/** Whether the draft can still be submitted, and whose list it is for still exists. */
+export function isAcceptanceCaseDraftWanted(claim: AcceptanceCaseDraftClaim): boolean {
+  try {
+    const target = claimedTarget(claim);
+    if (target.cardId !== null) return true;
+    const session = getStmts().getSession.get(target.sessionId) as SessionRow | undefined;
+    return Boolean(session && !session.deleted_at);
+  } catch (e) {
+    if (e instanceof AcceptanceCaseError) return false;
+    throw e;
+  }
+}
+
 /** Store what the drafting session wrote, replacing the cases there were. */
 export function submitAcceptanceCaseDraft(
   deps: AcceptanceCaseDeps,
@@ -493,24 +561,41 @@ export function submitAcceptanceCaseDraft(
   if (cases.length === 0 && !reason) {
     throw new AcceptanceCaseError('no_cases', 'A draft needs cases, or why there are none.');
   }
-  return change(deps, claimedTarget(claim), () => {
+  const target = claimedTarget(claim);
+  return change(deps, target, (plan) => {
+    const drafter = plan?.drafting_session_id;
     writeCases(claim.planId, cases);
-    writePlan(claim.planId, { ...NOT_STALE, case_state: 'draft', no_cases_reason: reason });
+    writePlan(claim.planId, {
+      ...UNDECIDED,
+      ...NOT_STALE,
+      case_state: 'draft',
+      no_cases_reason: reason,
+      draft_error: null,
+      // A session's own list is found by its session, so it keeps that one.
+      ...(target.cardId !== null && drafter && getStmts().getSession.get(drafter)
+        ? { session_id: drafter }
+        : {}),
+    });
   });
 }
 
-/** The session stopped without a draft: go back to the list there was before. */
+/**
+ * The session stopped without a draft: go back to the list there was before,
+ * decision included. `error` tells a person why, when there is something to tell.
+ */
 export function abandonAcceptanceCaseDraft(
   deps: AcceptanceCaseDeps,
   claim: AcceptanceCaseDraftClaim,
+  error?: string,
 ): AcceptanceCaseList {
   return change(deps, claimedTarget(claim), () => {
     const s = getStmts();
-    const plan = s.getQaPlan.get(claim.planId);
-    if (plan?.stale_at) return writePlan(claim.planId, { case_state: 'stale' });
-    if (plan?.no_cases_reason || s.countQaCasesByPlan.get(claim.planId)!.n > 0) {
-      return writePlan(claim.planId, { case_state: 'draft' });
-    }
-    s.deleteQaPlan.run(claim.planId);
+    const plan = s.getQaPlan.get(claim.planId)!;
+    const hasList = plan.no_cases_reason || s.countQaCasesByPlan.get(claim.planId)!.n > 0;
+    let before: QaPlanRow['case_state'] = hasList ? 'draft' : null;
+    if (plan.stale_at) before = 'stale';
+    if (plan.decided_by) before = plan.approved_at ? 'approved' : 'not_needed';
+    if (!before && !error) return void s.deleteQaPlan.run(claim.planId);
+    writePlan(claim.planId, { case_state: before, draft_error: error ?? null });
   });
 }

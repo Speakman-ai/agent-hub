@@ -19,6 +19,7 @@ export const QA_CASES_TAG = 'agenthub:qa-cases';
 const MAX_TITLE_CHARS = 200;
 const MAX_TEXT_CHARS = 4_000;
 const MAX_COVERS_CHARS = 500;
+const MAX_FEATURE_ID_CHARS = 100;
 
 export interface DraftedQaCase {
   title: string;
@@ -27,6 +28,8 @@ export interface DraftedQaCase {
   /** The acceptance criterion or changed behavior the case proves. */
   covers: string;
   screenSize: QaScreenSize;
+  /** The feature-map entry the case names. Only acceptance cases are asked for one. */
+  featureId?: string;
 }
 
 export type QaCasesAnswer =
@@ -48,12 +51,14 @@ const text = (v: unknown, max: number): string =>
 function parseCase(raw: unknown): DraftedQaCase | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
+  const featureId = text(o.featureId, MAX_FEATURE_ID_CHARS);
   const c = {
     title: text(o.title, MAX_TITLE_CHARS),
     steps: text(o.steps, MAX_TEXT_CHARS),
     expected: text(o.expected, MAX_TEXT_CHARS),
     covers: text(o.covers, MAX_COVERS_CHARS),
     screenSize: (o.screenSize ?? DEFAULT_QA_SCREEN_SIZE) as QaScreenSize,
+    ...(featureId ? { featureId } : {}),
   };
   return c.title && c.steps && c.expected && c.covers ? c : null;
 }

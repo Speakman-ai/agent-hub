@@ -76,19 +76,24 @@ export interface AcceptanceCaseList {
   /** Goes up with every change. Send it back as `expectedRevision`. 0 for `none`. */
   revision: number;
   cases: AcceptanceCase[];
-  /** Set only for `approved` and `not_needed`. */
+  /**
+   * Set only for `approved` and `not_needed`, and while a new draft of such a
+   * list is written: the decision holds until that draft is there.
+   */
   decision: AcceptanceCaseDecision | null;
   /** Why nothing needs testing: proposed by a `draft` without cases, decided by `not_needed`. */
   noCasesReason: string | null;
   staleReason: AcceptanceCaseStaleReason | null;
   staleAt: string | null;
+  /** Why the last drafting failed, for a person to read. The next draft or edit clears it. */
+  draftError: string | null;
   updatedAt: string | null;
 }
 
 /** What card and session payloads carry of a list. */
 export interface AcceptanceCaseSummary {
   acceptance_case_state: AcceptanceCaseState;
-  /** Set only for `approved` and `not_needed`. */
+  /** As `AcceptanceCaseList.decision`. */
   acceptance_case_decided_by: AcceptanceCaseDecider | null;
 }
 

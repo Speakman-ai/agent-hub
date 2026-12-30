@@ -16,6 +16,7 @@ import { getAuthRecord } from '../auth-store.js';
 import config from '../config.js';
 import { backfillSkillBuilderAgents } from '../migrations/backfill-skill-builder-agents.js';
 import { backfillQaAgents } from '../migrations/backfill-qa-agents.js';
+import { closeInterruptedAcceptanceCaseDrafts } from '../card-case-drafting.js';
 import { closeInterruptedFinalizeQaDrafts } from '../finalize/qa-plan-source.js';
 import type { OrgRow, RouteDeps } from '../types.js';
 import { toServerConnection } from '../server-connections.js';
@@ -137,9 +138,10 @@ export default function createOrgRoutes(deps: RouteDeps): Router {
     }
     try {
       closeInterruptedFinalizeQaDrafts(broadcast);
+      closeInterruptedAcceptanceCaseDrafts(broadcast);
     } catch (err) {
       console.warn(
-        `[qa] closing interrupted Finalize drafts failed for org switch (${orgId}):`,
+        `[qa] closing interrupted QA drafts failed for org switch (${orgId}):`,
         err instanceof Error ? err.message : String(err),
       );
     }

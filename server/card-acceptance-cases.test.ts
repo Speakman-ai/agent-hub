@@ -232,7 +232,9 @@ describe('drafting', () => {
     const target = ofCard(newCard());
     const claim = beginAcceptanceCaseDraft({}, target, { sessionId: session });
     expect(getAcceptanceCases(target).state).toBe('drafting');
-    refused('illegal_state', () => beginAcceptanceCaseDraft({}, target, { sessionId: session }));
+    refused('already_drafting', () =>
+      beginAcceptanceCaseDraft({}, target, { sessionId: session, expectedRevision: 0 }),
+    );
     refused('illegal_state', () => approveAcceptanceCases({}, target, { approver: USER }));
     expect(submitAcceptanceCaseDraft({}, claim, { cases: [PAY] })).toMatchObject({
       state: 'draft',
@@ -258,11 +260,106 @@ describe('drafting', () => {
     draft(ofCard(id));
     expect(abandonAcceptanceCaseDraft({}, begin()).state).toBe('draft');
     approveAcceptanceCases({}, ofCard(id), { approver: USER });
-    refused('illegal_state', begin);
+    refused('approved_needs_confirmation', begin);
     getDb().exec("UPDATE kanban_cards SET description = 'Other'");
     expect(abandonAcceptanceCaseDraft({}, begin())).toMatchObject({
       state: 'stale',
       staleReason: 'description_changed',
+    });
+  });
+
+  it('keeps the error of a failed drafting until the next draft or edit', () => {
+    const target = ofCard(newCard());
+    const begin = () => beginAcceptanceCaseDraft({}, target, { sessionId: newSession() });
+    expect(abandonAcceptanceCaseDraft({}, begin(), 'Too slow')).toMatchObject({
+      state: 'none',
+      planId: null,
+      revision: 0,
+      draftError: 'Too slow',
+    });
+    const first = editAcceptanceCases({}, target, { cases: [PAY], expectedRevision: 0 });
+    expect(first).toMatchObject({ state: 'draft', draftError: null });
+    expect(abandonAcceptanceCaseDraft({}, begin(), 'Again')).toMatchObject({
+      state: 'draft',
+      cases: [PAY],
+      draftError: 'Again',
+    });
+    const { cases } = getAcceptanceCases(target);
+    expect(editAcceptanceCases({}, target, { cases }).draftError).toBeNull();
+    abandonAcceptanceCaseDraft({}, begin(), 'Again');
+    expect(submitAcceptanceCaseDraft({}, begin(), { cases: [REFUND] }).draftError).toBeNull();
+  });
+});
+
+describe('drafting over an approved list', () => {
+  const redraft = (target: AcceptanceCaseTarget) =>
+    beginAcceptanceCaseDraft({}, target, { sessionId: newSession(), replaceApproved: true });
+
+  it('keeps the approval until the new draft is there, and when it fails', () => {
+    const target = ofCard(newCard());
+    const { cases } = approved(target);
+    const claim = redraft(target);
+    expect(getAcceptanceCases(target)).toMatchObject({
+      state: 'drafting',
+      cases,
+      decision: { by: 'user', userId: 'u1' },
+    });
+    expect(getStmts().getCardCasePlan.get(target.cardId!)!.approved_at).not.toBeNull();
+    expect(abandonAcceptanceCaseDraft({}, claim, 'Failed')).toMatchObject({
+      state: 'approved',
+      cases,
+      decision: { by: 'user' },
+      draftError: 'Failed',
+    });
+    expect(submitAcceptanceCaseDraft({}, redraft(target), { cases: [PAY] })).toMatchObject({
+      state: 'draft',
+      decision: null,
+    });
+    expect(getStmts().getCardCasePlan.get(target.cardId!)!.approved_at).toBeNull();
+  });
+
+  it('does the same for "not needed"', () => {
+    const target = ofCard(newCard());
+    markAcceptanceCasesNotNeeded({}, target, { decider: USER, reason: 'Docs' });
+    refused('approved_needs_confirmation', () =>
+      beginAcceptanceCaseDraft({}, target, { sessionId: newSession() }),
+    );
+    expect(abandonAcceptanceCaseDraft({}, redraft(target), 'Failed')).toMatchObject({
+      state: 'not_needed',
+      noCasesReason: 'Docs',
+      decision: { by: 'user' },
+    });
+  });
+
+  it('is stale after a failure when the description changed meanwhile, and the draft still lands', () => {
+    const [failing, landing] = [newCard(), newCard()].map(ofCard);
+    const claims = [failing!, landing!].map((t) => {
+      approved(t);
+      return redraft(t);
+    });
+    getDb().exec("UPDATE kanban_cards SET description = 'Other'");
+    expect(getAcceptanceCases(failing!)).toMatchObject({ state: 'drafting', decision: null });
+    expect(abandonAcceptanceCaseDraft({}, claims[0]!, 'Failed')).toMatchObject({
+      state: 'stale',
+      staleReason: 'description_changed',
+    });
+    expect(submitAcceptanceCaseDraft({}, claims[1]!, { cases: [PAY] })).toMatchObject({
+      state: 'draft',
+      staleReason: null,
+    });
+  });
+
+  it('ends with an edit: approved when nothing changed, else stale', () => {
+    const target = ofCard(newCard());
+    const { cases } = approved(target);
+    const claim = redraft(target);
+    expect(editAcceptanceCases({}, target, { cases })).toMatchObject({ state: 'approved' });
+    refused('revision_conflict', () => submitAcceptanceCaseDraft({}, claim, { cases: [PAY] }));
+    redraft(target);
+    expect(editAcceptanceCases({}, target, { cases: [PAY] })).toMatchObject({
+      state: 'stale',
+      staleReason: 'cases_edited',
+      decision: null,
     });
   });
 });
@@ -295,6 +392,16 @@ describe('a session without a card', () => {
     });
     link(card, null);
     expect(getAcceptanceCases(ofSession(session))).toMatchObject({ state: 'draft', cardId: null });
+  });
+
+  it('hands its list to a card that has only a failed drafting', () => {
+    const session = newSession();
+    approved(ofSession(session));
+    const card = newCard();
+    const claim = beginAcceptanceCaseDraft({}, ofCard(card), { sessionId: newSession() });
+    abandonAcceptanceCaseDraft({}, claim, 'Failed');
+    link(card, session);
+    expect(getAcceptanceCases(ofCard(card))).toMatchObject({ state: 'approved', draftError: null });
   });
 
   it('can submit a draft it began before it got a card', () => {

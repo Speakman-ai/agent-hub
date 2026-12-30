@@ -12,7 +12,8 @@ import type {
 import type { QaScreenSize } from './qaScreenSize.js';
 
 /** `draftError` says why the last drafting failed; a Hub that does not draft leaves it out. */
-export type ReviewedCaseList = AcceptanceCaseList & { draftError?: string | null };
+export type ReviewedCaseList = Omit<AcceptanceCaseList, 'draftError'> &
+  Partial<Pick<AcceptanceCaseList, 'draftError'>>;
 
 /** Whose list a screen shows. A session linked to a card shares the card's. */
 export type AcceptanceCaseSource = { projectId: string; cardId: string } | { sessionId: string };

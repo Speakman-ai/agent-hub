@@ -61,7 +61,7 @@ const ListComponent = registerComponent(
         .nullable()
         .openapi({
           description:
-            'Who approved the list, or decided that it is not needed. Null in every other state.',
+            'Who approved the list, or decided that it is not needed. Still there while a new draft of such a list is written: the decision holds until that draft is ready. Null in every other state.',
         }),
       noCasesReason: z.string().nullable().openapi({
         description:
@@ -69,6 +69,10 @@ const ListComponent = registerComponent(
       }),
       staleReason: z.enum(ACCEPTANCE_CASE_STALE_REASONS).nullable(),
       staleAt: z.string().nullable(),
+      draftError: z.string().nullable().openapi({
+        description:
+          'Why the last drafting failed, for a person to read. The list is then what it was before. The next draft or edit clears it.',
+      }),
       updatedAt: z.string().nullable(),
     })
     .openapi({
@@ -102,6 +106,12 @@ export const EditAcceptanceCasesRequestSchema = z.object({
     .min(1)
     .max(LIMITS.cases)
     .openapi({ description: 'The whole list, in order. Cases left out are deleted.' }),
+  expectedRevision,
+});
+export const DraftAcceptanceCasesRequestSchema = z.object({
+  replaceApproved: z.boolean().optional().openapi({
+    description: 'Needed when the list is `approved` or `not_needed`: a new draft may replace it.',
+  }),
   expectedRevision,
 });
 export const ApproveAcceptanceCasesRequestSchema = z.object({ expectedRevision });
@@ -159,6 +169,22 @@ for (const { path, params, whose, missing } of [
       400: err('Invalid body, or `code` `unknown_case`: an `id` that is not in this list.'),
       404: err(missing),
       409: err(CONFLICT),
+    },
+  });
+  registerPath({
+    method: 'post',
+    path: `${path}/draft`,
+    summary: `Have the QA agent draft ${whose}`,
+    description: `Starts a hidden QA session that writes the cases from the card, or from the first request of a session without one, and answers with the list in state \`drafting\`. When it is done the state is \`draft\`, with cases or with a \`noCasesReason\`; clients get \`kanban_update\` or \`session-updated\`. When it fails, the list goes back to what it was and \`draftError\` says why. An approved list keeps its cases and its approval until the new draft is ready.${note}`,
+    tags: TAGS,
+    request: { params, body: { content: json(DraftAcceptanceCasesRequestSchema) } },
+    responses: {
+      202: { ...ok, description: 'Drafting has started.' },
+      400: err('Invalid body'),
+      404: err(missing),
+      409: err(
+        '`code`: `already_drafting`, `approved_needs_confirmation` (the list is approved or not needed, and `replaceApproved` is not true), or `revision_conflict`.',
+      ),
     },
   });
   registerPath({

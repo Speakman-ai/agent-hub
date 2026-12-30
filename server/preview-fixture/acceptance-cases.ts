@@ -1,19 +1,23 @@
 /**
  * Acceptance cases of the fixture. On To Do cards: a draft that waits for
  * approval, a list a person approved, one the Hub approved by itself, one that is
- * stale because the card's description changed, and one a person marked as not
- * needed. In sessions: a draft on the session's card, and the session's own list,
+ * stale because the card's description changed, one a person marked as not
+ * needed, a draft that says there is nothing to test, and a card whose drafting
+ * failed. In sessions: a draft on the session's card, and the session's own list,
  * approved by the Hub. Not through the routes: the seed may
  * hold only the global API key, and an agent's key cannot approve.
  */
+import { randomUUID } from 'crypto';
 import {
+  abandonAcceptanceCaseDraft,
   acceptanceCaseTargetForCard,
   acceptanceCaseTargetForSession,
   approveAcceptanceCases,
-  cardAcceptanceCaseState,
+  beginAcceptanceCaseDraft,
   editAcceptanceCases,
   getAcceptanceCases,
   markAcceptanceCasesNotNeeded,
+  submitAcceptanceCaseDraft,
   type AcceptanceCaseInput,
 } from '../card-acceptance-cases.js';
 import { getDb, getStmts } from '../db.js';
@@ -111,6 +115,14 @@ const NOT_NEEDED = {
   card: 'Fix typos in the README',
   reason: 'Only the text of the README changes.',
 };
+const NOTHING_TO_TEST = {
+  card: 'Rename the internal session cache',
+  reason: 'Only a name in the server code changes, which nobody sees in the app.',
+};
+const DRAFTING_FAILED = {
+  card: 'Pin a card to the top of its column',
+  error: 'The QA agent did not finish drafting in time.',
+};
 
 /** Returns how many lists were added; those from an earlier boot are kept. */
 export function seedFixtureAcceptanceCases(projectId: string): number {
@@ -127,7 +139,9 @@ export function seedFixtureAcceptanceCases(projectId: string): number {
   const targetOf = (title: string) => {
     const card = cardOf.get(projectId, title) as KanbanCardRow | undefined;
     if (!card) throw new Error(`Preview fixture: there is no card "${title}"`);
-    return cardAcceptanceCaseState(card.id) === 'none' ? acceptanceCaseTargetForCard(card) : null;
+    const target = acceptanceCaseTargetForCard(card);
+    const { state, draftError } = getAcceptanceCases(target);
+    return state === 'none' && !draftError ? target : null;
   };
   let added = 0;
   for (const list of LISTS) {
@@ -160,6 +174,18 @@ export function seedFixtureAcceptanceCases(projectId: string): number {
     getStmts().updateSessionAcceptanceCaseApproval.run('auto', session);
     editAcceptanceCases({}, own, { cases: AUTO_APPROVED_CASES, userId: owner ?? null });
     approveAcceptanceCases({}, own, { approver: { by: 'auto' } });
+    added += 1;
+  }
+  const nothingToTest = targetOf(NOTHING_TO_TEST.card);
+  if (nothingToTest) {
+    const claim = beginAcceptanceCaseDraft({}, nothingToTest, { sessionId: randomUUID() });
+    submitAcceptanceCaseDraft({}, claim, { nothingToTest: NOTHING_TO_TEST.reason });
+    added += 1;
+  }
+  const failed = targetOf(DRAFTING_FAILED.card);
+  if (failed) {
+    const claim = beginAcceptanceCaseDraft({}, failed, { sessionId: randomUUID() });
+    abandonAcceptanceCaseDraft({}, claim, DRAFTING_FAILED.error);
     added += 1;
   }
   return added;
