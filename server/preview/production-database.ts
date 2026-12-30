@@ -568,6 +568,7 @@ export interface ProductionDatabaseUsage {
   limitBytes: number;
   /** Hours of the asked period it existed. */
   hours: number;
+  createdAt: number;
 }
 
 /** Databases of every organization that existed in [from, to), deleted ones included. */
@@ -585,6 +586,7 @@ export function listProductionDatabaseUsage(
       storedBytes: d.storedBytes,
       limitBytes: d.limitBytes,
       hours: (Math.min(d.removedAt ?? end, end) - Math.max(d.readyAt!, from)) / 3_600_000,
+      createdAt: d.createdAt,
     }));
 }
 

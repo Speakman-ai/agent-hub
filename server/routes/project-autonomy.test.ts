@@ -169,6 +169,7 @@ describe('the model spend cap', () => {
       limits: [
         { limit: 'model_spend', window: 'day', capUsd: 5, spentUsd: 0, reached: false },
         { limit: 'model_spend', window: 'month', capUsd: null, spentUsd: 0, reached: false },
+        { limit: 'total_spend', window: 'month', capUsd: null, spentUsd: 0, reached: false },
       ],
     });
     const plain = (await createProject()).id as string;

@@ -7162,6 +7162,15 @@ components:
             - dailyUsd
             - monthlyUsd
           description: "Model spend in USD at which automatic work stops until the UTC day or month ends. Null: no cap for that window. Absent: never set."
+        totalSpend:
+          type: object
+          properties:
+            monthlyUsd:
+              type: number
+              nullable: true
+          required:
+            - monthlyUsd
+          description: "Model spend plus estimated hosting and database cost in USD at which automatic work stops until the UTC month ends. Null: no cap. Absent: never set."
         alwaysAsk:
           type: array
           items:
@@ -35684,7 +35693,7 @@ paths:
       tags:
         - Config
       summary: Update one or more config fields
-      description: "Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`, `productionPoolEnabled`, `productionPoolMaxHosts`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked)."
+      description: "Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`, `productionPoolEnabled`, `productionPoolMaxHosts`, `productionHostUsdPerHour`, `productionDatabaseUsdPerHour`, `productionCostProjectId`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked)."
       requestBody:
         content:
           application/json:
@@ -35753,6 +35762,22 @@ paths:
                   minimum: 1
                   maximum: 50
                   description: Most production hosts. Never raises the limit Terraform set; null uses that limit. Same callers as `productionPoolEnabled`.
+                productionHostUsdPerHour:
+                  type: number
+                  minimum: 0
+                  exclusiveMinimum: true
+                  maximum: 1000
+                  description: What an hour of one production machine costs in USD, disks included. Used for the cost of apps on days AWS has not reported yet, or always without AWS figures. Default 0.21. Same callers as `productionPoolEnabled`.
+                productionDatabaseUsdPerHour:
+                  type: number
+                  minimum: 0
+                  exclusiveMinimum: true
+                  maximum: 1000
+                  description: The same for the shared production database service. Default 0.15. Same callers as `productionPoolEnabled`.
+                productionCostProjectId:
+                  type: string
+                  nullable: true
+                  description: "The project whose Cost Explorer sync reads the AWS account the production machines run in. Its sync then makes one more billed request each time, for the costs tagged `AgentHubCost`. Null: only the hourly rates are used. Same callers as `productionPoolEnabled`."
               additionalProperties:
                 nullable: true
               description: Partial config update. Unknown keys are ignored. At least one allowed key must be present, otherwise the handler returns 400.
@@ -39666,7 +39691,7 @@ paths:
                     properties:
                       reason:
                         type: string
-                        description: "`project_paused` when a person paused it, else the limit that stops it, such as `model_spend_cap`."
+                        description: "`project_paused` when a person paused it, else the limit that stops it, such as `model_spend_cap` or `total_spend_cap`."
                       detail:
                         type: string
                         nullable: true
@@ -39682,7 +39707,7 @@ paths:
                       properties:
                         limit:
                           type: string
-                          description: "`model_spend`."
+                          description: "`model_spend`, or `total_spend` for model, hosting and database together."
                         window:
                           type: string
                           enum:
@@ -39698,12 +39723,13 @@ paths:
                           description: What the cap is compared with. Runs with no reported cost count at a high estimate, so it can be above `totals.total_usd` of the spend route.
                         estimatedUsd:
                           type: number
-                          description: The part of `spentUsd` that no engine reported.
+                          description: The part of `spentUsd` that no engine reported, and for `total_spend` hosting and database too.
                         estimatedRuns:
                           type: integer
+                          description: Model runs that reported no cost.
                         reached:
                           type: boolean
-                          description: Automatic work is refused with `model_spend_cap` while the option is on.
+                          description: Automatic work is refused with `model_spend_cap` or `total_spend_cap` while the option is on.
                         windowStart:
                           type: string
                         resetsAt:
@@ -72767,6 +72793,302 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatTriggerErrorResponse"
+  /api/projects/{projectId}/costs:
+    get:
+      tags:
+        - Projects
+      summary: What a self-running project costs this month
+      description: "Only for projects created with the self-running option. Model spend, hosting, database and total for the current UTC month: to date, per day and as a forecast. Hosting and database are estimates: the cost of the shared machines and database service of a day, split between the apps that used them. Model runs that reported no cost count at a high estimate, as they do for the caps. Reads only what the Hub has stored and makes no call to AWS."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The costs.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  month:
+                    type: string
+                    description: The UTC month, `YYYY-MM`.
+                  asOf:
+                    type: string
+                  capUsd:
+                    type: number
+                    nullable: true
+                    description: "`autonomy.totalSpend.monthlyUsd`. Null: no cap."
+                  capReached:
+                    type: boolean
+                    description: Stays true for the month once reached, also when the estimate falls below the cap, until a person raises or removes it.
+                  capActive:
+                    type: boolean
+                    description: "False while the self-running option is off: the cap stops nothing."
+                  monthToDate:
+                    type: object
+                    properties:
+                      modelUsd:
+                        type: number
+                      hostingUsd:
+                        type: number
+                      databaseUsd:
+                        type: number
+                      totalUsd:
+                        type: number
+                    required:
+                      - modelUsd
+                      - hostingUsd
+                      - databaseUsd
+                      - totalUsd
+                  forecast:
+                    type: object
+                    properties:
+                      modelUsd:
+                        type: number
+                      hostingUsd:
+                        type: number
+                      databaseUsd:
+                        type: number
+                      totalUsd:
+                        type: number
+                    required:
+                      - modelUsd
+                      - hostingUsd
+                      - databaseUsd
+                      - totalUsd
+                    description: "At the end of the month: hosting and database at what they cost now, model spend at the daily average of the last 7 days."
+                  model:
+                    type: object
+                    properties:
+                      estimatedUsd:
+                        type: number
+                      estimatedRuns:
+                        type: integer
+                    required:
+                      - estimatedUsd
+                      - estimatedRuns
+                    description: The part of the model spend that no engine reported.
+                  hosting:
+                    type: object
+                    properties:
+                      usdPerHour:
+                        type: number
+                        description: The rate for days without an AWS figure, per machine or for the service.
+                      rateBasis:
+                        type: string
+                        enum:
+                          - recent_aws_rate
+                          - configured_rate
+                      billedDays:
+                        type: integer
+                        description: Days of this month split from the AWS bill.
+                      rateDays:
+                        type: integer
+                        description: Days of this month at an hourly rate.
+                      sharePercent:
+                        type: number
+                        nullable: true
+                        description: "The app's part of what all apps use now: reserved size for hosting, storage for the database."
+                    required:
+                      - usdPerHour
+                      - rateBasis
+                      - billedDays
+                      - rateDays
+                      - sharePercent
+                  database:
+                    type: object
+                    properties:
+                      usdPerHour:
+                        type: number
+                        description: The rate for days without an AWS figure, per machine or for the service.
+                      rateBasis:
+                        type: string
+                        enum:
+                          - recent_aws_rate
+                          - configured_rate
+                      billedDays:
+                        type: integer
+                        description: Days of this month split from the AWS bill.
+                      rateDays:
+                        type: integer
+                        description: Days of this month at an hourly rate.
+                      sharePercent:
+                        type: number
+                        nullable: true
+                        description: "The app's part of what all apps use now: reserved size for hosting, storage for the database."
+                    required:
+                      - usdPerHour
+                      - rateBasis
+                      - billedDays
+                      - rateDays
+                      - sharePercent
+                  days:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        day:
+                          type: string
+                        modelUsd:
+                          type: number
+                        hostingUsd:
+                          type: number
+                        databaseUsd:
+                          type: number
+                        totalUsd:
+                          type: number
+                        hostingBasis:
+                          type: string
+                          nullable: true
+                          enum:
+                            - aws_bill
+                            - recent_aws_rate
+                            - configured_rate
+                            - null
+                          description: "Where the estimate comes from: what AWS billed that day, the hourly rate of the latest billed days, or the rate configured in the Hub. Null when the app used nothing that day."
+                        databaseBasis:
+                          type: string
+                          nullable: true
+                          enum:
+                            - aws_bill
+                            - recent_aws_rate
+                            - configured_rate
+                            - null
+                          description: "Where the estimate comes from: what AWS billed that day, the hourly rate of the latest billed days, or the rate configured in the Hub. Null when the app used nothing that day."
+                      required:
+                        - day
+                        - modelUsd
+                        - hostingUsd
+                        - databaseUsd
+                        - totalUsd
+                        - hostingBasis
+                        - databaseBasis
+                  epics:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        epicId:
+                          type: string
+                        name:
+                          type: string
+                          nullable: true
+                          description: Null when the epic was deleted.
+                        modelUsd:
+                          type: number
+                        startedBy:
+                          type: object
+                          nullable: true
+                          properties:
+                            agent:
+                              type: object
+                              nullable: true
+                              properties:
+                                id:
+                                  type: string
+                                  nullable: true
+                                name:
+                                  type: string
+                                  nullable: true
+                              required:
+                                - id
+                                - name
+                            person:
+                              type: object
+                              nullable: true
+                              properties:
+                                id:
+                                  type: string
+                                name:
+                                  type: string
+                                  nullable: true
+                              required:
+                                - id
+                                - name
+                          required:
+                            - agent
+                            - person
+                      required:
+                        - epicId
+                        - name
+                        - modelUsd
+                        - startedBy
+                  outsideEpicsUsd:
+                    type: number
+                    description: Model spend outside any epic. With `epics` it adds up to the model spend.
+                  deploys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        environment:
+                          type: string
+                        ref:
+                          type: string
+                        completedAt:
+                          type: string
+                        before24hUsd:
+                          type: number
+                          description: Model spend in the 24 hours before it succeeded.
+                        after24hUsd:
+                          type: number
+                        afterOpen:
+                          type: boolean
+                          description: Those 24 hours are not over.
+                      required:
+                        - id
+                        - environment
+                        - ref
+                        - completedAt
+                        - before24hUsd
+                        - after24hUsd
+                        - afterOpen
+                required:
+                  - projectId
+                  - month
+                  - asOf
+                  - capUsd
+                  - capReached
+                  - capActive
+                  - monthToDate
+                  - forecast
+                  - model
+                  - hosting
+                  - database
+                  - days
+                  - epics
+                  - outsideEpicsUsd
+                  - deploys
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: The costs could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/me/project-groups:
     get:
       tags:
@@ -75205,13 +75527,25 @@ paths:
                           description: "USD per UTC calendar month. Null: no cap for it."
                       additionalProperties: false
                       description: Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. `self_running` needs at least one of the two.
+                    totalSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`. Null removes it.
                     alwaysAsk:
                       type: array
                       items:
                         type: string
                       description: The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.
                   additionalProperties: false
-                  description: "Turn the self-running option off or back on, change its level or its model spend caps, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
+                  description: "Turn the self-running option off or back on, change its level, its model spend caps or its monthly total cap, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `totalSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
                 workInPlace:
                   type: boolean
                   nullable: true
@@ -76052,6 +76386,18 @@ paths:
                           description: "USD per UTC calendar month. Null: no cap for it."
                       additionalProperties: false
                       description: Model spend at which automatic work stops until the window ends. `self_running` needs at least one of the two.
+                    totalSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`.
                   additionalProperties: false
                   description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
                 workInPlace:
@@ -76382,13 +76728,25 @@ paths:
                           description: "USD per UTC calendar month. Null: no cap for it."
                       additionalProperties: false
                       description: Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. `self_running` needs at least one of the two.
+                    totalSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`. Null removes it.
                     alwaysAsk:
                       type: array
                       items:
                         type: string
                       description: The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.
                   additionalProperties: false
-                  description: "Turn the self-running option off or back on, change its level or its model spend caps, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
+                  description: "Turn the self-running option off or back on, change its level, its model spend caps or its monthly total cap, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `totalSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -76634,6 +76992,18 @@ paths:
                           description: "USD per UTC calendar month. Null: no cap for it."
                       additionalProperties: false
                       description: Model spend at which automatic work stops until the window ends. `self_running` needs at least one of the two.
+                    totalSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`.
                   additionalProperties: false
                   description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
               required:

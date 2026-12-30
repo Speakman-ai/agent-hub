@@ -4572,6 +4572,17 @@ export interface AppConfig {
   /** Most production hosts. Null: as many as Terraform allows, which is also the ceiling. */
   productionPoolMaxHosts: number | null;
   /**
+   * What an hour of one production machine and of the production database service
+   * costs, for days AWS has not reported yet (`server/production-costs.ts`).
+   */
+  productionHostUsdPerHour: number;
+  productionDatabaseUsdPerHour: number;
+  /**
+   * The project whose Cost Explorer sync reads the AWS account the production
+   * machines run in. Null: only the hourly rates are used.
+   */
+  productionCostProjectId: string | null;
+  /**
    * When true (the default), interactive Codex spawns (chat, multi-agent, design,
    * outside Ask Mode pass `--dangerously-bypass-approvals-and-sandbox`
    * instead of `--full-auto`, so Codex works in environments where Linux

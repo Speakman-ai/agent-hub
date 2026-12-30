@@ -34,7 +34,7 @@ import {
   takenOverAutonomy,
   type AutonomyPatchSchema,
 } from '../project-autonomy.js';
-import { modelSpendLimits } from '../project-spend-limit.js';
+import { projectLimits } from '../project-spend-limit.js';
 import { getUserById } from '../users-store.js';
 import {
   AUTONOMY_ERROR,
@@ -166,19 +166,23 @@ const Params = z.object({ projectId: z.string() });
 const AutonomyResponse = z.object({ projectId: z.string(), autonomy: ProjectAutonomySchema });
 
 const LimitSchema = z.object({
-  limit: z.string().openapi({ description: '`model_spend`.' }),
+  limit: z.string().openapi({
+    description: '`model_spend`, or `total_spend` for model, hosting and database together.',
+  }),
   window: z.enum(['day', 'month']).openapi({ description: 'A UTC day or calendar month.' }),
   capUsd: z.number().nullable().openapi({ description: 'Null: this window has no cap.' }),
   spentUsd: z.number().openapi({
     description:
       'What the cap is compared with. Runs with no reported cost count at a high estimate, so it can be above `totals.total_usd` of the spend route.',
   }),
-  estimatedUsd: z
-    .number()
-    .openapi({ description: 'The part of `spentUsd` that no engine reported.' }),
-  estimatedRuns: z.number().int(),
+  estimatedUsd: z.number().openapi({
+    description:
+      'The part of `spentUsd` that no engine reported, and for `total_spend` hosting and database too.',
+  }),
+  estimatedRuns: z.number().int().openapi({ description: 'Model runs that reported no cost.' }),
   reached: z.boolean().openapi({
-    description: 'Automatic work is refused with `model_spend_cap` while the option is on.',
+    description:
+      'Automatic work is refused with `model_spend_cap` or `total_spend_cap` while the option is on.',
   }),
   windowStart: z.string(),
   resetsAt: z.string().openapi({ description: 'ISO time the window ends and spend starts over.' }),
@@ -218,7 +222,7 @@ registerPath({
             .object({
               reason: z.string().openapi({
                 description:
-                  '`project_paused` when a person paused it, else the limit that stops it, such as `model_spend_cap`.',
+                  '`project_paused` when a person paused it, else the limit that stops it, such as `model_spend_cap` or `total_spend_cap`.',
               }),
               detail: z
                 .string()
@@ -411,7 +415,7 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
         autonomyTakeOverRefusal(req, project) === null,
       canChange: autonomyWriteRefusal(req, project) === null,
       stop: automaticWorkStop(project),
-      limits: modelSpendLimits(project),
+      limits: projectLimits(project),
     });
   });
 

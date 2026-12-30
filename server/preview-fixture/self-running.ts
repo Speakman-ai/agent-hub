@@ -11,6 +11,8 @@
  *   - one whose runs today cost as much as its daily model spend cap, and one
  *     whose runs did so yesterday, so its epic is offered today;
  *   - one whose runs cost its monthly cap on the last day of last month;
+ *   - three for the Costs page: a month of figures, one at 82% and one at its monthly
+ *     total cap (`project-costs.ts`);
  *   - one with nothing spent, where the message "write a long reply" and the
  *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
  *   - two whose agent runs on Cursor, with nothing spent, one of them without an
@@ -70,6 +72,12 @@ import {
   seedProductionDomain,
   seedProductionEnvironment,
 } from './production-environment.js';
+import {
+  COST_EPICS,
+  SEEDED_TOTAL_CAP_USD,
+  seedProjectCosts,
+  type SeedCosts,
+} from './project-costs.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -149,6 +157,12 @@ const CAPPED_YESTERDAY_EPICS: SeedEpic[] = [
   },
 ];
 
+/** Nothing starts them: the seed records who did. */
+const COSTS_EPICS: SeedEpic[] = [
+  { name: COST_EPICS.person, phase: 'Build', ticket: 'Add an order button' },
+  { name: COST_EPICS.agent, phase: 'Build', ticket: 'Load the start page images later' },
+];
+
 const OWNER_GONE_EPICS: SeedEpic[] = [
   {
     name: 'Held until someone takes over',
@@ -177,6 +191,10 @@ const PROJECTS: Array<{
   /** USD per UTC day, 100 unless given. Null: no cap. */
   dailyCap?: number | null;
   monthlyCap?: number;
+  /** USD per UTC month for model, hosting and database together. */
+  totalCap?: number;
+  /** What its Costs page shows. */
+  costs?: SeedCosts;
   /** What its earlier run cost, null when it reported nothing, and how many UTC days ago that was. */
   spent?: { usd: number | null; when: SpentWhen; cursorModel?: string };
   /** A production deploy no person started, which waits for one. */
@@ -363,6 +381,35 @@ const PROJECTS: Array<{
     dailyCap: null,
     monthlyCap: 5,
     spent: { usd: 5, when: 'last-month' },
+  },
+  {
+    id: 'self-running-costs',
+    name: 'Self-running (costs)',
+    color: '#10B981',
+    icon: '🧾',
+    level: 'supervised',
+    members: [BULK_USERS.user.id],
+    epics: COSTS_EPICS,
+    totalCap: 500,
+    costs: 'month',
+  },
+  {
+    id: 'self-running-costs-warned',
+    name: 'Self-running (82% of its total cap)',
+    color: '#F59E0B',
+    icon: '📈',
+    epics: [],
+    totalCap: SEEDED_TOTAL_CAP_USD,
+    costs: 'warned',
+  },
+  {
+    id: 'self-running-costs-capped',
+    name: 'Self-running (at its total cap)',
+    color: '#EF4444',
+    icon: '🧱',
+    epics: [],
+    totalCap: SEEDED_TOTAL_CAP_USD,
+    costs: 'capped',
   },
   // `fake-agent-cli.sh` knows this id.
   {
@@ -642,6 +689,7 @@ export async function seedSelfRunningProjects(opts: {
               dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap,
               monthlyUsd: seed.monthlyCap ?? null,
             },
+            ...(seed.totalCap && { totalSpend: { monthlyUsd: seed.totalCap } }),
           },
         }),
       });
@@ -784,6 +832,9 @@ export async function seedSelfRunningProjects(opts: {
         const doneId = columnId('Done')!;
         await finishEpicWhilePaused({ base, epicId, cardId: card.id, doneId });
       }
+    }
+    if (seed.costs) {
+      seedProjectCosts(id, findProject(id)!.autonomy!.ownerUserId, seed.costs);
     }
   }
 

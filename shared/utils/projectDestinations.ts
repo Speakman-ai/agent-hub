@@ -2,7 +2,7 @@
  * Every project page, grouped the way the sidebar (web, desktop) and drawer
  * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
- *   - Planning  Board, Epics, QA, Stats, Notes
+ *   - Planning  Board, Epics, QA, Stats, Costs, Notes
  *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
@@ -25,6 +25,8 @@ export interface ProjectDestinationProject {
   mode?: string | null;
   awsEnabled?: boolean | null;
   infraEnabled?: boolean | null;
+  /** Present only on a project created with the self-running option. */
+  autonomy?: unknown;
   agents?: Array<{ role?: string | null }> | null;
   remoteLink?: { hubUrl?: string | null; gateway?: boolean | null } | null;
 }
@@ -128,6 +130,13 @@ export function projectDestinationGroups(
             icon: 'BarChart3',
             screen: 'Stats',
             web: prefixed('stats'),
+          },
+          !!project?.autonomy && {
+            key: 'costs',
+            label: 'Costs',
+            icon: 'DollarSign',
+            screen: 'ProjectCosts',
+            web: prefixed('costs'),
           },
           {
             key: 'notes',

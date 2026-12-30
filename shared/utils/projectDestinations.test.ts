@@ -95,6 +95,13 @@ describe('projectDestinationGroups', () => {
     ]);
   });
 
+  it('has Costs only for a project created with the self-running option', () => {
+    expect(keys({ gitHost: 'agenthub' })).not.toContain('costs');
+    const selfRunning = { gitHost: 'agenthub', autonomy: { enabled: false } };
+    expect(keys(selfRunning)).toContain('costs');
+    expect(webDestinationView(entry(selfRunning, 'costs'), 'p1')).toBe('costs:p1');
+  });
+
   it('drops the Board entry for callers that render the view switch', () => {
     expect(keys({}, { omit: ['board'] })).not.toContain('board');
     expect(keys({}, { omit: ['board'] })).toContain('wiki');

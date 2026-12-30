@@ -28,6 +28,7 @@ export const HUB_NATIVE_ICONS: Record<string, any> = {
   ChevronUp: { family: 'feather', name: 'chevron-up' },
   Clock: { family: 'feather', name: 'clock' },
   Cloud: { family: 'feather', name: 'cloud' },
+  DollarSign: { family: 'feather', name: 'dollar-sign' },
   GitBranch: { family: 'feather', name: 'git-branch' },
   GitPullRequest: { family: 'feather', name: 'git-pull-request' },
   KeyRound: { family: 'feather', name: 'key' },

@@ -9,21 +9,25 @@ import {
   AUTONOMY_OWNER_MISSING,
   AUTONOMY_OWNER_NO_ACCESS,
   MODEL_SPEND_CAP,
+  TOTAL_SPEND_CAP,
+  estimateSubject,
+  reachedEarlierText,
   DEPLOY_UNHEALTHY,
   PROJECT_PAUSED,
   type AutonomyLevel,
   type AutonomyOwnerProblem,
   type ModelSpendCaps,
   type ProjectAutonomy,
+  type TotalSpendCap,
 } from './projectAutonomy.js';
 
 export interface AutonomyLimitWire {
-  /** `model_spend`. */
+  /** `model_spend`, or `total_spend` for model, hosting and database together. */
   limit: string;
   window: 'day' | 'month';
   capUsd: number | null;
   spentUsd: number;
-  /** The part of `spentUsd` no engine reported. */
+  /** The part of `spentUsd` no engine reported, and for `total_spend` hosting and database too. */
   estimatedUsd: number;
   estimatedRuns: number;
   reached: boolean;
@@ -59,6 +63,7 @@ export interface AutonomyPatch {
   enabled?: boolean;
   level?: AutonomyLevel;
   modelSpend?: ModelSpendCaps;
+  totalSpend?: TotalSpendCap;
   alwaysAsk?: string[];
 }
 
@@ -91,6 +96,9 @@ export const AUTONOMY_COPY = {
   capsTitle: 'Model spend caps',
   capsHint:
     'Automatic work stops when a cap is reached. Running turns finish. Days and months are UTC. Leave a field empty for no cap.',
+  totalCapTitle: 'Monthly total cap',
+  totalCapHint:
+    'Model, hosting and database cost together. Automatic work stops when it is reached, and the live app keeps running. Hosting and database are estimates. Optional.',
   capNeeded: 'Set a daily or monthly model spend cap first.',
   askTitle: 'Always ask a person first',
   askHint: 'Agents wait for an answer before any action that is on.',
@@ -137,16 +145,32 @@ export function limitUseText(limit: AutonomyLimitWire): string {
   const spent = formatUsd(limit.spentUsd);
   const used =
     limit.capUsd === null ? `${spent} used, no cap` : `${spent} of ${formatUsd(limit.capUsd)} used`;
-  if (limit.estimatedRuns === 0) return used;
-  const runs = limit.estimatedRuns === 1 ? '1 run' : `${limit.estimatedRuns} runs`;
-  return `${used}, including an estimated ${formatUsd(limit.estimatedUsd)} for ${runs} with no reported cost`;
+  const estimatedFor = estimateSubject(limit, 'with no reported cost');
+  return estimatedFor
+    ? `${used}, including an estimated ${formatUsd(limit.estimatedUsd)} for ${estimatedFor}`
+    : used;
 }
 
 const utcTime = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 
-/** The reached cap that holds the project longest. */
-function reachedLimit(limits: readonly AutonomyLimitWire[]): AutonomyLimitWire | null {
-  const reached = limits.filter((l) => l.reached);
+/** Which limit a stop is about. */
+const LIMIT_OF_STOP: Record<string, string> = {
+  [MODEL_SPEND_CAP]: 'model_spend',
+  [TOTAL_SPEND_CAP]: 'total_spend',
+};
+
+/** One limit in the settings, with what was spent of it. */
+export const limitLabel = (limit: AutonomyLimitWire): string =>
+  limit.limit === 'total_spend'
+    ? 'This month, model, hosting and database'
+    : LIMIT_WINDOW_LABEL[limit.window];
+
+/** The reached cap that holds the project longest, of one kind when `kind` is given. */
+function reachedLimit(
+  limits: readonly AutonomyLimitWire[],
+  kind?: string,
+): AutonomyLimitWire | null {
+  const reached = limits.filter((l) => l.reached && (!kind || l.limit === kind));
   return reached.find((l) => l.window === 'month') ?? reached[0] ?? null;
 }
 
@@ -188,10 +212,13 @@ export function autonomyStatus(state: AutonomyStateWire | null | undefined): Aut
   if (owner) {
     return { kind: 'owner', text: cap ? `${owner} ${capReachedToo(cap)}` : owner };
   }
-  if (stop.reason === MODEL_SPEND_CAP && cap) {
+  const kind = LIMIT_OF_STOP[stop.reason];
+  const stoppedBy = kind ? reachedLimit(limits, kind) : null;
+  if (stoppedBy) {
+    const live = kind === 'total_spend' ? ' The live app keeps running.' : '';
     return {
       kind: 'stopped',
-      text: `Stopped at the ${capName(cap)}: ${limitUseText(cap)}. Work starts again at ${utcTime(cap.resetsAt)}.`,
+      text: `Stopped at the ${capName(stoppedBy)}: ${limitUseText(stoppedBy)}.${reachedEarlierText(stoppedBy)} Work starts again at ${utcTime(stoppedBy.resetsAt)}.${live}`,
       atCap: true,
     };
   }

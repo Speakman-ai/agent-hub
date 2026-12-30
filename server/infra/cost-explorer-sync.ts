@@ -78,6 +78,14 @@ import {
   MIN_COST_EXPLORER_SYNC_INTERVAL_MS,
 } from './infra-cost.js';
 import { replaceInfraCostDailyWindow, type InfraCostDailyRow } from './cost-explorer-store.js';
+import {
+  PRODUCTION_COST_PARTS,
+  PRODUCTION_COST_TAG,
+  replaceProductionCosts,
+  type ProductionCostPart,
+  type ProductionCostRow,
+} from './production-cost-store.js';
+import config from '../config.js';
 
 /**
  * When the sweep runs: three times a day, at 08 minutes past, eight hours apart.
@@ -281,6 +289,28 @@ export function isCostExplorerSyncDue(
   return nowMs - lastSyncedAtMs >= minIntervalMs;
 }
 
+/**
+ * The costs of the shared production machines and database from a page grouped by
+ * their tag, whose group keys read `AgentHubCost$production-pool`.
+ */
+export function parseProductionCostPage(page: GetCostAndUsageCommandOutput): ProductionCostRow[] {
+  const parts = Object.entries(PRODUCTION_COST_PARTS) as Array<[ProductionCostPart, string]>;
+  const rows: ProductionCostRow[] = [];
+  for (const result of page.ResultsByTime ?? []) {
+    const day = result.TimePeriod?.Start;
+    if (!day) continue;
+    for (const group of result.Groups ?? []) {
+      const part = parts.find(([, value]) => group.Keys?.[0] === `${PRODUCTION_COST_TAG}$${value}`);
+      const metric = group.Metrics?.[COST_EXPLORER_METRIC];
+      const amountUsd = Number(metric?.Amount);
+      // The caps are in dollars, so a bill in another currency is left out.
+      if (!part || !Number.isFinite(amountUsd) || (metric?.Unit ?? 'USD') !== 'USD') continue;
+      rows.push({ day, part: part[0], amountUsd });
+    }
+  }
+  return rows;
+}
+
 interface SyncProjectOutcome {
   pages: number;
   rowsWritten: number;
@@ -314,25 +344,25 @@ async function syncProject(
     estimatedCostUsd: 0,
     truncated: false,
   };
-  const rows: InfraCostDailyRow[] = [];
-  let nextPageToken: string | undefined;
-
-  try {
+  /** Every page of one query, recorded as spent the moment AWS answers, before it is parsed. */
+  async function allPages<T>(
+    query: Pick<GetCostAndUsageCommandInput, 'GroupBy' | 'Filter'>,
+    parse: (page: GetCostAndUsageCommandOutput) => T[],
+  ): Promise<{ rows: T[]; truncated: boolean }> {
+    const rows: T[] = [];
+    let nextPageToken: string | undefined;
+    let pages = 0;
     do {
-      const input: GetCostAndUsageCommandInput = {
-        TimePeriod: { Start: window.startDay, End: window.endDay },
-        Granularity: 'DAILY',
-        Metrics: [COST_EXPLORER_METRIC],
-        // Two groups is the documented maximum ("You can group AWS costs using
-        // up to two different groups"), so this is the whole grain budget spent
-        // on the two dimensions the panel needs.
-        GroupBy: COST_EXPLORER_GROUP_BY.map((g) => ({ Type: g.Type, Key: g.Key })),
-        NextPageToken: nextPageToken,
-      };
-      const page = await client.send(new GetCostAndUsageCommand(input));
-
-      // Charged the moment AWS answers, so it is recorded the moment AWS
-      // answers — before the page is even parsed.
+      const page = await client.send(
+        new GetCostAndUsageCommand({
+          TimePeriod: { Start: window.startDay, End: window.endDay },
+          Granularity: 'DAILY',
+          Metrics: [COST_EXPLORER_METRIC],
+          ...query,
+          NextPageToken: nextPageToken,
+        }),
+      );
+      pages += 1;
       outcome.pages += 1;
       outcome.estimatedCostUsd += COST_EXPLORER_USD_PER_REQUEST;
       recordInfraCollectRunProgress(runId, {
@@ -340,18 +370,55 @@ async function syncProject(
         estimatedCostUsd: COST_EXPLORER_USD_PER_REQUEST,
       });
 
-      rows.push(...parseCostExplorerPage(page));
+      rows.push(...parse(page));
       nextPageToken = page.NextPageToken;
 
-      if (nextPageToken && outcome.pages >= MAX_COST_EXPLORER_PAGES) {
-        outcome.truncated = true;
+      if (nextPageToken && pages >= MAX_COST_EXPLORER_PAGES) {
         console.warn(
           `[infra-cost-explorer] ${projectId}: stopped at the ${MAX_COST_EXPLORER_PAGES}-page cap ` +
             `with more results available; the ${window.startDay}..${window.endDay} window is incomplete`,
         );
-        break;
+        return { rows, truncated: true };
       }
     } while (nextPageToken);
+    return { rows, truncated: false };
+  }
+
+  /**
+   * One more request, only for the project whose AWS account runs the production
+   * machines: the grain above cannot tell them from the rest of the bill. When it
+   * fails, what was stored stays and apps are costed by the hour.
+   */
+  async function syncProductionCosts(): Promise<void> {
+    try {
+      const { rows, truncated } = await allPages(
+        {
+          Filter: {
+            Tags: { Key: PRODUCTION_COST_TAG, Values: Object.values(PRODUCTION_COST_PARTS) },
+          },
+          GroupBy: [{ Type: 'TAG', Key: PRODUCTION_COST_TAG }],
+        },
+        parseProductionCostPage,
+      );
+      if (!truncated) replaceProductionCosts(projectId, window, rows, nowMs);
+    } catch (err) {
+      recordInfraCollectRunProgress(runId, { errors: 1 });
+      console.warn(
+        `[infra-cost-explorer] ${projectId}: costs of the production machines not read:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  try {
+    // Two groups is the documented maximum ("You can group AWS costs using
+    // up to two different groups"), so this is the whole grain budget spent
+    // on the two dimensions the panel needs.
+    const { rows, truncated } = await allPages<InfraCostDailyRow>(
+      { GroupBy: COST_EXPLORER_GROUP_BY.map((g) => ({ Type: g.Type, Key: g.Key })) },
+      parseCostExplorerPage,
+    );
+    outcome.truncated = truncated;
 
     replaceInfraCostDailyWindow({
       projectId,
@@ -362,6 +429,8 @@ async function syncProject(
       fetchedAt: nowMs,
     });
     outcome.rowsWritten = rows.length;
+
+    if (projectId === config.productionCostProjectId) await syncProductionCosts();
 
     finishInfraCollectRun(runId, {
       finishedAt: Date.now(),

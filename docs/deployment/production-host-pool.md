@@ -110,6 +110,8 @@ The boot check uses containers of its own. This one looks at what the Hub really
 3. On a Hub that already runs, the release sync brings the non-secret settings. Add `AGENT_HUB_PRODUCTION_POOL_TOKEN` to its `.env` from the secret `agent-hub/<project>-production-pool-token` and restart it, as for the fleet token.
 4. Turn on `productionPoolEnabled`.
 
+What the pool costs each project is in `docs/deployment/production-costs.md`.
+
 A settings screen should show the switch, the host limit with Terraform's ceiling, and the machines with their state and what is reserved on each (`listProductionHosts`).
 
 ## Sources

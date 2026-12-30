@@ -14,7 +14,7 @@ import path from 'path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
-import { initDb } from '../db.js';
+import { getDb, initDb } from '../db.js';
 import {
   MIGRATION_SERVICE,
   createProductionHost,
@@ -29,6 +29,7 @@ import { LocalDirBundleStore } from '../finalize/worktree-bundle.js';
 import { openOrgDatabases } from '../org-databases.js';
 import { getActiveOrgId, getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import { pausedAutonomy } from '../project-autonomy.js';
+import '../project-total-spend-limit.js';
 import { autonomy } from '../test/autonomy.js';
 import { FakeProductionDocker, flagValues } from '../test/fake-production-docker.js';
 import { FakeDatabaseService } from '../test/fake-database-service.js';
@@ -704,6 +705,30 @@ describe('staying up', () => {
     await hostsWork();
     await hostsWork();
     expect(state().state).toBe('live');
+  });
+
+  it('is kept up at the monthly total cap, which refuses the next automatic deploy', async () => {
+    const id = await goLive();
+    project.autonomy!.totalSpend = { monthlyUsd: 1 };
+    getDb()
+      .prepare(
+        `INSERT INTO model_spend_turns
+           (turn_id, project_id, session_id, agent_id, engine, cost_usd, recorded_at)
+         VALUES ('capped', 'shop', 's', 'dev', 'any', 1, '2026-12-01 00:00:00')`,
+      )
+      .run();
+    expect(start({ by: { kind: 'automatic' } })).toMatchObject({
+      ok: false,
+      reason: 'total_spend_cap',
+    });
+    const { docker } = onlyMachine();
+    docker.end(docker.service('web'));
+    await hostsWork();
+    await hostsWork();
+    expect(state()).toEqual({ state: 'live', reason: null });
+    expect(getInstance(id)!.stopRequestedAt).toBeNull();
+    // A person's own deploy still goes.
+    expect(start().ok).toBe(true);
   });
 });
 

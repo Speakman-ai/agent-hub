@@ -26,9 +26,9 @@ import { automaticWorkOwner } from './project-autonomy.js';
 import {
   describeLimitStop,
   describeLimitUse,
-  endedModelSpendLimit,
+  endedProjectLimit,
   limitWindowName,
-  modelSpendLimits,
+  projectLimits,
   type ProjectLimitStatus,
 } from './project-spend-limit.js';
 import { SPEND_LIMIT_EVENT } from './spend-limit-event.js';
@@ -47,7 +47,6 @@ export interface SpendLimitNoticeDeps {
   notify: (event: Record<string, unknown>) => Promise<{ settled: string[] }>;
   /** Told instead of the owner on an install with no sign-in, where none is stored. */
   projectViewers: (projectId: string) => string[];
-  limits?: (project: Project, now: Date) => ProjectLimitStatus[];
   now?: () => Date;
 }
 
@@ -114,8 +113,6 @@ function crossedPercents(status: ProjectLimitStatus): number[] {
 export function createSpendLimitNotices(deps: SpendLimitNoticeDeps): {
   check: () => Promise<void>;
 } {
-  const limits = deps.limits ?? modelSpendLimits;
-
   /** Store a notice, with its text as of now, for each threshold newly crossed in the window. */
   function claimWindow(
     project: Project,
@@ -146,15 +143,15 @@ export function createSpendLimitNotices(deps: SpendLimitNoticeDeps): {
       `INSERT OR REPLACE INTO spend_limit_checks
          (project_id, limit_name, window, window_start, cap_usd) VALUES (?, ?, ?, ?, ?)`,
     );
-    for (const status of limits(project, now)) {
+    for (const status of projectLimits(project, now)) {
       const key = [project.id, status.limit, status.window];
       const last = lastCheck.get(...key) as
         | { window_start: string; cap_usd: number | null }
         | undefined;
       const rolledOver = last && last.window_start < status.windowStart;
-      if (rolledOver && last.cap_usd !== null && status.limit === 'model_spend') {
-        const ended = endedModelSpendLimit(project, status, last.cap_usd);
-        if (ended.windowStart === last.window_start) claimWindow(project, ended, endedNoticeText);
+      if (rolledOver && last.cap_usd !== null) {
+        const ended = endedProjectLimit(project, status, last.cap_usd);
+        if (ended?.windowStart === last.window_start) claimWindow(project, ended, endedNoticeText);
       }
       claimWindow(project, status, noticeText);
       // Last, so a check that failed above looks at the ended window again.

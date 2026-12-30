@@ -74,7 +74,7 @@ export default function ProjectAutonomyBar({
       {status.kind === 'stopped' && status.atCap
         ? button(
             state.canChange ? 'Change cap' : 'View caps',
-            'Open the model spend caps',
+            'Open the spend caps',
             'autonomy-bar-caps',
             false,
             onOpenSettings,

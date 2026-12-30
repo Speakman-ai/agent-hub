@@ -5,6 +5,10 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
+import { closeInfraDb, initInfraDb } from '../infra/infra-db.js';
+import { replaceProductionCosts } from '../infra/production-cost-store.js';
+import { currentProductionCost, productionCostDays } from '../production-costs.js';
+import { listProductionPlacements } from './production-placements.js';
 import { createMembership } from '../memberships-store.js';
 import { handleBroadcastForNotifications } from '../notification-fanout.js';
 import { listNotifications } from '../notifications-store.js';
@@ -104,8 +108,10 @@ function user(id: string, role: Role) {
 }
 const inbox = (id: string) => listNotifications(id).items.map((n) => n.title);
 
-const setting = (key: 'productionPoolEnabled' | 'productionPoolMaxHosts', value: unknown) =>
-  Object.defineProperty(config, key, { value, writable: true, configurable: true });
+const setting = (
+  key: 'productionPoolEnabled' | 'productionPoolMaxHosts' | 'productionCostProjectId',
+  value: unknown,
+) => Object.defineProperty(config, key, { value, writable: true, configurable: true });
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'pool-'));
@@ -305,6 +311,61 @@ describe('machines', () => {
     expect(back.state).toBe('ready');
     expect([lost, other, null]).not.toContain(back.instanceId);
     expect(group.most).toBe(2);
+  });
+
+  it('leaves the machine hours and the rate of earlier days as they were when apps move together', async () => {
+    reserve('a');
+    reserve('b');
+    reserve('c');
+    releaseProductionSlot({ projectId: 'b' }, clock);
+    await up();
+    const start = clock;
+    const day = (n: number) => new Date(start + n * 24 * HOUR).toISOString().slice(0, 10);
+    initInfraDb(dir);
+    setting('productionCostProjectId', 'aws');
+    try {
+      clock += 7 * 24 * HOUR;
+      agentsPoll();
+      // Two machines at $0.50 an hour.
+      replaceProductionCosts(
+        'aws',
+        { startDay: day(0), endDay: day(4) },
+        [0, 1, 2, 3].map((n) => ({ day: day(n), part: 'hosting' as const, amountUsd: 24 })),
+        clock,
+      );
+      const owner = (projectId: string) => ({ orgId: getActiveOrgId(), projectId, since: 0 });
+      const read = () => ({
+        rate: currentProductionCost(owner('a'), clock).hosting,
+        past: productionCostDays(owner('a'), start, start + 7 * 24 * HOUR, clock),
+      });
+      const before = read();
+      expect(before.rate).toMatchObject({ usdPerHour: 0.5, rateBasis: 'recent_aws_rate' });
+      expect(before.rate.usdPerDay).toBeCloseTo(12, 6);
+
+      group.ids = [group.ids[1]!];
+      await scaler.sync();
+      const hosts = ['a', 'c'].map((id) => getProductionSlot({ projectId: id })!.host!.id);
+      expect(new Set(hosts).size).toBe(1);
+      clock += HOUR;
+      const after = read();
+      expect(after.past).toEqual(before.past);
+      expect(after.rate.usdPerHour).toBe(0.5);
+      // Both on one machine now, so each pays half of one.
+      expect(after.rate.usdPerDay).toBeCloseTo(6, 6);
+
+      releaseProductionSlot({ projectId: 'a' }, clock);
+      const machineHours = listProductionPlacements(start, clock, clock)
+        .map((p) => (p.to - p.from) / HOUR)
+        .sort((x, y) => x - y);
+      expect(machineHours).toEqual([1, 168, 169]);
+      // A restart fills in only what was never recorded.
+      setOrgsDbPathForTests(path.join(dir, 'orgs.db'));
+      initOrgsDb();
+      expect(listProductionPlacements(start, clock, clock)).toHaveLength(3);
+    } finally {
+      setting('productionCostProjectId', null);
+      closeInfraDb();
+    }
   });
 
   it('is not ready until the agent on it has registered', async () => {

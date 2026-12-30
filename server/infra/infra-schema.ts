@@ -626,6 +626,19 @@ export const INFRA_TABLES_SCHEMA = `
     PRIMARY KEY (project_id, profile_name, day, service, linked_account)
   );
 
+  -- What AWS billed per day for the machines and the database service public
+  -- apps share, from their cost allocation tag (production-cost-store.ts). Apart
+  -- from infra_cost_daily, which already holds the same dollars by service.
+  CREATE TABLE IF NOT EXISTS production_cost_daily (
+    day        TEXT NOT NULL,
+    part       TEXT NOT NULL,
+    amount_usd REAL NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    -- The project whose sync read it. Not used once another one, or none, is set.
+    source_project_id TEXT NOT NULL,
+    PRIMARY KEY (day, part)
+  );
+
   -- Per-project retention / quota overrides for the reaper (decision
   -- INFRA-STORE). Absent row → the code defaults
   -- (DEFAULT_INFRA_RETENTION_DAYS / DEFAULT_INFRA_PROJECT_QUOTA_BYTES), which

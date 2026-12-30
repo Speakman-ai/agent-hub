@@ -3,7 +3,7 @@ import { AUTONOMY_PAUSE_REASON_MAX } from '@shared/utils/projectAutonomy';
 import {
   AUTONOMY_COPY,
   AUTONOMY_LEVEL_OPTIONS,
-  LIMIT_WINDOW_LABEL,
+  limitLabel,
   SELF_RUNNING_ALLOWS,
   autonomyOwnerLabel,
   autonomyStatus,
@@ -236,7 +236,7 @@ export default function ProjectAutonomySection({
                   .filter((l) => l.capUsd !== null)
                   .map((l) => (
                     <li key={`${l.limit}-${l.window}`}>
-                      {LIMIT_WINDOW_LABEL[l.window]}: {limitUseText(l)}
+                      {limitLabel(l)}: {limitUseText(l)}
                     </li>
                   ))}
               </ul>
@@ -328,13 +328,42 @@ export default function ProjectAutonomySection({
             {s.capsError}
           </p>
         )}
+        <label className="block text-xs text-gray-400">
+          {AUTONOMY_COPY.totalCapTitle} (USD)
+          <span className="mt-1 flex flex-wrap items-center gap-3">
+            <input
+              value={s.total}
+              onChange={(e) => s.setTotal(e.target.value)}
+              inputMode="decimal"
+              placeholder="No cap"
+              disabled={locked}
+              className={`${INPUT} w-32`}
+              data-testid="autonomy-cap-total"
+            />
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={locked || !s.totalChanged || !!s.totalError}
+              onClick={() => void s.saveTotal()}
+              data-testid="autonomy-total-save"
+            >
+              Save total cap
+            </button>
+          </span>
+        </label>
+        <p className="text-xs text-gray-500">{AUTONOMY_COPY.totalCapHint}</p>
+        {s.totalChanged && s.totalError && (
+          <p className="text-xs text-red-400" role="alert" data-testid="autonomy-total-error">
+            {s.totalError}
+          </p>
+        )}
         {state.limits.map((l) => (
           <p
             key={`${l.limit}-${l.window}`}
             className={`text-xs ${l.reached ? 'text-amber-300' : 'text-gray-400'}`}
-            data-testid={`autonomy-spend-${l.window}`}
+            data-testid={`autonomy-spend-${l.limit === 'total_spend' ? 'total' : l.window}`}
           >
-            {LIMIT_WINDOW_LABEL[l.window]}: {limitUseText(l)}
+            {limitLabel(l)}: {limitUseText(l)}
           </p>
         ))}
       </div>

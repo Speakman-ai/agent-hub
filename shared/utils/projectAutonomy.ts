@@ -24,6 +24,12 @@ export interface ModelSpendCaps {
   monthlyUsd: number | null;
 }
 
+/** What model runs, hosting and database may cost together before automatic work stops. */
+export interface TotalSpendCap {
+  /** USD per UTC calendar month. Null: no cap. */
+  monthlyUsd: number | null;
+}
+
 /** A person took over as the one automatic work runs as. */
 export interface AutonomyOwnerChange {
   fromUserId: string | null;
@@ -44,6 +50,8 @@ export interface ProjectAutonomy {
   pausedAt: string | null;
   /** Absent: no cap was ever set. `self_running` cannot be chosen without one. */
   modelSpend?: ModelSpendCaps;
+  /** Absent: no cap was ever set. It does not stand in for `modelSpend`. */
+  totalSpend?: TotalSpendCap;
   /**
    * Kinds of action that always wait for a person (`server/always-ask-kinds.ts`).
    * Absent means every default kind.
@@ -63,6 +71,7 @@ export const AUTONOMY_EDITABLE_FIELDS = [
   'enabled',
   'level',
   'modelSpend',
+  'totalSpend',
   'alwaysAsk',
 ] as const satisfies ReadonlyArray<keyof ProjectAutonomy>;
 
@@ -92,6 +101,32 @@ export type AutonomyOwnerProblem = typeof AUTONOMY_OWNER_MISSING | typeof AUTONO
 
 /** The refusal a project over its model spend cap gives automatic work. */
 export const MODEL_SPEND_CAP = 'model_spend_cap';
+
+/** The refusal a project over its monthly total cap gives automatic work. */
+export const TOTAL_SPEND_CAP = 'total_spend_cap';
+
+/** What the estimated part of a cap's figure is for, or null when nothing in it is estimated. */
+export function estimateSubject(
+  limit: { limit: string; estimatedUsd: number; estimatedRuns: number },
+  unreported = 'that reported no cost',
+): string | null {
+  const count = limit.estimatedRuns === 1 ? '1 run' : `${limit.estimatedRuns} runs`;
+  const runs = limit.estimatedRuns > 0 ? `${count} ${unreported}` : null;
+  if (limit.limit !== 'total_spend') return runs;
+  if (limit.estimatedUsd <= 0) return null;
+  return runs ? `hosting, the database and ${runs}` : 'hosting and the database';
+}
+
+/** What to add when a reached cap has a figure below it by now. Empty otherwise. */
+export function reachedEarlierText(limit: {
+  reached: boolean;
+  spentUsd: number;
+  capUsd: number | null;
+}): string {
+  return limit.reached && limit.capUsd !== null && limit.spentUsd < limit.capUsd - 0.005
+    ? ' The cap was reached earlier this month, and the estimate has come down since.'
+    : '';
+}
 
 export function hasModelSpendCap(autonomy: Pick<ProjectAutonomy, 'modelSpend'>): boolean {
   return autonomy.modelSpend?.dailyUsd != null || autonomy.modelSpend?.monthlyUsd != null;

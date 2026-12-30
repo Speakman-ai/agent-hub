@@ -1348,6 +1348,50 @@ features:
       - server/preview-fixture/self-running.ts
       - server/preview-fixture/always-ask.ts
 
+  - id: project-costs
+    name: Costs page and monthly total cap
+    aliases:
+      [
+        costs,
+        project costs,
+        hosting cost,
+        database cost,
+        monthly cap,
+        total spend cap,
+        total_spend_cap,
+        cost forecast,
+        spend per epic,
+      ]
+    description: Only on a project created with the self-running option. The Costs page (sidebar, under Stats; mobile, the project's More menu) shows this UTC month's model, hosting, database and total cost so far and as a forecast, the use of the monthly total cap, a bar per day, where the estimates come from, model spend per epic with who started it, and model spend in the 24 hours before and after the last deploys. Hosting and database are estimates, split from what the shared machines and database service cost, from the AWS bill for settled days and from an hourly rate for others. The cap (Autonomy settings, Monthly total cap) covers all three. The owner gets one notice at 80% and one at the cap; then automatic work stops with total_spend_cap until the month ends or a person raises the cap, and the live app keeps running. Any other project has no entry, and its route returns 404.
+    route: /#/costs%3Aself-running-costs
+    steps:
+      - Select a project created with the self-running option and click Costs in the sidebar (mobile, open it in the project's pages)
+      - Hover a bar (mobile, read it with a screen reader) for that day's figures and what they are estimated from
+      - Press Open cap settings, type an amount under Monthly total cap and press Save total cap
+      - 'Or PATCH /api/projects/<id> with {"autonomy": {"totalSpend": {"monthlyUsd": 100}}}, signed in as a person; null removes it'
+    proof:
+      - 'In the QA environment, "Self-running (costs)" has a $500 cap, a figure for model, hosting, database and total that add up, the epics "Online ordering" (started by the Owner) and "Faster start page" (started by Dev (agent)), a line for spend outside any epic, and two production deploys'
+      - 'Its estimates name the AWS bill for the older days of this month and the rate on recent AWS bills for the last ones; in the first days of a month only the rate'
+      - '"Self-running (82% of its total cap)" shows $41.00 of the $50.00 cap used, and the Owner has one "has used 80% of its monthly total spend cap" notice within two minutes'
+      - '"Self-running (at its total cap)" shows "Stopped at the monthly total spend cap" under the top bar with Change cap and no Resume, its page says that the live app keeps running, and the Owner has one 80% and one "reached its monthly total spend cap" notice'
+      - Raising that cap in the Autonomy settings removes the strip within a minute
+      - GET /api/projects/self-running-costs/costs has the same figures as the page on web and on mobile
+      - 'The ordinary project Harbor Ledger has no Costs entry, GET /api/projects/harbor-ledger/costs returns 404, and setting totalSpend on it returns 409 autonomy_only_at_creation'
+      - 'The PATCH with an X-Agent-Hub-Session-Id header (an agent) returns 403 autonomy_requires_person'
+    paths:
+      - shared/utils/projectCosts.ts
+      - shared/hooks/useProjectCosts.ts
+      - client/src/components/ProjectCostsPage.tsx
+      - mobile/src/screens/ProjectCostsScreen.tsx
+      - server/project-costs.ts
+      - server/production-costs.ts
+      - server/project-total-spend-limit.ts
+      - server/infra/production-cost-store.ts
+      - server/total-cap-stop.ts
+      - server/routes/project-costs.ts
+      - server/preview-fixture/project-costs.ts
+      - docs/deployment/production-costs.md
+
   - id: project-agents
     name: Project agents
     aliases: [agents, agent config]

@@ -1,0 +1,70 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { COSTS, COSTS_SECTIONS, COSTS_SHOWN } from '@shared/test/projectCosts';
+
+process.env.NODE_ENV = 'development';
+
+vi.mock('react-native', () => ({
+  ActivityIndicator: 'ActivityIndicator',
+  AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  ScrollView: 'ScrollView',
+  StyleSheet: { create: (s: any) => s },
+  Text: 'Text',
+  TouchableOpacity: 'TouchableOpacity',
+  View: 'View',
+}));
+vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
+vi.mock('../components/ProjectScreenHeader', () => ({ default: () => null }));
+const app = vi.hoisted(() => ({ projects: [] as any[] }));
+vi.mock('../context/AppContext', () => ({ useApp: () => app }));
+const api = vi.hoisted(() => ({ getProjectCosts: vi.fn() }));
+vi.mock('../utils/api', () => ({ api }));
+
+const React = await import('react');
+const { default: TestRenderer, act } = await import('react-test-renderer');
+const { default: ProjectCostsScreen } = await import('./ProjectCostsScreen');
+
+const navigation = { goBack: vi.fn(), navigate: vi.fn() };
+async function mount(project: any) {
+  app.projects = [project];
+  let tree!: any;
+  await act(async () => {
+    tree = TestRenderer.create(
+      React.createElement(ProjectCostsScreen, {
+        route: { params: { projectId: project.id } },
+        navigation,
+      }),
+    );
+  });
+  const all = (testID: string) =>
+    tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === testID);
+  const read = (n: any): string =>
+    typeof n === 'string' ? n : (n?.children ?? []).map(read).join('');
+  return { tree, all, text: (testID: string) => read(all(testID)[0]) };
+}
+
+beforeEach(() => {
+  api.getProjectCosts.mockReset().mockResolvedValue(COSTS);
+});
+
+describe('ProjectCostsScreen', () => {
+  it('shows the figures the web page shows', async () => {
+    const shop = { id: 'p1', autonomy: { enabled: true } };
+    const { all, text } = await mount(shop);
+    for (const [id, shown] of Object.entries(COSTS_SHOWN)) expect(text(id)).toBe(shown);
+    for (const [id, words] of Object.entries(COSTS_SECTIONS)) {
+      for (const shown of words) expect(text(id)).toContain(shown);
+    }
+    expect(all('costs-day')).toHaveLength(2);
+    act(() => all('costs-cap-settings')[0].props.onPress());
+    expect(navigation.navigate).toHaveBeenCalledWith('ProjectSettings', {
+      projectId: 'p1',
+      project: shop,
+    });
+  });
+
+  it('shows and loads nothing for a project created without the option', async () => {
+    const { tree } = await mount({ id: 'plain' });
+    expect(tree.toJSON()).toBeNull();
+    expect(api.getProjectCosts).not.toHaveBeenCalled();
+  });
+});

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   alwaysAskAfter,
   capText,
+  parseCap,
   parseCaps,
   type AlwaysAskKindWire,
   type AutonomyPatch,
@@ -184,23 +185,29 @@ export function useAutonomySettings(
   const { busy, problem, save } = useSave(reload, onSaved);
   const [daily, setDaily] = useState('');
   const [monthly, setMonthly] = useState('');
+  const [total, setTotal] = useState('');
   const [reason, setReason] = useState('');
   const [reviewing, setReviewing] = useState(false);
 
   const stored = data?.state.autonomy;
   const storedDaily = capText(stored?.modelSpend?.dailyUsd);
   const storedMonthly = capText(stored?.modelSpend?.monthlyUsd);
+  const storedTotal = capText(stored?.totalSpend?.monthlyUsd);
   // A refresh brings the same caps back, so it never undoes what is being typed.
   useEffect(() => {
     setDaily(storedDaily);
     setMonthly(storedMonthly);
   }, [projectId, storedDaily, storedMonthly]);
   useEffect(() => {
+    setTotal(storedTotal);
+  }, [projectId, storedTotal]);
+  useEffect(() => {
     setReason('');
     setReviewing(false);
   }, [projectId]);
 
   const update = (patch: AutonomyPatch) => save(() => source.update(projectId!, patch));
+  const parsedTotal = parseCap(total);
   const parsed = parseCaps(daily, monthly, stored?.level ?? 'supervised');
 
   return {
@@ -219,6 +226,13 @@ export function useAutonomySettings(
     capsError: 'error' in parsed ? parsed.error : null,
     saveCaps: async () => {
       if ('caps' in parsed) await update({ modelSpend: parsed.caps });
+    },
+    total,
+    setTotal,
+    totalChanged: total.trim() !== storedTotal,
+    totalError: 'error' in parsedTotal ? parsedTotal.error : null,
+    saveTotal: async () => {
+      if ('value' in parsedTotal) await update({ totalSpend: { monthlyUsd: parsedTotal.value } });
     },
     setEnabled: (enabled: boolean) => update({ enabled }),
     /** Self-running opens the review first; supervised is saved at once. */

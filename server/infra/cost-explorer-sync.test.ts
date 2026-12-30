@@ -27,6 +27,8 @@ import {
   getInfraSpendToDate,
 } from './infra-cost-store.js';
 import { queryInfraSpendTrend } from './cost-explorer-store.js';
+import config from '../config.js';
+import { settledProductionCosts } from './production-cost-store.js';
 import {
   runInfraCostExplorerSync,
   parseCostExplorerPage,
@@ -710,5 +712,80 @@ describe('the schedule', () => {
     expect(INFRA_COST_EXPLORER_CRON.split(' ')[0]).not.toBe(
       INFRA_INVENTORY_SYNC_CRON.split(' ')[0],
     );
+  });
+});
+
+describe('the costs of the production machines', () => {
+  const tagged = (day: string, value: string, amount: string, unit = 'USD') => ({
+    TimePeriod: { Start: day, End: day },
+    Groups: [
+      {
+        Keys: [`AgentHubCost$${value}`],
+        Metrics: { [COST_EXPLORER_METRIC]: { Amount: amount, Unit: unit } },
+      },
+    ],
+  });
+  const answer = {
+    $metadata: {},
+    ResultsByTime: [
+      tagged('2026-08-01', 'production-pool', '5.1'),
+      tagged('2026-08-01', 'production-database', '3.4'),
+      tagged('2026-08-02', 'production-pool', '4', 'EUR'),
+      tagged('2026-08-02', '', '700'),
+      // Two days old: AWS still adds to it.
+      tagged('2026-08-05', 'production-pool', '1'),
+    ],
+  } as unknown as GetCostAndUsageCommandOutput;
+  const bill = page([{ day: '2026-08-01', service: 'EC2', account: '1', amount: '9' }]);
+  const costProject = (id: string | null) =>
+    Object.defineProperty(config, 'productionCostProjectId', {
+      value: id,
+      writable: true,
+      configurable: true,
+    });
+  afterEach(() => costProject(null));
+
+  it('are read with one more request, for the named project only', async () => {
+    setInfraCostExplorerEnabled(PROJECT, true, NOW);
+    const without = fakeClient([bill]);
+    await runInfraCostExplorerSync({ nowMs: NOW, client: without, ignoreCadence: true });
+    expect(without.calls).toHaveLength(1);
+
+    costProject(PROJECT);
+    const client = fakeClient([bill, answer]);
+    const result = await runInfraCostExplorerSync({ nowMs: NOW, client, ignoreCadence: true });
+    expect(result).toMatchObject({ synced: 1, pages: 2 });
+    expect(client.calls[1]).toMatchObject({
+      Filter: {
+        Tags: { Key: 'AgentHubCost', Values: ['production-pool', 'production-database'] },
+      },
+      GroupBy: [{ Type: 'TAG', Key: 'AgentHubCost' }],
+    });
+    expect(settledProductionCosts(PROJECT, '2026-08-01', '2026-08-08')).toEqual([
+      { day: '2026-08-01', part: 'database', amountUsd: 3.4 },
+      { day: '2026-08-01', part: 'hosting', amountUsd: 5.1 },
+    ]);
+    // The spend panel holds the same dollars once.
+    const trend = queryInfraSpendTrend({
+      projectId: PROJECT,
+      startDay: '2026-08-01',
+      endDay: '2026-08-08',
+    });
+    expect(trend.totalUsd).toBe(9);
+  });
+
+  it('keep what was stored when that request fails, and the rest of the sync', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    setInfraCostExplorerEnabled(PROJECT, true, NOW);
+    costProject(PROJECT);
+    const sync = (client: CostExplorerClientLike) =>
+      runInfraCostExplorerSync({ nowMs: NOW, client, ignoreCadence: true });
+    await sync(fakeClient([bill, answer]));
+    let calls = 0;
+    const result = await sync({
+      send: () => (calls++ ? Promise.reject(new Error('denied')) : Promise.resolve(bill)),
+    });
+    expect(result).toMatchObject({ synced: 1, failed: 0 });
+    expect(settledProductionCosts(PROJECT, '2026-08-01', '2026-08-02')).toHaveLength(2);
   });
 });

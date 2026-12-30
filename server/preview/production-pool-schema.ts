@@ -12,6 +12,9 @@
  * replaced by a smaller one.
  *
  * A reservation row stays after its release: costs are split by reserved hours.
+ *
+ * `production_pool_placements` is where each reservation was and when
+ * (`production-placements.ts`). `left_at` is null while it is there.
  */
 export const PRODUCTION_POOL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS production_pool_hosts (
@@ -42,6 +45,21 @@ export const PRODUCTION_POOL_SCHEMA = `
     ON production_pool_reservations(org_id, project_id, slot) WHERE released_at IS NULL;
   CREATE INDEX IF NOT EXISTS idx_production_pool_reservations_host
     ON production_pool_reservations(host_id) WHERE released_at IS NULL;
+  CREATE TABLE IF NOT EXISTS production_pool_placements (
+    reservation_id TEXT NOT NULL,
+    host_id        TEXT NOT NULL,
+    placed_at      INTEGER NOT NULL,
+    left_at        INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_production_pool_placements
+    ON production_pool_placements(reservation_id);
+  -- Reservations made before placements were recorded: their last machine is all
+  -- that is known of them.
+  INSERT INTO production_pool_placements (reservation_id, host_id, placed_at, left_at)
+    SELECT r.id, r.host_id, r.reserved_at, r.released_at
+      FROM production_pool_reservations r
+     WHERE r.host_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM production_pool_placements p WHERE p.reservation_id = r.id);
   CREATE TABLE IF NOT EXISTS production_pool_notices (
     key         TEXT PRIMARY KEY,
     source_key  TEXT NOT NULL,

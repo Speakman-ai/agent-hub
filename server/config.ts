@@ -215,6 +215,21 @@ export function parseProductionPoolMaxHosts(raw: unknown): number | null | undef
     : undefined;
 }
 
+/** A price per hour above zero, or undefined. */
+export function parseUsdPerHour(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 1000
+    ? raw
+    : undefined;
+}
+
+/**
+ * The default machine (c7i.xlarge, 190 GiB of disk, one public address) and the
+ * default database (db.t4g.medium in two zones, 50 GiB) at us-east-1 list prices of
+ * December 2026, rounded up: a cap should rather stop too early.
+ */
+export const DEFAULT_PRODUCTION_HOST_USD_PER_HOUR = 0.21;
+export const DEFAULT_PRODUCTION_DATABASE_USD_PER_HOUR = 0.15;
+
 /**
  * Booleans in config.json — accept strict `true`/`false` plus common string forms
  * when configs are generated or hand-edited inconsistently.
@@ -654,6 +669,15 @@ const config: AppConfig = {
   // only says which machines there are.
   productionPoolEnabled: fileConfig.productionPoolEnabled === true,
   productionPoolMaxHosts: parseProductionPoolMaxHosts(fileConfig.productionPoolMaxHosts) ?? null,
+  productionHostUsdPerHour:
+    parseUsdPerHour(fileConfig.productionHostUsdPerHour) ?? DEFAULT_PRODUCTION_HOST_USD_PER_HOUR,
+  productionDatabaseUsdPerHour:
+    parseUsdPerHour(fileConfig.productionDatabaseUsdPerHour) ??
+    DEFAULT_PRODUCTION_DATABASE_USD_PER_HOUR,
+  productionCostProjectId:
+    typeof fileConfig.productionCostProjectId === 'string' && fileConfig.productionCostProjectId
+      ? fileConfig.productionCostProjectId
+      : null,
   // Optional Codex CLI profile name — when set, every `codex exec` spawn
   // gets `--profile <name>` appended so the CLI loads the matching profile
   // from `~/.codex/config.toml`. Empty / whitespace is treated as unset by

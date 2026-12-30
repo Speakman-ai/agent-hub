@@ -119,6 +119,12 @@ export function epicStartsOnBoard(boardId: string): EpicStartRow[] {
     .all(boardId) as EpicStartRow[];
 }
 
+/** The recorded start of one epic, or null. */
+export function epicStart(epicId: string): EpicStartRow | null {
+  return (getDb().prepare('SELECT * FROM epic_plan_approvals WHERE epic_id = ?').get(epicId) ??
+    null) as EpicStartRow | null;
+}
+
 registerAutomaticWorkCheck('plan_approval', (project, _kind, { epicId }) =>
   epicId && project.autonomy?.level === 'supervised' && !epicPlanApproved(epicId)
     ? PLAN_APPROVAL_REQUIRED

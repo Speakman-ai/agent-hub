@@ -89,7 +89,9 @@ module "production_pool" {
   # Empty without a database service (production-database.tf).
   allowed_private_destinations = local.production_database_destinations
 
-  tags = { Project = var.project_name }
+  # The Hub finds the cost of the hosts in the AWS bill by this tag, once it is
+  # activated as a cost allocation tag (docs/deployment/production-costs.md).
+  tags = { Project = var.project_name, AgentHubCost = "production-pool" }
 }
 
 # Only the Hub process sizes the pool: the group's desired count (never above its

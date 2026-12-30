@@ -319,6 +319,7 @@ import { isHubHostedProject } from './components/github/githubRepoIdentity';
 import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 import FinalizeSettingsSection from './components/FinalizeSettingsSection';
 import ProjectStatsView from './components/ProjectStatsView';
+import ProjectCostsPage from './components/ProjectCostsPage';
 import DevServerSection from './components/DevServerSection';
 import RumSettingsSection from './components/RumSettingsSection';
 import LogsPage from './components/logs/LogsPage';
@@ -5725,6 +5726,10 @@ function HubApp({
     return projects.filter((p: any) => p.id === id);
   }, [currentView, projects]);
 
+  const costsProject = currentView.startsWith('costs:')
+    ? projects.find((p: any) => p.id === currentView.slice('costs:'.length) && p.autonomy)
+    : null;
+
   const devServerScopedProjects = useMemo(() => {
     if (!currentView.startsWith('devserver:')) return [];
     const id = currentView.slice('devserver:'.length);
@@ -9325,6 +9330,16 @@ function HubApp({
                       setKanbanFocusCardId(cardId);
                       setCurrentView(`kanban:${projectId}`);
                     }}
+                  />
+                </div>
+              ) : costsProject ? (
+                <div className="flex-1 overflow-y-auto p-4 md:p-6">
+                  <ProjectCostsPage
+                    project={costsProject}
+                    revision={projects}
+                    onOpenCapSettings={() =>
+                      navigateTo(`project-settings:${costsProject.id}:autonomy`)
+                    }
                   />
                 </div>
               ) : currentView.startsWith('devserver:') ? (

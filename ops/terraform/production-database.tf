@@ -164,7 +164,12 @@ resource "aws_db_instance" "production_database" {
   skip_final_snapshot       = false
   final_snapshot_identifier = "${local.production_database_name}-final"
 
-  tags = { Name = local.production_database_name, Project = var.project_name }
+  # AgentHubCost: docs/deployment/production-costs.md.
+  tags = {
+    Name         = local.production_database_name
+    Project      = var.project_name
+    AgentHubCost = "production-database"
+  }
 
   lifecycle {
     precondition {
@@ -182,7 +187,12 @@ resource "aws_db_instance" "production_database" {
 resource "aws_s3_bucket" "production_database" {
   count  = var.enable_production_database ? 1 : 0
   bucket = local.production_database_bucket
-  tags   = { Name = local.production_database_bucket, Project = var.project_name }
+
+  tags = {
+    Name         = local.production_database_bucket
+    Project      = var.project_name
+    AgentHubCost = "production-database"
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "production_database" {

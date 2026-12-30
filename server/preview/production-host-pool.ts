@@ -27,6 +27,7 @@ import {
   type ProductionAppSize,
   type ProductionResources,
 } from './production-app-size.js';
+import { recordPlacements } from './production-placements.js';
 import { productionPoolSettings } from './production-pool-settings.js';
 
 export type ProductionHostState = 'starting' | 'ready' | 'unreachable' | 'removing';
@@ -219,13 +220,14 @@ function takeHost(
   return insertProductionHost(grow.host, null, now);
 }
 
-function putOnHost(reservationId: string, hostId: string): void {
+function putOnHost(reservationId: string, hostId: string, now: number): void {
   const db = getOrgsDb();
   db.prepare('UPDATE production_pool_reservations SET host_id = ? WHERE id = ?').run(
     hostId,
     reservationId,
   );
   db.prepare('UPDATE production_pool_hosts SET empty_since = NULL WHERE id = ?').run(hostId);
+  recordPlacements(now);
 }
 
 /** Open reservations of one host, or with null those that wait for one, oldest first. */
@@ -240,11 +242,11 @@ function reservationsOn(hostId: string | null): ProductionReservation[] {
 }
 
 /** Move a lost host's apps to hosts that are up and have room. The rest wait for its replacement. */
-export function moveReservations(fromHostId: string): void {
+export function moveReservations(fromHostId: string, now: number): void {
   for (const app of reservationsOn(fromHostId)) {
     const ready = listProductionHosts().filter((h) => h.state === 'ready');
     const target = pickProductionHost(ready, app);
-    if (target) putOnHost(app.id, target.id);
+    if (target) putOnHost(app.id, target.id, now);
   }
 }
 
@@ -280,6 +282,7 @@ export function setHostCapacity(
         );
       }
     }
+    recordPlacements(now);
     markEmptyHosts(now);
   }).immediate();
 }
@@ -293,7 +296,7 @@ export function placeWaitingApps(
     .transaction(() => {
       for (const app of reservationsOn(null)) {
         const hostId = takeHost(app, grow, now);
-        if (hostId) putOnHost(app.id, hostId);
+        if (hostId) putOnHost(app.id, hostId, now);
       }
       const left = reservationsOn(null).length;
       if (!left) return clearPoolNotice(APPS_WAITING_NOTICE);
@@ -401,7 +404,7 @@ export function reserveProductionSlot(args: {
         );
       }
       if (existing) {
-        putOnHost(existing.id, hostId);
+        putOnHost(existing.id, hostId, now);
         return reserved(orgId, project.id, slot);
       }
       const id = randomUUID();
@@ -421,7 +424,7 @@ export function reserveProductionSlot(args: {
         hostId,
         now,
       );
-      putOnHost(id, hostId);
+      putOnHost(id, hostId, now);
       return reserved(orgId, project.id, slot);
     })
     .immediate();
@@ -467,6 +470,7 @@ export function releaseProductionSlot(key: ProductionSlotKey, now = Date.now()):
         now,
         open.id,
       );
+      recordPlacements(now);
       markEmptyHosts(now);
       // There is room again, so the next time it runs out is news.
       clearPoolNotice(POOL_FULL_NOTICE);

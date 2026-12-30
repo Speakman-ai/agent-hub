@@ -1,0 +1,247 @@
+/** The monthly total cap through the real app: the setting, the gate, the notices, the route. */
+import type supertest from 'supertest';
+import { randomUUID } from 'crypto';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAgent, createProject, getRequest } from './helpers.js';
+import { getDb } from '../db.js';
+import { createMembership } from '../memberships-store.js';
+import { handleBroadcastForNotifications } from '../notification-fanout.js';
+import { listNotifications } from '../notifications-store.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
+import {
+  AutonomyPatchSchema,
+  __resetAutomaticWorkLog,
+  automaticWorkRefusal,
+  automaticWorkStop,
+  patchMayLoosen,
+} from '../project-autonomy.js';
+import { recordPlacements } from '../preview/production-placements.js';
+import { findProject, getProjects } from '../project-model.js';
+import { createSpendLimitNotices } from '../spend-limit-notices.js';
+import { createUser } from '../users-store.js';
+import type { Project } from '../types.js';
+
+const NOON = new Date('2026-05-20T12:00:00Z');
+let request: supertest.Agent;
+beforeAll(async () => {
+  request = await getRequest();
+}, 60_000);
+beforeEach(() => {
+  __resetAutomaticWorkLog();
+  vi.useFakeTimers({ toFake: ['Date'], now: NOON });
+});
+afterEach(() => {
+  getOrgsDb().prepare('DELETE FROM production_pool_reservations').run();
+  getOrgsDb().prepare('DELETE FROM production_pool_placements').run();
+  vi.useRealTimers();
+});
+
+function member(): string {
+  const { id } = createUser({
+    username: `total-${randomUUID()}@example.com`,
+    passwordHash: 'h',
+    createdAt: '2026-01-01T00:00:00Z',
+  });
+  createMembership(id, getActiveOrgId(), 'Admin');
+  return id;
+}
+
+const capped = async (monthlyUsd: number | null = 100): Promise<Project> => {
+  const { id } = await createProject({
+    autonomy: {
+      level: 'self_running',
+      modelSpend: { monthlyUsd: 1000 },
+      ...(monthlyUsd !== null && { totalSpend: { monthlyUsd } }),
+    },
+  });
+  const project = findProject(id as string)!;
+  project.autonomy!.ownerUserId = member();
+  return project;
+};
+
+function spend(projectId: string, usd: number | null, at = '2026-05-20 09:00:00') {
+  getDb()
+    .prepare(
+      `INSERT INTO model_spend_turns
+         (turn_id, project_id, session_id, agent_id, engine, cost_usd, recorded_at)
+       VALUES (?, ?, 's', 'dev', 'any', ?, ?)`,
+    )
+    .run(randomUUID(), projectId, usd, at);
+}
+
+/** A place on a machine of its own, which costs $5.04 a day at the default rate. */
+function hosted(projectId: string, since: string, cpus = 0.5) {
+  getOrgsDb()
+    .prepare(
+      `INSERT INTO production_pool_reservations
+         (id, org_id, project_id, slot, size, cpus, memory_mib, disk_gib, host_id, reserved_at)
+       VALUES (?, ?, ?, 'live', 'small', ?, 1024, 10, 'h', ?)`,
+    )
+    .run(randomUUID(), getActiveOrgId(), projectId, cpus, Date.parse(since));
+  recordPlacements(Date.now());
+}
+
+const check = (project: Project) =>
+  createSpendLimitNotices({
+    projects: () => getProjects().filter((p) => p.id === project.id),
+    notify: (event) => handleBroadcastForNotifications(event, {}),
+    projectViewers: () => [],
+  }).check();
+const titles = (project: Project) =>
+  listNotifications(project.autonomy!.ownerUserId!)
+    .items.map((n) => n.title)
+    .sort();
+
+describe('the monthly total cap', () => {
+  it('counts hosting AWS has not reported yet, stops automatic work and tells the owner once', async () => {
+    const project = await capped();
+    // 19.5 days: $98.28.
+    hosted(project.id, '2026-05-01T00:00:00Z');
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    for (let i = 0; i < 2; i++) await check(project);
+    expect(titles(project)).toEqual([
+      `${project.name} has used 80% of its monthly total spend cap`,
+    ]);
+
+    spend(project.id, null);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    expect(automaticWorkStop(project)).toMatchObject({
+      reason: 'total_spend_cap',
+      detail: expect.stringMatching(
+        /\$100\.28 of \$100\.00 is used, of which \$100\.28 is an estimate for hosting, the database and 1 run that reported no cost\..*The live app keeps running\.$/,
+      ),
+    });
+    for (let i = 0; i < 3; i++) await check(project);
+    expect(titles(project)).toEqual([
+      `${project.name} has used 80% of its monthly total spend cap`,
+      `${project.name} reached its monthly total spend cap`,
+    ]);
+    // The option is not paused, so no Resume is offered, and a person still can work.
+    expect(project.autonomy!.paused).toBe(false);
+    const agent = await createAgent({ projectId: project.id, role: 'dev' });
+    await request.post(`/api/agents/${agent.id}/sessions`).send({ name: 'By hand' }).expect(200);
+
+    await request
+      .patch(`/api/projects/${project.id}`)
+      .send({ autonomy: { totalSpend: { monthlyUsd: 200 } } })
+      .expect(200);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    expect(project.autonomy!.modelSpend).toEqual({ dailyUsd: null, monthlyUsd: 1000 });
+  });
+
+  it('is told after the month ended when it was reached after the last check', async () => {
+    const project = await capped(10);
+    vi.setSystemTime(new Date('2026-05-31T23:59:00Z'));
+    await check(project);
+    expect(titles(project)).toEqual([]);
+    spend(project.id, 10, '2026-05-31 23:59:30');
+    vi.setSystemTime(new Date('2026-06-01T00:00:10Z'));
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    for (let i = 0; i < 2; i++) await check(project);
+    expect(titles(project)).toEqual([
+      `${project.name} reached its monthly total spend cap in 2026-05`,
+      `${project.name} used 80% of its monthly total spend cap in 2026-05`,
+    ]);
+  });
+
+  it('stays reached when a larger app takes over part of the cost, until a higher cap or the next month', async () => {
+    const project = await capped(2);
+    hosted(project.id, '2026-05-20T00:00:00Z');
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    await check(project);
+    hosted('larger-app', '2026-05-20T12:00:00Z', 2);
+    vi.setSystemTime(new Date('2026-05-20T14:00:00Z'));
+
+    const { body } = await request.get(`/api/projects/${project.id}/costs`).expect(200);
+    expect(body.monthToDate.totalUsd).toBeCloseTo((2.94 * 7) / 11, 4);
+    expect(body.capReached).toBe(true);
+    expect(automaticWorkStop(project)).toMatchObject({
+      reason: 'total_spend_cap',
+      detail: expect.stringContaining('The cap was reached earlier this month'),
+    });
+    await check(project);
+    expect(titles(project)).toHaveLength(2);
+
+    const cap = (monthlyUsd: number) =>
+      request
+        .patch(`/api/projects/${project.id}`)
+        .send({ autonomy: { totalSpend: { monthlyUsd } } })
+        .expect(200);
+    // A lower cap is no reason to go on.
+    await cap(1.9);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    await cap(3);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    await cap(2);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    vi.setSystemTime(new Date('2026-06-01T00:00:10Z'));
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+  });
+
+  it('is optional: without one nothing is held, whatever it costs', async () => {
+    const project = await capped(null);
+    hosted(project.id, '2026-01-01T00:00:00Z');
+    spend(project.id, 900);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    const { body } = await request.get(`/api/projects/${project.id}/autonomy`).expect(200);
+    expect(body.limits).toMatchObject([
+      { limit: 'model_spend', window: 'day' },
+      { limit: 'model_spend', window: 'month' },
+      { limit: 'total_spend', window: 'month', capUsd: null, reached: false },
+    ]);
+  });
+
+  it('is raised only by a person, and does not replace the model spend cap', async () => {
+    const project = await capped(10);
+    expect(patchMayLoosen(AutonomyPatchSchema.parse({ totalSpend: { monthlyUsd: 20 } }))).toBe(
+      true,
+    );
+    const patch = (autonomy: object) =>
+      request.patch(`/api/projects/${project.id}`).send({ autonomy });
+    await patch({ totalSpend: { monthlyUsd: 20 } })
+      .set('X-Agent-Hub-Session-Id', 'some-session')
+      .expect(403);
+    await patch({ totalSpend: { monthlyUsd: 0 } }).expect(400);
+    expect(project.autonomy!.totalSpend).toEqual({ monthlyUsd: 10 });
+    const refused = await patch({ modelSpend: { monthlyUsd: null } }).expect(400);
+    expect(refused.body.code).toBe('autonomy_model_spend_cap_required');
+    await patch({ totalSpend: null }).expect(200);
+    expect(project.autonomy!.totalSpend).toEqual({ monthlyUsd: null });
+  });
+});
+
+describe('GET /api/projects/:projectId/costs', () => {
+  it('gives the figures the cap goes by', async () => {
+    const project = await capped();
+    hosted(project.id, '2026-05-20T00:00:00Z');
+    spend(project.id, 7);
+    const { body } = await request.get(`/api/projects/${project.id}/costs`).expect(200);
+    const { body: state } = await request.get(`/api/projects/${project.id}/autonomy`).expect(200);
+    expect(body).toMatchObject({ month: '2026-05', capUsd: 100, capActive: true });
+    expect(body.monthToDate).toMatchObject({ modelUsd: 7, databaseUsd: 0 });
+    expect(body.monthToDate.hostingUsd).toBeCloseTo(12 * 0.21, 6);
+    const total = state.limits.find((l: { limit: string }) => l.limit === 'total_spend');
+    expect(body.monthToDate.totalUsd).toBeCloseTo(total.spentUsd, 9);
+  });
+
+  it('does not exist for a project created without the option, which is never held or told', async () => {
+    const plain = findProject((await createProject()).id as string)!;
+    hosted(plain.id, '2026-05-01T00:00:00Z');
+    spend(plain.id, 5000);
+    await request.get(`/api/projects/${plain.id}/costs`).expect(404);
+    await request.get('/api/projects/no-such-project/costs').expect(404);
+    const refused = await request
+      .patch(`/api/projects/${plain.id}`)
+      .send({ autonomy: { totalSpend: { monthlyUsd: 5 } } })
+      .expect(409);
+    expect(refused.body.code).toBe('autonomy_only_at_creation');
+    expect(automaticWorkRefusal(plain, 'epic')).toBeNull();
+    const notify = vi.fn();
+    await createSpendLimitNotices({
+      projects: () => [plain],
+      notify,
+      projectViewers: () => ['someone'],
+    }).check();
+    expect(notify).not.toHaveBeenCalled();
+  });
+});

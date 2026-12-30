@@ -4,7 +4,7 @@ import { AUTONOMY_PAUSE_REASON_MAX } from '@shared/utils/projectAutonomy';
 import {
   AUTONOMY_COPY,
   AUTONOMY_LEVEL_OPTIONS,
-  LIMIT_WINDOW_LABEL,
+  limitLabel,
   SELF_RUNNING_ALLOWS,
   autonomyOwnerLabel,
   autonomyStatus,
@@ -222,7 +222,7 @@ export default function ProjectAutonomySection({
           {s.hasCap ? (
             capped.map((l) => (
               <Text key={`${l.limit}-${l.window}`} style={styles.item}>
-                • {LIMIT_WINDOW_LABEL[l.window]}: {limitUseText(l)}
+                • {limitLabel(l)}: {limitUseText(l)}
               </Text>
             ))
           ) : (
@@ -302,13 +302,38 @@ export default function ProjectAutonomySection({
         disabled={locked || !s.capsChanged || !!s.capsError}
         onPress={() => void s.saveCaps()}
       />
+      <Text style={styles.title}>{AUTONOMY_COPY.totalCapTitle} (USD)</Text>
+      <Text style={styles.hint}>{AUTONOMY_COPY.totalCapHint}</Text>
+      <TextInput
+        testID="autonomy-cap-total"
+        accessibilityLabel={AUTONOMY_COPY.totalCapTitle}
+        style={styles.input}
+        value={s.total}
+        onChangeText={s.setTotal}
+        keyboardType="decimal-pad"
+        editable={!locked}
+        placeholder="No cap"
+        placeholderTextColor={colors.gray600}
+      />
+      {s.totalChanged && s.totalError ? (
+        <Text style={styles.problem} testID="autonomy-total-error">
+          {s.totalError}
+        </Text>
+      ) : null}
+      <Button
+        primary
+        label="Save total cap"
+        testID="autonomy-total-save"
+        disabled={locked || !s.totalChanged || !!s.totalError}
+        onPress={() => void s.saveTotal()}
+      />
       {state.limits.map((l) => (
         <Text
           key={`${l.limit}-${l.window}`}
           style={l.reached ? styles.warn : styles.hint}
-          testID={`autonomy-spend-${l.window}`}
+          testID={`autonomy-spend-${l.limit === 'total_spend' ? 'total' : l.window}`}
         >
-          {LIMIT_WINDOW_LABEL[l.window]}: {limitUseText(l)}
+          {limitLabel(l)}: {limitUseText(l)}
         </Text>
       ))}
 

@@ -20,7 +20,11 @@ import { getDb } from './db.js';
 import { ceilingCostUsd } from './model-prices.js';
 import { registerAutomaticWorkCheck } from './project-autonomy.js';
 import { currentSpendWindow } from './project-spend.js';
-import { MODEL_SPEND_CAP } from '../shared/utils/projectAutonomy.js';
+import {
+  MODEL_SPEND_CAP,
+  estimateSubject,
+  reachedEarlierText,
+} from '../shared/utils/projectAutonomy.js';
 import type { Project } from './types.js';
 
 type Db = Database.Database;
@@ -30,14 +34,14 @@ export const UNREPORTED_RUN_USD = 2;
 
 /** One cap over one window. Another kind of cap is another `limit`. */
 export interface ProjectLimitStatus {
-  limit: 'model_spend' | (string & {});
+  limit: 'model_spend' | 'total_spend' | (string & {});
   window: 'day' | 'month';
   /** Null: this window has no cap. */
   capUsd: number | null;
   spentUsd: number;
-  /** The part of `spentUsd` that no engine reported. */
+  /** The part of `spentUsd` that no engine reported, and for `total_spend` hosting and database too. */
   estimatedUsd: number;
-  /** How many runs that part is for. */
+  /** How many model runs reported no cost. */
   estimatedRuns: number;
   reached: boolean;
   /** ISO times. */
@@ -51,16 +55,20 @@ export interface CountedSpend {
   estimatedRuns: number;
 }
 
-/** Everything the project's runs count for since `from` and before `to`, SQLite UTC times. */
-export function countedModelSpend(
+const GROUP_BY = { day: 'substr(recorded_at, 1, 10)', epic: 'epic_id', none: 'NULL' };
+
+/** {@link countedModelSpend} per UTC day or per epic. The key null is work outside any epic. */
+export function countedModelSpendBy(
   db: Db,
   projectId: string,
+  by: keyof typeof GROUP_BY,
   from: string,
   to?: string,
-): CountedSpend {
+): Map<string | null, CountedSpend> {
   const rows = db
     .prepare(
-      `SELECT CASE WHEN cost_usd IS NOT NULL THEN 'reported'
+      `SELECT ${GROUP_BY[by]} AS groupKey,
+              CASE WHEN cost_usd IS NOT NULL THEN 'reported'
                    WHEN COALESCE(input_tokens, 0) + COALESCE(cached_input_tokens, 0)
                       + COALESCE(cache_write_tokens, 0) + COALESCE(output_tokens, 0) = 0
                      THEN 'nothing'
@@ -76,9 +84,10 @@ export function countedModelSpend(
               COALESCE(SUM(output_tokens), 0) AS output
          FROM model_spend_turns
         WHERE project_id = ? AND recorded_at >= ?${to ? ' AND recorded_at < ?' : ''}
-        GROUP BY kind, model, split`,
+        GROUP BY groupKey, kind, model, split`,
     )
     .all(projectId, from, ...(to ? [to] : [])) as Array<{
+    groupKey: string | null;
     kind: 'reported' | 'list_price' | 'nothing' | 'tokens';
     model: string | null;
     split: 0 | 1;
@@ -89,8 +98,10 @@ export function countedModelSpend(
     cacheWrite: number;
     output: number;
   }>;
-  const sum: CountedSpend = { usd: 0, estimatedUsd: 0, estimatedRuns: 0 };
+  const groups = new Map<string | null, CountedSpend>();
   for (const row of rows) {
+    const sum = groups.get(row.groupKey) ?? { usd: 0, estimatedUsd: 0, estimatedRuns: 0 };
+    groups.set(row.groupKey, sum);
     const usd =
       row.kind === 'nothing'
         ? row.runs * UNREPORTED_RUN_USD
@@ -102,16 +113,35 @@ export function countedModelSpend(
     sum.estimatedUsd += usd;
     sum.estimatedRuns += row.runs;
   }
-  return sum;
+  return groups;
 }
 
-function nextReset(window: 'day' | 'month', now: Date): Date {
+/** Everything the project's runs count for since `from` and before `to`, SQLite UTC times. */
+export function countedModelSpend(
+  db: Db,
+  projectId: string,
+  from: string,
+  to?: string,
+): CountedSpend {
+  return (
+    countedModelSpendBy(db, projectId, 'none', from, to).get(null) ?? {
+      usd: 0,
+      estimatedUsd: 0,
+      estimatedRuns: 0,
+    }
+  );
+}
+
+export function nextReset(window: 'day' | 'month', now: Date): Date {
   const [year, month, day] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()];
   return new Date(window === 'day' ? Date.UTC(year, month, day + 1) : Date.UTC(year, month + 1, 1));
 }
 
 /** Sums of cents in floating point can end a hair under the cap they add up to. */
 const ROUNDING_USD = 1e-6;
+
+export const capReached = (spentUsd: number, capUsd: number | null): boolean =>
+  capUsd !== null && spentUsd >= capUsd - ROUNDING_USD;
 
 function modelSpendStatus(
   project: Project,
@@ -129,7 +159,7 @@ function modelSpendStatus(
     spentUsd: spent.usd,
     estimatedUsd: spent.estimatedUsd,
     estimatedRuns: spent.estimatedRuns,
-    reached: capUsd !== null && spent.usd >= capUsd - ROUNDING_USD,
+    reached: capReached(spent.usd, capUsd),
     windowStart: `${from.replace(' ', 'T')}.000Z`,
     resetsAt: nextReset(window, now).toISOString(),
   };
@@ -155,6 +185,35 @@ export function endedModelSpendLimit(
   const to = end.slice(0, 19).replace('T', ' ');
   return modelSpendStatus(project, current.window, capUsd, lastMoment, to);
 }
+
+/** A kind of cap the owner is told about (`spend-limit-notices.ts`). */
+export interface ProjectLimitSource {
+  /** Every window, also one without a cap. */
+  current: (project: Project, now: Date) => ProjectLimitStatus[];
+  /** The window before `current`, over its whole length, against the cap it had. */
+  ended: (project: Project, current: ProjectLimitStatus, capUsd: number) => ProjectLimitStatus;
+}
+
+const limitSources = new Map<string, ProjectLimitSource>();
+
+/** `limit` is the one its statuses name. The same name replaces. */
+export function registerProjectLimit(limit: string, source: ProjectLimitSource): void {
+  limitSources.set(limit, source);
+}
+
+export function projectLimits(project: Project, now = new Date()): ProjectLimitStatus[] {
+  return [...limitSources.values()].flatMap((source) => source.current(project, now));
+}
+
+export function endedProjectLimit(
+  project: Project,
+  current: ProjectLimitStatus,
+  capUsd: number,
+): ProjectLimitStatus | null {
+  return limitSources.get(current.limit)?.ended(project, current, capUsd) ?? null;
+}
+
+registerProjectLimit('model_spend', { current: modelSpendLimits, ended: endedModelSpendLimit });
 
 /** The reached cap that holds the project longest, or null. Reads only windows that have a cap. */
 export function reachedModelSpendLimit(
@@ -182,13 +241,15 @@ export const limitWindowName = (status: ProjectLimitStatus) =>
 /** "$5.10 of $5.00 is used", and how much of it nobody measured. */
 export function describeLimitUse(status: ProjectLimitStatus, verb: 'is' | 'was' = 'is'): string {
   const used = `${usd(status.spentUsd)} of ${usd(status.capUsd ?? 0)} ${verb} used`;
-  if (status.estimatedRuns === 0) return `${used}.`;
-  const runs = status.estimatedRuns === 1 ? '1 run' : `${status.estimatedRuns} runs`;
-  return `${used}, of which ${usd(status.estimatedUsd)} ${verb} an estimate for ${runs} that reported no cost.`;
+  const estimatedFor = estimateSubject(status);
+  const earlier = reachedEarlierText(status);
+  if (!estimatedFor) return `${used}.${earlier}`;
+  return `${used}, of which ${usd(status.estimatedUsd)} ${verb} an estimate for ${estimatedFor}.${earlier}`;
 }
 
 export function describeLimitStop(status: ProjectLimitStatus): string {
-  return `Running turns finish. No automatic work starts before ${utcTime(status.resetsAt)} unless a person raises the cap.`;
+  const live = status.limit === 'total_spend' ? ' The live app keeps running.' : '';
+  return `Running turns finish. No automatic work starts before ${utcTime(status.resetsAt)} unless a person raises the cap.${live}`;
 }
 
 registerAutomaticWorkCheck(

@@ -1,5 +1,6 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
+import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import {
   acceptanceCasesPath,
   type AcceptanceCaseEdit,
@@ -572,6 +573,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(unattended ? { unattended: true } : {}),
     }),
+  getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
   getProjectAutonomy: (projectId: string) =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy`),
   getProductionApp: (projectId: string): Promise<ProductionEnvironmentResponse> =>

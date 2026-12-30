@@ -41,4 +41,22 @@ describe('the production pool in PATCH /api/config', () => {
       await patch({ productionPoolMaxHosts }).expect(400);
     }
   });
+
+  it('takes the hourly rates and the project that reads the bill from an Owner only', async () => {
+    expect(await get()).toMatchObject({
+      productionHostUsdPerHour: 0.21,
+      productionDatabaseUsdPerHour: 0.15,
+      productionCostProjectId: null,
+    });
+    await patch({ productionHostUsdPerHour: 0.4 })
+      .set('X-Agent-Hub-Session-Id', 'some-session')
+      .expect(403);
+    for (const bad of [0, -1, '0.4', null]) {
+      await patch({ productionHostUsdPerHour: bad }).expect(400);
+    }
+    await patch({ productionCostProjectId: 'no-such-project' }).expect(400);
+    await patch({ productionHostUsdPerHour: 0.4 }).expect(200);
+    expect((await get()).productionHostUsdPerHour).toBe(0.4);
+    await patch({ productionHostUsdPerHour: 0.21 }).expect(200);
+  });
 });

@@ -27,6 +27,10 @@ export const ProjectAutonomySchema = registerComponent(
           description:
             'Model spend in USD at which automatic work stops until the UTC day or month ends. Null: no cap for that window. Absent: never set.',
         }),
+      totalSpend: z.object({ monthlyUsd: z.number().nullable() }).optional().openapi({
+        description:
+          'Model spend plus estimated hosting and database cost in USD at which automatic work stops until the UTC month ends. Null: no cap. Absent: never set.',
+      }),
       alwaysAsk: z.array(z.string()).optional().openapi({
         description:
           'Kinds of action that always wait for a person, such as `production_deploy`. Absent means every default kind.',

@@ -378,6 +378,18 @@ export const PatchConfigRequestSchema = z
       description:
         'Most production hosts. Never raises the limit Terraform set; null uses that limit. Same callers as `productionPoolEnabled`.',
     }),
+    productionHostUsdPerHour: z.number().positive().max(1000).optional().openapi({
+      description:
+        'What an hour of one production machine costs in USD, disks included. Used for the cost of apps on days AWS has not reported yet, or always without AWS figures. Default 0.21. Same callers as `productionPoolEnabled`.',
+    }),
+    productionDatabaseUsdPerHour: z.number().positive().max(1000).optional().openapi({
+      description:
+        'The same for the shared production database service. Default 0.15. Same callers as `productionPoolEnabled`.',
+    }),
+    productionCostProjectId: z.string().nullable().optional().openapi({
+      description:
+        'The project whose Cost Explorer sync reads the AWS account the production machines run in. Its sync then makes one more billed request each time, for the costs tagged `AgentHubCost`. Null: only the hourly rates are used. Same callers as `productionPoolEnabled`.',
+    }),
   })
   .passthrough()
   .openapi({
@@ -585,7 +597,7 @@ registerPath({
   tags: ['Config'],
   summary: 'Update one or more config fields',
   description:
-    'Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`, `productionPoolEnabled`, `productionPoolMaxHosts`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked).',
+    'Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`, `productionPoolEnabled`, `productionPoolMaxHosts`, `productionHostUsdPerHour`, `productionDatabaseUsdPerHour`, `productionCostProjectId`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked).',
   request: { body: { content: jsonContent(PatchConfigRequestSchema) } },
   responses: {
     200: {

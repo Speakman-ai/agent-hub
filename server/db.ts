@@ -3620,6 +3620,20 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       cap_usd REAL,
       PRIMARY KEY (project_id, limit_name, window)
     );
+    -- A deleted project's id can be used again: the new one does not take over what
+    -- the old one's app cost (project-costs.ts). Epoch ms.
+    CREATE TABLE IF NOT EXISTS project_cost_resets (
+      project_id TEXT PRIMARY KEY,
+      at INTEGER NOT NULL
+    );
+    -- Months in which a project reached its total cap, and the highest cap it
+    -- reached: the stop holds although the figure falls (total-cap-stop.ts).
+    CREATE TABLE IF NOT EXISTS total_cap_stops (
+      project_id TEXT NOT NULL,
+      month_start TEXT NOT NULL,
+      cap_usd REAL NOT NULL,
+      PRIMARY KEY (project_id, month_start)
+    );
   `);
   // The epic manager's outbox: events, ready cards, and the kickoff brief
   // waiting to wake the manager. A row is deleted only once its wake was

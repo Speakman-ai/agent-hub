@@ -136,7 +136,7 @@ export function createProductionHostScaler(deps: ProductionHostScalerDeps): {
         clearPoolNotice(hostNotReadyNotice(host.id));
         lost.push(host.id);
       }
-      for (const id of lost) moveReservations(id);
+      for (const id of lost) moveReservations(id, at);
       markEmptyHosts(at);
 
       const known = new Set(listProductionHosts().map((h) => h.instanceId));

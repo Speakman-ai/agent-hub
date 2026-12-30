@@ -120,6 +120,25 @@ describe('ProjectAutonomySection', () => {
     expect(screen.queryByTestId('autonomy-take-over')).toBeNull();
   });
 
+  it('saves the monthly total cap apart from the model caps', async () => {
+    server.limits.push(limit('month', null, { limit: 'total_spend', spentUsd: 9 }));
+    await shown();
+    expect(byId('autonomy-spend-total')).toHaveTextContent(
+      'This month, model, hosting and database: $9.00 used, no cap',
+    );
+    const type = (value: string) =>
+      fireEvent.change(byId('autonomy-cap-total'), { target: { value } });
+    type('none');
+    expect(byId('autonomy-total-save')).toBeDisabled();
+    expect(byId('autonomy-total-error')).toBeInTheDocument();
+    type('80');
+    fireEvent.click(byId('autonomy-total-save'));
+    await settled();
+    expect(api.updateProject).toHaveBeenLastCalledWith('p1', {
+      autonomy: { totalSpend: { monthlyUsd: 80 } },
+    });
+  });
+
   it('switches to Self-running only from the review, with a cap set', async () => {
     server.autonomy.modelSpend = { dailyUsd: null, monthlyUsd: null };
     server.limits = [limit('day', null), limit('month', null)];

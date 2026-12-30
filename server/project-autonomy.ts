@@ -14,6 +14,7 @@ import {
   PROJECT_PAUSED,
   type ModelSpendCaps,
   type ProjectAutonomy,
+  type TotalSpendCap,
 } from '../shared/utils/projectAutonomy.js';
 import { defaultAlwaysAsk, getAlwaysAskKind, withAlwaysAsk } from './always-ask-kinds.js';
 import type { Project } from './types.js';
@@ -176,6 +177,11 @@ const ModelSpendInputSchema = z
   .object({ dailyUsd: capUsd('UTC day'), monthlyUsd: capUsd('UTC calendar month') })
   .strict();
 
+const TotalSpendInputSchema = z.object({ monthlyUsd: capUsd('UTC calendar month') }).strict();
+
+const TOTAL_SPEND_DESCRIPTION =
+  'Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`.';
+
 const CAP_REQUIRED = '`self_running` needs at least one of the two.';
 
 export const AutonomyCreateSchema = z
@@ -194,6 +200,9 @@ export const AutonomyCreateSchema = z
       .openapi({
         description: `Model spend at which automatic work stops until the window ends. ${CAP_REQUIRED}`,
       }),
+    totalSpend: TotalSpendInputSchema.nullable()
+      .optional()
+      .openapi({ description: TOTAL_SPEND_DESCRIPTION }),
   })
   .strict();
 
@@ -206,6 +215,9 @@ export const AutonomyPatchSchema = z
       .openapi({
         description: `Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. ${CAP_REQUIRED}`,
       }),
+    totalSpend: TotalSpendInputSchema.nullable()
+      .optional()
+      .openapi({ description: `${TOTAL_SPEND_DESCRIPTION} Null removes it.` }),
     alwaysAsk: z
       .array(z.string().refine((kind) => getAlwaysAskKind(kind) !== null, 'unknown kind of action'))
       .optional()
@@ -250,6 +262,14 @@ function mergedCaps(
   return { modelSpend: next };
 }
 
+function mergedTotalCap(
+  current: TotalSpendCap | undefined,
+  input: z.infer<typeof TotalSpendInputSchema> | null | undefined,
+): Pick<ProjectAutonomy, 'totalSpend'> {
+  if (input === undefined) return current ? { totalSpend: current } : {};
+  return { totalSpend: { monthlyUsd: null, ...(input && current), ...input } };
+}
+
 /** The stored value for a new project, or null when the option was not chosen. */
 export function autonomyForNewProject(
   option: z.infer<typeof AutonomyCreateSchema> | null | undefined,
@@ -264,6 +284,7 @@ export function autonomyForNewProject(
     pausedReason: null,
     pausedAt: null,
     ...mergedCaps(undefined, option.modelSpend),
+    ...mergedTotalCap(undefined, option.totalSpend),
     alwaysAsk: defaultAlwaysAsk(),
   };
 }
@@ -278,6 +299,7 @@ export function patchedAutonomy(
     enabled: patch.enabled ?? current.enabled,
     level: patch.level ?? current.level,
     ...mergedCaps(current.modelSpend, patch.modelSpend),
+    ...mergedTotalCap(current.totalSpend, patch.totalSpend),
   };
   return patch.alwaysAsk ? withAlwaysAsk(next, patch.alwaysAsk) : next;
 }

@@ -103,6 +103,11 @@ describe('ProjectAutonomySection', () => {
     expect(api.updateProject).toHaveBeenLastCalledWith('p1', {
       autonomy: { modelSpend: { dailyUsd: 5, monthlyUsd: 60 } },
     });
+    await run(() => find('autonomy-cap-total').props.onChangeText('80'));
+    await run(() => find('autonomy-total-save').props.onPress());
+    expect(api.updateProject).toHaveBeenLastCalledWith('p1', {
+      autonomy: { totalSpend: { monthlyUsd: 80 } },
+    });
     await run(() => find('autonomy-level-self_running').props.onPress());
     expect(text('autonomy-review')).toContain('Price change');
     await run(() => find('autonomy-review-confirm').props.onPress());

@@ -23,6 +23,7 @@ import {
   getCachedShellPath,
   coerceConfigBooleanLoose,
   parseProductionPoolMaxHosts,
+  parseUsdPerHour,
 } from '../config.js';
 import { hasAtLeastRole, requireRole } from '../roles.js';
 import { isPersonStart } from '../person-caller.js';
@@ -51,7 +52,7 @@ import {
   safeEmailError,
   sendEmail,
 } from '../email-sender.js';
-import { resolveProjectSkillsDir } from '../project-model.js';
+import { findProject, resolveProjectSkillsDir } from '../project-model.js';
 import {
   getDbInstrumentationSnapshot,
   resetDbInstrumentationStats,
@@ -275,6 +276,12 @@ const smtpTestLimiter = rateLimit({
   },
 });
 
+const PRODUCTION_COST_KEYS = [
+  'productionHostUsdPerHour',
+  'productionDatabaseUsdPerHour',
+  'productionCostProjectId',
+] as const;
+
 export default function createConfigRoutes(deps: RouteDeps): Router {
   const { stmts, getProjects, setProjects, saveProjects, config, serverDir, getProjectDataDir } =
     deps;
@@ -329,6 +336,9 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
       codexProfile: config.codexProfile || null,
       productionPoolEnabled: config.productionPoolEnabled,
       productionPoolMaxHosts: config.productionPoolMaxHosts,
+      productionHostUsdPerHour: config.productionHostUsdPerHour,
+      productionDatabaseUsdPerHour: config.productionDatabaseUsdPerHour,
+      productionCostProjectId: config.productionCostProjectId,
       _file: {
         claudeBin: fileConfig.claudeBin || null,
         cursorBin: fileConfig.cursorBin || null,
@@ -497,6 +507,7 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
       'commitRedactions',
       'productionPoolEnabled',
       'productionPoolMaxHosts',
+      ...PRODUCTION_COST_KEYS,
     ] as const;
     const body = (req.body || {}) as Record<string, unknown>;
     const legacyDefaultModelRequested = Object.prototype.hasOwnProperty.call(body, 'defaultModel');
@@ -507,13 +518,16 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     }
     if (
       updates.productionPoolEnabled !== undefined ||
-      updates.productionPoolMaxHosts !== undefined
+      updates.productionPoolMaxHosts !== undefined ||
+      PRODUCTION_COST_KEYS.some((key) => updates[key] !== undefined)
     ) {
-      // Both decide how many machines the Hub may pay for, so an agent cannot.
+      // These decide how many machines the Hub may pay for and what counts against a
+      // project's cost cap, so an agent cannot.
       const { authRole } = req as AuthenticatedRequest;
       if (!authRole || !hasAtLeastRole(authRole, 'Owner') || !isPersonStart(req)) {
         return res.status(403).json({
-          error: 'Only an Owner signed in to Agent Hub can change the production host pool.',
+          error:
+            'Only an Owner signed in to Agent Hub can change the production host pool and its rates.',
           code: 'production_pool_requires_owner',
         });
       }
@@ -530,6 +544,23 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
         return res
           .status(400)
           .json({ error: 'productionPoolMaxHosts must be a whole number from 1 to 50, or null' });
+      }
+      for (const key of ['productionHostUsdPerHour', 'productionDatabaseUsdPerHour'] as const) {
+        if (updates[key] !== undefined && parseUsdPerHour(updates[key]) === undefined) {
+          return res
+            .status(400)
+            .json({ error: `${key} must be a price in USD above 0 and at most 1000` });
+        }
+      }
+      const costProject = updates.productionCostProjectId;
+      if (
+        costProject !== undefined &&
+        costProject !== null &&
+        !(typeof costProject === 'string' && findProject(costProject))
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'productionCostProjectId must be the id of a project, or null' });
       }
     }
     if (updates.codexDangerBypass !== undefined) {

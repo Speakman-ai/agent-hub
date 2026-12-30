@@ -20,6 +20,7 @@ export const HUB_ICON_NAMES = [
   'ChevronUp',
   'Clock',
   'Cloud',
+  'DollarSign',
   'GitBranch',
   'GitPullRequest',
   'KeyRound',

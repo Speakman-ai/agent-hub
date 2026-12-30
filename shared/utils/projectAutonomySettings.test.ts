@@ -146,6 +146,26 @@ describe('autonomyStatus', () => {
     });
   });
 
+  it('names the total cap when that is what stops it, with what was estimated', () => {
+    const total = limit({
+      ...{ limit: 'total_spend', window: 'month', capUsd: 50, spentUsd: 51, estimatedUsd: 12 },
+      ...{ reached: true, resetsAt: '2027-01-01T00:00:00.000Z' },
+    });
+    const model = limit({ window: 'month', capUsd: 60, spentUsd: 39 });
+    expect(
+      autonomyStatus(
+        state({ stop: { reason: 'total_spend_cap', detail: null }, limits: [model, total] }),
+      ),
+    ).toEqual({
+      kind: 'stopped',
+      text: 'Stopped at the monthly total spend cap: $51.00 of $50.00 used, including an estimated $12.00 for hosting and the database. Work starts again at 2027-01-01 00:00 UTC. The live app keeps running.',
+      atCap: true,
+    });
+    expect(limitUseText({ ...total, estimatedRuns: 2 })).toContain(
+      'for hosting, the database and 2 runs with no reported cost',
+    );
+  });
+
   it('shows the server’s words for a limit this client does not know', () => {
     const of = (detail: string | null) =>
       autonomyStatus(state({ stop: { reason: 'total_cost_cap', detail } }));

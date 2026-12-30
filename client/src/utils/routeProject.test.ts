@@ -8,6 +8,7 @@ const everything = {
   githubRepo: 'acme/a',
   awsEnabled: true,
   infraEnabled: true,
+  autonomy: { enabled: true },
   agents: [{ role: 'reviewer' }],
 };
 

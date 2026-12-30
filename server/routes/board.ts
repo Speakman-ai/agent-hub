@@ -5,9 +5,7 @@ import {
 } from '../agent-epic-start.js';
 import { epicIsRunning } from '../epic-worker-manager.js';
 import { promptSender } from '../message-person.js';
-import { findAgent as lookupAgent } from '../project-model.js';
-import { getUserById } from '../users-store.js';
-import type { EpicStartedBy } from '../../shared/utils/epicStartedBy.js';
+import { epicStarter } from '../epic-starter.js';
 import { EPIC_NEEDS_USER_CONFIRMATION, epicCreateRefusal } from '../epic-build-mode-guard.js';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -112,7 +110,6 @@ import {
   isPersonStart,
   recordEpicStart,
   type AgentEpicStarter,
-  type EpicStartRow,
 } from '../epic-plan-approval.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import {
@@ -817,16 +814,6 @@ export function getOrCreateBoard(
     epics: [],
     phases: [],
     specItems: [],
-  };
-}
-
-function epicStarter(start: EpicStartRow): EpicStartedBy {
-  const found = start.agent_id ? lookupAgent(start.agent_id) : null;
-  return {
-    agent: start.agent_started ? { id: start.agent_id, name: found?.agent.name ?? null } : null,
-    person: start.approved_by
-      ? { id: start.approved_by, name: getUserById(start.approved_by)?.username ?? null }
-      : null,
   };
 }
 

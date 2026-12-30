@@ -2415,7 +2415,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
       const parsed = AutonomyPatchSchema.safeParse((req.body as Record<string, unknown>).autonomy);
       if (!parsed.success) {
         return res.status(400).json({
-          error: `autonomy accepts only "enabled", "level", "modelSpend" and "alwaysAsk": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
+          error: `autonomy accepts only "enabled", "level", "modelSpend", "totalSpend" and "alwaysAsk": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
         });
       }
       const loosening = autonomyLooseningRefusal(req, parsed.data);
