@@ -20,6 +20,8 @@ function ticket(overrides: Partial<SupportTicketRow> = {}): SupportTicketRow {
     ai_summary: null,
     ai_investigation: null,
     ai_investigated_at: null,
+    ai_verdict: null,
+    ai_duplicate_of: null,
     replay_ref: null,
     screenshot_ref: null,
     converted_card_id: null,

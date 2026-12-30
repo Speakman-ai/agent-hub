@@ -299,6 +299,8 @@ describe('support-tickets routes', () => {
         ai_summary: null,
         ai_investigation: null,
         ai_investigated_at: null,
+        ai_verdict: null,
+        ai_duplicate_of: null,
         replay_ref: null,
         screenshot_ref: null,
         converted_card_id: null,
@@ -595,6 +597,7 @@ describe('support-tickets routes', () => {
       short_id: card.short_id,
       title: 'Cant find linked card',
       column_name: 'To Do',
+      signal_source: null,
     };
     expect(convert.body.ticket.converted_card).toEqual(expected);
 
@@ -617,6 +620,9 @@ describe('support-tickets routes', () => {
       .expect(200);
     expect(orphaned.body.converted_card_id).toBe(card.id);
     expect(orphaned.body.converted_card).toBeNull();
+    await request
+      .post(`/api/projects/${projectId}/support-tickets/${ticketId}/convert`)
+      .expect(409);
   });
 
   it('convert with no body leaves the card auto_merge unset (project default)', async () => {
@@ -633,7 +639,7 @@ describe('support-tickets routes', () => {
     expect((convert.body.card as { auto_merge?: number | null }).auto_merge ?? null).toBeNull();
   });
 
-  it('retains the ticket after converting — re-converting the same id 409s', async () => {
+  it('retains the ticket after converting — re-converting returns the same card', async () => {
     const projectId = await newProjectId();
     const created = await request
       .post(`/api/projects/${projectId}/support-tickets`)
@@ -644,10 +650,10 @@ describe('support-tickets routes', () => {
     const first = await request
       .post(`/api/projects/${projectId}/support-tickets/${ticketId}/convert`)
       .expect(201);
-    // The ticket is already converted, so a second convert is a 409 (no dupe card).
-    await request
+    const again = await request
       .post(`/api/projects/${projectId}/support-tickets/${ticketId}/convert`)
-      .expect(409);
+      .expect(200);
+    expect(again.body).toMatchObject({ existing: true, card: { id: first.body.card.id } });
 
     // Exactly one card was created (no duplicate from a retry).
     const board = await request.get(`/api/projects/${projectId}/board`).expect(200);
@@ -669,15 +675,16 @@ describe('support-tickets routes', () => {
     const ticketId = created.body.id as string;
 
     // Fire two converts at once (models a retry after a slow/lost 201). The
-    // atomic create+delete-with-claim must let exactly one win and 404 the
-    // other rather than inserting a second card.
+    // atomic claim must let exactly one win and give the other that card
+    // rather than inserting a second card.
     const [a, b] = await Promise.all([
       request.post(`/api/projects/${projectId}/support-tickets/${ticketId}/convert`),
       request.post(`/api/projects/${projectId}/support-tickets/${ticketId}/convert`),
     ]);
     const statuses = [a.status, b.status].sort();
-    // One wins (201); the other observes the ticket already converted (409).
-    expect(statuses).toEqual([201, 409]);
+    // One creates the card (201); the other gets that card (200).
+    expect(statuses).toEqual([200, 201]);
+    expect(a.body.card.id).toBe(b.body.card.id);
 
     // Only one support-ticket card landed on the board for this ticket.
     const board = await request.get(`/api/projects/${projectId}/board`).expect(200);

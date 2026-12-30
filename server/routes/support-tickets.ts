@@ -9,7 +9,6 @@ import {
   updateSupportTicketType,
   updateSupportTicketSeverity,
   setSupportTicketWontDoReason,
-  convertSupportTicketToCard,
   recordSupportTicketInvestigation,
   deleteSupportTicket,
   markSupportTicketRead,
@@ -38,7 +37,13 @@ import {
   persistSupportTicketScreenshot,
   deleteSupportTicketScreenshot,
 } from '../support-ticket-screenshot.js';
-import { buildCardFieldsFromTicket } from '../support-ticket-convert.js';
+import {
+  buildCardFieldsFromTicket,
+  linkTicketReplayToCard,
+  linkTicketToCard,
+  markTicketConverted,
+} from '../support-ticket-convert.js';
+import { cardOfTicket, reportTicketClosed } from '../support-ticket-signal.js';
 import {
   AttachmentValidationError,
   MAX_ATTACHMENT_BYTES,
@@ -54,7 +59,6 @@ import {
   broadcastSessionAcceptanceCases,
   cardAcceptanceCaseState,
 } from '../card-acceptance-cases.js';
-import { linkReplay } from '../replays/replay-store.js';
 import { getDb } from '../db.js';
 import {
   AddSupportTicketCommentRequestSchema,
@@ -110,25 +114,6 @@ function serializeForRequest(
 
 function serializeForBroadcast(ticket: SupportTicketRow): SupportTicketResponse {
   return serializeSupportTicketForBroadcast(ticket);
-}
-
-/**
- * Best-effort attribution of a session replay (referenced by `replayRef`) to a
- * project / ticket / card. Wrapped so a replay-store hiccup never fails the
- * ticket operation that triggered it — the link is metadata, not the payload.
- * Used for the convert path, where the ticket's `replay_ref` was already
- * validated for this project at create/PATCH time.
- */
-async function tryLinkReplay(
-  stmts: RouteDeps['stmts'],
-  replayRef: string | null | undefined,
-  link: { projectId?: string | null; supportTicketId?: string | null; cardId?: string | null },
-): Promise<void> {
-  try {
-    await linkReplay(stmts, replayRef, link);
-  } catch (err) {
-    console.error('[SupportTickets] Failed to link replay:', (err as Error).message);
-  }
 }
 
 /**
@@ -477,6 +462,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
         broadcast: deps.broadcast,
         uploadsDir,
         cwd: project.cwd,
+        signals: deps,
         agentId: mainDevAgent.id,
         agentEngine: mainDevAgent.engine,
         agentModel: mainDevAgent.model,
@@ -550,6 +536,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
           config: deps.config,
           uploadsDir,
           cwd: project.cwd,
+          signals: deps,
           agent: pickMainDevAgent(project),
           userId: resolveOwnerUserId(req as AuthenticatedRequest),
         },
@@ -692,6 +679,9 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
           ) {
             await deleteSupportTicketScreenshot(uploadStore, previousRef);
           }
+        }
+        if (status !== existing.status && (status === 'closed' || status === 'wont_do')) {
+          reportTicketClosed(deps, ticket);
         }
         broadcastTicket('support_ticket_updated', ticket.project_id, { ticket });
         res.json(serializeForRequest(req, ticket));
@@ -868,9 +858,10 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
    * support history stays intact and auditable. Converting also marks the
    * ticket read so it no longer pings the unread badge.
    *
-   * Returns `{ card, ticket, ticketId, converted: true }`. The operation is
-   * idempotent-safe: re-POSTing an already-converted ticket 409s (the original
-   * card is the canonical one) rather than creating a duplicate.
+   * Returns `{ card, ticket, ticketId, converted: true }`. A ticket that already
+   * has a card, from a person or filed by the Hub, answers 200 with that card and
+   * `existing: true`, and nothing is created or changed on the card. It is a 409
+   * only when that card was deleted.
    *
    * Card-creation + status flip run in a single synchronous SQLite transaction
    * that re-reads the ticket inside the transaction and bails if it has already
@@ -887,8 +878,32 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
       if (!ticket || ticket.project_id !== project.id) {
         return res.status(404).json({ error: 'Support ticket not found' });
       }
+      const replyWithExistingCard = (existing: KanbanCardRow) => {
+        if (ticket.status !== 'converted') {
+          linkTicketToCard(stmts, ticket, existing);
+          broadcastTicket('support_ticket_updated', project.id, {
+            ticket: getSupportTicket(ticket.id)!,
+          });
+        }
+        return res.status(200).json({
+          card: serializeCardForRequest(
+            req,
+            stmts,
+            existing.board_id,
+            stmts.getKanbanCard.get(existing.id) as KanbanCardRow,
+          ),
+          ticket: serializeForRequest(req, getSupportTicket(ticket.id)!),
+          ticketId: ticket.id,
+          converted: true,
+          existing: true,
+        });
+      };
+      const existing = cardOfTicket(stmts, ticket);
+      if (existing) return replyWithExistingCard(existing);
       if (ticket.status === 'converted') {
-        return res.status(409).json({ error: 'Support ticket already converted' });
+        return res
+          .status(409)
+          .json({ error: 'Support ticket already converted, and its card was deleted' });
       }
 
       // Optional body: per-card auto-merge preference + a note. Tolerate a
@@ -946,7 +961,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
             null, // assign_model
             maxPos,
           );
-          stmts.linkKanbanCardSupportTicket.run(ticket.id, ticket.id, cardId);
+          linkTicketToCard(stmts, fresh, { id: cardId, board_id: board.id });
           // Stamp the auto-merge preference (if the operator set one) so it
           // carries over to the board's assign UI and the eventual session's
           // finalize automation level.
@@ -957,14 +972,6 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
           if (convertNote) {
             stmts.createKanbanCardComment.run(uuidv4(), cardId, 'support-ticket', convertNote);
           }
-          // Flag the ticket converted (records converted_card_id) and mark it
-          // read so a converted ticket no longer counts toward the unread badge.
-          convertSupportTicketToCard(ticket.id, cardId);
-          markSupportTicketRead(ticket.id);
-          // Converting changes the lifecycle to 'converted', so a reason left
-          // over from a prior 'wont_do' state must be cleared — the invariant is
-          // that wont_do_reason is non-null only while status is 'wont_do'.
-          if (fresh.wont_do_reason) setSupportTicketWontDoReason(ticket.id, null);
           return { kind: 'ok', card: stmts.getKanbanCard.get(cardId) as KanbanCardRow };
         },
       );
@@ -974,21 +981,15 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
         return res.status(404).json({ error: 'Support ticket not found' });
       }
       if (result.kind === 'already') {
-        // A concurrent/retried convert already promoted this ticket; the card it
-        // created is the canonical one, so don't create a duplicate.
+        const winner = cardOfTicket(stmts, getSupportTicket(ticket.id) ?? ticket);
+        if (winner) return replyWithExistingCard(winner);
         return res.status(409).json({ error: 'Support ticket already converted' });
       }
       const { card } = result;
 
       // Carry the replay attribution onto the new card. The ticket is retained,
       // so attribute to the project, card, AND the (still-present) ticket.
-      if (ticket.replay_ref) {
-        await tryLinkReplay(stmts, ticket.replay_ref, {
-          projectId: project.id,
-          supportTicketId: ticket.id,
-          cardId,
-        });
-      }
+      await linkTicketReplayToCard(stmts, ticket, cardId);
 
       const converted = getSupportTicket(ticket.id)!;
       broadcast({ type: 'kanban_update', projectId: project.id });
@@ -1190,11 +1191,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
                 .run(description, cardId);
             }
           }
-          convertSupportTicketToCard(ticket.id, cardId);
-          markSupportTicketRead(ticket.id);
-          // Linking flips status to 'converted'; a leftover wont_do_reason must
-          // be cleared to keep the invariant (reason non-null only while wont_do).
-          if (fresh.wont_do_reason) setSupportTicketWontDoReason(ticket.id, null);
+          markTicketConverted(fresh, cardId);
           return { kind: 'ok', card: stmts.getKanbanCard.get(cardId) as KanbanCardRow };
         },
       );
@@ -1215,13 +1212,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
       const { card } = result;
 
       // Carry the replay attribution onto the linked card (best-effort).
-      if (ticket.replay_ref) {
-        await tryLinkReplay(stmts, ticket.replay_ref, {
-          projectId: project.id,
-          supportTicketId: ticket.id,
-          cardId,
-        });
-      }
+      await linkTicketReplayToCard(stmts, ticket, cardId);
 
       const linked = getSupportTicket(ticket.id)!;
       broadcast({ type: 'kanban_update', projectId: project.id });

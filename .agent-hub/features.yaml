@@ -504,7 +504,8 @@ features:
       sessions and its own build level. One project user owns the sessions, and two limits apply to the project:
       cards per day and sessions at once. All of it is off by default. Log issues are connected: a new error, one
       that returns after it was resolved, and a spike reach the board. Infra alerts file cards for the alert rules
-      whose switch is on. The settings page is not there yet.
+      whose switch is on. Bug reports file cards for support tickets whose AI investigation says "reproducible
+      defect". The settings page is not there yet.
     route: /projects/night-kiosk/board
     steps:
       - 'In project Night Kiosk open Board; the cards named "Log issue: ...", "Bug report: ..." and "Infra alert: ..." were filed by the Hub'
@@ -521,6 +522,7 @@ features:
       - 'Turning on `autoCreateSessions` without `fileCards` answers 400 `signals_sessions_need_cards`, and without an owner 400 `signals_owner_required`'
       - 'An agent (global API key or session header) gets 403 `person_only` for `signals`, and someone below Admin gets 403 `signals_owner_requires_admin` for `sessionOwnerUserId`'
       - '"Infra alert: Web server CPU high on i-0kiosk1" has the rule, the condition, the value and the recent transitions, one "resolved" comment and one "Seen again" comment'
+      - '"Bug report: The basket is emptied when the start page opens" was filed from a support ticket: the investigation and its steps, then the words of the reporter in blocks of their own, and one "Seen again" comment from a second ticket'
       - 'In Night Kiosk "Web server CPU high" has its switch on and "Web server network quiet" has it off; a change stays after a reload'
       - 'In the main fixture project, which files no cards for infra alerts, the switch is disabled and a line above the rules says why'
       - A preview files no cards and starts no sessions from signals by itself, so errors sent to it only show on the Logs page
@@ -532,10 +534,50 @@ features:
       - server/preview-fixture/signals*.ts
       - server/preview-fixture/infra-alerts.ts
       - server/infra/infra-alert-signal.ts
+      - server/support-ticket-signal.ts
       - client/src/components/InfraAlertCardsSection.tsx
       - mobile/src/components/InfraRuleCards.tsx
       - shared/hooks/useInfraRuleCards.ts
       - shared/utils/signals.ts
+
+  - id: support-tickets
+    name: Support tickets (Customer Issues)
+    aliases:
+      [
+        customer issues,
+        customer support,
+        bug reports,
+        convert to card,
+        ticket investigation,
+        support queue,
+      ]
+    description: >-
+      The queue of a project's customer reports. A bug report gets an AI investigation with a summary, a verdict
+      (reproducible defect, not reproducible, question, spam) and the earlier ticket it repeats. A person converts a
+      ticket to a card or links it to one. When the project files cards from bug reports, the Hub does it for
+      reproducible defects, and links a repeat to the card of the original.
+    route: /projects/night-kiosk/support
+    steps:
+      - In the sidebar of project Night Kiosk open Support and click Customer Issues
+      - Choose the Done filter for tickets that have a card, and open "My basket is empty again"
+      - Click the card name after "Converted to"
+      - Choose the Open filter and open "Can I pay in cash?"
+    proof:
+      - '"My basket is empty again" and "Lost my order" name the same card, with "Filed automatically by the Hub" next to it'
+      - 'The AI investigation of the first says "Verdict: reproducible defect", of the second also "Duplicate of: ticket ..."'
+      - The card name opens that card on the board, with one "Seen again" comment for the second ticket
+      - '"Can I pay in cash?" is still open, its verdict is a question, and it has the Convert to card button'
+      - 'API: POST /api/projects/night-kiosk/support-tickets/<id>/convert on a ticket with a card answers 200 with that card and `existing: true`'
+      - Setting such a ticket to Done or Won't do adds a "resolved" comment to its card on the live Hub; a preview writes none
+    paths:
+      - client/src/components/CustomerSupport*.tsx
+      - mobile/src/screens/CustomerSupportScreen.tsx
+      - mobile/src/utils/supportTickets.ts
+      - server/support-ticket*.ts
+      - server/routes/support-tickets*.ts
+      - server/routes/bug-reports*.ts
+      - server/preview-fixture/support-tickets.ts
+      - shared/utils/convertedCardLabel.ts
 
   - id: card-deep-link
     name: Card deep link

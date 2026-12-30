@@ -25006,11 +25006,21 @@ components:
         column_name:
           type: string
           nullable: true
+        signal_source:
+          type: string
+          nullable: true
+          enum:
+            - log_issue
+            - bug_report
+            - infra_alert
+            - null
+          description: Set when the Hub filed the card by itself from a production signal.
       required:
         - id
         - short_id
         - title
         - column_name
+        - signal_source
       description: Board-facing identity of the kanban card a ticket was converted into or linked to, so clients can name and link to it instead of showing a bare card id.
     SupportTicketErrorResponse:
       type: object
@@ -25107,6 +25117,20 @@ components:
         ai_investigated_at:
           type: string
           nullable: true
+        ai_verdict:
+          type: string
+          nullable: true
+          enum:
+            - reproducible_defect
+            - not_reproducible
+            - question
+            - spam
+            - null
+          description: What the AI investigation judged the ticket to be. Only `reproducible_defect` can file a card. Null when it gave no usable verdict.
+        ai_duplicate_of:
+          type: string
+          nullable: true
+          description: Id of the earlier ticket the AI investigation says this one repeats.
         replay_ref:
           type: string
           nullable: true
@@ -25203,6 +25227,8 @@ components:
         - ai_summary
         - ai_investigation
         - ai_investigated_at
+        - ai_verdict
+        - ai_duplicate_of
         - replay_ref
         - screenshot_ref
         - attachments
@@ -25330,6 +25356,11 @@ components:
           enum:
             - true
           description: Always true — the source ticket is retained and flagged converted.
+        existing:
+          type: boolean
+          enum:
+            - true
+          description: Set when the ticket already had this card. Nothing was created, and `autoMerge` and `comment` were ignored.
       required:
         - card
         - ticket
@@ -83195,6 +83226,12 @@ paths:
                   description: Optional note (max 4000 characters) recorded as a comment on the new card (e.g. context for whoever picks it up).
               description: Optional auto-merge preference and note to attach to the new card.
       responses:
+        "200":
+          description: "The ticket already had a card, which is returned with `existing: true`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConvertSupportTicketResponse"
         "201":
           description: Ticket converted to a new card; the source ticket is retained as converted.
           content:
@@ -83208,7 +83245,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SupportTicketErrorResponse"
         "409":
-          description: Support ticket already converted.
+          description: Support ticket already converted, and its card was deleted.
           content:
             application/json:
               schema:

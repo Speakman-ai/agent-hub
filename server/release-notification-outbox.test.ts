@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { EmailMessage, EmailSendResult } from './email-sender.js';
 import type { ReleaseDigestRunner } from './release-digest.js';
-import type { AppConfig } from './types.js';
+import type { AppConfig, SupportTicketRow } from './types.js';
 
 const sendEmailMock = vi.hoisted(() =>
   vi.fn(
@@ -24,7 +24,7 @@ import {
   ensureDeploymentReleaseItem,
   updateDeploymentStatus,
 } from './deploy/deployment-store.js';
-import { createSupportTicket } from './support-tickets-store.js';
+import { convertSupportTicketToCard, createSupportTicket } from './support-tickets-store.js';
 import { addReleaseDigestRecipient } from './release-notification-settings.js';
 import { BRAND_LOGO_CID } from './email-branding.js';
 import { upsertNotificationRouting } from './deploy/deployment-notification-routing-store.js';
@@ -144,6 +144,25 @@ describe('release notification outbox', () => {
       recipient_email: 'ops@example.com',
       support_ticket_id: null,
     });
+  });
+
+  it('tells the reporters of duplicates linked to the released card too', async () => {
+    const [original, duplicate] = ['first@example.com', 'second@example.com'].map((reporterEmail) =>
+      createSupportTicket({ projectId: P, subject: reporterEmail, body: 'Broken.', reporterEmail }),
+    ) as [SupportTicketRow, SupportTicketRow];
+    const deployment = successfulProductionDeployment();
+    const cardId = insertReleaseCard({ cardId: 'card-outbox-2', supportTicketId: original.id });
+    for (const { id } of [original, duplicate]) convertSupportTicketToCard(id, cardId);
+    ensureDeploymentReleaseItem({ deploymentId: deployment.id, cardId });
+
+    await enqueueReleaseNotificationsForDeployment(deployment, digestOptions);
+    await enqueueReleaseNotificationsForDeployment(deployment, digestOptions);
+    const rows = listReleaseNotificationOutboxByDeployment(deployment.id);
+    expect(rows.map((r) => [r.support_ticket_id, r.recipient_email])).toEqual([
+      [original.id, 'first@example.com'],
+      [duplicate.id, 'second@example.com'],
+    ]);
+    expect(rows[1]!.subject).toContain('second@example.com');
   });
 
   it('uses the model-generated release digest for recipient outbox rows', async () => {

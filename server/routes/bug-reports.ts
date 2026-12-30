@@ -23,7 +23,9 @@ import { MAX_ATTACHMENT_BYTES, addSupportTicketAttachment } from '../support-tic
  * Support queue — the same persistent queue, severity ordering, and one-shot AI
  * investigation that `POST /api/projects/:projectId/support-tickets` produces.
  * The operator triages from the queue and promotes a ticket to a kanban card
- * with the existing "Convert to card" action.
+ * with the existing "Convert to card" action, or the investigation files one
+ * when the project allows it (`support-ticket-signal.ts`). That happens after the
+ * response, which says nothing about it.
  *
  * Visual context comes from an attached session replay (rrweb) when the reporter
  * has the recorder, and/or a `screenshot` image part: the screenshot is persisted
@@ -504,6 +506,7 @@ export default function createBugReportRoutes(deps: RouteDeps): Router {
             config,
             uploadsDir,
             cwd: project.cwd,
+            signals: deps,
             agent: pickMainDevAgent(project),
             userId: resolveOwnerUserId(req as AuthenticatedRequest),
             // Surface the replay ref in the body only once the guard has

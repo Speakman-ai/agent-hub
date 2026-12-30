@@ -31,7 +31,12 @@ import {
   mergeTicketDetail,
 } from '../utils/supportTickets';
 import { SidebarContext } from '../context/SidebarContext';
-import { convertedCardLabel } from '@shared/utils/convertedCardLabel';
+import {
+  CARD_FILED_BY_HUB_LABEL,
+  cardFiledByHub,
+  convertedCardId,
+  convertedCardLabel,
+} from '@shared/utils/convertedCardLabel';
 import { computeOptimisticVote, sortVotingItems } from '@shared/utils/voting';
 import { getVoterKey } from '../utils/voterKey';
 import { isAdminPlus } from '../utils/auth';
@@ -137,6 +142,7 @@ function TicketCard({
   onReclassify,
   onReRate,
   onConverted,
+  onOpenCard,
   agents = [],
 }: any) {
   const severityColor = SEVERITY_COLOR[item.severity] || colors.gray500;
@@ -229,6 +235,7 @@ function TicketCard({
       setConverting,
       setConvertError,
       onConverted,
+      onOpenCard,
       notify: (msg: string) => Alert.alert('Customer Support', msg),
     });
   };
@@ -449,8 +456,13 @@ function TicketCard({
 
       <View style={styles.actionRow}>
         {isConverted ? (
-          <Text style={styles.convertedText} testID="converted-card-label">
+          <Text
+            style={styles.convertedText}
+            testID="converted-card-label"
+            onPress={item.converted_card ? () => onOpenCard?.(convertedCardId(item)) : undefined}
+          >
             {'✓'} Converted to {convertedCardLabel(item) ?? 'card'}
+            {cardFiledByHub(item) ? ` (${CARD_FILED_BY_HUB_LABEL})` : ''}
           </Text>
         ) : (
           <TouchableOpacity
@@ -501,7 +513,7 @@ function TicketCard({
         {deleteError ? <Text style={styles.convertErrorText}>{deleteError}</Text> : null}
       </View>
 
-      {item.status !== 'converted' ? (
+      {item.status !== 'converted' || cardFiledByHub(item) ? (
         <View style={styles.statusActionRow}>
           <TouchableOpacity
             testID="reclassify-ticket"
@@ -1442,6 +1454,7 @@ export default function CustomerSupportScreen({ route, navigation }: any) {
     deepLinkAppliedRef.current = deepLinkedTicketId;
     handleTicketPress(match);
   }, [deepLinkedTicketId, tickets, handleTicketPress]);
+  const openCard = (cardId: string) => navigation?.navigate?.('Kanban', { projectId, cardId });
   const renderItem = ({ item }: any) => (
     <TicketCard
       item={item}
@@ -1454,6 +1467,7 @@ export default function CustomerSupportScreen({ route, navigation }: any) {
       onReclassify={setReclassifyTicket}
       onReRate={setSeverityTicket}
       onConverted={upsertOrDrop}
+      onOpenCard={openCard}
       agents={projectAgents}
     />
   );
@@ -1731,6 +1745,7 @@ export default function CustomerSupportScreen({ route, navigation }: any) {
           onOpen={handleTicketPress}
           onOpenReplay={openReplay}
           ticketHandlers={{
+            onOpenCard: openCard,
             onSetStatus: setStatus,
             onWontDo: handleWontDo,
             onReclassify: setReclassifyTicket,

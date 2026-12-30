@@ -431,6 +431,7 @@ describe('support-tickets-store — converted card summaries', () => {
       short_id: 1768,
       title: 'Cant find linked card',
       column_name: 'To Do',
+      signal_source: null,
     });
     expect(getConvertedCardSummary('card-gone')).toBeNull();
     expect(getConvertedCardSummary(null)).toBeNull();
@@ -458,6 +459,7 @@ describe('support-tickets-store — converted card summaries', () => {
       short_id: 2,
       title: 'Second',
       column_name: 'To Do',
+      signal_source: null,
     });
     expect(getConvertedCardSummaries([]).size).toBe(0);
   });

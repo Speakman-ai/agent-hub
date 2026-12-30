@@ -113,10 +113,6 @@ vi.mock('../utils/auth', () => ({
   isAdminPlus: () => authMocks.hasRole(),
 }));
 vi.mock('../utils/time', () => ({ relativeTime: () => 'just now' }));
-vi.mock('@shared/utils/convertedCardLabel', () => ({
-  convertedCardLabel: () => null,
-  convertedCardId: () => null,
-}));
 vi.mock('../utils/supportTickets', async (importOriginal) => ({
   // Pure link-picker helpers run for real; the rest are stubbed.
   freshLinkTargetOptions: (await importOriginal<typeof import('../utils/supportTickets')>())
@@ -568,6 +564,44 @@ const SCAFFOLD_AGENTS = [
   },
   { id: 'agent-acme', name: 'Acme Dev', projectId: 'acme-app', engine: 'cursor-agent' },
 ];
+
+describe('CustomerSupportScreen — a card the Hub filed', () => {
+  it('says so, opens the card, and still lets a person close the ticket', async () => {
+    apiMocks.getSupportTickets.mockResolvedValue([
+      {
+        id: 't1',
+        type: 'bug',
+        severity: 'high',
+        status: 'converted',
+        subject: 'Export broken',
+        body: 'Empty file',
+        converted_card_id: 'card-9',
+        converted_card: {
+          id: 'card-9',
+          short_id: 7,
+          title: 'Bug report: Export writes an empty file',
+          signal_source: 'bug_report',
+        },
+        created_at: '2026-01-01 00:00:00',
+      },
+    ]);
+    const nav = { navigate: vi.fn() };
+    const { container, root } = mount();
+    flushSync(() =>
+      root.render(
+        <CustomerSupportScreen route={{ params: { projectId: 'proj-1' } }} navigation={nav} />,
+      ),
+    );
+    await flush();
+    const label = container.querySelector('[data-testid="converted-card-label"]');
+    expect(label?.textContent).toContain('#7 · Bug report: Export writes an empty file');
+    expect(label?.textContent).toContain('Filed automatically by the Hub');
+    click(label);
+    expect(nav.navigate).toHaveBeenCalledWith('Kanban', { projectId: 'proj-1', cardId: 'card-9' });
+    expect(container.querySelector('[data-testid="status-action-closed"]')).toBeTruthy();
+    flushSync(() => root.unmount());
+  });
+});
 
 describe('CustomerSupportScreen — Set up voting in an app launcher', () => {
   beforeEach(() => {

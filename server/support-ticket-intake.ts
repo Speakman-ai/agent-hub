@@ -19,6 +19,7 @@ import {
   type CreateSupportTicketInput,
 } from './support-tickets-store.js';
 import { triggerSupportTicketInvestigation } from './support-ticket-investigation.js';
+import type { SignalCardDeps } from './signals/signal-cards.js';
 import { linkReplay } from './replays/replay-store.js';
 import { listSupportTicketAttachments } from './support-ticket-attachments.js';
 
@@ -29,6 +30,8 @@ export interface SupportTicketIntakeDeps {
   uploadsDir: string;
   /** Working dir for the AI investigation (the project's cwd). */
   cwd?: string;
+  /** Lets a finished investigation file a card. */
+  signals?: SignalCardDeps;
   /** Primary project agent used for the automatic investigation. */
   agent?: Pick<Agent, 'id' | 'engine' | 'model'> | null;
   /** Authenticated owner whose CLI credentials and model preference are used. */
@@ -166,6 +169,7 @@ export async function intakeSupportTicket(
       broadcast: deps.broadcast,
       uploadsDir: deps.uploadsDir,
       cwd: deps.cwd,
+      signals: deps.signals,
       agentId: deps.agent?.id,
       agentEngine: deps.agent?.engine,
       agentModel: deps.agent?.model,

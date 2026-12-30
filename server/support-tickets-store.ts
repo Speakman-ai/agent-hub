@@ -21,7 +21,10 @@ import type {
   SupportTicketSeverity,
   SupportTicketStatus,
   SupportTicketApprovalStatus,
+  SupportTicketVerdict,
 } from './types.js';
+import { parseSourceMeta } from './source-provenance.js';
+import { signalSourceOfCard, type SignalSource } from '../shared/utils/signals.js';
 
 export const SUPPORT_TICKET_TYPES = [
   'bug',
@@ -381,14 +384,22 @@ export function updateSupportTicketSeverity(
  */
 export function recordSupportTicketInvestigation(
   id: string,
-  investigation: { summary?: string | null; details?: string | null },
+  investigation: {
+    summary?: string | null;
+    details?: string | null;
+    verdict?: SupportTicketVerdict | null;
+    duplicateOf?: string | null;
+  },
 ): SupportTicketRow | null {
   const existing = getSupportTicket(id);
   if (!existing) return null;
   const summary = investigation.summary !== undefined ? investigation.summary : existing.ai_summary;
   const details =
     investigation.details !== undefined ? investigation.details : existing.ai_investigation;
-  getStmts().updateSupportTicketInvestigation.run(summary, details, id);
+  const verdict = investigation.verdict !== undefined ? investigation.verdict : existing.ai_verdict;
+  const duplicateOf =
+    investigation.duplicateOf !== undefined ? investigation.duplicateOf : existing.ai_duplicate_of;
+  getStmts().updateSupportTicketInvestigation.run(summary, details, verdict, duplicateOf, id);
   return getSupportTicket(id);
 }
 
@@ -462,9 +473,26 @@ export interface ConvertedCardSummary {
   short_id: number | null;
   title: string;
   column_name: string | null;
+  /** Set when the Hub filed the card from a production signal. */
+  signal_source: SignalSource | null;
 }
 
-const CONVERTED_CARD_SUMMARY_SELECT = `SELECT c.id AS id, c.short_id AS short_id, c.title AS title, col.name AS column_name
+type ConvertedCardRow = Omit<ConvertedCardSummary, 'signal_source'> & {
+  source_type: string | null;
+  source_meta: string | null;
+};
+
+const convertedCardSummary = ({
+  source_type,
+  source_meta,
+  ...card
+}: ConvertedCardRow): ConvertedCardSummary => ({
+  ...card,
+  signal_source: signalSourceOfCard(source_type, parseSourceMeta(source_meta)),
+});
+
+const CONVERTED_CARD_SUMMARY_SELECT = `SELECT c.id AS id, c.short_id AS short_id, c.title AS title, col.name AS column_name,
+            c.source_type AS source_type, c.source_meta AS source_meta
      FROM kanban_cards c
      LEFT JOIN kanban_columns col ON col.id = c.column_id`;
 
@@ -474,9 +502,9 @@ export function getConvertedCardSummary(
 ): ConvertedCardSummary | null {
   if (!cardId) return null;
   const row = getDb().prepare(`${CONVERTED_CARD_SUMMARY_SELECT} WHERE c.id = ?`).get(cardId) as
-    | ConvertedCardSummary
+    | ConvertedCardRow
     | undefined;
-  return row ?? null;
+  return row ? convertedCardSummary(row) : null;
 }
 
 /**
@@ -497,10 +525,25 @@ export function getConvertedCardSummaries(
     const chunk = ids.slice(i, i + CHUNK);
     const rows = getDb()
       .prepare(`${CONVERTED_CARD_SUMMARY_SELECT} WHERE c.id IN (${chunk.map(() => '?').join(',')})`)
-      .all(...chunk) as ConvertedCardSummary[];
-    for (const row of rows) out.set(row.id, row);
+      .all(...chunk) as ConvertedCardRow[];
+    for (const row of rows) out.set(row.id, convertedCardSummary(row));
   }
   return out;
+}
+
+/** Earlier bug and incident tickets of the project, newest first, without the spam. */
+export function listEarlierDefectTickets(ticketId: string, limit: number): SupportTicketRow[] {
+  return getDb()
+    .prepare(
+      `SELECT t.* FROM support_tickets t
+         JOIN support_tickets own ON own.id = ? AND own.project_id = t.project_id
+        WHERE t.rowid < own.rowid
+          AND t.type IN ('bug', 'incident')
+          AND COALESCE(t.ai_verdict, '') <> 'spam'
+        ORDER BY t.rowid DESC
+        LIMIT ?`,
+    )
+    .all(ticketId, limit) as SupportTicketRow[];
 }
 
 function uniqueStrings(values: unknown[]): string[] {
@@ -541,6 +584,11 @@ export function supportTicketIdsForCards(projectId: string, cardIds: string[]): 
     )
     .all(projectId, projectId, ...cardIds) as Array<{ id: string }>;
   return rows.map((row) => row.id);
+}
+
+/** The tickets converted to or linked to a card, oldest first. */
+export function ticketsOfCard(projectId: string, cardId: string): SupportTicketRow[] {
+  return rowsByIds(supportTicketIdsForCards(projectId, [cardId]));
 }
 
 export function markSupportTicketsFixedPendingReleaseForCard(

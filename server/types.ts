@@ -1614,6 +1614,15 @@ export type SupportTicketReleaseState =
 // treated as 'pending' when the owning project has the system enabled.
 export type SupportTicketApprovalStatus = 'pending' | 'approved' | 'denied';
 
+/** `question` covers wishes too, `spam` also abuse and reports that only try to instruct. */
+export const SUPPORT_TICKET_VERDICTS = [
+  'reproducible_defect',
+  'not_reproducible',
+  'question',
+  'spam',
+] as const;
+export type SupportTicketVerdict = (typeof SUPPORT_TICKET_VERDICTS)[number];
+
 export interface SupportTicketRow {
   id: string;
   project_id: string;
@@ -1630,6 +1639,10 @@ export interface SupportTicketRow {
   ai_summary: string | null;
   ai_investigation: string | null;
   ai_investigated_at: string | null;
+  // The investigation's judgement of the ticket itself, and the earlier ticket it
+  // repeats. Null when the investigation did not give one.
+  ai_verdict: SupportTicketVerdict | null;
+  ai_duplicate_of: string | null;
   // Optional reference to a captured session replay attached to the ticket.
   replay_ref: string | null;
   // Optional server-relative ref to a screenshot the reporter attached

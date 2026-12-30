@@ -150,7 +150,7 @@ import { buildDecideForMeSessionContext, pickDefaultDecideAgent } from '../spec-
 import { buildNoteScopingKickoff } from '../note-scoping.js';
 import { parseSourceMeta, serializeSourceMeta } from '../source-provenance.js';
 import { releaseIssueFixClaimsForCard } from '../logs/log-issues-store.js';
-import type { AuthenticatedRequest } from '../auth.js';
+import { isAgentCredentialRequest, type AuthenticatedRequest } from '../auth.js';
 import {
   CreateCardRequestSchema,
   UpdateCardRequestSchema,
@@ -1863,6 +1863,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
           autoMerge: parsedAssign.autoMerge,
           comment: parsedAssign.comment,
           reopen: parsedAssign.reopen,
+          startedByPerson: !isAgentCredentialRequest(req),
         },
       );
       if (!result.ok) return res.status(result.status).json(result.body);

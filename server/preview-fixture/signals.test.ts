@@ -83,4 +83,14 @@ it('leaves a project with a signal in every state, once', async () => {
   expect(getStmts().getKanbanCardComments.all(printer.cardId)).toEqual([
     expect.objectContaining({ content: expect.stringContaining('Log issue resolved at') }),
   ]);
+
+  const tickets = (
+    await agent.get(`/api/projects/${projectId}/support-tickets?status=new,converted`).expect(200)
+  ).body as Array<{ subject: string; ai_verdict: string; converted_card: object | null }>;
+  const ticket = (subject: string) => tickets.find((t) => t.subject.includes(subject))!;
+  const basket = ticket('basket is empty').converted_card;
+  expect(basket).toMatchObject({ signal_source: 'bug_report' });
+  expect(ticket('Lost my order').converted_card).toEqual(basket);
+  expect(ticket('pay in cash')).toMatchObject({ ai_verdict: 'question', converted_card: null });
+  expect(of('basket is emptied').count).toBe(2);
 });

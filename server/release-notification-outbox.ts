@@ -4,6 +4,7 @@ import { sendEmailResult } from './email-sender.js';
 import { buildBrandedReleaseEmail } from './email-branding.js';
 import { resolveProjectEmailLogoAttachment } from './project-branding.js';
 import { findProject } from './project-model.js';
+import { ticketsOfCard } from './support-tickets-store.js';
 import { listDeploymentReleaseItemsWithContext } from './deploy/deployment-store.js';
 import { deploymentReleaseLabel } from './deploy/release-label.js';
 import { generateDeploymentReleaseDigest, type ReleaseDigestRunner } from './release-digest.js';
@@ -466,7 +467,19 @@ export async function enqueueReleaseNotificationsForDeployment(
 
   const queued: ReleaseNotificationOutboxRow[] = [];
   if (routing.ticketReleaseEnabled) {
-    for (const item of items) {
+    // A release item names one ticket of its card; the others are its duplicates.
+    const reported = items.flatMap((item) => [
+      item,
+      ...(item.card_id ? ticketsOfCard(deployment.project_id, item.card_id) : [])
+        .filter((ticket) => ticket.id !== item.support_ticket_id)
+        .map((ticket) => ({
+          ...item,
+          support_ticket_id: ticket.id,
+          support_ticket_subject: ticket.subject,
+          support_ticket_reporter_email: ticket.reporter_email,
+        })),
+    ]);
+    for (const item of reported) {
       const recipientEmail = item.support_ticket_reporter_email;
       if (!item.support_ticket_id || !recipientEmail) continue;
       queued.push(

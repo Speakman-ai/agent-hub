@@ -88,6 +88,7 @@ import {
 import { loadCardReplayContext } from './replays/replay-context-loader.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
+import { hasUnreviewedReport } from './support-ticket-convert.js';
 import { isSessionHeldForCases } from './session-case-wait.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
 import { isBootResumePending } from './boot-resume-pending.js';
@@ -2337,6 +2338,7 @@ async function startEpicWorkerTurn(args: {
   const d = getDeps();
   const { projectId, card, agent, sessionId, spikeAssign, linkedSpecItem, managerPrompt } = args;
   try {
+    const withholdReport = args.startedBy !== 'person' && hasUnreviewedReport(card);
     const contextLines: string[] = [];
     if (spikeAssign) {
       if (managerPrompt) contextLines.push(`## From the epic manager\n${managerPrompt}\n`);
@@ -2362,10 +2364,9 @@ async function startEpicWorkerTurn(args: {
       }
       // Same replay seeding as the manual assign path (server/routes/board.ts):
       // a bug card must see what the customer did, not just the ticket text.
-      const replayContext = await loadCardReplayContext(
-        { stmts: d.stmts, config: d.getConfig() },
-        card.id,
-      );
+      const replayContext = withholdReport
+        ? null
+        : await loadCardReplayContext({ stmts: d.stmts, config: d.getConfig() }, card.id);
       if (replayContext) contextLines.push(`\n${replayContext}`);
       contextLines.push(
         args.startedBy === 'manager'
@@ -2378,13 +2379,13 @@ async function startEpicWorkerTurn(args: {
       );
     }
 
-    const commentContext = loadCardSupportTicketCommentContext(d.stmts, card, projectId);
+    const commentContext = withholdReport
+      ? null
+      : loadCardSupportTicketCommentContext(d.stmts, card, projectId);
     if (commentContext) contextLines.push(`\n${commentContext}`);
-    const images = await loadCardUploadAttachments(
-      { stmts: d.stmts, config: d.getConfig() },
-      card,
-      projectId,
-    );
+    const images = withholdReport
+      ? []
+      : await loadCardUploadAttachments({ stmts: d.stmts, config: d.getConfig() }, card, projectId);
 
     // Scoped cross-hub secret injection: only cards with an opt-in label
     // receive `DEV_HUB_API_KEY`. Best-effort (see server/secrets.ts).

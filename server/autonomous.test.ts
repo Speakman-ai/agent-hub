@@ -585,6 +585,34 @@ describe('runAutonomousLoop — dispatch', () => {
     expect(content).toContain('Ignore chatter');
   });
 
+  it('keeps the material of an unreviewed report out of a dispatched session', async () => {
+    const card = makeCard({
+      support_ticket_id: 'ticket-1',
+      source_type: 'signal',
+      source_meta: JSON.stringify({ source: 'bug_report' }),
+    });
+    const stmts = makeStmts({
+      getAutonomousEpic: { get: vi.fn(() => ACTIVE_EPIC) },
+      getEligibleAutonomousCards: { all: vi.fn(() => [card]) },
+      getKanbanColumns: { all: vi.fn(() => BOARD_COLS) },
+      getKanbanCardsByEpic: { all: vi.fn(() => [card]) },
+      getSupportTicket: {
+        get: vi.fn(() => ({ id: 'ticket-1', project_id: 'proj-1', screenshot_ref: null })),
+      },
+      listSupportTicketComments: { all: vi.fn(() => []) },
+    });
+    const deps = makeDeps(stmts);
+    deps.findProject.mockReturnValue(makeProject());
+    mockGetOrCreateBoard.mockReturnValue({ board: { id: 'board-1' } });
+    initAutonomous(deps as never);
+
+    await runAutonomousLoop('proj-1');
+
+    expect(deps.handleChat).toHaveBeenCalledTimes(1);
+    expect(stmts.listSupportTicketComments!.all).not.toHaveBeenCalled();
+    expect(stmts.getSupportTicket!.get).not.toHaveBeenCalled();
+  });
+
   it('moves a claimed card to In Progress when the column casing differs', async () => {
     const card = makeCard();
     const stmts = makeStmts({

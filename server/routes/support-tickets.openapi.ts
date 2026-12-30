@@ -8,6 +8,8 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { SIGNAL_SOURCES } from '../../shared/utils/signals.js';
+import { SUPPORT_TICKET_VERDICTS } from '../types.js';
 import { KanbanCardComponent, MAX_ASSIGNMENT_COMMENT_LEN } from './board.openapi.js';
 
 const VoteValueSchema = z.union([z.literal(1), z.literal(-1)]);
@@ -84,6 +86,9 @@ const SupportTicketConvertedCardComponent = registerComponent(
       short_id: z.number().int().nullable(),
       title: z.string(),
       column_name: z.string().nullable(),
+      signal_source: z.enum(SIGNAL_SOURCES).nullable().openapi({
+        description: 'Set when the Hub filed the card by itself from a production signal.',
+      }),
     })
     .openapi({
       description:
@@ -142,6 +147,13 @@ export const SupportTicketComponent = registerComponent(
       ai_summary: z.string().nullable(),
       ai_investigation: z.string().nullable(),
       ai_investigated_at: z.string().nullable(),
+      ai_verdict: z.enum(SUPPORT_TICKET_VERDICTS).nullable().openapi({
+        description:
+          'What the AI investigation judged the ticket to be. Only `reproducible_defect` can file a card. Null when it gave no usable verdict.',
+      }),
+      ai_duplicate_of: z.string().nullable().openapi({
+        description: 'Id of the earlier ticket the AI investigation says this one repeats.',
+      }),
       replay_ref: z.string().nullable(),
       screenshot_ref: z
         .string()
@@ -602,6 +614,10 @@ const ConvertSupportTicketResponse = registerComponent(
       converted: z.literal(true).openapi({
         description: 'Always true — the source ticket is retained and flagged converted.',
       }),
+      existing: z.literal(true).optional().openapi({
+        description:
+          'Set when the ticket already had this card. Nothing was created, and `autoMerge` and `comment` were ignored.',
+      }),
     })
     .openapi({
       description:
@@ -648,8 +664,12 @@ registerPath({
       description: 'Ticket converted to a new card; the source ticket is retained as converted.',
       content: jsonContent(ConvertSupportTicketResponse),
     },
+    200: {
+      description: 'The ticket already had a card, which is returned with `existing: true`.',
+      content: jsonContent(ConvertSupportTicketResponse),
+    },
     404: errorResponse('Project or ticket not found.'),
-    409: errorResponse('Support ticket already converted.'),
+    409: errorResponse('Support ticket already converted, and its card was deleted.'),
     500: errorResponse('Board has no columns to place the card in.'),
   },
 });

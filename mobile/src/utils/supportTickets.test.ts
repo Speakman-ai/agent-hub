@@ -393,6 +393,21 @@ describe('performTicketConvert', () => {
     expect(calls.notify).toHaveLength(1);
   });
 
+  it('opens the card the ticket already has, and assigns nobody to it', async () => {
+    const convertTicket = vi.fn().mockResolvedValue({
+      card: { id: 'card-9' },
+      ticket: { id: 'tkt-1', status: 'converted' },
+      existing: true,
+    });
+    const { args, calls, assignCard } = harness({ agentId: 'dev', convertTicket });
+    const onOpenCard = vi.fn();
+    expect(await performTicketConvert({ ...args, onOpenCard })).toBe(true);
+    expect(assignCard).not.toHaveBeenCalled();
+    expect(onOpenCard).toHaveBeenCalledWith('card-9');
+    expect(calls.converted).toHaveLength(1);
+    expect(calls.converting).toEqual([true, false]);
+  });
+
   it('convert failure: shows the error and skips assign', async () => {
     const convertTicket = vi.fn().mockRejectedValue(new Error('nope'));
     const { args, calls, assignCard } = harness({ agentId: 'dev', convertTicket });

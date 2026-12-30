@@ -26,7 +26,12 @@ import {
   FileText,
   Upload,
 } from 'lucide-react';
-import { convertedCardId, convertedCardLabel } from '@shared/utils/convertedCardLabel';
+import {
+  CARD_FILED_BY_HUB_LABEL,
+  cardFiledByHub,
+  convertedCardId,
+  convertedCardLabel,
+} from '@shared/utils/convertedCardLabel';
 import { hasRole } from '../utils/auth';
 import { api } from '../utils/api';
 import { getVoterKey, computeOptimisticVote } from '../utils/voting';
@@ -554,6 +559,7 @@ function ConvertControl({
   size = 'sm',
   onConverted,
   onNotify,
+  onOpenCard,
 }: any) {
   const [agentId, setAgentId] = useState('');
   // Tri-state auto-merge: the checkbox shows a boolean, but we only send an
@@ -598,6 +604,13 @@ function ConvertControl({
     }
 
     const cardId = result?.card?.id;
+    // The ticket got a card meanwhile, and maybe a session. Assigning would take it over.
+    if (result?.existing) {
+      onNotify?.('This ticket already has a card.', 'info');
+      onConverted?.(ticketId);
+      onOpenCard?.(cardId);
+      return;
+    }
     if (agentId && cardId) {
       try {
         // Pass autoMerge so the spawned session's finalize automation level is
@@ -814,18 +827,23 @@ function ConvertedCardLink({ ticket, onOpenCard }: any) {
   }
 
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-emerald-400">
-      <Check size={13} className="flex-shrink-0" />
-      <span className="flex-shrink-0">Converted to</span>
-      <button
-        type="button"
-        onClick={() => onOpenCard(cardId)}
-        title={card.column_name ? `Open card in ${card.column_name}` : 'Open card on the board'}
-        data-testid="converted-card-link"
-        className="pointer-events-auto relative min-w-0 truncate text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
-      >
-        {label}
-      </button>
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-emerald-400">
+      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+        <Check size={13} className="flex-shrink-0" />
+        <span className="flex-shrink-0">Converted to</span>
+        <button
+          type="button"
+          onClick={() => onOpenCard(cardId)}
+          title={card.column_name ? `Open card in ${card.column_name}` : 'Open card on the board'}
+          data-testid="converted-card-link"
+          className="pointer-events-auto relative min-w-0 truncate text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+        >
+          {label}
+        </button>
+      </span>
+      {cardFiledByHub(ticket) ? (
+        <span className="text-gray-500">{CARD_FILED_BY_HUB_LABEL}</span>
+      ) : null}
     </span>
   );
 }
@@ -1168,6 +1186,7 @@ function SupportTicketCard({
                 <>
                   <ConvertControl
                     projectId={projectId}
+                    onOpenCard={onOpenCard}
                     ticketId={ticket.id}
                     agents={agents}
                     stretched
@@ -1768,6 +1787,7 @@ function SupportTicketDetailModal({
               <>
                 <ConvertControl
                   projectId={projectId}
+                  onOpenCard={onOpenCard}
                   ticketId={ticket.id}
                   agents={agents}
                   size="md"

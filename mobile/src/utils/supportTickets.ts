@@ -108,6 +108,7 @@ export async function performTicketConvert({
   setConverting,
   setConvertError,
   onConverted,
+  onOpenCard,
   notify,
 }: any) {
   setConverting(true);
@@ -125,6 +126,14 @@ export async function performTicketConvert({
     return false;
   }
   const cardId = res?.card?.id;
+  // The ticket got a card meanwhile, and maybe a session. Assigning would take it over.
+  if (res?.existing) {
+    setConverting(false);
+    notify?.('This ticket already has a card.');
+    onConverted?.(res.ticket);
+    onOpenCard?.(cardId);
+    return true;
+  }
   if (agentId && cardId) {
     try {
       await assignCard(projectId, cardId, agentId, { autoMerge, comment: note });

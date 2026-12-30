@@ -12,6 +12,7 @@ export interface ConvertedCardSummary {
   short_id?: number | null;
   title?: string | null;
   column_name?: string | null;
+  signal_source?: string | null;
 }
 
 export interface TicketWithConvertedCard {
@@ -40,3 +41,10 @@ export function convertedCardId(ticket: TicketWithConvertedCard | null | undefin
   const id = ticket?.converted_card?.id || ticket?.converted_card_id || null;
   return typeof id === 'string' && id.trim() ? id : null;
 }
+
+/** The Hub filed the ticket's card by itself after the AI investigation. */
+export function cardFiledByHub(ticket: TicketWithConvertedCard | null | undefined): boolean {
+  return ticket?.converted_card?.signal_source === 'bug_report';
+}
+
+export const CARD_FILED_BY_HUB_LABEL = 'Filed automatically by the Hub';

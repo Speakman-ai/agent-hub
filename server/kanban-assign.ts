@@ -41,6 +41,7 @@ import { loadCardReplayContext } from './replays/replay-context-loader.js';
 import { buildAssignedCardSessionContext } from './assign-card-context.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
+import { hasUnreviewedReport } from './support-ticket-convert.js';
 import { cardNeedsDevHubKey, getDevHubApiKey } from './secrets.js';
 import { restoreCardAfterFailedAssign } from './kanban-assign-restore.js';
 import { enrichSessionForClient } from './session-checkpoint-rewind.js';
@@ -63,6 +64,8 @@ export interface AssignCardInput {
   finalizeAutomation?: FinalizeAutomationLevel;
   comment?: string | null;
   reopen?: boolean | null;
+  /** A person chose to start this session, which lets it see an unreviewed report. */
+  startedByPerson?: boolean;
 }
 
 export type AssignCardResult =
@@ -249,6 +252,7 @@ export async function assignKanbanCard(
     stmts.createKanbanCardComment.run(uuidv4(), card.id, agent.name, assignmentNote);
   }
 
+  const withholdReport = input.startedByPerson !== true && hasUnreviewedReport(card);
   const contextLines: string[] = [];
   if (spikeAssign) {
     // The session was created in scoping mode with manual finalize, so its
@@ -269,17 +273,23 @@ export async function assignKanbanCard(
     // string that survives inside the card description, and has no way to
     // know what the customer actually did. Non-fatal by contract: a missing
     // blob or a storage outage returns null and the assignment proceeds.
-    const replayContext = await loadCardReplayContext({ stmts, config }, card.id);
+    const replayContext = withholdReport
+      ? null
+      : await loadCardReplayContext({ stmts, config }, card.id);
     contextLines.push(
       buildAssignedCardSessionContext({ card, projectId, assignmentNote, replayContext }),
     );
   }
 
-  const commentContext = loadCardSupportTicketCommentContext(stmts, card, projectId);
+  const commentContext = withholdReport
+    ? null
+    : loadCardSupportTicketCommentContext(stmts, card, projectId);
   if (commentContext) contextLines.push(`\n${commentContext}`);
 
   const contextMessage = contextLines.join('\n');
-  const images = await loadCardUploadAttachments({ stmts, config }, card, projectId);
+  const images = withholdReport
+    ? []
+    : await loadCardUploadAttachments({ stmts, config }, card, projectId);
 
   const extraEnv: Record<string, string> = {};
   if (cardNeedsDevHubKey(card.labels)) {

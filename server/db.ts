@@ -1097,6 +1097,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       ai_summary TEXT,
       ai_investigation TEXT,
       ai_investigated_at TEXT,
+      -- What the investigation judged the ticket to be, on its own merits
+      -- (SUPPORT_TICKET_VERDICTS), and the earlier ticket it repeats. NULL when
+      -- it did not say, or said something else.
+      ai_verdict TEXT,
+      ai_duplicate_of TEXT,
       replay_ref TEXT,
       -- Operator-supplied reason a ticket was marked 'wont_do' (NULL otherwise).
       -- See migration block below for existing installs.
@@ -8212,8 +8217,8 @@ function initDb(dataDir: string): void {
     ),
     updateSupportTicketInvestigation: db.prepare(
       `UPDATE support_tickets
-         SET ai_summary = ?, ai_investigation = ?, ai_investigated_at = datetime('now'),
-             updated_at = datetime('now')
+         SET ai_summary = ?, ai_investigation = ?, ai_verdict = ?, ai_duplicate_of = ?,
+             ai_investigated_at = datetime('now'), updated_at = datetime('now')
        WHERE id = ?`,
     ),
     setSupportTicketReplayRef: db.prepare(

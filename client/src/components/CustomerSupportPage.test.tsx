@@ -734,6 +734,29 @@ describe('CustomerSupportPage — ticket detail view', () => {
     expect(screen.getByTestId('support-ticket-detail-modal')).toBeInTheDocument();
   });
 
+  it('opens the card the ticket already has instead of assigning a new session to it', async () => {
+    (api.getSupportTickets as any).mockResolvedValue([ticket({ id: 't1', subject: 'Raced' })]);
+    (api.convertSupportTicketToCard as any).mockResolvedValue({
+      card: { id: 'card-9' },
+      existing: true,
+    });
+    (api.assignCard as any).mockClear();
+    const onOpenCard = vi.fn();
+    render(
+      <CustomerSupportPage
+        projectId="proj-1"
+        agents={[{ id: 'dev', name: 'Dev' }]}
+        onOpenCard={onOpenCard}
+      />,
+    );
+    await screen.findByText('Raced');
+    fireEvent.change(screen.getByTestId('convert-assign-agent'), { target: { value: 'dev' } });
+    fireEvent.click(screen.getByRole('button', { name: /convert & assign/i }));
+    await waitFor(() => expect(onOpenCard).toHaveBeenCalledWith('card-9'));
+    expect(api.assignCard).not.toHaveBeenCalled();
+    expect(screen.queryByText('Raced')).toBeNull();
+  });
+
   it('does not open the detail modal when the Convert action is clicked', async () => {
     (api.getSupportTickets as any).mockResolvedValue([
       ticket({ id: 't1', subject: 'No accidental open', type: 'bug' }),
@@ -1425,6 +1448,7 @@ describe('CustomerSupportPage — read/unread', () => {
           short_id: 1768,
           title: 'Fix the support link',
           column_name: 'To Do',
+          signal_source: 'bug_report',
         },
       }),
     ]);
@@ -1433,6 +1457,9 @@ describe('CustomerSupportPage — read/unread', () => {
 
     const link = await screen.findByTestId('converted-card-link');
     expect(link).toHaveTextContent('#1768 · Fix the support link');
+    expect(screen.getByText('Filed automatically by the Hub')).toBeInTheDocument();
+    // In one row with the name, the label squeezes it to nothing on a phone.
+    expect(link.parentElement).not.toHaveTextContent('Filed automatically');
     expect(screen.queryByText(/card-uuid-9/)).toBeNull();
 
     fireEvent.click(link);
