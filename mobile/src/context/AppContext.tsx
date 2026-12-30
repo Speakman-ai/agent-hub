@@ -113,6 +113,7 @@ import {
 import { NOTIFICATION_WS_EVENTS } from '../utils/notificationInboxStore';
 import { APPROVAL_WS_EVENTS } from '@shared/utils/approvals';
 import { approvalEvents } from '../utils/approvalEvents';
+import { caseListEvents } from '../utils/caseListEvents';
 import { finalizeQaEvents } from '../utils/finalizeQaEvents';
 import {
   FINALIZE_QA_PROGRESS_EVENT,
@@ -880,6 +881,7 @@ export function AppProvider({ children }: any) {
           setSessions((prev: any) =>
             prev.map((s: any) => (s.id === data.session.id ? { ...s, ...data.session } : s)),
           );
+          caseListEvents.emit({ type: 'session-updated', sessionId: data.session.id });
           if (
             data.session?.id === activeSessionIdRef.current &&
             Array.isArray(data.session.agents)
@@ -1178,6 +1180,7 @@ export function AppProvider({ children }: any) {
               addKanbanRefreshProject(pending, data.projectId),
             );
             kanbanRefreshScheduler.schedule();
+            caseListEvents.emit({ type: 'kanban_update', projectId: data.projectId });
           }
           if (data.projectId) refreshOpenPullCountRef.current?.(data.projectId);
           // A security scan's only WS signal is kanban_update. Refresh the
@@ -3018,6 +3021,10 @@ export function AppProvider({ children }: any) {
       cancelled = true;
     };
   }, [projects]);
+  /** Merges a session row the server answered with into the list, if it is there. */
+  const applySessionRow = useCallback((row: any) => {
+    setSessions((prev: any) => prev.map((s: any) => (s.id === row?.id ? { ...s, ...row } : s)));
+  }, []);
   const dismissChangesReady = useCallback((sessionId: any) => {
     setChangesReady((prev: any) => {
       if (!prev[sessionId]) return prev;
@@ -3157,6 +3164,7 @@ export function AppProvider({ children }: any) {
     reloadAgentSessions,
     handleReorderProjects,
     changesReady,
+    applySessionRow,
     dismissChangesReady,
     // Finalize Code Changes
     startFinalizeRun,

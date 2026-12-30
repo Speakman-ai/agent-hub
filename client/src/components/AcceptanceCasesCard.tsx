@@ -30,7 +30,9 @@ import {
   type AcceptanceCaseState,
 } from '@shared/utils/acceptanceCases';
 import { QA_SCREEN_SIZES, qaScreenSizeLabel, qaScreenSizeOf } from '@shared/utils/qaScreenSize';
-import { useAcceptanceCases } from '../hooks/useAcceptanceCases';
+import { useAcceptanceCases } from '@shared/hooks/useAcceptanceCases';
+import { api } from '../utils/api';
+import { SESSION_UPDATED_WINDOW_EVENT } from '../utils/sessionUpdatedEvent';
 
 const STATE_CLASS: Record<AcceptanceCaseState, string> = {
   none: 'bg-gray-700/40 text-gray-300',
@@ -193,6 +195,25 @@ function CaseRow({ item, actions }: { item: AcceptanceCase; actions: ReactNode }
   );
 }
 
+function subscribeToCases(source: AcceptanceCaseSource, changed: () => void): () => void {
+  const onBoard = (e: Event) => {
+    if ('cardId' in source && (e as CustomEvent).detail?.projectId === source.projectId) changed();
+  };
+  const onSession = (e: Event) => {
+    if ('sessionId' in source && (e as CustomEvent).detail?.session?.id === source.sessionId) {
+      changed();
+    }
+  };
+  window.addEventListener('kanban_update', onBoard);
+  window.addEventListener(SESSION_UPDATED_WINDOW_EVENT, onSession);
+  window.addEventListener('agenthub:ws_reconnected', changed);
+  return () => {
+    window.removeEventListener('kanban_update', onBoard);
+    window.removeEventListener(SESSION_UPDATED_WINDOW_EVENT, onSession);
+    window.removeEventListener('agenthub:ws_reconnected', changed);
+  };
+}
+
 /** Open while the list needs a look: to approve it, or to see what the Hub approved. */
 function opensByItself(list: ReviewedCaseList): boolean {
   return (
@@ -232,7 +253,7 @@ export default function AcceptanceCasesCard({
   /** Without it the list is read-only. */
   canEdit?: boolean;
 }) {
-  const cases = useAcceptanceCases(source);
+  const cases = useAcceptanceCases(source, { api, subscribe: subscribeToCases });
   const { list, busy, notice } = cases;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [reason, setReason] = useState<string | null>(null);

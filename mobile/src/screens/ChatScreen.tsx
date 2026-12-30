@@ -4,6 +4,7 @@ import {
   desktopRunMachineBoundReason,
   sessionTerminalAvailable,
 } from '@shared/utils/desktopRunSession';
+import { isSessionVisibleInOwnSidebar } from '@shared/utils/sessionSidebarOwnership';
 import { runnerWorkspaceLabel } from '@shared/utils/desktopRunWorkspace';
 import {
   View,
@@ -26,6 +27,7 @@ import ChatMessage from '../components/ChatMessage';
 import StreamingMessage from '../components/StreamingMessage';
 import ThinkingIndicator from '../components/ThinkingIndicator';
 import MessageInput from '../components/MessageInput';
+import AcceptanceCasesCard from '../components/AcceptanceCasesCard';
 import SessionApprovalCard from '../components/SessionApprovalCard';
 import ChromeConnectCard from '../components/ChromeConnectCard';
 import QaSetupOffer from '../components/QaSetupOffer';
@@ -67,6 +69,7 @@ import SessionTimelinePanel from '../components/SessionTimelinePanel';
 import MobileTerminalPane from '../components/MobileTerminalPane';
 import MobileBrowserPane from '../components/MobileBrowserPane';
 import { getAuthRecord } from '../utils/auth';
+import { useEventsMissed } from '../hooks/useEventsMissed';
 import { useHostedTerminal } from '../hooks/useHostedTerminal';
 import { getApiBaseUrl } from '../utils/config';
 import MobilePreviewPane from '../components/MobilePreviewPane';
@@ -202,6 +205,7 @@ export default function ChatScreen({
     acknowledgePresentedArtifact,
     hubSessionId,
     browserPaneRequest,
+    applySessionRow,
   } = useApp();
   // NOTE: `activeSession` is declared once below (useMemo) — a duplicate
   // plain declaration here previously made this module fail to parse.
@@ -255,6 +259,22 @@ export default function ChatScreen({
   const activeSession = useMemo<any>(
     () => sessions?.find((s: any) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
+  );
+  // The row says whether the session has acceptance cases and whether they are
+  // approved. Both change while the app is in the background, unheard.
+  const subscribeMissed = useEventsMissed();
+  useEffect(() => {
+    if (!activeSessionId) return undefined;
+    return subscribeMissed(() => {
+      api
+        .getSession(activeSessionId)
+        .then(applySessionRow)
+        .catch(() => {});
+    });
+  }, [subscribeMissed, activeSessionId, applySessionRow]);
+  const ownsActiveSession = isSessionVisibleInOwnSidebar(
+    activeSession,
+    getAuthRecord()?.user?.id ?? null,
   );
   // The owner can message a desktop-run session from the phone; the turn runs
   // on the session's machine. The phone is never that machine.
@@ -751,6 +771,7 @@ export default function ChatScreen({
     phases: finalize.phases,
     run: finalize.run,
     onChanged: finalize.refetch,
+    ownsSession: ownsActiveSession,
   };
   return (
     <SafeAreaView style={styles.container} edges={embedded ? ['bottom'] : ['top', 'bottom']}>
@@ -1066,6 +1087,16 @@ export default function ChatScreen({
               </SessionForwardInlineContext.Provider>
             </SessionForwardChatProjectContext.Provider>
 
+            {!simple &&
+            activeSessionId &&
+            (activeSession?.acceptance_case_state ?? 'none') !== 'none' ? (
+              <AcceptanceCasesCard
+                key={activeSessionId}
+                variant="chat"
+                source={{ sessionId: activeSessionId }}
+                canEdit={ownsActiveSession}
+              />
+            ) : null}
             <SessionApprovalCard
               sessionId={activeSessionId ?? null}
               includeOtherSessions={hubSession}

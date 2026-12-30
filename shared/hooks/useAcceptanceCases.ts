@@ -4,11 +4,42 @@ import {
   type AcceptanceCaseEdit,
   type AcceptanceCaseSource,
   type ReviewedCaseList,
-} from '@shared/utils/acceptanceCaseReview';
-import { api } from '../utils/api';
-import { SESSION_UPDATED_WINDOW_EVENT } from '../utils/sessionUpdatedEvent';
+} from '../utils/acceptanceCaseReview.js';
+
+export interface AcceptanceCasesApi {
+  getAcceptanceCases: (source: AcceptanceCaseSource) => Promise<ReviewedCaseList>;
+  putAcceptanceCases: (
+    source: AcceptanceCaseSource,
+    body: { cases: AcceptanceCaseEdit[]; expectedRevision: number },
+  ) => Promise<ReviewedCaseList>;
+  approveAcceptanceCases: (
+    source: AcceptanceCaseSource,
+    body: { expectedRevision: number },
+  ) => Promise<ReviewedCaseList>;
+  markAcceptanceCasesNotNeeded: (
+    source: AcceptanceCaseSource,
+    body: { reason?: string; expectedRevision: number },
+  ) => Promise<ReviewedCaseList>;
+  draftAcceptanceCases: (
+    source: AcceptanceCaseSource,
+    body: { replaceApproved?: boolean; expectedRevision: number },
+  ) => Promise<ReviewedCaseList>;
+}
+
+/**
+ * Calls `changed` when the list of `source` may have changed: on an event about
+ * it, and when events may have been missed. Must keep its identity between renders.
+ */
+export type AcceptanceCasesSubscribe = (
+  source: AcceptanceCaseSource,
+  changed: () => void,
+) => () => void;
 
 type ApiError = Error & { status?: number; code?: string };
+
+/** The mobile API client puts the HTTP status in front of the server's message. */
+const messageOf = (err: ApiError | undefined, fallback: string) =>
+  err?.message?.replace(/^\d{3}: /, '') || fallback;
 
 /** What a change came to: `conflict` when the list was not the one the person saw. */
 export type CaseChangeResult = 'done' | 'conflict' | 'failed';
@@ -17,7 +48,10 @@ export type CaseChangeResult = 'done' | 'conflict' | 'failed';
  * One list of acceptance cases, kept current from the board and session events,
  * and the changes a person can make to it.
  */
-export function useAcceptanceCases(source: AcceptanceCaseSource) {
+export function useAcceptanceCases(
+  source: AcceptanceCaseSource,
+  { api, subscribe }: { api: AcceptanceCasesApi; subscribe: AcceptanceCasesSubscribe },
+) {
   const path = acceptanceCasesPath(source);
   const [list, setList] = useState<ReviewedCaseList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -48,38 +82,17 @@ export function useAcceptanceCases(source: AcceptanceCaseSource) {
       if (mine === reads.current) apply(next);
     } catch (err: unknown) {
       if (mine === reads.current) {
-        setLoadError((err as ApiError)?.message || 'The acceptance cases could not be loaded.');
+        setLoadError(messageOf(err as ApiError, 'The acceptance cases could not be loaded.'));
       }
     }
-  }, [apply]);
+  }, [api, apply]);
 
   useEffect(() => {
     void load();
   }, [load, path]);
 
-  useEffect(() => {
-    const reload = () => void load();
-    const onBoard = (e: Event) => {
-      const current = sourceRef.current;
-      if ('cardId' in current && (e as CustomEvent).detail?.projectId === current.projectId) {
-        reload();
-      }
-    };
-    const onSession = (e: Event) => {
-      const current = sourceRef.current;
-      if ('sessionId' in current && (e as CustomEvent).detail?.session?.id === current.sessionId) {
-        reload();
-      }
-    };
-    window.addEventListener('kanban_update', onBoard);
-    window.addEventListener(SESSION_UPDATED_WINDOW_EVENT, onSession);
-    window.addEventListener('agenthub:ws_reconnected', reload);
-    return () => {
-      window.removeEventListener('kanban_update', onBoard);
-      window.removeEventListener(SESSION_UPDATED_WINDOW_EVENT, onSession);
-      window.removeEventListener('agenthub:ws_reconnected', reload);
-    };
-  }, [load]);
+  // `path` stands for `source`, which may be a new object on every render.
+  useEffect(() => subscribe(sourceRef.current, () => void load()), [subscribe, path, load]);
 
   const change = useCallback(
     async (
@@ -103,7 +116,7 @@ export function useAcceptanceCases(source: AcceptanceCaseSource) {
           setNotice('Someone changed this list, so nothing was saved. This is the latest version.');
           return 'conflict';
         }
-        setNotice(err.message || 'That did not work. Try again.');
+        setNotice(messageOf(err, 'That did not work. Try again.'));
         return 'failed';
       } finally {
         changing.current = false;

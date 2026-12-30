@@ -124,6 +124,7 @@ export async function loadChatScreen({
     TouchableOpacity: 'TouchableOpacity',
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 },
     Alert: { alert: vi.fn() },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Platform: { OS: 'ios', select: (o: any) => o.ios },
     Keyboard: { addListener: () => ({ remove() {} }), dismiss() {} },
   }));

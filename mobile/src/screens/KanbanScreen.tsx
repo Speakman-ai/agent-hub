@@ -1,3 +1,4 @@
+import { acceptanceCaseBadge } from '@shared/utils/acceptanceCaseReview';
 import { pickableEpics } from '@shared/utils/epicPicker';
 import React, { useState, useEffect, useCallback, useContext, useRef, useMemo } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
@@ -76,6 +77,8 @@ import {
   loadedCountsByColumn,
   canLoadMore,
 } from '../utils/kanbanPagination';
+import AcceptanceCaseBadge from '../components/AcceptanceCaseBadge';
+import AcceptanceCasesCard from '../components/AcceptanceCasesCard';
 import KanbanColumnsModal from '../components/KanbanColumnsModal';
 import LinkedTodosPanel from '../components/LinkedTodosPanel';
 import HubChatBacklinks from '../components/HubChatBacklinks';
@@ -1145,7 +1148,12 @@ export default function KanbanScreen({ route, navigation }: any) {
         columns.find((c: any) => c.id === card.column_id)?.name ?? null,
       );
       const dateLabel = shortDate(card.created_at);
-      const hasFooter = meta.epic || meta.labels.length > 0 || dateLabel || meta.initials;
+      const hasFooter =
+        meta.epic ||
+        meta.labels.length > 0 ||
+        dateLabel ||
+        meta.initials ||
+        acceptanceCaseBadge(card.acceptance_case_state);
       return (
         <TouchableOpacity
           style={[styles.card, { borderLeftWidth: 3, borderLeftColor: meta.priority.color }]}
@@ -1228,6 +1236,7 @@ export default function KanbanScreen({ route, navigation }: any) {
                     <Text style={styles.labelChipText}>{label}</Text>
                   </View>
                 ))}
+                <AcceptanceCaseBadge state={card.acceptance_case_state} />
               </View>
               <View style={styles.cardFooterRight}>
                 {dateLabel ? (
@@ -1605,6 +1614,12 @@ export default function KanbanScreen({ route, navigation }: any) {
               placeholder="Card description..."
               placeholderTextColor={colors.gray600}
               multiline
+            />
+
+            <AcceptanceCasesCard
+              key={selectedCard.id}
+              variant="card"
+              source={{ projectId, cardId: selectedCard.id }}
             />
 
             {/* GitHub URL */}

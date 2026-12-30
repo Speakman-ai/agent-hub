@@ -42,6 +42,7 @@ import { discardBlockedReason } from '@shared/utils/discardChanges';
 import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
 import { desktopRunFinalizeBlock } from '@shared/utils/desktopRunSession';
 import { desktopRunControlBlock } from '@shared/utils/desktopRunModes';
+import CaseApprovalToggle from './CaseApprovalToggle';
 import DiscardChangesButton from './DiscardChangesButton';
 import { useNavigation } from '@react-navigation/native';
 import { finalizeReviewEngineOffer } from '@shared/utils/finalizePhaseDetail';
@@ -90,6 +91,7 @@ export default function FinalizeBar({
   run,
   onChanged,
   onError,
+  ownsSession = false,
   part = 'all',
 }: any) {
   const showButtons = part !== 'status';
@@ -102,7 +104,7 @@ export default function FinalizeBar({
   const [busy, setBusy] = useState(false); // finalize/cancel in flight (optimistic)
   const [pushing, setPushing] = useState(false);
   const [mode, setMode] = useState(() => resolveSessionModeFromRow(session));
-  const { dismissChangesReady } = useApp();
+  const { dismissChangesReady, applySessionRow, connected } = useApp();
   // Re-sync the dropdown from the session whenever the session changes (the bar
   // is reused across sessions) or these fields change (e.g. session arrived
   // null and loaded later, or another surface updated the mode). Without this,
@@ -313,6 +315,15 @@ export default function FinalizeBar({
             </Text>
             <AppIcon name="chevron-down" size={12} color={colors.gray400} />
           </TouchableOpacity>
+
+          {!workflowProject && ownsSession && sessionId ? (
+            <CaseApprovalToggle
+              session={session}
+              disabled={!connected}
+              onChange={async (patch) => applySessionRow(await api.updateSession(sessionId, patch))}
+              onError={(message) => Alert.alert('Acceptance cases', message)}
+            />
+          ) : null}
 
           {!workflowProject && !shipControlsHidden ? (
             <>

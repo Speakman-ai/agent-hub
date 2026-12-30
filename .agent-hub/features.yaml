@@ -398,7 +398,7 @@ features:
       What a change must do, agreed before it is built, per card or per session without a card. A list is none,
       drafting, draft, approved, stale or not_needed, and a person or the Hub approves it. It is shown in the card
       detail, pinned above the composer of its session, and as a badge on board cards. The session toolbar has a
-      toggle for who approves.
+      toggle for who approves. The mobile app has the same three places and the toggle.
     route: /projects/agent-hub/board
     steps:
       - 'On the board, open the card "Show why a forward card was refused" and scroll to "Acceptance cases" under the description'
@@ -407,6 +407,8 @@ features:
       - Change the description of the approved card, save, and open the card again
       - 'Open the session "Warn before deleting a column": its cases are pinned above the message box; click the heading to fold them'
       - 'Next to the automation level (Build, Auto Merge, ...) click "Cases: Approve myself" to switch to "Cases: Auto approve", and back'
+      - 'Mobile, card: open Board, tap a card and scroll to "Acceptance cases" under the description; the pencil and "Add case" open a full-screen form'
+      - 'Mobile, session: open the session; its cases are pinned above the message box and fold with a tap on the heading. Tap "Actions" for the "Cases: Approve myself" switch under the automation level'
       - 'API: GET, PUT, POST /draft, POST /approve and POST /not-needed under /api/projects/agent-hub/board/cards/<cardId>/acceptance-cases or /api/sessions/<sessionId>/acceptance-cases'
     proof:
       - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has lists on these cards: "Show why a forward card was refused" is a draft, "Wiki search ignores the category filter" is approved by a person, "Show the number of cards in a column header" by the Hub, "Show who moved a card" is stale because its description changed, "Fix typos in the README" is not needed, "Rename the internal session cache" has a draft that says there is nothing to test, and drafting failed for "Pin a card to the top of its column"'
@@ -423,14 +425,18 @@ features:
       - 'POST /draft on an approved or not needed list answers 409 "approved_needs_confirmation" unless the body has "replaceApproved": true'
       - 'When drafting fails, the list is what it was before and "draftError" says why; "Pin a card to the top of its column" has state "none" and a draftError'
       - An `expectedRevision` older than the list answers 409 "revision_conflict"
+      - Approving or editing on mobile shows in an open web session or card without a reload, and the other way round
     paths:
       - client/src/components/AcceptanceCase*.tsx
       - client/src/components/CaseApprovalToggle*.tsx
-      - client/src/hooks/useAcceptanceCases.ts
+      - mobile/src/components/AcceptanceCase*.tsx
+      - mobile/src/components/CaseApprovalToggle*.tsx
+      - mobile/src/utils/caseListEvents.ts
       - server/card-acceptance-cases.ts
       - server/card-case-*.ts
       - server/routes/card-acceptance-cases*.ts
       - server/preview-fixture/acceptance-cases.ts
+      - shared/hooks/useAcceptanceCases*
       - shared/utils/acceptanceCase*.ts
 
   - id: card-deep-link
