@@ -4510,6 +4510,14 @@ export interface AppConfig {
    */
   commitRedactions: string | null;
   /**
+   * Whether self-running projects may use the production host pool
+   * (`server/preview/production-host-pool.ts`). Default false. config.json or
+   * `PATCH /api/config`, by an Owner in person.
+   */
+  productionPoolEnabled: boolean;
+  /** Most production hosts. Null: as many as Terraform allows, which is also the ceiling. */
+  productionPoolMaxHosts: number | null;
+  /**
    * When true (the default), interactive Codex spawns (chat, multi-agent, design,
    * outside Ask Mode pass `--dangerously-bypass-approvals-and-sandbox`
    * instead of `--full-auto`, so Codex works in environments where Linux

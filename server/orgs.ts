@@ -28,6 +28,7 @@ import {
 import { AUTH_CREDENTIAL_AUDIT_SCHEMA } from './auth-credential-audit-schema.js';
 import { ENVIRONMENT_CLEANUP_SCHEMA } from './preview/environment-cleanup-schema.js';
 import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
+import { PRODUCTION_POOL_SCHEMA } from './preview/production-pool-schema.js';
 import {
   initRunnerJobLogsDb,
   migrateLegacyRunnerJobLogsFromOrgsDb,
@@ -364,6 +365,7 @@ export function initOrgsDb(): void {
   // Multi-tenant Finalize runner control-plane queue (shared across orgs).
   orgsDb.exec(RUNNER_QUEUE_SCHEMA);
   orgsDb.exec(ENVIRONMENT_CLEANUP_SCHEMA);
+  orgsDb.exec(PRODUCTION_POOL_SCHEMA);
   // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
   try {
     orgsDb.prepare('SELECT settled_users FROM environment_cleanup_alerts LIMIT 1').get();
@@ -413,6 +415,13 @@ export function initOrgsDb(): void {
     orgsDb.prepare('SELECT ecs_task_arn FROM runner_agents LIMIT 1').get();
   } catch {
     orgsDb.exec('ALTER TABLE runner_agents ADD COLUMN ecs_task_arn TEXT');
+  }
+  for (const column of ['runner_class', 'host_capacity']) {
+    try {
+      orgsDb.prepare(`SELECT ${column} FROM runner_agents LIMIT 1`).get();
+    } catch {
+      orgsDb.exec(`ALTER TABLE runner_agents ADD COLUMN ${column} TEXT`);
+    }
   }
 
   // Add `masked_preview` to user_skill_credentials on installs predating the

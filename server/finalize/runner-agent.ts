@@ -24,6 +24,8 @@ import {
   type JobResourceSummary,
   type RunningSampler,
 } from './job-resource-sampler.js';
+import { parseProductionResources } from '../preview/production-app-size.js';
+import { isProductionHostClass } from './runner-images.js';
 import type { RunnerDirective } from './runner-job-channel.js';
 import type { RunnerJobWireSpec } from './runner-backend-remote.js';
 import {
@@ -1110,6 +1112,7 @@ export async function registerAgent(
   orgScope: string,
   runnerClass?: string,
   capabilities: string[] = [],
+  hostCapacity?: unknown,
 ): Promise<{ agentId: string; token: string }> {
   const ecsTaskArn = await resolveEcsTaskArn();
   const res = await fetch(`${hubUrl.replace(/\/$/, '')}/api/runners/register`, {
@@ -1121,6 +1124,7 @@ export async function registerAgent(
       ...(runnerClass ? { runnerClass } : {}),
       ...(ecsTaskArn ? { ecsTaskArn } : {}),
       ...(capabilities.length ? { capabilities } : {}),
+      ...(hostCapacity ? { hostCapacity } : {}),
     }),
   });
   if (!res.ok) throw new Error(`register failed: ${res.status}`);
@@ -1335,6 +1339,9 @@ export async function runAgentClaimLoop(args: {
   }
 }
 
+const PRODUCTION_HOST_REFUSAL =
+  'this agent runs on a production app host and starts no CI job or environment';
+
 /** CLI entry: register, then claim → run → repeat (one job at a time). */
 export async function runAgentMain(): Promise<void> {
   const hubUrl =
@@ -1361,8 +1368,16 @@ export async function runAgentMain(): Promise<void> {
   // enters the env block in the first place.
   scrubAgentProcessEnvSecrets();
   // Only DinD agents can host a PR environment (see runJob below).
-  const capabilities = native ? [] : [ENVIRONMENT_CAPABILITY, DEV_SERVER_ENVIRONMENT_CAPABILITY];
-  const register = () => registerAgent(hubUrl, fleetToken, orgScope, runnerClass, capabilities);
+  const capabilities =
+    native || isProductionHostClass(runnerClass)
+      ? []
+      : [ENVIRONMENT_CAPABILITY, DEV_SERVER_ENVIRONMENT_CAPABILITY];
+  // What the machine offers apps, from the same Terraform apply that made it.
+  const hostCapacity = isProductionHostClass(runnerClass)
+    ? parseProductionResources(process.env.AGENT_HUB_PRODUCTION_HOST_CAPACITY)
+    : null;
+  const register = () =>
+    registerAgent(hubUrl, fleetToken, orgScope, runnerClass, capabilities, hostCapacity);
   const { token } = await register();
   const transport = httpTransport(hubUrl, token);
   // A native (macOS) runner runs steps directly on the host; a default runner
@@ -1377,7 +1392,10 @@ export async function runAgentMain(): Promise<void> {
   const store: BundleStore | undefined = bundleDir ? new LocalDirBundleStore(bundleDir) : undefined;
   const materialize = (spec: RunnerJobWireSpec, dest: string) =>
     materializeWorktree({ ref: spec.worktreeRef!, store, destPath: dest, rev: spec.headSha });
-  const environmentDocker = native ? null : realEnvironmentDockerOps();
+  // A production host runs public apps: no privileged job containers, no leftovers
+  // of them to clean.
+  const productionHost = isProductionHostClass(runnerClass);
+  const environmentDocker = native || productionHost ? null : realEnvironmentDockerOps();
   const leftovers = environmentDocker
     ? createAgentLeftovers({
         workspaceDir,
@@ -1397,6 +1415,7 @@ export async function runAgentMain(): Promise<void> {
     ...(leftovers ? { beforeClaim: () => leftovers.prepare() } : {}),
     reregister: async () => transport.setToken((await register()).token),
     runJob: (job) => {
+      if (productionHost) throw new Error(PRODUCTION_HOST_REFUSAL);
       // A PR environment holds this agent until the Hub stops it.
       if (job.spec.kind === 'environment') {
         if (!environmentDocker) {

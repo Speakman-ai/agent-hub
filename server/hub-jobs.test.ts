@@ -343,6 +343,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'pr-environment-runtime',
     'pr-environment-catch-up',
     'fleet-scaler',
+    'production-host-pool',
     'preview-reaper',
     'finalize-reaper',
     'docker-leftover-sweep',

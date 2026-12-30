@@ -112,9 +112,30 @@ export const DEFAULT_RUNNER_CLASS = 'default';
  */
 export const ONDEMAND_RUNNER_CLASS = 'ondemand';
 
+const PRODUCTION_HOST_CLASS = /^production-i-[0-9a-f]{8,17}$/;
+
+/**
+ * Class of one production app host. Each host has its own, so work for an app goes
+ * to the host the app was placed on.
+ */
+export function productionHostRunnerClass(instanceId: string): string {
+  return `production-${instanceId}`;
+}
+
+/** Whether a class belongs to a production host, or only looks like it does. */
+export function isProductionHostClass(runnerClass: string): boolean {
+  return runnerClass.startsWith('production-');
+}
+
+export function isValidProductionHostClass(runnerClass: string): boolean {
+  return PRODUCTION_HOST_CLASS.test(runnerClass);
+}
+
 function explicitRunnerClass(raw: string | undefined): string | null {
   const v = raw?.trim().toLowerCase();
-  return v && v !== MACOS_RUNNER_CLASS && /^[a-z0-9_-]+$/.test(v) ? v : null;
+  return v && v !== MACOS_RUNNER_CLASS && !isProductionHostClass(v) && /^[a-z0-9_-]+$/.test(v)
+    ? v
+    : null;
 }
 
 /** `ondemand` when an on-demand ECS pool is configured, else `default`. */

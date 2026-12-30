@@ -21,6 +21,7 @@ import { getOrgsDb } from '../orgs.js';
 import { getRunnerJobLogsDb, RUNNER_JOB_LOGS_CHECKPOINT_LABEL } from './runner-logs-db.js';
 import { isWalUnderPressureLabel } from '../db-checkpoint.js';
 import type { RunnerJobKind, RunnerJobState } from './runner-queue-schema.js';
+import { isProductionHostClass } from './runner-images.js';
 
 export interface EnqueueRunnerJobInput {
   orgId: string;
@@ -77,6 +78,10 @@ interface RunnerJobRow {
 
 /** Insert a queued job. Returns the queue job id. */
 export function enqueueRunnerJob(input: EnqueueRunnerJobInput): string {
+  const forProductionHost = isProductionHostClass(input.runnerClass ?? 'default');
+  if (forProductionHost !== (input.kind === 'production_app')) {
+    throw new Error('Production app work runs on production hosts, and nothing else does.');
+  }
   const id = input.id ?? randomUUID();
   getOrgsDb()
     .prepare(
@@ -324,6 +329,9 @@ export function claimRunnerJob(args: {
       : '',
     // No runner takes desktop jobs; one left in the queue is never handed out.
     "AND kind != 'desktop'",
+    isProductionHostClass(args.runnerClass ?? 'default')
+      ? "AND kind = 'production_app'"
+      : "AND kind != 'production_app'",
   ].join(' ');
   const row = getOrgsDb()
     .prepare(
@@ -664,7 +672,11 @@ function countRunnerJobs(
   filter: RunnerClassFilter | undefined,
   kinds?: readonly RunnerJobKind[],
 ): number {
-  const clauses = [`state IN (${states.map((st) => `'${st}'`).join(',')})`];
+  const clauses = [
+    `state IN (${states.map((st) => `'${st}'`).join(',')})`,
+    // Production hosts are no fleet: their work must not start CI machines.
+    "kind != 'production_app'",
+  ];
   if (kinds?.length) clauses.push(`kind IN (${kinds.map((k) => `'${k}'`).join(',')})`);
   const params: Record<string, unknown> = {};
   if (orgId) {

@@ -42,13 +42,14 @@ export function secondaryHubReason(
 
 /**
  * Settings that steer what only the live Hub may steer: the runner fleet, the
- * production buckets, its own log shipping and its own ECS task. Matched by shape
+ * production app hosts, the production buckets, its own log shipping and its own ECS task. Matched by shape
  * so that a new bucket or fleet setting is covered without being listed.
  */
 const LIVE_HUB_SETTING = [
   /^(AGENT_HUB|FINALIZE)_(.+_)?BUCKET(_REGION)?$/,
   /^FINALIZE_(FLEET|RUNNER_FLEET|HUB_TASK)_/,
   /^FINALIZE_RUNNER_(BACKEND|HUB_URL|TOKEN_SECRET|ORG_SCOPE|BUNDLE_DIR)$/,
+  /^AGENT_HUB_PRODUCTION_POOL_/,
   /^AHLOG_/,
   /^ECS_(AGENT_URI|CONTAINER_METADATA_URI(_V4)?)$/,
 ];
@@ -106,6 +107,8 @@ export const LIVE_HUB_CONFIG_KEYS = [
   'dataDir',
   'agentHubUrl',
   'publicUrl',
+  'productionPoolEnabled',
+  'productionPoolMaxHosts',
 ] as const;
 
 /** Thrown when a second Hub reaches for something only the live Hub may use. */

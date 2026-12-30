@@ -206,6 +206,14 @@ function envMeansFalse(key: keyof NodeJS.ProcessEnv): boolean {
   return v === '0' || v === 'false' || v === 'no' || v === 'off';
 }
 
+/** A host count, null for "no limit of its own", or undefined when it is neither. */
+export function parseProductionPoolMaxHosts(raw: unknown): number | null | undefined {
+  if (raw === null) return null;
+  return Number.isInteger(raw) && (raw as number) >= 1 && (raw as number) <= 50
+    ? (raw as number)
+    : undefined;
+}
+
 /**
  * Booleans in config.json — accept strict `true`/`false` plus common string forms
  * when configs are generated or hand-edited inconsistently.
@@ -641,6 +649,10 @@ const config: AppConfig = {
       .toLowerCase();
     return v === 'openai' ? 'openai' : 'xai';
   })(),
+  // No env variable: turning the pool on is the owner's decision, and Terraform
+  // only says which machines there are.
+  productionPoolEnabled: fileConfig.productionPoolEnabled === true,
+  productionPoolMaxHosts: parseProductionPoolMaxHosts(fileConfig.productionPoolMaxHosts) ?? null,
   // Optional Codex CLI profile name — when set, every `codex exec` spawn
   // gets `--profile <name>` appended so the CLI loads the matching profile
   // from `~/.codex/config.toml`. Empty / whitespace is treated as unset by

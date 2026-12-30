@@ -18,8 +18,14 @@ import type {
 import { resolveGithubAppConfig } from '../github-app-config.js';
 import { isValidGithubAppPrivateKey } from '../github-app.js';
 import type { AuthenticatedRequest } from '../auth.js';
-import { refreshShellPath, getCachedShellPath, coerceConfigBooleanLoose } from '../config.js';
-import { requireRole } from '../roles.js';
+import {
+  refreshShellPath,
+  getCachedShellPath,
+  coerceConfigBooleanLoose,
+  parseProductionPoolMaxHosts,
+} from '../config.js';
+import { hasAtLeastRole, requireRole } from '../roles.js';
+import { isPersonStart } from '../person-caller.js';
 import { resolveVisibilityCaller } from '../project-visibility-middleware.js';
 import { canViewProject, filterVisibleProjects } from '../project-visibility.js';
 import { validateKanbanAssignModel } from '../kanban-assign-model.js';
@@ -321,6 +327,8 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
       cursorSandboxBypass: config.cursorSandboxBypass !== false,
       emailLogoEnabled: config.emailLogoEnabled !== false,
       codexProfile: config.codexProfile || null,
+      productionPoolEnabled: config.productionPoolEnabled,
+      productionPoolMaxHosts: config.productionPoolMaxHosts,
       _file: {
         claudeBin: fileConfig.claudeBin || null,
         cursorBin: fileConfig.cursorBin || null,
@@ -487,6 +495,8 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
       'emailLogoEnabled',
       'codexProfile',
       'commitRedactions',
+      'productionPoolEnabled',
+      'productionPoolMaxHosts',
     ] as const;
     const body = (req.body || {}) as Record<string, unknown>;
     const legacyDefaultModelRequested = Object.prototype.hasOwnProperty.call(body, 'defaultModel');
@@ -494,6 +504,33 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     for (const key of allowed) {
       if (key === 'defaultModel') continue;
       if (body[key] !== undefined) updates[key] = body[key];
+    }
+    if (
+      updates.productionPoolEnabled !== undefined ||
+      updates.productionPoolMaxHosts !== undefined
+    ) {
+      // Both decide how many machines the Hub may pay for, so an agent cannot.
+      const { authRole } = req as AuthenticatedRequest;
+      if (!authRole || !hasAtLeastRole(authRole, 'Owner') || !isPersonStart(req)) {
+        return res.status(403).json({
+          error: 'Only an Owner signed in to Agent Hub can change the production host pool.',
+          code: 'production_pool_requires_owner',
+        });
+      }
+      if (
+        updates.productionPoolEnabled !== undefined &&
+        typeof updates.productionPoolEnabled !== 'boolean'
+      ) {
+        return res.status(400).json({ error: 'productionPoolEnabled must be true or false' });
+      }
+      if (
+        updates.productionPoolMaxHosts !== undefined &&
+        parseProductionPoolMaxHosts(updates.productionPoolMaxHosts) === undefined
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'productionPoolMaxHosts must be a whole number from 1 to 50, or null' });
+      }
     }
     if (updates.codexDangerBypass !== undefined) {
       updates.codexDangerBypass = coerceConfigBooleanLoose(updates.codexDangerBypass, false);

@@ -1,0 +1,108 @@
+#!/bin/bash
+# First boot of a production host: firewall, then a Docker data disk with quotas,
+# then Docker, then the agent. A step that fails leaves the host without an agent,
+# so the Hub never places an app on it.
+set -euo pipefail
+
+# The AMI is the ECS one for its Docker and SSM agent. No ECS tasks run here.
+systemctl mask ecs
+systemctl stop --no-block ecs || true
+systemctl stop docker.socket docker || true
+
+dnf install -y -q nftables
+mkdir -p /etc/agent-hub-pool /etc/docker /etc/systemd/system/docker.service.d
+base64 -d <<'B64' > /etc/agent-hub-pool/firewall.nft
+${firewall_b64}
+B64
+base64 -d <<'B64' > /usr/local/sbin/agent-hub-pool-check
+${check_b64}
+B64
+base64 -d <<'B64' > /usr/local/sbin/agent-hub-pool-agent
+${agent_b64}
+B64
+chmod 0755 /usr/local/sbin/agent-hub-pool-check /usr/local/sbin/agent-hub-pool-agent
+
+cat > /etc/agent-hub-pool/env <<'ENV'
+POOL_IMAGE='${image}'
+POOL_CAPACITY='${capacity}'
+POOL_REGION='${region}'
+POOL_TOKEN_SECRET='${token_secret_arn}'
+POOL_HUB_URL='${hub_url}'
+POOL_HUB_PRIVATE_IP='${hub_private_ip}'
+POOL_HUB_PORT='${hub_port}'
+ENV
+
+# br_netfilter puts traffic inside a bridge through the firewall, which Docker
+# needs to turn traffic between containers of one network off.
+cat > /etc/modules-load.d/agent-hub-pool.conf <<'MOD'
+br_netfilter
+MOD
+modprobe br_netfilter
+
+# overlay2 limits a container's disk only on XFS mounted with project quotas.
+for i in $(seq 1 60); do [ -b /dev/sdf ] && break; sleep 2; done
+disk="$(readlink -f /dev/sdf)"
+blkid "$disk" >/dev/null 2>&1 || mkfs.xfs -q -n ftype=1 "$disk"
+grep -q ' /var/lib/docker ' /etc/fstab || \
+  echo "UUID=$(blkid -s UUID -o value "$disk") /var/lib/docker xfs defaults,pquota,nofail 0 2" >> /etc/fstab
+systemctl daemon-reload
+mountpoint -q /var/lib/docker || mount /var/lib/docker
+
+cat > /etc/docker/daemon.json <<'JSON'
+{
+  "storage-driver": "overlay2",
+  "features": { "containerd-snapshotter": false },
+  "icc": false,
+  "ipv6": false,
+  "userland-proxy": false,
+  "live-restore": true,
+  "no-new-privileges": true,
+  "default-address-pools": [{ "base": "172.30.0.0/16", "size": 26 }],
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "3" }
+}
+JSON
+
+cat > /etc/systemd/system/agent-hub-pool-firewall.service <<'UNIT'
+[Unit]
+Description=Agent Hub production host firewall
+Before=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/agent-hub-pool/firewall.nft
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# No firewall or no quota disk: no Docker, so no apps.
+cat > /etc/systemd/system/docker.service.d/agent-hub-pool.conf <<'UNIT'
+[Unit]
+Requires=agent-hub-pool-firewall.service
+After=agent-hub-pool-firewall.service
+RequiresMountsFor=/var/lib/docker
+AssertPathIsMountPoint=/var/lib/docker
+UNIT
+
+cat > /etc/systemd/system/agent-hub-pool-agent.service <<'UNIT'
+[Unit]
+Description=Agent Hub production host agent
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/sbin/agent-hub-pool-agent
+ExecStop=/usr/bin/docker stop agent-hub-pool-agent
+Restart=always
+RestartSec=60
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now agent-hub-pool-firewall.service
+systemctl start docker
+systemctl enable docker
+systemctl enable agent-hub-pool-agent.service
+systemctl start --no-block agent-hub-pool-agent.service

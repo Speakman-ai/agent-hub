@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS runner_agents (
   state          TEXT NOT NULL,             -- idle|busy|draining|dead
   current_job_id TEXT,
   ecs_task_arn   TEXT,
+  runner_class   TEXT,
+  host_capacity  TEXT,                      -- production hosts: JSON of what the machine offers apps
   registered_at  INTEGER NOT NULL,
   last_seen_at   INTEGER NOT NULL
 );
@@ -73,8 +75,10 @@ CREATE TABLE IF NOT EXISTS runner_agents (
  * and keeps it up until the row goes terminal (stop/rebuild), independent of
  * the Hub process, so it survives a Hub restart. A `desktop` is an agent
  * desktop container (server/desktop/fleet-desktop-host.ts), held the same way.
+ * A `production_app` is work for a production app host
+ * (server/preview/production-host-pool.ts), which takes nothing else.
  */
-export type RunnerJobKind = 'job' | 'environment' | 'desktop';
+export type RunnerJobKind = 'job' | 'environment' | 'desktop' | 'production_app';
 
 /** Terminal job states (a run leaving any of these needs no further work). */
 export const RUNNER_JOB_TERMINAL_STATES = ['succeeded', 'failed', 'cancelled', 'lost'] as const;

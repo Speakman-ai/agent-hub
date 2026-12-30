@@ -12,11 +12,13 @@
  * binary tiny and the boundary auditable. Per-tenant, per-job STS credential
  * minting (the plan's stronger isolation) layers on top of this later.
  */
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 
 const FLEET_TOKEN_ENV = 'FINALIZE_RUNNER_FLEET_TOKEN';
 const ORG_FLEET_TOKENS_ENV = 'FINALIZE_RUNNER_ORG_FLEET_TOKENS';
 const TOKEN_SECRET_ENV = 'FINALIZE_RUNNER_TOKEN_SECRET';
+/** Production app hosts register with this one, and as nothing else. */
+const PRODUCTION_POOL_TOKEN_ENV = 'AGENT_HUB_PRODUCTION_POOL_TOKEN';
 const DEFAULT_AGENT_TOKEN_TTL_MS = 24 * 60 * 60_000;
 
 export interface AgentTokenPayload {
@@ -40,9 +42,20 @@ export interface AgentTokenPayload {
   exp: number;
 }
 
+/**
+ * Signs agent tokens on a Hub that has production hosts and no fleet. Not their
+ * registration token: whoever knows the secret can sign a token for any agent.
+ * After a restart the agents register again.
+ */
+const processSecret = randomBytes(32).toString('base64url');
+
 function tokenSecret(): string {
   // Fall back to the fleet token so a single configured secret works in dev.
-  return process.env[TOKEN_SECRET_ENV] || process.env[FLEET_TOKEN_ENV] || '';
+  return (
+    process.env[TOKEN_SECRET_ENV] ||
+    process.env[FLEET_TOKEN_ENV] ||
+    (process.env[PRODUCTION_POOL_TOKEN_ENV] ? processSecret : '')
+  );
 }
 
 function b64url(buf: Buffer | string): string {
@@ -88,7 +101,11 @@ function parseOrgFleetTokens(env: NodeJS.ProcessEnv): Array<{ org: string; token
 
 /** True when runner registration is enabled (a global or org-scoped token is configured). */
 export function isRunnerFleetEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !!env[FLEET_TOKEN_ENV] || parseOrgFleetTokens(env).length > 0;
+  return (
+    !!env[FLEET_TOKEN_ENV] ||
+    !!env[PRODUCTION_POOL_TOKEN_ENV] ||
+    parseOrgFleetTokens(env).length > 0
+  );
 }
 
 export interface FleetTokenAuth {
@@ -101,6 +118,8 @@ export interface FleetTokenAuth {
    * the requested scope including `shared`.
    */
   forcedOrgScope?: string;
+  /** The production pool's token: registers production hosts only. */
+  productionPool?: true;
 }
 
 /**
@@ -115,6 +134,8 @@ export function authenticateFleetToken(
   if (!provided) return { ok: false };
   const global = env[FLEET_TOKEN_ENV];
   if (global && safeEqual(provided, global)) return { ok: true };
+  const pool = env[PRODUCTION_POOL_TOKEN_ENV];
+  if (pool && safeEqual(provided, pool)) return { ok: true, productionPool: true };
   for (const { org, token } of parseOrgFleetTokens(env)) {
     if (safeEqual(provided, token)) return { ok: true, forcedOrgScope: org };
   }

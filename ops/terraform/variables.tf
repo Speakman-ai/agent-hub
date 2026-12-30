@@ -733,3 +733,50 @@ variable "expected_release_deploy_role_arn" {
   default     = ""
   description = "The AWS_DEPLOY_ROLE_ARN GitHub Variable, passed in by CI so a check warns when it names a different role than the one Terraform manages. Empty skips the check."
 }
+
+# ── Production app hosts (production-pool.tf) ────────────────────────────────
+variable "enable_production_pool" {
+  type        = bool
+  default     = false
+  description = "Create the host pool for the public apps of self-running projects. It starts with no hosts; the Hub starts them once its owner turns on productionPoolEnabled."
+}
+
+variable "production_pool_max_hosts" {
+  type        = number
+  default     = 2
+  description = "Most hosts the pool may have. The Hub owner can set a lower number in the Hub, never a higher one. Check the On-Demand vCPU quota before raising it."
+
+  validation {
+    condition     = var.production_pool_max_hosts >= 1 && var.production_pool_max_hosts <= 50 && floor(var.production_pool_max_hosts) == var.production_pool_max_hosts
+    error_message = "production_pool_max_hosts must be a whole number from 1 to 50."
+  }
+}
+
+variable "production_pool_instance_type" {
+  type        = string
+  default     = "c7i.xlarge"
+  description = "x86-64 instance type of a production host. The default holds six small apps."
+}
+
+variable "production_pool_subnet_cidr_block" {
+  type        = string
+  default     = "10.0.153.0/24"
+  description = "Subnet for production hosts only. Must be within vpc_cidr_block and overlap no other subnet."
+}
+
+variable "production_pool_data_volume_size" {
+  type        = number
+  default     = 160
+  description = "GiB of a production host's Docker disk: app disks plus images."
+}
+
+variable "production_pool_image_disk_size" {
+  type        = number
+  default     = 60
+  description = "GiB of production_pool_data_volume_size kept for images and build layers, not offered to apps."
+
+  validation {
+    condition     = var.production_pool_image_disk_size >= 10
+    error_message = "production_pool_image_disk_size must be at least 10."
+  }
+}

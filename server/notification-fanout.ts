@@ -85,6 +85,7 @@ import {
 import type { BroadcastFn } from './types.js';
 import { NO_VIEWER, redactForeignMachines } from './desktop-runner/machine-privacy.js';
 import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
+import { PRODUCTION_POOL_EVENT } from './preview/production-pool-event.js';
 import { ENVIRONMENT_CLEANUP_STUCK_EVENT } from './preview/environment-cleanup-event.js';
 import { hasAtLeastRole } from './roles.js';
 import { AUTO_MERGE_BLOCKED_EVENT } from './finalize/pr-merge-intent.js';
@@ -903,6 +904,29 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         title,
         body: str(data.body) ?? '',
         data: { type: 'environment_cleanup' },
+        projectId: null,
+        sourceKey,
+        recipients: {
+          kind: 'org_admins',
+          orgId,
+          userIds: data.adminUserIds.filter((id): id is string => typeof id === 'string'),
+        },
+        pushAfterInbox: true,
+      };
+    }
+
+    case PRODUCTION_POOL_EVENT: {
+      const orgId = str(data.orgId);
+      const sourceKey = str(data.sourceKey);
+      const title = str(data.title);
+      if (!orgId || !sourceKey || !title || !Array.isArray(data.adminUserIds)) return null;
+      return {
+        category: 'infra_alert',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title,
+        body: str(data.body) ?? '',
+        data: { type: PRODUCTION_POOL_EVENT },
         projectId: null,
         sourceKey,
         recipients: {

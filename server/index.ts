@@ -734,6 +734,11 @@ import {
   ENVIRONMENT_CLEANUP_ALERTS_CRON,
   createEnvironmentCleanupAlerts,
 } from './preview/environment-cleanup-alerts.js';
+import {
+  PRODUCTION_POOL_CRON,
+  createProductionHostScaler,
+} from './preview/production-host-scaler.js';
+import { onProductionPoolChange } from './preview/production-host-pool.js';
 import { ENVIRONMENT_REAPER_CRON, createEnvironmentReaper } from './preview/environment-reaper.js';
 import { createLocalEnvironmentRunner } from './preview/pr-environment-runner.js';
 import {
@@ -3044,6 +3049,10 @@ const qaHealthAlerts = createQaHealthAlerts({
   broadcast,
 });
 
+const productionHosts = createProductionHostScaler({
+  notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+});
+
 const spendLimitNotices = createSpendLimitNotices({
   projects: getProjects,
   projectViewers: (id) => listProjectViewerUserIds(id, findProject),
@@ -5095,6 +5104,15 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       scheduleHubJob('qa-health-alerts', QA_HEALTH_ALERTS_CRON, () => void qaHealthAlerts.check(), {
         name: 'qa-health-alerts',
       });
+      scheduleHubJob(
+        'production-host-pool',
+        PRODUCTION_POOL_CRON,
+        () => void productionHosts.sync(),
+        { name: 'production-host-pool' },
+      );
+      runHubJob('production-host-pool', () =>
+        onProductionPoolChange(() => void productionHosts.sync()),
+      );
       scheduleHubJob(
         'spend-limit-notices',
         SPEND_LIMIT_NOTICES_CRON,

@@ -370,6 +370,14 @@ export const PatchConfigRequestSchema = z
       description:
         'Terms replaced in merge commit messages on the hosted repo, as `FROM=>TO; FROM2=>TO2`. Matching ignores case and word separators; the replacement follows the matched casing. Pass null / empty string to clear. Write-only: not returned by GET.',
     }),
+    productionPoolEnabled: z.boolean().optional().openapi({
+      description:
+        'Whether self-running projects may use the production host pool. Default false. Only an Owner signed in to Agent Hub may change it; an agent or an API key gets 403.',
+    }),
+    productionPoolMaxHosts: z.number().int().min(1).max(50).nullable().optional().openapi({
+      description:
+        'Most production hosts. Never raises the limit Terraform set; null uses that limit. Same callers as `productionPoolEnabled`.',
+    }),
   })
   .passthrough()
   .openapi({
@@ -577,7 +585,7 @@ registerPath({
   tags: ['Config'],
   summary: 'Update one or more config fields',
   description:
-    'Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked).',
+    'Allowed keys: `claudeBin`, `cursorBin`, `geminiBin`, `codexBin`, `grokBin`, `museBin`, `defaultModel` (deprecated and ignored), `defaultCwd`, `port`, `apiKey`, `openaiApiKey`, `publicUrl`, `codexDangerBypass`, `sessionVerifyGate`, `cursorSandboxBypass`, `codexProfile`, `commitRedactions`, `productionPoolEnabled`, `productionPoolMaxHosts`. The deprecated `defaultModel` key is accepted but ignored with a deprecation warning. Model selection is per-user and per-agent; unknown keys are silently dropped. Returns the updated subset (with secrets masked).',
   request: { body: { content: jsonContent(PatchConfigRequestSchema) } },
   responses: {
     200: {

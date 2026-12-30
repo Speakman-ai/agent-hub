@@ -56,6 +56,7 @@ export const HUB_JOBS = {
   'pr-environment-runtime': job('own-records', 'containers of PR environments'),
   'pr-environment-catch-up': job('own-records', 'reads GitHub, starts and stops environments'),
   'fleet-scaler': job('safe', 'expires leases in the database; the AWS part refuses separately'),
+  'production-host-pool': job('live-only', 'starts and ends the machines public apps run on'),
   'preview-reaper': job('safe', 'dev servers this process or a previous one of this Hub started'),
   'finalize-reaper': job('live-only', 'removes runner containers from the Docker host'),
   'docker-leftover-sweep': job('live-only', 'removes containers and volumes from the Docker host'),

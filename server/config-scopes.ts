@@ -57,6 +57,8 @@ export const CONFIG_KEY_SCOPES = {
   transcriptionProvider: 'hub',
   codexProfile: 'computer',
   commitRedactions: 'hub',
+  productionPoolEnabled: 'hub',
+  productionPoolMaxHosts: 'hub',
   codexDangerBypass: 'computer',
   sessionVerifyGate: 'hub',
   cursorSandboxBypass: 'computer',

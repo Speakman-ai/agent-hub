@@ -43,6 +43,7 @@ import {
   clearHubTaskProtection,
   loadHubTaskProtectionConfig,
 } from './hub-task-protection.js';
+import { parseProductionResources } from '../preview/production-app-size.js';
 import type { JobResourceSummary } from './job-resource-sampler.js';
 import {
   authenticateFleetToken,
@@ -52,7 +53,11 @@ import {
   verifyAgentToken,
   type AgentTokenPayload,
 } from './runner-auth.js';
-import { MACOS_RUNNER_CLASS } from './runner-images.js';
+import {
+  MACOS_RUNNER_CLASS,
+  isProductionHostClass,
+  isValidProductionHostClass,
+} from './runner-images.js';
 import {
   DEV_SERVER_ENVIRONMENT_CAPABILITY,
   ENVIRONMENT_CAPABILITY,
@@ -250,13 +255,15 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
       res.status(404).json({ error: 'runner fleet not enabled' });
       return;
     }
-    const { fleetToken, orgScope, ecsTaskArn, runnerClass, capabilities } = (req.body ?? {}) as {
-      fleetToken?: string;
-      orgScope?: string;
-      ecsTaskArn?: string;
-      runnerClass?: string;
-      capabilities?: unknown;
-    };
+    const { fleetToken, orgScope, ecsTaskArn, runnerClass, capabilities, hostCapacity } =
+      (req.body ?? {}) as {
+        fleetToken?: string;
+        orgScope?: string;
+        ecsTaskArn?: string;
+        runnerClass?: string;
+        capabilities?: unknown;
+        hostCapacity?: unknown;
+      };
     const auth = authenticateFleetToken(fleetToken);
     if (!auth.ok) {
       res.status(401).json({ error: 'invalid fleet token' });
@@ -266,6 +273,25 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     // `macos`). Baked into the agent token so it can't be spoofed per-claim.
     const runnerClassValid =
       runnerClass && /^[a-z0-9_-]+$/.test(runnerClass) ? runnerClass : 'default';
+
+    // A production host faces the public, so its credential must not open the CI
+    // queue, and no CI runner may pass for a production host.
+    if (
+      auth.productionPool
+        ? !isValidProductionHostClass(runnerClassValid)
+        : isProductionHostClass(runnerClassValid)
+    ) {
+      res.status(403).json({
+        error: 'the production pool token registers production hosts, and only it does',
+      });
+      return;
+    }
+
+    const capacity = auth.productionPool ? parseProductionResources(hostCapacity) : null;
+    if (auth.productionPool && !capacity) {
+      res.status(400).json({ error: 'a production host must report its capacity' });
+      return;
+    }
 
     // Native (same-UID, no-sandbox) runners are SINGLE-TENANT only. Job code on
     // the Mac runs as the agent user and can read whatever registration
@@ -305,10 +331,18 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     const now = Date.now();
     getOrgsDb()
       .prepare(
-        `INSERT INTO runner_agents (id, org_scope, state, ecs_task_arn, registered_at, last_seen_at)
-         VALUES (?, ?, 'idle', ?, ?, ?)`,
+        `INSERT INTO runner_agents (id, org_scope, state, ecs_task_arn, runner_class, host_capacity, registered_at, last_seen_at)
+         VALUES (?, ?, 'idle', ?, ?, ?, ?, ?)`,
       )
-      .run(agentId, scope, taskArn, now, now);
+      .run(
+        agentId,
+        scope,
+        taskArn,
+        runnerClassValid,
+        capacity && JSON.stringify(capacity),
+        now,
+        now,
+      );
     res.json({
       agentId,
       token: signAgentToken({

@@ -70,6 +70,8 @@ function makeConfig(): AppConfig {
     emailLogoEnabled: true,
     codexProfile: null,
     commitRedactions: null,
+    productionPoolEnabled: false,
+    productionPoolMaxHosts: null,
     codexDangerBypass: true,
     sessionVerifyGate: false,
     cursorSandboxBypass: true,
