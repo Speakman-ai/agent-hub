@@ -25,6 +25,13 @@ export type AcceptanceCaseState = (typeof ACCEPTANCE_CASE_STATES)[number];
 export const ACCEPTANCE_CASE_DECIDERS = ['user', 'auto'] as const;
 export type AcceptanceCaseDecider = (typeof ACCEPTANCE_CASE_DECIDERS)[number];
 
+/**
+ * Who approves the list of a session (`acceptance_case_approval`): its owner, or
+ * the Hub by itself.
+ */
+export const ACCEPTANCE_CASE_APPROVALS = ['person', 'auto'] as const;
+export type AcceptanceCaseApproval = (typeof ACCEPTANCE_CASE_APPROVALS)[number];
+
 export const ACCEPTANCE_CASE_STALE_REASONS = ['cases_edited', 'description_changed'] as const;
 export type AcceptanceCaseStaleReason = (typeof ACCEPTANCE_CASE_STALE_REASONS)[number];
 

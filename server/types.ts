@@ -3,6 +3,7 @@ import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
 import type { QaPlanKind } from './qa-schema.js';
 import type {
+  AcceptanceCaseApproval,
   AcceptanceCaseDecider,
   AcceptanceCaseStaleReason,
   AcceptanceCaseState,
@@ -245,6 +246,8 @@ export interface SessionRow {
    * Assigned/autonomous sessions default to `merge`.
    */
   finalize_automation?: string | null;
+  /** Who approves this session's acceptance cases: `person` (default) or `auto`. */
+  acceptance_case_approval?: AcceptanceCaseApproval;
   /**
    * Always-on lifecycle state — one of `server/session-state.ts` `SESSION_STATES`.
    * Denormalized cache of `resolveSessionState`, backfilled by
@@ -2432,6 +2435,7 @@ export interface Stmts {
   setSessionEngineSessionIdForGeneration: Stmt;
   updateSessionAutoShipOnComplete: Stmt;
   updateSessionFinalizeAutomation: Stmt;
+  updateSessionAcceptanceCaseApproval: Stmt;
   setSessionFinalizeAutomationSetBy: Stmt;
   setSessionModeSetBy: Stmt;
   setSessionDevServerWizardProject?: Stmt;

@@ -687,6 +687,15 @@ describe('project routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('does not let an agent choose who approves the acceptance cases of its session', async () => {
+      const res = await request(makeApp({ agentCaller: true }))
+        .patch('/api/sessions/s1')
+        .send({ acceptance_case_approval: 'auto' });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('person_only');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("links a card a Local session creates to its Hub session id, and drops any other session's id", async () => {
       const { setDesktopRunnerSystemPrompt, clearDesktopRunnerSystemPrompt } =
         await import('./desktop-runner/turn-context.js');

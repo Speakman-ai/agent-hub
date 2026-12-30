@@ -47,6 +47,10 @@ export const OLD_QA_FINDING_TITLE = 'Long card titles are cut off on a phone';
 export const REBASE_CONFLICT_SESSION_NAME = 'Read the newest incidents first in the checklist';
 export const CHECKLIST_FIRST_IN_SESSION = 'Read the newest incidents first.';
 
+/** Sessions of acceptance-cases.ts: one waits for approval, one the Hub approved. */
+export const CASES_TO_APPROVE_SESSION_NAME = 'Warn before deleting a column';
+export const CASES_AUTO_APPROVED_SESSION_NAME = 'Remember the last opened project';
+
 /** The session whose Finalize run the Hub's refusal of the reviewer key ended. */
 export const REFUSED_REVIEW_SESSION_NAME = 'Leave archived cards out of the export';
 
@@ -241,6 +245,26 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       priority: 'low',
       labels: ['docs'],
       minutesAgo: 420,
+    },
+    {
+      key: 'moved-by',
+      column: 'To Do',
+      title: 'Show who moved a card',
+      description: 'The card detail names the person who last moved the card.',
+      priority: 'low',
+      labels: ['board'],
+      minutesAgo: 430,
+    },
+    {
+      key: 'column-delete',
+      column: 'In Progress',
+      title: 'Ask before deleting a column',
+      description: 'Deleting a board column that has cards asks for confirmation first.',
+      priority: 'medium',
+      labels: ['board'],
+      assignee: 'dev',
+      session: 'cases-to-approve',
+      minutesAgo: 110,
     },
   ],
   wiki: [
@@ -531,6 +555,41 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
           role: 'assistant',
           content: 'Done and committed. The export skips archived cards now.',
           minutesAgo: 440,
+        },
+      ],
+    },
+    // Their acceptance cases are written by acceptance-cases.ts, by session name.
+    {
+      key: 'cases-to-approve',
+      agent: 'dev',
+      name: CASES_TO_APPROVE_SESSION_NAME,
+      messages: [
+        {
+          role: 'user',
+          content: 'Ask for confirmation before a column with cards is deleted.',
+          minutesAgo: 105,
+        },
+        {
+          role: 'assistant',
+          content: 'I wrote the acceptance cases. Approve them and I will build it.',
+          minutesAgo: 104,
+        },
+      ],
+    },
+    {
+      key: 'cases-auto-approved',
+      agent: 'dev',
+      name: CASES_AUTO_APPROVED_SESSION_NAME,
+      messages: [
+        {
+          role: 'user',
+          content: 'Open the project I used last when I come back.',
+          minutesAgo: 115,
+        },
+        {
+          role: 'assistant',
+          content: 'The acceptance cases are approved. I am building it now.',
+          minutesAgo: 114,
         },
       ],
     },

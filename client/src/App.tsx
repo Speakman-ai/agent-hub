@@ -206,6 +206,8 @@ import FinalizeChecksLiveBlock from './components/finalize/FinalizeChecksLiveBlo
 import FinalizeQaLiveBlock from './components/finalize/FinalizeQaLiveBlock';
 import FinalizeStepLogModal from './components/finalize/FinalizeStepLogModal';
 import ResolveSessionPrBanner from './components/ResolveSessionPrBanner';
+import AcceptanceCasesCard from './components/AcceptanceCasesCard';
+import CaseApprovalToggle from './components/CaseApprovalToggle';
 import SessionApprovalBanner from './components/SessionApprovalBanner';
 import ChromeConnectCard, { CHROME_CONNECT_WS_EVENT } from './components/ChromeConnectCard';
 import SessionPollerBanner from './components/SessionPollerBanner';
@@ -8674,6 +8676,10 @@ function HubApp({
         onError={(msg: any) => showToast(msg, 'error', 8000)}
       />
     ) : null;
+  const ownsActiveSession = isSessionVisibleInOwnSidebar(
+    activeSession,
+    getAuthRecord()?.user?.id ?? null,
+  );
   // Branch, automation, planning and Finalize controls of the composer row.
   const renderComposerShipControls = (variant: 'toolbar' | 'menu') => (
     <>
@@ -8692,6 +8698,15 @@ function HubApp({
       {activeSessionId && activeChatProject?.id ? (
         <>
           {sessionAutomationAction}
+          {!chatProjectIsWorkflow && ownsActiveSession && (
+            <CaseApprovalToggle
+              variant={variant}
+              session={activeSession}
+              disabled={!connected}
+              onChange={handleSessionControlChange}
+              onError={(msg: string) => showToast(msg, 'error', 8000)}
+            />
+          )}
           <EpicPlanningToggle
             variant={variant}
             session={activeSession}
@@ -10689,6 +10704,15 @@ function HubApp({
                           state={agentChatReadiness}
                           onOpenSettings={(view) => setCurrentView(view)}
                         />
+                        {activeSessionId &&
+                          (activeSession?.acceptance_case_state ?? 'none') !== 'none' && (
+                            <AcceptanceCasesCard
+                              key={activeSessionId}
+                              variant="chat"
+                              source={{ sessionId: activeSessionId }}
+                              canEdit={ownsActiveSession}
+                            />
+                          )}
                         {activeSessionId && (
                           <SessionApprovalBanner
                             sessionId={activeSessionId}

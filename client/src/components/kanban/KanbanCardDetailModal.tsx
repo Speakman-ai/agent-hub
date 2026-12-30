@@ -15,6 +15,7 @@ import { cardOriginAppLink, cardOriginDeepLink, cardOriginLabel } from '@shared/
 import { hasUnresolvedBlockers } from '../../utils/blockers';
 import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { MarkdownContent } from '../MarkdownRenderer';
+import AcceptanceCasesCard from '../AcceptanceCasesCard';
 import ReplayPlayerModal from '../ReplayPlayerModal';
 import LinkedTodosPanel from './LinkedTodosPanel';
 import HubChatBacklinks from '../HubChatBacklinks';
@@ -230,6 +231,13 @@ export default function KanbanCardDetailModal({
                       </div>
                     )}
                   </div>
+                  {!isCreating && projectId && selectedCard.id ? (
+                    <AcceptanceCasesCard
+                      key={selectedCard.id}
+                      variant="card"
+                      source={{ projectId, cardId: selectedCard.id }}
+                    />
+                  ) : null}
                 </div>
                 {/* Sidebar: metadata */}
                 <aside className="flex flex-col gap-5 lg:border-l lg:border-white/[0.06] lg:pl-6">

@@ -1,23 +1,30 @@
 /**
- * Acceptance cases on To Do cards of the fixture: a draft that waits for
- * approval, a list a person approved, one the Hub approved by itself, and one a
- * person marked as not needed. Not through the routes: the seed may
+ * Acceptance cases of the fixture. On To Do cards: a draft that waits for
+ * approval, a list a person approved, one the Hub approved by itself, one that is
+ * stale because the card's description changed, and one a person marked as not
+ * needed. In sessions: a draft on the session's card, and the session's own list,
+ * approved by the Hub. Not through the routes: the seed may
  * hold only the global API key, and an agent's key cannot approve.
  */
 import {
   acceptanceCaseTargetForCard,
+  acceptanceCaseTargetForSession,
   approveAcceptanceCases,
   cardAcceptanceCaseState,
   editAcceptanceCases,
+  getAcceptanceCases,
   markAcceptanceCasesNotNeeded,
   type AcceptanceCaseInput,
 } from '../card-acceptance-cases.js';
-import { getDb } from '../db.js';
+import { getDb, getStmts } from '../db.js';
 import type { KanbanCardRow } from '../types.js';
+import { CASES_AUTO_APPROVED_SESSION_NAME } from './fixture.js';
 import { fixtureAgentId } from './seed.js';
 
 const LISTS: Array<{
   card: string;
+  /** Added to the card's description after the approval, which makes the list stale. */
+  addToDescription?: string;
   approvedBy?: 'user' | 'auto';
   cases: AcceptanceCaseInput[];
 }> = [
@@ -61,6 +68,44 @@ const LISTS: Array<{
       },
     ],
   },
+  {
+    card: 'Show who moved a card',
+    approvedBy: 'user',
+    addToDescription: ' It also shows when.',
+    cases: [
+      {
+        title: 'The card detail names who moved it',
+        steps: 'Drag a card to another column.\nOpen the card.',
+        expected: 'The detail reads "Moved by" followed by your name.',
+        featureId: 'kanban-board',
+      },
+    ],
+  },
+  {
+    card: 'Ask before deleting a column',
+    cases: [
+      {
+        title: 'A column with cards asks first',
+        steps: 'Open the board.\nDelete a column that has cards.',
+        expected: 'A dialog names the column and how many cards it has. Nothing is deleted yet.',
+        featureId: 'kanban-board',
+        covers: 'Deleting a column with cards asks for confirmation',
+      },
+      {
+        title: 'Cancel keeps the column',
+        steps: 'Delete a column that has cards.\nClick Cancel in the dialog.',
+        expected: 'The column and its cards are still there after a refresh.',
+        screenSize: 'tablet',
+      },
+    ],
+  },
+];
+const AUTO_APPROVED_CASES: AcceptanceCaseInput[] = [
+  {
+    title: 'The last project opens again',
+    steps: 'Open a project.\nClose the browser tab.\nOpen Agent Hub again.',
+    expected: 'The project you had open is shown.',
+  },
 ];
 const NOT_NEEDED = {
   card: 'Fix typos in the README',
@@ -93,11 +138,28 @@ export function seedFixtureAcceptanceCases(projectId: string): number {
       const approver = list.approvedBy === 'auto' ? ({ by: 'auto' } as const) : person;
       approveAcceptanceCases({}, target, { approver });
     }
+    if (list.addToDescription) {
+      getDb()
+        .prepare('UPDATE kanban_cards SET description = description || ? WHERE id = ?')
+        .run(list.addToDescription, target.cardId);
+    }
     added += 1;
   }
   const notNeeded = targetOf(NOT_NEEDED.card);
   if (notNeeded) {
     markAcceptanceCasesNotNeeded({}, notNeeded, { decider: person, reason: NOT_NEEDED.reason });
+    added += 1;
+  }
+  const session = getDb()
+    .prepare('SELECT id FROM sessions WHERE agent_id = ? AND name = ?')
+    .pluck()
+    .get(fixtureAgentId(projectId, 'dev'), CASES_AUTO_APPROVED_SESSION_NAME) as string | undefined;
+  if (!session) throw new Error('Preview fixture: no session for the auto-approved cases');
+  const own = acceptanceCaseTargetForSession(session, projectId);
+  if (getAcceptanceCases(own).state === 'none') {
+    getStmts().updateSessionAcceptanceCaseApproval.run('auto', session);
+    editAcceptanceCases({}, own, { cases: AUTO_APPROVED_CASES, userId: owner ?? null });
+    approveAcceptanceCases({}, own, { approver: { by: 'auto' } });
     added += 1;
   }
   return added;

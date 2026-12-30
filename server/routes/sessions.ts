@@ -235,6 +235,7 @@ import { isTurnTailPending } from '../session-turn-tail.js';
 import type { SessionRetargetOutcomeSchema } from './sessions.openapi.js';
 import { getUserProjectDefaultFinalizeAutomation } from '../user-project-settings.js';
 import { takeLevelApproval } from '../session-level-approval.js';
+import { isAgentCaller } from './approvals.js';
 import {
   enrichSessionForClient,
   engineSupportsCheckpointRewind,
@@ -2308,6 +2309,13 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     if (!existing) return res.status(404).json({ error: 'Session not found' });
     const sessionProject = findAgent(existing.agent_id)?.project ?? null;
 
+    if (parsed.acceptance_case_approval !== undefined && isAgentCaller(req)) {
+      return res.status(403).json({
+        error: 'Only a person can choose who approves acceptance cases.',
+        code: 'person_only',
+      });
+    }
+
     // Validate the design-mode precondition BEFORE any write so the whole patch
     // is atomic. The session-mode picker can change several axes at once (e.g.
     // entering Design from `merge` resets ask_mode + finalize_automation and
@@ -2410,6 +2418,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       if (parsed.max_turns !== undefined) {
         stmts.updateSessionMaxTurns.run(parsed.max_turns, sessionId);
+      }
+      if (parsed.acceptance_case_approval !== undefined) {
+        stmts.updateSessionAcceptanceCaseApproval.run(parsed.acceptance_case_approval, sessionId);
       }
       if (parsed.finalize_automation !== undefined) {
         // Persist the chosen level only. Changing the dropdown must NOT start a

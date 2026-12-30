@@ -384,29 +384,41 @@ features:
 
   - id: acceptance-cases
     name: Acceptance cases
-    aliases: [cases before the build, approve cases, case list, no cases needed]
+    aliases: [cases before the build, approve cases, case list, no cases needed, approve myself, auto approve]
     description: >-
-      What a change must do, agreed before it is built, per card or per session without a card. API only: no screen
-      shows it yet. A list is none, drafting, draft, approved, stale or not_needed, and a person or the Hub approves it.
+      What a change must do, agreed before it is built, per card or per session without a card. A list is none,
+      drafting, draft, approved, stale or not_needed, and a person or the Hub approves it. It is shown in the card
+      detail, pinned above the composer of its session, and as a badge on board cards. The session toolbar has a
+      toggle for who approves.
     route: /projects/agent-hub/board
     steps:
-      - 'Read the board with GET /api/projects/agent-hub/board/cards; every card has "acceptance_case_state" and "acceptance_case_decided_by"'
-      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has four lists: "Show why a forward card was refused" is a draft, "Wiki search ignores the category filter" is approved by a person, "Show the number of cards in a column header" by the Hub, and "Fix typos in the README" is not needed. Take the card id from the board'
-      - GET /api/projects/agent-hub/board/cards/<cardId>/acceptance-cases reads the list, PUT replaces its cases
-      - 'Signed in as a person, POST to the same path plus /approve or /not-needed'
-      - The same calls under /api/sessions/<sessionId>/acceptance-cases use the list of the session's card, or the session's own when it has no card
+      - 'On the board, open the card "Show why a forward card was refused" and scroll to "Acceptance cases" under the description'
+      - Edit a case with its pencil button and save it, add one, move one up or down, remove one
+      - Click "Approve"; on another card click "Mark as not needed" and give a reason
+      - Change the description of the approved card, save, and open the card again
+      - 'Open the session "Warn before deleting a column": its cases are pinned above the message box; click the heading to fold them'
+      - 'Next to the automation level (Build, Auto Merge, ...) click "Cases: Approve myself" to switch to "Cases: Auto approve", and back'
+      - 'API: GET, PUT, POST /approve and POST /not-needed under /api/projects/agent-hub/board/cards/<cardId>/acceptance-cases or /api/sessions/<sessionId>/acceptance-cases'
     proof:
-      - 'Approving the draft answers with state "approved" and a decision that has by "user", the user and the time; one the Hub approved has by "auto"'
-      - 'Changing a case of the approved list, or the description of its card on the board, makes the state "stale" and the decision null'
+      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has lists on these cards: "Show why a forward card was refused" is a draft, "Wiki search ignores the category filter" is approved by a person, "Show the number of cards in a column header" by the Hub, "Show who moved a card" is stale because its description changed, and "Fix typos in the README" is not needed'
+      - 'It also has two sessions with cases: "Warn before deleting a column" (a draft, shared with its card "Ask before deleting a column") and "Remember the last opened project" (its own list, reads "Auto-approved", and the toggle shows "Auto approve" and is disabled)'
+      - 'Board cards show "Cases: draft", "Cases: approved" or "Cases: stale", and nothing for the other states'
+      - 'Approving shows "Approved by <you>" with the time, without a reload, on the card, in the session and in the badge'
+      - 'Changing a case of an approved list, or the description of its card, makes it "Needs a new approval" with the reason'
       - Changing only the card's title, labels, priority or column keeps the list approved
-      - 'POST /not-needed answers with state "not_needed", who decided it and the reason'
-      - 'An agent (global API key or session header) can read and edit, but gets 403 "person_only" from /approve and /not-needed'
+      - 'Saving after someone else changed the list saves nothing, shows the latest list and keeps the typed text'
+      - 'The toggle keeps its value after a reload; it is disabled once the cases are approved and missing in sessions that write no code (Consult, Epic, Design, ...)'
+      - Someone who opens another user's session sees the cases without any buttons
+      - 'An agent (global API key or session header) can read and edit, but gets 403 "person_only" from /approve, /not-needed and from setting `acceptance_case_approval`'
       - An `expectedRevision` older than the list answers 409 "revision_conflict"
     paths:
+      - client/src/components/AcceptanceCase*.tsx
+      - client/src/components/CaseApprovalToggle*.tsx
+      - client/src/hooks/useAcceptanceCases.ts
       - server/card-acceptance-cases.ts
       - server/routes/card-acceptance-cases*.ts
       - server/preview-fixture/acceptance-cases.ts
-      - shared/utils/acceptanceCases.ts
+      - shared/utils/acceptanceCase*.ts
 
   - id: card-deep-link
     name: Card deep link

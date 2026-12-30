@@ -1130,6 +1130,15 @@ export function agentFinalizeReadRoute(
 }
 
 const ACCEPTANCE_DECISION_RE = /\/acceptance-cases\/(?:approve|not-needed)\/?$/i;
+const SESSION_PATCH_RE = /^\/api\/sessions\/[^/]+\/?$/i;
+
+/** Whether the request chooses who approves a session's acceptance cases. */
+function setsAcceptanceCaseApproval(req: Request, pathname: string): boolean {
+  if (req.method !== 'PATCH' || !SESSION_PATCH_RE.test(pathname)) return false;
+  const body = req.body as Record<string, unknown> | null | undefined;
+  return body?.acceptance_case_approval !== undefined;
+}
+
 const CARD_CREATE_RE = /^board\/cards$/;
 const EPIC_CREATE_RE = /^board\/epics$/;
 
@@ -2367,6 +2376,12 @@ export function createHubGatewayMiddleware(
     if (ACCEPTANCE_DECISION_RE.test(pathname) && isAgentCaller(req)) {
       return res.status(403).json({
         error: 'Only a person can approve acceptance cases or decide that none are needed.',
+        code: 'person_only',
+      });
+    }
+    if (setsAcceptanceCaseApproval(req, pathname) && isAgentCaller(req)) {
+      return res.status(403).json({
+        error: 'Only a person can choose who approves acceptance cases.',
         code: 'person_only',
       });
     }

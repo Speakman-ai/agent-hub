@@ -35,6 +35,7 @@
  */
 
 import {
+  ACCEPTANCE_CASE_APPROVALS,
   ACCEPTANCE_CASE_DECIDERS,
   ACCEPTANCE_CASE_STATES,
 } from '../../shared/utils/acceptanceCases.js';
@@ -170,6 +171,10 @@ export const SessionComponent = registerComponent(
           description:
             'Always-on lifecycle state of the session — exactly one value, surfaced as a single status icon in the clients. Resolved server-side at read time from active-task / Finalize-run / Done-column signals (see `server/session-state.ts`) and present on enriched session payloads (list, detail, `session_created`). The server also backfills the persisted `sessions.state` cache and emits a dedicated `session_state` WebSocket push at production signal boundaries (chat turn start/end, linked-card auto-close, kanban move to Done). Clients keep Finalize phases live from `finalize_run_phase_changed` and use `session_state` for persisted seed / terminal updates such as `merged`.',
         }),
+      acceptance_case_approval: z.enum(ACCEPTANCE_CASE_APPROVALS).optional().openapi({
+        description:
+          "Who approves this session's acceptance cases: its owner (`person`, the default) or the Hub by itself (`auto`). Set with `PATCH /api/sessions/{sessionId}`.",
+      }),
       acceptance_case_state: z.enum(ACCEPTANCE_CASE_STATES).optional().openapi({
         description:
           "State of the acceptance cases of the session's card, or of its own when it has no card. `none` when there is no list; see `AcceptanceCaseList`.",
@@ -384,6 +389,10 @@ export const PatchSessionRequestSchema = z.object({
   name: z.string().optional(),
   max_turns: z.number().int().min(0).optional(),
   finalize_automation: z.enum(['manual', 'review', 'push', 'merge']).optional(),
+  acceptance_case_approval: z.enum(ACCEPTANCE_CASE_APPROVALS).optional().openapi({
+    description:
+      "Who approves the session's acceptance cases. An agent credential is refused with 403 `person_only`, because `auto` lets the session build without a person's approval.",
+  }),
   // Session-control axes folded into one atomic PATCH so the session-mode
   // picker (Design/Ask/Build/…) can change several axes in a single
   // transaction. Persisting `session_mode` + `ask_mode` + `finalize_automation`
@@ -1200,7 +1209,7 @@ registerPath({
   tags: ['Sessions'],
   summary: 'Update session fields',
   description:
-    "Updates the session's name, pin, `max_turns`, mode, ask mode and `finalize_automation`. Setting `push` or `merge` from an agent credential (a session's spawn key, the Server Agent's, or the global API key) needs the session owner's approval for `set_level_push` / `set_level_merge` on this session, recorded through the approval ReAct action; without it the whole patch is refused with 403 `approval_required`. A person's login is not gated.",
+    "Updates the session's name, pin, `max_turns`, mode, ask mode `finalize_automation` and `acceptance_case_approval`. Setting `push` or `merge` from an agent credential (a session's spawn key, the Server Agent's, or the global API key) needs the session owner's approval for `set_level_push` / `set_level_merge` on this session, recorded through the approval ReAct action; without it the whole patch is refused with 403 `approval_required`. A person's login is not gated. Only a person may set `acceptance_case_approval`; an agent credential gets 403 `person_only`.",
   request: {
     params: sessionIdParams,
     body: { content: jsonContent(PatchSessionRequestSchema) },

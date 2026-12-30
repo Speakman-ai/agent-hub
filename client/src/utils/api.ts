@@ -80,6 +80,12 @@ import type {
 import type { QuotaHeadroomResponse } from '@shared/utils/quotaHeadroom';
 import type { SessionContextUsage } from '@shared/utils/contextUsage';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
+import {
+  acceptanceCasesPath,
+  type AcceptanceCaseEdit,
+  type AcceptanceCaseSource,
+  type ReviewedCaseList,
+} from '@shared/utils/acceptanceCaseReview';
 import type {
   PersonalRule,
   PersonalRulesResponse,
@@ -3677,6 +3683,38 @@ export const api = {
     fetchJSON(`/sessions/${sessionId}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
+    }),
+  getAcceptanceCases: (source: AcceptanceCaseSource) =>
+    fetchJSON<ReviewedCaseList>(acceptanceCasesPath(source)),
+  putAcceptanceCases: (
+    source: AcceptanceCaseSource,
+    body: { cases: AcceptanceCaseEdit[]; expectedRevision: number },
+  ) =>
+    fetchJSON<ReviewedCaseList>(acceptanceCasesPath(source), {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  approveAcceptanceCases: (source: AcceptanceCaseSource, body: { expectedRevision: number }) =>
+    fetchJSON<ReviewedCaseList>(`${acceptanceCasesPath(source)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  markAcceptanceCasesNotNeeded: (
+    source: AcceptanceCaseSource,
+    body: { reason?: string; expectedRevision: number },
+  ) =>
+    fetchJSON<ReviewedCaseList>(`${acceptanceCasesPath(source)}/not-needed`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** 404 on a Hub that cannot draft cases. */
+  draftAcceptanceCases: (
+    source: AcceptanceCaseSource,
+    body: { replaceApproved?: boolean; expectedRevision: number },
+  ) =>
+    fetchJSON<ReviewedCaseList>(`${acceptanceCasesPath(source)}/draft`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   setSessionEngine: (sessionId: any, engine: any) =>
     fetchJSON(`/sessions/${sessionId}/engine`, {

@@ -2896,6 +2896,14 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.exec("ALTER TABLE sessions ADD COLUMN finalize_automation TEXT NOT NULL DEFAULT 'manual'");
   }
 
+  try {
+    db.prepare('SELECT acceptance_case_approval FROM sessions LIMIT 1').get();
+  } catch {
+    db.exec(
+      "ALTER TABLE sessions ADD COLUMN acceptance_case_approval TEXT NOT NULL DEFAULT 'person'",
+    );
+  }
+
   // Error text of the most recent turn that ended in an upstream engine/API
   // error (e.g. "API Error: The socket connection was closed unexpectedly").
   // Cleared at every turn spawn. While set, Finalize automation refuses to
@@ -6584,6 +6592,9 @@ function initDb(dataDir: string): void {
     ),
     updateSessionFinalizeAutomation: db.prepare(
       "UPDATE sessions SET finalize_automation = ?, updated_at = datetime('now') WHERE id = ?",
+    ),
+    updateSessionAcceptanceCaseApproval: db.prepare(
+      "UPDATE sessions SET acceptance_case_approval = ?, updated_at = datetime('now') WHERE id = ?",
     ),
     setSessionFinalizeAutomationSetBy: db.prepare(
       'UPDATE sessions SET finalize_automation_set_by = ? WHERE id = ?',

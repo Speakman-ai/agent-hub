@@ -77,6 +77,8 @@ import { runCoalescedReconcile } from '../utils/coalescedReconcile';
 import { MarkdownContent } from './MarkdownRenderer';
 import FinalizeCardBadge from './finalize/CardBadge';
 import CardContextMenu from './CardContextMenu';
+import { acceptanceCaseBadge } from '@shared/utils/acceptanceCaseReview';
+import AcceptanceCaseBadge from './AcceptanceCaseBadge';
 import KanbanCardDetailModal from './kanban/KanbanCardDetailModal';
 import KanbanColumnDialog from './kanban/KanbanColumnDialog';
 import { useKanbanCardDetail } from '../hooks/useKanbanCardDetail';
@@ -405,7 +407,12 @@ const KanbanCard = memo(function KanbanCard({
         </span>
 
         {/* Footer: epic + labels (left) · created date + agent avatar (right). */}
-        {(cardEpic || card.assignee || leadUser || card.created_at || cardLabels.length > 0) && (
+        {(cardEpic ||
+          card.assignee ||
+          leadUser ||
+          card.created_at ||
+          cardLabels.length > 0 ||
+          acceptanceCaseBadge(card.acceptance_case_state)) && (
           <div className="flex items-center justify-between gap-2 mt-2.5">
             <div className="flex items-center gap-1 flex-wrap min-w-0">
               {cardEpic && (
@@ -432,6 +439,7 @@ const KanbanCard = memo(function KanbanCard({
                   {label.trim()}
                 </span>
               ))}
+              <AcceptanceCaseBadge state={card.acceptance_case_state} />
               {leadUser ? (
                 <span
                   className="text-[10px] font-medium bg-sky-500/10 text-sky-300 px-1.5 py-0.5 rounded-md"

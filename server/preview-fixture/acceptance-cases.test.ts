@@ -3,7 +3,7 @@ import { beforeAll, expect, it } from 'vitest';
 import { TRANSFER_CONTENT_TYPE } from '../project-transfer.js';
 import { getRequest } from '../test/helpers.js';
 import { seedFixtureAcceptanceCases } from './acceptance-cases.js';
-import { seedPreviewFixture, type HubRequest } from './seed.js';
+import { fixtureAgentId, seedPreviewFixture, type HubRequest } from './seed.js';
 
 let agent: supertest.Agent;
 const request: HubRequest = async (method, url, body) => {
@@ -18,10 +18,10 @@ beforeAll(async () => {
   agent = await getRequest();
 }, 60_000);
 
-it('leaves a card with each kind of list, once', async () => {
+it('leaves a list of each kind, on cards and in sessions, once', async () => {
   const projectId = `preview-cases-${Date.now()}`;
   await seedPreviewFixture({ request, cwd: '/tmp', projectId });
-  expect(seedFixtureAcceptanceCases(projectId)).toBe(4);
+  expect(seedFixtureAcceptanceCases(projectId)).toBe(7);
   expect(seedFixtureAcceptanceCases(projectId)).toBe(0);
   const res = await agent.get(`/api/projects/${projectId}/board/cards`).expect(200);
   const states = (res.body as Array<Record<string, unknown>>)
@@ -31,6 +31,15 @@ it('leaves a card with each kind of list, once', async () => {
     'approved auto',
     'approved user',
     'draft null',
+    'draft null',
     'not_needed user',
+    'stale null',
   ]);
+  const sessions = await agent
+    .get(`/api/agents/${fixtureAgentId(projectId, 'dev')}/sessions`)
+    .expect(200);
+  const inSessions = (sessions.body as Array<Record<string, unknown>>)
+    .filter((s) => s.acceptance_case_state !== 'none')
+    .map((s) => `${s.acceptance_case_approval} ${s.acceptance_case_state} ${s.card_id !== null}`);
+  expect(inSessions.sort()).toEqual(['auto approved false', 'person draft true']);
 });

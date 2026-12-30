@@ -7320,6 +7320,12 @@ components:
             - merged
             - epic_complete
           description: Always-on lifecycle state of the session — exactly one value, surfaced as a single status icon in the clients. Resolved server-side at read time from active-task / Finalize-run / Done-column signals (see `server/session-state.ts`) and present on enriched session payloads (list, detail, `session_created`). The server also backfills the persisted `sessions.state` cache and emits a dedicated `session_state` WebSocket push at production signal boundaries (chat turn start/end, linked-card auto-close, kanban move to Done). Clients keep Finalize phases live from `finalize_run_phase_changed` and use `session_state` for persisted seed / terminal updates such as `merged`.
+        acceptance_case_approval:
+          type: string
+          enum:
+            - person
+            - auto
+          description: "Who approves this session's acceptance cases: its owner (`person`, the default) or the Hub by itself (`auto`). Set with `PATCH /api/sessions/{sessionId}`."
         acceptance_case_state:
           type: string
           enum:
@@ -39464,7 +39470,7 @@ paths:
       tags:
         - Sessions
       summary: Update session fields
-      description: Updates the session's name, pin, `max_turns`, mode, ask mode and `finalize_automation`. Setting `push` or `merge` from an agent credential (a session's spawn key, the Server Agent's, or the global API key) needs the session owner's approval for `set_level_push` / `set_level_merge` on this session, recorded through the approval ReAct action; without it the whole patch is refused with 403 `approval_required`. A person's login is not gated.
+      description: Updates the session's name, pin, `max_turns`, mode, ask mode `finalize_automation` and `acceptance_case_approval`. Setting `push` or `merge` from an agent credential (a session's spawn key, the Server Agent's, or the global API key) needs the session owner's approval for `set_level_push` / `set_level_merge` on this session, recorded through the approval ReAct action; without it the whole patch is refused with 403 `approval_required`. A person's login is not gated. Only a person may set `acceptance_case_approval`; an agent credential gets 403 `person_only`.
       parameters:
         - schema:
             type: string
@@ -39491,6 +39497,12 @@ paths:
                     - review
                     - push
                     - merge
+                acceptance_case_approval:
+                  type: string
+                  enum:
+                    - person
+                    - auto
+                  description: Who approves the session's acceptance cases. An agent credential is refused with 403 `person_only`, because `auto` lets the session build without a person's approval.
                 session_mode:
                   type: string
                   enum:

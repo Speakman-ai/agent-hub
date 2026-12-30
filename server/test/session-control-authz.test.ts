@@ -168,3 +168,32 @@ describe('level change and Finalize start keep their owner gate', () => {
     expect(res.body.finalize_automation).toBe('review');
   });
 });
+
+describe('PATCH /api/sessions/:id acceptance_case_approval', () => {
+  const patch = (value: string) =>
+    request.patch(`/api/sessions/${sessionId}`).send({ acceptance_case_approval: value });
+  const read = async () =>
+    (await bearer(owner.token)(request.get(`/api/sessions/${sessionId}`)).expect(200)).body
+      .acceptance_case_approval;
+
+  it('is person until its owner changes it, and both values can be set', async () => {
+    expect(await read()).toBe('person');
+    const res = await bearer(owner.token)(patch('auto')).expect(200);
+    expect(res.body.acceptance_case_approval).toBe('auto');
+    expect(await read()).toBe('auto');
+    await bearer(owner.token)(patch('person')).expect(200);
+    expect(await read()).toBe('person');
+  });
+
+  it('refuses other users, agents and unknown values', async () => {
+    await bearer(other.token)(patch('auto')).expect(404);
+    const agent = await apiKey(owner.spawnKey)(patch('auto')).expect(403);
+    expect(agent.body.code).toBe('person_only');
+    const named = await bearer(owner.token)(patch('auto'))
+      .set('X-Agent-Hub-Session-Id', sessionId)
+      .expect(403);
+    expect(named.body.code).toBe('person_only');
+    await bearer(owner.token)(patch('hub')).expect(400);
+    expect(await read()).toBe('person');
+  });
+});
