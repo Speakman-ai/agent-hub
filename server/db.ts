@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import config from './config.js';
-import { normalizeKanbanTitle } from './kanban-title.js';
+import { registerKanbanTitleNorm } from './kanban-title.js';
 import { ensureProjectTransferTables } from './project-transfer-schema.js';
 import { assertSafeTestDataDir, seedTestDbFromTemplate } from './db-safety.js';
 import {
@@ -178,9 +178,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // any DDL, so the expression index below and the dedup query fold titles with
   // the exact same JS (Unicode-aware) semantics. Must be registered on the
   // connection before the index that references it is created or consulted.
-  db.function('kanban_title_norm', { deterministic: true }, (value: unknown) =>
-    normalizeKanbanTitle(value),
-  );
+  registerKanbanTitleNorm(db);
 
   // Record every DDL string this function executes so the additive schema
   // reconciler (run just before statement preparation, below) can diff the

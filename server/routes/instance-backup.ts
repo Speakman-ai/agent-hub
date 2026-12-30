@@ -19,6 +19,7 @@ import Database from 'better-sqlite3';
 import { requireRole } from '../roles.js';
 import type { RouteDeps } from '../types.js';
 import { getDb } from '../db.js';
+import { registerKanbanTitleNorm } from '../kanban-title.js';
 
 interface BackupItemDef {
   id: string;
@@ -326,6 +327,7 @@ export default function createInstanceBackupRoutes(deps: RouteDeps): Router {
           // Strip heavy tables from the copy, then VACUUM.
           const copy = new Database(tmp);
           try {
+            registerKanbanTitleNorm(copy);
             copy.exec('BEGIN');
             for (const t of SLIM_EXCLUDED_TABLES) {
               try {

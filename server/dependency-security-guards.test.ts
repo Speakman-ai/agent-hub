@@ -826,15 +826,35 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // GHSA-c859-jr93-m5j4 (escape() output not matching the literal, 11.0.8).
     // glob 14 declares `^11.0.5`; the mobile `minimatch@>=10.0.0` override
     // lifts @expo/fingerprint's `^10` copy, which only calls `match()` without
-    // `partial`, where 10 and 11 agree. Root stays contained below because
-    // app-builder-lib packages files through `partial` matching, where 11 does
-    // change results.
+    // `partial`, where 10 and 11 agree. The root `minimatch@>=9.0.0` override
+    // does the same for app-builder-lib, @electron/universal and
+    // typescript-estree; the older root majors stay contained below.
+    // GHSA-p9q2-3w37-w9wr (superlinear pattern compile in mergeRows) then raised
+    // the floor to 11.0.25, inside every declared 11.x range.
     {
       pkg: 'minimatch',
-      min: '11.0.8',
-      advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
+      min: '11.0.25',
+      advisory: ['GHSA-p9q2-3w37-w9wr', 'GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
       line: '11.x',
-      only: ['server', 'mobile'],
+      only: ['root', 'server', 'mobile'],
+    },
+
+    // GHSA-xmcr-vgrj-vxj8: polynomial ReDoS in Naver and Archos detection, with
+    // a backport on each line. expo-device resolves 0.7.x and fbjs (through
+    // react-native-web) 1.x, both in range.
+    {
+      pkg: 'ua-parser-js',
+      min: '0.7.42',
+      advisory: 'GHSA-xmcr-vgrj-vxj8',
+      line: '0.7.x',
+      only: ['mobile'],
+    },
+    {
+      pkg: 'ua-parser-js',
+      min: '1.0.42',
+      advisory: 'GHSA-xmcr-vgrj-vxj8',
+      line: '1.x',
+      only: ['mobile'],
     },
 
     // GHSA-rj75-hqrm-r3gf: quadratic flat-selector parsing. Originally patched
@@ -1809,9 +1829,9 @@ describe('unpatched advisories (containment guards)', () => {
       dependents: ['glob', 'readdir-glob'],
       why: 'readdir-glob declares minimatch ^5 and the fix is only on 11; no request data is ever used as a pattern',
     },
-    // Patched but incompatible. Twenty-two node-tar advisories (PAX header
+    // Patched but incompatible. Thirty-three node-tar advisories (PAX header
     // parsing, symlink containment escapes, extraction deadlocks and DoS) are
-    // fixed only in tar 8, which drops callbacks, Node streams and `sync`.
+    // fixed only in tar 8 (the last of them in 8.2.1), which drops callbacks, Node streams and `sync`.
     // app-builder-lib (`^7.5.7`) only uses the promise API with `file`, which
     // still works on 8. The blocker is node-gyp 12 (`^7.5.4`), which pipes the
     // Node headers download into `tar.extract()`; on 8 that throws "extract
@@ -1819,10 +1839,11 @@ describe('unpatched advisories (containment guards)', () => {
     // but needs Node ^22.22.2: our engines floor and .nvmrc are lower, and its
     // undici 8 crashes on load under the Node 20 that the desktop installer and
     // release workflows use. Once those move to Node 22.22.2+, overriding tar
-    // to ^8.0.2 and node-gyp to ^13.2.0 together clears this entry.
+    // to ^8.2.1 and node-gyp to ^13.2.0 together clears this entry.
     // Until then, both only extract archives they download themselves (Node
     // headers, Electron and builder binaries); no user-supplied tarball reaches
-    // either.
+    // either. GHSA-q375-c72j-q2hj is about creating archives, which
+    // app-builder-lib only does from our own packaged app directory.
     {
       workspace: 'root',
       pkg: 'tar',
@@ -1849,8 +1870,19 @@ describe('unpatched advisories (containment guards)', () => {
         'GHSA-9hmx-4f52-v64x',
         'GHSA-5qxq-cgm8-6j7r',
         'GHSA-343g-5v7x-x325',
+        'GHSA-p4w4-63wp-74wq',
+        'GHSA-8282-h5g3-523j',
+        'GHSA-844h-fxvq-x544',
+        'GHSA-5vw7-xqq4-x9hg',
+        'GHSA-fv35-hr65-fh5c',
+        'GHSA-qm2x-gh7j-rqqf',
+        'GHSA-5mp5-f8vr-fwgg',
+        'GHSA-9pfw-68pj-348w',
+        'GHSA-q375-c72j-q2hj',
+        'GHSA-hjrx-998g-jwmr',
+        'GHSA-2h56-6pjq-xv8m',
       ],
-      vulnerableRange: '< 8.0.2',
+      vulnerableRange: '< 8.2.1',
       dependents: ['app-builder-lib', 'node-gyp'],
       flags: { dev: true },
       why: 'the fixes are only on tar 8, which breaks the node-gyp 12 header download, and node-gyp 13 needs Node ^22.22.2, above our supported floor and the Node 20 release workflows; dev-only extraction of archives those tools download themselves',

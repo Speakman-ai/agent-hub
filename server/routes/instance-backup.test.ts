@@ -5,12 +5,15 @@
  * so we can exercise the requireRole gate, then assert the manifest shape
  * and that POST /bundle returns a streamed zip with the expected paths.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import Database from 'better-sqlite3';
+import JSZip from 'jszip';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import supertest from 'supertest';
 import path from 'path';
 import os from 'os';
-import { writeFileSync, mkdirSync } from 'fs';
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { registerKanbanTitleNorm } from '../kanban-title.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import type { RouteDeps } from '../types.js';
 
@@ -147,6 +150,64 @@ describe('POST /api/instance-backup/bundle', () => {
     const text = body.toString('latin1');
     expect(text).toContain('json/kanban.json');
     expect(text).toContain('BACKUP-MANIFEST.json');
+  });
+});
+
+describe('POST /api/instance-backup/bundle slim database', () => {
+  const cardId = 'slim-backup-card';
+
+  beforeAll(() => {
+    const db = getDb();
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.prepare(
+        'INSERT INTO kanban_cards (id, board_id, column_id, title) VALUES (?, ?, ?, ?)',
+      ).run(cardId, 'slim-board', 'slim-column', 'Éclair Backup');
+      db.prepare(
+        'INSERT INTO session_events (parent_kind, parent_id, seq, event_type, payload) VALUES (?, ?, ?, ?, ?)',
+      ).run('message', 'slim-message', 1, 'text', '{}');
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  });
+
+  afterAll(() => {
+    getDb().prepare('DELETE FROM kanban_cards WHERE id = ?').run(cardId);
+    getDb().prepare("DELETE FROM session_events WHERE parent_id = 'slim-message'").run();
+  });
+
+  it('bundles an intact copy that keeps cards and drops the raw event stream', async () => {
+    const res = await supertest(buildApp('Owner'))
+      .post('/api/instance-backup/bundle')
+      .send({ items: ['db.slim', 'config'] })
+      .buffer(true)
+      .parse((response, cb) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (c: Buffer) => chunks.push(c));
+        response.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(res.status, (res.body as Buffer).toString('utf8').slice(0, 300)).toBe(200);
+
+    const zip = await JSZip.loadAsync(res.body as Buffer);
+    const restoreDir = mkdtempSync(path.join(os.tmpdir(), 'slim-backup-'));
+    const restored = path.join(restoreDir, 'agent-hub.db');
+    writeFileSync(restored, await zip.file('db/agent-hub.db')!.async('nodebuffer'));
+    const copy = new Database(restored);
+    try {
+      registerKanbanTitleNorm(copy);
+      expect(copy.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(
+        copy
+          .prepare(
+            'SELECT id FROM kanban_cards WHERE board_id = ? AND kanban_title_norm(title) = ?',
+          )
+          .get('slim-board', 'éclair backup'),
+      ).toEqual({ id: cardId });
+      expect(copy.prepare('SELECT COUNT(*) AS n FROM session_events').get()).toEqual({ n: 0 });
+    } finally {
+      copy.close();
+      rmSync(restoreDir, { recursive: true, force: true });
+    }
   });
 });
 

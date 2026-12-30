@@ -1,3 +1,5 @@
+import type Database from 'better-sqlite3';
+
 /**
  * Case-insensitive normalization for kanban card title dedup.
  *
@@ -16,4 +18,15 @@ export function normalizeKanbanTitle(value: unknown): string {
   return String(value ?? '')
     .toLowerCase()
     .trim();
+}
+
+/**
+ * Register `kanban_title_norm` on a connection. An expression index on
+ * `kanban_cards` calls it, so any connection to an agent-hub.db file needs it
+ * before it runs VACUUM or writes cards; SQLite does not store it in the file.
+ */
+export function registerKanbanTitleNorm(db: Database.Database): void {
+  db.function('kanban_title_norm', { deterministic: true }, (value: unknown) =>
+    normalizeKanbanTitle(value),
+  );
 }
