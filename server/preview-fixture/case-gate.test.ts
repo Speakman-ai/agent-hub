@@ -12,6 +12,7 @@ import {
   CASE_GATE_AUTO_TESTED_SESSION,
   CASE_GATE_FAILED_SESSION,
   CASE_GATE_FIX_ROUND_SESSION,
+  CASE_GATE_KEPT_PASS_SESSION,
   CASE_GATE_TESTED_SESSION,
   CASE_GATE_WAITING_SESSION,
   seedFixtureCaseGate,
@@ -41,7 +42,12 @@ it('leaves a project whose sessions wait for their acceptance cases, once', asyn
   const sessions = (await agent.get(`/api/agents/${projectId}-dev/sessions`).expect(200))
     .body as Array<{ id: string; name: string; needs_input: string; state: string }>;
   const held = sessions.filter(
-    (s) => ![CASE_GATE_TESTED_SESSION, CASE_GATE_FIX_ROUND_SESSION].includes(s.name),
+    (s) =>
+      ![
+        CASE_GATE_TESTED_SESSION,
+        CASE_GATE_FIX_ROUND_SESSION,
+        CASE_GATE_KEPT_PASS_SESSION,
+      ].includes(s.name),
   );
   expect(held.map((s) => `${s.name}: ${s.needs_input} ${s.state}`).sort()).toEqual([
     `${CASE_GATE_FAILED_SESSION}: acceptance_cases needs_input`,
@@ -59,6 +65,7 @@ it('leaves a project whose sessions wait for their acceptance cases, once', asyn
   for (const [id, name, result, approvedBy, origins] of [
     [projectId, CASE_GATE_TESTED_SESSION, 'passed', 'user', ['approved', 'approved', 'diff']],
     [projectId, CASE_GATE_FIX_ROUND_SESSION, 'failed', 'user', ['approved', 'diff']],
+    [projectId, CASE_GATE_KEPT_PASS_SESSION, 'passed', 'user', ['approved', 'diff']],
     [`${projectId}-desk`, CASE_GATE_AUTO_TESTED_SESSION, 'passed', 'auto', ['approved', 'diff']],
   ] as const) {
     const page = (await agent.get(`/api/projects/${id}/qa/history`).expect(200)).body;
@@ -70,6 +77,12 @@ it('leaves a project whose sessions wait for their acceptance cases, once', asyn
     expect(plan).toMatchObject({ source: 'card_plan', approvedBy });
     expect(cases.map((c: { origin: string }) => c.origin)).toEqual(origins);
   }
+
+  const { entries } = (await agent.get(`/api/projects/${projectId}/qa/history`).expect(200)).body;
+  const kept = entries.filter((e: { name: string }) => e.name === CASE_GATE_KEPT_PASS_SESSION);
+  expect(kept).toHaveLength(2);
+  const newest = (await agent.get(`/api/projects/${projectId}/qa/history/${kept[0].id}`)).body;
+  expect(newest.rounds[0].progress.outcome).toMatchObject({ reasonCode: 'kept_after_rebase' });
 
   const fixed = sessions.find((s) => s.name === CASE_GATE_FIX_ROUND_SESSION)!;
   const messages = getStmts().getMessages.all(fixed.id) as MessageRow[];

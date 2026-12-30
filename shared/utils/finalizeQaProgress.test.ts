@@ -187,6 +187,23 @@ describe('a running round', () => {
       );
     });
 
+    it('says who approved the cases of a kept pass, and nothing about starting the app', () => {
+      const outcome = {
+        ...{ status: 'passed', reasonCode: 'kept_after_rebase', reason: 'Kept.' },
+        ...{ mode: 'required', headSha: 'a', testedHeadSha: 'b', testedBaseSha: 'c' },
+        ...{ planId: 'p', qaRunId: 'q', environmentId: 'e', round: 1, recordedAt: 1 },
+      } as FinalizeQaProgress['outcome'];
+      const p = { active: false, outcome, plan: { ...plan, approvedBy: 'user' as const } };
+      expect(view({ ...p, cases }).stages).toEqual([
+        {
+          ...{ key: 'cases', tone: 'ok', detail: 'Approved by a person.' },
+          text: '1 case approved before the build, 1 added from the diff',
+        },
+      ]);
+      expect(view({ ...p, cases }).logEnvironmentId).toBeNull();
+      expect(view({ ...p, cases: [cases[1]!] }).stages).toEqual([]);
+    });
+
     it('marks nothing when all cases were written for the change', () => {
       expect(view({ cases: [cases[1]!] }).cases[0]!.origin).toBeNull();
     });

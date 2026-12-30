@@ -11,7 +11,8 @@
  * approved before the build and one added from the diff: by a person in Corner
  * Shop, automatically in Receipt Desk. They are on the QA page of the project.
  * Corner Shop has one more, where an approved case failed twice and went back to
- * the session as a fix round.
+ * the session as a fix round, and one that has two runs: the second, automatic one
+ * kept the pass of the first after a rebase.
  *
  * In a session preview the stand-in CLI answers a request for cases, so a new
  * session shows the whole way; see `fake-agent-cli.sh` for the words that make
@@ -49,6 +50,7 @@ import {
   insertFixtureEnvironment,
   insertFixturePlan,
   insertFixtureRun,
+  keepFixtureRound,
   MINUTE,
   sqlTime,
   type FixtureCase,
@@ -61,6 +63,7 @@ export const CASE_GATE_WAITING_SESSION = 'Show the opening hours';
 export const CASE_GATE_FAILED_SESSION = 'Print a receipt';
 export const CASE_GATE_TESTED_SESSION = 'Show the delivery fee';
 export const CASE_GATE_FIX_ROUND_SESSION = 'Choose a pickup time';
+export const CASE_GATE_KEPT_PASS_SESSION = 'Show the minimum order';
 export const CASE_GATE_AUTO_TESTED_SESSION = 'Show the total on the receipt';
 export const CASE_GATE_FREE_CARD = 'Add a contact page';
 
@@ -79,6 +82,8 @@ interface TestedSession {
   added: FixtureCase[];
   /** What QA saw where the first approved case failed. Without it every case passed. */
   failure?: string;
+  /** An automatic run after a rebase kept the pass. */
+  reused?: boolean;
 }
 
 interface GateProject {
@@ -161,6 +166,28 @@ const cornerShop = (id: string): GateProject => ({
         },
       ],
       failure: 'The order reads "Pickup" without a time, also after a reload.',
+    },
+    {
+      name: CASE_GATE_KEPT_PASS_SESSION,
+      request: 'Say in the basket how much is missing to the minimum order.',
+      approvedBy: 'user',
+      approved: [
+        {
+          title: 'The basket says what is missing to the minimum order',
+          steps: '1. Open /shop\n2. Add one item for 5 euros\n3. Open /shop/basket',
+          expected: 'The basket reads "5 euros to the minimum order of 10 euros".',
+          covers: 'Minimum order in the basket',
+        },
+      ],
+      added: [
+        {
+          title: 'An empty basket names no minimum order',
+          steps: '1. Open /shop/basket without items',
+          expected: 'The basket reads "Your basket is empty" and nothing else.',
+          covers: 'Changed empty basket in src/basket.ts',
+        },
+      ],
+      reused: true,
     },
   ],
 });
@@ -365,10 +392,29 @@ function seedTestedSession(projectId: string, sessionId: string, tested: TestedS
   };
   const qaRunIds = failing ? [test('full'), test('failed_only')] : [test('full')];
   const fix = { fixRound: 1, maxFixRounds: 3 };
-  finishFixtureRound(run, {
+  const outcome = finishFixtureRound(run, {
     ...{ plan, environmentId, qaRunIds, round: 1, fixRounds: 0, endedAt },
     ...{ followUp: failing ? { kind: 'fix', ...fix } : { kind: 'none' }, inTimeline: true },
   });
+  if (tested.reused) {
+    const rebased = insertFixtureRun({
+      ...{ projectId, sessionId, ownerId, headSha: '5eba'.repeat(10), automated: true },
+      branch: tested.name.toLowerCase().replaceAll(' ', '-'),
+      ...{ startedAt: endedAt + 10 * MINUTE, endedAt: endedAt + 15 * MINUTE },
+    });
+    keepFixtureRound(
+      rebased,
+      {
+        ...outcome,
+        reasonCode: 'kept_after_rebase',
+        reason: `Kept from ${run.headSha.slice(0, 12)}: the branch's own changes are the same, and the base moved only on other files.`,
+        headSha: rebased.headSha,
+        recordedAt: endedAt + 15 * MINUTE,
+      },
+      { kind: 'none' },
+      true,
+    );
+  }
   if (!failing) return;
   // The message the session gets, as `dispatchFixMessage` stores it.
   const report = loadFinalizeQaReport(

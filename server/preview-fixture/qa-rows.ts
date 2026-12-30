@@ -57,7 +57,13 @@ export const sqlTime = (at: number) => new Date(at).toISOString().replace('T', '
  * be picked up by automation.
  */
 export function insertFixtureRun(
-  opts: Omit<FixtureRun, 'id'> & { branch: string; startedAt: number; endedAt: number },
+  opts: Omit<FixtureRun, 'id'> & {
+    branch: string;
+    startedAt: number;
+    endedAt: number;
+    /** Started by the session's automation, not by a person. */
+    automated?: boolean;
+  },
 ): FixtureRun {
   const { db, stmts: s } = currentDbHandle();
   const { projectId, sessionId, ownerId, headSha } = opts;
@@ -71,7 +77,14 @@ export function insertFixtureRun(
     .get(sessionId) as { id: string } | undefined;
   s.insertFinalizeRun.run(
     ...([id, card?.id ?? '', sessionId, projectId, opts.branch, headSha, id] as const),
-    ...(['cancelled', 'qa', 'ui_button', null, ownerId ?? '', 'Agent Hub Dev'] as const),
+    ...([
+      'cancelled',
+      'qa',
+      opts.automated ? 'agent_block' : 'ui_button',
+      null,
+      ownerId ?? '',
+      'Agent Hub Dev',
+    ] as const),
     ...(['dev@agent-hub.invalid', null, opts.startedAt, 'full'] as const),
   );
   db.prepare('UPDATE finalize_runs SET ended_at = ?, failure_reason = ? WHERE id = ?').run(

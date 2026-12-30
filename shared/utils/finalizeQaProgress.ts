@@ -516,13 +516,13 @@ export function finalizeQaRoundView(p: FinalizeQaProgress): FinalizeQaRoundView 
     };
   });
   // Nothing was started for these, or it was stopped because it was not needed.
-  const noStages =
-    outcome?.status === 'skipped' ||
-    outcome?.status === 'nothing_to_test' ||
-    !!outcome?.reasonCode?.startsWith('kept');
-  const stages = noStages
-    ? []
-    : [appStage(p), casesStage(p), testsStage(p)].filter((s) => s !== null);
+  const kept = !!outcome?.reasonCode?.startsWith('kept');
+  const noStages = kept || outcome?.status === 'skipped' || outcome?.status === 'nothing_to_test';
+  // A kept pass still says who approved its cases.
+  const shown = noStages
+    ? [kept && showOrigin ? casesStage(p) : null]
+    : [appStage(p), casesStage(p), testsStage(p)];
+  const stages = shown.filter((s) => s !== null);
   const result = outcome ? finalizeQaHeadline(outcome) : null;
   // The headline says that it did not start, so the line can say why.
   const [first] = stages;
@@ -543,7 +543,7 @@ export function finalizeQaRoundView(p: FinalizeQaProgress): FinalizeQaRoundView 
     stages,
     cases,
     logEnvironmentId:
-      stages.length > 0 && p.environment?.startedAt != null ? p.environment.id : null,
+      !noStages && stages.length > 0 && p.environment?.startedAt != null ? p.environment.id : null,
     appDidNotStart: p.environment?.status === 'failed',
   };
 }

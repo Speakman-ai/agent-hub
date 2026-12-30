@@ -1892,17 +1892,80 @@ describe('a pass after the base moved', () => {
     expect(outcome()).toMatchObject({ testedHeadSha: head });
   });
 
-  it('is not reused for cases that were approved after it', async () => {
-    await finalize();
-    getDb().exec("UPDATE qa_plans SET created_at = datetime('now', '-1 hour')");
-    approveCases('Pay with a card');
-    head = NEW_HEAD;
-    baseSha = NEW_BASE;
-    await finalize({
-      seams: { git: git(same, 'src/other.ts\0') },
-      triggerSource: 'agent_block',
+  describe('with cases approved before the build', () => {
+    const options = {
+      qa: { mode: 'required', maxCases: 1 },
+      seams: { git: git(same, 'src/other.ts\0'), preparePlan: prepareFinalizeQaPlan },
+    } as const;
+    const progress = () => loadFinalizeQaProgress(currentDbHandle(), latest())!;
+
+    it.each(['user', 'auto'] as const)(
+      'a run that reuses the pass shows them, and who approved: %s',
+      async (by) => {
+        approveCases('Pay with a card');
+        getDb().prepare("UPDATE qa_plans SET decided_by = ? WHERE kind = 'card'").run(by);
+        qaAgent = rounds(['pass']);
+        await finalize(options);
+        const tested = progress();
+        expect(tested.plan).toMatchObject({ source: 'card_plan', approvedBy: by });
+
+        head = NEW_HEAD;
+        baseSha = NEW_BASE;
+        await finalize({ ...options, triggerSource: 'agent_block' });
+        expect(qaRuns()).toHaveLength(1);
+        expect(outcome()).toMatchObject({ reasonCode: 'kept_after_rebase', headSha: NEW_HEAD });
+        expect(progress().plan).toEqual(tested.plan);
+        expect(progress().cases).toEqual(tested.cases);
+        expect(progress().cases.map((c) => c.origin)).toEqual(['approved']);
+
+        const reader = { all: true, userId: null } as never;
+        const detail = loadQaHistoryDetail(currentDbHandle(), reader, 'proj', latest().id)!;
+        expect(detail.rounds).toHaveLength(1);
+        expect(detail.rounds[0]!.progress).toMatchObject({
+          plan: tested.plan,
+          cases: [{ title: 'Pay with a card', origin: 'approved' }],
+        });
+        expect(finalizeQaRoundView(detail.rounds[0]!.progress).stages).toEqual([
+          expect.objectContaining({
+            text: '1 case approved before the build',
+            detail: expect.stringContaining(
+              by === 'user' ? 'Approved by a person.' : 'Approved automatically.',
+            ),
+          }),
+        ]);
+      },
+    );
+
+    it('describes the reused plan, not the one the run made for an earlier round', async () => {
+      approveCases('Pay with a card');
+      qaAgent = rounds(['pass']);
+      await finalize(options);
+      const tested = progress();
+      getDb()
+        .prepare(
+          `INSERT INTO finalize_qa_plans (family_run_id, project_id, status, source, plan_id, head_sha)
+           VALUES ('other', 'proj', 'plan', 'agent', ?, ?)`,
+        )
+        .run(planId, HEAD);
+      const run = { ...latest(), id: 'other', retry_of_run_id: null };
+      expect(loadFinalizeQaProgress(currentDbHandle(), run)!.plan).toEqual(tested.plan);
     });
-    expect(outcome()).toMatchObject({ testedHeadSha: NEW_HEAD });
+
+    it('are run when they were approved after the pass, which is then not reused', async () => {
+      await finalize();
+      getDb().exec("UPDATE qa_plans SET created_at = datetime('now', '-1 hour')");
+      approveCases('Pay with a card');
+      head = NEW_HEAD;
+      baseSha = NEW_BASE;
+      qaAgent = rounds(['pass']);
+      await finalize({ ...options, triggerSource: 'agent_block' });
+      expect(qaRuns()).toHaveLength(2);
+      expect(outcome()).toMatchObject({ status: 'passed', testedHeadSha: NEW_HEAD });
+      expect(progress()).toMatchObject({
+        plan: { source: 'card_plan', approvedBy: 'user' },
+        cases: [{ title: 'Pay with a card', origin: 'approved' }],
+      });
+    });
   });
 });
 

@@ -551,6 +551,33 @@ describe('the approved cases in the prompt of the build', () => {
     expect(systemPrompts()[1]).toContain('approved automatically by Agent Hub before the build');
   });
 
+  it('are the ones the person edited, and are withdrawn when edited after the approval', async () => {
+    const mine = { ...CASE, title: 'Pay with a card', expected: 'The card is charged once' };
+    const id = newSession();
+    await heldForPerson(id);
+    const [drafted] = list(id).cases;
+    editAcceptanceCases({ broadcast }, target(id), { cases: [{ ...mine, id: drafted!.id }] });
+    approveAcceptanceCases({ broadcast }, target(id), { approver: owner });
+    await until(() => expect(builds()).toHaveLength(1));
+    const built = systemPrompts()[0]!;
+    expect(built).toContain(DONE);
+    expect(built).toContain(`Case 1: ${mine.title}\n`);
+    expect(built).toContain(mine.expected);
+    expect(built).not.toContain(`Case 1: ${CASE.title}\n`);
+    expect(built).not.toContain(CASE.expected);
+
+    editAcceptanceCases({ broadcast }, target(id), {
+      cases: [{ ...mine, id: drafted!.id, expected: 'The card is charged twice' }],
+    });
+    const next = await turn(id, 'Go on');
+    expect(next).toContain(REVISED);
+    expect(next).not.toContain(DONE);
+    expect(next).not.toContain('approved by a person before the build');
+    for (const text of [mine.title, mine.expected, 'charged twice']) {
+      expect(next).not.toContain(text);
+    }
+  });
+
   it('stay for later turns and fix turns, and are withdrawn while the list is revised', async () => {
     const id = newSession({ approval: 'auto' });
     await send(id);

@@ -427,6 +427,7 @@ features:
       - 'With the setting off, and in Consult, Epic, Design, setup and workflow sessions, the first message starts the agent at once'
       - 'Finalize QA rounds that started from approved cases mark each case "Approved before the build" or "Added from the diff", in the QA page, the live block and the session timeline, on web and mobile. The cases line counts both and says "Approved by a person." (Corner Shop) or "Approved automatically." (Receipt Desk)'
       - 'In Corner Shop the change "Choose a pickup time" has a round in which an approved case failed; its session shows the QA block and then "Fix round dispatched", which names that case'
+      - 'In Corner Shop the change "Show the minimum order" is listed twice in QA. The newer one is an automatic run that kept the pass after a rebase: it reads "Kept from ...", marks its cases like the first and says "Approved by a person."'
       - 'A round without approved cases shows no such marks and reads "N cases written for this change"'
       - 'Editing the approved list after a Finalize run started changes nothing in the cases or results of that run'
       - 'Board cards show "Cases: draft", "Cases: approved" or "Cases: stale", and nothing for the other states'

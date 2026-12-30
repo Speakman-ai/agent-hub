@@ -58,6 +58,17 @@ export function approvedByOf(
   return (planId && org.stmts.getQaPlan.get(planId)?.decided_by) || null;
 }
 
+const planRowBy = (
+  org: DbHandle,
+  key: 'plan_id' | 'family_run_id',
+  id: string | null | undefined,
+): PlanRow | undefined =>
+  id
+    ? (org.db.prepare(`SELECT * FROM finalize_qa_plans WHERE ${key} = ?`).get(id) as
+        | PlanRow
+        | undefined)
+    : undefined;
+
 function planOf(
   org: DbHandle,
   row: PlanRow | undefined,
@@ -107,10 +118,10 @@ export function loadFinalizeQaProgress(
     number = Math.max(1, own.length);
   }
 
-  const family = runChain(org.stmts, run.id)[0]!;
-  const planRow = org.db
-    .prepare('SELECT * FROM finalize_qa_plans WHERE family_run_id = ?')
-    .get(family) as PlanRow | undefined;
+  // A pass kept from an earlier run was tested with that run's plan.
+  const planRow =
+    planRowBy(org, 'plan_id', outcome?.planId) ??
+    planRowBy(org, 'family_run_id', runChain(org.stmts, run.id)[0]);
   const plan = outcome?.status === 'skipped' ? null : planOf(org, planRow, stored.headSha);
 
   // A kept pass names an earlier run's environment; its cases are the result.
