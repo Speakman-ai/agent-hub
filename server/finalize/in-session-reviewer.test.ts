@@ -20,9 +20,17 @@
  * them and we inject a `spawn` fake that drives stream-parser events
  * via a fake stdout.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { getDb } from '../db.js';
+import {
+  CURSOR_SPEND_ROW,
+  SPEND_ROW_COLUMNS,
+  cursorResultLine,
+} from '../test/cursor-result-line.js';
 import type { Readable } from 'stream';
 import type { ChildProcess } from 'child_process';
 
@@ -30,6 +38,14 @@ import type { ChildProcess } from 'child_process';
 // hard-fails when the reviewer session's owner has no per-account creds.
 // These tests drive a fake spawn and assert prompt/verdict behaviour, not
 // auth — stub the env builder to a bare object so it never hard-fails.
+vi.mock('../cursor-create-chat.js', () => ({
+  createCursorChatBounded: vi.fn(async () => 'cursor-chat-1'),
+}));
+vi.mock('../cursor-auth-warm.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../cursor-auth-warm.js')>()),
+  warmCursorAuthForSpawn: vi.fn(async () => {}),
+}));
+
 vi.mock('../per-user-cli-spawn.js', () => ({
   resolveSessionCliSpawnEnv: vi.fn(() => ({})),
 }));
@@ -75,7 +91,14 @@ import type { EngineAvailability, SupportedEngine } from '../engine-availability
 import { initOrgsDb } from '../orgs.js';
 import { createUser } from '../users-store.js';
 import { replaceUserPreferencesJson } from '../user-preferences-store.js';
-import type { AppConfig, EnrichedAgent, KanbanCardRow, Project, SessionRow } from '../types.js';
+import type {
+  AppConfig,
+  EnrichedAgent,
+  KanbanCardRow,
+  Project,
+  SessionRow,
+  Stmts,
+} from '../types.js';
 
 // Fixtures
 
@@ -673,6 +696,53 @@ describe('runReviewerTurn — happy path (approved)', () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]?.content).toBe('Looks fine.');
     expect(messages[0]?.agentId).toBe('rev-1');
+  });
+
+  it('books the tokens of a review that ran on Cursor', async () => {
+    const worktreePath = mkdtempSync(path.join(tmpdir(), 'cursor-review-'));
+    onTestFinished(() => rmSync(worktreePath, { recursive: true, force: true }));
+    const reply =
+      'Looks fine.\n\n<agenthub:review-verdict>\n{"verdict":"approved","threads":[]}\n</agenthub:review-verdict>';
+    const spawnFn = (() => {
+      const proc = new FakeProc();
+      setImmediate(() => {
+        proc.stdout.emit('data', Buffer.from(`${cursorResultLine(reply)}\n`));
+        proc.emit('close', 0);
+      });
+      return proc as unknown as ChildProcess;
+    }) as unknown as typeof import('child_process').spawn;
+    const { deps } = makeDeps(spawnFn, {
+      getEnrichedAgent: vi
+        .fn()
+        .mockReturnValue({ ...makeReviewer(), engine: 'cursor-agent', model: 'composer-2.5' }),
+    });
+    vi.mocked((deps.stmts as Stmts).getSession.get).mockReturnValue({
+      ...fakeSession,
+      worktree_path: worktreePath,
+    });
+    const result = await runReviewerTurn(deps, {
+      runId: 'run-cursor-spend',
+      worktreePath,
+      card: fakeCard,
+      project: {
+        ...fakeProject,
+        agents: [
+          { ...fakeProject.agents[0] },
+          { ...fakeProject.agents[1], engine: 'cursor-agent' },
+        ],
+      },
+      inputs: fakeInputs,
+      sessionId: 'sess-1',
+    });
+    expect(result.verdict).toBe('approved');
+    expect(
+      getDb()
+        .prepare(
+          `SELECT ${SPEND_ROW_COLUMNS} FROM model_spend_turns
+            WHERE session_id = ? AND engine = 'cursor-agent' AND input_tokens IS NOT NULL`,
+        )
+        .all(fakeSession.id),
+    ).toEqual([CURSOR_SPEND_ROW]);
   });
 
   it('spawns grok-cli when the reviewer agent is configured for grok', async () => {

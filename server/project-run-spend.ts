@@ -32,28 +32,8 @@ export interface RunSpendTarget {
   agentId?: string | null;
 }
 
-type ResultEvent = Extract<StreamEvent, { type: 'result' }>;
-type TokenFields = Pick<
-  ResultEvent,
-  'inputTokens' | 'cachedInputTokens' | 'cacheWriteTokens' | 'outputTokens'
->;
-
 const num = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
-
-/** Token counts the CLI reports and the stream parser does not read. */
-function extraTokens(engine: string, line: string): TokenFields | null {
-  if (engine !== 'cursor-agent') return null;
-  const usage = parseRecord(line)?.usage as Record<string, unknown> | undefined;
-  if (!usage) return null;
-  // Input excludes both cache buckets.
-  return {
-    inputTokens: num(usage.inputTokens),
-    cachedInputTokens: num(usage.cacheReadTokens),
-    cacheWriteTokens: num(usage.cacheWriteTokens),
-    outputTokens: num(usage.outputTokens),
-  };
-}
 
 /**
  * Records that show the model worked. The stream parser cannot tell alone: it
@@ -75,14 +55,18 @@ function showsWork(engine: string, line: string): boolean {
   return engine === 'grok-cli' && type === 'usage';
 }
 
-const reportsUsage = (event: StreamEvent): boolean =>
-  event.type === 'result' &&
-  (event.costUsd != null ||
-    num(event.inputTokens) +
-      num(event.outputTokens) +
-      num(event.cachedInputTokens) +
-      num(event.cacheWriteTokens) >
-      0);
+function reportsUsage(event: StreamEvent): boolean {
+  if (event.type !== 'result') return false;
+  if (event.costUsd != null) return true;
+  const tokens = event.spendTokens ?? event;
+  return (
+    num(tokens.inputTokens) +
+      num(tokens.outputTokens) +
+      num(tokens.cachedInputTokens) +
+      num(tokens.cacheWriteTokens) >
+    0
+  );
+}
 
 /** Collects what a run reported, from its stdout. */
 export interface RunMeter {
@@ -108,7 +92,7 @@ export function createRunMeter(engine: string): RunMeter {
     worked ||= showsWork(engine, line);
     const record = engine === 'claude-code' ? claudeResult(line) : null;
     for (const event of parser.feed(`${record ? JSON.stringify(record) : line}\n`)) {
-      if (event.type === 'result') events.push({ ...event, ...extraTokens(engine, line) });
+      if (event.type === 'result') events.push(event);
       else if (event.type === 'system' && event.sessionId) events.push(event);
       else if (
         event.type === 'assistant_text' ||

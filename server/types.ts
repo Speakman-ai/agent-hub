@@ -4800,6 +4800,15 @@ export interface ToolResultEvent extends BaseStreamEvent {
   images?: ToolResultImageRef[];
 }
 
+/** Token counts of a run. Null: the engine did not report that count. */
+export interface SpendTokens {
+  /** Excludes both cache buckets. */
+  inputTokens: number | null;
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
+  outputTokens: number | null;
+}
+
 export interface ResultEvent extends BaseStreamEvent {
   type: 'result';
   text: string;
@@ -4814,6 +4823,11 @@ export interface ResultEvent extends BaseStreamEvent {
   /** Codex counts these inside `inputTokens`; the other engines report them apart. */
   cachedInputTokens?: number | null;
   cacheWriteTokens?: number | null;
+  /**
+   * Counts for the spend ledger only, which prefers them to the four fields
+   * above. Set for Cursor, whose fields above stay null.
+   */
+  spendTokens?: SpendTokens;
 }
 
 /**

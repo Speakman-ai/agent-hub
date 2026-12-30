@@ -1,3 +1,4 @@
+import { cursorResultLine } from './test/cursor-result-line.js';
 import {
   createStreamParser,
   extractAskBlocks,
@@ -848,6 +849,57 @@ describe('createStreamParser — Cursor Agent', () => {
     expect(events[0].type).toBe('assistant_text');
     expect((events[0] as { text: string }).text).toBe('streaming...');
     expect((events[0] as { partial: boolean }).partial).toBe(true);
+  });
+
+  describe('tokens on the result line', () => {
+    const resultOf = (line: string) => parse([line]).find((e) => e.type === 'result');
+    /** What every reader but the spend ledger gets, with or without a usage object. */
+    const shown = {
+      type: 'result',
+      text: 'Done',
+      durationMs: 5234,
+      costUsd: null,
+      numTurns: null,
+      isError: false,
+      stopReason: null,
+      inputTokens: null,
+      outputTokens: null,
+    };
+
+    it('reports them for the spend ledger and leaves the other fields as they are', () => {
+      expect(resultOf(cursorResultLine('Done'))).toEqual({
+        ...shown,
+        spendTokens: {
+          inputTokens: 7,
+          cachedInputTokens: 147695,
+          cacheWriteTokens: 39331,
+          outputTokens: 548,
+        },
+      });
+      expect(parse([cursorResultLine('Done')]).map((e) => e.type)).toEqual([
+        'assistant_text',
+        'result',
+      ]);
+    });
+
+    it('adds nothing when the CLI sends no usage', () => {
+      expect(resultOf(cursorResultLine('Done', null))).toEqual(shown);
+    });
+
+    it('gives null, not zero, for a count that is missing or not a number', () => {
+      expect(
+        resultOf(
+          cursorResultLine('Done', { inputTokens: 7, outputTokens: '5', cacheReadTokens: 0 }),
+        ),
+      ).toMatchObject({
+        spendTokens: {
+          inputTokens: 7,
+          cachedInputTokens: 0,
+          cacheWriteTokens: null,
+          outputTokens: null,
+        },
+      });
+    });
   });
 
   it('skips final assistant event (no timestamp_ms)', () => {

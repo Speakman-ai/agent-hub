@@ -91,6 +91,21 @@ if [ -n "$long_reply" ]; then
   esac
 fi
 
+# In the projects whose agent runs on Cursor, only its runs may count toward the
+# cap. Claude Code names the session there too, in a folder of its own, so the
+# title of a session that starts with "hello" is free in every project.
+case "$(pwd)" in
+  *self-running-cursor*) cost=',"total_cost_usd":0' ;;
+esac
+case " $* " in
+  *" --output-format json "*)
+    case "$prompt" in
+      '<message>
+hello'*) cost=',"total_cost_usd":0' ;;
+    esac
+    ;;
+esac
+
 text="This is the preview stand-in agent. It streams a canned reply so chat works without an AI account. Real replies need a real CLI and account."
 if [ -n "$refused" ]; then
   case "$refused" in

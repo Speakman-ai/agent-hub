@@ -13,6 +13,9 @@
  *   - one whose runs cost its monthly cap on the last day of last month;
  *   - one with nothing spent, where the message "write a long reply" and the
  *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
+ *   - two whose agent runs on Cursor, with nothing spent, one of them without an
+ *     output count on its runs (`fake-cursor-cli.sh`). An ordinary project with
+ *     such an agent is made here too;
  *   - a supervised one with no cap and a run whose cost nobody reported, for
  *     changing its Autonomy settings;
  *   - two whose owner is gone, one removed and one who can no longer open it, each
@@ -130,6 +133,10 @@ const PROJECTS: Array<{
   /** Why it is paused; without one it is not. */
   reason?: string;
   epics: SeedEpic[];
+  /** Created without the option. */
+  ordinary?: boolean;
+  /** The engine of its Dev agent, Claude Code unless given. */
+  engine?: 'cursor-agent';
   off?: boolean;
   /** USD per UTC day, 100 unless given. Null: no cap. */
   dailyCap?: number | null;
@@ -261,6 +268,36 @@ const PROJECTS: Array<{
     epics: [],
     dailyCap: 5,
   },
+  // `fake-cursor-cli.sh` and `fake-agent-cli.sh` know the ids of these two.
+  {
+    id: 'self-running-cursor',
+    name: 'Self-running (Cursor)',
+    color: '#0EA5E9',
+    icon: '🧮',
+    level: 'supervised',
+    epics: [],
+    dailyCap: 5,
+    engine: 'cursor-agent',
+  },
+  {
+    id: 'self-running-cursor-no-output',
+    name: 'Self-running (Cursor, no output count)',
+    color: '#64748B',
+    icon: '❔',
+    level: 'supervised',
+    epics: [],
+    dailyCap: 5,
+    engine: 'cursor-agent',
+  },
+  {
+    id: 'ordinary-cursor',
+    name: 'Ordinary (Cursor)',
+    color: '#22C55E',
+    icon: '🖱️',
+    epics: [],
+    ordinary: true,
+    engine: 'cursor-agent',
+  },
   {
     id: 'self-running-owner-removed',
     name: 'Self-running (owner removed)',
@@ -375,6 +412,9 @@ export async function seedSelfRunningProjects(opts: {
     await send('POST', `${base}/autonomy/resume`);
   }
 
+  // Signs the Owner in to the stand-in Cursor CLI.
+  await send('PUT', '/api/auth/me/cursor-auth', { apiKey: 'preview-stand-in' });
+
   for (const seed of PROJECTS) {
     const { id, name, color, icon, level, members, reason, epics, off } = seed;
     const { deploy, asksToSend } = seed;
@@ -387,13 +427,15 @@ export async function seedSelfRunningProjects(opts: {
         ...{ id, name, color, icon, cwd },
         // The stand-in agent runs nothing, so there is nothing to install.
         commands: { install: 'true' },
-        autonomy: {
-          level: level ?? 'self_running',
-          modelSpend: {
-            dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap,
-            monthlyUsd: seed.monthlyCap ?? null,
+        ...(!seed.ordinary && {
+          autonomy: {
+            level: level ?? 'self_running',
+            modelSpend: {
+              dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap,
+              monthlyUsd: seed.monthlyCap ?? null,
+            },
           },
-        },
+        }),
       });
       if (seed.goneOwnerId) {
         findProject(id)!.autonomy!.ownerUserId = seed.goneOwnerId;
@@ -451,9 +493,14 @@ export async function seedSelfRunningProjects(opts: {
     if (!project.agents.some((a) => a.id === agentId)) {
       await send('POST', '/api/agents', {
         ...{ id: agentId, projectId: id, name: 'Dev', role: 'dev', color },
-        engine: 'claude-code',
+        engine: seed.engine ?? 'claude-code',
         systemPrompt: `You are the engineer of ${name}.`,
       });
+      if (seed.engine) {
+        await send('PUT', `/api/auth/me/agent-model-overrides/${agentId}`, {
+          model: 'composer-2.5',
+        });
+      }
     }
 
     if (deploy) {

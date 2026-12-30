@@ -2,9 +2,10 @@
  * List prices of models whose CLI reports tokens but not always a cost, in USD
  * per million tokens. Used only to estimate; a cost the engine reports wins.
  *
- * Claude Code is absent because its CLI prices every result itself. Cursor and
- * Muse are absent because their CLIs report no tokens. A model missing here is
- * counted as unpriced, never as free.
+ * Claude Code is absent because its CLI prices every result itself, and Muse
+ * because its CLI reports no tokens. Cursor reports tokens and no cost, and
+ * its model ids (`composer-2.5`, `grok-4.7-high`) are not listed here. A model
+ * missing here is counted as unpriced, never as free.
  *
  * Standard-speed, short-context rates. The engines report tokens per run, not
  * per request, so the higher long-context rate cannot be told apart and a run

@@ -12,6 +12,12 @@ import {
   handleMultiAgentChat,
   initSessionMultiAgent,
 } from './session-multi-agent.js';
+import { getDb } from './db.js';
+import {
+  CURSOR_SPEND_ROW,
+  SPEND_ROW_COLUMNS,
+  cursorResultLine,
+} from './test/cursor-result-line.js';
 import type { AppConfig, EnrichedAgent, SessionRow, Stmts } from './types.js';
 
 const FAKE_CLI = '/fake-cli/advisor';
@@ -70,7 +76,8 @@ vi.mock('./session-ownership.js', () => ({
   getWsAuthUserId: vi.fn(() => null),
 }));
 
-vi.mock('./project-model.js', () => ({ findAgent: vi.fn(() => null) }));
+const found = vi.hoisted(() => ({ primary: null as unknown }));
+vi.mock('./project-model.js', () => ({ findAgent: vi.fn(() => found.primary) }));
 
 vi.mock('./cursor-auth-warm.js', () => ({
   warmCursorAuthForSpawn: vi.fn(async () => {
@@ -167,6 +174,7 @@ beforeEach(() => {
   advisorSpawns.length = 0;
   engine.name = 'claude-code';
   prep.hook = null;
+  found.primary = null;
   activeMultiAgentRounds.clear();
 });
 
@@ -179,6 +187,25 @@ describe('advisor turns and session mode', () => {
     proc.finish(0);
     await t.round;
     expect(sent).toContain('this turn runs in Consult mode (`consult`)');
+  });
+
+  it('books the tokens of an advisor that runs on Cursor', async () => {
+    engine.name = 'cursor-agent';
+    found.primary = {
+      project: { id: 'p1', name: 'P', cwd: '/tmp/project', agents: [] },
+      agent: {},
+    };
+    const t = setup('chat');
+    await waitFor(() => advisorSpawns.length === 1);
+    const { proc } = advisorSpawns[0]!;
+    proc.stdout.write(`${cursorResultLine('looks fine')}\n`);
+    proc.finish(0, '');
+    await t.round;
+    expect(
+      getDb()
+        .prepare(`SELECT ${SPEND_ROW_COLUMNS} FROM model_spend_turns WHERE session_id = ?`)
+        .all(t.sessionId),
+    ).toEqual([CURSOR_SPEND_ROW]);
   });
 
   it('does not launch an advisor when a mode switch lands while it prepares', async () => {

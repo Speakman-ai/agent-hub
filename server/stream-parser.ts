@@ -8,6 +8,7 @@ import type {
   ProgressStepEvent,
   ProgressStepStatus,
   SessionForwardEvent,
+  SpendTokens,
   StreamEvent,
   StreamParser,
   ToolResultImageRef,
@@ -638,6 +639,24 @@ function normalizeClaudeFrame(
 
 // Cursor Agent normalizer
 
+/**
+ * The `usage` on Cursor's result line. The CLI has already taken both cache
+ * buckets out of `inputTokens`, and reports no cost.
+ */
+function cursorSpendTokens(usage: unknown): SpendTokens | null {
+  if (!usage || typeof usage !== 'object') return null;
+  const read = (key: string): number | null => {
+    const value = (usage as Record<string, unknown>)[key];
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  };
+  return {
+    inputTokens: read('inputTokens'),
+    cachedInputTokens: read('cacheReadTokens'),
+    cacheWriteTokens: read('cacheWriteTokens'),
+    outputTokens: read('outputTokens'),
+  };
+}
+
 function normalizeCursor(
   raw: Record<string, unknown>,
   deferredFileToolCalls: Map<string, { tool: string; args: Record<string, unknown> }>,
@@ -844,6 +863,7 @@ function normalizeCursor(
         }
         pushTurnCards(out, lifted);
       }
+      const spendTokens = cursorSpendTokens(raw.usage);
       out.push({
         type: 'result',
         text: resultText,
@@ -854,6 +874,7 @@ function normalizeCursor(
         stopReason: null,
         inputTokens: null,
         outputTokens: null,
+        ...(spendTokens ? { spendTokens } : {}),
       });
       return out;
     }

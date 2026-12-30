@@ -12,6 +12,7 @@ import {
 import { backfillSpendLedger, createSpendRecorder, type SpendRun } from './spend-ledger.js';
 import { pruneOrphanSessionEvents } from './session-events-store.js';
 import { createStreamParser } from './stream-parser.js';
+import { CURSOR_SPEND_ROW, CURSOR_USAGE, cursorResultLine } from './test/cursor-result-line.js';
 import type { StreamEvent } from './types.js';
 
 let project: string;
@@ -173,6 +174,43 @@ describe('runs without a reported cost', () => {
       total_usd: 0,
       complete: false,
       unpriced: { turns: 1, turns_without_tokens: 1 },
+    });
+  });
+
+  describe('Cursor', () => {
+    const run = (model: string, usage: object | null = CURSOR_USAGE) => {
+      const parser = createStreamParser('cursor-agent');
+      const events = parser.feed(`${cursorResultLine('ok', usage)}\n`);
+      return lastRow(
+        turn(session('cursor-agent', model), events, { engine: 'cursor-agent', model }),
+      );
+    };
+
+    it('keeps the tokens of a model without a list price', () => {
+      expect(run('composer-2.5')).toMatchObject({ ...CURSOR_SPEND_ROW, estimated_usd: null });
+      expect(projectSpend(getDb(), project).totals.unpriced).toMatchObject({
+        turns: 1,
+        turns_without_tokens: 0,
+      });
+    });
+
+    it('estimates a listed model, counting cached input once', () => {
+      const usd = (7 * 2 + 147695 * 0.5 + 39331 * 2 + 548 * 6) / 1_000_000;
+      expect(run('grok-4.7').estimated_usd).toBeCloseTo(usd, 9);
+    });
+
+    it('leaves a run unpriced when input or output is missing', () => {
+      const { inputTokens: _input, ...noInput } = CURSOR_USAGE;
+      const { outputTokens: _output, ...noOutput } = CURSOR_USAGE;
+      for (const usage of [null, {}, noInput, noOutput]) {
+        expect(run('grok-4.7', usage)).toMatchObject({
+          cost_usd: null,
+          estimated_usd: null,
+          input_tokens: null,
+          output_tokens: null,
+        });
+      }
+      expect(projectSpend(getDb(), project).totals.unpriced.turns_without_tokens).toBe(4);
     });
   });
 

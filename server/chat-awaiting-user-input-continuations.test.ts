@@ -18,6 +18,12 @@ import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import config from './config.js';
 import { getDb, getStmts } from './db.js';
+import {
+  CURSOR_SPEND_ROW,
+  SPEND_ROW_COLUMNS,
+  cursorResultLine,
+} from './test/cursor-result-line.js';
+import { computeUsageByAgent } from './usage-aggregation.js';
 import { getLinkTransfer, projectHasPreparingTurn } from './project-link-transfer.js';
 import { linkLocalProject } from './remote-project-link.js';
 import { remoteHubFetch, setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
@@ -25,6 +31,14 @@ import { agentActivity } from './devtools/agent-activity.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { Agent, EnrichedAgent, MessageRow, Project, SessionRow } from './types.js';
 import type { EngineAvailability, SupportedEngine } from './engine-availability.js';
+
+vi.mock('./cursor-create-chat.js', () => ({
+  createCursorChatBounded: vi.fn(async () => 'cursor-chat-1'),
+}));
+vi.mock('./cursor-auth-warm.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./cursor-auth-warm.js')>()),
+  warmCursorAuthForSpawn: vi.fn(async () => {}),
+}));
 
 vi.mock('./per-user-cli-spawn.js', () => ({
   EngineAuthRequiredError: class EngineAuthRequiredError extends Error {},
@@ -114,9 +128,9 @@ function makeDeps(
   };
 }
 
-function seedSession(): string {
+function seedSession(engine = 'claude-code', model = 'auto'): string {
   const sessionId = `${testPrefix}-session-${randomUUID().slice(0, 8)}`;
-  getStmts().createSession.run(sessionId, agentId, 'Await', 'claude-code', 'auto', 1, 0, 1);
+  getStmts().createSession.run(sessionId, agentId, 'Await', engine, model, 1, 0, 1);
   return sessionId;
 }
 
@@ -178,9 +192,9 @@ interface TurnResult {
 /** Runs one user turn, then waits `settleMs` for anything the Hub schedules after it. */
 async function runTurn(
   streamJsonLines: string[],
-  opts: { firstExit?: number; settleMs?: number } = {},
+  opts: { firstExit?: number; settleMs?: number; engine?: string; model?: string } = {},
 ): Promise<TurnResult> {
-  const sessionId = seedSession();
+  const sessionId = seedSession(opts.engine, opts.model);
   const { bin, argFile } = makeFakeCli(streamJsonLines, opts.firstExit ?? 0);
   const activeProcesses = new Map<string, ActiveChatProcess>();
   const autoCommit = vi.fn(async () => undefined);
@@ -341,6 +355,31 @@ describe('model spend', () => {
     expect(spendOf(priced.sessionId)).toEqual([{ ...booked, cost_usd: 0.42 }]);
     const silent = await runTurn([textLine('Done')]);
     expect(spendOf(silent.sessionId)).toEqual([{ ...booked, cost_usd: null }]);
+  });
+
+  it('books the tokens of a Cursor turn, and shows chat and usage the figures it had', async () => {
+    const { sessionId } = await runTurn([cursorResultLine('Done')], {
+      engine: 'cursor-agent',
+      model: 'composer-2.5',
+    });
+    expect(
+      getDb()
+        .prepare(`SELECT ${SPEND_ROW_COLUMNS} FROM model_spend_turns WHERE session_id = ?`)
+        .all(sessionId),
+    ).toEqual([CURSOR_SPEND_ROW]);
+    const stored = getDb()
+      .prepare(
+        `SELECT payload FROM session_events WHERE event_type = 'result'
+          AND parent_id IN (SELECT id FROM messages WHERE session_id = ?)`,
+      )
+      .pluck()
+      .all(sessionId) as string[];
+    expect(stored.map((payload) => JSON.parse(payload))).toMatchObject([
+      { durationMs: 5234, costUsd: null, numTurns: null, inputTokens: null, outputTokens: null },
+    ]);
+    expect(
+      computeUsageByAgent(getDb()).filter((row) => row.agent_id === agentId)[0]!.total_turns,
+    ).toBe(0);
   });
 
   it('books the summary of a long reply once, beside the turn and not to its session', async () => {

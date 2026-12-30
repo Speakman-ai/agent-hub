@@ -156,14 +156,17 @@ const count = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 
 function reportedTokens(event: Extract<StreamEvent, { type: 'result' }>): ReportedTokens | null {
-  const input = count(event.inputTokens);
-  const output = count(event.outputTokens);
+  const from = event.spendTokens ?? event;
+  const input = count(from.inputTokens);
+  const output = count(from.outputTokens);
   if (input == null && output == null) return null;
+  // Half a count would make the run look nearly free. Without it, it is unpriced.
+  if (event.spendTokens && (input == null || output == null)) return null;
   return {
     input: input ?? 0,
     output: output ?? 0,
-    cached: count(event.cachedInputTokens),
-    cacheWrite: count(event.cacheWriteTokens),
+    cached: count(from.cachedInputTokens),
+    cacheWrite: count(from.cacheWriteTokens),
   };
 }
 

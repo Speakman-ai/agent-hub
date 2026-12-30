@@ -33,6 +33,7 @@ services:
       # sample. Not in session previews, which start on an empty database.
       AGENT_HUB_PREVIEW_BULK: '1'
       CLAUDE_BIN: /app/server/preview-fixture/fake-agent-cli.sh
+      CURSOR_BIN: /app/server/preview-fixture/fake-cursor-cli.sh
       # Keyword search only. Otherwise the Hub downloads a model and then spends
       # minutes of CPU on the generated wiki pages.
       AGENT_HUB_EMBEDDING_PROVIDER: 'off'
