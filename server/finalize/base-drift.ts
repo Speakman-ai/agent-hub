@@ -30,8 +30,10 @@
  *     git merges them without a word, and they are mutually incompatible.
  *
  * Changes that merge cleanly outside hazard paths can still break each other's
- * behavior. Nothing here catches that; the full CI run on the default branch
- * does (`ciOnPush`, default-branch-health.ts), for projects that turn it on.
+ * behavior. For those a project can name a few short jobs to run on the combined
+ * code before the push (clean-merge.ts). The full CI run on the default branch
+ * (`ciOnPush`, default-branch-health.ts) covers the rest, for projects that turn
+ * it on.
  *
  * A trial merge git cannot answer counts as a collision when both sides
  * changed the same file, and as none otherwise.
@@ -85,6 +87,14 @@ export interface Collision {
   overlap: string[];
 }
 
+/** A base that advanced past the commit a run was validated on. */
+export interface BaseMove {
+  fromSha: string;
+  toSha: string;
+  basePaths: string[];
+  branchPaths: string[];
+}
+
 export type BaseDriftOutcome =
   | {
       kind: 'clear';
@@ -96,6 +106,8 @@ export type BaseDriftOutcome =
        */
       reason: 'unknown_base' | 'no_drift' | 'no_collision';
       detail: string;
+      /** What the base gained; set for `no_collision`. */
+      moved?: BaseMove;
     }
   | {
       kind: 'stale';
@@ -219,6 +231,12 @@ export function evaluateBaseDrift(
       kind: 'clear',
       reason: 'no_collision',
       detail: `${moved}, and this branch still merges cleanly`,
+      moved: {
+        fromSha: facts.validatedBaseSha,
+        toSha: facts.currentBaseSha,
+        basePaths: facts.basePaths,
+        branchPaths: facts.branchPaths,
+      },
     };
   }
 

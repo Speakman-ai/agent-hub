@@ -7,12 +7,18 @@
  *     - path: .agent-hub/features.yaml
  *       merge: additive    # conflicts that only add entries resolve themselves
  *       jobs: [registries] # jobs that check this file's content
+ *   clean_merge_jobs: [consistency]
  *
  * `merge: additive` lets the Finalize rebase keep both sides' entries
  * (additive-merge.ts); YAML and JSON only, since the result has to be checked.
  * When registry conflicts are all that collided, the `fast` policy re-runs
  * just their `jobs`. Those may be left out for an additive registry no job
  * checks.
+ *
+ * `clean_merge_jobs` names short ci.yaml jobs that compare a whole-repo list
+ * against a rule. They run on the combined code when the base gained changes
+ * after validation that merge cleanly (clean-merge.ts). Without them such a
+ * base is pushed onto as it is.
  *
  * A sidecar like ci-mirror.yaml, not ci.yaml keys: the ci.yaml parser rejects
  * unknown keys, and the deployed Hub parses the file, so a Hub without support
@@ -49,11 +55,16 @@ const rulesSchema = z
   .object({
     version: z.literal(1),
     registries: z.array(registrySchema).default([]),
+    clean_merge_jobs: z.array(nonEmpty).default([]),
     // Accepted so files that still list job inputs stay valid; nothing reads it.
     jobs: z.unknown().optional(),
   })
   .strict()
-  .transform(({ version, registries }) => ({ version, registries }));
+  .transform(({ version, registries, clean_merge_jobs }) => ({
+    version,
+    registries,
+    cleanMergeJobs: [...new Set(clean_merge_jobs)],
+  }));
 
 export type BaseDriftRules = z.infer<typeof rulesSchema>;
 

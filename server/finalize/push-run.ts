@@ -12,6 +12,7 @@ import {
   SPIKE_SESSION_SHIP_ERROR,
   SPIKE_SESSION_SHIP_MESSAGE,
 } from '../epic-spec.js';
+import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { execFile } from 'child_process';
 import { access } from 'fs/promises';
@@ -70,6 +71,15 @@ import {
   type GitRunner,
 } from './base-drift.js';
 import { resolveBaseDriftPolicy } from './base-drift-policy.js';
+import { loadCiConfigFromFile } from './ci-config.js';
+import { resolveCiConfig } from './ci-config-source.js';
+import { getServerCiConfig } from './ci-config-store.js';
+import { DEFAULT_CI_CONFIG_RELATIVE_PATH } from './finalize-keys.js';
+import {
+  CLEAN_MERGE_UNCHECKED_ERROR,
+  cleanMergeJobsDueAtPush,
+  cleanMergeUncheckedMessage,
+} from './clean-merge.js';
 import { currentDbHandle } from '../db.js';
 import { qaRunVideoLink } from '../qa-run-video-store.js';
 import { qaPrNote, qaRefusesAutomatedPush } from './qa-outcome.js';
@@ -142,6 +152,8 @@ export type FinalizePushRefusal = {
   message: string;
   /** This machine failed, not the push; the same push can succeed shortly. */
   transient?: boolean;
+  /** With `clean_merge_unchecked`: the jobs that have to pass first. */
+  cleanMergeJobs?: string[];
 };
 
 export type FinalizePushOutcome = { ok: true; prUrl: string | null } | FinalizePushRefusal;
@@ -1093,6 +1105,43 @@ async function runFinalizePushInner(args: RunFinalizePushArgs): Promise<Finalize
         `[finalize-push] ${force ? 'forced push' : 'push (base drift policy off)'} run=${run.id} ` +
           `proceeding over base drift: ${drift.detail}`,
       );
+    }
+
+    if (!force && !driftAccepted) {
+      const due = await cleanMergeJobsDueAtPush({
+        run,
+        worktreePath: sourcePath,
+        drift,
+        loadConfig: async () => {
+          const { parseResult } = await resolveCiConfig(
+            {
+              loadCommitted: loadCiConfigFromFile,
+              readServerConfig: (scope) =>
+                getServerCiConfig(
+                  deps.stmts as Stmts,
+                  project.id,
+                  scope === 'personal' ? run.triggered_by_user_id : null,
+                )?.yaml_text ?? null,
+            },
+            {
+              committedPath: path.join(sourcePath, DEFAULT_CI_CONFIG_RELATIVE_PATH),
+              hasUser: Boolean(run.triggered_by_user_id),
+            },
+          );
+          return parseResult;
+        },
+        onWarn: (message) => console.warn(`[finalize-push] run=${run.id}: ${message}`),
+      });
+      if (due) {
+        console.warn(`[finalize-push] refused push run=${run.id}: ${drift.detail}, not checked`);
+        return {
+          ok: false,
+          httpStatus: 409,
+          error: CLEAN_MERGE_UNCHECKED_ERROR,
+          message: cleanMergeUncheckedMessage(due, false),
+          cleanMergeJobs: due,
+        };
+      }
     }
 
     if (run.status === 'ready_to_push' || pushRetryable) {

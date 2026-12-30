@@ -21,6 +21,7 @@ import {
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import { getDb, getStmts } from '../db.js';
 import type { BroadcastFn, SessionRow } from '../types.js';
+import { seedFixtureCleanMerge } from './clean-merge.js';
 import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.js';
 import { seedFixtureRebaseConflict } from './rebase-conflict.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
@@ -239,4 +240,5 @@ export async function seedFixtureLandingRuns(opts: {
   await seedFixtureMovedPastPulls({ request, projectId });
   await seedFixtureRebaseConflict({ request, projectId });
   await seedFixtureRefusedReview(projectId);
+  await seedFixtureCleanMerge({ request, projectId });
 }

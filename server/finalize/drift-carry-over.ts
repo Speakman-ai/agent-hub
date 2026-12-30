@@ -40,13 +40,19 @@ export async function judgeCarryOver(args: {
   policy: BaseDriftPolicy;
   before: ValidatedCommit;
   now: ValidatedCommit;
+  /**
+   * Set when a base that merged cleanly caused this round: the jobs to run on
+   * the combined code. Everything else carries over in every policy mode.
+   */
+  cleanMergeJobs?: readonly string[] | null;
   onWarn?: (message: string) => void;
 }): Promise<CarryOverVerdict> {
   const { worktreePath, env, policy, before, now } = args;
-  if (policy.mode !== 'fast') return { kind: 'nothing', fastFallbackNote: null };
+  const { cleanMergeJobs } = args;
+  if (policy.mode !== 'fast' && !cleanMergeJobs) return { kind: 'nothing', fastFallbackNote: null };
   const nothing = (why: string): CarryOverVerdict => ({
     kind: 'nothing',
-    fastFallbackNote: fastFallbackNote(why),
+    fastFallbackNote: rerunNote(policy, why),
   });
   if (before.baseSha === now.baseSha) return nothing('the base branch moved back');
 
@@ -86,5 +92,17 @@ export async function judgeCarryOver(args: {
   if (mechanical === null || rebased.trim() !== mechanical) {
     return nothing("this branch's own changes are not the same after the rebase");
   }
-  return { kind: 'judged', action };
+  // Other changes landed too, so these run whatever let the rest carry over.
+  // The rules are the rebased ones: the base may have renamed a job.
+  const recheck = new Set([...(cleanMergeJobs ?? []), ...(rules?.cleanMergeJobs ?? [])]);
+  const { keeps } = action;
+  return {
+    kind: 'judged',
+    action: { ...action, keeps: (jobId) => keeps(jobId) && !recheck.has(jobId) },
+  };
+}
+
+/** Timeline copy for a round that was meant to keep results and could not. */
+export function rerunNote(policy: BaseDriftPolicy, why: string): string {
+  return policy.mode === 'fast' ? fastFallbackNote(why) : `Every job ran again: ${why}.`;
 }

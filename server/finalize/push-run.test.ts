@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolvePushGateBaseline, runFinalizePush, runSessionPushToGithub } from './push-run.js';
 import { beginTurnTail, endTurnTail } from '../session-turn-tail.js';
 import {
@@ -1223,6 +1227,73 @@ describe('runFinalizePush base drift', () => {
       expect(outcome.httpStatus).toBe(409);
     }
     expect(pushAndCreatePr).not.toHaveBeenCalled();
+  });
+
+  describe('on a clean merge the declared jobs have not seen', () => {
+    let root: string;
+    const git = (cwd: string, ...args: string[]): string =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }).trim();
+    const commit = (dir: string, files: Record<string, string>): string => {
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        writeFileSync(path.join(dir, file), text);
+      }
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'change');
+      return git(dir, 'rev-parse', 'HEAD');
+    };
+    beforeEach(() => {
+      root = mkdtempSync(path.join(os.tmpdir(), 'push-clean-merge-'));
+    });
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+    it.each([
+      ['refuses a run that just passed', 0, 0, false, 'clean_merge_unchecked'],
+      ['pushes one that just used up its rounds', 2, 0, false, null],
+      ['refuses that one after an hour', 2, 60, false, 'clean_merge_unchecked'],
+      ['pushes when a person overrides the gates', 0, 0, true, null],
+    ])('%s', async (_name, rounds, waitedMinutes, force, refusal) => {
+      git(root, 'init', '-q', '-b', 'main', 'origin');
+      const origin = path.join(root, 'origin');
+      const base = commit(origin, {
+        '.agent-hub/ci.yaml':
+          'version: 2\non: [finalize]\njobs:\n  lists:\n    runs-on: ubuntu-24.04\n' +
+          '    steps: [{ run: npm run lists }]\n',
+        '.agent-hub/base-drift.yaml': 'version: 1\nclean_merge_jobs: [lists]\n',
+      });
+      git(root, 'clone', '-q', 'origin', 'work');
+      const work = path.join(root, 'work');
+      git(work, 'checkout', '-qb', session.worktree_branch!);
+      const head = commit(work, { 'a.ts': 'a' });
+      commit(origin, { 'b.ts': 'b' });
+      const { deps } = makeDeps();
+      const pushAndCreatePr = vi.fn().mockResolvedValue({ prUrl: 'https://github.com/o/r/pull/1' });
+
+      const outcome = await runFinalizePush({
+        deps: deps as never,
+        project,
+        run: {
+          ...baseRun(),
+          ...{ worktree_path: work, mode: 'full', reviewer_verdict: 'approved' },
+          ...{ validated_head_sha: head, validated_base_sha: base },
+          clean_merge_rounds: rounds,
+          ended_at: Date.now() - waitedMinutes * 60_000,
+        },
+        card,
+        session: { ...session, worktree_path: work },
+        force,
+        resolveHeadSha: vi.fn().mockResolvedValue(head),
+        pushAndCreatePr,
+      });
+
+      expect(outcome.ok ? null : outcome.error).toBe(refusal);
+      if (!outcome.ok) expect(outcome.cleanMergeJobs).toEqual(['lists']);
+      expect(pushAndCreatePr).toHaveBeenCalledTimes(refusal ? 0 : 1);
+    });
   });
 
   it('pushes over colliding base drift when the project policy is off', async () => {

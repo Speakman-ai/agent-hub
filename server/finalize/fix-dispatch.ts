@@ -56,6 +56,7 @@ import type {
   Stmts,
 } from '../types.js';
 import { terminationReasonLabel, type ProcessTerminationReason } from '../process-termination.js';
+import { composeCleanMergeClash, type LandedChanges } from './landed-changes.js';
 import { composeQaFixBody, type QaFixFindings } from './qa-fix-message.js';
 import { formatThreadsForDispatchBody } from './reviewer-dispatch.js';
 import {
@@ -215,6 +216,11 @@ export interface FixDispatchTrigger {
    * error back as a fix turn instead of ending the run.
    */
   ciConfigInvalid?: { file: string; code: string; message: string; path?: string } | null;
+  /**
+   * Set when only checks on the combined code failed: the branch had passed,
+   * and then the base branch gained these changes without a git conflict.
+   */
+  cleanMergeClash?: LandedChanges | null;
   /**
    * Set when QA failed or lacked test data. QA runs only after review and CI passed, so nothing
    * else is set with it.
@@ -801,6 +807,11 @@ export function composeDispatchBody(trigger: FixDispatchTrigger): string {
   }
 
   const lines: string[] = [];
+
+  if (hasFailedStep && trigger.cleanMergeClash) {
+    lines.push(composeCleanMergeClash(trigger.cleanMergeClash));
+    lines.push('');
+  }
 
   if (multiFailure) {
     // Several parallel jobs went red in the same round. Because the scheduler

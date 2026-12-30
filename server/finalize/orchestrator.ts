@@ -72,6 +72,7 @@ import type {
   FinalizeReviewFindingRow,
   FinalizeReviewRoundRow,
   FinalizeRunRow,
+  ReviewerThreadRow,
   FinalizeRunJobRow,
   FinalizeRunStatus,
   KanbanCardRow,
@@ -189,6 +190,7 @@ import {
   writeFinalizeRebaseResultTimeline,
   annotateFinalizeRebaseReusedJobs,
   annotateFinalizeRebaseFullRerun,
+  type FinalizeRebaseReloopReason,
   type FinalizeRebaseResultArgs,
   writeFinalizeRunStartedTimeline,
   writeFinalizeRunTerminalTimeline,
@@ -219,7 +221,15 @@ import {
   reuseUnderConfig,
   type JobReuse,
 } from './base-drift-rules.js';
-import { judgeCarryOver, type ValidatedCommit } from './drift-carry-over.js';
+import { judgeCarryOver, rerunNote, type ValidatedCommit } from './drift-carry-over.js';
+import {
+  MAX_CLEAN_MERGE_ROUNDS,
+  resultsToContinueFrom,
+  planCleanMergeJobs,
+  splitInstances,
+  type CleanMergeStart,
+} from './clean-merge.js';
+import { findLandedChanges } from './landed-changes.js';
 import { landingsCollide } from './landing-collision.js';
 import {
   inLandingLine,
@@ -232,7 +242,7 @@ import { reportLandingTurnWait } from './machine-wait.js';
 import { inheritFinalizeRunAbort } from './run-abort-registry.js';
 import {
   decideBaseDriftAction,
-  fastFallbackNote,
+  type BaseDriftPolicy,
   jobInstanceKey,
   resolveBaseDriftPolicy,
 } from './base-drift-policy.js';
@@ -524,6 +534,7 @@ export interface OrchestratorDeps {
     | 'updateFinalizeRunSessionId'
     | 'updateFinalizeRunWorktreePath'
     | 'updateFinalizeRunValidatedBaseSha'
+    | 'updateFinalizeRunCleanMergeRounds'
     | 'updateFinalizeRunLoopRound'
     | 'updateFinalizeRunReviewerVerdict'
     | 'failFinalizeRun'
@@ -813,6 +824,12 @@ export interface OrchestratorOptions {
   onRunCreated?: (runId: string) => void;
   /** Optional retry parent: this run is the one infra-failure retry. */
   retryOfRunId?: string | null;
+  /**
+   * A passed run whose push was refused only because the base gained changes
+   * that merge cleanly. Its results carry over and just the project's
+   * `clean_merge_jobs` run; when they cannot carry over, this is a normal run.
+   */
+  continueRunId?: string;
   /**
    * Review with another engine: an engine the person picked for this run's
    * review, carried over by a desktop hand-off. The Hub reviewer runs it
@@ -1157,10 +1174,18 @@ export async function runFinalize(
   // runner's own layout check cannot see that. The retry chain runs inside this
   // one call, so the parent's entry is always here when the retry needs it.
   const attemptCiFingerprints = new Map<string, string>();
+  /**
+   * The flake verdict on each attempt so far, by run id. An attempt that takes
+   * over another's results answers for how those came about, and its own rows
+   * only say that they passed.
+   */
+  const flakeGateOfAttempt = new Map<string, () => Promise<FlakeGateResult>>();
   /** The running attempt's QA stage; `driveAttempt` ends it on every way out. */
   let attemptQa: { end: () => Promise<void> } | null = null;
   /** The automatic push a parked attempt started; its landing turn lasts as long. */
   let landing: Promise<void> | null = null;
+  /** The short round in progress; an infra retry starts from it again. */
+  let cleanMergeStart: CleanMergeStart | null = null;
   const driveAttemptInner = async (
     runId: string,
     retryOfRunId: string | null,
@@ -1358,13 +1383,30 @@ export async function runFinalize(
     // reviewer/checks fix. Set right before the gate's `continue`, consumed +
     // cleared when the next round writes its rebase timeline message so the
     // user sees why a fresh round appeared with no action on their part.
-    let pendingReloopReason: 'base_branch_moved' | 'head_sha_moved' | null = null;
+    let pendingReloopReason: FinalizeRebaseReloopReason | null = null;
     // The round base drift sent back to rebase: what it validated, and the ci
     // config its results came from. The next round decides after its rebase
     // what of it still holds. Consumed by exactly one round: any later round (a
     // fix, another reloop) starts from a full review and job set.
-    let pendingCarryOver: { validated: ValidatedCommit; config: CiConfig | null } | null = null;
+    let pendingCarryOver: {
+      validated: ValidatedCommit;
+      config: CiConfig | null;
+      /** Set when only these jobs should run, on a base that merges cleanly. */
+      cleanMerge?: CleanMergeStart;
+    } | null = null;
+    /** The stored flake verdict of a parked run this one goes on from. */
+    let inheritedFlakeGate: FlakeGateResult | null = null;
+    /** Earlier attempts whose results this one took over. */
+    const resultsTakenFrom = new Set<string>();
+    /** Short clean-merge rounds in a row, those of the run this one goes on from included. */
+    let cleanMergeRounds = 0;
     const baseDriftPolicy = resolveBaseDriftPolicy(opts.project.baseDrift);
+    const startCleanMergeRound = (start: CleanMergeStart): void => {
+      cleanMergeStart = start;
+      inheritedFlakeGate = start.flakeGate ?? inheritedFlakeGate;
+      pendingCarryOver = { validated: start.validated, config: start.config, cleanMerge: start };
+      pendingReloopReason = 'clean_merge_check';
+    };
     // Dynamic test selection. Within a run the selection only grows across
     // fix rounds; a base-drift re-loop recomputes it against the new base.
     const testSelectionPolicy = resolveTestSelectionPolicy(opts.project.testSelection);
@@ -1410,6 +1452,38 @@ export async function runFinalize(
     // at the push step — a red→green config retry must not launder to auto-push.
     // Keyed by "jobId matrixKey"; the highest observed failure count wins.
     const intraPhaseFlakeRecovered = new Map<string, FlakeRecoveredInstance>();
+    /** Verdict on this attempt's history and on that of every result it took over. */
+    const classifyFlakes = async (): Promise<FlakeGateResult> => {
+      let gate: FlakeGateResult;
+      try {
+        gate = await classifyRunFlakeRecovery(
+          { stmts: deps.stmts, log },
+          {
+            runId,
+            worktreePath,
+            env: spawnEnv,
+            config: parsedCi,
+            expectAttempts: ranJobs,
+            attemptsPersisted: attemptHistoryPersisted,
+          },
+        );
+        for (const source of resultsTakenFrom) {
+          const theirs = await flakeGateOfAttempt.get(source)?.();
+          if (theirs) gate = withInheritedGate(gate, theirs);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log(`[finalize-orchestrator] flake-recovery classification threw run=${runId}: ${msg}`);
+        gate = blockedGateResult(`flake classification threw: ${msg}`);
+      }
+      return withInheritedGate(gate, inheritedFlakeGate);
+    };
+    flakeGateOfAttempt.set(runId, async () => {
+      const gate = await classifyFlakes();
+      return retryRecoveryBlocksAutoPush(spawnEnv)
+        ? withIntraPhaseFlakeRecovered(gate, [...intraPhaseFlakeRecovered.values()])
+        : gate;
+    });
 
     // Map a settled fix-dispatch outcome to a terminal orchestrator result, or
     // `null` when the session ended its turn cleanly and the loop should
@@ -1644,10 +1718,48 @@ export async function runFinalize(
       }
     };
 
+    // A committed `.agent-hub/ci.yaml` wins if present (even when broken: an
+    // explicit committed config must fail, not fall through); otherwise fall
+    // back to a server-stored config (personal override first, then the
+    // project-scoped shared config). See `ci-config-source.ts`.
+    const resolveCi = () =>
+      resolveCiConfig(
+        {
+          loadCommitted: loadCi,
+          readServerConfig: (scope) =>
+            getServerCiConfig(
+              deps.stmts,
+              opts.project.id,
+              scope === 'personal' ? opts.triggeredByUserId : null,
+            )?.yaml_text ?? null,
+        },
+        { committedPath: ciConfigPath, hasUser: Boolean(opts.triggeredByUserId) },
+      );
+
+    if (retryOfRunId) {
+      if (cleanMergeStart) startCleanMergeRound(cleanMergeStart);
+    } else if (opts.continueRunId) {
+      const start = await continueParkedRun(deps, {
+        runId: opts.continueRunId,
+        headSha: opts.headSha,
+        worktreePath,
+        baseBranch: opts.baseBranch,
+        policy: baseDriftPolicy,
+        loadConfig: async () => (await resolveCi()).parseResult,
+        env: spawnEnv,
+        onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
+      });
+      trace('clean_merge', { decision: start ? 'continue' : 'full_run', from: opts.continueRunId });
+      if (start) startCleanMergeRound(start);
+    }
+
     while (loopCount < MAX_FIX_DISPATCH_LOOPS + qaFixRounds) {
       loopCount += 1;
-      const roundCarryOver = pendingCarryOver;
+      const roundCarryOver = pendingCarryOver as typeof pendingCarryOver;
       pendingCarryOver = null;
+      const cleanMerge = roundCarryOver?.cleanMerge ?? null;
+      cleanMergeRounds = cleanMerge?.round ?? 0;
+      cleanMergeStart = cleanMerge;
       if (pendingReloopReason === 'base_branch_moved') lastTestSelection = null;
       // This round's rebase timeline message, so a confirmed job reuse can be
       // written onto it once the round's ci config is known.
@@ -1867,6 +1979,7 @@ export async function runFinalize(
       });
       try {
         deps.stmts.updateFinalizeRunValidatedBaseSha?.run(baseValidatedAgainst, runId);
+        deps.stmts.updateFinalizeRunCleanMergeRounds?.run(cleanMergeRounds, runId);
       } catch (err) {
         log(
           `[finalize-orchestrator] validated_base_sha write failed for run=${runId}: ${
@@ -1901,13 +2014,27 @@ export async function runFinalize(
               policy: baseDriftPolicy,
               before: roundCarryOver.validated,
               now: { baseSha: baseValidatedAgainst, headSha: headValidatedAgainst },
+              ...(cleanMerge ? { cleanMergeJobs: cleanMerge.jobs } : {}),
               onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
             })
           : null;
       const carryAction = carryOver?.kind === 'judged' ? carryOver.action : null;
       const roundJobReuse =
         carryAction?.kind === 'rerun_fast'
-          ? collectJobReuse(deps.stmts, runId, carryAction.keeps, roundCarryOver?.config ?? null)
+          ? collectJobReuse(
+              deps.stmts,
+              cleanMerge?.runId ?? runId,
+              carryAction.keeps,
+              roundCarryOver?.config ?? null,
+            )
+          : null;
+      /**
+       * Set when this round only runs the short jobs, on what was validated plus
+       * what landed. They run whether or not any other result could be kept.
+       */
+      const cleanMergeRound =
+        cleanMerge && carryAction?.kind === 'rerun_fast'
+          ? { runs: (jobId: string) => !carryAction.keeps(jobId) }
           : null;
       // Why the `fast` policy re-runs every job anyway. Without it the timeline
       // reads as if the kept jobs were ignored.
@@ -1915,13 +2042,18 @@ export async function runFinalize(
       if (carryOver?.kind === 'nothing') fullRerunNote = carryOver.fastFallbackNote;
       else if (carryAction?.kind === 'rerun_full') {
         fullRerunNote = carryAction.fastFallbackNote ?? null;
-      } else if (carryAction?.kind === 'rerun_fast' && !roundJobReuse) {
-        fullRerunNote = fastFallbackNote('none of the kept jobs passed in the previous round');
+      } else if (carryAction?.kind === 'rerun_fast' && !roundJobReuse && !cleanMerge) {
+        fullRerunNote = rerunNote(
+          baseDriftPolicy,
+          'none of the kept jobs passed in the previous round',
+        );
       }
       // Anything people said on the findings since the approval needs a
       // reviewer again.
       const humanFeedback = readFindingFeedback(deps, runId, sessionId, log);
-      const previousReview = lastReviewerOutcome as ReviewerDispatchOutcome | null;
+      const previousReview = (lastReviewerOutcome ??
+        cleanMerge?.review ??
+        null) as ReviewerDispatchOutcome | null;
       const standingApproval: ReviewerDispatchOutcome | null =
         reviewRequired &&
         carryAction?.kind === 'rerun_fast' &&
@@ -2126,27 +2258,11 @@ export async function runFinalize(
       // Phase 2: parse ci.yaml
       // Always re-parse — the session may have edited ci.yaml during the
       // fix dispatch and the loop invariant demands we re-validate it.
-      // Resolve the effective config source: a committed `.agent-hub/ci.yaml`
-      // wins if present (even when broken — an explicit committed config must
-      // fail, not fall through); otherwise fall back to a server-stored config
-      // (personal override first, then the project-scoped shared config). See
-      // `ci-config-source.ts`.
       let parseResult: CiConfigParseResult | null;
       let ciSource: CiConfigSource;
       let ciShadowed = false;
       try {
-        const resolved = await resolveCiConfig(
-          {
-            loadCommitted: loadCi,
-            readServerConfig: (scope) =>
-              getServerCiConfig(
-                deps.stmts,
-                opts.project.id,
-                scope === 'personal' ? opts.triggeredByUserId : null,
-              )?.yaml_text ?? null,
-          },
-          { committedPath: ciConfigPath, hasUser: Boolean(opts.triggeredByUserId) },
-        );
+        const resolved = await resolveCi();
         parseResult = resolved.parseResult;
         ciSource = resolved.source;
         ciShadowed = resolved.shadowed;
@@ -2258,6 +2374,9 @@ export async function runFinalize(
         const reserved = syncFleetPrewarm(runId, parsedCi, {
           runnerClass: resolveCiRunnerClass(opts.project),
           orgId: activeOrgIdOrUndefined(),
+          ...(cleanMergeRound
+            ? { skip: splitInstances(parsedCi, cleanMergeRound.runs).others }
+            : {}),
         });
         if (reserved > 0) {
           trace('fleet_prewarm', { round: loopCount, shards: reserved });
@@ -2272,6 +2391,11 @@ export async function runFinalize(
       // `mode === 'checks'`.
       if (standingApproval) {
         lastReviewerOutcome = standingApproval;
+        if (cleanMerge && cleanMerge.runId !== runId) {
+          // The push gate reads the verdict off this run's own row.
+          deps.stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+          copyReviewNotes(deps, cleanMerge.runId, runId, log);
+        }
         trace('reviewer', { round: loopCount, result: 'kept', verdict: 'approved' });
       } else if (reviewRequired) {
         const reviewerTestSelection =
@@ -2523,6 +2647,7 @@ export async function runFinalize(
           round: loopCount,
           headSha: headValidatedAgainst,
           baseSha: baseValidatedAgainst,
+          ...(cleanMergeRound && standingApproval ? { carriesOver: true } : {}),
         });
       }
 
@@ -2543,6 +2668,7 @@ export async function runFinalize(
         setPhase(deps, runId, sessionId, 'tasks', 'running', log);
 
         // Phase 4: tasks
+        let keptInstances: ReadonlySet<string> | undefined;
         let reuseInstances: ReadonlySet<string> | undefined;
         // Selection left every instance out: nothing ran, so no attempt
         // history is expected from this round.
@@ -2561,28 +2687,48 @@ export async function runFinalize(
           // no longer hold.
           if (roundJobReuse) {
             const kept = reuseUnderConfig(roundJobReuse, parsedCi);
+            const reusable = kept.size;
+            // What a job that runs again needs is prepared again too, on this commit.
+            const dropped = new Set(
+              [...roundJobReuse.keys]
+                .filter((key) => !kept.has(key))
+                .map((key) => key.split('\u0000')[0]),
+            );
+            const reruns = (jobId: string): boolean =>
+              carryAction?.kind === 'rerun_fast' && !carryAction.keeps(jobId)
+                ? true
+                : !cleanMergeRound && dropped.has(jobId);
+            for (const key of splitInstances(parsedCi, reruns).picked) kept.delete(key);
             const timelineDeps = { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log };
-            if (kept.size < roundJobReuse.keys.size) {
+            if (reusable < roundJobReuse.keys.size) {
               log(
                 `[finalize-orchestrator] ci config changed since round ${loopCount - 1} for ` +
-                  `run=${runId}; keeping ${kept.size} of ${roundJobReuse.keys.size} job result(s)`,
+                  `run=${runId}; ${reusable} of ${roundJobReuse.keys.size} job result(s) still hold`,
               );
             }
-            if (kept.size > 0) reuseInstances = kept;
+            if (kept.size > 0) keptInstances = kept;
             if (roundRebaseMessage && kept.size > 0) {
               annotateFinalizeRebaseReusedJobs(timelineDeps, {
                 messageId: roundRebaseMessage.id,
                 rebase: roundRebaseMessage.args,
                 reusedJobs: describeReusedJobs(kept, parsedCi),
               });
-            } else if (roundRebaseMessage) {
+            } else if (roundRebaseMessage && !cleanMergeRound) {
               annotateFinalizeRebaseFullRerun(timelineDeps, {
                 messageId: roundRebaseMessage.id,
                 rebase: roundRebaseMessage.args,
-                fullRerunNote: fastFallbackNote('the CI config changed since the previous round'),
+                fullRerunNote: rerunNote(
+                  baseDriftPolicy,
+                  reusable > 0
+                    ? 'the checks that run again need every other job'
+                    : 'the CI config changed since the previous round',
+                ),
               });
             }
           }
+          // Results that sit on another run's rows are copied into this one's.
+          const keptFrom = cleanMerge?.runId ?? runId;
+          if (keptFrom === runId) reuseInstances = keptInstances;
           // An infra retry testing the same commit as its parent re-runs
           // only what did not pass there (a reclaimed shard, say). First
           // round only: later rounds follow a fix commit.
@@ -2591,17 +2737,25 @@ export async function runFinalize(
           const carryOverKeys =
             retryOfRunId &&
             loopCount === 1 &&
-            !reuseInstances &&
+            !keptInstances &&
             attemptCiFingerprints.get(retryOfRunId) === ciFingerprint
               ? collectRetryCarryOver(deps.stmts, retryOfRunId, headValidatedAgainst)
               : null;
           const carryOver =
             carryOverKeys && carryOverKeys.size > 0
               ? { fromRunId: retryOfRunId as string, instances: carryOverKeys }
-              : undefined;
+              : keptInstances && !reuseInstances
+                ? { fromRunId: keptFrom, instances: keptInstances }
+                : undefined;
+          // A short round stands on the earlier results even where no row is copied.
+          const source = carryOver?.fromRunId ?? (cleanMergeRound ? keptFrom : runId);
+          if (source !== runId) resultsTakenFrom.add(source);
           const ciRunnerClass = resolveCiRunnerClass(opts.project);
           let notSelectedInstances: Set<string> | undefined;
-          if (testSelectionPolicy.mode === 'dynamic') {
+          if (cleanMergeRound) {
+            // The job runner leaves instances with a kept result out of this.
+            notSelectedInstances = splitInstances(parsedCi, cleanMergeRound.runs).others;
+          } else if (testSelectionPolicy.mode === 'dynamic') {
             const selection = await selectRoundTests(deps, {
               projectId: opts.project.id,
               policy: testSelectionPolicy,
@@ -2617,6 +2771,13 @@ export async function runFinalize(
             lastTestSelection = selection;
             writeTestSelection(deps, runId, selection, log);
             const skip = notSelectedInstanceKeys(selection);
+            if (roundCarryOver) {
+              // The base moved, which the selection does not look at.
+              const rules = await loadBaseDriftRules(worktreePath);
+              const due = new Set([...(cleanMerge?.jobs ?? []), ...(rules?.cleanMergeJobs ?? [])]);
+              for (const key of splitInstances(parsedCi, (id) => due.has(id)).picked)
+                skip.delete(key);
+            }
             if (skip.size > 0) notSelectedInstances = skip;
             log(
               `[finalize-orchestrator] run=${runId} round=${loopCount} test selection: ` +
@@ -2677,16 +2838,19 @@ export async function runFinalize(
           );
           roundRanNoInstance =
             notSelectedInstances !== undefined &&
-            lastTestSelection !== null &&
-            notSelectedInstances.size === lastTestSelection.instances.length;
+            notSelectedInstances.size === splitInstances(parsedCi, () => true).picked.size;
           const carried = lastStepOutcome.carriedOverInstances ?? [];
           if (carried.length > 0) {
             const labels = carried.map((k) => k.replace('\u0000', '/').replace(/\/$/, ''));
             log(
               `[finalize-orchestrator] run=${runId} reused ${carried.length} passed job(s) from ` +
-                `infra-retry parent run=${retryOfRunId}: ${labels.join(', ')}`,
+                `run=${carryOver?.fromRunId}: ${labels.join(', ')}`,
             );
-            trace('retry_carry_over', { round: loopCount, from: retryOfRunId, jobs: labels });
+            trace('retry_carry_over', {
+              round: loopCount,
+              from: carryOver?.fromRunId,
+              jobs: labels,
+            });
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -2976,7 +3140,8 @@ export async function runFinalize(
         });
 
         // Before the base-drift gate: the fix re-enters at rebase anyway.
-        if (qa && qaResult) {
+        // A result that was carried over has been answered already.
+        if (qa && qaResult && !qaResult.carriedOver) {
           const step = await handleQaResult(qa, qaResult, validated);
           if (step.next === 'end') return step.outcome;
           if (step.next === 'retry') continue;
@@ -3089,6 +3254,42 @@ export async function runFinalize(
           continue;
         }
 
+        // The base gained changes that merge cleanly. They can still break this
+        // branch, so the project's short jobs run on the combined code first.
+        if (
+          mode === 'full' &&
+          baseDriftPolicy.mode !== 'off' &&
+          baseValidatedAgainst &&
+          checksRequired &&
+          parsedCi
+        ) {
+          const jobs = await planCleanMergeJobs({
+            worktreePath,
+            drift: baseDrift,
+            config: parsedCi,
+            onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
+          });
+          if (jobs && cleanMergeRounds >= MAX_CLEAN_MERGE_ROUNDS) {
+            trace('clean_merge', { round: loopCount, decision: 'push', rounds: cleanMergeRounds });
+            log(
+              `[finalize-orchestrator] run=${runId}: the base moved again after ` +
+                `${cleanMergeRounds} clean-merge rounds; pushing without another`,
+            );
+          } else if (jobs) {
+            trace('clean_merge', { round: loopCount, decision: 'check', jobs });
+            startCleanMergeRound({
+              runId,
+              validated: { baseSha: baseValidatedAgainst, headSha: gateOutcome.validatedHeadSha },
+              config: parsedCi,
+              jobs,
+              review: lastReviewerOutcome,
+              round: cleanMergeRounds + 1,
+              flakeGate: null,
+            });
+            continue;
+          }
+        }
+
         // Flake-recovery gate (§ retry-until-green)
         // Classify the run's per-job retry history: a job that failed an
         // earlier round and passed a later one with no fixer commit touching
@@ -3111,24 +3312,7 @@ export async function runFinalize(
         // auto-pushed, so if we cannot durably record a NON-clean gate we fail
         // closed by terminating instead of parking an auto-pushable row whose
         // column reads NULL-and-clean.
-        let gate: FlakeGateResult;
-        try {
-          gate = await classifyRunFlakeRecovery(
-            { stmts: deps.stmts, log },
-            {
-              runId,
-              worktreePath,
-              env: spawnEnv,
-              config: parsedCi,
-              expectAttempts: ranJobs,
-              attemptsPersisted: attemptHistoryPersisted,
-            },
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log(`[finalize-orchestrator] flake-recovery classification threw run=${runId}: ${msg}`);
-          gate = blockedGateResult(`flake classification threw: ${msg}`);
-        }
+        let gate = await classifyFlakes();
         // Intra-phase recovered flakes: a shard that failed a genuine test then
         // passed on a same-commit `retries:` rerun. The cross-round classifier
         // can't see these — the retry left only a `passed` row.
@@ -3451,6 +3635,26 @@ export async function runFinalize(
         reviewRequired,
         checksRequired,
       });
+      if (cleanMergeRound && roundCarryOver && baseValidatedAgainst && lastStepOutcome) {
+        const failed = lastStepOutcome.failedSteps ?? [];
+        const output = (failed.length > 0 ? failed : [lastStepOutcome.failedStep]).flatMap((f) => [
+          ...(f?.failureExcerpt ?? []),
+          ...(f?.outputTail ?? []),
+        ]);
+        trigger.cleanMergeClash = await findLandedChanges({
+          worktreePath,
+          baseBranch: opts.baseBranch,
+          fromSha: roundCarryOver.validated.baseSha,
+          toSha: baseValidatedAgainst,
+          failureOutput: output.join('\n'),
+          env: spawnEnv,
+        });
+        trace('clean_merge', {
+          round: loopCount,
+          decision: 'clash',
+          landed: trigger.cleanMergeClash?.changes.map((c) => c.sha.slice(0, 9)),
+        });
+      }
       // Pattern-aware escalation: if the reviewer has flagged the same
       // file/area cluster for N consecutive rounds, tell the fixer to stop
       // patching per-line and fix the root cause, and carry the prior rounds'
@@ -5045,6 +5249,89 @@ function collectJobReuse(
     }
   }
   return keys.size > 0 ? { keys, config: parsedCi } : null;
+}
+
+/**
+ * Give a run that keeps another run's approval what that review left besides
+ * the verdict: its open notes, and whether it saw only the diff. The pull
+ * request and the session's findings read them off the run that was pushed.
+ */
+function copyReviewNotes(
+  deps: Pick<OrchestratorDeps, 'stmts' | 'newId'>,
+  fromRunId: string,
+  runId: string,
+  log: (msg: string) => void,
+): void {
+  try {
+    const { stmts } = deps;
+    const from = stmts.getFinalizeRun.get(fromRunId) as FinalizeRunRow | undefined;
+    stmts.updateFinalizeRunReviewerDiffOnly?.run(from?.reviewer_diff_only ?? null, runId);
+    for (const t of stmts.listReviewerThreadsForRun.all(fromRunId) as ReviewerThreadRow[]) {
+      stmts.insertReviewerThread.run(
+        (deps.newId ?? randomUUID)(),
+        ...[runId, t.file_path, t.line_start, t.line_end, t.body, t.author, t.created_at],
+      );
+    }
+  } catch (err) {
+    log(
+      `[finalize-orchestrator] run=${runId} could not take over the review notes of ` +
+        `run=${fromRunId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/** `gate`, no cleaner than the verdict of the run whose results were taken over. */
+function withInheritedGate(
+  gate: FlakeGateResult,
+  inherited: FlakeGateResult | null,
+): FlakeGateResult {
+  if (!inherited || inherited.status === 'clean' || gate.status === 'blocked') return gate;
+  if (inherited.status === 'blocked') return inherited;
+  const known = new Set(gate.jobs.map((v) => jobInstanceKey(v.jobId, v.matrixKey)));
+  const more = inherited.jobs.filter((v) => !known.has(jobInstanceKey(v.jobId, v.matrixKey)));
+  return { ...inherited, jobs: [...gate.jobs, ...more] };
+}
+
+/**
+ * Where a run that continues a parked one starts; null when that run's results
+ * cannot carry over and a normal run is due.
+ */
+async function continueParkedRun(
+  deps: Pick<OrchestratorDeps, 'stmts'>,
+  args: {
+    runId: string;
+    headSha: string;
+    worktreePath: string;
+    baseBranch: string;
+    policy: BaseDriftPolicy;
+    loadConfig: () => Promise<CiConfigParseResult | null>;
+    env: NodeJS.ProcessEnv;
+    onWarn: (message: string) => void;
+  },
+): Promise<CleanMergeStart | null> {
+  const { worktreePath, headSha, env, onWarn } = args;
+  try {
+    const row = deps.stmts.getFinalizeRun.get(args.runId) as FinalizeRunRow | undefined;
+    const parked = resultsToContinueFrom(row, headSha);
+    if (!parked) return null;
+    const parsed = await args.loadConfig();
+    if (!parsed?.ok) return null;
+    const { config } = parsed;
+    const drift = await inspectBaseDrift({
+      worktreePath,
+      baseBranch: args.baseBranch,
+      validatedBaseSha: parked.validated.baseSha,
+      headSha,
+      hazardPaths: args.policy.hazardPaths,
+      env,
+      onWarn,
+    });
+    const jobs = await planCleanMergeJobs({ worktreePath, drift, config, onWarn });
+    return jobs ? { ...parked, config, jobs } : null;
+  } catch (err) {
+    onWarn(`could not continue run=${args.runId}: ${err instanceof Error ? err.message : err}`);
+    return null;
+  }
 }
 
 /**

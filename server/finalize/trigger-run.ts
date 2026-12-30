@@ -186,6 +186,8 @@ type KickoffFinalizeRunArgs = {
   reviewerEngine?: string | null;
   /** See {@link resolveFinalizeAttempt}. */
   supersedeParked?: boolean;
+  /** See `OrchestratorOptions.continueRunId`. */
+  continueRunId?: string;
   onFinalizeStarted?: () => void;
   onFinalizeSettled?: () => void;
 };
@@ -410,6 +412,7 @@ async function kickoffFinalizeRunBody(
       mode,
       attempt,
       signal,
+      ...(args.continueRunId ? { continueRunId: args.continueRunId } : {}),
       ...(args.reviewerEngine
         ? { reviewerEngine: { engine: args.reviewerEngine, remember: false } }
         : {}),
@@ -627,6 +630,7 @@ export async function startFinalizeRunBackground(
     reviewerEngine?: string | null;
     mode?: FinalizeRunMode;
     supersedeParked?: boolean;
+    continueRunId?: string;
   },
 ): Promise<StartFinalizeRunBackgroundResult> {
   const outcome = await kickoffFinalizeRun(deps, {
@@ -639,6 +643,7 @@ export async function startFinalizeRunBackground(
     reviewerEngine: args.reviewerEngine ?? null,
     mode: args.mode,
     supersedeParked: args.supersedeParked,
+    continueRunId: args.continueRunId,
   });
   switch (outcome.kind) {
     case 'started':

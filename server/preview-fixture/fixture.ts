@@ -47,6 +47,11 @@ export const OLD_QA_FINDING_TITLE = 'Long card titles are cut off on a phone';
 export const REBASE_CONFLICT_SESSION_NAME = 'Read the newest incidents first in the checklist';
 export const CHECKLIST_FIRST_IN_SESSION = 'Read the newest incidents first.';
 
+/** Sessions of clean-merge.ts: what a base that moved without a conflict leads to. */
+export const CLEAN_MERGE_PUSH_SESSION_NAME = 'Explain the card colors in the docs';
+export const CLEAN_MERGE_CLASH_SESSION_NAME = 'Require a schedule for every background job';
+export const CLEAN_MERGE_REFUSED_SESSION_NAME = 'Sort the epic list by last change';
+
 /** Sessions of acceptance-cases.ts: one waits for approval, one the Hub approved. */
 export const CASES_TO_APPROVE_SESSION_NAME = 'Warn before deleting a column';
 export const CASES_AUTO_APPROVED_SESSION_NAME = 'Remember the last opened project';
@@ -226,6 +231,17 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
       priority: 'medium',
       labels: ['qa-finding'],
       minutesAgo: 60 * 24 * 40,
+    },
+    {
+      key: 'card-colors',
+      column: 'In Progress',
+      title: CLEAN_MERGE_PUSH_SESSION_NAME,
+      description: 'Say in the docs what the color of a card stands for.',
+      priority: 'low',
+      labels: ['docs'],
+      assignee: 'dev',
+      session: 'clean-merge-push',
+      minutesAgo: 480,
     },
     // Their acceptance cases are decided by acceptance-cases.ts.
     {
@@ -575,6 +591,46 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
           content: 'Done and committed. The export skips archived cards now.',
           minutesAgo: 440,
         },
+      ],
+    },
+    // Their Finalize history is written by clean-merge.ts, by session name.
+    {
+      key: 'clean-merge-push',
+      agent: 'dev',
+      name: CLEAN_MERGE_PUSH_SESSION_NAME,
+      messages: [
+        { role: 'user', content: 'Say in the docs what the card colors mean.', minutesAgo: 480 },
+        {
+          role: 'assistant',
+          content: 'Done and committed, in `docs/guides/card-colors.md`.',
+          minutesAgo: 470,
+        },
+      ],
+    },
+    {
+      key: 'clean-merge-clash',
+      agent: 'dev',
+      name: CLEAN_MERGE_CLASH_SESSION_NAME,
+      messages: [
+        {
+          role: 'user',
+          content: 'Add a check that every background job has a schedule.',
+          minutesAgo: 500,
+        },
+        {
+          role: 'assistant',
+          content: 'Done. The check reads `config/jobs.yaml` and `config/schedules.yaml`.',
+          minutesAgo: 490,
+        },
+      ],
+    },
+    {
+      key: 'clean-merge-refused',
+      agent: 'dev',
+      name: CLEAN_MERGE_REFUSED_SESSION_NAME,
+      messages: [
+        { role: 'user', content: 'Show the epics I touched last first.', minutesAgo: 520 },
+        { role: 'assistant', content: 'Done and committed.', minutesAgo: 510 },
       ],
     },
     // Their acceptance cases are written by acceptance-cases.ts, by session name.

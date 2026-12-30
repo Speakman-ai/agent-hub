@@ -162,7 +162,9 @@ export function parseFinalizeRebaseMetadata(metadataString: any) {
   const parsed = parseFinalizeTimelineMetadata(metadataString);
   if (!parsed || parsed.kind !== 'finalize_rebase_result') return null;
   const reloopReason =
-    parsed.reloopReason === 'base_branch_moved' || parsed.reloopReason === 'head_sha_moved'
+    parsed.reloopReason === 'base_branch_moved' ||
+    parsed.reloopReason === 'head_sha_moved' ||
+    parsed.reloopReason === 'clean_merge_check'
       ? parsed.reloopReason
       : null;
   return {
@@ -192,6 +194,12 @@ export function describeFinalizeRebaseReloop(
   if (!meta) return null;
   if (meta.reloopReason === 'head_sha_moved') {
     return 'Re-running because a new commit landed, so the previous review and checks were validated against an older commit.';
+  }
+  if (meta.reloopReason === 'clean_merge_check') {
+    const why =
+      'The base branch gained changes that merge cleanly, so this branch is checked together with them before the push.';
+    if (meta.fullRerunNote) return `${why} ${meta.fullRerunNote}`;
+    return meta.approvalKept ? `${why} The approval and the other results stand.` : why;
   }
   if (meta.reloopReason !== 'base_branch_moved') return null;
   if (meta.reusedJobs.length > 0) {

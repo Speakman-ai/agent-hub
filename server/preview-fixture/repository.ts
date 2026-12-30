@@ -135,7 +135,7 @@ export async function seedFixtureRepository(opts: {
   timeoutMs?: number;
   pollMs?: number;
 }): Promise<boolean> {
-  const { request, projectId, cwd, timeoutMs = 120_000, pollMs = 200 } = opts;
+  const { request, projectId, cwd } = opts;
   if (!existsSync(path.join(cwd, '.git'))) return false;
   const base = `/api/projects/${encodeURIComponent(projectId)}`;
   const status = async (): Promise<HostStatus> => {
@@ -149,12 +149,30 @@ export async function seedFixtureRepository(opts: {
 
   await addVulnerableLockfile(cwd);
   await createBranch(cwd);
+  await hostFixtureCheckout(opts);
+
+  const pull = await request('POST', `${base}/pulls`, { json: FIXTURE_PULL_REQUEST });
+  expectStatus('opening the pull request', pull, 201);
+  return true;
+}
+
+/** Hosts a checkout that is not hosted yet, and waits until it is. */
+export async function hostFixtureCheckout(opts: {
+  request: HubRequest;
+  projectId: string;
+  timeoutMs?: number;
+  pollMs?: number;
+}): Promise<void> {
+  const { request, projectId, timeoutMs = 120_000, pollMs = 200 } = opts;
+  const base = `/api/projects/${encodeURIComponent(projectId)}`;
   const enabled = await request('POST', `${base}/git-host/enable`, { json: { importFrom: 'cwd' } });
   expectStatus('hosting the repository', enabled, 202);
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const { importState } = await status();
-    if (importState?.status === 'ready') break;
+    const res = await request('GET', `${base}/git-host`);
+    expectStatus('reading the hosted repository', res, 200);
+    const { importState } = res.body as HostStatus;
+    if (importState?.status === 'ready') return;
     if (importState?.status === 'error') {
       throw new Error(`Preview fixture: hosting the repository failed: ${importState.error}`);
     }
@@ -163,8 +181,4 @@ export async function seedFixtureRepository(opts: {
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
-
-  const pull = await request('POST', `${base}/pulls`, { json: FIXTURE_PULL_REQUEST });
-  expectStatus('opening the pull request', pull, 201);
-  return true;
 }

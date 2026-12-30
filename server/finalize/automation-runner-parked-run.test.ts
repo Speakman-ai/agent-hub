@@ -53,6 +53,7 @@ import {
   __resetParkedRunStateForTests,
   autoPushReadyFinalizeRun,
   maybeAutoStartFinalizeForSession,
+  pushReadyRunAsPerson,
   setFinalizeAutomationRouteDeps,
   sweepParkedFinalizeRuns,
   TRANSIENT_PUSH_RETRY_DELAYS_MS,
@@ -236,6 +237,39 @@ describe('parked run whose automatic push is refused as stale', () => {
     runFinalizePush.mockResolvedValue(refused('base_branch_moved'));
     const outcome = await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' });
     expect(outcome).toEqual({ kind: 'restarted', runId: 'run-new' });
+  });
+
+  it('goes on from the parked results when only a clean merge is unchecked', async () => {
+    runFinalizePush.mockResolvedValue(refused('clean_merge_unchecked'));
+    const outcome = await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' });
+    expect(outcome).toEqual({ kind: 'restarted', runId: 'run-new' });
+    expect(startFinalizeRunBackground.mock.calls[0][1]).toMatchObject({
+      continueRunId: 'run-parked',
+    });
+    const note = messages.find((m) => m.meta.kind === PARKED_RESTART_KIND);
+    expect(note?.content).toContain('runs only the checks for that');
+  });
+
+  it("starts the short checks when a person's push meets an unchecked clean merge", async () => {
+    runFinalizePush.mockResolvedValue({
+      ...refused('clean_merge_unchecked'),
+      cleanMergeJobs: ['consistency'],
+    });
+    const { outcome } = await pushReadyRunAsPerson({
+      deps: {} as never,
+      project: { id: 'p1' } as never,
+      run,
+      card: { id: 'c1' } as never,
+      session: { id: 's1', worktree_path: null } as never,
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('running only consistency on the combined code'),
+    });
+    expect(startFinalizeRunBackground.mock.calls[0][1]).toMatchObject({
+      triggerSource: 'ui_button',
+      continueRunId: 'run-parked',
+    });
   });
 
   it("keeps a person's run theirs when it restarts", async () => {

@@ -1773,6 +1773,8 @@ export interface FinalizeRunRow {
    * written before the column existed — the check fails open for those.
    */
   validated_base_sha: string | null;
+  /** Short clean-merge rounds in a row behind `validated_base_sha`; null reads as none. */
+  clean_merge_rounds?: number | null;
   /** 1-indexed fix-loop iteration; incremented at each rebase pass. */
   loop_round: number;
   /**
@@ -3002,6 +3004,8 @@ export interface Stmts {
   updateFinalizeRunWorktreePath: Stmt;
   /** Record the base sha the run rebased onto (base-drift baseline). */
   updateFinalizeRunValidatedBaseSha: Stmt;
+  /** Record how many short clean-merge rounds in a row led to the validated base. */
+  updateFinalizeRunCleanMergeRounds: Stmt;
   /** Take the (project, base branch) landing lock. `changes === 1` = acquired. */
   acquireFinalizePushLock: Stmt;
   /** Current holder of the landing lock, if any. */

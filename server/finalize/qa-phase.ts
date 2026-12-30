@@ -176,6 +176,12 @@ export interface FinalizeQaRound {
   headSha: string;
   /** Its merge base with the target branch, when known. */
   baseSha: string | null;
+  /**
+   * The commit is the previously tested one merged with what the base gained,
+   * nothing else, and the round only runs a few short jobs on it. The earlier
+   * result stands, whatever it was.
+   */
+  carriesOver?: boolean;
 }
 
 export interface FinalizeQaRoundResult {
@@ -184,6 +190,8 @@ export interface FinalizeQaRoundResult {
   persisted: boolean;
   /** Required mode, and the outcome does not let automation push or merge. */
   withholdsAutomation: boolean;
+  /** An earlier round's result, taken over by {@link FinalizeQaRound.carriesOver}: nothing was tested. */
+  carriedOver?: boolean;
 }
 
 /** The QA stage of one Finalize run row. */
@@ -246,6 +254,10 @@ const verdict = (
   reason: string | null = null,
 ): Verdict => ({ status, reasonCode, reason });
 const notVerified = (code: string, reason: string) => verdict('not_verified', code, reason);
+
+/** Says nothing about the commit: the round never got to its end. */
+const wasCutShort = (outcome: FinalizeQaOutcome): boolean =>
+  outcome.reasonCode === 'in_progress' || outcome.reasonCode === 'round_ended';
 
 /** Both sides of what QA upheld, for the session message and the pull request. */
 export function describeUpheldDisputes(outcome: Pick<FinalizeQaOutcome, 'cases'>): string[] {
@@ -319,6 +331,7 @@ interface ActiveRound extends FinalizeQaRound {
   abort: AbortController;
   checksPassed: { promise: Promise<void>; resolve: () => void };
   settled: boolean;
+  carriedOver?: boolean;
   done: Promise<FinalizeQaRoundResult>;
 }
 
@@ -339,6 +352,8 @@ export function beginFinalizeQa(
   const use: FinalizeQaSeams = { ...production(), ...seams };
   /** The newest pass of this Finalize run, its retries included. */
   let lastPass: FinalizeQaOutcome | null = null;
+  /** What the newest round came to, for a round that carries it over. */
+  let lastOutcome: FinalizeQaOutcome | null = null;
   /** Commits QA failed, for the record of what was changed since. */
   const failedCommits = new Map<string, QaTestedCommit>();
   /** Cases the newest judged round saw fail or had no data for; the next round tests them first. */
@@ -453,6 +468,7 @@ export function beginFinalizeQa(
           .then((outcome) => {
             round.settled = true;
             if (outcome.status === 'passed') lastPass = outcome;
+            if (!wasCutShort(outcome)) lastOutcome = outcome;
             if (outcome.cases) settleCases(outcome.cases);
             if (outcome.status === 'failed' && round.baseSha) {
               const { headSha, baseSha } = round;
@@ -460,7 +476,7 @@ export function beginFinalizeQa(
             }
             // The next round's row must not go back to this one's.
             return current === round
-              ? settle(outcome)
+              ? { ...settle(outcome), ...(round.carriedOver ? { carriedOver: true } : {}) }
               : { outcome, persisted: false, withholdsAutomation: mode === 'required' };
           })
           .finally(() => {
@@ -651,7 +667,18 @@ export function beginFinalizeQa(
     async function testCommit(round: ActiveRound, held: Held): Promise<Verdict> {
       const { signal } = round.abort;
       const { headSha, baseSha } = round;
-      const kept = await unlessAborted(keptPass(round), signal);
+      const earlier = round.carriesOver ? (lastOutcome ?? outcomeOfPreviousRun()) : null;
+      if (earlier) round.carriedOver = true;
+      if (earlier && earlier.status !== 'passed') {
+        const { status, reasonCode, reason, testedHeadSha, testedBaseSha } = earlier;
+        const { planId, qaRunId, recheckQaRunId, environmentId, cases } = earlier;
+        return {
+          ...verdict(status, reasonCode, reason),
+          ...{ testedHeadSha, testedBaseSha, planId, qaRunId, recheckQaRunId, environmentId },
+          ...(cases ? { cases } : {}),
+        };
+      }
+      const kept = earlier ?? (await unlessAborted(keptPass(round), signal));
       if (kept) {
         return {
           ...(kept.testedHeadSha === headSha
@@ -659,7 +686,11 @@ export function beginFinalizeQa(
             : verdict(
                 'passed',
                 'kept_after_rebase',
-                `Kept from ${kept.testedHeadSha.slice(0, 12)}: the branch's own changes are the same, and the base moved only on other files.`,
+                `Kept from ${kept.testedHeadSha.slice(0, 12)}: the branch's own changes are the same, and ${
+                  round.carriedOver
+                    ? 'what the base gained merges with them cleanly'
+                    : 'the base moved only on other files'
+                }.`,
               )),
           testedHeadSha: kept.testedHeadSha,
           testedBaseSha: kept.testedBaseSha,
@@ -808,6 +839,12 @@ export function beginFinalizeQa(
      * it: a person who runs Finalize again asked for a new result.
      */
     function passOfPreviousRun(): FinalizeQaOutcome | null {
+      const outcome = outcomeOfPreviousRun();
+      return outcome?.status === 'passed' ? outcome : null;
+    }
+
+    /** What QA said in the session's previous run, unless cases were approved since. */
+    function outcomeOfPreviousRun(): FinalizeQaOutcome | null {
       const row = org.db
         .prepare(
           `SELECT qa_outcome FROM finalize_runs
@@ -815,18 +852,18 @@ export function beginFinalizeQa(
             ORDER BY started_at DESC, rowid DESC LIMIT 1`,
         )
         .get(run.sessionId, run.runId) as { qa_outcome: string } | undefined;
-      const pass = parseFinalizeQaOutcome(row?.qa_outcome);
-      if (pass?.status !== 'passed') return null;
+      const earlier = parseFinalizeQaOutcome(row?.qa_outcome);
+      if (!earlier || wasCutShort(earlier)) return null;
       // Cases approved after its plan was made have not been run.
-      const plan = pass.planId ? org.stmts.getQaPlan.get(pass.planId) : undefined;
+      const plan = earlier.planId ? org.stmts.getQaPlan.get(earlier.planId) : undefined;
       const plannedAt = plan
         ? Date.parse(`${plan.created_at.replace(' ', 'T')}Z`)
-        : pass.recordedAt;
+        : earlier.recordedAt;
       const approved = withDbHandle(org, () =>
         approvedAcceptanceCases(run.sessionId, ctx.project.id),
       );
       const approvedAt = Date.parse(approved?.decision?.at ?? '');
-      return approvedAt > plannedAt ? null : pass;
+      return approvedAt > plannedAt ? null : earlier;
     }
 
     function bootEnvironment(

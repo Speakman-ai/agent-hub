@@ -110,6 +110,8 @@ import type { StepRunResult } from './step-runner.js';
 const holder = vi.hoisted(() => ({
   service: null as unknown,
   drift: [] as unknown[],
+  /** Jobs each push gate finds due on a base that merges cleanly. */
+  cleanMergeJobs: [] as (string[] | null)[],
   /** What the QA browser recorded: null when nothing was. */
   requests: null as unknown[] | null,
 }));
@@ -147,6 +149,21 @@ vi.mock('./base-drift.js', async (importOriginal) => ({
     async () => holder.drift.shift() ?? { kind: 'clear', reason: 'no_drift' },
   ),
 }));
+vi.mock('./clean-merge.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./clean-merge.js')>()),
+  planCleanMergeJobs: async () => holder.cleanMergeJobs.shift() ?? null,
+}));
+vi.mock('./drift-carry-over.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./drift-carry-over.js')>();
+  type Args = Parameters<typeof actual.judgeCarryOver>[0];
+  return {
+    ...actual,
+    judgeCarryOver: async (args: Args) =>
+      args.cleanMergeJobs
+        ? { kind: 'judged', action: { kind: 'rerun_fast', keeps: () => true, detail: '' } }
+        : actual.judgeCarryOver(args),
+  };
+});
 const STALE = { kind: 'stale', overlap: ['src/'], basePaths: [], branchPaths: [], detail: 'moved' };
 const CLEAR = { kind: 'clear', reason: 'no_drift', detail: '' };
 
@@ -299,6 +316,7 @@ function rounds(...lists: QaVerdict[][]): (run: QaRunRow) => void {
 interface Options {
   qa?: FinalizeQaSettings;
   runMode?: FinalizeRunMode;
+  continueRunId?: string;
   triggerSource?: 'ui_button' | 'agent_block';
   checks?: () => Promise<StepRunResult>;
   seams?: Partial<FinalizeQaSeams>;
@@ -367,6 +385,7 @@ function finalize(o: Options = {}): Promise<OrchestratorOutcome> {
     worktreePath: '/work/tree',
     sessionId,
     triggerSource: o.triggerSource ?? 'ui_button',
+    ...(o.continueRunId ? { continueRunId: o.continueRunId, attempt: 2 } : {}),
     triggeredByUserId: 'u',
     authorName: 'n',
     authorEmail: 'e',
@@ -475,6 +494,7 @@ beforeEach(() => {
   bootLog = [];
   events = [];
   holder.drift = [];
+  holder.cleanMergeJobs = [];
   holder.requests = null;
   holder.service = environmentService();
   qaAgent = (run) => answer(run, ['pass', 'pass']);
@@ -1866,6 +1886,82 @@ describe('a pass after the base moved', () => {
     await rebaseAfterQa(seam);
     expect(qaRuns()).toHaveLength(2);
     expect(outcome()).toMatchObject({ status: 'passed', testedHeadSha: NEW_HEAD });
+  });
+
+  it.each([
+    ['a pass', { mode: 'required' }, 'pass', 'passed'],
+    [
+      'a failure nothing more is done about',
+      { mode: 'advisory', maxFixRounds: 0 },
+      'fail',
+      'failed',
+    ],
+  ] as const)(
+    '%s stands in a round that only runs the short clean-merge jobs',
+    async (_name, qa, verdict, status) => {
+      holder.cleanMergeJobs = [['lists']];
+      qaAgent = rounds([verdict, verdict]);
+      let round = 0;
+      const runRebasePhase = vi.fn(async () => {
+        round += 1;
+        if (round === 2) {
+          head = NEW_HEAD;
+          baseSha = NEW_BASE;
+        }
+        return { kind: 'success', rebaseKind: 'clean' };
+      }) as never;
+      await finalize({ qa, deps: { runRebasePhase } });
+      expect(round).toBe(2);
+      // One test and, after a failure, its recheck; none for the new commit.
+      expect(qaRuns()).toHaveLength(verdict === 'fail' ? 2 : 1);
+      expect(dispatchFix).not.toHaveBeenCalled();
+      expect(outcome()).toMatchObject({ status, headSha: NEW_HEAD, testedHeadSha: HEAD });
+      expect(automationHook).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  describe('in a run that goes on from a parked one', () => {
+    /** Parks a run, then continues it on a base that gained a clean change. */
+    async function continueParked(then: QaVerdict, meanwhile = () => {}): Promise<number> {
+      const qa = { mode: 'required', maxFixRounds: 1 } as const;
+      await finalize({ qa });
+      // The stubbed review leaves the row alone.
+      getStmts().updateFinalizeRunReviewerVerdict.run('approved', latest().id);
+      const before = qaRuns().length;
+      meanwhile();
+      qaAgent = rounds([then, then]);
+      holder.cleanMergeJobs = [['lists']];
+      const runRebasePhase = vi.fn(async () => {
+        head = NEW_HEAD;
+        baseSha = NEW_BASE;
+        return { kind: 'success', rebaseKind: 'clean' };
+      }) as never;
+      const runReviewerDispatch = vi.fn();
+      const first = latest().id;
+      await finalize({
+        ...{ qa, continueRunId: first },
+        deps: { runRebasePhase, runReviewerDispatch: runReviewerDispatch as never },
+      });
+      expect(runReviewerDispatch).not.toHaveBeenCalled();
+      return qaRuns().length - before;
+    }
+
+    it('keeps the pass, also when a person started it', async () => {
+      expect(await continueParked('fail')).toBe(0);
+      expect(dispatchFix).not.toHaveBeenCalled();
+      expect(outcome()).toMatchObject({ status: 'passed', headSha: NEW_HEAD, testedHeadSha: HEAD });
+      expect(latest().status).toBe('ready_to_push');
+    });
+
+    it('tests cases approved since, and sends a failure to the session', async () => {
+      const tested = await continueParked('fail', () => {
+        approveCases('Pay with a card');
+        const later = new Date(Date.now() + 60_000).toISOString().slice(0, 19).replace('T', ' ');
+        getDb().prepare("UPDATE qa_plans SET decided_at = ? WHERE kind = 'card'").run(later);
+      });
+      expect(tested).toBeGreaterThan(0);
+      expect(dispatchFix).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('is not tested when the base had moved already', async () => {

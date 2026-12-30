@@ -63,7 +63,7 @@ import { runRebasePhase } from './rebase.js';
 import { FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './infra-retry.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { __resetFleetPrewarmForTests, fleetPrewarmDemand } from './runner-fleet-prewarm.js';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
@@ -72,6 +72,7 @@ import {
   releaseLandingTurn,
   takeLandingTurn,
 } from './landing-turn.js';
+import { composeDispatchBody, type FixDispatchTrigger } from './fix-dispatch.js';
 import type { RebasePhaseOutcome } from './rebase.js';
 import type { ReviewerDispatchOutcome } from './reviewer-dispatch.js';
 import type { StepRunResult } from './step-runner.js';
@@ -268,6 +269,9 @@ function makeStmts(): {
         if (row) row.worktree_path = path;
       }),
     } as unknown as OrchestratorDeps['stmts']['updateFinalizeRunWorktreePath'],
+    updateFinalizeRunCleanMergeRounds: {
+      run: vi.fn(),
+    } as unknown as OrchestratorDeps['stmts']['updateFinalizeRunCleanMergeRounds'],
     updateFinalizeRunValidatedBaseSha: {
       run: vi.fn(() => {}),
     } as unknown as OrchestratorDeps['stmts']['updateFinalizeRunValidatedBaseSha'],
@@ -4120,6 +4124,25 @@ describe('runFinalize — §10 double-reclaim survival (generation cap > 1)', ()
     expect([...(second.carryOver?.instances ?? [])]).toEqual([jobInstanceKey('checks', '')]);
   });
 
+  it('a retry that carries over a job which had only passed on a rerun stays held back', async () => {
+    const steps = vi.fn().mockResolvedValueOnce(STEP_INFRA_SPOT).mockResolvedValueOnce(STEPS_OK);
+    const { deps, stmts } = makeDeps({ runJobPhase: steps as never });
+    Object.assign(stmts.stmts.listFinalizeRunJobsForRun, {
+      all: () => [{ job_id: 'checks', matrix_key: '', state: 'passed' }],
+    });
+    const attempt = (round: number, state: string) => ({
+      ...{ job_id: 'checks', matrix_key: '', round, state, head_sha: 'deadbeefcafebabe' },
+    });
+    Object.assign(stmts.stmts.listFinalizeRunJobAttemptsForRun, {
+      all: (runId: string) =>
+        runId === 'run-1' ? [attempt(1, 'failed'), attempt(2, 'passed')] : [attempt(1, 'passed')],
+    });
+    const result = await runFinalize(deps, baseOpts());
+    expect(result.kind).toBe('ready_to_push');
+    const gates = vi.mocked(stmts.stmts.setFinalizeRunFlakeRecoveredJobs.run).mock.calls;
+    expect(JSON.parse(String(gates.at(-1)![0])).status).toBe('flake_recovered');
+  });
+
   it('terminates as spot_reclaimed (not container_unavailable) when reclaim retries are exhausted', async () => {
     process.env.FINALIZE_MAX_RECLAIM_RETRY_GENERATIONS = '2';
     const steps = vi.fn(async () => STEP_INFRA_SPOT);
@@ -4882,11 +4905,19 @@ describe('runFinalize: approved runs landing together', () => {
     files: Record<string, string>,
     ready: () => Promise<void>,
     over: {
-      checks?: (round: number) => StepRunResult;
+      checks?: (round: number, dir: string) => StepRunResult;
       beforeRebase?: (round: number) => void;
       onRebase?: (dir: string, round: number) => void;
-      fix?: (dir: string) => Promise<void>;
+      fix?: (dir: string, message: string) => Promise<void>;
       level?: string;
+      /** Instead of the shared CI config, by load. */
+      loadCi?: OrchestratorDeps['loadCiConfigFromFile'];
+      /** With dynamic selection, the instances of a round that run. */
+      selects?: string[];
+      /** The project's base-drift mode. */
+      mode?: 'full' | 'fast';
+      /** A parked run of this session the run goes on from. */
+      parked?: Record<string, unknown>;
     } = {},
   ) {
     const dir = path.join(root, id);
@@ -4910,15 +4941,38 @@ describe('runFinalize: approved runs landing together', () => {
         over.onRebase?.(dir, rebases);
         return outcome;
       },
-      loadCiConfigFromFile: fakeRunCi(CI),
+      loadCiConfigFromFile: over.loadCi ?? fakeRunCi(CI),
+      ...(over.selects
+        ? {
+            resolveTestSelection: async () => ({
+              ...{ mode: 'dynamic' as const, forcedFullReason: null, inventorySha: 'inv' },
+              instances: JOBS.map((jobId) => ({
+                ...{ jobId, matrixKey: '', selected: over.selects!.includes(jobId) },
+                ...{ sources: [], files: [], reasons: [] },
+              })),
+            }),
+          }
+        : {}),
       runReviewerDispatch: review as never,
-      runJobPhase: (async (_deps: unknown, opts: { reuseInstances?: Set<string> }) => {
-        ran.push(JOBS.filter((job) => !opts.reuseInstances?.has(jobInstanceKey(job, ''))));
+      runJobPhase: (async (
+        _deps: unknown,
+        opts: {
+          reuseInstances?: Set<string>;
+          carryOver?: { instances: Set<string> };
+          notSelectedInstances?: Set<string>;
+        },
+      ) => {
+        const out = [
+          ...(opts.reuseInstances ?? []),
+          ...(opts.carryOver?.instances ?? []),
+          ...(opts.notSelectedInstances ?? []),
+        ];
+        ran.push(JOBS.filter((job) => !out.includes(jobInstanceKey(job, ''))));
         if (ran.length === 1) await ready();
-        return over.checks?.(ran.length) ?? STEPS_OK;
+        return over.checks?.(ran.length, dir) ?? STEPS_OK;
       }) as never,
-      dispatchFixMessage: (async () => {
-        await over.fix?.(dir);
+      dispatchFixMessage: (async (_deps: unknown, opts: { trigger: FixDispatchTrigger }) => {
+        await over.fix?.(dir, composeDispatchBody(opts.trigger));
         return FIX_TURN_ENDED;
       }) as never,
     });
@@ -4929,15 +4983,34 @@ describe('runFinalize: approved runs landing together', () => {
       },
       getSession: { get: () => ({ id, finalize_automation: over.level ?? 'merge' }) },
       listFinalizeRunJobsForRun: {
-        all: () => JOBS.map((job_id) => ({ job_id, matrix_key: '', state: 'passed' })),
+        all: () =>
+          JOBS.map((job_id) => {
+            const ranOnce = !over.selects || over.selects.includes(job_id);
+            return { job_id, matrix_key: '', state: ranOnce ? 'passed' : 'not_selected' };
+          }),
       },
     });
+    if (over.parked) {
+      const own = stmts.stmts.getFinalizeRun.get.bind(stmts.stmts.getFinalizeRun);
+      stmts.stmts.getFinalizeRun.get = ((runId: string) =>
+        runId === 'parked' ? { id: runId, ...over.parked } : own(runId)) as never;
+    }
     const run = () =>
       runFinalize(
         deps,
-        baseOpts({ mode: 'full', sessionId: id, branch: id, worktreePath: dir, project: PROJECT }),
+        baseOpts({
+          ...{ mode: 'full', sessionId: id, branch: id, worktreePath: dir },
+          project: {
+            ...PROJECT,
+            baseDrift: { mode: over.mode ?? 'fast' },
+            ...(over.selects ? { testSelection: { mode: 'dynamic' } } : {}),
+          } as Project,
+          ...(over.parked
+            ? { continueRunId: 'parked', headSha: over.parked.validated_head_sha as string }
+            : {}),
+        }),
       );
-    return { run, review, ran, stmts, waitDetails };
+    return { run, review, ran, stmts, waitDetails, dir };
   }
 
   const mainFile = (file: string): string =>
@@ -5070,6 +5143,338 @@ describe('runFinalize: approved runs landing together', () => {
     await afterLandings(1)();
     expect(s.ran).toEqual([JOBS, JOBS]);
     expect(s.review).toHaveBeenCalledTimes(2);
+  });
+
+  describe('when main gained changes that merge cleanly', () => {
+    const JOB_LIST = 'server/jobs.txt';
+    const RULE = 'server/jobs.test.txt';
+    const SHORT = ['registries'];
+    const names = (dir: string, file: string): string[] => {
+      const at = path.join(dir, file);
+      return existsSync(at) ? readFileSync(at, 'utf8').split('\n').filter(Boolean) : [];
+    };
+    /** The rule, once a change adds it: every job in the list is classified. */
+    const everyJobClassified = (_round: number, dir: string): StepRunResult => {
+      const classified = names(dir, RULE);
+      const missing = names(dir, JOB_LIST).filter((job) => !classified.includes(job));
+      if (classified.length === 0 || missing.length === 0) return STEPS_OK;
+      const outputTail = missing.map((job) => `AssertionError: ${job}: expected undefined`);
+      return { ...FAILED, failedStep: { ...FAILED.failedStep!, outputTail } };
+    };
+    const declare = (jobs = 'clean_merge_jobs: [registries]\n'): void =>
+      mainGains({
+        '.agent-hub/base-drift.yaml': `version: 1\n${jobs}`,
+        [JOB_LIST]: 'session-pollers\npreview-reaper\n',
+      });
+
+    it('stops a rule that a newly landed entry breaks, before the push, and names that change', async () => {
+      declare();
+      const entry = session(
+        's1',
+        { [JOB_LIST]: 'spend-ledger-backfill\nsession-pollers\npreview-reaper\n' },
+        async () => {},
+        { checks: everyJobClassified },
+      );
+      gitIn(entry.dir, 'commit', '--amend', '-qm', 'Record earlier spend (#2166)');
+      const messages: string[] = [];
+      const rule = session(
+        's2',
+        { [RULE]: 'session-pollers\npreview-reaper\n' },
+        async () => {
+          await afterLandings(1)();
+          mainGains({ 'docs/other.md': 'unrelated\n' });
+        },
+        {
+          checks: everyJobClassified,
+          fix: async (dir, message) => {
+            messages.push(message);
+            expect(landed).toEqual(['s1']);
+            commit(dir, { [RULE]: 'session-pollers\npreview-reaper\nspend-ledger-backfill\n' });
+          },
+        },
+      );
+      await Promise.all([entry.run(), rule.run()]);
+      await afterLandings(2)();
+
+      expect(rule.ran).toEqual([JOBS, SHORT, JOBS]);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('It clashes with this newly landed change:');
+      expect(messages[0]).toMatch(
+        /- "Record earlier spend \(#2166\)" \([0-9a-f]{9}\): the failure names spend-ledger-backfill/,
+      );
+      expect(messages[0]).not.toContain('docs/other.md');
+      expect(mainFile(RULE)).toContain('spend-ledger-backfill');
+    });
+
+    it.each(['full', 'fast'] as const)(
+      'pushes an unrelated change after only the short jobs, in %s mode',
+      async (mode) => {
+        declare();
+        const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+          checks: (round) => {
+            if (round === 1) mainGains({ 'server/b.ts': 'b\n' });
+            return STEPS_OK;
+          },
+          mode,
+        });
+        await s.run();
+        await afterLandings(1)();
+        expect(s.ran).toEqual([JOBS, SHORT]);
+        expect(s.review).toHaveBeenCalledTimes(1);
+        // What was checked is what landed: the branch sits on the new main.
+        expect(gitIn(s.dir, 'show', 'HEAD:server/b.ts')).toBe('b');
+      },
+    );
+
+    /** A session whose rule breaks on the entry main gains while its checks run. */
+    const clashing = (over: Parameters<typeof session>[3]) => {
+      declare();
+      const messages: string[] = [];
+      const s = session('s1', { [RULE]: 'session-pollers\npreview-reaper\n' }, async () => {}, {
+        checks: (round, dir) => {
+          if (round === 1) {
+            mainGains({ [JOB_LIST]: 'new-landed-job\nsession-pollers\npreview-reaper\n' });
+            return STEPS_OK;
+          }
+          return everyJobClassified(round, dir);
+        },
+        fix: async (dir, message) => {
+          messages.push(message);
+          expect(landed).toEqual([]);
+          commit(dir, { [RULE]: 'session-pollers\npreview-reaper\nnew-landed-job\n' });
+        },
+        ...over,
+      });
+      return { ...s, messages };
+    };
+
+    it('stops the clash when main also changed other jobs, without running those', async () => {
+      if (!CI.ok) throw new Error('fixture');
+      const { jobs } = CI.config;
+      const changed = {
+        ok: true,
+        // No result can be kept: the layout and the shared settings moved.
+        config: { ...CI.config, timeoutMinutes: 30, jobs: { extra: jobs.big, ...jobs } },
+      } as CiConfigParseResult;
+      const loadCi = vi.fn().mockResolvedValueOnce(CI).mockResolvedValue(changed);
+      const s = clashing({ loadCi: loadCi as never });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran).toEqual([JOBS, SHORT, JOBS]);
+      expect(s.messages[0]).toContain('the failure names new-landed-job');
+    });
+
+    it.each([
+      ['nothing', []],
+      ['only another job', ['checks']],
+    ])('runs the short jobs when test selection had picked %s', async (_name, selects) => {
+      const s = clashing({ selects });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran.slice(0, 2)).toEqual([selects, SHORT]);
+      expect(s.messages).toHaveLength(1);
+    });
+
+    it('pushes without another round when no jobs are declared', async () => {
+      declare('');
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+        checks: (round) => {
+          if (round === 1) mainGains({ 'server/b.ts': 'b\n' });
+          return STEPS_OK;
+        },
+      });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran).toEqual([JOBS]);
+    });
+
+    it('stops chasing a main that moves during every check', async () => {
+      declare();
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+        checks: (round) => {
+          mainGains({ [`server/b${round}.ts`]: 'b\n' });
+          return STEPS_OK;
+        },
+      });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran).toEqual([JOBS, SHORT, SHORT]);
+      expect(s.review).toHaveBeenCalledTimes(1);
+    });
+
+    it('lands three clean runs that finish together without a queue or a second full round', async () => {
+      declare();
+      const ready = together(3);
+      const all = [1, 2, 3].map((n) => session(`s${n}`, { [`server/n${n}.ts`]: `${n}\n` }, ready));
+      await Promise.all(all.map((s) => s.run()));
+      await afterLandings(3)();
+      for (const s of all) {
+        expect(s.ran[0]).toEqual(JOBS);
+        expect(s.ran.slice(1).every((round) => round.join() === SHORT.join())).toBe(true);
+        expect(s.ran.length).toBeLessThanOrEqual(3);
+        expect(s.review).toHaveBeenCalledTimes(1);
+        expect(s.waitDetails).toEqual([]);
+      }
+    });
+
+    it('takes up the short round again after a lost runner', async () => {
+      declare();
+      const LOST: StepRunResult = {
+        ...{ status: 'infra_error', stepResults: [], activeSecondsBilled: 0 },
+        failureReason: 'spot_reclaimed',
+      };
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+        checks: (round) => {
+          if (round === 1) mainGains({ 'server/b.ts': 'b\n' });
+          return round === 2 ? LOST : STEPS_OK;
+        },
+      });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran).toEqual([JOBS, SHORT, SHORT]);
+      expect(s.review).toHaveBeenCalledTimes(1);
+    });
+
+    describe('keeps a recovered flake on record when the short round loses its runner', () => {
+      const LOST: StepRunResult = {
+        ...{ status: 'infra_error', stepResults: [], activeSecondsBilled: 0 },
+        failureReason: 'spot_reclaimed',
+      };
+      const recovered = [{ jobId: 'big', matrixKey: '', failureCount: 1 }];
+      afterEach(() => {
+        delete process.env.FINALIZE_RETRY_RECOVERY_BLOCKS_PUSH;
+      });
+
+      it.each([
+        ['in a later round', FAILED, STEPS_OK, false],
+        [
+          'on a retry within the round',
+          null,
+          { ...STEPS_OK, flakeRecoveredInstances: recovered },
+          true,
+        ],
+      ] as const)('%s', async (_name, first, passed, strict) => {
+        if (strict) process.env.FINALIZE_RETRY_RECOVERY_BLOCKS_PUSH = '1';
+        declare();
+        const outcomes = [...(first ? [first] : []), passed, LOST];
+        const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+          checks: (round) => {
+            if (outcomes[round - 1] === passed) mainGains({ 'server/b.ts': 'b\n' });
+            return (outcomes[round - 1] as StepRunResult | undefined) ?? STEPS_OK;
+          },
+        });
+        // What each run's rounds recorded; a retry's copied jobs only read as passed.
+        const attempt = (round: number, state: string) => ({
+          ...{ job_id: 'big', matrix_key: '', round, state },
+          head_sha: 'same',
+        });
+        const own = first ? [attempt(1, 'failed'), attempt(2, 'passed')] : [attempt(1, 'passed')];
+        const runIds: string[] = [];
+        vi.mocked(s.stmts.stmts.listFinalizeRunJobAttemptsForRun.all).mockImplementation(((
+          runId: string,
+        ) => {
+          runIds.push(runId);
+          const original = vi.mocked(s.stmts.stmts.insertFinalizeRun.run).mock.calls[0][0];
+          return runId === original ? own : [attempt(1, 'passed')];
+        }) as never);
+
+        expect((await s.run()).kind).toBe('ready_to_push');
+        expect(s.ran.slice(-2)).toEqual([SHORT, SHORT]);
+        expect(new Set(runIds).size).toBe(2);
+        const gates = vi.mocked(s.stmts.stmts.setFinalizeRunFlakeRecoveredJobs.run).mock.calls;
+        expect(JSON.parse(String(gates.at(-1)![0]))).toMatchObject({
+          status: 'flake_recovered',
+          jobs: [{ jobId: 'big' }],
+        });
+        expect(landed).toEqual([]);
+      });
+    });
+
+    it('goes on from a parked run with only the short jobs', async () => {
+      declare();
+      const parked: Record<string, unknown> = {
+        status: 'ready_to_push',
+        mode: 'full',
+        reviewer_verdict: 'approved',
+      };
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, { parked });
+      s.stmts.stmts.listReviewerThreadsForRun.all = ((id: string) =>
+        id === 'parked' ? [{ file_path: 'server/a.ts', body: 'Name this better.' }] : []) as never;
+      parked.validated_head_sha = gitIn(s.dir, 'rev-parse', 'HEAD');
+      parked.validated_base_sha = gitIn(s.dir, 'rev-parse', 'HEAD^');
+      mainGains({ 'server/b.ts': 'b\n' });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran).toEqual([SHORT]);
+      expect(s.review).not.toHaveBeenCalled();
+      const verdicts = vi.mocked(s.stmts.stmts.updateFinalizeRunReviewerVerdict.run).mock.calls;
+      expect(verdicts.map((c) => c[0])).toEqual(['approved']);
+      // The notes of the review it relies on come along for the pull request.
+      const notes = vi.mocked(s.stmts.stmts.insertReviewerThread.run).mock.calls;
+      expect(notes.map((c) => c[5])).toEqual(['Name this better.']);
+    });
+
+    it('goes on from a run held back as flaky, and stays held back', async () => {
+      declare();
+      const parked: Record<string, unknown> = {
+        ...{ status: 'ready_to_push', mode: 'full', reviewer_verdict: 'approved' },
+        flake_recovered_jobs: JSON.stringify({ status: 'blocked', jobs: [], reason: 'unknown' }),
+      };
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, { parked });
+      parked.validated_head_sha = gitIn(s.dir, 'rev-parse', 'HEAD');
+      parked.validated_base_sha = gitIn(s.dir, 'rev-parse', 'HEAD^');
+      mainGains({ 'server/b.ts': 'b\n' });
+      expect((await s.run()).kind).toBe('ready_to_push');
+      expect(s.ran).toEqual([SHORT]);
+      const gates = vi.mocked(s.stmts.stmts.setFinalizeRunFlakeRecoveredJobs.run).mock.calls;
+      expect(JSON.parse(String(gates.at(-1)![0]))).toMatchObject({ status: 'blocked' });
+      expect(landed).toEqual([]);
+    });
+
+    it('counts the rounds of the run it goes on from', async () => {
+      declare();
+      const parked: Record<string, unknown> = {
+        ...{ status: 'ready_to_push', mode: 'full', reviewer_verdict: 'approved' },
+        ...{ clean_merge_rounds: 1, ended_at: Date.now() },
+      };
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+        parked,
+        checks: (round) => {
+          mainGains({ [`server/c${round}.ts`]: 'c\n' });
+          return STEPS_OK;
+        },
+      });
+      parked.validated_head_sha = gitIn(s.dir, 'rev-parse', 'HEAD');
+      parked.validated_base_sha = gitIn(s.dir, 'rev-parse', 'HEAD^');
+      mainGains({ 'server/b.ts': 'b\n' });
+      await s.run();
+      await afterLandings(1)();
+      expect(s.ran).toEqual([SHORT]);
+    });
+
+    it.each(['full', 'fast'] as const)(
+      'prepares what the short jobs need again on the new commit, in %s mode',
+      async (mode) => {
+        declare();
+        if (!CI.ok) throw new Error('fixture');
+        const { checks, registries, big } = CI.config.jobs;
+        const config = {
+          ...CI.config,
+          jobs: { checks: { ...checks }, registries: { ...registries, needs: ['checks'] }, big },
+        };
+        const loadCi = vi.fn().mockResolvedValue({ ok: true, config });
+        const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+          ...{ mode, loadCi: loadCi as never },
+          checks: (round) => {
+            if (round === 1) mainGains({ 'server/b.ts': 'b\n' });
+            return STEPS_OK;
+          },
+        });
+        await s.run();
+        await afterLandings(1)();
+        expect(s.ran).toEqual([JOBS, ['checks', 'registries']]);
+      },
+    );
   });
 
   it('lands runs adding to one migrations folder in turn, with one full re-validation each', async () => {

@@ -16,3 +16,8 @@ registries:
   - path: .agent-hub/features.yaml
     merge: additive
     jobs: [registries]
+
+# Jobs to run on the combined code when main gained changes after validation
+# that merge cleanly. Only these run; review and every other result stand. They
+# take a few minutes, so keep whole test suites out of them.
+clean_merge_jobs: [consistency]

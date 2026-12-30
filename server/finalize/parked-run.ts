@@ -8,6 +8,7 @@
  * and the restart itself live in `automation-runner.ts`.
  */
 import { randomUUID } from 'crypto';
+import { CLEAN_MERGE_UNCHECKED_ERROR } from './clean-merge.js';
 import type { BroadcastFn, MessageRow, Stmts } from '../types.js';
 
 /** Timeline `kind` for "the push was refused, starting a new run". */
@@ -19,6 +20,7 @@ export const PARKED_NOTICE_KIND = 'finalize_parked_notice';
 export const RESTART_ON_REFUSALS: ReadonlySet<string> = new Set([
   'base_branch_moved',
   'head_sha_moved',
+  CLEAN_MERGE_UNCHECKED_ERROR,
 ]);
 
 const DEFAULT_MAX_PARKED_RESTARTS = 3;
@@ -85,6 +87,9 @@ export function parkedNoticePosted(
 }
 
 function refusalLabel(reason: string): string {
+  if (reason === CLEAN_MERGE_UNCHECKED_ERROR) {
+    return 'the base branch gained changes that were not checked together with this branch';
+  }
   return reason === 'head_sha_moved'
     ? 'the session committed after the run was validated'
     : 'the base branch gained changes that collide with this branch';
@@ -131,7 +136,9 @@ export function writeParkedRestartTimeline(
     deps,
     args.sessionId,
     `Finalize: the automatic push was refused because ${refusalLabel(args.refusal)}. ` +
-      `Started a new Finalize run to rebase, review and check again ` +
+      (args.refusal === CLEAN_MERGE_UNCHECKED_ERROR
+        ? 'Started a new Finalize run that runs only the checks for that '
+        : 'Started a new Finalize run to rebase, review and check again ') +
       `(automatic restart ${args.restart} of ${args.limit}).`,
     {
       kind: PARKED_RESTART_KIND,

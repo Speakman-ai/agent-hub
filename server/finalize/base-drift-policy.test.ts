@@ -52,6 +52,7 @@ describe('decideBaseDriftAction', () => {
       { path: 'docs/list.yaml', jobs: ['list-check'], merge: 'additive' },
       { path: 'docs/other.yaml', jobs: ['other-check'], merge: 'additive' },
     ],
+    cleanMergeJobs: [],
   };
   const registry = stale('registry', ['docs/list.yaml']);
 

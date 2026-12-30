@@ -1351,6 +1351,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       pr_url TEXT,
       validated_head_sha TEXT,
       validated_base_sha TEXT,
+      clean_merge_rounds INTEGER,
       mode TEXT NOT NULL DEFAULT 'full'
     );
     CREATE INDEX IF NOT EXISTS finalize_runs_card ON finalize_runs(card_id, started_at DESC);
@@ -1846,6 +1847,14 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.prepare('SELECT validated_base_sha FROM finalize_runs LIMIT 1').get();
   } catch {
     db.exec('ALTER TABLE finalize_runs ADD COLUMN validated_base_sha TEXT');
+  }
+
+  // Short rounds in a row a run spent on a base that kept moving
+  // (finalize/clean-merge.ts). NULL reads as none.
+  try {
+    db.prepare('SELECT clean_merge_rounds FROM finalize_runs LIMIT 1').get();
+  } catch {
+    db.exec('ALTER TABLE finalize_runs ADD COLUMN clean_merge_rounds INTEGER');
   }
 
   try {
@@ -8700,6 +8709,9 @@ function initDb(dataDir: string): void {
     // steps were running (see finalize/base-drift.ts).
     updateFinalizeRunValidatedBaseSha: db.prepare(
       `UPDATE finalize_runs SET validated_base_sha = ? WHERE id = ?`,
+    ),
+    updateFinalizeRunCleanMergeRounds: db.prepare(
+      `UPDATE finalize_runs SET clean_merge_rounds = ? WHERE id = ?`,
     ),
     updateFinalizeRunLoopRound: db.prepare(`UPDATE finalize_runs SET loop_round = ? WHERE id = ?`),
     // Most-recent finalize run for a session. Used by the session-scoped

@@ -195,13 +195,23 @@ export function writeFinalizeRunStartedTimeline(
  *     branch while review + checks ran, so the prior signals are stale.
  *   - `head_sha_moved` — a new commit landed on the feature branch between the
  *     post-rebase snapshot and the push gate, so we re-validate the new HEAD.
+ *   - `clean_merge_check` — the base branch gained changes that merge cleanly, and
+ *     the project's short checks run on the combined code before the push.
  */
-export type FinalizeRebaseReloopReason = 'base_branch_moved' | 'head_sha_moved';
+export type FinalizeRebaseReloopReason =
+  | 'base_branch_moved'
+  | 'head_sha_moved'
+  | 'clean_merge_check';
 
 function reloopReasonText(reason: FinalizeRebaseReloopReason): string {
-  return reason === 'base_branch_moved'
-    ? 're-validating after the base branch advanced'
-    : 're-validating after a new commit landed';
+  switch (reason) {
+    case 'base_branch_moved':
+      return 're-validating after the base branch advanced';
+    case 'clean_merge_check':
+      return 'checking this branch together with what landed on the base branch';
+    case 'head_sha_moved':
+      return 're-validating after a new commit landed';
+  }
 }
 
 export interface FinalizeRebaseResultArgs {

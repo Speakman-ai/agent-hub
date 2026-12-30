@@ -242,3 +242,38 @@ jobs:
         run: cd server && npm ci --include=dev
       - name: Check shared registry files
         run: cd server && npx vitest run finalize/repo-ci-yaml.test.ts finalize/repo-base-drift.test.ts feature-map.repo.test.ts
+
+  # ── Whole-repo consistency (finalize-only) ──────────────────────────
+  # Tests that hold a full list in the code to a rule, plus the server
+  # typecheck: what two changes break together although git merges them cleanly.
+  # Named in .agent-hub/base-drift.yaml (clean_merge_jobs), so it also runs
+  # alone on the combined code when main moved after a run was validated. Keep
+  # it short for that. A test belongs here when an entry added anywhere in the
+  # repo can fail it. Mapped `finalize-only` in .agent-hub/ci-mirror.yaml.
+  consistency:
+    runs-on: ubuntu-24.04
+    retries: 1
+    steps:
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --include=dev
+      - name: Install server dependencies
+        run: cd server && npm ci --include=dev
+      - name: Lists that must follow a rule
+        run: >-
+          cd server && npx vitest run
+          hub-jobs.test.ts
+          config-scopes.test.ts
+          mirrored-modules.test.ts
+          script-references.test.ts
+          skill-examples-integrity.test.ts
+          no-internal-provenance.test.ts
+          chat-trigger-producers.test.ts
+          cursor-create-chat-callsites.test.ts
+          typecheck-scripts-hermetic.test.ts
+          hub-gateway.test.ts
+          routes/no-dead-imports.test.ts
+          feature-map.repo.test.ts
+          finalize/repo-ci-yaml.test.ts
+          finalize/repo-base-drift.test.ts
+      - name: Typecheck (server)
+        run: npm run typecheck:server

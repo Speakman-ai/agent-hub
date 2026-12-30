@@ -37,6 +37,16 @@ describe('agent-hub repo: .agent-hub/base-drift.yaml', () => {
     }
   });
 
+  it('checks clean merges with a job that exists and runs the Hub job registry test', async () => {
+    expect(rules.cleanMergeJobs).toEqual(['consistency']);
+    const ci = await loadCiConfigFromFile(path.join(REPO, '.agent-hub/ci.yaml'));
+    if (!ci.ok) throw new Error(ci.error.message);
+    const script = ci.config.jobs.consistency.steps.map((s) => s.run).join('\n');
+    const files = script.match(/[\w./-]+\.test\.ts/g) ?? [];
+    expect(files).toContain('hub-jobs.test.ts');
+    for (const file of files) expect(existsSync(path.join(REPO, 'server', file)), file).toBe(true);
+  });
+
   it('merges two entries added to the feature map at one spot', async () => {
     const file = '.agent-hub/features.yaml';
     expect(additivePathsOf(rules)).toContain(file);

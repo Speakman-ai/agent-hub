@@ -55,3 +55,6 @@ jobs:
   # config, base-drift rules) on their own, so a base branch that only added
   # entries to them does not re-run the server suite.
   registries: finalize-only
+  # No GitHub counterpart: the short whole-repo checks that also run on their
+  # own when main moved under a validated run (clean_merge_jobs).
+  consistency: finalize-only

@@ -27,7 +27,7 @@ import { gitHostRepoPath } from '../git-host/repo-store.js';
 import type { BroadcastFn, FinalizeRunRow } from '../types.js';
 import type { HubRequest } from './seed.js';
 
-function git(cwd: string, args: string[], input?: string): Promise<string> {
+export function git(cwd: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile('git', args, { cwd, timeout: 60_000 }, (err, stdout) =>
       err ? reject(err) : resolve(stdout.trim()),
@@ -38,7 +38,7 @@ function git(cwd: string, args: string[], input?: string): Promise<string> {
 }
 
 /** One commit on `ref`, on top of `from`, writing `files`. */
-async function commit(
+export async function commit(
   repo: string,
   ref: string,
   from: string | null,

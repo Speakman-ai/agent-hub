@@ -54,6 +54,20 @@ describe('finalizeTimeline utils', () => {
     );
     expect(fast?.reusedJobs).toEqual(['e2e']);
 
+    const cleanMerge = parseFinalizeRebaseMetadata(
+      JSON.stringify({
+        kind: 'finalize_rebase_result',
+        round: 2,
+        ok: true,
+        reloopReason: 'clean_merge_check',
+        approvalKept: true,
+      }),
+    );
+    expect(cleanMerge?.reloopReason).toBe('clean_merge_check');
+    expect(describeFinalizeRebaseReloop(cleanMerge)).toBe(
+      'The base branch gained changes that merge cleanly, so this branch is checked together with them before the push. The approval and the other results stand.',
+    );
+
     const headMoved = parseFinalizeRebaseMetadata(
       JSON.stringify({
         kind: 'finalize_rebase_result',

@@ -51,6 +51,7 @@ import {
 } from './parked-run.js';
 import { resolveFinalizeBaseBranchForCard } from './resolve-base-branch.js';
 import { startFinalizeRunBackground } from './trigger-run.js';
+import { CLEAN_MERGE_UNCHECKED_ERROR, cleanMergeUncheckedMessage } from './clean-merge.js';
 import { desktopHandoffInFlight, isDesktopRunSession } from '../desktop-runner/session-runner.js';
 import { sessionIsLockedAfterFinalizePush } from './post-push-session-lock.js';
 import {
@@ -943,6 +944,7 @@ async function restartParkedRun(
     // re-run after a dispute stays theirs, so its restart may still push.
     triggeredByUserId: parked?.triggered_by_user_id || 'automation',
     supersedeParked: true,
+    ...(refusal === CLEAN_MERGE_UNCHECKED_ERROR ? { continueRunId: args.runId } : {}),
   }).catch((err: unknown) => ({ ok: false as const, error: errText(err) }));
   if (!started.ok || !started.runId || started.runId === args.runId) {
     const why = started.ok ? 'no new run was opened' : started.error;
@@ -1200,13 +1202,40 @@ async function mergePushedPr(args: {
  * Returns once the push is done. `merge` settles when the merge step is, which
  * on GitHub can take as long as its checks.
  */
-export async function pushReadyRunAsPerson(args: {
+export async function pushReadyRunAsPerson(
+  args: PersonPushArgs,
+): Promise<{ outcome: FinalizePushOutcome; merge: Promise<void> }> {
+  const result = await pushAsPerson(args);
+  const { outcome } = result;
+  if (outcome.ok || outcome.error !== CLEAN_MERGE_UNCHECKED_ERROR) return result;
+  // The landing lock is free again: start the short checks right away.
+  const { deps, project, card, session, run } = args;
+  const started = await startFinalizeRunBackground(deps, {
+    ...{ project, card, session },
+    triggerSource: 'ui_button',
+    triggeredByUserId: run.triggered_by_user_id,
+    continueRunId: run.id,
+  }).catch((err: unknown) => ({ ok: false as const, error: errText(err) }));
+  if (!started.ok) {
+    console.warn(
+      `[finalize-automation] clean-merge checks for run=${run.id} did not start: ${started.error}`,
+    );
+  }
+  const message = cleanMergeUncheckedMessage(outcome.cleanMergeJobs ?? [], started.ok);
+  return { ...result, outcome: { ...outcome, message } };
+}
+
+interface PersonPushArgs {
   deps: RouteDeps;
   project: Project;
   run: FinalizeRunRow;
   card: KanbanCardRow;
   session: SessionRow;
-}): Promise<{ outcome: FinalizePushOutcome; merge: Promise<void> }> {
+}
+
+async function pushAsPerson(
+  args: PersonPushArgs,
+): Promise<{ outcome: FinalizePushOutcome; merge: Promise<void> }> {
   const { deps, project, run, card, session } = args;
   const done = Promise.resolve();
   const level = resolveSessionFinalizeAutomation(session);

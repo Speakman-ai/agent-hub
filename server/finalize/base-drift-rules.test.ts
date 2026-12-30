@@ -41,7 +41,7 @@ describe('parseBaseDriftRules', () => {
   it('accepts a file that still lists job inputs', () => {
     expect(parseBaseDriftRules('version: 1\njobs: [{ job: test, inputs: [a/**] }]')).toEqual({
       ok: true,
-      rules: { version: 1, registries: [] },
+      rules: { version: 1, registries: [], cleanMergeJobs: [] },
     });
   });
 
@@ -90,6 +90,16 @@ describe('reuseUnderConfig', () => {
     const c = config({ lint: job('lint'), test: job('t', 3) });
     const key = jobInstanceKey('test', expandJobInstances(c, {})[1].matrixKey);
     expect(describeReusedJobs(new Set([lint, key]), c)).toEqual(['lint', 'test (1 of 3)']);
+  });
+});
+
+describe('clean_merge_jobs', () => {
+  it('is empty unless declared, and rejects anything but job names', () => {
+    const none = parseBaseDriftRules('version: 1\n');
+    expect(none).toMatchObject({ ok: true, rules: { cleanMergeJobs: [] } });
+    const some = parseBaseDriftRules('version: 1\nclean_merge_jobs: [lists, lists, types]\n');
+    expect(some).toMatchObject({ ok: true, rules: { cleanMergeJobs: ['lists', 'types'] } });
+    expect(parseBaseDriftRules('version: 1\nclean_merge_jobs: lists\n').ok).toBe(false);
   });
 });
 
