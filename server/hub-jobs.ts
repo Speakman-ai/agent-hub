@@ -88,6 +88,7 @@ export const HUB_JOBS = {
     'own-records',
     'wakes sessions, starts or cancels waiting deployments',
   ),
+  'unattended-setups': job('own-records', 'ends setup runs, starts Finalize, wakes sessions'),
   'session-pollers': job('own-records', 'wakes sessions'),
   'default-branch-watch': job('live-only', 'polls git hosts and starts check runs'),
   'default-branch-sync': job('live-only', 'moves branches in project folders'),

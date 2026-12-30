@@ -31,6 +31,8 @@
  *     session on a computer that is not connected (`always-ask.ts`);
  *   - one each for a deploy and a request to send that the Owner allowed, where the
  *     answer could not be passed on, and one for a request whose session is gone;
+ *   - one on a repository this Hub hosts, for an unattended setup of its CI:
+ *     `fake-agent-cli.sh` ends that run with a setup record;
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -163,6 +165,8 @@ const PROJECTS: Array<{
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
   asksToSend?: SeedSend;
+  /** Its repository is hosted here, which work that ships through Finalize needs. */
+  hosted?: true;
   /** Who it ran as, set once it exists: no route can store someone else. */
   goneOwnerId?: string;
 }> = [
@@ -210,6 +214,14 @@ const PROJECTS: Array<{
     icon: '▶️',
     epics: ACTIVE_EPICS,
     deploy: 'agent',
+  },
+  {
+    id: 'self-running-setup',
+    name: 'Self-running (unattended setup)',
+    color: '#84CC16',
+    icon: '🧰',
+    epics: [],
+    hosted: true,
   },
   // A project per deploy, so that a case never changes what another one looks at.
   {
@@ -624,6 +636,9 @@ export async function seedSelfRunningProjects(opts: {
       }
     }
 
+    if (seed.hosted && !findProject(id)!.gitHost) {
+      await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
+    }
     if (deploy) {
       await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });
     }

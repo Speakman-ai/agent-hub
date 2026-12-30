@@ -13,6 +13,7 @@
  *     Admin+. Spawns a worktree-backed session (`use_worktree=1`) loaded
  *     with the `finalize-setup` skill, embedding the project draft.
  *     Returns `{ sessionId, agentId, draft, session, target: null }`.
+ *     `unattended: true` starts one that asks nothing (`unattended-setup.ts`).
  *
  *   POST /api/projects/:projectId/finalize/setup-apply
  *     Admin+. Validates the proposed `ci_yaml_content` against the
@@ -47,7 +48,6 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { Router, Request, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
 import { requireRole } from '../roles.js';
 import { executionWriteRefusal } from '../dev-server-command-policy.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
@@ -60,8 +60,11 @@ import {
   resolveApplyTarget,
   createAndProvisionCommitTarget,
 } from '../finalize/finalize-setup-apply-target.js';
+import { startSetupSession } from '../setup-wizard-session.js';
+import { openUnattendedSetup, unattendedWriteRefusal } from '../unattended-setup.js';
+import { setupCallerSession, startUnattendedFromRoute, wantsUnattended } from './setup-records.js';
 import type { AuthenticatedRequest } from '../auth.js';
-import type { Project, RouteDeps, SessionRow } from '../types.js';
+import type { Project, RouteDeps } from '../types.js';
 import { childEnvFromHub } from '../child-env.js';
 
 const execFileAsync = promisify(execFile);
@@ -190,7 +193,7 @@ export function buildKickoffPrompt(
 }
 
 export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
-  const { findProject, findAgent, stmts, handleChat, broadcast, config } = deps;
+  const { findProject, findAgent, stmts, broadcast, config } = deps;
   const router = Router();
 
   // GET /api/projects/:projectId/finalize/environment-draft
@@ -217,10 +220,15 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
   router.post(
     '/api/projects/:projectId/finalize/setup-wizard',
     requireRole('Admin'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const project = findProject(req.params.projectId as string);
       if (!project) {
         res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      if (wantsUnattended(req)) {
+        const started = await startUnattendedFromRoute(deps, req, res, project, 'finalize');
+        if (started) res.status(201).json({ ...started, target: null });
         return;
       }
       const cwd = project.cwd;
@@ -244,53 +252,16 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
       // worktree (below) so it can commit, test, and push like any
       // normal session.
       const draft = collectFinalizeSetupDraft(cwd);
-      const ownerUid = resolveOwnerUserId(req as AuthenticatedRequest);
-      const sessionId = uuidv4();
-      const { engine, model } = resolveAgentSpawnEngineAndModel(
-        config,
-        agentLookup.agent,
-        ownerUid,
-      );
-      const sessionName = `${SESSION_NAME_PREFIX} ${project.name || project.id}`;
-      // use_worktree=1: the setup session runs like a normal coding
-      // session. `ensureWorktree` provisions a dedicated clone on a fresh
-      // `agent-hub/…` branch on the first chat turn, so the agent authors
-      // `.agent-hub/ci.yaml`, runs the configured tests locally to prove
-      // the pipeline, then pushes its branch and opens a PR for review —
-      // exactly the flow the user expects for "set up the runner". The
-      // commit lands in THIS session's own worktree (the agent passes its
-      // own session_id to setup-apply).
-      const useWorktree = 1;
-      const askMode = 0;
-      stmts.createSession.run(
-        sessionId,
-        agentId,
-        sessionName,
-        engine,
-        model,
-        useWorktree,
-        askMode,
-        1,
-      );
-      setSessionOwner(sessionId, ownerUid);
-
-      const prompt = buildKickoffPrompt(project.id, cwd, draft, sessionId);
-      // Fire-and-forget chat handler — mirror the bug-reports / board
-      // pattern: never let a downstream rejection escape as an
-      // UnhandledPromiseRejection. The wizard route's HTTP response is
-      // already in flight. The worktree is provisioned inside handleChat
-      // (ensureWorktree) before the agent's first turn runs.
-      void handleChat(null, {
-        type: 'chat',
-        agentId,
-        sessionId,
-        content: prompt,
-      }).catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(`[finalize-wizard] handleChat failed for session ${sessionId}: ${message}`);
+      const { sessionId, session } = startSetupSession(deps, {
+        project,
+        agent: agentLookup.agent,
+        prefix: SESSION_NAME_PREFIX,
+        ownerUserId: resolveOwnerUserId(req as AuthenticatedRequest),
+        maySetDevServer: false,
+        // The agent passes its own session id to setup-apply, so the config is
+        // committed in this session's worktree.
+        prompt: (id) => buildKickoffPrompt(project.id, cwd, draft, id),
       });
-
-      const session = stmts.getSession.get(sessionId) as SessionRow;
       broadcast({
         type: 'finalize_wizard_started',
         projectId: project.id,
@@ -325,6 +296,14 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
         res.status(400).json({ error: 'ci_yaml_content must be a non-empty string' });
         return;
       }
+      const caller = setupCallerSession(req, project);
+      const refused = unattendedWriteRefusal(caller, body);
+      if (refused) {
+        res.status(refused.status).json(refused.body);
+        return;
+      }
+      // Without a target the config would go to the project's most recent session.
+      if (caller && openUnattendedSetup(caller)) body.session_id = caller;
       // Validate upstream of the disk write so a malformed file never lands
       // on the branch.
       const parsed = parseCiConfig(content);

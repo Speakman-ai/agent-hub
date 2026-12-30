@@ -913,6 +913,26 @@ features:
       - server/routes/deployments.ts
       - server/deploy/**
 
+  - id: unattended-setup
+    name: Unattended setup of CI, dev server and QA
+    aliases: [setup without questions, unattended, setup record, setup records, automatic setup]
+    description: On a project created with the self-running option, the Finalize, dev server and QA setup sessions can run with nobody answering. There is no button; the setup routes take "unattended" and the Hub starts it itself. The agent decides from the repository and ends with a setup record (each decision with its evidence, what it verified, or a reason code). The Hub checks the result, sends the commit through Finalize and calls the setup complete only once that passed. A run that asks a person something, ends without a record or cannot be confirmed is stopped, ships nothing, and puts back the settings it saved. On any other project the routes and buttons work as before.
+    route: /#/project-settings
+    steps:
+      - 'As an Admin or Owner signed in as a person, POST /api/projects/<id>/finalize/setup-wizard with {"unattended": true}; the same body works on /dev-server/setup-wizard and /qa-setup/wizard'
+      - GET /api/projects/<id>/setup-records returns the latest record of each kind
+    proof:
+      - 'In the QA environment, starting the Finalize setup that way in "Self-running (unattended setup)" (id self-running-setup) returns 201 and opens the session "[Finalize Setup] Self-running (unattended setup)". Within half a minute its record is stopped with reason no_test_command and one decision, and the session ends with "Unattended setup stopped"'
+      - 'There, /dev-server/setup-wizard returns 409 finalize_not_set_up, because the project has no CI config'
+      - 'On "Self-running (paused)" the call returns 409 project_paused, and on the ordinary project Harbor Ledger 409 autonomy_only_at_creation, where setup-records returns 404'
+      - 'With an X-Agent-Hub-Session-Id header (an agent) it returns 403 autonomy_requires_person'
+    paths:
+      - shared/utils/setupRecord.ts
+      - server/unattended-setup*.ts
+      - server/setup-record-block.ts
+      - server/setup-wizard-session.ts
+      - server/routes/setup-records*.ts
+
   - id: project-self-running
     name: Self-running project, Autonomy settings, pause and resume
     aliases:

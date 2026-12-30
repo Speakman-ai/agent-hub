@@ -4,6 +4,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { UNATTENDED_START_CONFLICT, UnattendedSetupBody } from './setup-records.openapi.js';
 
 const ErrorResponse = registerComponent(
   'FinalizeWizardErrorResponse',
@@ -152,7 +153,7 @@ registerPath({
   ].join('\n'),
   request: {
     params: z.object({ projectId: z.string() }),
-    body: { content: jsonContent(z.object({}).openapi({ description: 'Body is empty.' })) },
+    body: { content: jsonContent(UnattendedSetupBody), required: false },
   },
   responses: {
     201: {
@@ -161,6 +162,7 @@ registerPath({
     },
     400: errorResponse('Project has no cwd configured, or no agents to host the wizard.'),
     404: errorResponse('Project not found.'),
+    409: errorResponse(UNATTENDED_START_CONFLICT),
     500: errorResponse('Wizard agent could not be resolved.'),
   },
 });

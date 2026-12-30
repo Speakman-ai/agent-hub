@@ -45,6 +45,10 @@ forward() {
 cases() {
   printf '%s' "Here are the cases. <agenthub:qa-cases>$1</agenthub:qa-cases>"
 }
+# record <kind> <rest of the setup record>
+record() {
+  printf '%s' "Nobody is here to answer, so I stop. <agenthub:setup-record>{\\\"kind\\\":\\\"$1\\\",\\\"outcome\\\":\\\"stopped\\\",$2}</agenthub:setup-record>"
+}
 dev="agent-hub-dev"
 nobody="no-such-agent"
 # Fixture cards; forward-cards.test.ts checks these ids against the importer's.
@@ -116,6 +120,10 @@ if [ -n "$refused" ]; then
   esac
 else
   case "$prompt" in
+    # An unattended CI setup (unattended-setup.ts). The fixture repository is only a README.
+    *"# Unattended setup of "*'`finalize-setup`'*)
+      text="$(record finalize '\"reason\":\"no_test_command\",\"detail\":\"The repository has a README and no test script.\",\"decisions\":[{\"question\":\"Which CI config is there?\",\"decision\":\"None to keep\",\"why\":\"The repository has only a README.\",\"evidence\":[\"README.md\"],\"alternative\":null}]')"
+      ;;
     # The QA agent asked for acceptance cases (session-case-approval.ts). What it
     # answers depends on words in the card or the message.
     *"Draft acceptance cases for a change"*"cases cannot be drafted"* | *"Your answer could not be used"*)

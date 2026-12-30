@@ -1,4 +1,8 @@
+import { v4 as uuidv4 } from 'uuid';
 import { SETUP_WIZARD_SESSION_PREFIXES } from '../shared/utils/setupSessions.js';
+import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
+import { setSessionOwner } from './session-ownership.js';
+import type { Agent, Project, RouteDeps, SessionRow } from './types.js';
 
 /**
  * Guided "setup wizard" sessions are system-spawned, single-task sessions whose
@@ -33,4 +37,50 @@ export function isSetupWizardSession(
   const name = session?.name;
   if (typeof name !== 'string') return false;
   return SETUP_WIZARD_SESSION_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+export interface StartSetupSessionArgs {
+  project: Pick<Project, 'id' | 'name'>;
+  agent: Agent;
+  prefix: (typeof SETUP_WIZARD_SESSION_PREFIXES)[number];
+  ownerUserId: string | null;
+  /** Whether the session's agent may change what the project's dev server runs. */
+  maySetDevServer: boolean;
+  /** The first message. */
+  prompt: (sessionId: string) => string;
+  /**
+   * Set when nobody will answer the session. `created` runs before the first
+   * turn, `failed` when that turn could not be started.
+   */
+  unattended?: { created: (sessionId: string) => void; failed: (sessionId: string) => void };
+}
+
+/** Open a setup session in its own worktree and send its first message. */
+export function startSetupSession(
+  deps: Pick<RouteDeps, 'stmts' | 'config' | 'handleChat'>,
+  args: StartSetupSessionArgs,
+): { sessionId: string; session: SessionRow } {
+  const { project, agent, prefix, ownerUserId, unattended } = args;
+  const { stmts } = deps;
+  const sessionId = uuidv4();
+  const { engine, model } = resolveAgentSpawnEngineAndModel(deps.config, agent, ownerUserId);
+  const name = `${prefix} ${project.name || project.id}`;
+  // The first chat turn provisions the worktree, on a new branch.
+  stmts.createSession.run(sessionId, agent.id, name, engine, model, 1, 0, 1);
+  setSessionOwner(sessionId, ownerUserId);
+  if (args.maySetDevServer) stmts.setSessionDevServerWizardProject?.run(project.id, sessionId);
+  unattended?.created(sessionId);
+  void deps
+    .handleChat(null, {
+      type: 'chat',
+      agentId: agent.id,
+      sessionId,
+      content: args.prompt(sessionId),
+    })
+    .catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[setup] ${prefix}: handleChat failed for session ${sessionId}: ${message}`);
+      unattended?.failed(sessionId);
+    });
+  return { sessionId, session: stmts.getSession.get(sessionId) as SessionRow };
 }

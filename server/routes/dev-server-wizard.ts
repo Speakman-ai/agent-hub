@@ -10,6 +10,7 @@
  *     Admin+. Spawns a worktree-backed `[Dev Server Setup]` chat session
  *     loaded with the `dev-server-setup` skill, the draft embedded in the
  *     kickoff prompt. Returns `{ sessionId, agentId, draft, session }`.
+ *     `unattended: true` starts one that asks nothing (`unattended-setup.ts`).
  *
  *   POST /api/projects/:projectId/dev-server/setup-apply
  *     Admin+. Persists the authored `prEnv.devServer` config (+ optional
@@ -24,10 +25,15 @@
  *     that session's preview is `ready`.
  */
 import { Router, Request, Response } from 'express';
-import { v4 as uuidv4 } from 'uuid';
 import { requireRole } from '../roles.js';
-import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
-import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
+import { resolveOwnerUserId } from '../session-ownership.js';
+import { startSetupSession } from '../setup-wizard-session.js';
+import {
+  stopOutdatedSetupPreview,
+  trackSetupWrites,
+  unattendedWriteRefusal,
+} from '../unattended-setup.js';
+import { setupCallerSession, startUnattendedFromRoute, wantsUnattended } from './setup-records.js';
 import { collectDevServerSetupDraft, type DevServerSetupDraft } from '../dev-server-setup-draft.js';
 import { buildPrEnvPatchFromWizardApply } from '../preview-setup-apply.js';
 import { applyWizardSecrets, validateWizardSecrets } from '../wizard-secrets-apply.js';
@@ -186,7 +192,7 @@ export function buildDevServerKickoffPrompt(
 }
 
 export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
-  const { findProject, findAgent, stmts, handleChat, broadcast, config, saveProjects } = deps;
+  const { findProject, findAgent, stmts, broadcast, saveProjects } = deps;
   const router = Router();
 
   router.get(
@@ -213,10 +219,15 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
   router.post(
     '/api/projects/:projectId/dev-server/setup-wizard',
     requireRole('Admin'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const project = findProject(req.params.projectId as string);
       if (!project) {
         res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      if (wantsUnattended(req)) {
+        const started = await startUnattendedFromRoute(deps, req, res, project, 'dev_server');
+        if (started) res.status(201).json(started);
         return;
       }
       const cwd = project.cwd;
@@ -238,48 +249,15 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
       const draft = collectDevServerSetupDraft(cwd, {
         existing: project.prEnv?.devServer ?? null,
       });
-      const ownerUid = resolveOwnerUserId(req as AuthenticatedRequest);
-      const sessionId = uuidv4();
-      const { engine, model } = resolveAgentSpawnEngineAndModel(
-        config,
-        agentLookup.agent,
-        ownerUid,
-      );
-      const sessionName = `[Dev Server Setup] ${project.name || project.id}`;
-      // use_worktree=1: consistent with the sibling setup wizards, and it lets
-      // the user click Start preview on this session to boot the dev server and
-      // verify the config live. The apply itself writes projects.json, not the
-      // repo, so there is no commit to Finalize.
-      const useWorktree = 1;
-      const askMode = 0;
-      stmts.createSession.run(
-        sessionId,
-        agentId,
-        sessionName,
-        engine,
-        model,
-        useWorktree,
-        askMode,
-        1,
-      );
-      setSessionOwner(sessionId, ownerUid);
-      // Only a wizard a person started lets its agent set dev server commands.
-      if (isPersonRequest(req)) {
-        stmts.setSessionDevServerWizardProject?.run(project.id, sessionId);
-      }
-
-      const prompt = buildDevServerKickoffPrompt(project.id, cwd, draft, sessionId);
-      void handleChat(null, {
-        type: 'chat',
-        agentId,
-        sessionId,
-        content: prompt,
-      }).catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(`[dev-server-wizard] handleChat failed for session ${sessionId}: ${message}`);
+      const { sessionId, session } = startSetupSession(deps, {
+        project,
+        agent: agentLookup.agent,
+        prefix: '[Dev Server Setup]',
+        ownerUserId: resolveOwnerUserId(req as AuthenticatedRequest),
+        // Only a wizard a person started lets its agent set dev server commands.
+        maySetDevServer: isPersonRequest(req),
+        prompt: (id) => buildDevServerKickoffPrompt(project.id, cwd, draft, id),
       });
-
-      const session = stmts.getSession.get(sessionId) as SessionRow;
       broadcast({
         type: 'dev_server_wizard_started',
         projectId: project.id,
@@ -293,7 +271,7 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
   router.post(
     '/api/projects/:projectId/dev-server/setup-apply',
     requireRole('Admin'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const project = findProject(req.params.projectId as string);
       if (!project) {
         res.status(404).json({ error: 'Project not found' });
@@ -302,6 +280,11 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
       const body = (req.body ?? {}) as DevServerApplyBody;
       if (!body.devServer || typeof body.devServer !== 'object' || Array.isArray(body.devServer)) {
         res.status(400).json({ error: 'devServer must be an object' });
+        return;
+      }
+      const refused = unattendedWriteRefusal(setupCallerSession(req, project), body);
+      if (refused) {
+        res.status(refused.status).json(refused.body);
         return;
       }
 
@@ -352,8 +335,11 @@ export default function createDevServerWizardRoutes(deps: RouteDeps): Router {
         return;
       }
 
-      (project as Record<string, unknown>).prEnv = prEnvResult.prEnv;
-      saveProjects();
+      trackSetupWrites(project, setupCallerSession(req, project), () => {
+        (project as Record<string, unknown>).prEnv = prEnvResult.prEnv;
+        saveProjects();
+      });
+      await stopOutdatedSetupPreview(deps, setupCallerSession(req, project));
 
       res.json({ ok: true, secretsImported: secretsResult.secretsImported });
     },

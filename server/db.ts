@@ -140,6 +140,7 @@ import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
 import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-schema.js';
 import { FINALIZE_QA_HISTORY_SCHEMA } from './finalize/qa-history-schema.js';
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
+import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
 import {
@@ -5004,6 +5005,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     /* column already present */
   }
   db.exec(QA_SETUP_SCHEMA);
+  db.exec(SETUP_RECORD_SCHEMA);
   db.exec(QA_RUN_VIDEO_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.

@@ -9,7 +9,7 @@ description: >-
   already runs (GHA parity: one concurrent job per GitHub job on the
   DinD fleet), collects env vars, proves the pipeline locally, then
   commits + pushes + opens a PR.
-version: 1.0.0
+version: 1.1.0
 keep-coding-instructions: true
 ---
 
@@ -368,3 +368,37 @@ Halt the wizard and tell the operator, verbatim, one of:
 
 Then exit the walkthrough — do not retry the curls until the operator
 confirms the key is set and starts a new session.
+
+## When unattended
+
+Applies only when the first message of the session says **Unattended run**.
+In every other session ignore this section and ask as described above.
+
+Nobody answers. Emit no `agenthub:ask` and no other card. Each point where the
+steps above ask, confirm or hand back has this default instead. Record each one
+with its evidence.
+
+| Point | Decide like this |
+|-------|------------------|
+| Step 2, existing config | Keep the jobs that run the project's real commands and add what is missing. Replace a config that only has the scaffold's placeholder (`Replace this job with your real test/lint commands`). Never drop a working job. |
+| Step 3, monorepo | Cover every subproject that has a test, lint, typecheck or build command of its own. Note the ones that have none. |
+| Step 4, pipeline | Start from `proposedCiYaml`. Keep a command only if it exists in the repository: a package script, a Makefile target, a line of a CI workflow, or the runner of a configured test framework. One job per CI job the repository has, else one per kind of check. |
+| Step 4, `runs-on` | `ubuntu-24.04`. |
+| Step 4, custom jobs | None. |
+| CI replacement mode | Include every CI gate workflow that needs no credential you lack. Leave out a job that needs one and list it under `undecided`. If that leaves no tests, stop with `missing_secret`. |
+| Step 5, env vars and secrets | Write a value into `env:` only when it is not secret and the repository has it (`.env.example`, a compose file, test config). Reference a stored project secret as `${NAME}`. A check that needs a value nobody stored: `missing_secret`. |
+| Step 6, confirm | No confirmation. The checks you ran are the approval. |
+| Step 8, verify | Do this **before** step 7. Install and run every `run:` command of the config in this worktree, in order, from a clean install. |
+| Step 7, commit | `setup-apply` with your own session id, without `secrets` and without `storage`. On `ci_config_invalid` fix the YAML and send it again. |
+| Steps 9 and 10, push, PR, close | Skip them. End with the setup record. |
+
+Stop with a reason, and commit nothing, when:
+
+- the repository has no app yet: `no_code`
+- no command tests the project: `no_test_command`. Lint or a build alone is not
+  a test, and a test script that only prints an error counts as none. Do not
+  write tests to get past this.
+- installing or building fails: `build_failed`
+- an existing test or check fails: `checks_failed`. Do not weaken or skip it, and
+  do not fix the app here.
+- a wizard call answers 401 or 403: `missing_input`, with the status.

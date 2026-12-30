@@ -4,6 +4,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { UNATTENDED_START_CONFLICT, UnattendedSetupBody } from './setup-records.openapi.js';
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
@@ -155,7 +156,10 @@ registerPath({
   summary: 'Spawn the Dev Server setup wizard',
   description:
     'Admin+. Scans the project and spawns a worktree-backed `[Dev Server Setup]` chat session loaded with the `dev-server-setup` skill, the draft embedded in the kickoff prompt. The agent walks the user through authoring `prEnv.devServer` (start command, port map, env, secret references, health path, monorepo cwd) and calls setup-apply to persist it.',
-  request: { params: ProjectIdParam },
+  request: {
+    params: ProjectIdParam,
+    body: { content: jsonContent(UnattendedSetupBody), required: false },
+  },
   responses: {
     201: {
       description: 'Wizard session spawned.',
@@ -163,6 +167,7 @@ registerPath({
     },
     400: errorResponse('Project has no cwd configured, or no agents to host the wizard.'),
     404: errorResponse('Project not found.'),
+    409: errorResponse(UNATTENDED_START_CONFLICT),
     500: errorResponse('Wizard agent could not be resolved.'),
   },
 });

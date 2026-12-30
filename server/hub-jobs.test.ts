@@ -173,6 +173,7 @@ const NOT_A_JOB: Record<string, string> = {
   initMultiAgent: 'wiring',
   initWikiDocMergeHook: 'wiring',
   initAlwaysAsk: 'wiring',
+  initUnattendedSetups: 'wiring',
   initAlwaysAskAgent: 'wiring',
   initDeployPersonApproval: 'wiring',
   initBackgroundAgentSessionHook: 'wiring',
@@ -385,6 +386,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'qa-recovery',
     'qa-environment-run-recovery',
     'background-shell-watch',
+    'unattended-setups',
   ],
   'a person set it up in their own chat; epic workers it starts go through startWorkerForCard': [
     'session-pollers',

@@ -569,6 +569,12 @@ import {
 } from './project-mode.js';
 import { isWorkflowProject } from './project-mode-guards.js';
 import { isSetupWizardSession } from './setup-wizard-session.js';
+import {
+  cardsWaitingForPerson,
+  findSetupRecordBlock,
+  hostRequestsToPerson,
+} from './setup-record-block.js';
+import { endUnattendedSetupTurn, isUnattendedSetupRunning } from './unattended-setup.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
 import {
@@ -5617,9 +5623,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           engine,
           // The Server Agent acts as its owner: their role, their projects.
           // A dev server wizard gets a key bound to its session, the only
-          // credential setup-apply accepts from an agent.
+          // credential setup-apply accepts from an agent. So does an unattended
+          // setup, which could name another session otherwise.
           userScopedApiKey:
-            isHubModeActive(session!) || Boolean(session!.dev_server_wizard_project_id),
+            isHubModeActive(session!) ||
+            Boolean(session!.dev_server_wizard_project_id) ||
+            isUnattendedSetupRunning(sessionId),
         });
       } catch (err) {
         if (err instanceof EngineAuthRequiredError) {
@@ -6382,6 +6391,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // The parsers lift well-formed ask fences out of the text into
       // `ask_user_question` events, so the saved text alone can't show them.
       const userInputKindsThisTurn = new Set<UserInputKind>();
+      const questionsThisTurn: string[] = [];
       // Forward cards posted this turn, by id, and the ones a press would refuse.
       const postedForwards = new Map<string, number>();
       const refusedForwards: Array<{ name: string; reason: string }> = [];
@@ -7293,6 +7303,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         if (event.type === 'ask_user_question' && !event.parentToolUseId) {
           userInputKindsThisTurn.add('ask');
+          questionsThisTurn.push(...event.questions.map((q) => q.question));
         }
         if (event.type === 'session_forward' && !event.parentToolUseId) {
           postedForwards.set(event.forwardId, (postedForwards.get(event.forwardId) ?? 0) + 1);
@@ -8046,6 +8057,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         let assistantContextToAppend = '';
         const reactObservations: string[] = [];
         const reactLoopEnabled = (session!.react_loop_enabled ?? 1) !== 0;
+        // Nobody answers an unattended setup, so a turn that asks for a person ends it.
+        const unattendedSetup = isUnattendedSetupRunning(sessionId);
+        const askedOfPerson = unattendedSetup
+          ? [
+              ...questionsThisTurn,
+              ...cardsWaitingForPerson(rawFinalContent, userInputKindsThisTurn),
+            ]
+          : [];
 
         try {
           const rawSkillImprovementBlock = detectSkillImprovementBlock(rawFinalContent);
@@ -8192,6 +8211,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   actions.push({ tool: 'wiki', query: parsedWiki.query });
                 }
               }
+            }
+          }
+
+          if (unattendedSetup) {
+            const requests = hostRequestsToPerson(actions);
+            if (requests.length > 0) {
+              askedOfPerson.push(...requests);
+              actions.length = 0;
             }
           }
 
@@ -9317,7 +9344,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             : '(empty response)';
         }
 
-        const controlFlowPresent = !!closeTask || !!closeCardDetection.present;
+        const controlFlowPresent =
+          !!closeTask ||
+          !!closeCardDetection.present ||
+          askedOfPerson.length > 0 ||
+          (unattendedSetup && findSetupRecordBlock(rawFinalContent) !== null);
         budgetResult = evaluateReactContinuationBudgets({
           reactLoopEnabled,
           continuationContextAdded,
@@ -9836,6 +9867,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (turnEndError && awaitingUserInput) {
           // The agent already asked its question; retrying or failing over
           // would run a turn without the answer. Keep the work, wait for input.
+          if (unattendedSetup) {
+            await endUnattendedSetupTurn({
+              sessionId,
+              text: rawFinalContent,
+              asked: askedOfPerson,
+              willResume: false,
+            });
+          }
           await runWorktreeAutoCommitAndDrainTail(false);
           return;
         }
@@ -10030,6 +10069,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               err instanceof Error ? err.message : String(err),
             );
           }
+        }
+
+        if (unattendedSetup) {
+          // Before the tail below, which starts Finalize at the level this sets.
+          await endUnattendedSetupTurn({
+            sessionId,
+            text: rawFinalContent,
+            asked: askedOfPerson,
+            willResume:
+              (listWatchedBackgroundShells?.(sessionId) ?? []).length > 0 ||
+              endedDuringTurn.length > 0,
+          });
         }
 
         // Isolated (git worktree) + Claude: give the filesystem a moment to settle

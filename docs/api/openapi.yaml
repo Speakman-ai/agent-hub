@@ -6635,6 +6635,164 @@ components:
         - engine
         - status
       description: One engine CLI's start check on this computer.
+    SetupRecord:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - finalize
+            - dev_server
+            - qa
+        status:
+          type: string
+          enum:
+            - running
+            - finalizing
+            - complete
+            - stopped
+          description: "`running`: the agent is at work. `finalizing`: the Hub confirmed the result and its commit goes through Finalize. `complete`: Finalize passed, or there was nothing to commit. `stopped`: not set up; settings the run saved were put back."
+        reason:
+          type: string
+          nullable: true
+          enum:
+            - no_code
+            - no_test_command
+            - no_start_command
+            - build_failed
+            - checks_failed
+            - app_does_not_boot
+            - missing_secret
+            - not_applicable
+            - missing_input
+            - asked_a_question
+            - no_record
+            - malformed_record
+            - not_verified
+            - session_failed
+            - session_ended
+            - timed_out
+            - finalize_not_started
+            - finalize_failed
+            - null
+          description: Null unless stopped.
+        detail:
+          type: string
+          nullable: true
+          description: The reason in full, such as the missing input, the question that was asked or the code Finalize failed with.
+        decisions:
+          type: array
+          items:
+            type: object
+            properties:
+              question:
+                type: string
+              decision:
+                type: string
+              why:
+                type: string
+              evidence:
+                type: array
+                items:
+                  type: string
+              alternative:
+                type: string
+                nullable: true
+            required:
+              - question
+              - decision
+              - why
+              - evidence
+              - alternative
+        undecided:
+          type: array
+          items:
+            type: object
+            properties:
+              question:
+                type: string
+              missing:
+                type: string
+            required:
+              - question
+              - missing
+        verified:
+          type: array
+          items:
+            type: object
+            properties:
+              what:
+                type: string
+              how:
+                type: string
+              result:
+                type: string
+            required:
+              - what
+              - how
+              - result
+        commit:
+          type: string
+          nullable: true
+          description: The commit it was verified at.
+        branch:
+          type: string
+          nullable: true
+        finalize:
+          type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - not_started
+                - running
+                - passed
+                - failed
+                - not_needed
+            runId:
+              type: string
+              nullable: true
+            failureReason:
+              type: string
+              nullable: true
+            prUrl:
+              type: string
+              nullable: true
+            mergedAt:
+              type: string
+              nullable: true
+              description: ISO time the change reached the default branch. Null before that, also when a person still has to merge it.
+          required:
+            - status
+            - runId
+            - failureReason
+            - prUrl
+            - mergedAt
+        sessionId:
+          type: string
+        agentId:
+          type: string
+        startedAt:
+          type: string
+        endedAt:
+          type: string
+          nullable: true
+      required:
+        - kind
+        - status
+        - reason
+        - detail
+        - decisions
+        - undecided
+        - verified
+        - commit
+        - branch
+        - finalize
+        - sessionId
+        - agentId
+        - startedAt
+        - endedAt
+      description: The latest unattended setup run of one kind.
     DevServerWizardErrorResponse:
       type: object
       properties:
@@ -38572,6 +38730,61 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DesktopSetupErrorResponse"
+  /api/projects/{projectId}/setup-records:
+    get:
+      tags:
+        - Projects
+      summary: Read what unattended setup decided and whether it worked
+      description: "One record per kind of setup, the latest run only: a new run replaces it. Null for a kind that never ran unattended. Clients hear `setup_record_updated` over the WebSocket when one changes."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The records.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  records:
+                    type: object
+                    properties:
+                      finalize:
+                        allOf:
+                          - $ref: "#/components/schemas/SetupRecord"
+                          - nullable: true
+                      dev_server:
+                        allOf:
+                          - $ref: "#/components/schemas/SetupRecord"
+                          - nullable: true
+                      qa:
+                        allOf:
+                          - $ref: "#/components/schemas/SetupRecord"
+                          - nullable: true
+                    required:
+                      - finalize
+                      - dev_server
+                      - qa
+                required:
+                  - projectId
+                  - records
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/dev-server/setup-draft:
     get:
       tags:
@@ -38619,6 +38832,17 @@ paths:
           description: Project slug.
           name: projectId
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                unattended:
+                  type: boolean
+                  description: "`true` starts a session that asks nothing, decides from the repository and ends with a setup record. Only on a project created with the self-running option, for an Admin or Owner in person."
+              description: Leave out for the guided session.
       responses:
         "201":
           description: Wizard session spawned.
@@ -38634,6 +38858,12 @@ paths:
                 $ref: "#/components/schemas/DevServerWizardErrorResponse"
         "404":
           description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevServerWizardErrorResponse"
+        "409":
+          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:
@@ -43786,12 +44016,16 @@ paths:
           name: projectId
           in: path
       requestBody:
+        required: false
         content:
           application/json:
             schema:
               type: object
-              properties: {}
-              description: Body is empty.
+              properties:
+                unattended:
+                  type: boolean
+                  description: "`true` starts a session that asks nothing, decides from the repository and ends with a setup record. Only on a project created with the self-running option, for an Admin or Owner in person."
+              description: Leave out for the guided session.
       responses:
         "201":
           description: Wizard session spawned.
@@ -43807,6 +44041,12 @@ paths:
                 $ref: "#/components/schemas/FinalizeWizardErrorResponse"
         "404":
           description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinalizeWizardErrorResponse"
+        "409":
+          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:
@@ -74576,6 +74816,17 @@ paths:
           required: true
           name: projectId
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                unattended:
+                  type: boolean
+                  description: "`true` starts a session that asks nothing, decides from the repository and ends with a setup record. Only on a project created with the self-running option, for an Admin or Owner in person."
+              description: Leave out for the guided session.
       responses:
         "201":
           description: Started.
@@ -74637,7 +74888,7 @@ paths:
                 required:
                   - error
         "409":
-          description: QA is recorded as not applying (`qa_not_applicable`). Undo that first.
+          description: "QA is recorded as not applying (`qa_not_applicable`). Undo that first. With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:

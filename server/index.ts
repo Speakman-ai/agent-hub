@@ -395,6 +395,12 @@ import {
 import { initQaTurnOns, observeBroadcastForQaTurnOn, sweepQaTurnOns } from './qa-setup-turn-on.js';
 import { observeBroadcastForQaSetupOffer } from './qa-setup-offer.js';
 import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
+import createSetupRecordRoutes from './routes/setup-records.js';
+import {
+  UNATTENDED_SETUP_SWEEP_CRON,
+  initUnattendedSetups,
+  sweepUnattendedSetups,
+} from './unattended-setup.js';
 import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
@@ -644,6 +650,7 @@ import {
   maybeAutoMergeAfterChecks,
   sweepParkedFinalizeRuns,
   recoverDroppedMergesOnBoot,
+  maybeAutoStartFinalizeForSession,
   setFinalizeAutomationRouteDeps,
 } from './finalize/automation-runner.js';
 import { initWikiDocMergeHook } from './wiki-doc-session.js';
@@ -3563,6 +3570,8 @@ app.use(createQaHistoryRoutes(routeDeps));
 app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
+app.use(createSetupRecordRoutes(routeDeps));
+initUnattendedSetups(routeDeps);
 app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createHighlightRoutes());
 app.use(createFindingCheckSuggestionRoutes(routeDeps));
@@ -5086,6 +5095,18 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         SPEND_LIMIT_NOTICES_CRON,
         () => void spendLimitNotices.check(),
         { name: 'spend-limit-notices' },
+      );
+      scheduleHubJob(
+        'unattended-setups',
+        UNATTENDED_SETUP_SWEEP_CRON,
+        () =>
+          void sweepUnattendedSetups({
+            isSessionBusy: qaReadinessWakeDeps.isSessionBusy,
+            willResume: (id) => backgroundShellRuntime.listWatched(id).length > 0,
+            hasUnreadResults: (id) => backgroundShellRuntime.listHeldForNextTurn(id).length > 0,
+            startFinalize: maybeAutoStartFinalizeForSession,
+          }),
+        { name: 'unattended-setups' },
       );
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is

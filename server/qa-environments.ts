@@ -327,6 +327,23 @@ export function upsertFinalizeQaAccounts(
   return updateQaEnvironment(projectId, current.id, { accounts: next });
 }
 
+/** The project's accounts as stored, passwords encrypted. Null without an entry. */
+export function rawFinalizeQaAccounts(projectId: string): string | null {
+  return rows(projectId)[0]?.accounts ?? null;
+}
+
+/** Put back what {@link rawFinalizeQaAccounts} gave. Null removes the entry. */
+export function restoreRawFinalizeQaAccounts(projectId: string, accounts: string | null): void {
+  const [current] = rows(projectId);
+  if (!current) return;
+  if (accounts === null) deleteQaEnvironment(projectId, current.id);
+  else {
+    getDb()
+      .prepare(`UPDATE qa_environments SET accounts = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(accounts, current.id);
+  }
+}
+
 export function updateQaEnvironment(
   projectId: string,
   id: string,

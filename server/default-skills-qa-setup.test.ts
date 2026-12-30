@@ -46,6 +46,6 @@ describe('qa-setup skill', () => {
   });
 
   it('stays short enough to load with the dev server skill', () => {
-    expect(skill.length).toBeLessThan(10_000);
+    expect(skill.length).toBeLessThan(12_500);
   });
 });

@@ -30,6 +30,9 @@ export const KNOWN_TEMPLATE_IDS = [
 
 export type TemplateId = (typeof KNOWN_TEMPLATE_IDS)[number];
 
+/** Printed by the only step of the CI config a scaffold without a known stack gets. */
+export const STARTER_CI_PLACEHOLDER = 'Replace this job with your real test/lint commands.';
+
 /** Universal fallback when we have no explicit template id. */
 export const UNIVERSAL_DEFAULT_TEMPLATE_ID: TemplateId = 'blank';
 

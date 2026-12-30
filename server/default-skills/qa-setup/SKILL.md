@@ -10,7 +10,7 @@ description: >-
   Finalize QA reported as missing (references/test-data.md). DO NOT TRIGGER on
   testing a change (agent-hub-qa) or on unit and E2E tests in a codebase.
 category: platform
-version: 1.1.0
+version: 1.2.0
 keep-coding-instructions: true
 ---
 
@@ -220,3 +220,29 @@ check: a later commit needs a new one.
 
 Give the person the `message` from the answer. If you committed changes, also
 tell them to press **Finalize Code Changes** to review and ship them.
+
+## When unattended
+
+Applies only when the first message of the session says **Unattended run**. In
+every other session ignore this section and ask as described above.
+
+Nobody answers. Use none of the three questions, no credential card, and never
+call `complete`. Each point where the steps ask or hand back has this default
+instead. Record each one with its evidence.
+
+| Point | Decide like this |
+| --- | --- |
+| Step 1, does QA apply | Look for routes that render pages. None: stop with `not_applicable`. No app yet: `no_code`. |
+| Step 2, environment | Keep it. A `no_qa_agent` gap you fix with the call above; `browser_tools_off` stops with `missing_input`. |
+| Step 3, existing dump | Use it only if the environment restores it already. Otherwise seed generated data. Do not ask for data like production's; list it under `undecided`. |
+| Step 3, what to seed | The entities the main screens list, a few records each. Extend an existing seed. |
+| Step 4, roles | One administrator and, if the code has a lower role, one normal user. No accounts when there is no login. |
+| Step 4, passwords | Always `passwordSecret`, so Agent Hub generates them. A fixed development password only if the seed in the repository has it already. An account that exists only in a dump: seed another one. |
+| Step 5, main screens | The routes in the main navigation, three to six. |
+| Step 6, check | The same: commit, start the check, end your turn without a record. The result starts your next turn. |
+| Step 7, turn QA on | Agent Hub turns it on in advisory mode once this work is merged, unless it is on already. Record that. |
+
+End with the setup record once the check says "Testable" for your last commit.
+Stop when the result message tells you to stop: `app_does_not_boot` when the app
+does not start, `missing_secret` when it needs a value nobody stored, else
+`missing_input` with the gap the check named.

@@ -8,7 +8,7 @@
  *   GET    /link       Whether to offer this session where a run skipped QA.
  *   PUT    /link       Hide or show that offer for the whole project.
  *   GET    /draft      What the session would start from. Writes nothing.
- *   POST   /wizard     Start the session.
+ *   POST   /wizard     Start the session, or with `unattended` one that asks nothing.
  *   POST   /accounts   Save test accounts. Passwords are generated here, or come
  *                      from the secure card, so the agent never handles one.
  *   POST   /complete   End the session: proven at its commit, or QA does not
@@ -21,7 +21,6 @@
  */
 import { randomBytes } from 'crypto';
 import { Router, type Request } from 'express';
-import { v4 as uuidv4 } from 'uuid';
 import { isPersonRequest, type AuthenticatedRequest } from '../auth.js';
 import { currentDbHandle, withDbHandle, type DbHandle } from '../db.js';
 import { isDevServerConfigured } from '../dev-server-config.js';
@@ -30,7 +29,6 @@ import {
   executionWriteRefusal,
   wizardSessionMayApply,
 } from '../dev-server-command-policy.js';
-import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import {
   defaultBranchCommit,
   readFinalizeQaSetup,
@@ -43,8 +41,8 @@ import {
   replacePreviewSecretsMixed,
 } from '../preview/preview-secrets-store.js';
 import { QA_ENV_LIMITS, QaEnvironmentError, upsertFinalizeQaAccounts } from '../qa-environments.js';
-import { isOnBranch, loadQaReadiness } from '../qa-readiness.js';
 import { collectQaSetupDraft, qaSetupIsDone, type QaSetupDraft } from '../qa-setup-draft.js';
+import { qaSetupProof } from '../qa-setup-proof.js';
 import { loadQaSetupOffer } from '../qa-setup-offer.js';
 import { endQaSetupOffer } from '../qa-setup-offer-store.js';
 import {
@@ -58,10 +56,11 @@ import {
 import { hasAtLeastRole, requireRole } from '../roles.js';
 import { pickMainDevAgent } from '../routing.js';
 import { consumeSessionCredentialRequest } from '../session-credential-requests.js';
-import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
+import { resolveOwnerUserId } from '../session-ownership.js';
+import { startSetupSession } from '../setup-wizard-session.js';
+import { openUnattendedSetup, trackSetupWrites } from '../unattended-setup.js';
 import type { Project, RouteDeps, SessionRow } from '../types.js';
 import { finalizeQaMode } from '../../shared/utils/finalizeQa.js';
-import { isQaTestable, qaReadinessGap } from '../../shared/utils/qaReadiness.js';
 import {
   QA_NOT_APPLICABLE_CODE,
   QA_SETUP_EVENT_ACTION,
@@ -75,6 +74,7 @@ import {
   projectHandler,
   sessionCommit,
 } from './qa-route-helpers.js';
+import { setupCallerSession, startUnattendedFromRoute, wantsUnattended } from './setup-records.js';
 import {
   CompleteQaSetupRequestSchema,
   SaveQaSetupAccountsRequestSchema,
@@ -249,6 +249,10 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
     `${BASE}/wizard`,
     admin,
     handle(async (req, res, project) => {
+      if (wantsUnattended(req)) {
+        const started = await startUnattendedFromRoute(deps, req, res, project, 'qa');
+        return started && res.status(201).json(started);
+      }
       requireRepo(project);
       const { notApplicable } = qaSetupState(project.id);
       if (notApplicable) {
@@ -269,30 +273,17 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
       }
       const draft = await collectQaSetupDraft(currentDbHandle(), project);
       const agentId = agent.id;
-      const ownerUid = resolveOwnerUserId(req as AuthenticatedRequest);
-      const { engine, model } = resolveAgentSpawnEngineAndModel(deps.config, found.agent, ownerUid);
-      const sessionId = uuidv4();
-      const name = `[QA Setup] ${project.name || project.id}`;
-      stmts.createSession.run(sessionId, agentId, name, engine, model, 1, 0, 1);
-      setSessionOwner(sessionId, ownerUid);
-      // Only a session a person started lets its agent set dev server commands.
-      if (isPersonRequest(req)) {
-        stmts.setSessionDevServerWizardProject?.run(project.id, sessionId);
-      }
-      void deps
-        .handleChat(null, {
-          type: 'chat',
-          agentId,
-          sessionId,
-          content: buildQaSetupKickoffPrompt(project, draft),
-        })
-        .catch((err: unknown) => {
-          console.warn(`[qa-setup] starting session ${sessionId} failed:`, (err as Error).message);
-        });
+      const { sessionId, session } = startSetupSession(deps, {
+        project,
+        agent: found.agent,
+        prefix: '[QA Setup]',
+        ownerUserId: resolveOwnerUserId(req as AuthenticatedRequest),
+        // Only a session a person started lets its agent set dev server commands.
+        maySetDevServer: isPersonRequest(req),
+        prompt: () => buildQaSetupKickoffPrompt(project, draft),
+      });
       endQaSetupOffer(deps, project.id);
-      return res
-        .status(201)
-        .json({ sessionId, agentId, draft, session: stmts.getSession.get(sessionId) });
+      return res.status(201).json({ sessionId, agentId, draft, session });
     }),
   );
 
@@ -322,33 +313,36 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
       const accounts = resolvePasswords(body.data.accounts, stored, sessionId);
       const tooLong = accounts.find((a) => a.password.length > QA_ENV_LIMITS.password);
       if (tooLong) throw new Refusal(400, 'invalid_body', `The password is too long.`);
-      let environment;
-      try {
-        environment = upsertFinalizeQaAccounts(project.id, accounts);
-      } catch (err) {
-        if (err instanceof QaEnvironmentError) {
-          throw new Refusal(err.status, 'invalid_account', err.message);
+      const environment = trackSetupWrites(project, setupCallerSession(req, project), () => {
+        let environment;
+        try {
+          environment = upsertFinalizeQaAccounts(project.id, accounts);
+        } catch (err) {
+          if (err instanceof QaEnvironmentError) {
+            throw new Refusal(err.status, 'invalid_account', err.message);
+          }
+          throw err;
         }
-        throw err;
-      }
-      const secrets = new Map(accounts.map((a) => [a.passwordSecret, a.password]));
-      const changed = names.filter((name) => secrets.get(name) !== stored[name]);
-      if (changed.length > 0) {
-        replacePreviewSecretsMixed(
-          project.id,
-          changed.map((key) => ({ key, value: secrets.get(key)!, kind: 'secret' as const })),
-          listRawPreviewSecretRows(project.id),
-          resolveOwnerUserId(req as AuthenticatedRequest),
-        );
-      }
-      if (missing.length > 0) {
-        const next = buildPrEnvPatchFromWizardApply(project, {
-          devServer: { ...devServer, secretKeys: [...listed, ...missing] },
-        });
-        if (!next.ok) throw new Refusal(409, 'invalid_dev_server', next.error);
-        (project as Record<string, unknown>).prEnv = next.prEnv;
-        saveProjects();
-      }
+        const secrets = new Map(accounts.map((a) => [a.passwordSecret, a.password]));
+        const changed = names.filter((name) => secrets.get(name) !== stored[name]);
+        if (changed.length > 0) {
+          replacePreviewSecretsMixed(
+            project.id,
+            changed.map((key) => ({ key, value: secrets.get(key)!, kind: 'secret' as const })),
+            listRawPreviewSecretRows(project.id),
+            resolveOwnerUserId(req as AuthenticatedRequest),
+          );
+        }
+        if (missing.length > 0) {
+          const next = buildPrEnvPatchFromWizardApply(project, {
+            devServer: { ...devServer, secretKeys: [...listed, ...missing] },
+          });
+          if (!next.ok) throw new Refusal(409, 'invalid_dev_server', next.error);
+          (project as Record<string, unknown>).prEnv = next.prEnv;
+          saveProjects();
+        }
+        return environment;
+      });
       broadcast({
         type: 'qa_update',
         projectId: project.id,
@@ -375,28 +369,9 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
     session: SessionRow,
   ): Promise<{ commit: QaSetupCommit; at: number }> {
     const commit = await sessionCommit(session);
-    const state = await loadQaReadiness(org, project, { id: session.id, commit });
-    const { result } = state;
-    if (result && isQaTestable(result.level)) {
-      if (result.headSha === commit.headSha && !state.outOfDate) {
-        return { commit, at: result.finishedAt! };
-      }
-    }
-    // Nothing was changed here and the project passes already.
-    const own = await loadQaReadiness(org, project);
-    const tip = await defaultBranchCommit(project);
-    if (own.canTurnOn && !own.outOfDate && tip && (await isOnBranch(tip, commit.headSha))) {
-      return { commit, at: own.result!.finishedAt! };
-    }
-    const gap = qaReadinessGap(result);
-    throw new Refusal(
-      409,
-      'qa_not_ready',
-      gap
-        ? `${gap.message} Next step: ${gap.nextStep}`
-        : 'The last check passed, but the commit or the settings changed since. Commit everything, then run the readiness check again.',
-      { gap },
-    );
+    const proof = await qaSetupProof(org, project, session.id, commit);
+    if (!proof.ok) throw new Refusal(409, 'qa_not_ready', proof.message, { gap: proof.gap });
+    return { commit, at: proof.at };
   }
 
   router.post(
@@ -412,6 +387,13 @@ export default function createQaSetupWizardRoutes(deps: RouteDeps & QaTurnOnDeps
       const sessionId = body.data.sessionId ?? callingSessionId(req);
       if (!sessionId) throw new Refusal(400, 'invalid_body', 'sessionId is required');
       const session = loadProjectSession(req, project, sessionId);
+      if (openUnattendedSetup(sessionId)) {
+        throw new Refusal(
+          409,
+          'unattended_setup',
+          'An unattended setup ends with its setup record. Agent Hub does the rest.',
+        );
+      }
       const userId = resolveOwnerUserId(req as AuthenticatedRequest) ?? session.owner_user_id;
 
       let outcome: string;

@@ -3,6 +3,7 @@
  * (`server/routes/qa-setup-wizard.ts`).
  */
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { UNATTENDED_START_CONFLICT, UnattendedSetupBody } from './setup-records.openapi.js';
 import { FINALIZE_QA_MODES } from '../../shared/utils/finalizeQa.js';
 import { QA_READINESS_LEVELS } from '../../shared/utils/qaReadiness.js';
 import { QA_ENV_LIMITS } from '../qa-environments.js';
@@ -268,7 +269,7 @@ registerPath({
   summary: 'Start the guided QA setup session',
   description:
     'Opens a worktree session with the `qa-setup` skill and the draft in its first message. Admin.',
-  request: { params },
+  request: { params, body: { content: json(UnattendedSetupBody), required: false } },
   responses: {
     201: {
       description: 'Started.',
@@ -284,7 +285,9 @@ registerPath({
     400: err('The project has no repository folder, or no agent that can change code.'),
     403: err('Not an Admin.'),
     404: err('Project not found.'),
-    409: err('QA is recorded as not applying (`qa_not_applicable`). Undo that first.'),
+    409: err(
+      `QA is recorded as not applying (\`qa_not_applicable\`). Undo that first. ${UNATTENDED_START_CONFLICT}`,
+    ),
   },
 });
 

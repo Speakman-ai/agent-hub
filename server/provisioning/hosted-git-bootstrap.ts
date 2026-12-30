@@ -22,6 +22,7 @@
  * project, never a wedged one.
  */
 
+import { STARTER_CI_PLACEHOLDER } from './stack-defaults.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
@@ -120,7 +121,7 @@ export function buildStarterCiYaml(
     lines.push('    runs-on: ubuntu-24.04');
     lines.push('    steps:');
     lines.push('      - name: placeholder');
-    lines.push('        run: "echo \'Replace this job with your real test/lint commands.\'"');
+    lines.push(`        run: "echo '${STARTER_CI_PLACEHOLDER}'"`);
   }
   return lines.join('\n') + '\n';
 }

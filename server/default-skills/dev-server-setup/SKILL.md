@@ -10,7 +10,7 @@ description: >-
   dev-server/setup-apply. Also checks the app itself is reachable from a remote
   browser (bind address, host allowlist, API base URL, trusted origins). The
   config lives in projects.json; only the reachability fixes touch the repo.
-version: 1.5.0
+version: 1.6.0
 keep-coding-instructions: true
 ---
 
@@ -211,3 +211,41 @@ Do **not** create a new branch and do **not** create or move any kanban card.
 A `401`/`403` from a wizard curl means the injected `$AGENT_HUB_API_KEY` was not
 accepted. Halt, report the exact status and endpoint, and stop — do not retry in
 a loop and never ask the operator to paste a token into chat.
+
+## When unattended
+
+Applies only when the first message of the session says **Unattended run**.
+In every other session ignore this section and ask as described above.
+
+Nobody answers. Emit no `agenthub:ask`, no credential card and no question in
+prose. Each point where the steps above ask or hand back has this default
+instead. Record each one with its evidence.
+
+| Point | Decide like this |
+| --- | --- |
+| Start command | The one the README or the main compose file documents, else the recommended candidate. Between a dev server and a production start, the dev server. Run it here before you save it. |
+| Existing config | Keep every field that works. Change only what the preview shows to be wrong. |
+| Monorepo and `cwd` | The package that serves the web pages. Start the API with it when the pages need one and the repository has a script that starts both. |
+| Build command | Unset when the start command builds or installs by itself. Otherwise the lockfile install (`npm ci`, ...) plus the build script the app needs to start. |
+| Seed command | Only one the repository already has, together with what starts its database. Otherwise leave it out; QA setup adds one. |
+| Ports and labels | The ports the app reports when you run it, not the guesses. Primary is the one that serves the pages; label the others by what they are (`api`). |
+| Health path | A health route that exists in the code and answers 2xx, else `/`. |
+| Env or secret | Non-secret when `.env.example`, a compose file or the code has a development value: put it in `env`. A name the project has stored already goes in `secretKeys`. A secret nobody stored: leave it out if the app starts and renders without it, else stop with `missing_secret`. Send no `secrets`. |
+| Loosening hosts or origins | Read them from an environment variable that is empty by default, and set it in `devServer.env`. Wildcards only in settings that apply to development. |
+| A ready preview needs a restart | Nobody can press **Restart**. Send `setup-apply` again, with the same config if only code changed: in an unattended run that stops the preview, and `op:"start"` boots it anew. |
+| Giving up on a fix | After three different fixes that did not help, stop with `app_does_not_boot` and quote the error. |
+
+Commit repository changes only after the preview is `ready` and the screenshot
+shows the app. Skip `wizard-complete` and `close-card`, and leave the preview
+running: Agent Hub looks at it when you end with the setup record.
+
+Stop with a reason when:
+
+- the repository has no app yet: `no_code`
+- it has nothing to serve in a browser: `not_applicable`
+- no command starts it: `no_start_command`
+- installing or building fails: `build_failed`
+- the preview fails or stays blank: `app_does_not_boot`
+- a value is missing that only a person has: `missing_secret`
+- a setup call answers 401 or 403, or a fix needs a change to the host:
+  `missing_input`, with what it needs
