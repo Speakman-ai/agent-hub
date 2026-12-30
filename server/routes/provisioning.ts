@@ -34,6 +34,8 @@ import {
 } from '../provisioning/hosted-git-bootstrap.js';
 import { kickoffInitialBuild } from '../provisioning/initial-build.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
+import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
+import { autonomyPersonRefusal } from './project-autonomy.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
 import { getTemplate } from '../provisioning/templates.js';
 import { trackQaSetupOffer } from '../qa-setup-offer-store.js';
@@ -79,6 +81,53 @@ registerPath({
     },
     400: { description: 'Missing description or no connected Claude account.' },
     502: { description: 'Model invocation failed.' },
+  },
+});
+
+registerPath({
+  method: 'post',
+  path: '/api/projects/provision',
+  tags: ['Projects'],
+  summary: 'Create a new project from a description',
+  description:
+    'Creates the project row and starts a provisioning job; follow it on `wsUrl`. The first build session starts when the scaffold is ready.',
+  request: {
+    body: {
+      content: {
+        'application/json': {
+          schema: z
+            .object({
+              description: z.string().min(1),
+              name: z.string().optional(),
+              icon: ProjectIconSchema,
+              hostOnAgentHub: z.boolean().optional().openapi({
+                description: 'Host the repository on this Hub. Default true.',
+              }),
+              autonomy: AutonomyCreateSchema.nullable().optional().openapi({
+                description:
+                  'Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.',
+              }),
+            })
+            .passthrough(),
+        },
+      },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: 'Project created and provisioning started.',
+      content: {
+        'application/json': {
+          schema: z.object({ jobId: z.string(), wsUrl: z.string(), projectId: z.string() }),
+        },
+      },
+    },
+    400: { description: 'Missing description, or an invalid `autonomy`.' },
+    403: {
+      description: 'An agent asked for the self-running option (`autonomy_requires_person`).',
+    },
+    500: { description: 'The project could not be saved.' },
   },
 });
 
@@ -391,6 +440,21 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       return res.status(400).json({ error: 'description is required (non-empty string)' });
     }
 
+    const autonomyOption = AutonomyCreateSchema.nullish().safeParse(payload.autonomy);
+    if (!autonomyOption.success) {
+      return res.status(400).json({
+        error: `Invalid autonomy: ${autonomyOption.error.issues[0]?.message ?? 'invalid value'}`,
+      });
+    }
+    const autonomy = autonomyForNewProject(
+      autonomyOption.data,
+      (req as AuthenticatedRequest).authUserId ?? null,
+    );
+    if (autonomy) {
+      const refused = autonomyPersonRefusal(req);
+      if (refused) return res.status(refused.status).json(refused.body);
+    }
+
     // Optimistically create the project row so the user has a landing target.
     const isTaken = (id: string) => !!findProject(id);
     const projectId = deriveProjectId(payload, isTaken);
@@ -417,6 +481,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       color: '#6b7280',
       icon,
       mode: 'dev',
+      ...(autonomy ? { autonomy } : {}),
       agents: [],
     };
     try {

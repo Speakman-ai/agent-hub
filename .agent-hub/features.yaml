@@ -885,6 +885,27 @@ features:
       - server/routes/deployments.ts
       - server/deploy/**
 
+  - id: project-self-running
+    name: Self-running project, pause and resume
+    aliases: [autonomy, self running, pause automatic work, resume automatic work, supervised]
+    description: An option stored when a project is created, and only then. Such a project can be turned off and on, switched between supervised and self_running, and paused. While paused, running turns and deploys finish and nothing automatic starts (epic cards, scheduled background agents, deploys on push, merge, schedule or release gate, automatic fix sessions, docs on merge). API only so far; there is no page for it yet.
+    route: /#/project-settings%3Aagent-hub
+    steps:
+      - 'Create a project with "autonomy": {"level": "self_running"} in the body of POST /api/projects or POST /api/projects/provision, signed in as a person'
+      - 'As an Admin or Owner, POST /api/projects/<id>/autonomy/pause, with an optional {"reason": "..."}'
+      - POST /api/projects/<id>/autonomy/resume
+      - 'Turn it off or change the level with PATCH /api/projects/<id> and {"autonomy": {"enabled": false}}'
+    proof:
+      - GET /api/projects/<id> returns autonomy with paused, pausedReason and pausedAt set, and cleared after resume
+      - A running epic on the paused project offers no cards, and offers its ready cards right after resume
+      - 'On a project created without the option every one of these writes returns 409 autonomy_only_at_creation'
+      - 'In the QA environment, project "Self-running (paused)" stays paused and has a Dev agent and two epics with one To Do ticket each ("Weekly summary" and "Start a ticket by hand"); "Self-running (turned off)" has the option off with a pause kept'
+    paths:
+      - shared/utils/projectAutonomy.ts
+      - server/project-autonomy.ts
+      - server/routes/project-autonomy.ts
+      - server/preview-fixture/self-running.ts
+
   - id: project-agents
     name: Project agents
     aliases: [agents, agent config]

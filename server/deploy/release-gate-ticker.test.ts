@@ -18,6 +18,7 @@ import type {
   DeploymentRow,
   Project,
 } from '../types.js';
+import { PAUSED, autonomy } from '../test/autonomy.js';
 import type { DeployConfig } from './deploy-config.js';
 import { DeployConfigError } from './deploy-config.js';
 import { EnvironmentBusyError, type TriggerDeploymentInput } from './deploy-orchestrator.js';
@@ -326,5 +327,34 @@ describe('initReleaseGates', () => {
     initReleaseGates(baseDeps({ scheduleFn }));
     expect(calls).toHaveLength(2);
     expect(calls[0]!.stop).toHaveBeenCalled();
+  });
+});
+
+describe('the automatic work gate', () => {
+  it('leaves a satisfied gate armed while the project is paused, and fires it after', async () => {
+    const project: Project = { ...PROJECT, autonomy: PAUSED };
+    const { prepareCheckout } = makeCheckoutTracker();
+    const triggerDeployment = mockTrigger('dep-1');
+    const markReleaseGateFired = vi.fn(() => true);
+    const markReleaseGateFailed = vi.fn(() => true);
+    const deps = baseDeps({
+      findProject: () => project,
+      prepareCheckout,
+      loadConfig: async () => configWith('prod'),
+      isEnvironmentDeployable: () => true,
+      getReleaseGate: () => gateRow(),
+      resolvers: completeResolvers(['s1'], []),
+      triggerDeployment,
+      markReleaseGateFired,
+      markReleaseGateFailed,
+    });
+    await fireReleaseGate(gateRow(), deps);
+    expect(prepareCheckout).not.toHaveBeenCalled();
+    expect(markReleaseGateFailed).not.toHaveBeenCalled();
+
+    project.autonomy = autonomy();
+    await fireReleaseGate(gateRow(), deps);
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
+    expect(markReleaseGateFired).toHaveBeenCalledTimes(1);
   });
 });

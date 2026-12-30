@@ -18,7 +18,9 @@
  *      paused it ({@link isEnvironmentDeployable}). A trigger for a removed or
  *      disabled environment is retained but never fires (decision
  *      `environments-config`).
- *   3. The per-environment concurrency lock inside {@link triggerDeployment}: a
+ *   3. The project must not hold automatic work (`automaticWorkRefusal`). A move
+ *      that arrives during a pause is not deployed after it.
+ *   4. The per-environment concurrency lock inside {@link triggerDeployment}: a
  *      busy environment rejects with {@link EnvironmentBusyError}, which we treat
  *      as a normal skip.
  *
@@ -45,6 +47,7 @@ import {
 } from './deployment-trigger-store.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { secondaryHubReason } from '../second-hub.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -184,6 +187,7 @@ export function maybeRunDeployTriggers(
     }
   }
   if (envToBranch.size === 0) return Promise.resolve();
+  if (automaticWorkRefusal(project, 'deploy', `${event} trigger`)) return Promise.resolve();
 
   return enqueue(project.id, () => runTriggeredDeployments(project, event, envToBranch, deps));
 }
@@ -262,6 +266,12 @@ async function runTriggeredDeployments(
           `[deploy-trigger] ${project.id} ${event}/${branch}: checkout failed for env "${env}": ${errMessage(err)}`,
         );
         continue;
+      }
+
+      // Asked again after every checkout: each takes long enough for a pause to land.
+      if (automaticWorkRefusal(project, 'deploy', `${event} trigger`)) {
+        await cleanupCheckout(checkout);
+        return;
       }
 
       try {

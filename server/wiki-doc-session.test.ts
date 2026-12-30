@@ -1,3 +1,4 @@
+import { PAUSED } from './test/autonomy.js';
 import './test/setup.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
@@ -497,6 +498,21 @@ describe('maybeDispatchWikiDocOnMerge', () => {
     const result = maybeDispatchWikiDocOnMerge({ projectId: 'p1', card: card() });
     expect(isWikiDocSkip(result)).toBe(false);
     expect(handleChat).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the card for a later backfill while the project is paused', () => {
+    const p = { ...project(), autonomy: PAUSED };
+    const handleChat = vi.fn();
+    initWikiDocMergeHook({
+      stmts: fakeStmts({}),
+      config: {} as never,
+      findProject: () => p,
+      findAgent: () => ({ agent: agent(), project: p }),
+      handleChat,
+    });
+    const result = maybeDispatchWikiDocOnMerge({ projectId: 'p1', card: card() });
+    expect(result).toEqual({ skipped: true, reason: 'automatic_work_refused' });
+    expect(handleChat).not.toHaveBeenCalled();
   });
 
   it('reports a thrown createSession failure as dispatch_error, not no_project', () => {

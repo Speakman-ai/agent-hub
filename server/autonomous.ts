@@ -96,6 +96,7 @@ import {
 } from './kanban-blocker-placement.js';
 import { scheduleHubJob } from './hub-jobs.js';
 import { mayChangeRecordedFolder } from './own-folders.js';
+import { automaticWorkRefusal } from './project-autonomy.js';
 
 /** Placement check for the skip comment; a lookup failure must not block dispatch. */
 function safePlacementHazard(
@@ -1181,6 +1182,9 @@ async function runAutonomousLoopInner(
   const d = getDeps();
   const project = d.findProject(projectId);
   if (!project) return;
+  // Before any bookkeeping: completing a phase starts the next one and wakes
+  // the manager, so a refused epic picks all of that up on its first free tick.
+  if (automaticWorkRefusal(project, 'epic', epic.name)) return;
   // Ready cards go to the epic's manager thread, which starts the workers.
   const epicManager = d.epicManager;
 
@@ -1851,6 +1855,15 @@ function startWorkerForCard(
   const { projectId, ownerUserId, project, epic } = args;
   let card = args.card;
   const byPerson = args.startedByPerson === true;
+  if (!byPerson) {
+    const held = automaticWorkRefusal(project, 'epic', epic.name);
+    if (held) {
+      // Withdrawn rather than left to lapse, so the card is offered again on
+      // the first tick after the hold and this does not count as unused.
+      epicManagerForEpic(epic)?.withdrawOffer(card.id);
+      return refuse('paused', `Automatic work on "${project.name}" is on hold (${held})`);
+    }
+  }
   const unready = epicCardReadinessRefusal({ project, epic, card, startedByPerson: byPerson });
   if (unready) {
     if (unready.code === 'retry_cap') {

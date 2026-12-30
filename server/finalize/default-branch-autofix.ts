@@ -22,6 +22,7 @@ import { assignKanbanCard, type AssignCardDeps } from '../kanban-assign.js';
 import { pickMainDevAgent } from '../routing.js';
 import { getSessionOwner } from '../session-ownership.js';
 import { defaultHeartbeatOwnerUserId } from '../heartbeat-ownership.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 import type { RecordDefaultBranchResult } from './default-branch-health.js';
 
 const CARD_AUTHOR = 'Agent Hub CI';
@@ -46,6 +47,7 @@ export interface DefaultBranchAutofixArgs {
 export type DefaultBranchAutofixOutcome =
   | 'dispatched'
   | 'disabled'
+  | 'automatic_work_refused'
   | 'no_breakage'
   | 'no_card'
   | 'already_assigned'
@@ -131,6 +133,9 @@ export async function maybeDispatchDefaultBranchFix(
     return { outcome: 'no_breakage' };
   }
   if (!result.cardId) return { outcome: 'no_card' };
+  if (automaticWorkRefusal(project, 'fix_session', 'default branch')) {
+    return { outcome: 'automatic_work_refused' };
+  }
   const cardId = result.cardId;
   if (inFlight.has(cardId)) return { outcome: 'in_flight' };
   inFlight.add(cardId);

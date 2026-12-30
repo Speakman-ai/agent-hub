@@ -1,6 +1,7 @@
 import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
+import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
 import type { QaPlanKind } from './qa-schema.js';
 import type {
   AcceptanceCaseApproval,
@@ -3733,6 +3734,12 @@ export interface Project {
    * deleted).
    */
   ownerUserId?: string | null;
+  /**
+   * The self-running option. Written only when the project is created: absent
+   * means it was created without it, and nothing may add it later. See
+   * `server/project-autonomy.ts`.
+   */
+  autonomy?: ProjectAutonomy;
   githubRepo?: string;
   /**
    * Optional canonical HTTPS GitHub clone URL (e.g.

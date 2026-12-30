@@ -1,4 +1,5 @@
 import '../test/setup.js';
+import { PAUSED } from '../test/autonomy.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   maybeDispatchAutofixAfterScan,
@@ -222,6 +223,19 @@ describe('maybeAutofixAfterUnattendedScan', () => {
     });
     expect(out.session?.sessionId).toBe('sess-1');
     expect(log).toHaveBeenCalledWith(expect.stringContaining('dispatched fix session sess-1'));
+  });
+
+  it('starts nothing while the project is paused', () => {
+    const p = project({ securityAutoPr: { enabled: true }, autonomy: PAUSED });
+    const out = maybeAutofixAfterUnattendedScan({
+      project: p,
+      result,
+      autofix: deps(),
+      log: vi.fn(),
+      tag: 't',
+    });
+    expect(out).toEqual({ session: null, error: null });
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('is a no-op when no autofix collaborators were wired', () => {

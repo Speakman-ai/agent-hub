@@ -13,6 +13,8 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
+import { AutonomyCreateSchema, AutonomyPatchSchema } from '../project-autonomy.js';
 import { CreateProjectBranchRequestSchema } from '../create-remote-branch.js';
 import { FINALIZE_QA_LIMITS, FINALIZE_QA_MODES } from '../../shared/utils/finalizeQa.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
@@ -192,6 +194,7 @@ export const ProjectDetailComponent = registerComponent(
       testSelection: TestSelectionSettingsSchema.optional(),
       finalizeQa: FinalizeQaSettingsSchema.optional(),
       baseDrift: BaseDriftSettingsSchema.optional(),
+      autonomy: ProjectAutonomySchema.optional(),
       defaultSessionMode: z
         .enum(['manual', 'review', 'push', 'merge', 'consult'])
         .optional()
@@ -954,6 +957,10 @@ export const ProjectUpdateRequestSchema = z
         description:
           'Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure.',
       }),
+    autonomy: AutonomyPatchSchema.optional().openapi({
+      description:
+        'Turn the self-running option off or back on, or change its level. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes.',
+    }),
     workInPlace: z.boolean().nullable().optional().openapi({
       description:
         'Local desktop server only: new sessions edit the project folder directly instead of a per-session worktree. A hosted Hub returns `400`. `null` clears it.',
@@ -1010,6 +1017,10 @@ registerPath({
       content: jsonContent(
         ProjectUpdateRequestSchema.extend({
           id: z.string().regex(/^[a-zA-Z0-9-]+$/),
+          autonomy: AutonomyCreateSchema.nullable().optional().openapi({
+            description:
+              'Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.',
+          }),
         }),
       ),
     },

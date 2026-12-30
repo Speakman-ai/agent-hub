@@ -44,6 +44,7 @@ import type {
   KanbanEpicRow,
   KanbanPhaseRow,
   MessageRow,
+  Project,
   SessionRow,
   Stmts,
 } from './types.js';
@@ -87,6 +88,7 @@ import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatc
 import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
 import { buildEpicCompleteManualTestingSection } from './epic-manual-testing.js';
 import { buildEpicCompleteSpecAuditSection } from './epic-spec-coverage.js';
+import { automaticWorkRefusal } from './project-autonomy.js';
 import { epicRunTarget, runTargetMachineLabel } from './desktop-runner/epic-run-target.js';
 
 /** Events collected for this long before one wake message goes out. */
@@ -139,6 +141,8 @@ export interface EpicManagerDeps {
   stmts: Stmts;
   db: Database;
   setSessionOwner: (sessionId: string, ownerUserId: string) => void;
+  /** The epic's project, to ask whether automatic work may start on it. */
+  findProject?: (projectId: string) => Project | null | undefined;
   /** Cancel the manager's running Auto start countdowns (pause). */
   cancelAutoStarts: (sessionId: string) => void;
   dispatchChat: (msg: Record<string, unknown>) => Promise<void> | void;
@@ -290,6 +294,8 @@ export class EpicManager implements EpicManagerPort {
   private readonly machineWaitOwners = new Map<string, string | null>();
   /** A restart begins a fresh quiet period; persisted outcome wakes still resume immediately. */
   private readonly lastActivity = new Map<string, number>();
+  /** Epics with queued items their project does not let out yet. */
+  private readonly heldWakes = new Set<string>();
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -694,6 +700,7 @@ export class EpicManager implements EpicManagerPort {
     cards: KanbanCardRow[],
     columnNameById: Record<string, string>,
   ): void {
+    if (this.heldWakes.delete(epic.id)) this.schedule(epic.id, this.debounceMs);
     // The last look is persisted, so moves made while the server was down
     // still reach the manager after a restart.
     const seen = this.deps.db
@@ -1201,6 +1208,12 @@ export class EpicManager implements EpicManagerPort {
       this.discardQueued(epicId);
       return;
     }
+    // Kept until `observeCards`, which only runs on a tick that may dispatch.
+    if (this.wakeHeld(epic)) {
+      this.heldWakes.add(epicId);
+      this.clearWakeTimer(epicId);
+      return;
+    }
     if (this.deps.isSessionBusy(manager.id)) {
       wake.waitingForTurn = true;
       return;
@@ -1314,6 +1327,13 @@ export class EpicManager implements EpicManagerPort {
     } catch (err) {
       failed(err);
     }
+  }
+
+  /** A wake is a turn no person asked for, so the project may refuse it. */
+  private wakeHeld(epic: KanbanEpicRow): boolean {
+    const projectId = this.projectIdForEpic(epic);
+    const project = projectId ? this.deps.findProject?.(projectId) : null;
+    return !!project && automaticWorkRefusal(project, 'epic', epic.name) !== null;
   }
 
   /**

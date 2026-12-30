@@ -1,0 +1,28 @@
+import { z, registerComponent } from '../registry.js';
+import { AUTONOMY_LEVELS } from '../../../shared/utils/projectAutonomy.js';
+
+export const ProjectAutonomySchema = registerComponent(
+  'ProjectAutonomy',
+  z
+    .object({
+      enabled: z.boolean().openapi({
+        description:
+          'Off means the project works like one created without the option: no gate and no limits.',
+      }),
+      level: z.enum(AUTONOMY_LEVELS).openapi({
+        description:
+          '`supervised`: a person approves each plan before it runs. `self_running`: agents start work themselves inside the limits.',
+      }),
+      ownerUserId: z.string().nullable().openapi({
+        description:
+          'The person automatic work runs as and reports to: whoever created the project. Null on installs with no sign-in.',
+      }),
+      paused: z.boolean(),
+      pausedReason: z.string().nullable(),
+      pausedAt: z.string().nullable().openapi({ description: 'ISO time of the pause.' }),
+    })
+    .openapi({
+      description:
+        'The self-running option. Written only at project creation; a project without it was created without it and can never get one.',
+    }),
+);

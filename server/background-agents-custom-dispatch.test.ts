@@ -7,6 +7,7 @@
  * no CLI is ever spawned.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PAUSED, withEverythingRefused } from './test/autonomy.js';
 import type { Project } from './types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   runWithFailover: vi.fn(),
   resolveOneShotEngine: vi.fn(),
   dispatchSession: vi.fn(),
+  wikiBackfill: vi.fn(() => ({ skipped: true, reason: 'none_undocumented' })),
 }));
 
 vi.mock('./background-agent-session.js', () => ({
@@ -22,6 +24,11 @@ vi.mock('./background-agent-session.js', () => ({
 
 vi.mock('node-cron', () => ({
   default: { schedule: vi.fn(), validate: () => true },
+}));
+
+vi.mock('./wiki-doc-session.js', () => ({
+  maybeDispatchScheduledWikiBackfill: mocks.wikiBackfill,
+  isWikiDocSkip: () => true,
 }));
 
 vi.mock('./db.js', () => ({ db: {}, stmts: { updateCronNextRun: { run: vi.fn() } } }));
@@ -50,7 +57,8 @@ vi.mock('./project-secrets-spawn.js', () => ({ mergeProjectSecretsSpawnEnv: vi.f
 vi.mock('./project-aws-spawn.js', () => ({ mergeProjectAwsSpawnEnv: vi.fn() }));
 vi.mock('./git-host/repo-store.js', () => ({ hostedBarePathForProject: () => null }));
 
-const { dispatchBackgroundCustomAgent } = await import('./heartbeat.js');
+const { dispatchBackgroundCustomAgent, dispatchBackgroundWikiAgent } =
+  await import('./heartbeat.js');
 const { getBackgroundAgentRun, resetBackgroundAgentRuns } =
   await import('./background-agent-runs.js');
 
@@ -264,5 +272,43 @@ describe('dispatchBackgroundCustomAgent', () => {
       failovers: [],
     });
     await first;
+  });
+});
+
+describe('the automatic work gate', () => {
+  const backgroundAgents = {
+    custom: [{ id: 'a1', name: 'Nightly', enabled: true, prompt: 'Do it' }],
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetBackgroundAgentRuns();
+  });
+
+  it('skips a scheduled run on a paused project, and still allows a test run', async () => {
+    mocks.getProjects.mockReturnValue([proj({ backgroundAgents, autonomy: PAUSED })]);
+    expect(await dispatchBackgroundCustomAgent('p1', 'a1')).toMatchObject({
+      status: 'skipped',
+      reason: 'project_paused',
+    });
+    expect(mocks.runWithFailover).not.toHaveBeenCalled();
+
+    await dispatchBackgroundCustomAgent('p1', 'a1', { force: true, trigger: 'manual' });
+    expect(mocks.runWithFailover).toHaveBeenCalledTimes(1);
+  });
+
+  it('never holds a project without the option', async () => {
+    mocks.getProjects.mockReturnValue([proj({ backgroundAgents })]);
+    await withEverythingRefused(() => dispatchBackgroundCustomAgent('p1', 'a1'));
+    expect(mocks.runWithFailover).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the wiki agent too', async () => {
+    const wiki = { wiki: { enabled: true } } as Project['backgroundAgents'];
+    mocks.getProjects.mockReturnValue([proj({ backgroundAgents: wiki, autonomy: PAUSED })]);
+    await dispatchBackgroundWikiAgent('p1');
+    expect(mocks.wikiBackfill).not.toHaveBeenCalled();
+    mocks.getProjects.mockReturnValue([proj({ backgroundAgents: wiki })]);
+    await dispatchBackgroundWikiAgent('p1');
+    expect(mocks.wikiBackfill).toHaveBeenCalledTimes(1);
   });
 });

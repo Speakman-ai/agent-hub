@@ -117,6 +117,14 @@ import { isPushConcurrencyMode } from '../git-host/push-concurrency.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
 import {
+  AutonomyCreateSchema,
+  AutonomyPatchSchema,
+  autonomyForNewProject,
+  patchedAutonomy,
+} from '../project-autonomy.js';
+import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
+import { autonomyPersonRefusal, autonomyWriteRefusal } from './project-autonomy.js';
+import {
   getProjectMode,
   getWorkflowWorkspaceDir,
   workInPlaceForNewProject,
@@ -1868,6 +1876,12 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       return res.status(400).json({
         error: 'Invalid project icon: use a single-line emoji or symbol up to 32 characters.',
       });
+    const autonomyOption = AutonomyCreateSchema.nullish().safeParse(req.body.autonomy);
+    if (!autonomyOption.success) {
+      return res.status(400).json({
+        error: `Invalid autonomy: ${autonomyOption.error.issues[0]?.message ?? 'invalid value'}`,
+      });
+    }
     const projects = getProjects();
     const {
       id,
@@ -1998,6 +2012,12 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       agents: [],
     };
     if (createMode) (project as Record<string, unknown>).mode = createMode;
+    const autonomy = autonomyForNewProject(autonomyOption.data, ownerUserId);
+    if (autonomy) {
+      const refused = autonomyPersonRefusal(req);
+      if (refused) return res.status(refused.status).json(refused.body);
+      project.autonomy = autonomy;
+    }
     if (commands && typeof commands === 'object') {
       (project as Record<string, unknown>).commands = {
         install: commands.install || null,
@@ -2339,6 +2359,19 @@ This workspace has no git repo and no PR automation — your job is planning, or
           code: 'finalize_review_diff_only_requires_person',
         });
       }
+    }
+
+    let pendingAutonomy: ProjectAutonomy | undefined;
+    if (Object.prototype.hasOwnProperty.call(req.body as object, 'autonomy')) {
+      const refused = autonomyWriteRefusal(req, project);
+      if (refused) return res.status(refused.status).json(refused.body);
+      const parsed = AutonomyPatchSchema.safeParse((req.body as Record<string, unknown>).autonomy);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: `autonomy accepts only "enabled" and "level": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
+        });
+      }
+      pendingAutonomy = patchedAutonomy(project.autonomy!, parsed.data);
     }
 
     // Checked before any in-place mutation so a refused toggle cannot leave
@@ -2710,6 +2743,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
     } else if (pendingWorkInPlace !== undefined) {
       project.workInPlace = pendingWorkInPlace;
     }
+    if (pendingAutonomy) project.autonomy = pendingAutonomy;
     if (pendingNoGuardrails === null) {
       delete (project as Record<string, unknown>).noGuardrails;
     } else if (pendingNoGuardrails) {

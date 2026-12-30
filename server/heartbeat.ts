@@ -31,6 +31,7 @@ import { ALL_SUPPORTED_ENGINES, type SupportedEngine } from './engine-availabili
 import type { EnrichedAgent, Project, BackgroundCustomAgentConfig } from './types.js';
 import { hubJobMayRun, runHubJob, scheduleHubJob } from './hub-jobs.js';
 import { isolateCheckoutHome } from './child-env.js';
+import { automaticWorkRefusal } from './project-autonomy.js';
 
 const db = _db!;
 const stmts = _stmts!;
@@ -377,6 +378,7 @@ export async function runWikiMemorySync(): Promise<void> {
         .filter((p) => p.content.trim());
 
       if (!wikiPages.length) continue;
+      if (automaticWorkRefusal(project, 'docs', 'wiki to memory sync')) continue;
 
       console.log(
         `[Wiki→Memory Sync] Reconciling "${project.name}" (${wikiPages.length} wiki pages)...`,
@@ -418,6 +420,7 @@ export async function dispatchBackgroundWikiAgent(projectId: string): Promise<vo
     const project = getProjects().find((p) => p.id === projectId);
     const wiki = project?.backgroundAgents?.wiki;
     if (!project || !wiki?.enabled) return;
+    if (automaticWorkRefusal(project, 'background_agent', 'wiki')) return;
     const outcome = maybeDispatchScheduledWikiBackfill({
       projectId,
       ownerUserId: wiki.ownerUserId ?? null,
@@ -539,6 +542,8 @@ function runnableCustomAgents(project: Project): BackgroundCustomAgentConfig[] {
 /** Outcome of a single custom-agent dispatch, for the manual test-run route. */
 export type CustomAgentDispatchResult =
   | { status: 'skipped'; reason: 'no_project' | 'no_agent' | 'disabled' | 'no_prompt' | 'busy' }
+  /** The project holds automatic work; `reason` is what `automaticWorkRefusal` named. */
+  | { status: 'skipped'; reason: string; automaticWorkRefused: true }
   | { status: 'session'; sessionId: string; agentId: string; skippedSkills: string[] }
   | { status: 'completed'; ok: boolean }
   | { status: 'failed'; error: string };
@@ -564,6 +569,12 @@ export async function dispatchBackgroundCustomAgent(
     if (!agent.enabled && !opts.force) return { status: 'skipped', reason: 'disabled' };
     if (!agent.prompt || !agent.prompt.trim()) return { status: 'skipped', reason: 'no_prompt' };
     if (isBackgroundAgentRunning(projectId, agentId)) return { status: 'skipped', reason: 'busy' };
+    // A test run is a person pressing Run.
+    const refused =
+      opts.trigger === 'manual'
+        ? null
+        : automaticWorkRefusal(project, 'background_agent', agent.name || agentId);
+    if (refused) return { status: 'skipped', reason: refused, automaticWorkRefused: true };
 
     run = startBackgroundAgentRun(projectId, agentId, opts.trigger ?? 'schedule');
 

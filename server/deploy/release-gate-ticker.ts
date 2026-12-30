@@ -62,6 +62,7 @@ import {
 import { buildDeployOrchestratorDeps } from './deploy-trigger-hook.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { scheduleHubJob } from '../hub-jobs.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -166,6 +167,11 @@ export async function fireReleaseGate(
     return;
   }
 
+  // The gate stays armed and fires on the first sweep after the hold.
+  const refused = (): boolean =>
+    automaticWorkRefusal(project, 'deploy', `release gate ${current.id}`) !== null;
+  if (refused()) return;
+
   const orchestratorDeps = buildDeployOrchestratorDeps({
     broadcast: deps.broadcast,
     config: deps.config,
@@ -185,6 +191,12 @@ export async function fireReleaseGate(
     // skip; leave the gate armed to retry once the env is deployable again.
     if (!isDeployable(project.id, current.environment_name, declared)) {
       log(`[release-gate] ${label}: not deployable — left armed`);
+      await cleanupCheckout(checkout);
+      return;
+    }
+
+    // Asked again: the checkout above takes long enough for a pause to land.
+    if (refused()) {
       await cleanupCheckout(checkout);
       return;
     }

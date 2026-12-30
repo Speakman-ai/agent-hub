@@ -34,6 +34,7 @@ import createPullsNativeRoutes from './routes/pulls-native.js';
 import createSessionHandoffRoutes from './routes/session-handoffs.js';
 import createPrEnvironmentShareRoutes from './routes/pr-environment-share.js';
 import createPrEnvironmentSettingsRoutes from './routes/pr-environment-settings.js';
+import createProjectAutonomyRoutes from './routes/project-autonomy.js';
 import { refreshGitHostNotifyConfigs } from './git-host/lifecycle.js';
 import { hostedBarePathForProject } from './git-host/repo-store.js';
 import { notifyMirrorPush } from './git-host/mirror.js';
@@ -127,6 +128,7 @@ import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
+import { seedSelfRunningProjects } from './preview-fixture/self-running.js';
 import {
   createPreviewFixtureReadiness,
   previewBulkEnabled,
@@ -2426,6 +2428,7 @@ const epicReevaluationTimers = new Map<string, NodeJS.Timeout>();
 const epicManager = new EpicManager({
   stmts: stmts!,
   db: getDb(),
+  findProject,
   setSessionOwner,
   cancelAutoStarts: (sessionId) => {
     const prefix = `session-forward:${sessionId}:`;
@@ -3415,6 +3418,7 @@ app.use(createPullsNativeRoutes(routeDeps));
 app.use(createSessionHandoffRoutes(routeDeps));
 app.use(createPrEnvironmentShareRoutes(routeDeps));
 app.use(createPrEnvironmentSettingsRoutes(routeDeps));
+app.use(createProjectAutonomyRoutes(routeDeps));
 app.use(createRunningEnvironmentsRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
@@ -4816,6 +4820,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {
             await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
+            await seedSelfRunningProjects({ request, dataDir: config.dataDir });
           }
           return seeded;
         }),

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PAUSED } from '../test/autonomy.js';
 import type { Agent, KanbanCardRow, Project } from '../types.js';
 import {
   __resetDefaultBranchAutofixState,
@@ -93,6 +94,18 @@ describe('maybeDispatchDefaultBranchFix', () => {
       });
       expect(res.outcome).toBe('disabled');
     }
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('starts nothing while the project is paused', async () => {
+    const assign = vi.fn();
+    const { deps } = makeDeps({ session_id: null }, assign);
+    const res = await maybeDispatchDefaultBranchFix(deps, {
+      ...ARGS,
+      project: { ...project({ enabled: true, autoFix: true }), autonomy: PAUSED },
+      result: RED,
+    });
+    expect(res).toEqual({ outcome: 'automatic_work_refused' });
     expect(assign).not.toHaveBeenCalled();
   });
 

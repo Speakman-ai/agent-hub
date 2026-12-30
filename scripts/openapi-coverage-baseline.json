@@ -45,7 +45,7 @@
     "note": "pre-existing migration debt (card 3ed3bfc9); GET /api/projects/:projectId, POST /api/projects/analyze, and POST /api/projects/onboard registered in projects.openapi.ts"
   },
   "provisioning": {
-    "allowed_unregistered": 2,
+    "allowed_unregistered": 1,
     "note": "pre-existing migration debt (card 3ed3bfc9)"
   },
   "sessions": {

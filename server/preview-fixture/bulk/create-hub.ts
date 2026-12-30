@@ -42,7 +42,7 @@ export function fillBulkDatabase(
 }
 
 /** A repository with one commit, so that sessions of the project can open. */
-function createCheckout(folder: string, name: string): void {
+export function createCheckout(folder: string, name: string): void {
   mkdirSync(folder, { recursive: true });
   writeFileSync(path.join(folder, 'README.md'), `# ${name}\n`);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: folder, stdio: 'pipe' });

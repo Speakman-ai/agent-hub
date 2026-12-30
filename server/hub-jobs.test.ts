@@ -289,3 +289,149 @@ describe('every job goes through the registry', () => {
     expect(timers).toEqual([]);
   });
 });
+
+// ── Work on a project with no person behind it asks the project first ────────
+
+/** Jobs that start such work, and the functions every start of theirs goes through. */
+const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: string]>>> = {
+  'autonomous-epics': [
+    ['autonomous.ts', 'runAutonomousLoopInner'],
+    ['autonomous.ts', 'startWorkerForCard'],
+  ],
+  'epic-manager-resume': [['epic-manager.ts', 'wakeHeld']],
+  'background-agents': [
+    ['heartbeat.ts', 'dispatchBackgroundWikiAgent'],
+    ['heartbeat.ts', 'dispatchBackgroundCustomAgent'],
+  ],
+  'wiki-memory-sync': [['heartbeat.ts', 'runWikiMemorySync']],
+  'deploy-schedules': [['deploy/deploy-schedule-ticker.ts', 'runScheduledDeployment']],
+  'release-gates': [['deploy/release-gate-ticker.ts', 'fireReleaseGate']],
+  'default-branch-watch': [
+    ['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix'],
+    ['deploy/deploy-trigger-hook.ts', 'maybeRunDeployTriggers'],
+  ],
+  'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],
+  'scheduled-security-scan': [['security-audit/autofix.ts', 'maybeAutofixAfterUnattendedScan']],
+  'merge-recovery': [
+    ['wiki-doc-session.ts', 'maybeDispatchWikiDocOnMerge'],
+    ['deploy/deploy-trigger-hook.ts', 'maybeRunDeployTriggers'],
+  ],
+  'scheduled-auto-merge': [
+    ['wiki-doc-session.ts', 'maybeDispatchWikiDocOnMerge'],
+    ['deploy/deploy-trigger-hook.ts', 'maybeRunDeployTriggers'],
+  ],
+};
+
+/** Every other job, by why it does not have to ask. */
+const NEED_NOT_ASK: Record<string, HubJobName[]> = {
+  'starts no agent and no deploy on a project': [
+    'wrong-copied-mark-undo',
+    'claude-skill-sync',
+    'cursor-rule-sweep',
+    'legacy-link-migration',
+    'hub-project-sync',
+    'git-host-notify-refresh',
+    'finalize-run-recovery',
+    'qa-draft-recovery',
+    'pr-environment-runtime',
+    'pr-environment-catch-up',
+    'fleet-scaler',
+    'preview-reaper',
+    'finalize-reaper',
+    'docker-leftover-sweep',
+    'finalize-source-reaper',
+    'finalize-qa-environments',
+    'runner-job-log-reaper',
+    'log-retention-reaper',
+    'notifications-prune',
+    'reminders-tick',
+    'reminder-calendar-sync',
+    'infra-inventory-sync',
+    'infra-metric-collector',
+    'infra-cost-explorer',
+    'infra-retention-reaper',
+    'release-notification-outbox-worker',
+    'infra-alert-outbox-worker',
+    'infra-health-notification-recovery',
+    'environment-reaper',
+    'environment-cleanup-alerts',
+    'qa-health-alerts',
+    'qa-video-sweep',
+    'stored-desktop-cleanup',
+    'embedding-maintenance',
+    'default-branch-sync',
+    'git-mirror-reconcile',
+    'scheduled-job-queue',
+    'workspace-purge',
+    'gmail-importance-auto-scan',
+    'stale-pr-check',
+    'replay-retention',
+    'replay-bucket-lifecycle',
+  ],
+  'carries on work that had already started, which a pause lets finish': [
+    'deployment-recovery',
+    'orphaned-task-recovery',
+    'queue-drain',
+    'finalize-retrigger',
+    'finalize-parked-run-sweep',
+    'finalize-stuck-reaper',
+    'qa-recovery',
+    'qa-environment-run-recovery',
+    'background-shell-watch',
+  ],
+  'a person set it up in their own chat; epic workers it starts go through startWorkerForCard': [
+    'session-pollers',
+    'orchestrate-auto-start',
+    'chat-digests-and-check-ins',
+    'slack',
+  ],
+};
+
+/** Whether the named function or method of a file calls `automaticWorkRefusal`. */
+function callsTheGate(source: ts.SourceFile, name: string): boolean {
+  let found = false;
+  const callsIt = (node: ts.Node): boolean =>
+    (ts.isCallExpression(node) && node.expression.getText(source) === 'automaticWorkRefusal') ||
+    (ts.forEachChild(node, callsIt) ?? false);
+  const visit = (node: ts.Node): void => {
+    const named = ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node);
+    if (named && node.name?.getText(source) === name && callsIt(node)) found = true;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+describe('jobs that start work on a project ask automaticWorkRefusal', () => {
+  it('every job says whether it does', () => {
+    const listed = [...Object.keys(ASKS_THE_PROJECT), ...Object.values(NEED_NOT_ASK).flat()];
+    expect(
+      listed.sort(),
+      'A job that starts an agent or a deploy on a project with no person behind it must call ' +
+        'automaticWorkRefusal (project-autonomy.ts) and go in ASKS_THE_PROJECT with the function ' +
+        'that calls it. Any other job goes under its reason in NEED_NOT_ASK.',
+    ).toEqual([...NAMES].sort());
+  });
+
+  it('and the ones that do, do', () => {
+    const missing = Object.entries(ASKS_THE_PROJECT).flatMap(([job, starts]) =>
+      starts
+        .filter(([file, fn]) => !callsTheGate(parse(file), fn))
+        .map(([file, fn]) => `${job}: ${file} ${fn}`),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it('notices a function that does not call it', () => {
+    const source = ts.createSourceFile(
+      'x.ts',
+      `function asks(p) { if (automaticWorkRefusal(p, 'epic')) return; }
+       // automaticWorkRefusal(p)
+       function forgets(p) { start(p); }`,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    expect(callsTheGate(source, 'asks')).toBe(true);
+    expect(callsTheGate(source, 'forgets')).toBe(false);
+  });
+});

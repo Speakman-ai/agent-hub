@@ -25,6 +25,7 @@
 
 import type { Project } from '../types.js';
 import type { FinalizeAutomationLevel } from '../finalize/automation.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 import type { SecurityAuditStore } from './findings-store.js';
 import {
   dispatchSecurityFixSession,
@@ -147,6 +148,7 @@ export function maybeAutofixAfterUnattendedScan(args: {
 }): SecurityAutofixOutcome {
   const { project, result, log, tag } = args;
   if (!args.autofix || !securityAutofixEnabled(project)) return NO_OP;
+  if (automaticWorkRefusal(project, 'fix_session', 'security findings')) return NO_OP;
   const dispatchAutofix = args.dispatchAutofix ?? maybeDispatchAutofixAfterScan;
   try {
     const outcome = dispatchAutofix(args.autofix, {

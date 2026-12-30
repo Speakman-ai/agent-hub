@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import Database from 'better-sqlite3';
 import type { Project, KanbanCardRow, KanbanEpicRow, KanbanPhaseRow } from './types.js';
+import { PAUSED, autonomy, withEverythingRefused } from './test/autonomy.js';
 import type { EpicManagerPort, ReadyCardOffer } from './autonomous.js';
 
 // Module mocks (hoisted before imports)
@@ -1234,5 +1235,52 @@ describe('boot restore of epics running without a manager', () => {
     expect(stmts.updateKanbanEpic.run).not.toHaveBeenCalled();
     expect(stmts.setPhaseAutonomousRunning!.run).not.toHaveBeenCalled();
     expect(stmts.createKanbanCardComment.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('the automatic work gate', () => {
+  it('a paused project offers nothing, moves no phase on, and offers again after resume', async () => {
+    const { deps } = epicDeps([makeCard({ id: 'c1' })]);
+    const project = makeProject({ autonomy: PAUSED });
+    deps.findProject.mockReturnValue(project);
+    const manager = recordingManager();
+    initAutonomous({ ...deps, epicManager: manager } as never);
+
+    await runAutonomousLoop('proj-1');
+    expect(manager.offerReady).not.toHaveBeenCalled();
+    expect(manager.observeCards).not.toHaveBeenCalled();
+
+    project.autonomy = autonomy();
+    await runAutonomousLoop('proj-1');
+    expect(manager.offerReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a forward the manager posted before the pause, but not a person starting a card', () => {
+    const { stmts, deps } = epicDeps([makeCard({ id: 'c1' })]);
+    deps.findProject.mockReturnValue(makeProject({ autonomy: PAUSED }));
+    const manager = recordingManager();
+    initAutonomous({ ...deps, epicManager: manager } as never);
+    const start = { projectId: 'proj-1', cardId: 'c1', ownerUserId: 'k' };
+
+    expect(spawnEpicWorkerForCard(start)).toMatchObject({ status: 'refused', code: 'paused' });
+    expect(manager.withdrawOffer).toHaveBeenCalledWith('c1');
+    expect(stmts.createSession.run).not.toHaveBeenCalled();
+
+    // This harness has no engine login, which is only asked for past the gate.
+    expect(spawnEpicWorkerForCard({ ...start, startedByPerson: true })).toMatchObject({
+      code: 'no_account_credentials',
+    });
+  });
+
+  it.each([
+    ['without the option', undefined],
+    ['with it turned off', { ...PAUSED, enabled: false }],
+  ])('a project %s dispatches whatever the checks say', async (_name, option) => {
+    const { deps } = epicDeps([makeCard({ id: 'c1' })]);
+    deps.findProject.mockReturnValue(makeProject(option ? { autonomy: option } : {}));
+    const manager = recordingManager();
+    initAutonomous({ ...deps, epicManager: manager } as never);
+    await withEverythingRefused(() => runAutonomousLoop('proj-1'));
+    expect(manager.offerReady).toHaveBeenCalledTimes(1);
   });
 });

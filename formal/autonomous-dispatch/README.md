@@ -17,6 +17,10 @@ invariants rely on. People, Finalize, and the manager act between any two steps:
 PRs, merge, requeue a card whose worker ended, drag cards to To Do, Done, or Cancelled,
 unassign (also while a worker runs), run and stop phases, and lock spec decisions.
 
+A self-running project's pause (`automaticWorkRefusal`, at the top of the tick and of
+`startWorkerForCard`) is left out: it only refuses starts the model allows, and every invariant
+here is about starts that do happen.
+
 ## Invariants
 
 These names are the contract the fast-check conformance test checks against the real code.

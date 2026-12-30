@@ -72,6 +72,7 @@ import {
 } from './deploy-schedule-notice.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { scheduleHubJob } from '../hub-jobs.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 
 /** How late a slot may still start. Older slots are reported, not deployed. */
 export const CATCH_UP_GRACE_MS = 15 * 60_000;
@@ -180,6 +181,10 @@ export async function runScheduledDeployment(
     };
   }
 
+  const refused = (): boolean =>
+    automaticWorkRefusal(project, 'deploy', `schedule ${current.id}`) !== null;
+  if (refused()) return { status: 'paused' };
+
   const orchestratorDeps = buildDeployOrchestratorDeps({
     broadcast: deps.broadcast,
     config: deps.config,
@@ -206,6 +211,12 @@ export async function runScheduledDeployment(
             status: 'not_configured',
             reason: `the environment is not declared in deploy.yaml at ${current.ref}`,
           };
+    }
+
+    // Asked again: the checkout above takes long enough for a pause to land.
+    if (refused()) {
+      await cleanupCheckout(checkout);
+      return { status: 'paused' };
     }
 
     const deployment = await trigger(
@@ -295,18 +306,21 @@ export async function handleDueSlot(
 
   const target = `${row.environment_name} @ ${row.ref}`;
   const slotTime = formatSlot(slotMs, row.timezone);
-  // Nothing would have deployed to a paused environment, so nothing was missed.
-  const paused = !(deps.isEnvironmentDeployable ?? defaultIsEnvironmentDeployable)(
-    row.project_id,
-    row.environment_name,
-    [row.environment_name],
-  );
+  // Nothing would have deployed to a paused environment or project, so nothing was missed.
+  const project = deps.findProject(row.project_id);
+  const paused =
+    !(deps.isEnvironmentDeployable ?? defaultIsEnvironmentDeployable)(
+      row.project_id,
+      row.environment_name,
+      [row.environment_name],
+    ) ||
+    (!!project && automaticWorkRefusal(project, 'deploy', `schedule ${row.id}`) !== null);
   if (!claimScheduleSlot(row, slotMs, overdue ? 'missed' : 'pending')) return;
 
   const reportMissed = (missedMs: number, message: string): void => {
     if (paused) {
       (deps.log ?? defaultLog)(
-        `[deploy-schedule] ${row.project_id}/${row.id}: slot passed while the environment is paused`,
+        `[deploy-schedule] ${row.project_id}/${row.id}: slot passed while the environment or project is paused`,
       );
       return;
     }

@@ -16,6 +16,7 @@ import type {
   DeploymentRow,
   Project,
 } from '../types.js';
+import { PAUSED, autonomy, withEverythingRefused } from '../test/autonomy.js';
 import type { DeployConfig } from './deploy-config.js';
 import { DeployConfigError } from './deploy-config.js';
 import { EnvironmentBusyError, type TriggerDeploymentInput } from './deploy-orchestrator.js';
@@ -338,5 +339,70 @@ describe('buildDeployOrchestratorDeps', () => {
     expect(deps.runnerBackend).toBe(runnerBackend);
     expect(deps.now).toBe(now);
     expect(deps.resolveProjectGithubRepo!(PROJECT.id)).toBe('x/y');
+  });
+});
+
+describe('the automatic work gate', () => {
+  const run = async (project: Project, over: Partial<DeployTriggerHookDeps> = {}) => {
+    const { created, prepareCheckout } = makeCheckoutTracker();
+    const triggerDeployment = mockTrigger('dep-1');
+    await maybeRunDeployTriggers(project, 'merge', ['refs/heads/main'], {
+      broadcast: vi.fn(),
+      config: APP_CONFIG,
+      findProject: () => project,
+      prepareCheckout,
+      loadConfig: async () => configWith('prod'),
+      isEnvironmentDeployable: () => true,
+      findMatchingTriggers: () => [triggerRow('prod', 'merge', 'main')],
+      triggerDeployment,
+      log: vi.fn(),
+      ...over,
+    });
+    return { created, prepareCheckout, triggerDeployment };
+  };
+
+  it('a merge on a paused project starts no deploy', async () => {
+    const r = await run({ ...PROJECT, autonomy: PAUSED });
+    expect(r.prepareCheckout).not.toHaveBeenCalled();
+    expect(r.triggerDeployment).not.toHaveBeenCalled();
+  });
+
+  it('a pause that lands during the checkout still stops the deploy and cleans up', async () => {
+    const project: Project = { ...PROJECT, autonomy: autonomy() };
+    const r = await run(project, {
+      loadConfig: async () => {
+        project.autonomy = PAUSED;
+        return configWith('prod');
+      },
+    });
+    expect(r.triggerDeployment).not.toHaveBeenCalled();
+    expect(r.created).toHaveLength(1);
+    expect(existsSync(r.created[0]!)).toBe(false);
+  });
+
+  it('a pause that lands during the second environment checkout stops that deploy only', async () => {
+    const project: Project = { ...PROJECT, autonomy: autonomy() };
+    const { created, prepareCheckout } = makeCheckoutTracker();
+    const r = await run(project, {
+      findMatchingTriggers: () => [
+        triggerRow('staging', 'merge', 'main'),
+        triggerRow('prod', 'merge', 'main'),
+      ],
+      loadConfig: async () => configWith('staging', 'prod'),
+      prepareCheckout: async () => {
+        const checkout = await prepareCheckout();
+        if (created.length === 2) project.autonomy = PAUSED;
+        return checkout;
+      },
+    });
+    expect(r.triggerDeployment.mock.calls.map(([input]) => input.environment)).toEqual(['staging']);
+    expect(created).toHaveLength(2);
+    expect(existsSync(created[0]!)).toBe(true);
+    expect(existsSync(created[1]!)).toBe(false);
+  });
+
+  it('never holds a project without the option', async () => {
+    const r = await withEverythingRefused(() => run(PROJECT));
+    expect(r.triggerDeployment).toHaveBeenCalledTimes(1);
   });
 });

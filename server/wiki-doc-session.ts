@@ -28,6 +28,7 @@ import type {
 import { setSessionOwner, resolveWikiDocOwnerUserId } from './session-ownership.js';
 import { broadcastSessionCreated } from './session-checkpoint-rewind.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
+import { automaticWorkRefusal } from './project-autonomy.js';
 import { isBackgroundTaskLive } from './background-task-liveness.js';
 
 /** Session name prefix stamped on every wiki-doc session (idempotency key). */
@@ -77,6 +78,7 @@ export type WikiDocSkipReason =
   | 'already_documented'
   | 'none_undocumented'
   | 'no_card'
+  | 'automatic_work_refused'
   | 'dispatch_error';
 
 export type WikiDocKind = 'merge' | 'backfill' | 'scan';
@@ -587,6 +589,11 @@ export function resetWikiDocMergeHook(): void {
 export function maybeDispatchWikiDocOnMerge(event: WikiDocMergeEvent): WikiDocOutcome {
   if (!mergeHook) return { skipped: true, reason: 'no_hook' };
   try {
+    const project = mergeHook.findProject(event.projectId);
+    // The card stays undocumented, so a later backfill still finds it.
+    if (project && automaticWorkRefusal(project, 'docs', 'merged card')) {
+      return { skipped: true, reason: 'automatic_work_refused' };
+    }
     return dispatchWikiDocOnMerge(mergeHook, event);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

@@ -102,6 +102,8 @@ export interface ProvisioningPayload {
   authDetail?: string | null;
   name?: string;
   visibility?: string | null;
+  /** The self-running option (`AutonomyCreateSchema`); left out means not chosen. */
+  autonomy?: unknown;
   [key: string]: unknown;
 }
 

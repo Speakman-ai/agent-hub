@@ -17,6 +17,7 @@ import type {
   DeploymentRow,
   Project,
 } from '../types.js';
+import { PAUSED, autonomy } from '../test/autonomy.js';
 import type { DeployConfig } from './deploy-config.js';
 import { DeployConfigError } from './deploy-config.js';
 import { EnvironmentBusyError, type TriggerDeploymentInput } from './deploy-orchestrator.js';
@@ -627,6 +628,23 @@ describe('missed slot recovery', () => {
     vi.setSystemTime(SLOT + DAY / 2);
     await reconcileDeploySchedules(deps({ isEnvironmentDeployable: () => false }));
     expect(notices()).toEqual([]);
+  });
+
+  it('skips the slots of a paused project quietly, and runs the next one after resume', async () => {
+    const project: Project = { ...PROJECT, autonomy: PAUSED };
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT);
+    await handleDueSlot(row, deps({ findProject: () => project }), 'tick');
+    expect(read(row).last_slot_status).toBe('paused');
+    vi.setSystemTime(SLOT + DAY + CATCH_UP_GRACE_MS + MINUTE);
+    await reconcileDeploySchedules(deps({ findProject: () => project }));
+    expect(triggerDeployment).not.toHaveBeenCalled();
+    expect(notices()).toEqual([]);
+
+    project.autonomy = autonomy();
+    vi.setSystemTime(SLOT + 2 * DAY);
+    await handleDueSlot(row, deps({ findProject: () => project }), 'tick');
+    expect(triggerDeployment).toHaveBeenCalledTimes(1);
   });
 
   it('does not fire a past slot for a new, re-enabled or re-timed schedule', async () => {

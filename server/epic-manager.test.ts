@@ -11,7 +11,8 @@ import {
   EpicManager,
   type EpicManagerDeps,
 } from './epic-manager.js';
-import type { KanbanCardRow, KanbanEpicRow, SessionRow } from './types.js';
+import { PAUSED, autonomy } from './test/autonomy.js';
+import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from './types.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 import { extractForwardBlocks } from '../shared/utils/extractForwardBlocks.js';
 
@@ -2438,5 +2439,27 @@ describe('EpicManager disputed reviews', () => {
     const msg = h.dispatchChat.mock.calls[0][0] as { content: string };
     expect(msg.content).toContain('the worker and QA disagree on a finding');
     expect(msg.content).not.toContain('/finalize/dispute-ruling');
+  });
+});
+
+describe('EpicManager on a paused project', () => {
+  it('keeps wakes until a tick is allowed again, then delivers them together', async () => {
+    const project = { id: 'p', name: 'P', autonomy: PAUSED } as unknown as Project;
+    const h = setup({ findProject: () => project });
+    project.autonomy = autonomy();
+    await briefed(h);
+    project.autonomy = PAUSED;
+
+    const card = h.card('Cart', 'In Progress');
+    h.manager.noteWorkerEvent(h.epic().id, { kind: 'error', cardId: card.id, detail: 'boom' });
+    await h.runTimers();
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+
+    project.autonomy = autonomy();
+    h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0]![0].content).toContain('boom');
   });
 });

@@ -6749,6 +6749,39 @@ components:
             - true
       required:
         - ok
+    ProjectAutonomy:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          description: "Off means the project works like one created without the option: no gate and no limits."
+        level:
+          type: string
+          enum:
+            - supervised
+            - self_running
+          description: "`supervised`: a person approves each plan before it runs. `self_running`: agents start work themselves inside the limits."
+        ownerUserId:
+          type: string
+          nullable: true
+          description: "The person automatic work runs as and reports to: whoever created the project. Null on installs with no sign-in."
+        paused:
+          type: boolean
+        pausedReason:
+          type: string
+          nullable: true
+        pausedAt:
+          type: string
+          nullable: true
+          description: ISO time of the pause.
+      required:
+        - enabled
+        - level
+        - ownerUserId
+        - paused
+        - pausedReason
+        - pausedAt
+      description: The self-running option. Written only at project creation; a project without it was created without it and can never get one.
     CreateEpicHoldRequest:
       type: object
       properties:
@@ -18851,6 +18884,8 @@ components:
           $ref: "#/components/schemas/FinalizeQaSettings"
         baseDrift:
           $ref: "#/components/schemas/BaseDriftSettings"
+        autonomy:
+          $ref: "#/components/schemas/ProjectAutonomy"
         defaultSessionMode:
           type: string
           enum:
@@ -38488,6 +38523,161 @@ paths:
                   - error
                   - previewStatus
                   - message
+  /api/projects/{projectId}/autonomy/pause:
+    post:
+      tags:
+        - Projects
+      summary: Pause automatic work on a self-running project
+      description: Admin or Owner, signed in as a person. Running turns and deploys finish; no epic card, scheduled background agent, automatic deploy, fix session or docs session starts until resume. Pausing a paused project keeps its `pausedAt`.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "200":
+          description: Paused.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  autonomy:
+                    $ref: "#/components/schemas/ProjectAutonomy"
+                required:
+                  - projectId
+                  - autonomy
+        "400":
+          description: Invalid reason.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller is an agent (`autonomy_requires_person`) or below Admin (`autonomy_requires_admin`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The project was created without the option (`autonomy_only_at_creation`), or it is turned off (`autonomy_off`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/autonomy/resume:
+    post:
+      tags:
+        - Projects
+      summary: Resume automatic work on a self-running project
+      description: Admin or Owner, signed in as a person. Ready epic cards are offered right away. A merge or schedule that passed while paused is not deployed afterwards; a release gate that is still satisfied fires on its next check.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Resumed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  autonomy:
+                    $ref: "#/components/schemas/ProjectAutonomy"
+                required:
+                  - projectId
+                  - autonomy
+        "403":
+          description: The caller is an agent (`autonomy_requires_person`) or below Admin (`autonomy_requires_admin`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The project was created without the option (`autonomy_only_at_creation`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/board/epics/{epicId}/holds:
     get:
       tags:
@@ -70342,6 +70532,18 @@ paths:
                     allowDiffOnly:
                       type: boolean
                   description: "Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure."
+                autonomy:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                    level:
+                      type: string
+                      enum:
+                        - supervised
+                        - self_running
+                  additionalProperties: false
+                  description: "Turn the self-running option off or back on, or change its level. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
                 workInPlace:
                   type: boolean
                   nullable: true
@@ -71051,6 +71253,21 @@ paths:
                     allowDiffOnly:
                       type: boolean
                   description: "Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure."
+                autonomy:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                      description: False is the same as leaving `autonomy` out. Default true.
+                    level:
+                      type: string
+                      enum:
+                        - supervised
+                        - self_running
+                      description: "`supervised`: a person approves each plan before it runs. `self_running`: agents start work themselves inside the limits. Default `supervised`."
+                  additionalProperties: false
+                  description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
                 workInPlace:
                   type: boolean
                   nullable: true
@@ -71251,6 +71468,18 @@ paths:
                     allowDiffOnly:
                       type: boolean
                   description: "Finalize review policy, merged over the stored value; `null` clears it. `allowDiffOnly` (default false): when the reviewer cannot read the worktree, review the diff alone and mark the verdict diff-only instead of failing the review step as infrastructure."
+                autonomy:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                    level:
+                      type: string
+                      enum:
+                        - supervised
+                        - self_running
+                  additionalProperties: false
+                  description: "Turn the self-running option off or back on, or change its level. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -71438,6 +71667,76 @@ paths:
           description: Missing description or no connected Claude account.
         "502":
           description: Model invocation failed.
+  /api/projects/provision:
+    post:
+      tags:
+        - Projects
+      summary: Create a new project from a description
+      description: Creates the project row and starts a provisioning job; follow it on `wsUrl`. The first build session starts when the scaffold is ready.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description:
+                  type: string
+                  minLength: 1
+                name:
+                  type: string
+                icon:
+                  type: string
+                  nullable: true
+                  maxLength: 32
+                  description: Stored project icon name (up to 32 characters). Create uses Folder when this is omitted or empty. The app always shows a folder icon beside the project name.
+                  example: Folder
+                hostOnAgentHub:
+                  type: boolean
+                  description: Host the repository on this Hub. Default true.
+                autonomy:
+                  type: object
+                  nullable: true
+                  properties:
+                    enabled:
+                      type: boolean
+                      description: False is the same as leaving `autonomy` out. Default true.
+                    level:
+                      type: string
+                      enum:
+                        - supervised
+                        - self_running
+                      description: "`supervised`: a person approves each plan before it runs. `self_running`: agents start work themselves inside the limits. Default `supervised`."
+                  additionalProperties: false
+                  description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
+              required:
+                - description
+              additionalProperties:
+                nullable: true
+      responses:
+        "201":
+          description: Project created and provisioning started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobId:
+                    type: string
+                  wsUrl:
+                    type: string
+                  projectId:
+                    type: string
+                required:
+                  - jobId
+                  - wsUrl
+                  - projectId
+        "400":
+          description: Missing description, or an invalid `autonomy`.
+        "403":
+          description: An agent asked for the self-running option (`autonomy_requires_person`).
+        "500":
+          description: The project could not be saved.
   /api/projects/{projectId}/pulls/{number}/intent:
     get:
       tags:
