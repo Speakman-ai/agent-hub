@@ -1,10 +1,9 @@
-import { mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
-import os from 'os';
-import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import { promisify } from 'util';
+import { enterFileTmpDir } from './run-tmp-dir.js';
 
 // Per-FILE isolation. vitest invokes setupFiles before each test file is
 // imported, so by overriding AGENT_HUB_DATA_DIR to a fresh random subdir
@@ -14,22 +13,12 @@ import { promisify } from 'util';
 // leaking SQLite databases, projects.json, auth.json, etc. across files.
 //
 // Note: vitest forks reuse OS processes across files within a worker,
-// so process.pid is NOT unique per file. The randomUUID subdir below is.
+// so process.pid is NOT unique per file. The folder below is.
 //
-// vitest.config.ts seeded AGENT_HUB_DATA_DIR to a per-process base under
-// os.tmpdir() — we nest one more level under it so cleanup is bounded and
-// the safety rail in server/config.ts (which refuses to run tests pointing
-// at the production data dir) still passes.
-const BASE_DIR =
-  process.env.AGENT_HUB_DATA_DIR ?? path.join(os.tmpdir(), `agent-hub-test-${process.pid}`);
-const TEST_DATA_DIR = path.join(BASE_DIR, `file-${crypto.randomUUID()}`);
-
-// Defence-in-depth: never let a test write outside os.tmpdir().
-if (!TEST_DATA_DIR.startsWith(os.tmpdir())) {
-  throw new Error(
-    `[test/setup] AGENT_HUB_DATA_DIR must live under ${os.tmpdir()} for tests. Got: ${TEST_DATA_DIR}`,
-  );
-}
+// It goes in this file's own temp folder (see run-tmp-dir.ts), so it also passes
+// the safety rail in server/config.ts, which refuses to run tests on a data dir
+// outside os.tmpdir().
+const { dataDir: TEST_DATA_DIR, leave: leaveFileTmpDir } = enterFileTmpDir();
 
 // Override BEFORE the test file body imports anything from server/.
 process.env.AGENT_HUB_DATA_DIR = TEST_DATA_DIR;
@@ -273,16 +262,5 @@ await import('../pr-env-killswitch.js').then((mod) => {
   mod.__setPrEnvKillSwitchForTests(false);
 });
 
-afterAll(async () => {
-  try {
-    const { sessionTmpRoot } = await import('../session-tmp-dir.js');
-    rmSync(sessionTmpRoot(TEST_DATA_DIR), { recursive: true, force: true });
-  } catch {
-    // Best-effort cleanup
-  }
-  try {
-    rmSync(TEST_DATA_DIR, { recursive: true, force: true });
-  } catch {
-    // Best-effort cleanup
-  }
-});
+// Registered first, so it runs after the file's own afterAll hooks.
+afterAll(leaveFileTmpDir);

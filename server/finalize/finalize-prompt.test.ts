@@ -197,7 +197,10 @@ describe('dev prompt size for rules the git guard enforces', () => {
       sessionWorktreePath: '/tmp/session-wt',
       sessionWorktreeBranch: 'agent-hub/agent-hub-dev/session-abc',
     });
-    const pieces = guardedPieces(prompt);
+    // The text names the project folder; its length must not depend on the temp folder.
+    const pieces = guardedPieces(
+      prompt.replaceAll(tmpBase, '/tmp/finalize-prompt-test-1700000000000'),
+    );
     for (const [name, text] of Object.entries(pieces)) {
       expect(text, name).not.toBe('');
     }
