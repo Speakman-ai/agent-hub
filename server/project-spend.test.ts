@@ -187,7 +187,7 @@ describe('runs without a reported cost', () => {
     };
 
     it('keeps the tokens of a model without a list price', () => {
-      expect(run('composer-2.5')).toMatchObject({ ...CURSOR_SPEND_ROW, estimated_usd: null });
+      expect(run('unlisted-model')).toMatchObject({ ...CURSOR_SPEND_ROW, estimated_usd: null });
       expect(projectSpend(getDb(), project).totals.unpriced).toMatchObject({
         turns: 1,
         turns_without_tokens: 0,
@@ -196,14 +196,25 @@ describe('runs without a reported cost', () => {
 
     it('estimates a listed model, counting cached input once', () => {
       const usd = (7 * 2 + 147695 * 0.5 + 39331 * 2 + 548 * 6) / 1_000_000;
-      expect(run('grok-4.7').estimated_usd).toBeCloseTo(usd, 9);
+      expect(run('grok-4.7-high').estimated_usd).toBeCloseTo(usd, 9);
+    });
+
+    it('leaves a run stored before its model had a price unpriced', () => {
+      run('grok-4.7-high');
+      getDb()
+        .prepare('UPDATE model_spend_turns SET estimated_usd = NULL WHERE project_id = ?')
+        .run(project);
+      run('grok-4.7-high');
+      const { totals } = projectSpend(getDb(), project);
+      expect(totals.unpriced.turns).toBe(1);
+      expect(totals.estimated.turns).toBe(1);
     });
 
     it('leaves a run unpriced when input or output is missing', () => {
       const { inputTokens: _input, ...noInput } = CURSOR_USAGE;
       const { outputTokens: _output, ...noOutput } = CURSOR_USAGE;
       for (const usage of [null, {}, noInput, noOutput]) {
-        expect(run('grok-4.7', usage)).toMatchObject({
+        expect(run('grok-4.7-high', usage)).toMatchObject({
           cost_usd: null,
           estimated_usd: null,
           input_tokens: null,

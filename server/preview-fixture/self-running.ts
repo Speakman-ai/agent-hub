@@ -16,6 +16,8 @@
  *   - two whose agent runs on Cursor, with nothing spent, one of them without an
  *     output count on its runs (`fake-cursor-cli.sh`). An ordinary project with
  *     such an agent is made here too;
+ *   - one with a single Cursor run today on a model that has no list price, which
+ *     nobody can start: every Cursor model on offer has one;
  *   - a supervised one with no cap and a run whose cost nobody reported, for
  *     changing its Autonomy settings;
  *   - two whose owner is gone, one removed and one who can no longer open it, each
@@ -149,7 +151,7 @@ const PROJECTS: Array<{
   dailyCap?: number | null;
   monthlyCap?: number;
   /** What its earlier run cost, null when it reported nothing, and how many UTC days ago that was. */
-  spent?: { usd: number | null; when: SpentWhen };
+  spent?: { usd: number | null; when: SpentWhen; cursorModel?: string };
   /** A production deploy no person started, which waits for one. */
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
@@ -297,6 +299,17 @@ const PROJECTS: Array<{
     engine: 'cursor-agent',
   },
   {
+    id: 'self-running-cursor-unlisted',
+    name: 'Self-running (Cursor, unlisted model)',
+    color: '#A855F7',
+    icon: '🏷️',
+    level: 'supervised',
+    epics: [],
+    dailyCap: 5,
+    engine: 'cursor-agent',
+    spent: { usd: null, when: 'today', cursorModel: 'unlisted-model' },
+  },
+  {
     id: 'ordinary-cursor',
     name: 'Ordinary (Cursor)',
     color: '#22C55E',
@@ -360,6 +373,14 @@ const PROJECTS: Array<{
 
 /** Created without the option: its scheduled deploy asks nobody. */
 const ORDINARY_PROJECT = 'harbor-ledger';
+
+/** What `fake-cursor-cli.sh` reports for each run. */
+const CURSOR_TOKENS = {
+  inputTokens: 7,
+  cachedInputTokens: 147_695,
+  cacheWriteTokens: 39_331,
+  outputTokens: 548,
+};
 
 /** Polls until `done`, and says whether it came true in time. */
 async function until(done: () => boolean, ms: number): Promise<boolean> {
@@ -477,8 +498,8 @@ export async function seedSelfRunningProjects(opts: {
           projectId: id,
           sessionId: `${id}-earlier-session`,
           agentId: `${id}-dev`,
-          engine: 'claude-code',
-          model: null,
+          engine: seed.engine ?? 'claude-code',
+          model: seed.spent.cursorModel ?? null,
         };
         createSpendRecorder(getDb(), spentRun, { replayedAt: () => at }).onEvent({
           type: 'result',
@@ -487,6 +508,7 @@ export async function seedSelfRunningProjects(opts: {
           costUsd: seed.spent.usd,
           numTurns: 1,
           isError: false,
+          ...(seed.spent.cursorModel && { spendTokens: CURSOR_TOKENS }),
         });
         // As if the Hub last checked the caps before that spend.
         const checked: Array<[window: string, start: string, cap: number | null | undefined]> = [

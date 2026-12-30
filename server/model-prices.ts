@@ -3,9 +3,8 @@
  * per million tokens. Used only to estimate; a cost the engine reports wins.
  *
  * Claude Code is absent because its CLI prices every result itself, and Muse
- * because its CLI reports no tokens. Cursor reports tokens and no cost, and
- * its model ids (`composer-2.5`, `grok-4.7-high`) are not listed here. A model
- * missing here is counted as unpriced, never as free.
+ * because its CLI reports no tokens. A model missing here is counted as
+ * unpriced, never as free.
  *
  * Standard-speed, short-context rates. The engines report tokens per run, not
  * per request, so the higher long-context rate cannot be told apart and a run
@@ -45,6 +44,21 @@ const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   'grok-4.7-build-fast': price(4, 1, 4, 12),
   'grok-4.6': price(2, 0.5, 2, 6),
   'grok-4.5': price(2, 0.3, 2, 6),
+
+  // Cursor's own ids, at the per-token rates Cursor charges for use beyond a
+  // plan's included pool. Not a share of the subscription fee, and not xAI's API
+  // price (cached Grok 4.5 input differs). Effort (`-high`) does not change the
+  // rate, Fast does. No cache-write rate is listed; those tokens are ordinary
+  // input. Read 2026-12-30:
+  // https://cursor.com/docs/models-and-pricing (redirects to docs.grok.com)
+  'grok-4.7-high': price(2, 0.5, 2, 6),
+  'grok-4.7-high-fast': price(4, 1, 4, 12),
+  'cursor-grok-4.6-high': price(2, 0.5, 2, 6),
+  'cursor-grok-4.5-high': price(2, 0.5, 2, 6),
+  // The Fast rate. Standard is 0.5 / 0.2 / 2.5, but Cursor says its CLI bills
+  // `--model composer-2.5` as Fast and has announced no fix (read 2026-12-30):
+  // https://forum.cursor.com/t/cli-model-returning-empty-list/164664
+  'composer-2.5': price(3, 0.5, 3, 15),
 };
 
 export function modelPrice(model: string | null | undefined): ModelPrice | null {
