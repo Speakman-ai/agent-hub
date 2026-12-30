@@ -32,6 +32,7 @@
  *   `wiki-embeddings.ts`.
  */
 
+import { BLANK_WIKI_CONTENT_MESSAGE } from '../wiki.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 
 // Domain component schemas (response shapes)
@@ -63,6 +64,10 @@ export const WikiPageComponent = registerComponent(
       updated_by: z.string(),
       created_at: z.string(),
       updated_at: z.string(),
+      version: z.number().int().openapi({
+        description:
+          'Goes up by one on every change. Send it back as `baseVersion` when saving a change to this text.',
+      }),
       source_file: z.object({ id: z.string(), path: z.string() }).nullable().optional().openapi({
         description:
           'Set when the page is generated from an uploaded wiki file. Such pages are read-only; PUT returns 409 `file_backed_page`.',
@@ -203,10 +208,75 @@ export const WikiErrorResponseComponent = registerComponent(
     }),
 );
 
+const wikiVersionShape = {
+  version: z.number().int(),
+  title: z.string(),
+  slug: z.string(),
+  category: z.string(),
+  saved_by: z.string(),
+  saved_at: z.string().openapi({ description: 'UTC.' }),
+  current: z.boolean().openapi({ description: "Whether this is the page's text now." }),
+};
+
+export const WikiVersionListComponent = registerComponent(
+  'WikiVersionList',
+  z
+    .object({
+      slug: z.string(),
+      currentVersion: z.number().int(),
+      keptVersions: z
+        .number()
+        .int()
+        .openapi({ description: 'How many earlier versions are kept per page.' }),
+      versions: z.array(z.object({ ...wikiVersionShape, content_length: z.number().int() })),
+    })
+    .openapi({ description: 'Versions of a wiki page without their text, newest first.' }),
+);
+
+export const WikiVersionComponent = registerComponent(
+  'WikiVersion',
+  z
+    .object({ ...wikiVersionShape, content: z.string() })
+    .openapi({ description: 'One version of a wiki page, with its text.' }),
+);
+
+export const WikiSaveConflictComponent = registerComponent(
+  'WikiSaveConflict',
+  z
+    .object({
+      error: z.string(),
+      code: z.enum(['version_conflict', 'file_backed_page']).optional(),
+      baseVersion: z.number().int().optional(),
+      currentVersion: z.number().int().optional(),
+      updated_by: z.string().optional(),
+      updated_at: z.string().optional(),
+      source_file: z.object({ id: z.string(), path: z.string() }).optional(),
+    })
+    .openapi({
+      description:
+        '`version_conflict`: the page changed after `baseVersion`; `currentVersion`, `updated_by` and `updated_at` describe the text it has now. `file_backed_page`: the page is generated from `source_file`. No `code`: another page has the slug.',
+    }),
+);
+
 // Request schemas
 
+const PageContent = z
+  .string({ error: 'Page content is required' })
+  .refine((content) => content.trim() !== '', BLANK_WIKI_CONTENT_MESSAGE)
+  .openapi({ description: 'Markdown. Blank text is refused with a 400.' });
+
+const BaseVersion = z.number().int().positive().optional().openapi({
+  description:
+    "The page's `version` when it was read. When the page has changed since, nothing is saved and the answer is a 409 `version_conflict`. Without it the save always goes through.",
+});
+
+const UpdatedBy = z.string().optional().openapi({
+  description:
+    'Who is saving. Defaults to the agent of the calling session, else the signed-in user, else `user`.',
+});
+
 /**
- * POST /wiki body. `title` is the only required field; `category` is a
+ * POST /wiki body. `title` and `content` are required; `category` is a
  * free-form string on the wire today (the persistence layer doesn't
  * reject unknown categories) so we keep it as `string` here rather than
  * `WikiCategoryEnum` — locking it down would be a separate breaking
@@ -214,22 +284,29 @@ export const WikiErrorResponseComponent = registerComponent(
  */
 export const CreateWikiPageRequestSchema = z.object({
   title: z.string({ error: 'Title is required' }).min(1, 'Title is required'),
-  content: z.string().optional(),
+  content: PageContent,
   category: z.string().optional(),
-  updatedBy: z.string().optional(),
+  updatedBy: UpdatedBy,
 });
 
 /**
  * PUT /wiki/:slug body. Every field is optional — omitted keys preserve
- * the existing value. `updatedBy` defaults to `'user'` server-side when
- * omitted.
+ * the existing value.
  */
 export const UpdateWikiPageRequestSchema = z.object({
   title: z.string().min(1).optional(),
-  content: z.string().optional(),
+  content: PageContent.optional(),
   category: z.string().optional(),
-  updatedBy: z.string().optional(),
+  updatedBy: UpdatedBy,
+  baseVersion: BaseVersion,
 });
+
+export const RestoreWikiVersionRequestSchema = z.object({
+  updatedBy: UpdatedBy,
+  baseVersion: BaseVersion,
+});
+
+export const WikiVersionParamSchema = z.coerce.number().int().positive();
 
 // Coercion helper for ?limit= which arrives as a string when present.
 const LimitQuery = z.preprocess(
@@ -501,7 +578,7 @@ registerPath({
   tags: ['Wiki'],
   summary: 'Update a wiki page',
   description:
-    'Partial update. Omitted fields keep their current value. Renaming `title` may change the slug; collisions return 409.',
+    'Partial update. Omitted fields keep their current value. Renaming `title` may change the slug; collisions return 409. Every change keeps the replaced version (see `/versions`); a save that changes nothing adds none. Send `baseVersion` to be refused with 409 when the page changed since it was read.',
   request: {
     params: projectSlugParams,
     body: { content: jsonContent(UpdateWikiPageRequestSchema) },
@@ -510,7 +587,68 @@ registerPath({
     200: { description: 'Updated page.', content: jsonContent(WikiPageComponent) },
     400: errorResponse('Validation failed.'),
     404: errorResponse('Page not found.'),
-    409: errorResponse('Slug collision after rename.'),
+    409: {
+      description:
+        'The page changed since `baseVersion`, is generated from a file, or the slug is taken.',
+      content: jsonContent(WikiSaveConflictComponent),
+    },
+  },
+});
+
+const projectSlugVersionParams = projectSlugParams.extend({
+  version: z.number().int().openapi({ description: 'Version number.' }),
+});
+
+// GET /wiki/:slug/versions — history
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/wiki/{slug}/versions',
+  tags: ['Wiki'],
+  summary: 'List the versions of a wiki page',
+  description:
+    'Newest first, starting with the current one. Only the latest `keptVersions` earlier ones are kept, and deleting a page deletes them.',
+  request: { params: projectSlugParams },
+  responses: {
+    200: { description: 'Versions.', content: jsonContent(WikiVersionListComponent) },
+    404: errorResponse('Page not found.'),
+  },
+});
+
+// GET /wiki/:slug/versions/:version — one version with its text
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/wiki/{slug}/versions/{version}',
+  tags: ['Wiki'],
+  summary: 'Read one version of a wiki page',
+  request: { params: projectSlugVersionParams },
+  responses: {
+    200: { description: 'The version.', content: jsonContent(WikiVersionComponent) },
+    400: errorResponse('The version is not a positive whole number.'),
+    404: errorResponse('Page or version not found, or the version is no longer kept.'),
+  },
+});
+
+// POST /wiki/:slug/versions/:version/restore
+registerPath({
+  method: 'post',
+  path: '/api/projects/{projectId}/wiki/{slug}/versions/{version}/restore',
+  tags: ['Wiki'],
+  summary: 'Restore an earlier version of a wiki page',
+  description:
+    'Saves the title, text and category of that version as a new version, so the text it replaces is kept too. Restoring a version with another title changes the slug, as any rename does.',
+  request: {
+    params: projectSlugVersionParams,
+    body: { content: jsonContent(RestoreWikiVersionRequestSchema), required: false },
+  },
+  responses: {
+    200: { description: 'The page as it is now.', content: jsonContent(WikiPageComponent) },
+    400: errorResponse('Validation failed, or that version is blank.'),
+    404: errorResponse('Page or version not found, or the version is no longer kept.'),
+    409: {
+      description:
+        'The page changed since `baseVersion`, is generated from a file, or the slug is taken.',
+      content: jsonContent(WikiSaveConflictComponent),
+    },
   },
 });
 

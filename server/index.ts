@@ -535,7 +535,7 @@ import { createAdoptedBranchStore } from './desktop-runner/adopted-branches.js';
 import {
   ensureLocalSessionWorktree,
   localSessionWorktreePath,
-  removeLocalSessionWorktree,
+  removeLocalSessionFiles,
 } from './desktop-runner/local-worktree.js';
 import {
   createDesktopWorktreeCleanup,
@@ -4433,10 +4433,10 @@ const localRunnerHost = attachLocalRunnerHostIpc(
         ),
       ),
     removeWorktree: (args) =>
-      removeLocalSessionWorktree({
-        ...args,
-        rootDir: path.join(config.dataDir, 'runner-worktrees'),
-      }),
+      removeLocalSessionFiles(
+        { ...args, rootDir: path.join(config.dataDir, 'runner-worktrees') },
+        config.dataDir,
+      ),
     setSessionWorktree: setDesktopRunnerWorktree,
     setSessionBaseBranch: (sessionId, baseBranch) => runnerBaseBranches.set(sessionId, baseBranch),
     isRunnerSession: (sessionId) => isRunnerSessionRow(sessionId),

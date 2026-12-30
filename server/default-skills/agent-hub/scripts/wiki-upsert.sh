@@ -3,9 +3,12 @@
 #
 # Usage:
 #   wiki-upsert.sh <slug> <path-to-md> [--title <str>] [--category <str>] [--by <user>]
+#                  [--base-version <n>]
 #
 # Behavior:
 #   Probes GET /wiki/<slug>. If the page exists, issues a PUT; otherwise POST.
+#   The PUT states the version this session last read or saved. The save is
+#   refused when the page has changed since, or was never read here.
 #   The page title is taken (in precedence order) from: --title flag, the first
 #   level-1 heading in the markdown, or the slug itself.
 #
@@ -21,7 +24,8 @@
 #
 # Exit codes:
 #   0  success; server's JSON response on stdout
-#   2  bad invocation, missing file, or slug/title mismatch
+#   2  bad invocation, missing or blank file, or slug/title mismatch
+#   4  the page exists and this session has not read it
 #   *  curl / API error
 
 set -euo pipefail
@@ -43,8 +47,16 @@ Options:
   --category <str>    category (default: general). Known categories:
                       general, api-docs, architecture, conventions,
                       test-patterns, troubleshooting, onboarding
-  --by <user>         updatedBy field (default: $USER or "agent")
+  --by <user>         updatedBy field (default: this session's agent, else
+                      $USER or "agent")
+  --base-version <n>  the page version your text is based on (default: the one
+                      this session last read or saved)
   -h, --help          print this help
+
+Updating an existing page:
+  Read it first (wiki.sh read <slug>) and apply your change to that text. The
+  save is refused when somebody else saved the page after you read it.
+  Earlier versions: wiki.sh versions <slug>, wiki.sh restore <slug> <n>.
 
 Important:
   The server derives slugs from the page title (lowercase; non [a-z0-9]
@@ -72,13 +84,23 @@ md_path="$1"; shift
 
 title_override=""
 category="general"
-updated_by="${USER:-agent}"
+base_version=""
+# In a session the server fills in the session's agent.
+updated_by=""
+[[ -n "${AGENT_HUB_SESSION_ID:-}" ]] || updated_by="${USER:-agent}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --title)    title_override="${2:-}"; shift 2 ;;
     --category) category="${2:-}"; shift 2 ;;
     --by)       updated_by="${2:-}"; shift 2 ;;
+    --base-version)
+      base_version="${2:-}"; shift 2
+      if [[ ! "$base_version" =~ ^[0-9]+$ ]]; then
+        echo "error: --base-version needs a version number" >&2
+        exit 2
+      fi
+      ;;
     *)
       echo "error: unknown option '$1'" >&2
       _usage >&2
@@ -119,6 +141,9 @@ def slugify(title: str) -> str:
 
 with open(os.environ["AH_MD"], "r", encoding="utf-8") as fh:
     content = fh.read()
+if not content.strip():
+    sys.stderr.write("error: %s is blank. Nothing was saved.\n" % os.environ["AH_MD"])
+    sys.exit(2)
 title = os.environ.get("AH_TITLE", "").strip()
 title_source = "--title"
 if not title:
@@ -148,26 +173,26 @@ payload = {
     "title":     title,
     "content":   content,
     "category":  os.environ["AH_CAT"],
-    "updatedBy": os.environ["AH_BY"],
 }
+if os.environ["AH_BY"]:
+    payload["updatedBy"] = os.environ["AH_BY"]
 print(json.dumps(payload))
 PY
 )"
 
-# Detect whether the page already exists — suppress ah_api's -f so 404 doesn't
-# abort the probe.
-probe_code="$(
-  key="$(ah_resolve_key)"
-  auth=()
-  [[ -n "$key" ]] && auth=(-H "x-api-key: $key")
-  curl -s -o /dev/null -w '%{http_code}' \
-    ${auth[@]+"${auth[@]}"} \
-    -H 'Accept: application/json' \
-    "${AGENT_HUB_URL}/api/projects/$PROJECT_ID/wiki/$slug"
-)"
-
-if [[ "$probe_code" == "200" ]]; then
-  ah_api PUT "/api/projects/$PROJECT_ID/wiki/$slug" -d "$body"
-else
-  ah_api POST "/api/projects/$PROJECT_ID/wiki" -d "$body"
-fi
+status=0
+prepared="$(ah_wiki_prepare_save "$slug" "$body" "$base_version")" || status=$?
+case "$status" in
+  0)
+    printf '%s' "$prepared" |
+      ah_api PUT "/api/projects/$PROJECT_ID/wiki/$slug" --data-binary @-
+    ;;
+  44)
+    if [[ -n "$base_version" ]]; then
+      echo "error: there is no wiki page '$slug' to base version $base_version on. Nothing was saved." >&2
+      exit 22
+    fi
+    printf '%s' "$body" | ah_api POST "/api/projects/$PROJECT_ID/wiki" --data-binary @-
+    ;;
+  *) exit "$status" ;;
+esac

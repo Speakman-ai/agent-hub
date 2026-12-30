@@ -151,8 +151,10 @@ function buildItems(dataDir: string): BackupItemDef[] {
     {
       id: 'json.wiki',
       label: 'Wiki (JSON)',
-      description: 'wiki_pages + wiki_embeddings (FTS shadow tables not included).',
-      estimate: () => dbstatSum((n) => n === 'wiki_pages' || n === 'wiki_embeddings'),
+      description:
+        'wiki_pages + wiki_page_versions + wiki_embeddings (FTS shadow tables not included).',
+      estimate: () =>
+        dbstatSum((n) => ['wiki_pages', 'wiki_page_versions', 'wiki_embeddings'].includes(n)),
     },
     {
       id: 'json.workflows',
@@ -426,7 +428,7 @@ export default function createInstanceBackupRoutes(deps: RouteDeps): Router {
           },
           {
             id: 'json.wiki',
-            tables: ['wiki_pages', 'wiki_embeddings'],
+            tables: ['wiki_pages', 'wiki_page_versions', 'wiki_embeddings'],
             out: 'json/wiki.json',
           },
           {

@@ -35,6 +35,7 @@ import {
 import { claimWorkspace, configureWorkspaceOwnership } from './workspace-ownership.js';
 import { browserScreenshotDirForSession } from './browser-screenshot-store.js';
 import config from './config.js';
+import { applySessionTmpDir, sessionTmpDir } from './session-tmp-dir.js';
 import { getOrCreateBoard } from './routes/board.js';
 import type { Project } from './types.js';
 
@@ -451,6 +452,29 @@ describe('pruneOrphanedSessionEvents', () => {
       .prepare('SELECT COUNT(*) AS n FROM session_events WHERE parent_id = ?')
       .get(archivedMsgId) as { n: number };
     expect(eventRows.n).toBe(0);
+  });
+
+  it('removes the temp folders of purged and vanished sessions and keeps the rest', async () => {
+    const expired = makeSession(fixture.workspaceDir, {
+      deletedAtSql: '2020-01-01 00:00:00',
+    });
+    const live = makeSession(fixture.workspaceDir);
+    for (const id of [expired.id, live.id, 'vanished']) applySessionTmpDir({}, id, config.dataDir);
+
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const id of [live.id, 'vanished']) {
+      utimesSync(sessionTmpDir(id, config.dataDir), old, old);
+    }
+
+    const unreadable = { orgId: 'o2', handle: null, error: 'cannot open' };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await runWorkspacePurge({ ...depsFor(fixture.projectCwd), orgs: () => [unreadable] });
+    error.mockRestore();
+    const has = (id: string) => existsSync(sessionTmpDir(id, config.dataDir));
+    expect([has(expired.id), has(live.id), has('vanished')]).toEqual([false, true, true]);
+
+    await runWorkspacePurge(depsFor(fixture.projectCwd));
+    expect([has(live.id), has('vanished')]).toEqual([true, false]);
   });
 
   it('runWorkspacePurge sweeps aged orphan screenshot dirs with no session row', async () => {

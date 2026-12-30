@@ -44,6 +44,7 @@ import { PR_ENVIRONMENT_SHARE_SCHEMA } from './preview/pr-environment-share.js';
 import { PR_ENVIRONMENT_COMMENTS_SCHEMA } from './preview/pr-environment-comment.js';
 import { BACKGROUND_SHELLS_SCHEMA } from './background-shells/background-shell-schema.js';
 import { FINALIZE_METRICS_SCHEMA } from './finalize/metrics-schema.js';
+import { ensureWikiVersionsSchema } from './wiki-versions-schema.js';
 import { SPEND_EPIC_TRIGGERS, SPEND_LEDGER_SCHEMA } from './spend-ledger.js';
 import { migrateFinalizeOutcomes, UPSERT_FINALIZE_OUTCOME_SQL } from './finalize/outcomes.js';
 import { TEST_INVENTORY_SCHEMA_SQL } from './finalize/test-inventory-schema.js';
@@ -1208,6 +1209,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       updated_by TEXT NOT NULL DEFAULT 'user',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      version INTEGER NOT NULL DEFAULT 1,
       UNIQUE(project_id, slug)
     );
     CREATE INDEX IF NOT EXISTS idx_wiki_project ON wiki_pages(project_id);
@@ -4844,6 +4846,8 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
 
   // W4 observability migrations on pool_slots / pool_metrics were removed
   // by PR-Env Removal #4 — those tables are now dropped on boot (above).
+
+  ensureWikiVersionsSchema(db);
 
   try {
     db.exec(`

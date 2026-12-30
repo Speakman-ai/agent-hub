@@ -129,6 +129,18 @@ _ah_api_emit_failure() {
     cat "$body_file" >&2
     echo >&2
   fi
+  if [[ "$http_code" == "409" ]] &&
+    grep -Eq '"code"[[:space:]]*:[[:space:]]*"version_conflict"' "$body_file"; then
+    local page_slug="${path##*/wiki/}"
+    page_slug="${page_slug%%/*}"
+    cat >&2 <<EOF
+Somebody else saved this page after you read it, so your text does not have their change. Nothing was saved.
+  1. wiki.sh read $page_slug             (the page as it is now)
+  2. Apply your change to that text. Do not send your old copy again.
+  3. Save again.
+What changed: wiki.sh versions $page_slug, then wiki.sh version $page_slug <n>.
+EOF
+  fi
   if [[ "$http_code" == "401" || "$http_code" == "403" ]]; then
     if [[ "$had_key" != "1" ]]; then
       echo "ah_api: no API key was sent (AGENT_HUB_API_KEY empty and spawn-creds file missing)." >&2
@@ -140,6 +152,88 @@ _ah_api_emit_failure() {
       echo "ah_api: API key was sent but rejected — token may be revoked or the Hub URL may point at the wrong host." >&2
     fi
   fi
+}
+
+# Wiki saves state which version of the page they were based on, so a page that
+# changed in between is not overwritten (the server answers 409). The version is
+# the one this session last read or saved, noted here by ah_api on every wiki
+# page it returns. No note means the session never read the page: a save is then
+# refused, because its text cannot contain what the page says now.
+
+# _ah_wiki_notes_dir — this session's private notes folder; fails if it is not ours.
+_ah_wiki_notes_dir() {
+  local dir="${TMPDIR:-/tmp}/ah-wiki-$(id -u)-${AGENT_HUB_SESSION_ID:-no-session}"
+  mkdir -p -m 700 "$dir" 2>/dev/null || return 1
+  [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
+  printf '%s' "$dir"
+}
+
+# _ah_wiki_note_page <project> <body-file> — note "<page id> <version>" of the
+# page in an API response. Never fails the call that returned it.
+_ah_wiki_note_page() {
+  local dir
+  dir="$(_ah_wiki_notes_dir)" || return 0
+  AH_NOTES="$dir" AH_PROJECT="$1" AH_BODY="$2" python3 - <<'PY' 2>/dev/null || true
+import json, os
+with open(os.environ["AH_BODY"], encoding="utf-8") as fh:
+    page = json.load(fh)
+if isinstance(page, dict) and page.get("id") and page.get("slug") and isinstance(page.get("version"), int):
+    name = "%s__%s" % (os.environ["AH_PROJECT"], page["slug"])
+    if "/" not in name:
+        with open(os.path.join(os.environ["AH_NOTES"], name), "w", encoding="utf-8") as fh:
+            fh.write("%s %d" % (page["id"], page["version"]))
+PY
+}
+
+# ah_wiki_prepare_save <slug> <json> [base-version] — print the JSON of a wiki
+# save with its baseVersion. Returns 44 when there is no such page, and 4 with
+# an explanation on stderr when this session has not read it. A baseVersion in
+# the JSON wins; a server without page versions gets the JSON unchanged.
+ah_wiki_prepare_save() {
+  local slug="$1" json="$2" base="${3:-}" key code page_file dir note="" status=0
+  key="$(ah_resolve_key)"
+  local args=(-H 'Accept: application/json')
+  [[ -n "$key" ]] && args+=(-H "x-api-key: $key")
+  [[ -n "${AGENT_HUB_SESSION_ID:-}" ]] &&
+    args+=(-H "X-Agent-Hub-Session-Id: $AGENT_HUB_SESSION_ID")
+  page_file="$(mktemp)"
+  code="$(curl -s -o "$page_file" -w '%{http_code}' ${args[@]+"${args[@]}"} \
+    "${AGENT_HUB_URL}/api/projects/$PROJECT_ID/wiki/$slug")" || code="000"
+  if [[ "$code" != "200" ]]; then
+    rm -f "$page_file"
+    [[ "$code" == "404" ]] && return 44
+    echo "error: could not check the current version of wiki page '$slug' (HTTP $code). Nothing was saved." >&2
+    return 22
+  fi
+  if dir="$(_ah_wiki_notes_dir)" && [[ -r "$dir/${PROJECT_ID}__${slug}" ]]; then
+    note="$(cat "$dir/${PROJECT_ID}__${slug}")"
+  fi
+  printf '%s' "$json" | AH_PAGE="$page_file" AH_NOTE="$note" AH_BASE="$base" python3 -c '
+import json, os, sys
+
+with open(os.environ["AH_PAGE"], encoding="utf-8") as fh:
+    page = json.load(fh)
+body = json.load(sys.stdin)
+noted_id, _, noted = os.environ["AH_NOTE"].partition(" ")
+if isinstance(page.get("version"), int) and "baseVersion" not in body:
+    if os.environ["AH_BASE"]:
+        body["baseVersion"] = int(os.environ["AH_BASE"])
+    elif noted_id == page["id"]:
+        body["baseVersion"] = int(noted)
+    else:
+        why = "was deleted and created again" if noted_id else "already exists, and this session has not read it"
+        sys.stderr.write(
+            "error: wiki page \"%s\" %s. It is at version %d, saved by %s at %s UTC. Nothing was saved.\n"
+            "  1. wiki.sh read %s\n"
+            "  2. Apply your change to that text.\n"
+            "  3. Save again.\n"
+            % (page["slug"], why, page["version"], page.get("updated_by"), page.get("updated_at"), page["slug"])
+        )
+        sys.exit(4)
+print(json.dumps(body))
+' || status=$?
+  rm -f "$page_file"
+  return "$status"
 }
 
 # ah_api <METHOD> <PATH> [curl args...] — JSON-aware curl wrapper. Emits the
@@ -205,6 +299,13 @@ ah_api() {
     _ah_api_emit_failure "$method" "$path" "$http_code" "$body_file" "$had_key"
     rm -f "$body_file"
     return 22
+  fi
+
+  # A wiki page read or saved: a read of one page, or any create, update or restore.
+  if [[ "$path" =~ ^/api/projects/([^/]+)/wiki(/[^?]*)?$ ]] &&
+    { [[ "$method" != GET ]] || [[ "${BASH_REMATCH[2]:-}" =~ ^/[^/]+$ ]]; }; then
+    [[ "$path" =~ ^/api/projects/([^/]+)/ ]]
+    _ah_wiki_note_page "${BASH_REMATCH[1]}" "$body_file"
   fi
 
   cat "$body_file"

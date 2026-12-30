@@ -1,0 +1,138 @@
+import './test/setup.js';
+import { spawnSync } from 'child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
+import config, { buildSpawnEnv } from './config.js';
+import { SessionEnvManager } from './session-env/session-env-manager.js';
+import { removeLocalSessionFiles } from './desktop-runner/local-worktree.js';
+import { buildBackgroundShellEnv } from './background-shells/background-shell-env.js';
+import {
+  applySessionTmpDir,
+  removeSessionTmpDir,
+  sessionTmpDir,
+  sessionTmpRoot,
+  sweepSessionTmpDirs,
+} from './session-tmp-dir.js';
+import type { SessionRow } from './types.js';
+
+const ENGINES = [
+  'claude-code',
+  'cursor-agent',
+  'codex-cli',
+  'gemini-cli',
+  'grok-cli',
+  'muse-code',
+] as const;
+
+describe('session temp folders', () => {
+  it.each(ENGINES)('gives two %s sessions different folders', (engine) => {
+    const a = buildSpawnEnv(config, { sessionId: 'session-a', engine }).TMPDIR!;
+    const b = buildSpawnEnv(config, { sessionId: 'session-b', engine }).TMPDIR!;
+    expect(a).not.toBe(b);
+    expect(a).toBe(sessionTmpDir('session-a', config.dataDir));
+    expect(statSync(a).mode & 0o777).toBe(0o700);
+  });
+
+  it('keeps one session from overwriting the file of another', () => {
+    const write = (sessionId: string) =>
+      spawnSync('sh', ['-c', `echo ${sessionId} > "$TMPDIR/w.md"`], {
+        env: buildSpawnEnv(config, { sessionId }),
+      });
+    const read = (sessionId: string) =>
+      spawnSync('sh', ['-c', 'cat "$TMPDIR/w.md"'], {
+        env: buildSpawnEnv(config, { sessionId }),
+        encoding: 'utf8',
+      }).stdout.trim();
+    write('session-a');
+    write('session-b');
+    expect(read('session-a')).toBe('session-a');
+  });
+
+  it('leaves processes without a session on the shared one', () => {
+    expect(buildSpawnEnv(config, {}).TMPDIR).toBe(process.env.TMPDIR);
+  });
+
+  it("gives a session's background and terminal shells its own folder", async () => {
+    const want = sessionTmpDir('session-a', config.dataDir);
+    const session = { id: 'session-a', owner_user_id: null, worktree_path: null } as SessionRow;
+    expect(buildBackgroundShellEnv(session, null).TMPDIR).toBe(want);
+
+    const cwd = mkdtempSync(path.join(os.tmpdir(), 'session-env-'));
+    const manager = new SessionEnvManager({ resolveWorktree: () => cwd });
+    const env = await manager.ensure('session-a');
+    try {
+      const proc = env.spawn('printf %s "$TMPDIR"');
+      let out = '';
+      proc.onStdout((chunk) => (out += chunk));
+      await vi.waitFor(() => expect(out).toBe(want));
+    } finally {
+      await env.dispose();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves room for a socket path', () => {
+    const dir = sessionTmpDir('x'.repeat(200), '/some/data');
+    expect(path.relative(path.dirname(sessionTmpRoot('/some/data')), dir).length).toBeLessThan(30);
+  });
+
+  it('keeps the shared folder when its own cannot be made', () => {
+    const dataDir = mkdtempSync(path.join(os.tmpdir(), 'tmp-blocked-'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeFileSync(sessionTmpRoot(dataDir), 'in the way');
+    try {
+      const env: NodeJS.ProcessEnv = { TMPDIR: '/shared' };
+      applySessionTmpDir(env, 'session-a', dataDir);
+      expect(env.TMPDIR).toBe('/shared');
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      rmSync(sessionTmpRoot(dataDir), { force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('removes one session and sweeps those that no longer exist', async () => {
+    for (const id of ['keep', 'purged', 'gone']) {
+      const env: NodeJS.ProcessEnv = {};
+      applySessionTmpDir(env, id, config.dataDir);
+      mkdirSync(path.join(env.TMPDIR!, 'sub'), { recursive: true });
+    }
+    const has = (id: string) => existsSync(sessionTmpDir(id, config.dataDir));
+    await removeSessionTmpDir('purged', config.dataDir);
+    await removeSessionTmpDir('never-ran', config.dataDir);
+    expect([has('keep'), has('purged'), has('gone')]).toEqual([true, false, true]);
+    await sweepSessionTmpDirs(config.dataDir, () => ['keep']);
+    expect(has('gone')).toBe(true); // too recent
+    const later = Date.now() + 25 * 60 * 60 * 1000;
+    await sweepSessionTmpDirs(config.dataDir, () => ['keep'], later);
+    expect([has('keep'), has('gone')]).toEqual([true, false]);
+  });
+
+  it('removes nothing when the sessions cannot be read', async () => {
+    applySessionTmpDir({}, 'keep', config.dataDir);
+    await expect(
+      sweepSessionTmpDirs(config.dataDir, () => {
+        throw new Error('database is locked');
+      }),
+    ).rejects.toThrow('locked');
+    expect(existsSync(sessionTmpDir('keep', config.dataDir))).toBe(true);
+  });
+
+  it("goes with a desktop-run session's worktree", async () => {
+    const sessionId = '0a1b2c3d-0000-4000-8000-000000000000';
+    applySessionTmpDir({}, sessionId, config.dataDir);
+    const result = await removeLocalSessionFiles(
+      {
+        rootDir: path.join(config.dataDir, 'runner-worktrees'),
+        projectId: 'p',
+        sessionId,
+        worktreeName: 'session-0a1b2c3d',
+      },
+      config.dataDir,
+    );
+    expect(result.outcome).toBe('missing');
+    expect(existsSync(sessionTmpDir(sessionId, config.dataDir))).toBe(false);
+  });
+});

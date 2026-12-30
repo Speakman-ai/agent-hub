@@ -235,6 +235,12 @@ function WikiBrowserForProject({
     setCreating(false);
   };
 
+  // The editor stays open, so the text is still there to fix or copy.
+  const reportSaveFailure = async (res: Response) => {
+    const body = await res.json().catch(() => null);
+    showToast?.(body?.error || 'Could not save the page', 'error');
+  };
+
   const handleSave = async () => {
     if (!editTitle.trim()) return;
     try {
@@ -250,6 +256,8 @@ function WikiBrowserForProject({
           setCreating(false);
           await fetchPages(searchQuery, activeCategory);
           setSelectedSlug(page.slug);
+        } else {
+          await reportSaveFailure(res);
         }
       } else if (selectedSlug) {
         const res = await fetch(`${apiBase}/projects/${projectId}/wiki/${selectedSlug}`, {
@@ -262,10 +270,13 @@ function WikiBrowserForProject({
           setEditing(false);
           setSelectedPage(page);
           fetchPages(searchQuery, activeCategory);
+        } else {
+          await reportSaveFailure(res);
         }
       }
     } catch (err: any) {
       console.error('Failed to save wiki page:', err);
+      showToast?.('Could not save the page', 'error');
     }
   };
 

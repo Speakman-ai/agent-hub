@@ -273,7 +273,13 @@ await import('../pr-env-killswitch.js').then((mod) => {
   mod.__setPrEnvKillSwitchForTests(false);
 });
 
-afterAll(() => {
+afterAll(async () => {
+  try {
+    const { sessionTmpRoot } = await import('../session-tmp-dir.js');
+    rmSync(sessionTmpRoot(TEST_DATA_DIR), { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup
+  }
   try {
     rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   } catch {

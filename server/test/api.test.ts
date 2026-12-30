@@ -470,6 +470,7 @@ describe('Projects', () => {
               category: 'onboarding',
               content: 'Missing title should be ignored.',
             },
+            { title: 'Left empty', category: 'onboarding', content: ' ' },
           ],
         })
         .expect(201);

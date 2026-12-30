@@ -50,10 +50,10 @@ describe('Schema validation — POST /wiki', () => {
     expect(Array.isArray((res.body as { details: unknown[] }).details)).toBe(true);
   });
 
-  it('accepts a minimal payload (title only) and creates the page (201)', async () => {
+  it('accepts a minimal payload (title and content) and creates the page (201)', async () => {
     const res = await request
       .post(`/api/projects/${projectId}/wiki`)
-      .send({ title: `Schema OK Page ${Date.now()}` })
+      .send({ title: `Schema OK Page ${Date.now()}`, content: 'text' })
       .expect(201);
     expect((res.body as { slug: string }).slug).toBeTruthy();
   });

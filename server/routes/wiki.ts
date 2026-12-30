@@ -10,7 +10,13 @@ import {
   CATEGORIES as WIKI_CATEGORIES,
   getPageSourceFile,
   FileBackedPageError,
+  WikiVersionConflictError,
+  BlankWikiContentError,
+  listPageVersions,
+  getPageVersion,
+  restorePageVersion,
 } from '../wiki.js';
+import { WIKI_VERSIONS_KEPT } from '../wiki-versions-schema.js';
 import {
   searchWiki,
   backfillProject,
@@ -18,10 +24,12 @@ import {
   embeddingStatus,
   type SearchMode,
 } from '../wiki-embeddings.js';
-import type { KanbanBoardRow, KanbanCardRow, RouteDeps } from '../types.js';
+import type { KanbanBoardRow, KanbanCardRow, RouteDeps, SessionRow } from '../types.js';
 import {
   CreateWikiPageRequestSchema,
   UpdateWikiPageRequestSchema,
+  RestoreWikiVersionRequestSchema,
+  WikiVersionParamSchema,
   ListWikiPagesQuerySchema,
   SearchWikiQuerySchema,
   DocumentBackfillRequestSchema,
@@ -125,6 +133,38 @@ export default function createWikiRoutes({
     const result = maybeMarkLinkedCardDocumented(stmts, sessionId);
     if (result.marked) {
       broadcast({ type: 'kanban_update', projectId });
+    }
+  }
+
+  /** Who a save is recorded under when the caller does not say. */
+  function defaultSaver(req: Request): string {
+    const sessionId = resolveCardSessionId(req, undefined);
+    const session = sessionId
+      ? (stmts.getSession.get(sessionId) as SessionRow | undefined)
+      : undefined;
+    return session?.agent_id || (req as AuthenticatedRequest).authUser || 'user';
+  }
+
+  function sendSaveError(res: Response, err: unknown, baseVersion?: number): void {
+    const { message } = err as Error;
+    if (err instanceof WikiVersionConflictError) {
+      const { version, updated_by, updated_at } = err.current;
+      res.status(409).json({
+        error: message,
+        code: 'version_conflict',
+        baseVersion,
+        currentVersion: version,
+        updated_by,
+        updated_at,
+      });
+    } else if (err instanceof BlankWikiContentError) {
+      res.status(400).json({ error: message });
+    } else if (err instanceof FileBackedPageError) {
+      res
+        .status(409)
+        .json({ error: message, code: 'file_backed_page', source_file: err.sourceFile });
+    } else {
+      res.status(message.includes('not found') ? 404 : 409).json({ error: message });
     }
   }
 
@@ -491,13 +531,13 @@ export default function createWikiRoutes({
         title: parsed.title,
         content: parsed.content,
         category: parsed.category,
-        updatedBy: parsed.updatedBy,
+        updatedBy: parsed.updatedBy ?? defaultSaver(req),
       });
       stampLinkedCardDocumented(req, projectId);
       broadcast({ type: 'wiki_update', projectId, page });
       res.status(201).json(page);
     } catch (err) {
-      res.status(409).json({ error: (err as Error).message });
+      sendSaveError(res, err);
     }
   });
 
@@ -510,22 +550,75 @@ export default function createWikiRoutes({
         title: parsed.title,
         content: parsed.content,
         category: parsed.category,
-        updatedBy: parsed.updatedBy,
+        updatedBy: parsed.updatedBy ?? defaultSaver(req),
+        baseVersion: parsed.baseVersion,
       });
       stampLinkedCardDocumented(req, req.params.projectId as string);
       broadcast({ type: 'wiki_update', projectId: req.params.projectId, page });
       res.json(page);
     } catch (err) {
-      if (err instanceof FileBackedPageError) {
-        return res
-          .status(409)
-          .json({ error: err.message, code: 'file_backed_page', source_file: err.sourceFile });
-      }
-      if ((err as Error).message.includes('not found'))
-        return res.status(404).json({ error: (err as Error).message });
-      res.status(409).json({ error: (err as Error).message });
+      sendSaveError(res, err, parsed.baseVersion);
     }
   });
+
+  router.get('/api/projects/:projectId/wiki/:slug/versions', (req: Request, res: Response) => {
+    const slug = req.params.slug as string;
+    const versions = listPageVersions(req.params.projectId as string, slug);
+    if (!versions) return res.status(404).json({ error: 'Page not found' });
+    res.json({
+      slug,
+      currentVersion: versions[0]!.version,
+      keptVersions: WIKI_VERSIONS_KEPT,
+      versions,
+    });
+  });
+
+  function parseVersion(req: Request, res: Response): number | undefined {
+    const version = WikiVersionParamSchema.safeParse(req.params.version);
+    if (version.success) return version.data;
+    res.status(400).json({ error: 'The version must be a positive whole number' });
+    return undefined;
+  }
+
+  const versionNotFound = (slug: string, version: number) => ({
+    error: `Page "${slug}" has no version ${version}. The latest ${WIKI_VERSIONS_KEPT} earlier versions are kept.`,
+  });
+
+  router.get(
+    '/api/projects/:projectId/wiki/:slug/versions/:version',
+    (req: Request, res: Response) => {
+      const slug = req.params.slug as string;
+      const version = parseVersion(req, res);
+      if (version === undefined) return;
+      const found = getPageVersion(req.params.projectId as string, slug, version);
+      if (!found) return res.status(404).json(versionNotFound(slug, version));
+      res.json(found);
+    },
+  );
+
+  router.post(
+    '/api/projects/:projectId/wiki/:slug/versions/:version/restore',
+    (req: Request, res: Response) => {
+      const projectId = req.params.projectId as string;
+      const slug = req.params.slug as string;
+      const version = parseVersion(req, res);
+      if (version === undefined) return;
+      req.body ??= {};
+      const parsed = parseBody(RestoreWikiVersionRequestSchema, req, res);
+      if (!parsed) return;
+      try {
+        const page = restorePageVersion(projectId, slug, version, {
+          updatedBy: parsed.updatedBy ?? defaultSaver(req),
+          baseVersion: parsed.baseVersion,
+        });
+        if (!page) return res.status(404).json(versionNotFound(slug, version));
+        broadcast({ type: 'wiki_update', projectId, page });
+        res.json(page);
+      } catch (err) {
+        sendSaveError(res, err, parsed.baseVersion);
+      }
+    },
+  );
 
   router.delete('/api/projects/:projectId/wiki/:slug', (req: Request, res: Response) => {
     const deleted = deletePage(req.params.projectId as string, req.params.slug as string);

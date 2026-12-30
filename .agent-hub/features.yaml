@@ -364,6 +364,29 @@ features:
       - mobile/src/components/ProjectViewTabs.tsx
       - mobile/src/components/CodePickSession.tsx
 
+  - id: wiki
+    name: Project wiki
+    aliases: [wiki page, wiki history, wiki versions, wiki.sh]
+    description: Markdown pages per project, edited by people and by agent sessions. Every change keeps the version it replaced (the latest 50 per page), listed, read and restored through the API and `wiki.sh versions|version|restore`; there is no page for them. A save that states the version it was based on is refused when the page has changed since, and blank text is always refused.
+    route: /projects/agent-hub/wiki
+    steps:
+      - In the sidebar, open the AI group and choose Wiki, then pick a page
+      - Click Edit, change the text and click Save
+      - Click Edit again, delete all the text and click Save
+    proof:
+      - The page shows the new text after the first save
+      - The blank save shows "Page content is blank. Nothing was saved." and the editor stays open; after Cancel the page still has its text
+      - '`GET /api/projects/<id>/wiki/<slug>/versions` lists the earlier text with who saved it and when'
+      - 'In the QA environment the generated projects have wiki pages (Harbor Ledger has 600)'
+    paths:
+      - client/src/components/WikiBrowser.tsx
+      - mobile/src/screens/WikiScreen.tsx
+      - server/wiki.ts
+      - server/wiki-versions-schema.ts
+      - server/routes/wiki.ts
+      - server/default-skills/agent-hub/scripts/wiki.sh
+      - server/default-skills/agent-hub/scripts/wiki-upsert.sh
+
   - id: kanban-board
     name: Kanban board
     aliases: [board, cards, kanban, tickets]

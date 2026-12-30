@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { assertSafeTestDataDir, isTestContext } from './db-safety.js';
 import { assertOwnDataDir } from './hub-data-owner.js';
 import { childEnvFromHub } from './child-env.js';
+import { applySessionTmpDir } from './session-tmp-dir.js';
 import { LIVE_HUB_CONFIG_KEYS, secondaryHubReason } from './second-hub.js';
 import { skillDirFitsHost } from './skill-host-gate.js';
 import type { AppConfig, EmbeddingProviderSetting, ProjectMode } from './types.js';
@@ -1232,6 +1233,8 @@ export function buildSpawnEnv(
       /* best-effort — spawn proceeds; ah-api.sh may still read the file */
     }
   }
+
+  if (sessionId) applySessionTmpDir(env, sessionId, cfg.dataDir);
 
   if (opts.engine === 'muse-code') applyMuseSpawnEnv(env);
 

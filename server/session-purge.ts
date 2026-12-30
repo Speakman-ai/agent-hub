@@ -47,6 +47,7 @@ import {
   sweepBrowserScreenshotStore,
 } from './browser-screenshot-store.js';
 import { removeTerminalSandbox } from './terminal/terminal-sandbox.js';
+import { designSessionId, removeSessionTmpDir, sweepSessionTmpDirs } from './session-tmp-dir.js';
 import config from './config.js';
 import { openOrgDatabases, type OrgDatabase } from './org-databases.js';
 import type { BroadcastFn, Project, SessionRow, Stmts } from './types.js';
@@ -149,6 +150,7 @@ export async function purgeExpiredArchivedSessions(
       cleanupSpawnCredsForSession(row.id, config.dataDir);
       removeBrowserScreenshotsForSession(row.id, config.dataDir);
       removeTerminalSandbox(row.id, config.dataDir);
+      await removeSessionTmpDir(row.id, config.dataDir);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Purge] deleteSession(${row.id}) failed:`, message);
@@ -277,5 +279,27 @@ export async function runWorkspacePurge(deps: PurgeDeps = defaultDeps()): Promis
     const message = err instanceof Error ? err.message : String(err);
     console.error('[Purge] Browser-screenshot sweep threw:', message);
   }
+  try {
+    await sweepSessionTmpDirs(config.dataDir, () => sessionsWithTmpDirs(deps));
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[Purge] Session temp folder sweep skipped:', message);
+  }
   return result;
+}
+
+/**
+ * Every session and design of every organization. Throws when a database cannot be
+ * read, so that nothing is removed on an incomplete list.
+ */
+function sessionsWithTmpDirs(deps: PurgeDeps): string[] {
+  const databases = [deps.db];
+  for (const org of deps.orgs?.() ?? []) {
+    if (org.error !== null) throw new Error(`org ${org.orgId}: ${org.error}`);
+    if (org.handle && !databases.includes(org.handle.db)) databases.push(org.handle.db);
+  }
+  return databases.flatMap((database) => [
+    ...(database.prepare('SELECT id FROM sessions').pluck().all() as string[]),
+    ...(database.prepare('SELECT id FROM designs').pluck().all() as string[]).map(designSessionId),
+  ]);
 }

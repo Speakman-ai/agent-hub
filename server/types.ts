@@ -1527,6 +1527,20 @@ export interface WikiPageRow {
   updated_by: string;
   created_at: string;
   updated_at: string;
+  /** Goes up by one on every change; earlier ones are in `wiki_page_versions`. */
+  version: number;
+}
+
+/** An earlier version of a wiki page. */
+export interface WikiPageVersionRow {
+  page_id: string;
+  version: number;
+  title: string;
+  slug: string;
+  content: string;
+  category: string;
+  saved_by: string;
+  saved_at: string;
 }
 
 export interface WikiFileRow {

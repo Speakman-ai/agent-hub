@@ -25734,6 +25734,9 @@ components:
           type: string
         updated_at:
           type: string
+        version:
+          type: integer
+          description: Goes up by one on every change. Send it back as `baseVersion` when saving a change to this text.
         source_file:
           type: object
           nullable: true
@@ -25756,6 +25759,7 @@ components:
         - updated_by
         - created_at
         - updated_at
+        - version
       description: A wiki page row (includes full content).
     WikiPageListItem:
       type: object
@@ -25925,6 +25929,116 @@ components:
       required:
         - error
       description: Error envelope. `details` is populated for 400 schema-validation errors with one entry per failing Zod issue.
+    WikiVersionList:
+      type: object
+      properties:
+        slug:
+          type: string
+        currentVersion:
+          type: integer
+        keptVersions:
+          type: integer
+          description: How many earlier versions are kept per page.
+        versions:
+          type: array
+          items:
+            type: object
+            properties:
+              version:
+                type: integer
+              title:
+                type: string
+              slug:
+                type: string
+              category:
+                type: string
+              saved_by:
+                type: string
+              saved_at:
+                type: string
+                description: UTC.
+              current:
+                type: boolean
+                description: Whether this is the page's text now.
+              content_length:
+                type: integer
+            required:
+              - version
+              - title
+              - slug
+              - category
+              - saved_by
+              - saved_at
+              - current
+              - content_length
+      required:
+        - slug
+        - currentVersion
+        - keptVersions
+        - versions
+      description: Versions of a wiki page without their text, newest first.
+    WikiVersion:
+      type: object
+      properties:
+        version:
+          type: integer
+        title:
+          type: string
+        slug:
+          type: string
+        category:
+          type: string
+        saved_by:
+          type: string
+        saved_at:
+          type: string
+          description: UTC.
+        current:
+          type: boolean
+          description: Whether this is the page's text now.
+        content:
+          type: string
+      required:
+        - version
+        - title
+        - slug
+        - category
+        - saved_by
+        - saved_at
+        - current
+        - content
+      description: One version of a wiki page, with its text.
+    WikiSaveConflict:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          enum:
+            - version_conflict
+            - file_backed_page
+        baseVersion:
+          type: integer
+        currentVersion:
+          type: integer
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+        source_file:
+          type: object
+          properties:
+            id:
+              type: string
+            path:
+              type: string
+          required:
+            - id
+            - path
+      required:
+        - error
+      description: "`version_conflict`: the page changed after `baseVersion`; `currentVersion`, `updated_by` and `updated_at` describe the text it has now. `file_backed_page`: the page is generated from `source_file`. No `code`: another page has the slug."
     WikiDocumentBackfillResult:
       type: object
       properties:
@@ -83729,12 +83843,15 @@ paths:
                   minLength: 1
                 content:
                   type: string
+                  description: Markdown. Blank text is refused with a 400.
                 category:
                   type: string
                 updatedBy:
                   type: string
+                  description: Who is saving. Defaults to the agent of the calling session, else the signed-in user, else `user`.
               required:
                 - title
+                - content
       responses:
         "201":
           description: New page.
@@ -84042,7 +84159,7 @@ paths:
       tags:
         - Wiki
       summary: Update a wiki page
-      description: Partial update. Omitted fields keep their current value. Renaming `title` may change the slug; collisions return 409.
+      description: Partial update. Omitted fields keep their current value. Renaming `title` may change the slug; collisions return 409. Every change keeps the replaced version (see `/versions`); a save that changes nothing adds none. Send `baseVersion` to be refused with 409 when the page changed since it was read.
       parameters:
         - schema:
             type: string
@@ -84069,10 +84186,17 @@ paths:
                   minLength: 1
                 content:
                   type: string
+                  description: Markdown. Blank text is refused with a 400.
                 category:
                   type: string
                 updatedBy:
                   type: string
+                  description: Who is saving. Defaults to the agent of the calling session, else the signed-in user, else `user`.
+                baseVersion:
+                  type: integer
+                  minimum: 0
+                  exclusiveMinimum: true
+                  description: The page's `version` when it was read. When the page has changed since, nothing is saved and the answer is a 409 `version_conflict`. Without it the save always goes through.
       responses:
         "200":
           description: Updated page.
@@ -84093,11 +84217,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/WikiErrorResponse"
         "409":
-          description: Slug collision after rename.
+          description: The page changed since `baseVersion`, is generated from a file, or the slug is taken.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/WikiErrorResponse"
+                $ref: "#/components/schemas/WikiSaveConflict"
     delete:
       tags:
         - Wiki
@@ -84137,6 +84261,154 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/{slug}/versions:
+    get:
+      tags:
+        - Wiki
+      summary: List the versions of a wiki page
+      description: Newest first, starting with the current one. Only the latest `keptVersions` earlier ones are kept, and deleting a page deletes them.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Wiki page slug (URL-safe).
+          required: true
+          description: Wiki page slug (URL-safe).
+          name: slug
+          in: path
+      responses:
+        "200":
+          description: Versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiVersionList"
+        "404":
+          description: Page not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/{slug}/versions/{version}:
+    get:
+      tags:
+        - Wiki
+      summary: Read one version of a wiki page
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Wiki page slug (URL-safe).
+          required: true
+          description: Wiki page slug (URL-safe).
+          name: slug
+          in: path
+        - schema:
+            type: integer
+            description: Version number.
+          required: true
+          description: Version number.
+          name: version
+          in: path
+      responses:
+        "200":
+          description: The version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiVersion"
+        "400":
+          description: The version is not a positive whole number.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Page or version not found, or the version is no longer kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+  /api/projects/{projectId}/wiki/{slug}/versions/{version}/restore:
+    post:
+      tags:
+        - Wiki
+      summary: Restore an earlier version of a wiki page
+      description: Saves the title, text and category of that version as a new version, so the text it replaces is kept too. Restoring a version with another title changes the slug, as any rename does.
+      parameters:
+        - schema:
+            type: string
+            description: Project ID (slug).
+          required: true
+          description: Project ID (slug).
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            description: Wiki page slug (URL-safe).
+          required: true
+          description: Wiki page slug (URL-safe).
+          name: slug
+          in: path
+        - schema:
+            type: integer
+            description: Version number.
+          required: true
+          description: Version number.
+          name: version
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                updatedBy:
+                  type: string
+                  description: Who is saving. Defaults to the agent of the calling session, else the signed-in user, else `user`.
+                baseVersion:
+                  type: integer
+                  minimum: 0
+                  exclusiveMinimum: true
+                  description: The page's `version` when it was read. When the page has changed since, nothing is saved and the answer is a 409 `version_conflict`. Without it the save always goes through.
+      responses:
+        "200":
+          description: The page as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiPage"
+        "400":
+          description: Validation failed, or that version is blank.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "404":
+          description: Page or version not found, or the version is no longer kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiErrorResponse"
+        "409":
+          description: The page changed since `baseVersion`, is generated from a file, or the slug is taken.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WikiSaveConflict"
   /api/projects/{projectId}/wiki-files:
     get:
       tags:

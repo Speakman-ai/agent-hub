@@ -1,7 +1,7 @@
 import { db, stmts } from './db.js';
 import crypto from 'crypto';
 import type Database from 'better-sqlite3';
-import type { WikiPageRow, Stmts } from './types.js';
+import type { WikiPageRow, WikiPageVersionRow, Stmts } from './types.js';
 import { scheduleEmbedPage, deletePageEmbeddings } from './wiki-embeddings.js';
 
 const CATEGORIES = [
@@ -19,7 +19,7 @@ type WikiCategory = (typeof CATEGORIES)[number];
 
 interface CreatePageOptions {
   title: string;
-  content?: string;
+  content: string;
   category?: string;
   updatedBy?: string;
 }
@@ -29,6 +29,8 @@ interface UpdatePageOptions {
   content?: string;
   category?: string;
   updatedBy?: string;
+  /** The version the change was made to. A page that has moved on refuses the save. */
+  baseVersion?: number;
 }
 
 interface CreatedPage {
@@ -38,6 +40,7 @@ interface CreatedPage {
   content: string;
   category: string;
   updatedBy: string;
+  version: number;
 }
 
 interface WikiSearchResult extends Omit<WikiPageRow, 'content'> {
@@ -63,6 +66,32 @@ export class FileBackedPageError extends Error {
     );
     this.name = 'FileBackedPageError';
     this.sourceFile = sourceFile;
+  }
+}
+
+/** The page changed after the version a save was based on. */
+export class WikiVersionConflictError extends Error {
+  readonly current: Pick<WikiPageRow, 'version' | 'updated_by' | 'updated_at'>;
+  constructor(page: WikiPageRow, baseVersion: number) {
+    super(
+      `Page "${page.slug}" changed since version ${baseVersion}, which this save is based on. It is now at version ${page.version}, saved by ${page.updated_by} at ${page.updated_at} UTC. Nothing was saved. Read the page again and apply the change to its current text.`,
+    );
+    this.name = 'WikiVersionConflictError';
+    this.current = {
+      version: page.version,
+      updated_by: page.updated_by,
+      updated_at: page.updated_at,
+    };
+  }
+}
+
+export const BLANK_WIKI_CONTENT_MESSAGE =
+  'Page content is blank. Nothing was saved. To remove a page, delete it.';
+
+export class BlankWikiContentError extends Error {
+  constructor() {
+    super(BLANK_WIKI_CONTENT_MESSAGE);
+    this.name = 'BlankWikiContentError';
   }
 }
 
@@ -137,8 +166,9 @@ export function syncWikiPageFts(
 
 export function createPage(
   projectId: string,
-  { title, content = '', category = 'general', updatedBy = 'user' }: CreatePageOptions,
+  { title, content, category = 'general', updatedBy = 'user' }: CreatePageOptions,
 ): CreatedPage {
+  if (!content.trim()) throw new BlankWikiContentError();
   const id = crypto.randomUUID();
   const slug = slugify(title);
 
@@ -161,7 +191,7 @@ export function createPage(
 
   scheduleEmbedPage(projectId, { id });
 
-  return { id, slug, title, content, category, updatedBy };
+  return { id, slug, title, content, category, updatedBy, version: 1 };
 }
 
 /**
@@ -171,7 +201,7 @@ export function createPage(
  */
 export function upsertPage(
   projectId: string,
-  { title, content = '', category = 'general', updatedBy = 'user' }: CreatePageOptions,
+  { title, content, category = 'general', updatedBy = 'user' }: CreatePageOptions,
 ): CreatedPage {
   const slug = slugify(title);
   const existing = getPage(projectId, slug);
@@ -184,12 +214,16 @@ export function upsertPage(
 export function updatePage(
   projectId: string,
   slug: string,
-  { title, content, category, updatedBy = 'user' }: UpdatePageOptions,
+  { title, content, category, updatedBy = 'user', baseVersion }: UpdatePageOptions,
 ): CreatedPage {
   const existing = (stmts as Stmts).getWikiPage.get(projectId, slug) as WikiPageRow | undefined;
   if (!existing) throw new Error(`Page "${slug}" not found`);
   const sourceFile = getPageSourceFile(existing.id);
   if (sourceFile) throw new FileBackedPageError(slug, sourceFile);
+  if (baseVersion !== undefined && baseVersion !== existing.version) {
+    throw new WikiVersionConflictError(existing, baseVersion);
+  }
+  if (content !== undefined && !content.trim()) throw new BlankWikiContentError();
 
   const newTitle = title ?? existing.title;
   const newContent = content ?? existing.content;
@@ -203,47 +237,22 @@ export function updatePage(
     if (conflict) throw new Error(`A page with slug "${newSlug}" already exists`);
   }
 
-  if (newSlug !== slug) {
-    (db as Database.Database)
-      .prepare('DELETE FROM wiki_pages WHERE project_id = ? AND slug = ?')
-      .run(projectId, slug);
-    (stmts as Stmts).createWikiPage.run(
-      existing.id,
-      projectId,
-      newTitle,
-      newSlug,
-      newContent,
-      newCategory,
-      updatedBy,
-    );
-  } else {
-    (stmts as Stmts).updateWikiPage.run(
-      newTitle,
-      newContent,
-      newCategory,
-      updatedBy,
-      projectId,
-      slug,
-    );
-  }
+  const unchanged =
+    newTitle === existing.title &&
+    newContent === existing.content &&
+    newCategory === existing.category &&
+    newSlug === slug;
+  // Writing nothing keeps the page's version credited to whoever saved it.
+  if (unchanged) return toCreatedPage(existing);
 
-  try {
-    const rowResult = (db as Database.Database)
-      .prepare('SELECT rowid FROM wiki_pages WHERE id = ?')
-      .get(existing.id) as { rowid: number } | undefined;
-    if (rowResult?.rowid) {
-      (db as Database.Database)
-        .prepare('DELETE FROM wiki_pages_fts WHERE rowid = ?')
-        .run(rowResult.rowid);
-      (db as Database.Database)
-        .prepare(
-          'INSERT INTO wiki_pages_fts (rowid, title, content, slug, project_id) VALUES (?, ?, ?, ?, ?)',
-        )
-        .run(rowResult.rowid, newTitle, newContent, newSlug, projectId);
-    }
-  } catch {
-    /* FTS might not exist */
-  }
+  // One UPDATE, also for a rename: the page keeps its row, and with it its history.
+  (db as Database.Database)
+    .prepare(
+      `UPDATE wiki_pages SET title = ?, slug = ?, content = ?, category = ?, updated_by = ?,
+         updated_at = datetime('now') WHERE id = ?`,
+    )
+    .run(newTitle, newSlug, newContent, newCategory, updatedBy, existing.id);
+  syncWikiPageFts(existing.id, newTitle, newContent, newSlug, projectId);
 
   // Re-embed only if title or content changed — category/slug-only updates
   // don't affect semantic content.
@@ -251,14 +260,89 @@ export function updatePage(
     scheduleEmbedPage(projectId, { id: existing.id });
   }
 
+  return toCreatedPage((stmts as Stmts).getWikiPageById.get(existing.id) as WikiPageRow);
+}
+
+function toCreatedPage(row: WikiPageRow): CreatedPage {
+  const { id, slug, title, content, category, version } = row;
+  return { id, slug, title, content, category, updatedBy: row.updated_by, version };
+}
+
+export type WikiVersion = Omit<WikiPageVersionRow, 'page_id'> & {
+  /** Whether this is the page's text now. */
+  current: boolean;
+};
+
+export type WikiVersionSummary = Omit<WikiVersion, 'content'> & { content_length: number };
+
+function currentVersion(page: WikiPageRow): WikiVersion {
+  const { version, title, slug, content, category } = page;
   return {
-    id: existing.id,
-    slug: newSlug,
-    title: newTitle,
-    content: newContent,
-    category: newCategory,
-    updatedBy,
+    version,
+    title,
+    slug,
+    content,
+    category,
+    saved_by: page.updated_by,
+    saved_at: page.updated_at,
+    current: true,
   };
+}
+
+/** The page's versions, newest first, starting with the current one. Null when there is no page. */
+export function listPageVersions(projectId: string, slug: string): WikiVersionSummary[] | null {
+  const page = getPage(projectId, slug);
+  if (!page) return null;
+  const { content, ...current } = currentVersion(page);
+  const earlier = (db as Database.Database)
+    .prepare(
+      `SELECT version, title, slug, category, saved_by, saved_at, length(content) AS content_length
+       FROM wiki_page_versions WHERE page_id = ? ORDER BY version DESC`,
+    )
+    .all(page.id) as Omit<WikiVersionSummary, 'current'>[];
+  return [
+    { ...current, content_length: content.length },
+    ...earlier.map((v) => ({ ...v, current: false })),
+  ];
+}
+
+/** One version with its text, or null when it does not exist or is no longer kept. */
+export function getPageVersion(
+  projectId: string,
+  slug: string,
+  version: number,
+): WikiVersion | null {
+  const page = getPage(projectId, slug);
+  if (!page) return null;
+  if (version === page.version) return currentVersion(page);
+  const row = (db as Database.Database)
+    .prepare(
+      `SELECT version, title, slug, content, category, saved_by, saved_at
+       FROM wiki_page_versions WHERE page_id = ? AND version = ?`,
+    )
+    .get(page.id, version) as Omit<WikiVersion, 'current'> | undefined;
+  return row ? { ...row, current: false } : null;
+}
+
+/**
+ * Save an earlier version's title, text and category as a new version, so the text
+ * it replaces is kept too. Null when that version is not there.
+ */
+export function restorePageVersion(
+  projectId: string,
+  slug: string,
+  version: number,
+  opts: Pick<UpdatePageOptions, 'updatedBy' | 'baseVersion'> = {},
+): CreatedPage | null {
+  const wanted = getPageVersion(projectId, slug, version);
+  if (!wanted) return null;
+  return updatePage(projectId, slug, {
+    // A slug can differ from its title (imports), so an unchanged title is not sent.
+    title: wanted.title === getPage(projectId, slug)?.title ? undefined : wanted.title,
+    content: wanted.content,
+    category: wanted.category,
+    ...opts,
+  });
 }
 
 export function deletePage(projectId: string, slug: string): boolean {

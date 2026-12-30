@@ -170,7 +170,9 @@ export class SessionEnvManager {
         `Session ${sessionId} has no workspace yet. Wait for workspace provisioning to finish.`,
       );
     }
-    const create = this.deps.createEnv ?? ((opts: CreateSessionEnvOpts) => createSessionEnv(opts));
+    const create =
+      this.deps.createEnv ??
+      ((opts: CreateSessionEnvOpts) => createSessionEnv({ ...opts, privateTmp: true }));
     const hostDeps = this.deps.allocateHostPort
       ? { allocateHostPort: this.deps.allocateHostPort }
       : undefined;

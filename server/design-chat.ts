@@ -17,6 +17,7 @@ import { trackChild, killProcessGroup } from './process-groups.js';
 import { readFileSync, existsSync } from 'fs';
 import path from 'path';
 import { StringDecoder } from 'string_decoder';
+import { applySessionTmpDir, designSessionId } from './session-tmp-dir.js';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { mergeSkillCredentialSpawnEnv } from './skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
@@ -278,8 +279,9 @@ export async function handleDesignChat(
         sessionId: null,
         engine,
       }),
-      AGENT_HUB_SESSION_ID: `design:${designId}`,
+      AGENT_HUB_SESSION_ID: designSessionId(designId),
     } as NodeJS.ProcessEnv;
+    applySessionTmpDir(spawnEnv, designSessionId(designId), config.dataDir);
     const linkedProject = design.linkedProjects?.[0];
     let designAwsSsoEnabled = false;
     if (linkedProject && designOwnerId) {
@@ -291,7 +293,7 @@ export async function handleDesignChat(
       });
       mergeProjectSecretsSpawnEnv(spawnEnv, {
         projectId: linkedProject.id,
-        sessionId: `design:${designId}`,
+        sessionId: designSessionId(designId),
       });
       mergeProjectAwsSpawnEnv(spawnEnv, linkedProject, { ownerUserId: designOwnerId });
     }

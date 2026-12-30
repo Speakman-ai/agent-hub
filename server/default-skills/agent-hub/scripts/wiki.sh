@@ -6,7 +6,10 @@
 #   list   [category]           list all pages, optionally filter by category
 #   read   <slug>               fetch a single page
 #   create <json>               create a page
-#   update <slug> <json>        update a page
+#   update <slug> <json>        update a page this session has read
+#   versions <slug>             list a page's versions, newest first
+#   version <slug> <n>          fetch one version with its text
+#   restore <slug> <n>          make an earlier version the page's text again
 #   document-backfill [limit]   start an on-demand docs-agent wiki review
 #   files  [folder]             list uploaded files (optionally one folder)
 #   upload <file> [folder]      upload a document; its text is indexed for search
@@ -71,7 +74,34 @@ case "$cmd" in
   update)
     slug="${1:-}"; body="${2:-}"
     [[ -n "$slug" && -n "$body" ]] || usage_die "usage: wiki.sh update <slug> '<json>'"
-    hub_api PUT "/api/projects/$PROJECT_ID/wiki/$slug" -d "$body"
+    status=0
+    prepared="$(ah_wiki_prepare_save "$slug" "$body")" || status=$?
+    if [[ "$status" -eq 44 ]]; then
+      echo "error: there is no wiki page '$slug'. Nothing was saved." >&2
+      exit 22
+    fi
+    [[ "$status" -eq 0 ]] || exit "$status"
+    printf '%s' "$prepared" | hub_api PUT "/api/projects/$PROJECT_ID/wiki/$slug" --data-binary @-
+    ;;
+  versions)
+    slug="${1:-}"
+    [[ -n "$slug" ]] || usage_die "usage: wiki.sh versions <slug>"
+    hub_api GET "/api/projects/$PROJECT_ID/wiki/$slug/versions"
+    ;;
+  version)
+    slug="${1:-}"; version="${2:-}"
+    [[ -n "$slug" && "$version" =~ ^[0-9]+$ ]] || usage_die "usage: wiki.sh version <slug> <n>"
+    hub_api GET "/api/projects/$PROJECT_ID/wiki/$slug/versions/$version"
+    ;;
+  restore)
+    slug="${1:-}"; version="${2:-}"
+    [[ -n "$slug" && "$version" =~ ^[0-9]+$ ]] || usage_die "usage: wiki.sh restore <slug> <n>"
+    # Based on the version the page has now: a save that lands meanwhile is not replaced.
+    versions="$(hub_api GET "/api/projects/$PROJECT_ID/wiki/$slug/versions")"
+    current="$(printf '%s' "$versions" |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["currentVersion"])')"
+    hub_api POST "/api/projects/$PROJECT_ID/wiki/$slug/versions/$version/restore" \
+      -d "{\"baseVersion\":$current}"
     ;;
   document-backfill)
     limit="${1:-}"
@@ -105,7 +135,10 @@ usage: wiki.sh <subcommand> [args]
   list   [category]
   read   <slug>
   create <json>
-  update <slug> <json>
+  update <slug> <json>        read the page first; refused when it changed since
+  versions <slug>             earlier versions, newest first (who and when)
+  version <slug> <n>          one version with its text
+  restore <slug> <n>          make version <n> the page's text again
   document-backfill [limit]   review oldest undocumented Done cards (on demand)
   files  [folder]             list uploaded files
   upload <file> [folder]      upload a document (PDF, DOCX, MD, HTML, text) into a folder

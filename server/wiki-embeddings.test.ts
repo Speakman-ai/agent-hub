@@ -27,6 +27,7 @@ function mkPage(id: string, title = 'T', slug = 's'): WikiPageRow {
     updated_by: 'u',
     created_at: 'now',
     updated_at: 'now',
+    version: 1,
   };
 }
 

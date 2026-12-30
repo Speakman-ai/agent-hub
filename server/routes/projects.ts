@@ -4095,12 +4095,13 @@ This workspace has no git repo and no PR automation — your job is planning, or
     projects.push(project);
     saveProjects();
 
-    const seededWikiPages = normalizeWikiDraftPages(wikiPages);
+    // A draft left empty in the wizard is not a page; it must not fail the project.
+    const seededWikiPages = normalizeWikiDraftPages(wikiPages).filter((page) => page.content);
     try {
       for (const page of seededWikiPages) {
         const created = createPage(project.id, {
           title: page.title,
-          content: page.content || '',
+          content: page.content ?? '',
           category: page.category,
           updatedBy: 'project-analysis',
         });

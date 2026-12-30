@@ -17,6 +17,7 @@ import { existsSync, lstatSync, realpathSync, type Stats } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { removeSessionTmpDir } from '../session-tmp-dir.js';
 import {
   isRunnerWorktreeName,
   runnerWorktreeName,
@@ -597,4 +598,19 @@ export async function removeLocalSessionWorktree(
     return { outcome: 'removed', branch, branchKept: { reason: 'in-use' } };
   }
   return { outcome: 'removed', branch, branchKept: null };
+}
+
+/**
+ * `removeLocalSessionWorktree`, and with a worktree that is gone, the temp folder
+ * the session's turns used on this machine.
+ */
+export async function removeLocalSessionFiles(
+  args: RemoveLocalWorktreeArgs,
+  dataDir: string,
+): Promise<RemoveLocalWorktreeResult> {
+  const result = await removeLocalSessionWorktree(args);
+  if (result.outcome === 'removed' || result.outcome === 'missing') {
+    await removeSessionTmpDir(args.sessionId, dataDir);
+  }
+  return result;
 }

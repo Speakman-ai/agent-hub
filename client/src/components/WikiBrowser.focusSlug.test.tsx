@@ -62,4 +62,19 @@ describe('WikiBrowser focusSlug', () => {
     await waitFor(() => expect(screen.queryByTestId('wiki-back-to-pages')).toBeNull());
     expect(screen.queryByTestId('wiki-page-unavailable')).toBeNull();
   });
+
+  it('shows why a save was refused and keeps the text', async () => {
+    const showToast = vi.fn();
+    render(<WikiBrowser projectId="p" apiBase="/api" focusSlug="setup" showToast={showToast} />);
+    await screen.findByText('Install it.');
+    fireEvent.click(screen.getByText('Edit'));
+    vi.mocked(fetch).mockResolvedValueOnce(
+      json({ error: 'Page content is blank. Nothing was saved.' }, 400) as unknown as Response,
+    );
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('Page content is blank. Nothing was saved.', 'error'),
+    );
+    expect(screen.getByDisplayValue('Install it.')).toBeTruthy();
+  });
 });
