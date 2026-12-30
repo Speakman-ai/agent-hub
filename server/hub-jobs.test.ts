@@ -333,6 +333,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'git-host-notify-refresh',
     'finalize-run-recovery',
     'qa-draft-recovery',
+    'spend-ledger-backfill',
     'pr-environment-runtime',
     'pr-environment-catch-up',
     'fleet-scaler',

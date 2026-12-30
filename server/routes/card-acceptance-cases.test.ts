@@ -3,14 +3,20 @@ import '../test/setup.js';
 import { randomUUID } from 'crypto';
 import { existsSync, unlinkSync } from 'fs';
 import path from 'path';
-import type supertest from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import supertest from 'supertest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createApiKey } from '../api-keys-store.js';
 import { generateJwtSecret, reloadAuthRecord, saveAuthRecord } from '../auth-store.js';
 import config from '../config.js';
+import { createHubGatewayMiddleware } from '../hub-gateway.js';
 import { signJwt } from '../jwt.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
+import { setRemoteHubBridge, type RemoteHubBridge } from '../remote-hubs.js';
+import { setSessionOwner } from '../session-ownership.js';
 import { getRequest } from '../test/helpers.js';
+import type { Project } from '../types.js';
 import { createUser } from '../users-store.js';
 
 /** Called with the owner of each drafting session, whose turn then never ends. */
@@ -215,5 +221,166 @@ describe('by session', () => {
 
     const card = await newCard(session);
     expect(card.created.acceptance_case_state).toBe('approved');
+  });
+});
+
+describe('through the Hub gateway of a desktop app', () => {
+  const HUB = 'https://hub.example.com';
+  const OTHER_HUB = 'https://other.example.com';
+  const restore: Array<() => void> = [];
+  afterEach(() => restore.splice(0).forEach((undo) => undo()));
+
+  /** The desktop app of `user`, linked to the Hub under test. It runs `runnerSessions`. */
+  function desktopApp(
+    user: typeof ann,
+    runnerSessions: Record<string, string>,
+    spawnSession?: string,
+  ) {
+    const { token: key } = createApiKey(user.id, `desktop-${randomUUID()}`);
+    const bridge = setRemoteHubBridge({
+      available: () => true,
+      request: (async (_op: string, args: { url: string }) => ({
+        url: args.url,
+        hubId: 'h',
+        key,
+      })) as RemoteHubBridge['request'],
+    });
+    restore.push(() => setRemoteHubBridge(bridge));
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    restore.push(() => vi.unstubAllEnvs());
+    const sent = vi.fn(async (url: string, init: RequestInit = {}) => {
+      // Desktop app and Hub share this process; the Hub is not in local mode.
+      vi.stubEnv('AGENT_HUB_MODE', '');
+      try {
+        const method = (init.method ?? 'GET').toLowerCase() as 'get' | 'put' | 'post';
+        const call = request[method](new URL(url).pathname);
+        const headers = Object.fromEntries(new Headers(init.headers));
+        const res = await call.set(headers).send(init.body as string | undefined);
+        return Response.json(res.body, { status: res.status });
+      } finally {
+        vi.stubEnv('AGENT_HUB_MODE', 'local');
+      }
+    });
+    vi.stubGlobal('fetch', sent);
+    restore.push(() => vi.unstubAllGlobals());
+
+    const linked = (id: string, hubUrl: string) =>
+      ({
+        id,
+        name: id,
+        agents: [],
+        remoteLink: { hubId: 'h', hubUrl, projectId: PROJECT, gateway: true },
+      }) as unknown as Project;
+    const projects = [linked('local', HUB), linked('elsewhere', OTHER_HUB)];
+    const app = express().use(express.json());
+    // What the desktop app's local bypass leaves on a request.
+    app.use((req, _res, next) => {
+      Object.assign(req, { authOpenAccess: true, authSpawnSessionId: spawnSession });
+      next();
+    });
+    app.use(
+      createHubGatewayMiddleware({
+        findProject: (id) => projects.find((p) => p.id === id) ?? null,
+        getProjects: () => projects,
+        hasLocalSession: (id) => id in runnerSessions,
+        hasLocalMessage: () => false,
+        sessionProjectId: (id) => runnerSessions[id] ?? null,
+        isRunnerSession: (id) => id in runnerSessions,
+      }),
+    );
+    return { app: supertest(app), sent };
+  }
+  const local = (cases: string) => cases.replace(`/projects/${PROJECT}/`, '/projects/local/');
+  const agent = (sessionId: string) => ({
+    'x-api-key': 'local-key',
+    'x-agent-hub-session-id': sessionId,
+  });
+
+  it("records a runner session as the writer of a card's list", async () => {
+    const session = await newSession();
+    const { cases } = await newCard();
+    const { app } = desktopApp(ann, { [session]: 'local' });
+    const res = await app.put(local(cases)).set(agent(session)).send({ cases: CASES }).expect(200);
+    expect(res.body).toMatchObject({ state: 'draft', sessionId: session });
+    const onHub = await request.get(cases).set(ann.auth).expect(200);
+    expect(onHub.body.sessionId).toBe(session);
+  });
+
+  it('records it when the session writes the list of its card by its own route', async () => {
+    const session = await newSession();
+    const { id } = await newCard(session);
+    const { app } = desktopApp(ann, { [session]: 'local' });
+    const res = await app
+      .put(`/api/sessions/${session}/acceptance-cases`)
+      .set(agent(session))
+      .send({ cases: CASES })
+      .expect(200);
+    expect(res.body).toMatchObject({ cardId: id, sessionId: session });
+  });
+
+  it('sends no session this computer does not run for that Hub', async () => {
+    const session = await newSession();
+    for (const runnerSessions of [{}, { [session]: 'elsewhere' }]) {
+      const { cases } = await newCard();
+      const { app, sent } = desktopApp(ann, runnerSessions);
+      const res = await app.put(local(cases)).set(agent(session)).send({ cases: CASES });
+      expect(res.status).toBe(200);
+      expect(res.body.sessionId).toBeNull();
+      expect(new Headers(sent.mock.calls[0][1]?.headers).has('x-agent-hub-session-id')).toBe(false);
+    }
+  });
+
+  it("takes the spawn key's session over the one the header names", async () => {
+    const [own, named] = [await newSession(), await newSession()];
+    const { cases } = await newCard();
+    const { app } = desktopApp(ann, { [own]: 'local', [named]: 'local' }, own);
+    const res = await app.put(local(cases)).set(agent(named)).send({ cases: CASES }).expect(200);
+    expect(res.body.sessionId).toBe(own);
+  });
+
+  it("does not record a session of someone else than the app's user", async () => {
+    const session = await newSession();
+    setSessionOwner(session, bob.id);
+    const { cases } = await newCard();
+    const { app, sent } = desktopApp(ann, { [session]: 'local' });
+    const res = await app.put(local(cases)).set(agent(session)).send({ cases: CASES }).expect(200);
+    expect(new Headers(sent.mock.calls[0][1]?.headers).get('x-agent-hub-session-id')).toBe(session);
+    expect(res.body.sessionId).toBeNull();
+  });
+
+  it("starts a draft as the app's user, which needs no calling session", async () => {
+    const session = await newSession();
+    const { cases } = await newCard();
+    const { app } = desktopApp(ann, { [session]: 'local' });
+    const calls = started.mock.calls.length;
+    const res = await app
+      .post(`${local(cases)}/draft`)
+      .set(agent(session))
+      .send({})
+      .expect(202);
+    // The list gets the hidden drafting session once its draft is stored.
+    expect(res.body).toMatchObject({ state: 'drafting', sessionId: null });
+    await vi.waitFor(() => expect(started.mock.calls.slice(calls)).toEqual([[ann.id]]));
+  });
+
+  it('refuses an agent that decides, by its key or by its session header alone', async () => {
+    const session = await newSession();
+    const { cases } = await newCard(session);
+    const { app, sent } = desktopApp(ann, { [session]: 'local' });
+    for (const headers of [{ 'x-api-key': 'local-key' }, { 'x-agent-hub-session-id': session }]) {
+      for (const base of [local(cases), `/api/sessions/${session}/acceptance-cases`]) {
+        for (const action of ['approve', 'not-needed']) {
+          const res = await app.post(`${base}/${action}`).set(headers).send({}).expect(403);
+          expect(res.body.code).toBe('person_only');
+        }
+      }
+      const res = await app
+        .patch(`/api/sessions/${session}`)
+        .set(headers)
+        .send({ acceptance_case_approval: 'auto' })
+        .expect(403);
+      expect(res.body.code).toBe('person_only');
+    }
+    expect(sent).not.toHaveBeenCalled();
   });
 });

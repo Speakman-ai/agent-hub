@@ -1130,6 +1130,7 @@ export function agentFinalizeReadRoute(
 }
 
 const ACCEPTANCE_DECISION_RE = /\/acceptance-cases\/(?:approve|not-needed)\/?$/i;
+const ACCEPTANCE_CASES_RE = /\/acceptance-cases\/?$/i;
 const SESSION_PATCH_RE = /^\/api\/sessions\/[^/]+\/?$/i;
 
 /** Whether the request chooses who approves a session's acceptance cases. */
@@ -1137,6 +1138,28 @@ function setsAcceptanceCaseApproval(req: Request, pathname: string): boolean {
   if (req.method !== 'PATCH' || !SESSION_PATCH_RE.test(pathname)) return false;
   const body = req.body as Record<string, unknown> | null | undefined;
   return body?.acceptance_case_approval !== undefined;
+}
+
+/**
+ * The session the Hub records as the writer of an agent's acceptance case
+ * list, or null. A caller can name any id, so its spawn key's session wins,
+ * and only a session this computer runs for the target's Hub is sent. The Hub
+ * then checks that the signed-in user owns it.
+ */
+function acceptanceCaseWriter(
+  deps: HubGatewayDeps,
+  req: Request,
+  pathname: string,
+  target: GatewayTarget,
+): string | null {
+  if (req.method !== 'PUT' || !ACCEPTANCE_CASES_RE.test(pathname) || !isAgentCaller(req)) {
+    return null;
+  }
+  const own = (req as AuthenticatedRequest).authSpawnSessionId?.trim() || agentCallerSessionId(req);
+  if (!own || !deps.isRunnerSession?.(own)) return null;
+  const projectId = deps.sessionProjectId?.(own);
+  const hubUrl = projectId ? deps.findProject(projectId)?.remoteLink?.hubUrl : null;
+  return hubUrl && normHub(hubUrl) === normHub(target.link.hubUrl) ? own : null;
 }
 
 const CARD_CREATE_RE = /^board\/cards$/;
@@ -2056,7 +2079,8 @@ function withOwnAgents(route: GatewayRoute, ok: boolean, body: unknown): unknown
 // reads, and the non-credential metadata Hub routes read (artifact and upload
 // names and presentation, idempotency, transcription language). Cookies, auth
 // and the session header are local credentials and never leave this machine,
-// except a window forward's header, which names a Hub session.
+// except a window forward's header, which names a Hub session, and that of a
+// runner session's agent writing acceptance cases (`acceptanceCaseWriter`).
 const FORWARD_REQUEST_HEADERS = [
   'accept',
   'accept-language',
@@ -2487,7 +2511,8 @@ export function createHubGatewayMiddleware(
     }
     // The Hub session the forward was pressed in: the Hub's dispatch reads it
     // for the Orchestrate parent and an epic manager's card.
-    if (forwardParent) headers.set('x-agent-hub-session-id', forwardParent);
+    const namedSession = forwardParent ?? acceptanceCaseWriter(deps, req, pathname, target);
+    if (namedSession) headers.set('x-agent-hub-session-id', namedSession);
     const method = req.method.toUpperCase();
     const opaque = isFileRoute(method, route.path);
     const init: RequestInit & { duplex?: 'half' } = { method, headers };
