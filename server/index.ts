@@ -122,6 +122,7 @@ import {
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
+import { seedFixtureCaseGate } from './preview-fixture/case-gate.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
@@ -392,6 +393,14 @@ import createQaReadinessRoutes from './routes/qa-readiness.js';
 import { createQaEnvironmentRunRecovery, initQaEnvironmentRuns } from './qa-environment-runs.js';
 import { closeInterruptedFinalizeQaDrafts } from './finalize/qa-plan-source.js';
 import { closeInterruptedAcceptanceCaseDrafts } from './card-case-drafting.js';
+import { setCaseApprovalDefaultLookup } from './case-approval-default.js';
+import {
+  configureSessionCaseGate,
+  dropSessionCaseHold,
+  onSessionQueueChanged,
+  sessionCaseHoldBlocksQueue,
+} from './session-case-approval.js';
+import { heldCaseTurnFlags } from './session-case-holds.js';
 import createHubChatRoutes from './routes/hub-chat.js';
 import createProjectChatTriggerRoutes from './routes/project-chat-triggers.js';
 import createMeDashboardRoutes from './routes/me-dashboard.js';
@@ -4242,6 +4251,16 @@ const chatHandler = createChatHandler({
 } as ChatHandlerDeps);
 handleChat = chatHandler.handleChat as (ws: unknown, msg: ChatMessage) => Promise<void>;
 saveErrorMessage = chatHandler.saveErrorMessage;
+setCaseApprovalDefaultLookup((agentId) => findAgent(agentId)?.project);
+configureSessionCaseGate({
+  broadcast,
+  config,
+  findAgent,
+  findProject,
+  handleChat: (ws, msg) => handleChat!(ws, msg),
+  handleCancel,
+  drainQueue: (sessionId) => drainQueue(sessionId),
+});
 chatHandler.initMultiAgent();
 
 // Desktop app only: run turns and terminals for cloud sessions that Electron
@@ -4629,11 +4648,13 @@ function handleCancel(sessionId: string, reason?: 'user_cancel' | 'mode_change')
   dropDesktopHeldTurns(sessionId);
   handleMultiAgentCancel(sessionId, reason === 'mode_change' ? reason : undefined);
   releaseBusyMachineHold(sessionId);
+  dropSessionCaseHold(sessionId);
   holdQueuedMessagesOnStop({ stmts: stmts!, broadcast, sessionId });
 }
 
 function handleDequeue(sessionId: string, messageId: string): void {
   cancelQueuedMessage({ stmts: stmts!, broadcast }, sessionId, messageId);
+  onSessionQueueChanged(sessionId);
 }
 
 function handleEditQueueItem(
@@ -4642,13 +4663,15 @@ function handleEditQueueItem(
   content: string,
   editedByPerson: boolean,
 ): QueueEditRefusal | null {
-  return editQueuedMessage(
+  const refusal = editQueuedMessage(
     { stmts: stmts!, broadcast: broadcast as (msg: Record<string, unknown>) => void },
     sessionId,
     messageId,
     content,
     editedByPerson,
   );
+  if (!refusal) onSessionQueueChanged(sessionId);
+  return refusal;
 }
 
 function drainQueue(sessionId: string): void {
@@ -4666,6 +4689,8 @@ function drainQueue(sessionId: string): void {
   }
   // Its machine refused the last turn as busy; the hold retries the drain.
   if (isQueueHeldForBusyMachine(sessionId)) return;
+  // It drains once the acceptance cases are decided.
+  if (sessionCaseHoldBlocksQueue(sessionId)) return;
 
   drainingLock.add(sessionId);
   try {
@@ -4682,7 +4707,10 @@ function drainQueue(sessionId: string): void {
       queue: stmts!.getQueuedMessages.all(sessionId),
     });
 
-    handleChat!(null, drainedQueueChatMessage(next) as unknown as ChatMessage);
+    handleChat!(null, {
+      ...heldCaseTurnFlags(sessionId, next.id),
+      ...drainedQueueChatMessage(next),
+    } as unknown as ChatMessage);
   } finally {
     drainingLock.delete(sessionId);
   }
@@ -4819,6 +4847,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId, broadcast });
           seedFixtureForwardCards(seeded.projectId);
           seedFixtureAcceptanceCases(seeded.projectId);
+          await seedFixtureCaseGate({ request, cwd });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {

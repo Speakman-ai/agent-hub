@@ -32,6 +32,28 @@ export type AcceptanceCaseDecider = (typeof ACCEPTANCE_CASE_DECIDERS)[number];
 export const ACCEPTANCE_CASE_APPROVALS = ['person', 'auto'] as const;
 export type AcceptanceCaseApproval = (typeof ACCEPTANCE_CASE_APPROVALS)[number];
 
+/** Project setting `acceptanceCases`: whether sessions draft cases before they write code. */
+export const ACCEPTANCE_CASES_MODES = ['off', 'on'] as const;
+export type AcceptanceCasesMode = (typeof ACCEPTANCE_CASES_MODES)[number];
+
+/** Stored project settings; both optional, as in projects.json. */
+export interface AcceptanceCaseProjectSettings {
+  acceptanceCases?: AcceptanceCasesMode | null;
+  /** What new sessions start with. Existing sessions keep their own. */
+  acceptanceCasesApproval?: AcceptanceCaseApproval | null;
+}
+
+/** The settings with defaults. Anything unknown reads as the default. */
+export function acceptanceCaseSettings(project: AcceptanceCaseProjectSettings | null | undefined): {
+  on: boolean;
+  approval: AcceptanceCaseApproval;
+} {
+  return {
+    on: project?.acceptanceCases === 'on',
+    approval: project?.acceptanceCasesApproval === 'auto' ? 'auto' : 'person',
+  };
+}
+
 export const ACCEPTANCE_CASE_STALE_REASONS = ['cases_edited', 'description_changed'] as const;
 export type AcceptanceCaseStaleReason = (typeof ACCEPTANCE_CASE_STALE_REASONS)[number];
 
@@ -95,6 +117,11 @@ export interface AcceptanceCaseSummary {
   acceptance_case_state: AcceptanceCaseState;
   /** As `AcceptanceCaseList.decision`. */
   acceptance_case_decided_by: AcceptanceCaseDecider | null;
+}
+
+/** What a card payload adds: its session waits until a person decides about the list. */
+export interface CardAcceptanceCaseSummary extends AcceptanceCaseSummary {
+  acceptance_case_waiting: boolean;
 }
 
 export function acceptanceCaseSummary(

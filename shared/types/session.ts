@@ -30,7 +30,8 @@ export type NeedsInputKind =
   | 'approval'
   | 'sign_in'
   | 'review_disputed'
-  | 'review_not_converging';
+  | 'review_not_converging'
+  | 'acceptance_cases';
 
 export interface SessionStateSignals {
   /** Set when the session has stopped to wait on the human; wins over every other signal. */

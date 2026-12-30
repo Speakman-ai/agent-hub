@@ -17,10 +17,10 @@
  * unrelated "Session Summary" in the agent's memory can't override the pack.
  */
 
+import { VOTING_SCAFFOLDER_SESSION_PREFIX } from '../../shared/utils/setupSessions.js';
 import { renderVotingIntegrationTaskPack, type VotingTaskPackOptions } from './task-pack.js';
 
-/** Session-name prefix that marks a spawned voting scaffolder session. */
-export const VOTING_SCAFFOLDER_SESSION_PREFIX = '[Voting Setup]';
+export { VOTING_SCAFFOLDER_SESSION_PREFIX };
 
 /**
  * True when the session is a voting scaffolder session whose seeded task pack

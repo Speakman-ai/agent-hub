@@ -12,6 +12,7 @@ vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   ScrollView: 'ScrollView',
   StyleSheet: { create: (s: unknown) => s },
+  Switch: 'Switch',
   Text: 'Text',
   TouchableOpacity: 'TouchableOpacity',
   View: 'View',

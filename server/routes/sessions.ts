@@ -133,6 +133,7 @@ import { mergeProjectAwsSpawnEnv } from '../project-aws-spawn.js';
 import { buildExtractSkillKickoffPrompt, buildExtractSkillSessionName } from '../skill-extract.js';
 import { buildActiveTasksSnapshot } from '../active-tasks.js';
 import { isSessionChatBusy } from '../session-chat-busy.js';
+import { reviewSessionCaseHold } from '../session-case-approval.js';
 import { inferPrUrlFromSessionTitle } from '../session-title-pr.js';
 import {
   buildForwardedSessionTitle,
@@ -2449,6 +2450,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     const session = stmts.getSession.get(sessionId) as SessionRow;
     stopRunOnModeChange(sessionId, existing, session);
     pushParkedRunAfterLevelRaise(sessionId, parsed.finalize_automation);
+    if (parsed.acceptance_case_approval !== undefined) void reviewSessionCaseHold(sessionId);
     const enriched = enrichSessionWithAgents(
       session,
       stmts,

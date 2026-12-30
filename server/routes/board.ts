@@ -107,7 +107,7 @@ import {
 } from '../card-acceptance-cases.js';
 import {
   acceptanceCaseSummary,
-  type AcceptanceCaseSummary,
+  type CardAcceptanceCaseSummary,
 } from '../../shared/utils/acceptanceCases.js';
 import { recomputeEpicManagerState, recomputeSessionState } from '../session-state.js';
 import { requestReleaseGateSweep } from '../deploy/release-gate-ticker.js';
@@ -396,7 +396,7 @@ interface LinkedSupportTicketRow extends SupportTicketRow {
 }
 
 export interface SerializedKanbanCard
-  extends Omit<KanbanCardRow, 'source_meta'>, AcceptanceCaseSummary {
+  extends Omit<KanbanCardRow, 'source_meta'>, CardAcceptanceCaseSummary {
   support_ticket_id: string | null;
   customer_report_id: string | null;
   linked_support_ticket: LinkedSupportTicketMetadata | null;
@@ -502,7 +502,10 @@ export function serializeCardsForRequest(
       source_type: card.source_type ?? null,
       source_id: card.source_id ?? null,
       source_meta: parseSourceMeta(card.source_meta),
-      ...(caseSummaries.get(card.id) ?? acceptanceCaseSummary(null)),
+      ...(caseSummaries.get(card.id) ?? {
+        ...acceptanceCaseSummary(null),
+        acceptance_case_waiting: false,
+      }),
     };
   });
 }

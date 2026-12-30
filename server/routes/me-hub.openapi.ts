@@ -293,6 +293,7 @@ const HubChannel = registerComponent(
           'sign_in',
           'review_disputed',
           'review_not_converging',
+          'acceptance_cases',
         ])
         .nullable(),
     })

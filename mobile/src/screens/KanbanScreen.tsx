@@ -1153,7 +1153,7 @@ export default function KanbanScreen({ route, navigation }: any) {
         meta.labels.length > 0 ||
         dateLabel ||
         meta.initials ||
-        acceptanceCaseBadge(card.acceptance_case_state);
+        acceptanceCaseBadge(card.acceptance_case_state, card.acceptance_case_waiting === true);
       return (
         <TouchableOpacity
           style={[styles.card, { borderLeftWidth: 3, borderLeftColor: meta.priority.color }]}
@@ -1236,7 +1236,10 @@ export default function KanbanScreen({ route, navigation }: any) {
                     <Text style={styles.labelChipText}>{label}</Text>
                   </View>
                 ))}
-                <AcceptanceCaseBadge state={card.acceptance_case_state} />
+                <AcceptanceCaseBadge
+                  state={card.acceptance_case_state}
+                  waiting={card.acceptance_case_waiting === true}
+                />
               </View>
               <View style={styles.cardFooterRight}>
                 {dateLabel ? (

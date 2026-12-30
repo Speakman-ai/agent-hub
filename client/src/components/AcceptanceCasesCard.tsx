@@ -217,6 +217,7 @@ function subscribeToCases(source: AcceptanceCaseSource, changed: () => void): ()
 /** Open while the list needs a look: to approve it, or to see what the Hub approved. */
 function opensByItself(list: ReviewedCaseList): boolean {
   return (
+    (list.state === 'none' && !!list.draftError) ||
     list.state === 'draft' ||
     list.state === 'stale' ||
     (list.state === 'approved' && list.decision?.by === 'auto')
@@ -240,7 +241,7 @@ function readOpenChoice(sessionId: string, state: AcceptanceCaseState): boolean 
 /**
  * The acceptance cases of a card or a session, to read, edit and approve.
  * `chat` is pinned in a session's conversation, folds, and shows nothing while
- * there is no list; `card` is a section of the card detail. Give it a `key` per
+ * there is neither a list nor a failed draft; `card` is a section of the card detail. Give it a `key` per
  * session or card.
  */
 export default function AcceptanceCasesCard({
@@ -274,7 +275,7 @@ export default function AcceptanceCasesCard({
       </div>
     );
   }
-  if (chat && list.state === 'none') return null;
+  if (chat && list.state === 'none' && !list.draftError) return null;
 
   const { state } = list;
   const open =

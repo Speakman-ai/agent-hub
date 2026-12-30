@@ -274,6 +274,7 @@ function CaseRow({ item, actions }: { item: AcceptanceCase; actions: ReactNode }
 /** Open while the list needs a look: to approve it, or to see what the Hub approved. */
 function opensByItself(list: ReviewedCaseList): boolean {
   return (
+    (list.state === 'none' && !!list.draftError) ||
     list.state === 'draft' ||
     list.state === 'stale' ||
     (list.state === 'approved' && list.decision?.by === 'auto')
@@ -328,7 +329,7 @@ export default function AcceptanceCasesCard({
       </View>
     );
   }
-  if (chat && list.state === 'none') return null;
+  if (chat && list.state === 'none' && !list.draftError) return null;
 
   const { state } = list;
   const choice = chatSessionId ? openChoices.get(chatSessionId) : undefined;

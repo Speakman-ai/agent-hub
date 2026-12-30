@@ -8,6 +8,7 @@
  * setup (clone onto the pushed branch, then start Finalize).
  */
 import { v4 as uuidv4 } from 'uuid';
+import { markSessionCaseGatePassed } from './session-case-holds.js';
 import type { MessageRow, RouteDeps, SessionRow, Stmts } from './types.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
 import { ensureKanbanCardForSession } from './finalize/ensure-kanban-card.js';
@@ -155,6 +156,8 @@ export function importHandoffTranscript(
     null,
     toSqliteTimestamp(args.nowMs),
   );
+  // A build that began on the other side does not stop here for its cases.
+  if (args.messages.some((m) => m.role === 'assistant')) markSessionCaseGatePassed(args.sessionId);
   stmts.touchSession.run(args.sessionId);
 }
 

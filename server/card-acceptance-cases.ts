@@ -34,11 +34,12 @@ import {
   type AcceptanceCase,
   type AcceptanceCaseList,
   type AcceptanceCaseState,
-  type AcceptanceCaseSummary,
+  type CardAcceptanceCaseSummary,
 } from '../shared/utils/acceptanceCases.js';
 import { qaScreenSizeOf, type QaScreenSize } from '../shared/utils/qaScreenSize.js';
 import { getDb, getStmts } from './db.js';
 import { approveQaPlan, type QaPlanApprover } from './qa-status.js';
+import { sessionCaseWait } from './session-case-wait.js';
 import { enrichSessionForClient } from './session-checkpoint-rewind.js';
 import { createOwnerNameResolver } from './session-ownership.js';
 import type {
@@ -191,13 +192,22 @@ export function getAcceptanceCases(target: AcceptanceCaseTarget): AcceptanceCase
 export function loadAcceptanceCaseSummaries(
   stmts: Stmts,
   cardIds: readonly string[],
-): Map<string, AcceptanceCaseSummary> {
+): Map<string, CardAcceptanceCaseSummary> {
   // Embedders of the board routes may bring only the statements they use.
   if (cardIds.length === 0 || !stmts.listCasePlansForCardIds) return new Map();
+  const ids = JSON.stringify(cardIds);
+  const waiting = new Set(
+    (stmts.listHeldSessionsForCardIds?.all(ids) ?? [])
+      .filter((row) => sessionCaseWait(stmts, row.session_id) === 'person')
+      .map((row) => row.card_id),
+  );
   return new Map(
     stmts.listCasePlansForCardIds
-      .all(JSON.stringify(cardIds))
-      .map((row) => [row.card_id, acceptanceCaseSummary(row)]),
+      .all(ids)
+      .map((row) => [
+        row.card_id,
+        { ...acceptanceCaseSummary(row), acceptance_case_waiting: waiting.has(row.card_id) },
+      ]),
   );
 }
 
@@ -216,6 +226,14 @@ export function broadcastSessionAcceptanceCases(
     if (!row || row.deleted_at) continue;
     broadcast({ type: 'session-updated', session: enrichSessionForClient(row, stmts) });
   }
+}
+
+type ChangeListener = (target: AcceptanceCaseTarget) => void;
+let changeListener: ChangeListener | null = null;
+
+/** The session gate goes on when a list changes, whoever changed it. */
+export function onAcceptanceCasesChanged(listener: ChangeListener | null): void {
+  changeListener = listener;
 }
 
 /** Run `write` in a transaction, then tell clients when it changed the list. */
@@ -244,6 +262,7 @@ function change(
       broadcastSessionAcceptanceCases(deps.broadcast, [card?.session_id]);
     }
   }
+  if (changed) changeListener?.(target);
   return list;
 }
 
@@ -270,6 +289,7 @@ type Fields = Partial<
     | 'no_cases_reason'
     | 'drafting_session_id'
     | 'draft_error'
+    | 'request_key'
   >
 >;
 
@@ -497,6 +517,8 @@ export function beginAcceptanceCaseDraft(
     userId?: string | null;
     replaceApproved?: boolean;
     expectedRevision?: number;
+    /** `caseRequestKey` of what it is drafted from. */
+    requestKey?: string | null;
   },
 ): AcceptanceCaseDraftClaim {
   const list = change(deps, target, (plan) => {
@@ -515,7 +537,17 @@ export function beginAcceptanceCaseDraft(
       );
     }
     const planId = plan?.id ?? createPlan(target, null, input.userId ?? null);
-    writePlan(planId, { case_state: 'drafting', drafting_session_id: input.sessionId });
+    const requestKey = input.requestKey ?? null;
+    if (plan && !fitsRequest(plan, requestKey)) {
+      // A failed draft must not bring back the cases of another request.
+      writeCases(planId, []);
+      writePlan(planId, { ...UNDECIDED, ...NOT_STALE, no_cases_reason: null });
+    }
+    writePlan(planId, {
+      case_state: 'drafting',
+      drafting_session_id: input.sessionId,
+      request_key: requestKey,
+    });
   });
   return { planId: list.planId!, revision: list.revision };
 }
@@ -598,4 +630,44 @@ export function abandonAcceptanceCaseDraft(
     if (!before && !error) return void s.deleteQaPlan.run(claim.planId);
     writePlan(claim.planId, { case_state: before, draft_error: error ?? null });
   });
+}
+
+/**
+ * Whether a list is about the request with this key. Null on either side fits: a
+ * described card says what is wanted, and a list a person wrote names no request.
+ * What was decided for a card holds for every session on it.
+ */
+function fitsRequest(plan: QaPlanRow, requestKey: string | null): boolean {
+  if (!requestKey || !plan.request_key || plan.request_key === requestKey) return true;
+  return plan.card_id !== null && plan.decided_by !== null;
+}
+
+export function acceptanceCasesFitRequest(
+  target: AcceptanceCaseTarget,
+  requestKey: string | null,
+): boolean {
+  const plan = planOf(target);
+  return !plan || fitsRequest(plan, requestKey);
+}
+
+/**
+ * Tie the list to the request that builds next. A list for another request is
+ * removed, whatever its state, and one that names none is for this one from now
+ * on. Returns whether it was removed.
+ */
+export function bindAcceptanceCasesToRequest(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+  requestKey: string | null,
+): boolean {
+  let removed = false;
+  change(deps, target, (plan) => {
+    if (!plan || !requestKey) return;
+    removed = !fitsRequest(plan, requestKey);
+    if (removed) getStmts().deleteQaPlan.run(plan.id);
+    else if (!plan.request_key && plan.card_id === null) {
+      getDb().prepare('UPDATE qa_plans SET request_key = ? WHERE id = ?').run(requestKey, plan.id);
+    }
+  });
+  return removed;
 }

@@ -21,6 +21,10 @@ A self-running project's pause (`automaticWorkRefusal`, at the top of the tick a
 `startWorkerForCard`) is left out: it only refuses starts the model allows, and every invariant
 here is about starts that do happen.
 
+A worker whose first turn is held for its acceptance cases (`isSessionHeldForCases` in
+`liveWorkerSessionForCard`) is a starting worker here: it counts as live from the claim until its
+turn runs or is dropped, so it only adds refusals.
+
 ## Invariants
 
 These names are the contract the fast-check conformance test checks against the real code.

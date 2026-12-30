@@ -1134,11 +1134,15 @@ const ACCEPTANCE_DECISION_RE = /\/acceptance-cases\/(?:approve|not-needed)\/?$/i
 const ACCEPTANCE_CASES_RE = /\/acceptance-cases\/?$/i;
 const SESSION_PATCH_RE = /^\/api\/sessions\/[^/]+\/?$/i;
 
-/** Whether the request chooses who approves a session's acceptance cases. */
+const PROJECT_PATCH_RE = /^\/api\/projects\/[^/]+(?:\/settings)?\/?$/i;
+
+/** Whether the request chooses who approves acceptance cases, in a session or a project. */
 function setsAcceptanceCaseApproval(req: Request, pathname: string): boolean {
-  if (req.method !== 'PATCH' || !SESSION_PATCH_RE.test(pathname)) return false;
+  if (req.method !== 'PATCH') return false;
   const body = req.body as Record<string, unknown> | null | undefined;
-  return body?.acceptance_case_approval !== undefined;
+  if (SESSION_PATCH_RE.test(pathname)) return body?.acceptance_case_approval !== undefined;
+  if (!PROJECT_PATCH_RE.test(pathname)) return false;
+  return body?.acceptanceCases !== undefined || body?.acceptanceCasesApproval !== undefined;
 }
 
 /**

@@ -393,12 +393,15 @@ features:
         approve myself,
         auto approve,
         draft cases,
+        wait for approval before the build,
       ]
     description: >-
       What a change must do, agreed before it is built, per card or per session without a card. A list is none,
       drafting, draft, approved, stale or not_needed, and a person or the Hub approves it. It is shown in the card
       detail, pinned above the composer of its session, and as a badge on board cards. The session toolbar has a
-      toggle for who approves. The mobile app has the same three places and the toggle.
+      toggle for who approves. With the project setting on, the first build turn of a session waits until its list is
+      approved or not needed; what new sessions start with (Approve myself or Auto approve) is a setting too.
+      The mobile app has the same places, toggle and settings.
     route: /projects/agent-hub/board
     steps:
       - 'On the board, open the card "Show why a forward card was refused" and scroll to "Acceptance cases" under the description'
@@ -409,10 +412,17 @@ features:
       - 'Next to the automation level (Build, Auto Merge, ...) click "Cases: Approve myself" to switch to "Cases: Auto approve", and back'
       - 'Mobile, card: open Board, tap a card and scroll to "Acceptance cases" under the description; the pencil and "Add case" open a full-screen form'
       - 'Mobile, session: open the session; its cases are pinned above the message box and fold with a tap on the heading. Tap "Actions" for the "Cases: Approve myself" switch under the automation level'
+      - 'Settings: Project settings > Finalize (`/#/runners%3A<id>`), section "Acceptance cases before the build" under "QA before push"; on mobile the project''s Finalize CI screen. API: PATCH /api/projects/<id> with `acceptanceCases` (off, on) and `acceptanceCasesApproval` (person, auto)'
+      - 'In project Corner Shop, where the setting is on, start a session with Shop Dev and send a request; the cases are drafted, then click Approve. Do the same after switching the toggle to "Auto approve"'
       - 'API: GET, PUT, POST /draft, POST /approve and POST /not-needed under /api/projects/agent-hub/board/cards/<cardId>/acceptance-cases or /api/sessions/<sessionId>/acceptance-cases'
     proof:
       - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has lists on these cards: "Show why a forward card was refused" is a draft, "Wiki search ignores the category filter" is approved by a person, "Show the number of cards in a column header" by the Hub, "Show who moved a card" is stale because its description changed, "Fix typos in the README" is not needed, "Rename the internal session cache" has a draft that says there is nothing to test, and drafting failed for "Pin a card to the top of its column"'
       - 'It also has two sessions with cases: "Warn before deleting a column" (a draft, shared with its card "Ask before deleting a column") and "Remember the last opened project" (its own list, reads "Auto-approved", and the toggle shows "Auto approve" and is disabled)'
+      - 'Its project Corner Shop has the setting on with Approve myself: the session "Show the opening hours" waits for approval (its card reads "Waiting for you: cases"), and "Print a receipt" waits after a failed draft. Turning the setting off there releases both, so project Receipt Desk has its own "Print a receipt" (agent Desk Dev) in the same state'
+      - 'A waiting session keeps its message as queued, reads "Needs your input: approve the acceptance cases" in the sidebar and starts no agent. Approving, or marking as not needed, starts the build with that message'
+      - 'With Auto approve the session builds without asking and the list reads "Auto-approved". After two failed drafts it builds without cases and says so in the chat and on the card'
+      - 'In every preview (session preview and Finalize QA) the stand-in agent writes one case; it finds nothing to test when the message or card says "nothing to test here", and fails after about two minutes when it says "cases cannot be drafted"'
+      - 'With the setting off, and in Consult, Epic, Design, setup and workflow sessions, the first message starts the agent at once'
       - 'Board cards show "Cases: draft", "Cases: approved" or "Cases: stale", and nothing for the other states'
       - 'Approving shows "Approved by <you>" with the time, without a reload, on the card, in the session and in the badge'
       - 'Changing a case of an approved list, or the description of its card, makes it "Needs a new approval" with the reason'
@@ -430,6 +440,7 @@ features:
       - client/src/components/AcceptanceCase*.tsx
       - client/src/components/CaseApprovalToggle*.tsx
       - mobile/src/components/AcceptanceCase*.tsx
+      - mobile/src/components/settings/AcceptanceCasesSection*.tsx
       - mobile/src/components/CaseApprovalToggle*.tsx
       - mobile/src/utils/caseListEvents.ts
       - server/card-acceptance-cases.ts
@@ -437,6 +448,9 @@ features:
       - server/routes/card-acceptance-cases*.ts
       - server/preview-fixture/acceptance-cases.ts
       - shared/hooks/useAcceptanceCases*
+      - server/preview-fixture/case-gate.ts
+      - server/session-case-*.ts
+      - server/case-approval-default.ts
       - shared/utils/acceptanceCase*.ts
 
   - id: card-deep-link

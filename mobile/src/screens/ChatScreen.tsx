@@ -16,6 +16,7 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
+import { liveNeedsInputKind } from '@shared/utils/sessionState';
 import { MESSAGES_PAGE_SIZE } from '@shared/utils/messagePagination';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -206,6 +207,7 @@ export default function ChatScreen({
     hubSessionId,
     browserPaneRequest,
     applySessionRow,
+    needsInputBySession,
   } = useApp();
   // NOTE: `activeSession` is declared once below (useMemo) — a duplicate
   // plain declaration here previously made this module fail to parse.
@@ -1089,7 +1091,8 @@ export default function ChatScreen({
 
             {!simple &&
             activeSessionId &&
-            (activeSession?.acceptance_case_state ?? 'none') !== 'none' ? (
+            ((activeSession?.acceptance_case_state ?? 'none') !== 'none' ||
+              liveNeedsInputKind(activeSession, needsInputBySession) === 'acceptance_cases') ? (
               <AcceptanceCasesCard
                 key={activeSessionId}
                 variant="chat"

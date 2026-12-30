@@ -10,6 +10,7 @@ import type {
   AcceptanceCaseState,
 } from './acceptanceCases.js';
 import type { QaScreenSize } from './qaScreenSize.js';
+import { isGuidedSetupSession } from './setupSessions.js';
 
 /** `draftError` says why the last drafting failed; a Hub that does not draft leaves it out. */
 export type ReviewedCaseList = Omit<AcceptanceCaseList, 'draftError'> &
@@ -129,10 +130,21 @@ export function acceptanceCaseStaleText(
     : 'The cases were edited after they were approved. Approve them again.';
 }
 
-/** The badge of a board card; null for the states that need none. */
+/**
+ * The badge of a board card; null for the states that need none. `waiting`: its
+ * session does not go on until a person decides about the list.
+ */
 export function acceptanceCaseBadge(
   state: unknown,
-): { label: string; title: string; tone: 'draft' | 'approved' | 'stale' } | null {
+  waiting = false,
+): { label: string; title: string; tone: 'draft' | 'approved' | 'stale' | 'waiting' } | null {
+  if (waiting) {
+    return {
+      label: 'Waiting for you: cases',
+      title: 'The session waits until a person approves the acceptance cases',
+      tone: 'waiting',
+    };
+  }
   switch (state) {
     case 'draft':
       return { label: 'Cases: draft', title: 'Acceptance cases wait for approval', tone: 'draft' };
@@ -153,21 +165,51 @@ export function acceptanceCaseBadge(
   }
 }
 
+/** Copy of the project settings, next to Finalize QA on web and mobile. */
+export const ACCEPTANCE_CASES_SETTING = {
+  label: 'Acceptance cases before the build',
+  hint: 'A session writes down how to check the change and has that approved before it writes code.',
+};
+export const ACCEPTANCE_CASES_APPROVAL_SETTING = {
+  label: 'New sessions start with',
+  hint: 'With Approve myself a session waits for its owner. With Auto approve it builds straight away. Sessions that exist keep their choice.',
+};
+
 export const CASE_APPROVAL_LABELS: Record<AcceptanceCaseApproval, string> = {
   person: 'Approve myself',
   auto: 'Auto approve',
 };
+
+const NO_CODE_AGENT_ROLES: ReadonlySet<string> = new Set(['qa', 'reviewer', 'docs']);
 
 /** Anything unknown needs a person. */
 export function caseApprovalOf(value: unknown): AcceptanceCaseApproval {
   return value === 'auto' ? 'auto' : 'person';
 }
 
-/** Only sessions that write code have cases to approve. */
+/**
+ * Whether the session writes code and so has cases to approve. The toggle in the
+ * clients and the gate on the server (`server/session-case-approval.ts`) both ask
+ * this. `context` is what the session itself does not say.
+ */
 export function sessionHasCaseApproval(
-  session: { session_mode?: string | null; ask_mode?: number | boolean | null } | null | undefined,
+  session:
+    | {
+        name?: string | null;
+        session_mode?: string | null;
+        ask_mode?: number | boolean | null;
+        hidden?: number | boolean | null;
+        sidebar_parent_id?: string | null;
+      }
+    | null
+    | undefined,
+  context: { agentRole?: string | null; workflowProject?: boolean } = {},
 ): boolean {
   if (!session || Number(session.ask_mode ?? 0) !== 0) return false;
+  if (context.workflowProject || Number(session.hidden ?? 0) !== 0) return false;
+  if (session.sidebar_parent_id || isGuidedSetupSession(session)) return false;
+  const role = (context.agentRole ?? '').trim().toLowerCase();
+  if (NO_CODE_AGENT_ROLES.has(role)) return false;
   const mode = session.session_mode ?? 'chat';
   return mode === 'chat' || mode === 'no-guardrails';
 }

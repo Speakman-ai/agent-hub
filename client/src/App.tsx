@@ -44,6 +44,7 @@ import StatusBar from './components/codeview/StatusBar';
 import { workbenchOverlay } from './components/codeview/workbenchOverlay';
 import {
   applyNeedsInputEvent,
+  liveNeedsInputKind,
   sessionStatePatch,
   applyNeedsInputSnapshot,
   finalizeStatusWithPhase,
@@ -8702,6 +8703,7 @@ function HubApp({
             <CaseApprovalToggle
               variant={variant}
               session={activeSession}
+              agentRole={activeAgent?.role}
               disabled={!connected}
               onChange={handleSessionControlChange}
               onError={(msg: string) => showToast(msg, 'error', 8000)}
@@ -10705,7 +10707,9 @@ function HubApp({
                           onOpenSettings={(view) => setCurrentView(view)}
                         />
                         {activeSessionId &&
-                          (activeSession?.acceptance_case_state ?? 'none') !== 'none' && (
+                          ((activeSession?.acceptance_case_state ?? 'none') !== 'none' ||
+                            liveNeedsInputKind(activeSession, needsInputBySession) ===
+                              'acceptance_cases') && (
                             <AcceptanceCasesCard
                               key={activeSessionId}
                               variant="chat"

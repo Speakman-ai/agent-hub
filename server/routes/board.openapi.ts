@@ -200,6 +200,10 @@ export const KanbanCardComponent = registerComponent(
         description:
           'Whether a person (`user`) or the Hub by itself (`auto`) approved them or decided that none are needed. Null in every other state.',
       }),
+      acceptance_case_waiting: z.boolean().optional().openapi({
+        description:
+          "The card's session holds its first build turn until a person decides about the acceptance cases.",
+      }),
       pr_url: z.string().nullable(),
       review_status: ReviewStatusSchema,
       created_by: z.string().nullable(),

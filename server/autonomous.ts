@@ -88,6 +88,7 @@ import {
 import { loadCardReplayContext } from './replays/replay-context-loader.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
+import { isSessionHeldForCases } from './session-case-wait.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
 import { isBootResumePending } from './boot-resume-pending.js';
 import {
@@ -1098,6 +1099,8 @@ function liveWorkerSessionForCard(cardId: string): string | null {
   const active = d.getActiveProcesses();
   for (const { id } of rows) {
     if (startingWorkerSessions.has(id) || isBootResumePending(id)) return id;
+    // Its first turn waits for the acceptance cases.
+    if (isSessionHeldForCases(d.stmts, id)) return id;
     const task = d.stmts.getActiveTask?.get(id) as ActiveTaskRow | undefined;
     if (isSessionChatBusy(id, active, task)) return id;
   }

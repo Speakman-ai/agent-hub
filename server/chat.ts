@@ -511,6 +511,13 @@ import { clipUtf8StringToMaxBytes } from './utf8-clip.js';
 import { applyAssistantTextChunk } from './assistant-stream-buffer.js';
 import { createAgentPlanEmitter } from './agent-plan.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
+import {
+  CASE_GATE_NOTE_KIND,
+  holdTurnForCases,
+  sessionCaseGateDecision,
+} from './session-case-approval.js';
+import { cardNeedsDevHubKey, getDevHubApiKey } from './secrets.js';
+import { markSessionCaseGatePassed, wasHeldForCases } from './session-case-holds.js';
 import { queuedTurnKindOf, type QueuedTurnKind } from './queued-turn-kind.js';
 import { runPendingEpicSiblingRebase } from './epic-sibling-rebase.js';
 import type {
@@ -3100,6 +3107,41 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
   // running session, even if a reload wouldn't show it.
   const busyNotedMessage = new Map<string, string>();
 
+  /** Put a message back at the front of its session's queue. */
+  function returnToQueueFront(args: {
+    sessionId: string;
+    agentId: string;
+    content: string;
+    attachments: string | null;
+    queueId: string;
+    internal: boolean;
+    desktopSource: unknown;
+    desktopSentFrom: DesktopSentFrom | null;
+    turnKind: QueuedTurnKind | null;
+  }): void {
+    const { sessionId, queueId } = args;
+    const front = stmts.getMinQueuePosition.get(sessionId) as
+      | { min_pos: number | null }
+      | undefined;
+    stmts.enqueueMessage.run(
+      queueId,
+      sessionId,
+      args.agentId,
+      args.content,
+      args.attachments,
+      (front?.min_pos ?? 0) - 1,
+      args.internal ? 1 : 0,
+    );
+    if (args.desktopSource) {
+      stmts.setQueuedDesktopTurnSource.run(JSON.stringify(args.desktopSource), queueId);
+    }
+    if (args.turnKind) stmts.setQueuedTurnKind.run(args.turnKind, queueId);
+    if (args.desktopSentFrom) {
+      stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(args.desktopSentFrom), queueId);
+    }
+    broadcast({ type: 'queue_updated', sessionId, queue: stmts.getQueuedMessages.all(sessionId) });
+  }
+
   /**
    * The machine refused a desktop-run turn because the session is still busy
    * there. Put the message back at the front of the queue under its own id
@@ -3121,25 +3163,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     const { sessionId } = args;
     const queueId = args.userMsgId ?? uuidv4();
     try {
-      const front = stmts.getMinQueuePosition.get(sessionId) as
-        | { min_pos: number | null }
-        | undefined;
-      stmts.enqueueMessage.run(
-        queueId,
-        sessionId,
-        args.agentId,
-        args.content,
-        args.attachments,
-        (front?.min_pos ?? 0) - 1,
-        args.userMsgId ? 0 : 1,
-      );
-      if (args.desktopSource) {
-        stmts.setQueuedDesktopTurnSource.run(JSON.stringify(args.desktopSource), queueId);
-      }
-      if (args.turnKind) stmts.setQueuedTurnKind.run(args.turnKind, queueId);
-      if (args.desktopSentFrom) {
-        stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(args.desktopSentFrom), queueId);
-      }
+      returnToQueueFront({ ...args, queueId, internal: !args.userMsgId });
     } catch (err: unknown) {
       console.warn(
         `[desktop-runner] could not requeue a busy-refused turn for ${sessionId}: ${
@@ -3149,7 +3173,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       return false;
     }
     console.info(`[desktop-runner] ${args.machine} busy for ${sessionId}; requeued ${queueId}`);
-    broadcast({ type: 'queue_updated', sessionId, queue: stmts.getQueuedMessages.all(sessionId) });
     // Once per message: a retry that finds the machine still busy stays quiet.
     if (busyNotedMessage.get(sessionId) !== queueId) {
       busyNotedMessage.set(sessionId, queueId);
@@ -3926,17 +3949,51 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         activeMultiAgentRounds.has(sessionId) ||
         worktreeTurnStartBlocked;
 
+      const caseGate = sessionCaseGateDecision({
+        session,
+        agent: agent as Agent,
+        project: project as Project,
+        msg,
+      });
+      const heldForCases = caseGate === 'hold';
+
       // Last await is behind us: from here to the insert below is synchronous,
       // so this check and the persist cannot interleave with the caller
       // closing the gate. The finally block releases the lock and reports
       // the turn as not persisted.
-      if (msg._acceptTurn && !msg._acceptTurn({ busy: sessionBusy || queueForMachine })) {
+      if (
+        msg._acceptTurn &&
+        !msg._acceptTurn({ busy: sessionBusy || queueForMachine || heldForCases })
+      ) {
         console.info(`[chat] session ${sessionId}: caller withdrew this turn; dropping it.`);
         return;
       }
 
+      if (heldForCases && msg._fromQueue && msg._existingMsgId) {
+        // It had waited for something else: back to the front, under its own id.
+        if (turnStartLockHeld) {
+          releaseSessionWorktreeLock(sessionId, 'turn-start');
+          turnStartLockHeld = false;
+        }
+        const stored = stmts.getMessageById.get(msg._existingMsgId);
+        returnToQueueFront({
+          sessionId,
+          agentId,
+          content,
+          attachments,
+          queueId: msg._existingMsgId,
+          internal: !stored,
+          desktopSource,
+          desktopSentFrom,
+          turnKind: queuedTurnKindOf(msg),
+        });
+        holdTurnForCases(sessionId, msg._existingMsgId, msg);
+        reportUserMessagePersisted(true);
+        return;
+      }
+
       if (
-        (sessionBusy || queueForMachine) &&
+        (sessionBusy || queueForMachine || heldForCases) &&
         ((!msg._fromQueue && !msg._multiAgentInternal) || worktreeTurnStartBlocked)
       ) {
         if (turnStartLockHeld) {
@@ -4076,6 +4133,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (desktopSentFrom) {
           stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(desktopSentFrom), queueMsgId);
         }
+        if (heldForCases) holdTurnForCases(sessionId, queueMsgId, msg);
 
         if (!queueInternal) {
           broadcast({
@@ -4118,6 +4176,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         return;
       }
+
+      if (caseGate === 'pass') markSessionCaseGatePassed(sessionId);
+      // The turn whose message waited for the acceptance cases.
+      const wasHeld = msg._fromQueue === true && wasHeldForCases(sessionId, msg._existingMsgId);
 
       let userMsgId: string | null = null;
       if (msg._fromQueue) {
@@ -4213,8 +4275,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         session = stmts.getSession.get(sessionId) as SessionRow;
       }
 
-      const priorMessages = (stmts.getMessages.all(sessionId) as MessageRow[]).filter((m) =>
-        userMsgId ? m.id !== userMsgId : true,
+      // `extraEnv` holds secrets, so it was not stored with the held message.
+      if (wasHeld && !msg.extraEnv) {
+        const card = stmts.getKanbanCardBySession.get(sessionId) as KanbanCardRow | undefined;
+        const key = cardNeedsDevHubKey(card?.labels) ? await getDevHubApiKey() : null;
+        if (key) msg.extraEnv = { DEV_HUB_API_KEY: key };
+      }
+
+      // Neither the gate's notices nor messages that still wait in the queue
+      // are history the agent has seen.
+      const waiting = wasHeld
+        ? new Set((stmts.getQueuedMessages.all(sessionId) as MessageQueueRow[]).map((m) => m.id))
+        : null;
+      const priorMessages = (stmts.getMessages.all(sessionId) as MessageRow[]).filter(
+        (m) =>
+          m.id !== userMsgId &&
+          !(waiting && (waiting.has(m.id) || m.metadata?.includes(CASE_GATE_NOTE_KIND))),
       );
       // Re-drives of this same message (error retries) reuse its stored row.
       const redriveUserMsgId = userMsgId ?? undefined;

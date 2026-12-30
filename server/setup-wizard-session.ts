@@ -1,3 +1,5 @@
+import { SETUP_WIZARD_SESSION_PREFIXES } from '../shared/utils/setupSessions.js';
+
 /**
  * Guided "setup wizard" sessions are system-spawned, single-task sessions whose
  * entire instruction is the kickoff prompt the wizard route delivers as the
@@ -17,16 +19,7 @@
  * memory adds noise and a concrete context-bleed risk, so the prompt builder
  * suppresses it (see `omitWorkspaceMemory` in `buildEnrichedPrompt`).
  */
-export const SETUP_WIZARD_SESSION_PREFIXES = [
-  '[Preview Setup]',
-  '[Dev Server Setup]',
-  '[Finalize Setup]',
-  '[RUM Setup]',
-  '[Deploy Setup]',
-  '[Logs Setup]',
-  '[Infra Setup]',
-  '[QA Setup]',
-] as const;
+export { SETUP_WIZARD_SESSION_PREFIXES };
 
 /**
  * True when the session is one of the guided setup-wizard sessions whose

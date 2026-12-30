@@ -11,6 +11,7 @@ import { ClipboardCheck, Loader2, AlertCircle, Sparkles, Key } from 'lucide-reac
 import { api } from '../utils/api';
 import { envRowsFromDraftAndSecrets } from '../utils/projectEnvRows';
 import ProjectSecretsEditor from './ProjectSecretsEditor';
+import AcceptanceCasesSettings from './AcceptanceCasesSettings';
 import FinalizeQaSection from './FinalizeQaSection';
 import CiRunsSection from './CiRunsSection';
 
@@ -132,6 +133,14 @@ export default function FinalizeSettingsSection({
           onAgentsChange={onAgentsChange}
           onOpenPage={(page) => onOpenPage?.(page, project.id)}
           onOpenSession={onOpenSession}
+        />
+      )}
+
+      {project && (
+        <AcceptanceCasesSettings
+          key={`cases-${project.id}`}
+          project={project}
+          onProjectsChange={onProjectsChange}
         />
       )}
 

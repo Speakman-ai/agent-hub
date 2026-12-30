@@ -13,6 +13,8 @@
  *                      handles it)
  *   - review_not_converging: Finalize stopped because review kept blocking on the
  *                      same file after a sweep round, also inside an epic
+ *   - acceptance_cases: a build turn is held until a person decides about the
+ *                      acceptance cases (`session-case-approval.ts`)
  *
  * Approvals and sign-ins pause a live turn, so they count while the CLI is
  * running. The rest only exist once the turn has ended: while a turn runs the
@@ -39,6 +41,7 @@ import { hasPendingApprovalForSession, pendingApprovalIdForSession } from './app
 import { getPendingBrowserLogin } from './browser-login-handoff.js';
 import { getPendingChromeConnect } from './chrome-extension/chrome-connect-handoff.js';
 import { runningEpicManagerForWorker } from './epic-worker-manager.js';
+import { sessionCaseGate, sessionCaseWait } from './session-case-wait.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
 
 export type { NeedsInputKind };
@@ -153,6 +156,8 @@ export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): Needs
     if (hasPendingApprovalForSession(sessionId)) return 'approval';
     if (stmts.getActiveTask.get(sessionId)) return null;
 
+    if (sessionCaseWait(stmts, sessionId) === 'person') return 'acceptance_cases';
+
     const messages = recentMessages(stmts, sessionId);
     if (isAwaitingUserReply(messages)) {
       const last = latestAssistant(messages);
@@ -202,6 +207,10 @@ export function needsInputGeneration(
       case 'question':
       case 'credential':
         return latestAssistant(recentMessages(stmts, sessionId))?.id ?? null;
+      case 'acceptance_cases': {
+        const gate = sessionCaseGate(stmts, sessionId);
+        return gate ? `${gate.held_message_id}:${gate.asked}:${gate.failures}` : null;
+      }
       case 'review_not_converging':
       case 'review_disputed': {
         const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as

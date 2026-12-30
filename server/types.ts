@@ -3,8 +3,10 @@ import type { UploadedAttachment } from '../shared/types/uploads.js';
 import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
 import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
 import type { QaPlanKind } from './qa-schema.js';
+import type { SessionCaseGateRow } from './session-case-wait.js';
 import type {
   AcceptanceCaseApproval,
+  AcceptanceCasesMode,
   AcceptanceCaseDecider,
   AcceptanceCaseStaleReason,
   AcceptanceCaseState,
@@ -2136,6 +2138,8 @@ export interface QaPlanRow {
   no_cases_reason: string | null;
   drafting_session_id: string | null;
   draft_error: string | null;
+  /** `caseRequestKey` of the request the cases were made for. */
+  request_key: string | null;
 }
 
 export interface QaCaseRow {
@@ -2245,6 +2249,8 @@ export interface Stmts {
   setQaPlanStatus: Stmt<[QaPlanStatus, string]>;
   setQaPlanApproval: Stmt<[string]>;
   setQaPlanDecision: Stmt<[AcceptanceCaseDecider, string | null, string]>;
+  getSessionCaseGate: Stmt<[string], SessionCaseGateRow>;
+  listHeldSessionsForCardIds: Stmt<[string], { card_id: string; session_id: string }>;
   getCardCasePlan: Stmt<[string], QaPlanRow>;
   getSessionCasePlan: Stmt<[string], QaPlanRow>;
   listCasePlansForCardIds: Stmt<
@@ -2401,6 +2407,7 @@ export interface Stmts {
   setReleaseNotificationOutboxBody: Stmt;
   markReleaseNotificationOutboxDeliveryError: Stmt;
   // Sessions
+  /** Also writes the project's default for `acceptance_case_approval`. */
   createSession: Stmt;
   getSessions: Stmt;
   getSession: Stmt;
@@ -3824,6 +3831,13 @@ export interface Project {
    * `server/finalize/qa-gate-policy.ts`.
    */
   finalizeQa?: FinalizeQaSettings;
+  /**
+   * `on`: a session drafts acceptance cases and has them approved before it writes
+   * code (`server/session-case-approval.ts`). Absent is `off`.
+   */
+  acceptanceCases?: AcceptanceCasesMode;
+  /** Who approves them in new sessions, `person` when absent. Existing sessions keep their own. */
+  acceptanceCasesApproval?: AcceptanceCaseApproval;
   /**
    * "Set up QA" is not offered in session timelines. Set with
    * `PUT /api/projects/:projectId/qa-setup/link`.

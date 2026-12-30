@@ -116,6 +116,8 @@ export const QA_PLAN_ADDED_COLUMNS = [
   'no_cases_reason TEXT',
   'drafting_session_id TEXT',
   'draft_error TEXT',
+  // The request the cases were made for; null when a described card says it.
+  'request_key TEXT',
 ];
 
 /**
@@ -180,6 +182,29 @@ ${(
   END;`,
   )
   .join('\n')}
+`;
+
+/** Whether a session's first build turn went ahead or is held for its cases (`session-case-holds.ts`). */
+export const SESSION_CASE_GATES_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS session_case_gates (
+    session_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('holding', 'released', 'dropped', 'passed')),
+    held_message_id TEXT,
+    held_flags TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    asked TEXT,
+    waived_key TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+  );
+`;
+
+/** Sessions from before the table that already had a turn never get held. */
+export const SESSION_CASE_GATES_BACKFILL = `
+  INSERT OR IGNORE INTO session_case_gates (session_id, status)
+  SELECT id, 'passed' FROM sessions
+   WHERE id IN (SELECT session_id FROM messages WHERE role = 'assistant')
+      OR id IN (SELECT session_id FROM active_tasks)
 `;
 
 export const QA_SCHEMA = `

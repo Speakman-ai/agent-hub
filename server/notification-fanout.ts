@@ -416,9 +416,10 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
 
     case SESSION_NEEDS_INPUT_EVENT: {
       // Questions, approvals, sign-ins and disputed reviews notify through
-      // their own events. A credential card has no other signal, so it
-      // notifies here.
-      if (data.needsInput !== 'credential') return null;
+      // their own events. A credential card and a build held for its acceptance
+      // cases have no other signal, so they notify here.
+      const cases = data.needsInput === 'acceptance_cases';
+      if (data.needsInput !== 'credential' && !cases) return null;
       const sessionId = broadcastSessionId(data);
       if (!sessionId) return null;
       const owner = str(data.ownerUserId);
@@ -427,11 +428,11 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         category: 'awaiting_feedback',
         pushEvent: null,
         deviceScope: 'recipients',
-        title: 'Password or secret needed',
-        body: `${name ? `"${name}"` : 'A session'} is waiting for you to enter a password or secret`,
+        title: cases ? 'Acceptance cases need you' : 'Password or secret needed',
+        body: `${name ? `"${name}"` : 'A session'} is waiting for you to ${cases ? 'approve its acceptance cases' : 'enter a password or secret'}`,
         data: { sessionId, agentId: data.agentId, type: 'awaiting_feedback' },
         projectId: str(data.projectId) ?? null,
-        sourceKey: `needs_input:credential:${sessionId}:${String(data.at ?? uuidv4())}`,
+        sourceKey: `needs_input:${String(data.needsInput)}:${sessionId}:${String(data.at ?? uuidv4())}`,
         recipients: owner ? { kind: 'users', userIds: [owner] } : { kind: 'session', sessionId },
       };
     }

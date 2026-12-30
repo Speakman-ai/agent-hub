@@ -271,6 +271,28 @@ describe('autonomous live-worker check across a Hub restart', () => {
     expect(workers.n).toBe(1);
   });
 
+  it('counts a worker whose first turn waits for its acceptance cases as live', async () => {
+    const { hub, board, sessionId } = await startThenRestart(false);
+    const holds = await import('./session-case-holds.js');
+    holds.holdSessionForCases(sessionId, 'm1', {});
+    unassignToTodo(hub, board);
+    const second = forward(hub, board);
+    expect(second.status).toBe('refused');
+    if (second.status === 'refused') expect(second.error).toMatch(/still running/);
+  });
+
+  it("starts a worker with the project's approval of acceptance cases", async () => {
+    const hub = await bootHub(null, new Map());
+    const board = buildBoard(hub);
+    const booted = await bootHub(board, new Map());
+    const { setCaseApprovalDefaultLookup } = await import('./case-approval-default.js');
+    setCaseApprovalDefaultLookup(() => ({ acceptanceCasesApproval: 'auto' }));
+    const started = forward(booted, board);
+    if (started.status !== 'started') throw new Error('the worker did not start');
+    const row = booted.db.getStmts().getSession.get(started.sessionId) as Record<string, unknown>;
+    expect(row.acceptance_case_approval).toBe('auto');
+  });
+
   it('starts a worker again once the old worker ended, so the card is not stranded', async () => {
     const { hub, board } = await startThenRestart(false);
     unassignToTodo(hub, board);

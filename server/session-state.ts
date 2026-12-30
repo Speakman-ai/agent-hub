@@ -6,6 +6,7 @@ import {
 import { isColumnDone } from './kanban-blockers.js';
 import { computeEpicState } from './epic-state.js';
 import type { KanbanCardRow, KanbanColumnRow, KanbanEpicRow } from './types.js';
+import { sessionCaseWait } from './session-case-wait.js';
 import { computeSessionNeedsInput } from './session-needs-input.js';
 import {
   SESSION_STATES,
@@ -39,6 +40,8 @@ function lookupHasActiveTask(stmts: Stmts, sessionId: string): boolean {
 
 /** Best-effort: does a worker started from this session have a live turn? */
 export function lookupHasRunningWorkers(stmts: Stmts, sessionId: string): boolean {
+  // The QA agent that drafts the cases of a held turn works for this session.
+  if (sessionCaseWait(stmts, sessionId) === 'hub') return true;
   try {
     return !!stmts.hasRunningSpawnedWorker?.get(sessionId);
   } catch {

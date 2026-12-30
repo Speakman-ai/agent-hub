@@ -3436,6 +3436,9 @@ components:
             - auto
             - null
           description: Whether a person (`user`) or the Hub by itself (`auto`) approved them or decided that none are needed. Null in every other state.
+        acceptance_case_waiting:
+          type: boolean
+          description: The card's session holds its first build turn until a person decides about the acceptance cases.
         pr_url:
           type: string
           nullable: true
@@ -15991,6 +15994,7 @@ components:
             - sign_in
             - review_disputed
             - review_not_converging
+            - acceptance_cases
             - null
       required:
         - id
@@ -18882,6 +18886,18 @@ components:
           $ref: "#/components/schemas/TestSelectionSettings"
         finalizeQa:
           $ref: "#/components/schemas/FinalizeQaSettings"
+        acceptanceCases:
+          type: string
+          enum:
+            - off
+            - on
+          description: "`on`: a session drafts acceptance cases and has them approved before it writes code. Reads as `off` when unset."
+        acceptanceCasesApproval:
+          type: string
+          enum:
+            - person
+            - auto
+          description: "Who approves the cases in new sessions: `person`, their owner, or `auto`, the Hub. Existing sessions keep their own `acceptance_case_approval`. Reads as `person` when unset."
         baseDrift:
           $ref: "#/components/schemas/BaseDriftSettings"
         autonomy:
@@ -70486,6 +70502,22 @@ paths:
                       maxItems: 100
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                acceptanceCases:
+                  type: string
+                  nullable: true
+                  enum:
+                    - off
+                    - on
+                    - null
+                  description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`."
+                acceptanceCasesApproval:
+                  type: string
+                  nullable: true
+                  enum:
+                    - person
+                    - auto
+                    - null
+                  description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions."
                 finalizeQa:
                   allOf:
                     - $ref: "#/components/schemas/FinalizeQaSettings"
@@ -71207,6 +71239,22 @@ paths:
                       maxItems: 100
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                acceptanceCases:
+                  type: string
+                  nullable: true
+                  enum:
+                    - off
+                    - on
+                    - null
+                  description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`."
+                acceptanceCasesApproval:
+                  type: string
+                  nullable: true
+                  enum:
+                    - person
+                    - auto
+                    - null
+                  description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions."
                 finalizeQa:
                   allOf:
                     - $ref: "#/components/schemas/FinalizeQaSettings"
@@ -71422,6 +71470,22 @@ paths:
                       maxItems: 100
                       description: Globs that force a full run when a changed file matches. Added to the built-in defaults (lockfiles, manifests, test-runner config, `.agent-hub/ci.yaml`, Dockerfiles, compose files, migrations).
                   description: "Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way."
+                acceptanceCases:
+                  type: string
+                  nullable: true
+                  enum:
+                    - off
+                    - on
+                    - null
+                  description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`."
+                acceptanceCasesApproval:
+                  type: string
+                  nullable: true
+                  enum:
+                    - person
+                    - auto
+                    - null
+                  description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions."
                 finalizeQa:
                   allOf:
                     - $ref: "#/components/schemas/FinalizeQaSettings"

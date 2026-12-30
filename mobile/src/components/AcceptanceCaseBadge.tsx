@@ -7,11 +7,18 @@ const TONES = {
   draft: { bg: colors.amber900_40, fg: colors.amber400 },
   approved: { bg: colors.emerald900_40, fg: colors.emerald300 },
   stale: { bg: 'rgba(249, 115, 22, 0.15)', fg: '#FDBA74' },
+  waiting: { bg: 'rgba(244, 63, 94, 0.15)', fg: '#FDA4AF' },
 };
 
 /** State of a board card's acceptance cases. */
-export default function AcceptanceCaseBadge({ state }: { state: unknown }) {
-  const badge = acceptanceCaseBadge(state);
+export default function AcceptanceCaseBadge({
+  state,
+  waiting = false,
+}: {
+  state: unknown;
+  waiting?: boolean;
+}) {
+  const badge = acceptanceCaseBadge(state, waiting);
   if (!badge) return null;
   const tone = TONES[badge.tone];
   return (

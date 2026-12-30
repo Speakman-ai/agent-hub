@@ -54,6 +54,11 @@ import { normalizeReplayConfig } from '../replays/replay-config.js';
 import { getOrCreateBoard } from './board.js';
 import { parseTestSelectionPatch } from '../finalize/test-selection-policy.js';
 import { parseFinalizeQaPatch } from '../finalize/qa-gate-policy.js';
+import { reviewHeldSessionsOfProject } from '../session-case-approval.js';
+import {
+  ACCEPTANCE_CASES_MODES,
+  ACCEPTANCE_CASE_APPROVALS,
+} from '../../shared/utils/acceptanceCases.js';
 import { finalizeQaTurnOnGate } from '../qa-readiness-gate.js';
 import { TESTABLE_FEATURE_RULE } from '../project-context-starters.js';
 import { trackQaSetupOffer } from '../qa-setup-offer-store.js';
@@ -904,6 +909,11 @@ export function resolveBranchLsRemoteTarget(
   }
   return { target: 'origin', injectedToken: null };
 }
+
+const ACCEPTANCE_CASE_SETTINGS = [
+  { key: 'acceptanceCases', values: ACCEPTANCE_CASES_MODES },
+  { key: 'acceptanceCasesApproval', values: ACCEPTANCE_CASE_APPROVALS },
+] as const;
 
 export default function createProjectRoutes(deps: RouteDeps): Router {
   const {
@@ -2277,6 +2287,25 @@ This workspace has no git repo and no PR automation — your job is planning, or
     if (pendingTestSelection && !pendingTestSelection.ok) {
       return res.status(400).json({ error: pendingTestSelection.error });
     }
+    const pendingCases = ACCEPTANCE_CASE_SETTINGS.filter(({ key }) =>
+      Object.prototype.hasOwnProperty.call(req.body as object, key),
+    ).map(({ key, values }) => ({
+      key,
+      values,
+      value: (req.body as Record<string, unknown>)[key],
+    }));
+    // Turning the cases off, or their approval to `auto`, lets an agent build unapproved.
+    if (pendingCases.length > 0 && isAgentCaller(req)) {
+      return res.status(403).json({
+        error: 'Only a person can change the acceptance case settings of a project.',
+        code: 'person_only',
+      });
+    }
+    for (const { key, values, value } of pendingCases) {
+      if (value !== null && !(values as readonly unknown[]).includes(value)) {
+        return res.status(400).json({ error: `${key} must be "${values.join('", "')}", or null` });
+      }
+    }
     const pendingFinalizeQa = Object.prototype.hasOwnProperty.call(req.body as object, 'finalizeQa')
       ? parseFinalizeQaPatch((req.body as Record<string, unknown>).finalizeQa)
       : null;
@@ -2654,6 +2683,10 @@ This workspace has no git repo and no PR automation — your job is planning, or
       } else {
         project.testSelection = { ...(project.testSelection ?? {}), ...pendingTestSelection.value };
       }
+    }
+    for (const { key, value } of pendingCases) {
+      if (value === null) delete (project as Record<string, unknown>)[key];
+      else (project as Record<string, unknown>)[key] = value;
     }
     if (pendingFinalizeQa?.ok) {
       if (pendingFinalizeQa.value === null) {
@@ -3491,6 +3524,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
     }
     if (icon.data !== undefined) project.icon = icon.data || null;
     saveProjects();
+    if (pendingCases.length > 0) reviewHeldSessionsOfProject(project.id);
     if (icon.data !== undefined)
       broadcast({ type: 'projects_updated', reason: 'project-icon-updated' });
     // Re-register the wiki background agent so schedule/enable changes take

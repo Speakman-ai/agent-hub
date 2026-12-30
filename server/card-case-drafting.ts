@@ -38,6 +38,7 @@ import { findProjectQaAgent } from './qa-agent-prompt.js';
 import { listQaEnvironments } from './qa-environments.js';
 import { openQaDraftingSession, type QaSessionCard } from './qa-session-context.js';
 import { kickoffSeededTurn } from './seeded-session-kickoff.js';
+import { caseRequest, caseRequestKey } from './session-case-holds.js';
 import { getSessionOwner } from './session-ownership.js';
 import type { BroadcastFn, KanbanCardRow, QaPlanRow, RouteDeps, SessionRow } from './types.js';
 
@@ -88,7 +89,7 @@ interface Subject {
 }
 
 function loadSubject(org: DbHandle, target: AcceptanceCaseTarget): Subject {
-  const { db, stmts } = org;
+  const { stmts } = org;
   const row =
     target.cardId === null
       ? undefined
@@ -102,17 +103,7 @@ function loadSubject(org: DbHandle, target: AcceptanceCaseTarget): Subject {
       }
     : null;
   const sessionId = target.cardId === null ? target.sessionId : row?.session_id;
-  // A described card says what is wanted; the conversation is the fallback.
-  const first =
-    sessionId && !card?.description?.trim()
-      ? (db
-          .prepare(
-            `SELECT content FROM messages WHERE session_id = ? AND role = 'user'
-              ORDER BY created_at ASC, rowid ASC LIMIT 1`,
-          )
-          .get(sessionId) as { content: string } | undefined)
-      : undefined;
-  const request = first?.content.trim() || null;
+  const request = caseRequest(org, target);
   if (!card && !request) {
     throw new DraftFailure('There is no request yet to draft cases from.');
   }
@@ -380,6 +371,7 @@ export function startAcceptanceCaseDraft(
     userId,
     replaceApproved: options.replaceApproved,
     expectedRevision: options.expectedRevision,
+    requestKey: caseRequestKey(caseRequest(org, target)),
   });
   const list = getAcceptanceCases(target);
   // Begins after this call, so that the caller sees `drafting` first.

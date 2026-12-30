@@ -16,17 +16,19 @@ const HINTS: Record<AcceptanceCaseApproval, string> = {
 /** Who approves the session's acceptance cases. Settled once they are approved. */
 export default function CaseApprovalToggle({
   session,
+  agentRole,
   disabled = false,
   onChange,
   onError,
 }: {
   session: any;
+  agentRole?: string | null;
   disabled?: boolean;
   onChange: (patch: { acceptance_case_approval: AcceptanceCaseApproval }) => Promise<unknown>;
   onError: (message: string) => void;
 }) {
   const [pending, setPending] = useState(false);
-  if (!sessionHasCaseApproval(session)) return null;
+  if (!sessionHasCaseApproval(session, { agentRole })) return null;
 
   const value = caseApprovalOf(session.acceptance_case_approval);
   const auto = value === 'auto';

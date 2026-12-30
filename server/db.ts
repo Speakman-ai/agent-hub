@@ -79,11 +79,14 @@ import {
 import {
   QA_ENVIRONMENT_PURPOSES,
   QA_CARD_PLAN_SCHEMA,
+  SESSION_CASE_GATES_BACKFILL,
+  SESSION_CASE_GATES_SCHEMA,
   QA_PLAN_ADDED_COLUMNS,
   QA_PLAN_KINDS,
   QA_RESULT_ADDED_COLUMNS,
   QA_SCHEMA,
 } from './qa-schema.js';
+import { defaultCaseApproval } from './case-approval-default.js';
 import { DEPLOYMENT_ENV_RUNTIME_CONFIG_SCHEMA } from './deploy/deployment-env-config-schema.js';
 import { DEPLOYMENT_ENV_SECRETS_SCHEMA } from './deploy/deployment-env-secrets-schema.js';
 import { DEPLOYMENT_PROJECT_SETTINGS_SCHEMA } from './deploy/deploy-settings-schema.js';
@@ -5034,6 +5037,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // Installs whose CHECK predates newer plan kinds.
   widenInListCheck(db, { table: 'qa_plans', column: 'kind', values: QA_PLAN_KINDS });
   db.exec(QA_CARD_PLAN_SCHEMA);
+  const hadCaseGates = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_case_gates'")
+    .get();
+  db.exec(SESSION_CASE_GATES_SCHEMA);
+  if (!hadCaseGates) db.exec(SESSION_CASE_GATES_BACKFILL);
   try {
     db.exec('ALTER TABLE release_notification_outbox ADD COLUMN next_attempt_at TEXT');
   } catch (_e) {
@@ -5450,6 +5458,15 @@ function reportMissingColumns(db: Database.Database, blocked: readonly SchemaDri
  * Subsequent calls for the same dataDir reuse the cached handle. Switching to
  * a different dataDir does NOT close the previous one.
  */
+/** New sessions take their project's approval setting; see `case-approval-default.ts`. */
+function createSessionStatement(database: Database.Database): Stmts['createSession'] {
+  const insert = database.prepare(
+    'INSERT INTO sessions (id, agent_id, name, engine, model, use_worktree, ask_mode, wiki_hybrid_rag_budget_version, acceptance_case_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  const run = (...args: unknown[]) => insert.run(...args, defaultCaseApproval(args[1]));
+  return { run } as unknown as Stmts['createSession'];
+}
+
 function initDb(dataDir: string): void {
   // Fail-closed: never let a test-runner process open a database outside
   // os.tmpdir(). This is the guard that would have prevented the 2026-07-01
@@ -5581,6 +5598,12 @@ function initDb(dataDir: string): void {
         WHERE id = ?`,
     ),
     // Acceptance cases: at most one list per card, and the newest of a session's own.
+    getSessionCaseGate: db.prepare('SELECT * FROM session_case_gates WHERE session_id = ?'),
+    listHeldSessionsForCardIds: db.prepare(
+      `SELECT c.id AS card_id, c.session_id FROM kanban_cards c
+         JOIN session_case_gates g ON g.session_id = c.session_id AND g.status = 'holding'
+        WHERE c.id IN (SELECT value FROM json_each(?))`,
+    ),
     getCardCasePlan: db.prepare("SELECT * FROM qa_plans WHERE kind = 'card' AND card_id = ?"),
     getSessionCasePlan: db.prepare(
       `SELECT * FROM qa_plans WHERE kind = 'card' AND card_id IS NULL AND session_id = ?
@@ -6444,9 +6467,7 @@ function initDb(dataDir: string): void {
           AND attempts = ?`,
     ),
     // Sessions
-    createSession: db.prepare(
-      'INSERT INTO sessions (id, agent_id, name, engine, model, use_worktree, ask_mode, wiki_hybrid_rag_budget_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    ),
+    createSession: createSessionStatement(db),
     // Live list excludes soft-deleted rows. Callers that need archived rows
     // use `getArchivedSessionsByAgent`. `getSession` stays loose — many code
     // paths (WebSocket, checkpoint lookups, active-process cleanup) legitimately

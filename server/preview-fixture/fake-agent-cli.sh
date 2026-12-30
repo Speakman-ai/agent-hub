@@ -42,6 +42,9 @@ forward() {
   [ -n "${3:-}" ] && card=",\\\"cardId\\\":\\\"$3\\\""
   printf '%s' "\\n\\n\`\`\`agenthub:forward\\n{\\\"projectId\\\":\\\"agent-hub\\\",\\\"agentId\\\":\\\"$1\\\",\\\"name\\\":\\\"$2\\\",\\\"summary\\\":\\\"Do a small task\\\",\\\"prompt\\\":\\\"Do a small task for $2.\\\",\\\"mode\\\":\\\"manual\\\"$card}\\n\`\`\`"
 }
+cases() {
+  printf '%s' "Here are the cases. <agenthub:qa-cases>$1</agenthub:qa-cases>"
+}
 dev="agent-hub-dev"
 nobody="no-such-agent"
 # Fixture cards; forward-cards.test.ts checks these ids against the importer's.
@@ -63,6 +66,17 @@ if [ -n "$refused" ]; then
   esac
 else
   case "$prompt" in
+    # The QA agent asked for acceptance cases (session-case-approval.ts). What it
+    # answers depends on words in the card or the message.
+    *"Draft acceptance cases for a change"*"cases cannot be drafted"* | *"Your answer could not be used"*)
+      text="I could not work out how to check this."
+      ;;
+    *"Draft acceptance cases for a change"*"nothing to test here"*)
+      text="$(cases '{\"nothingToTest\":\"Nobody can see this change in the app.\"}')"
+      ;;
+    *"Draft acceptance cases for a change"*)
+      text="$(cases '{\"cases\":[{\"title\":\"The change shows on the page\",\"steps\":\"Open /shop and look at the page.\",\"expected\":\"The page shows what was asked for.\",\"covers\":\"The request\"}]}')"
+      ;;
     *"forward to unknown agent"*) text="Forwarding it.$(forward "$nobody" "Bad agent card")" ;;
     *"forward without card id"*) text="Forwarding it.$(forward "$dev" "No card id")" ;;
     *"forward a valid task"*) text="Forwarding it.$(forward "$dev" "Valid card")" ;;

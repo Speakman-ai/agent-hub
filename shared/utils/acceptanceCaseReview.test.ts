@@ -1,3 +1,4 @@
+import { acceptanceCaseSettings } from './acceptanceCases.js';
 import { describe, expect, it } from 'vitest';
 import type { AcceptanceCase } from './acceptanceCases.js';
 import {
@@ -74,4 +75,27 @@ it('offers case approval only in sessions that write code', () => {
   expect(sessionHasCaseApproval({ session_mode: 'consult' })).toBe(false);
   expect(sessionHasCaseApproval({ session_mode: 'chat', ask_mode: 1 })).toBe(false);
   expect(sessionHasCaseApproval(null)).toBe(false);
+  expect(sessionHasCaseApproval({ hidden: 1 })).toBe(false);
+  expect(sessionHasCaseApproval({ sidebar_parent_id: 's1' })).toBe(false);
+  expect(sessionHasCaseApproval({ name: '[Finalize Setup] Shop' })).toBe(false);
+  expect(sessionHasCaseApproval({ name: 'Finalize Setup' })).toBe(true);
+  expect(sessionHasCaseApproval({}, { workflowProject: true })).toBe(false);
+  expect(sessionHasCaseApproval({}, { agentRole: 'Reviewer' })).toBe(false);
+  expect(sessionHasCaseApproval({}, { agentRole: 'dev' })).toBe(true);
+});
+
+it('says on the card that the session waits, whatever the list looks like', () => {
+  expect(acceptanceCaseBadge('draft', true)?.tone).toBe('waiting');
+  expect(acceptanceCaseBadge('none', true)?.label).toBe('Waiting for you: cases');
+});
+
+it('reads missing or unknown project settings as off and person', () => {
+  expect(acceptanceCaseSettings(null)).toEqual({ on: false, approval: 'person' });
+  expect(
+    acceptanceCaseSettings({ acceptanceCases: 'on', acceptanceCasesApproval: 'auto' }),
+  ).toEqual({
+    on: true,
+    approval: 'auto',
+  });
+  expect(acceptanceCaseSettings({ acceptanceCases: 'yes' } as never).on).toBe(false);
 });

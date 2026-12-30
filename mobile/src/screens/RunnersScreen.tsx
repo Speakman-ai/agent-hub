@@ -15,6 +15,7 @@ import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import FinalizeSection from '../components/FinalizeSection';
 import TestSelectionSection from '../components/settings/TestSelectionSection';
 import BaseDriftSection from '../components/settings/BaseDriftSection';
+import AcceptanceCasesSection from '../components/settings/AcceptanceCasesSection';
 import FinalizeQaSection from '../components/settings/FinalizeQaSection';
 import DefaultBranchAutoFixSection from '../components/settings/DefaultBranchAutoFixSection';
 import {
@@ -28,6 +29,7 @@ import {
   selectionChipLabel,
 } from '@shared/utils/testSelectionDisplay';
 import { useApp } from '../context/AppContext';
+import type { AcceptanceCaseProjectSettings } from '@shared/utils/acceptanceCases';
 import type { FinalizeQaPatch } from '@shared/utils/finalizeQa';
 import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 const STATUS_COLOR: Record<string, any> = {
@@ -128,6 +130,10 @@ export default function RunnersScreen({ route, navigation }: any) {
     const updated = await api.updateProject(projectId, { finalizeQa: patch });
     if (updated?.id) setProject(updated);
   };
+  const saveCaseSettings = async (patch: AcceptanceCaseProjectSettings) => {
+    const updated = await api.updateProject(projectId, { ...patch });
+    if (updated?.id) setProject(updated);
+  };
   const openSetupPage = (page: FinalizeQaSetupPage) =>
     navigation.navigate(SETUP_SCREENS[page], { projectId, project });
   const openSession = ({ sessionId, agentId }: { sessionId: string; agentId?: string }) => {
@@ -206,6 +212,8 @@ export default function RunnersScreen({ route, navigation }: any) {
             refreshKey={focusCount}
           />
         ) : null}
+
+        {projectId ? <AcceptanceCasesSection project={project} onSave={saveCaseSettings} /> : null}
 
         <View style={styles.ciSection}>
           <View style={styles.ciHeader}>

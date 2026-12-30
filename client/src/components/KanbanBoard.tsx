@@ -412,7 +412,10 @@ const KanbanCard = memo(function KanbanCard({
           leadUser ||
           card.created_at ||
           cardLabels.length > 0 ||
-          acceptanceCaseBadge(card.acceptance_case_state)) && (
+          acceptanceCaseBadge(
+            card.acceptance_case_state,
+            card.acceptance_case_waiting === true,
+          )) && (
           <div className="flex items-center justify-between gap-2 mt-2.5">
             <div className="flex items-center gap-1 flex-wrap min-w-0">
               {cardEpic && (
@@ -439,7 +442,10 @@ const KanbanCard = memo(function KanbanCard({
                   {label.trim()}
                 </span>
               ))}
-              <AcceptanceCaseBadge state={card.acceptance_case_state} />
+              <AcceptanceCaseBadge
+                state={card.acceptance_case_state}
+                waiting={card.acceptance_case_waiting === true}
+              />
               {leadUser ? (
                 <span
                   className="text-[10px] font-medium bg-sky-500/10 text-sky-300 px-1.5 py-0.5 rounded-md"

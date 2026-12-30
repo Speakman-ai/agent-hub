@@ -16,6 +16,10 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
 import { AutonomyCreateSchema, AutonomyPatchSchema } from '../project-autonomy.js';
 import { CreateProjectBranchRequestSchema } from '../create-remote-branch.js';
+import {
+  ACCEPTANCE_CASES_MODES,
+  ACCEPTANCE_CASE_APPROVALS,
+} from '../../shared/utils/acceptanceCases.js';
 import { FINALIZE_QA_LIMITS, FINALIZE_QA_MODES } from '../../shared/utils/finalizeQa.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 
@@ -116,6 +120,15 @@ const FinalizeQaSettingsSchema = registerComponent(
     .openapi({ description: 'Finalize QA stage setting.' }),
 );
 
+const AcceptanceCasesSchema = z.enum(ACCEPTANCE_CASES_MODES).openapi({
+  description:
+    '`on`: a session drafts acceptance cases and has them approved before it writes code. Reads as `off` when unset.',
+});
+const AcceptanceCasesApprovalSchema = z.enum(ACCEPTANCE_CASE_APPROVALS).openapi({
+  description:
+    'Who approves the cases in new sessions: `person`, their owner, or `auto`, the Hub. Existing sessions keep their own `acceptance_case_approval`. Reads as `person` when unset.',
+});
+
 const FinalizeQaPatchSchema = FinalizeQaSettingsSchema.extend({
   overrideReadiness: z.boolean().optional().openapi({
     description:
@@ -193,6 +206,8 @@ export const ProjectDetailComponent = registerComponent(
       ciOnPush: CiOnPushSettingsSchema.optional(),
       testSelection: TestSelectionSettingsSchema.optional(),
       finalizeQa: FinalizeQaSettingsSchema.optional(),
+      acceptanceCases: AcceptanceCasesSchema.optional(),
+      acceptanceCasesApproval: AcceptanceCasesApprovalSchema.optional(),
       baseDrift: BaseDriftSettingsSchema.optional(),
       autonomy: ProjectAutonomySchema.optional(),
       defaultSessionMode: z
@@ -941,6 +956,14 @@ export const ProjectUpdateRequestSchema = z
     testSelection: TestSelectionSettingsSchema.nullable().optional().openapi({
       description:
         'Merged over the stored value; `null` clears it. `mode: dynamic` is rejected with `400` unless `ciOnPush.enabled` is on, and turning `ciOnPush` off while dynamic is on is rejected the same way.',
+    }),
+    acceptanceCases: AcceptanceCasesSchema.nullable().optional().openapi({
+      description:
+        '`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`.',
+    }),
+    acceptanceCasesApproval: AcceptanceCasesApprovalSchema.nullable().optional().openapi({
+      description:
+        '`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions.',
     }),
     finalizeQa: FinalizeQaPatchSchema.nullable().optional().openapi({
       description:

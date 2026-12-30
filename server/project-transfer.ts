@@ -41,6 +41,7 @@
  * runtime state (epic manager queues, background shells, message queue,
  * session progress, checkpoints, context usage).
  */
+import { defaultCaseApproval } from './case-approval-default.js';
 import Database from 'better-sqlite3';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { createHash } from 'node:crypto';
@@ -1323,6 +1324,8 @@ export class ProjectBundleImporter {
       case 'session': {
         for (const k of SESSION_LOCAL_FIELDS) if (k in row) row[k] = null;
         if ('resume_attempts' in row) row.resume_attempts = 0;
+        // From a version that did not have it; otherwise the session keeps its own.
+        row.acceptance_case_approval ??= defaultCaseApproval(row.agent_id);
         // QA and reviewer agents never run on a desktop machine: theirs stay Cloud.
         const role = this.targetAgent(row.agent_id as string | null)?.role;
         if (
@@ -1362,6 +1365,14 @@ export class ProjectBundleImporter {
     }
 
     this.insert(table, row);
+    // Its build began where it came from, so it does not stop for cases here.
+    if (kind === 'message' && row.role === 'assistant') {
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO session_case_gates (session_id, status) VALUES (?, 'passed')",
+        )
+        .run(row.session_id);
+    }
     if (kind === 'wiki_page') this.indexWikiPage(newId);
     return true;
   }

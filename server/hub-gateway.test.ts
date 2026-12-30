@@ -707,6 +707,11 @@ describe('project routes', () => {
         .send({ acceptance_case_approval: 'auto' });
       expect(res.status).toBe(403);
       expect(res.body.code).toBe('person_only');
+      const project = await request(makeApp({ agentCaller: true }))
+        .patch('/api/projects/local-a')
+        .send({ acceptanceCases: 'off' });
+      expect(project.status).toBe(403);
+      expect(project.body.code).toBe('person_only');
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
