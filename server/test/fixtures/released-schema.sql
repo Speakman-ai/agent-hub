@@ -1,4 +1,11 @@
--- Schema of release 2.31.345. Written by the release workflow; do not edit.
+-- Schema of release 2.31.347. Written by the release workflow; do not edit.
+CREATE TABLE hub_database_file (
+    key         TEXT PRIMARY KEY CHECK(key = 'file'),
+    file        TEXT NOT NULL,
+    copied      INTEGER NOT NULL DEFAULT 0,
+    second_hub  INTEGER,
+    copied_from TEXT
+  );
 CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       agent_id TEXT NOT NULL,
@@ -2362,25 +2369,11 @@ CREATE TABLE qa_plans (
     target_url         TEXT NOT NULL,
     epic_id            TEXT REFERENCES kanban_epics(id) ON DELETE SET NULL,
     card_id            TEXT REFERENCES kanban_cards(id) ON DELETE SET NULL,
-    deploy_environment TEXT,
     status             TEXT NOT NULL DEFAULT 'new'
                        CHECK (status IN ('new', 'in_progress', 'done')),
     approved_at        TEXT,
-    approved_by        TEXT,
     approval_seq       INTEGER NOT NULL DEFAULT 0,
-    approved_by_server INTEGER NOT NULL DEFAULT 0 CHECK (approved_by_server IN (0, 1)),
-    signed_off_at      TEXT,
-    signed_off_by      TEXT,
-    auto_rerun         INTEGER NOT NULL DEFAULT 1 CHECK (auto_rerun IN (0, 1)),
-    auto_fix           INTEGER NOT NULL DEFAULT 0 CHECK (auto_fix IN (0, 1)),
-    max_iterations     INTEGER NOT NULL DEFAULT 5 CHECK (max_iterations >= 1),
-    auto_rerun_trigger TEXT NOT NULL DEFAULT 'deployment'
-                       CHECK (auto_rerun_trigger IN ('deployment', 'merge', 'fixes_merged')),
-    auto_rerun_branch  TEXT,
-    auto_rerun_delay_minutes INTEGER NOT NULL DEFAULT 0
-                       CHECK (auto_rerun_delay_minutes BETWEEN 0 AND 60),
     created_by         TEXT,
-    authoring_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
     kind               TEXT NOT NULL DEFAULT 'manual'
                        CHECK (kind IN ('manual', 'release_sweep', 'finalize', 'readiness')),
     created_at         TEXT NOT NULL DEFAULT (datetime('now')),
@@ -2409,10 +2402,8 @@ CREATE TABLE qa_runs (
     session_id  TEXT REFERENCES sessions(id) ON DELETE SET NULL,
     approval_seq INTEGER NOT NULL,
     case_ids    TEXT CHECK (case_ids IS NULL OR json_valid(case_ids)),
-    preview_session_id TEXT,
     finalize_environment_id TEXT,
     head_sha    TEXT,
-    auto_rerun_state TEXT,
     predates_video INTEGER NOT NULL DEFAULT 0 CHECK (predates_video IN (0, 1)),
     started_by  TEXT,
     started_at  TEXT,
@@ -2430,9 +2421,6 @@ CREATE TABLE qa_results (
     notes                   TEXT NOT NULL DEFAULT '',
     screenshot_artifact_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(screenshot_artifact_ids)),
     finding_card_id         TEXT REFERENCES kanban_cards(id) ON DELETE SET NULL,
-    original_verdict        TEXT CHECK (original_verdict IS NULL OR original_verdict IN ('pass', 'fail', 'needs_change', 'blocked')),
-    overridden_by           TEXT,
-    overridden_at           TEXT,
     evidence                TEXT CHECK (evidence IS NULL OR json_valid(evidence)),
     missing_data            TEXT,
     login_block             TEXT CHECK (login_block IS NULL OR json_valid(login_block)),
@@ -2444,35 +2432,13 @@ CREATE TABLE qa_environments (
     id         TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
     name       TEXT NOT NULL,
-    base_url   TEXT NOT NULL DEFAULT '',
     notes      TEXT NOT NULL DEFAULT '',
     accounts   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(accounts)),
-    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
     purpose    TEXT NOT NULL DEFAULT 'deployed'
                CHECK (purpose IN ('deployed', 'finalize')),
     position   INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-CREATE TABLE qa_project_settings (
-    project_id            TEXT PRIMARY KEY,
-    auto_qa_delay_minutes INTEGER NOT NULL DEFAULT 0
-                          CHECK (auto_qa_delay_minutes BETWEEN 0 AND 240),
-    updated_at            TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-CREATE TABLE qa_session_requests (
-    session_id           TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-    project_id           TEXT NOT NULL,
-    status               TEXT NOT NULL
-                         CHECK (status IN ('armed', 'authoring', 'waiting', 'launching', 'started', 'failed')),
-    requested_by         TEXT,
-    plan_id              TEXT REFERENCES qa_plans(id) ON DELETE SET NULL,
-    authoring_session_id TEXT,
-    run_id               TEXT,
-    due_at               INTEGER,
-    error                TEXT,
-    created_at           TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at           TEXT NOT NULL DEFAULT (datetime('now'))
   );
 CREATE TABLE finalize_qa_plans (
     family_run_id       TEXT PRIMARY KEY,
@@ -2482,7 +2448,6 @@ CREATE TABLE finalize_qa_plans (
                         CHECK (status IN ('drafting', 'plan', 'nothing_to_test', 'failed')),
     source              TEXT CHECK (source IS NULL OR source IN ('card_plan', 'agent', 'rule')),
     plan_id             TEXT REFERENCES qa_plans(id) ON DELETE SET NULL,
-    copied_from_plan_id TEXT,
     omitted_cases       INTEGER NOT NULL DEFAULT 0,
     reason              TEXT,
     head_sha            TEXT NOT NULL,
@@ -2491,43 +2456,11 @@ CREATE TABLE finalize_qa_plans (
     created_at          TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
   );
-CREATE TABLE qa_release_sweep_settings (
-    project_id   TEXT PRIMARY KEY,
-    auto_fix     INTEGER NOT NULL DEFAULT 0 CHECK (auto_fix IN (0, 1)),
-    feature_cap  INTEGER NOT NULL DEFAULT 20
-                 CHECK (feature_cap BETWEEN 1 AND 200),
-    token_budget INTEGER NOT NULL DEFAULT 3000000
-                 CHECK (token_budget BETWEEN 50000 AND 100000000),
-    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-CREATE TABLE qa_release_sweep_targets (
-    project_id  TEXT NOT NULL,
-    environment TEXT NOT NULL,
-    enabled     INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
-    target_url  TEXT NOT NULL DEFAULT '',
-    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (project_id, environment)
-  );
-CREATE TABLE qa_release_sweeps (
-    id               TEXT PRIMARY KEY,
-    project_id       TEXT NOT NULL,
-    environment      TEXT NOT NULL,
-    deployment_id    TEXT NOT NULL UNIQUE,
-    deployment_ref   TEXT,
-    target_url       TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'running'
-                     CHECK (status IN ('running', 'finished', 'cancelled', 'failed')),
-    plan_id          TEXT REFERENCES qa_plans(id) ON DELETE SET NULL,
-    run_id           TEXT REFERENCES qa_runs(id) ON DELETE SET NULL,
-    feature_total    INTEGER NOT NULL DEFAULT 0,
-    feature_cap      INTEGER NOT NULL,
-    token_budget     INTEGER NOT NULL,
-    tokens_used      INTEGER NOT NULL DEFAULT 0,
-    budget_exhausted INTEGER NOT NULL DEFAULT 0 CHECK (budget_exhausted IN (0, 1)),
-    skipped          TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(skipped)),
-    error            TEXT,
-    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
-    finished_at      TEXT
+CREATE TABLE qa_old_data_removal (
+    key         TEXT PRIMARY KEY CHECK (key = 'done'),
+    removed_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    export_file TEXT,
+    plans       TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(plans))
   );
 CREATE TABLE finalize_qa_rounds (
     run_id      TEXT NOT NULL,
@@ -2536,6 +2469,13 @@ CREATE TABLE finalize_qa_rounds (
     change_name TEXT,
     progress    TEXT NOT NULL CHECK (json_valid(progress)),
     PRIMARY KEY (run_id, recorded_at)
+  );
+CREATE TABLE finalize_qa_misses (
+    family_run_id     TEXT PRIMARY KEY,
+    project_id        TEXT NOT NULL,
+    note              TEXT NOT NULL DEFAULT '',
+    marked_by_user_id TEXT,
+    marked_at         INTEGER NOT NULL
   );
 CREATE TABLE deployment_env_runtime_config (
     id TEXT PRIMARY KEY,
@@ -3344,14 +3284,8 @@ CREATE INDEX idx_qa_results_finding_card
     ON qa_results(finding_card_id) WHERE finding_card_id IS NOT NULL;
 CREATE INDEX idx_qa_environments_project
     ON qa_environments(project_id, position, id);
-CREATE INDEX idx_qa_session_requests_project
-    ON qa_session_requests(project_id, status);
 CREATE INDEX idx_finalize_qa_plans_drafting
     ON finalize_qa_plans(created_at) WHERE status = 'drafting';
-CREATE INDEX idx_qa_release_sweeps_project
-    ON qa_release_sweeps(project_id, created_at DESC);
-CREATE INDEX idx_qa_release_sweeps_run
-    ON qa_release_sweeps(run_id) WHERE run_id IS NOT NULL;
 CREATE INDEX idx_finalize_runs_qa
     ON finalize_runs(project_id, started_at) WHERE qa_outcome IS NOT NULL;
 CREATE INDEX idx_finalize_runs_retry_of
