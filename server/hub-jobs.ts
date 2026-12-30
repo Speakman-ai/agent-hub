@@ -102,6 +102,7 @@ export const HUB_JOBS = {
   'workspace-purge': job('safe', 'deletes only folders this Hub made'),
   'wiki-memory-sync': job('own-records', "writes projects' memory files, runs a model"),
   'background-agents': job('own-records', 'starts agents'),
+  'signal-cards': job('live-only', 'files cards from production signals and starts agents on them'),
   'autonomous-epics': job('own-records', 'starts agents on cards'),
   'deploy-schedules': job('live-only', 'starts real deployments'),
   'release-gates': job('live-only', 'starts real deployments'),

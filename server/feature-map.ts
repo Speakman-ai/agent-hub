@@ -330,6 +330,57 @@ export function featuresForPath(map: FeatureMap, filePath: string): FeatureEntry
   return map.features.filter((f) => f.paths.some((g) => globToRegExp(g).test(p)));
 }
 
+/** A route as comparable segments: no origin, query or trailing slash, `/#/` hashes decoded. */
+function routeSegments(route: string): string[] | null {
+  let path = route.trim().replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '');
+  const hash = path.indexOf('#/');
+  if (hash >= 0) path = path.slice(hash + 1);
+  path = path.split(/[?#]/)[0];
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  return path.startsWith('/') ? path.split('/').filter(Boolean) : null;
+}
+
+/** `:id`, `[id]`, `{id}`, `<id>` or `*` in a mapped route stands for any segment. */
+const ROUTE_PARAMETER = /^(?::.+|\[.+\]|\{.+\}|<.+>|\*)$/;
+
+function routeMatches(mapped: string, segments: string[]): boolean {
+  const pattern = routeSegments(mapped);
+  return (
+    pattern !== null &&
+    pattern.length === segments.length &&
+    pattern.every((p, i) => p === segments[i] || ROUTE_PARAMETER.test(p))
+  );
+}
+
+/**
+ * The one feature the hints point at: by its id or exact name, its route, or a
+ * file it owns. Null when nothing matches or several features still do.
+ */
+export function featureForSignal(
+  map: FeatureMap,
+  hints: { feature?: string | null; route?: string | null; path?: string | null },
+): FeatureEntry | null {
+  const named = hints.feature?.trim().toLowerCase();
+  if (named) {
+    const byName = map.features.filter(
+      (f) =>
+        f.id === named || [f.name, ...f.aliases].some((label) => label.toLowerCase() === named),
+    );
+    if (byName.length === 1) return byName[0];
+  }
+  const segments = hints.route ? routeSegments(hints.route) : null;
+  const byRoute = segments
+    ? map.features.filter((f) => f.route !== null && routeMatches(f.route, segments))
+    : [];
+  const byPath = hints.path ? featuresForPath(map, hints.path) : [];
+  const both = byRoute.filter((f) => byPath.includes(f));
+  return [both, byRoute, byPath].find((matches) => matches.length === 1)?.[0] ?? null;
+}
+
 // ── ReAct observation ─────────────────────────────────────────────────────
 
 export const FEATURES_REACT_OPS = new Set(['lookup', 'list']);

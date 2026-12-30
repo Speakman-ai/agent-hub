@@ -461,6 +461,43 @@ features:
       - server/case-approval-default.ts
       - shared/utils/acceptanceCase*.ts
 
+  - id: production-signals
+    name: Production signals
+    aliases:
+      [
+        signals,
+        signal cards,
+        log issue cards,
+        bug report cards,
+        infra alert cards,
+        auto create sessions,
+      ]
+    description: >-
+      The Hub files one card per production problem (a log issue, a bug report or an infra alert) and, when the
+      project allows it, starts a session on it. Each source has its own switches for filing cards and starting
+      sessions and its own build level. One project user owns the sessions, and two limits apply to the project:
+      cards per day and sessions at once. All of it is off by default. The API is there; the sources and the
+      settings page are not connected yet.
+    route: /projects/night-kiosk/board
+    steps:
+      - 'In project Night Kiosk open Board; the cards named "Log issue: ...", "Bug report: ..." and "Infra alert: ..." were filed by the Hub'
+      - 'Open "Log issue: Payment provider timed out" for the card text, and "Bug report: The search finds nothing after midnight" for its comments'
+      - 'API: GET /api/projects/night-kiosk/signals (filters `source` and `held=true`, pages with `limit` and `cursor`), and GET /api/projects/night-kiosk/signals/owners for who may own the sessions'
+      - 'API: PATCH /api/projects/<id> with `signals`: `sources.logIssues`, `sources.bugReports` and `sources.infraAlerts` (each `fileCards`, `autoCreateSessions`, `buildLevel`), `sessionOwnerUserId`, `cardsPerDay`, `maxSessions`, `epicId`'
+    proof:
+      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has project Night Kiosk with a signal in every state: "Payment provider timed out" has a session, "The receipt shows the wrong time" waits in To Do, "The search finds nothing after midnight" was seen 4 times and then resolved, "The language falls back to English" came back after its first card was done'
+      - 'The list there also has one signal per `heldReason`: `daily_limit` (no card), `card_cancelled`, `session_limit`, `missing_owner`, `project_paused`, `automatic_work` and `start_failed`'
+      - 'A card says what happened, when and how often, and the environment, release, steps and seed data when they are known; its last line names the source'
+      - 'Text from logs and reports is in code blocks, and nothing in it shows as a heading or a link'
+      - 'Turning on `autoCreateSessions` without `fileCards` answers 400 `signals_sessions_need_cards`, and without an owner 400 `signals_owner_required`'
+      - 'An agent (global API key or session header) gets 403 `person_only` for `signals`, and someone below Admin gets 403 `signals_owner_requires_admin` for `sessionOwnerUserId`'
+      - A preview files no cards and starts no sessions from signals by itself
+    paths:
+      - server/signals/**
+      - server/routes/signal-cards*.ts
+      - server/preview-fixture/signals*.ts
+      - shared/utils/signals.ts
+
   - id: card-deep-link
     name: Card deep link
     aliases: [copy card link, open card by url]

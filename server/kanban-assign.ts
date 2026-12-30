@@ -28,7 +28,11 @@ import {
   isSpikeCard,
 } from './epic-spec.js';
 import { markSessionAutoShipOnComplete, markSessionFinalizeAutomation } from './session-ship.js';
-import { assignedFinalizeAutomationLevel } from './finalize/automation.js';
+import {
+  assignedFinalizeAutomationLevel,
+  shouldAutoPushAfterReady,
+  type FinalizeAutomationLevel,
+} from './finalize/automation.js';
 import { resolveShouldAutoMerge } from './auto-merge.js';
 import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from './session-mode.js';
 import { setSessionOwner } from './session-ownership.js';
@@ -55,6 +59,8 @@ export interface AssignCardInput {
   model?: string | null;
   engine?: string | null;
   autoMerge?: boolean | null;
+  /** The session's level, instead of the one the auto-merge preference gives. */
+  finalizeAutomation?: FinalizeAutomationLevel;
   comment?: string | null;
   reopen?: boolean | null;
 }
@@ -182,14 +188,13 @@ export async function assignKanbanCard(
     if (linkedSpecItem) stmts.updateSessionLinkedSpecItem.run(linkedSpecItem.id, sessionId);
     markSessionFinalizeAutomation(stmts, sessionId, 'manual');
   } else {
-    markSessionAutoShipOnComplete(stmts, sessionId);
-    markSessionFinalizeAutomation(
-      stmts,
-      sessionId,
+    const level =
+      input.finalizeAutomation ??
       assignedFinalizeAutomationLevel(
         resolveShouldAutoMerge(autoMergeOverride, project.githubWorkflow),
-      ),
-    );
+      );
+    if (shouldAutoPushAfterReady(level)) markSessionAutoShipOnComplete(stmts, sessionId);
+    markSessionFinalizeAutomation(stmts, sessionId, level);
   }
   setSessionOwner(sessionId, assignOwnerUid);
 

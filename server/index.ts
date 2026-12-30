@@ -125,6 +125,7 @@ import {
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
 import { seedFixtureCaseGate } from './preview-fixture/case-gate.js';
+import { seedFixtureSignals } from './preview-fixture/signals.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
@@ -383,6 +384,8 @@ import createMeRemindersRoutes from './routes/me-reminders.js';
 import createNotificationsRoutes from './routes/notifications.js';
 import createQaRunRoutes from './routes/qa-runs.js';
 import createCardAcceptanceCaseRoutes from './routes/card-acceptance-cases.js';
+import createSignalCardRoutes from './routes/signal-cards.js';
+import { SIGNAL_SESSIONS_CRON, sweepWaitingSignalSessions } from './signals/signal-sessions.js';
 import createQaGoneRoutes from './routes/qa-gone.js';
 import createQaHistoryRoutes from './routes/qa-history.js';
 import createQaRunVideoRoutes from './routes/qa-run-video.js';
@@ -3360,6 +3363,7 @@ app.use(
 );
 app.use(createBoardRoutes(routeDeps));
 app.use(createCardAcceptanceCaseRoutes(routeDeps));
+app.use(createSignalCardRoutes(routeDeps));
 app.use(createConfigRoutes(routeDeps));
 app.use(createSessionRoutes(routeDeps));
 app.use(createSessionDiscardRoutes(routeDeps));
@@ -4927,6 +4931,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           seedFixtureForwardCards(seeded.projectId);
           seedFixtureAcceptanceCases(seeded.projectId);
           await seedFixtureCaseGate({ request, cwd });
+          await seedFixtureSignals({ request, cwd, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {
@@ -5118,6 +5123,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         SPEND_LIMIT_NOTICES_CRON,
         () => void spendLimitNotices.check(),
         { name: 'spend-limit-notices' },
+      );
+      scheduleHubJob(
+        'signal-cards',
+        SIGNAL_SESSIONS_CRON,
+        () => void sweepWaitingSignalSessions(routeDeps),
+        { name: 'signal-cards' },
       );
       scheduleHubJob(
         'unattended-setups',

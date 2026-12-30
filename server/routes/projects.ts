@@ -121,6 +121,8 @@ import type {
 import { isPushConcurrencyMode } from '../git-host/push-concurrency.js';
 import { sanitizeOrchestrationBudgetsPartial } from '../orchestration-budgets.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
+import { notifySignalOwner, resolveSignalsPatch } from '../signals/signal-settings.js';
+import { SIGNALS_UPDATED_EVENT } from '../signals/signal-sessions.js';
 import {
   AutonomyCreateSchema,
   AutonomyPatchSchema,
@@ -2312,6 +2314,12 @@ This workspace has no git repo and no PR automation — your job is planning, or
         return res.status(400).json({ error: `${key} must be "${values.join('", "')}", or null` });
       }
     }
+    const pendingSignals = Object.prototype.hasOwnProperty.call(req.body as object, 'signals')
+      ? resolveSignalsPatch(req, stmts, project, (req.body as Record<string, unknown>).signals)
+      : null;
+    if (pendingSignals && !pendingSignals.ok) {
+      return res.status(pendingSignals.status).json(pendingSignals.body);
+    }
     const pendingFinalizeQa = Object.prototype.hasOwnProperty.call(req.body as object, 'finalizeQa')
       ? parseFinalizeQaPatch((req.body as Record<string, unknown>).finalizeQa)
       : null;
@@ -2697,6 +2705,10 @@ This workspace has no git repo and no PR automation — your job is planning, or
     for (const { key, value } of pendingCases) {
       if (value === null) delete (project as Record<string, unknown>)[key];
       else (project as Record<string, unknown>)[key] = value;
+    }
+    if (pendingSignals?.ok) {
+      if (pendingSignals.value) project.signals = pendingSignals.value;
+      else delete project.signals;
     }
     if (pendingFinalizeQa?.ok) {
       if (pendingFinalizeQa.value === null) {
@@ -3535,6 +3547,12 @@ This workspace has no git repo and no PR automation — your job is planning, or
     if (icon.data !== undefined) project.icon = icon.data || null;
     saveProjects();
     if (pendingCases.length > 0) reviewHeldSessionsOfProject(project.id);
+    if (pendingSignals?.ok) {
+      broadcast({ type: SIGNALS_UPDATED_EVENT, projectId: project.id });
+      if (pendingSignals.newOwnerUserId) {
+        notifySignalOwner(project, pendingSignals.newOwnerUserId, broadcast);
+      }
+    }
     if (icon.data !== undefined)
       broadcast({ type: 'projects_updated', reason: 'project-icon-updated' });
     if (pendingAutonomy) broadcast(autonomyUpdatedEvent(project.id));

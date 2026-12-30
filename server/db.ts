@@ -143,6 +143,7 @@ import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { outsideOrg, pinnedOrg, runInOrg } from './org-context.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
+import { SIGNAL_CARDS_SCHEMA } from './signals/signal-cards-schema.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
 import {
   getRumEventsDbIfPresent,
@@ -930,7 +931,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -3415,7 +3416,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.prepare('SELECT source_type FROM kanban_cards LIMIT 1').get();
   } catch {
     db.exec(
-      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health'))",
+      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal'))",
     );
   }
   try {
@@ -5023,6 +5024,8 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // is co-located with the deploy store so deployment-schema.test.ts can spin
   // up an in-memory DB without the full bootstrap path.
   db.exec(DEPLOYMENT_SCHEMA);
+
+  db.exec(SIGNAL_CARDS_SCHEMA);
 
   // QA: plans, cases, runs, results. Plan status transitions live in
   // qa-status.ts; the DDL is shared with its tests via qa-schema.ts.

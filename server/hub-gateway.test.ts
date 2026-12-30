@@ -712,6 +712,13 @@ describe('project routes', () => {
         .send({ acceptanceCases: 'off' });
       expect(project.status).toBe(403);
       expect(project.body.code).toBe('person_only');
+      for (const path of ['', '/settings']) {
+        const signals = await request(makeApp({ agentCaller: true }))
+          .patch(`/api/projects/local-a${path}`)
+          .send({ signals: { sources: { logIssues: { fileCards: true } } } });
+        expect(signals.status).toBe(403);
+        expect(signals.body.code).toBe('person_only');
+      }
       expect(fetchMock).not.toHaveBeenCalled();
     });
 

@@ -74,6 +74,7 @@ describe('jobs in a second Hub', () => {
       'finalize-reaper',
       'scheduled-security-scan',
       'docker-leftover-sweep',
+      'signal-cards',
     ] as const) {
       expect(HUB_JOBS[name].secondHub, name).toBe('live-only');
     }
@@ -316,6 +317,7 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
     ['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix'],
     ['deploy/deploy-trigger-hook.ts', 'maybeRunDeployTriggers'],
   ],
+  'signal-cards': [['signals/signal-sessions.ts', 'whyHeld']],
   'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],
   'scheduled-security-scan': [['security-audit/autofix.ts', 'maybeAutofixAfterUnattendedScan']],
   'merge-recovery': [

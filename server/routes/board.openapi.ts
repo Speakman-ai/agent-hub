@@ -45,6 +45,7 @@ import {
 } from '../../shared/utils/acceptanceCases.js';
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { FinalizeRunComponent } from './finalize.openapi.js';
+import { SIGNAL_SOURCES } from '../../shared/utils/signals.js';
 import { CARD_SOURCE_TYPES } from '../source-provenance.js';
 
 /** Capture-provenance source enum for cards (spec CAPTURE-PROVENANCE). */
@@ -191,6 +192,10 @@ export const KanbanCardComponent = registerComponent(
       source_meta: z.record(z.string(), z.unknown()).nullable().optional().openapi({
         description:
           'Parsed JSON deep-link blob preserving a pointer back to the capture origin so the dashboard can reopen it.',
+      }),
+      signal_source: z.enum(SIGNAL_SOURCES).nullable().optional().openapi({
+        description:
+          'Set on cards the Hub filed from a production signal (`source_type` `signal`): which source it came from. `source_id` is the id there.',
       }),
       acceptance_case_state: z.enum(ACCEPTANCE_CASE_STATES).optional().openapi({
         description:

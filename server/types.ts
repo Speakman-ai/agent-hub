@@ -1,5 +1,6 @@
 import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
+import type { SignalSettings } from '../shared/utils/signals.js';
 import type { FinalizeQaCaseOrigin, FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
 import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
 import type { QaPlanKind } from './qa-schema.js';
@@ -1226,6 +1227,7 @@ export interface KanbanCardRow {
     | 'log_issue'
     | 'finalize_review'
     | 'deploy_health'
+    | 'signal'
     | null;
   source_id?: string | null;
   source_meta?: string | null;
@@ -3843,6 +3845,11 @@ export interface Project {
   acceptanceCases?: AcceptanceCasesMode;
   /** Who approves them in new sessions, `person` when absent. Existing sessions keep their own. */
   acceptanceCasesApproval?: AcceptanceCaseApproval;
+  /**
+   * Which production signals become cards and sessions. Read it with
+   * `signalSettings`; absent is everything off. See `server/signals/`.
+   */
+  signals?: SignalSettings;
   /**
    * "Set up QA" is not offered in session timelines. Set with
    * `PUT /api/projects/:projectId/qa-setup/link`.

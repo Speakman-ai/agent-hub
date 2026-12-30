@@ -43,6 +43,7 @@ import type supertest from 'supertest';
 import config from '../config.js';
 import { computeSessionNeedsInput } from '../session-needs-input.js';
 import { getStmts } from '../db.js';
+import { fileSignalCard } from '../signals/signal-cards.js';
 import { createAgent, createCard, createProject, getRequest } from './helpers.js';
 
 let request: supertest.Agent;
@@ -134,6 +135,31 @@ describe('a new session in an Approve myself project', { timeout: 60_000 }, () =
 
     await request.post(`${cases}/acceptance-cases/${by}`).send({}).expect(200);
     await until(() => expect(builds(sessionId)).toHaveLength(1));
+  });
+
+  it('holds the session of a card filed from a production signal', async () => {
+    const { projectId, agentId } = await shop('person');
+    const { routeDeps } = await import('../index.js');
+    const sessions = { fileCards: true, autoCreateSessions: true, buildLevel: 'manual' };
+    await request
+      .patch(`/api/projects/${projectId}`)
+      .send({ signals: { sources: { logIssues: sessions }, sessionOwnerUserId: 'local' } })
+      .expect(200);
+    const filed = await fileSignalCard(routeDeps, {
+      ...{ projectId, source: 'log_issue', sourceId: 'issue-1', title: 'Checkout fails' },
+      evidence: { whatHappened: 'Payment answered 500' },
+    });
+    const sessionId = filed.sessionId!;
+    expect(getStmts().getSession.get(sessionId)).toMatchObject({
+      agent_id: agentId,
+      finalize_automation: 'manual',
+      acceptance_case_approval: 'person',
+    });
+    await waitsForPerson(sessionId);
+    expect(draft.mock.calls[0]![0]).toContain('Payment answered 500');
+    await request.post(`/api/sessions/${sessionId}/acceptance-cases/approve`).send({}).expect(200);
+    await until(() => expect(builds(sessionId)).toHaveLength(1));
+    expect(builds(sessionId)[0]).toContain('Payment answered 500');
   });
 
   it('holds a first message that comes from the queue', async () => {

@@ -13,6 +13,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { SignalsPatchSchema } from '../signals/signal-settings.js';
 import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
 import { AutonomyCreateSchema, AutonomyPatchSchema } from '../project-autonomy.js';
 import { CreateProjectBranchRequestSchema } from '../create-remote-branch.js';
@@ -208,6 +209,10 @@ export const ProjectDetailComponent = registerComponent(
       finalizeQa: FinalizeQaSettingsSchema.optional(),
       acceptanceCases: AcceptanceCasesSchema.optional(),
       acceptanceCasesApproval: AcceptanceCasesApprovalSchema.optional(),
+      signals: SignalsPatchSchema.optional().openapi({
+        description:
+          'Which production signals become cards and sessions. Absent until it was set once: everything off, `cardsPerDay` 20, `maxSessions` 2. All fields are there once it is stored.',
+      }),
       baseDrift: BaseDriftSettingsSchema.optional(),
       autonomy: ProjectAutonomySchema.optional(),
       defaultSessionMode: z
@@ -964,6 +969,10 @@ export const ProjectUpdateRequestSchema = z
     acceptanceCasesApproval: AcceptanceCasesApprovalSchema.nullable().optional().openapi({
       description:
         '`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions.',
+    }),
+    signals: SignalsPatchSchema.nullable().optional().openapi({
+      description:
+        'Merged over the stored value; `null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. A new `sessionOwnerUserId` needs the Admin role (403 `signals_owner_requires_admin`), must be a member who can open the project (400 `signals_owner_not_member`) and gets a notification. `autoCreateSessions` without `fileCards` (`signals_sessions_need_cards`) or without an owner (`signals_owner_required`) is refused with 400.',
     }),
     finalizeQa: FinalizeQaPatchSchema.nullable().optional().openapi({
       description:

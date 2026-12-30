@@ -55,6 +55,7 @@ import {
   DONE_STATE_CONTRACT_MESSAGE,
 } from '../kanban-done-state-contract.js';
 import { deriveCardPrefix } from '../kanban-short-id.js';
+import { signalSourceOfCard, type SignalSource } from '../../shared/utils/signals.js';
 import { topologicallySortPhaseIds, PhaseCycleError } from '../kanban-phase-topo-sort.js';
 import {
   type CardCursor,
@@ -416,6 +417,8 @@ export interface SerializedKanbanCard
   linked_support_ticket: LinkedSupportTicketMetadata | null;
   /** Capture-provenance deep-link blob, parsed from the row's JSON TEXT. */
   source_meta: Record<string, unknown> | null;
+  /** The production signal source the Hub filed the card from. */
+  signal_source: SignalSource | null;
 }
 
 /** A card row enriched with its blocker relationships. */
@@ -508,6 +511,7 @@ export function serializeCardsForRequest(
   return cards.map((card) => {
     const linked = linkedByCardId.get(card.id) ?? null;
     const linkedId = linked?.id ?? null;
+    const sourceMeta = parseSourceMeta(card.source_meta);
     return {
       ...card,
       support_ticket_id: card.support_ticket_id ?? linkedId,
@@ -515,7 +519,8 @@ export function serializeCardsForRequest(
       linked_support_ticket: linked,
       source_type: card.source_type ?? null,
       source_id: card.source_id ?? null,
-      source_meta: parseSourceMeta(card.source_meta),
+      source_meta: sourceMeta,
+      signal_source: signalSourceOfCard(card.source_type, sourceMeta),
       ...(caseSummaries.get(card.id) ?? {
         ...acceptanceCaseSummary(null),
         acceptance_case_waiting: false,

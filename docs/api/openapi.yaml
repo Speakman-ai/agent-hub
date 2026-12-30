@@ -3437,6 +3437,7 @@ components:
             - log_issue
             - finalize_review
             - deploy_health
+            - signal
             - null
           description: "Capture provenance (spec CAPTURE-PROVENANCE): the origin this card was captured from. `todo` means it was promoted from a personal todo; `email`/`calendar`/`chat` a direct dashboard capture; `hub_chat` an Agent Hub chat message (source_meta carries channelId/messageId); `manual`/null a card with no tracked origin."
         source_id:
@@ -3449,6 +3450,15 @@ components:
           additionalProperties:
             nullable: true
           description: Parsed JSON deep-link blob preserving a pointer back to the capture origin so the dashboard can reopen it.
+        signal_source:
+          type: string
+          nullable: true
+          enum:
+            - log_issue
+            - bug_report
+            - infra_alert
+            - null
+          description: "Set on cards the Hub filed from a production signal (`source_type` `signal`): which source it came from. `source_id` is the id there."
         acceptance_case_state:
           type: string
           enum:
@@ -19265,6 +19275,89 @@ components:
             - person
             - auto
           description: "Who approves the cases in new sessions: `person`, their owner, or `auto`, the Hub. Existing sessions keep their own `acceptance_case_approval`. Reads as `person` when unset."
+        signals:
+          type: object
+          properties:
+            sources:
+              type: object
+              properties:
+                logIssues:
+                  type: object
+                  properties:
+                    fileCards:
+                      type: boolean
+                      description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                    autoCreateSessions:
+                      type: boolean
+                      description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                    buildLevel:
+                      type: string
+                      enum:
+                        - manual
+                        - review
+                        - push
+                        - merge
+                      description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                  additionalProperties: false
+                bugReports:
+                  type: object
+                  properties:
+                    fileCards:
+                      type: boolean
+                      description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                    autoCreateSessions:
+                      type: boolean
+                      description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                    buildLevel:
+                      type: string
+                      enum:
+                        - manual
+                        - review
+                        - push
+                        - merge
+                      description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                  additionalProperties: false
+                infraAlerts:
+                  type: object
+                  properties:
+                    fileCards:
+                      type: boolean
+                      description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                    autoCreateSessions:
+                      type: boolean
+                      description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                    buildLevel:
+                      type: string
+                      enum:
+                        - manual
+                        - review
+                        - push
+                        - merge
+                      description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                  additionalProperties: false
+              additionalProperties: false
+            sessionOwnerUserId:
+              type: string
+              nullable: true
+              minLength: 1
+              description: The user who owns the sessions the Hub starts from signals. They must be able to open the project. Only an Admin or Owner may change it. `GET /api/projects/{projectId}/signals/owners` lists the choices.
+            cardsPerDay:
+              type: integer
+              minimum: 1
+              maximum: 200
+              description: Most cards filed per UTC day, all sources together. Default 20.
+            maxSessions:
+              type: integer
+              minimum: 1
+              maximum: 20
+              description: Most sessions started from signals that work at once, all sources together. Default 2.
+            epicId:
+              type: string
+              nullable: true
+              minLength: 1
+              description: Epic on the board of this project that filed cards are grouped in. While the epic is running, cards are filed without it.
+          additionalProperties: false
+          description: "Which production signals become cards and sessions. Absent until it was set once: everything off, `cardsPerDay` 20, `maxSessions` 2. All fields are there once it is stored."
         baseDrift:
           $ref: "#/components/schemas/BaseDriftSettings"
         autonomy:
@@ -23435,6 +23528,153 @@ components:
         - parent
         - sessions
         - archived
+    SignalList:
+      type: object
+      properties:
+        signals:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              source:
+                type: string
+                enum:
+                  - log_issue
+                  - bug_report
+                  - infra_alert
+              sourceId:
+                type: string
+                description: Id of the problem in its source.
+              title:
+                type: string
+              count:
+                type: integer
+                description: Occurrences so far.
+              firstSeen:
+                type: string
+              lastSeen:
+                type: string
+              resolvedAt:
+                type: string
+                nullable: true
+                description: When the source said the problem is over. A recurrence clears it.
+              cardId:
+                type: string
+                nullable: true
+                description: Null when no card was filed yet, or it was deleted.
+              cardTitle:
+                type: string
+                nullable: true
+              cardShortId:
+                type: integer
+                nullable: true
+              cardColumn:
+                type: string
+                nullable: true
+                description: Name of the column the card is in.
+              cardState:
+                type: string
+                nullable: true
+                enum:
+                  - open
+                  - done
+                  - cancelled
+                  - null
+                description: "`open` is every column that is not done or cancelled. Null without a card."
+              previousCardId:
+                type: string
+                nullable: true
+                description: The card of the same signal before this one, when it came back.
+              sessionId:
+                type: string
+                nullable: true
+                description: The session that works on the card, also one a person started.
+              heldReason:
+                type: string
+                nullable: true
+                enum:
+                  - daily_limit
+                  - card_cancelled
+                  - missing_owner
+                  - session_limit
+                  - project_paused
+                  - automatic_work
+                  - start_failed
+                  - null
+                description: "What held the signal back. No card: `daily_limit`, or `card_cancelled` within a day after a person cancelled or deleted the card. Card without a session: `missing_owner`, `session_limit`, `project_paused`, `automatic_work` (another limit of a self-running project) or `start_failed`."
+              heldDetail:
+                type: string
+                nullable: true
+                description: More about `heldReason`, such as why the start failed.
+            required:
+              - id
+              - source
+              - sourceId
+              - title
+              - count
+              - firstSeen
+              - lastSeen
+              - resolvedAt
+              - cardId
+              - cardTitle
+              - cardShortId
+              - cardColumn
+              - cardState
+              - previousCardId
+              - sessionId
+              - heldReason
+              - heldDetail
+        nextCursor:
+          type: string
+          nullable: true
+        total:
+          type: integer
+          description: Signals that match, on all pages.
+      required:
+        - signals
+        - nextCursor
+        - total
+    SignalOwnerList:
+      type: object
+      properties:
+        owners:
+          type: array
+          items:
+            type: object
+            properties:
+              userId:
+                type: string
+              name:
+                type: string
+            required:
+              - userId
+              - name
+          description: Users who can open the project. On a Hub without accounts, one entry with the id `local`.
+        current:
+          type: object
+          nullable: true
+          properties:
+            userId:
+              type: string
+            name:
+              type: string
+              nullable: true
+            available:
+              type: boolean
+          required:
+            - userId
+            - name
+            - available
+          description: The stored `signals.sessionOwnerUserId`. While `available` is false, cards are filed and no session starts.
+        canChange:
+          type: boolean
+          description: "Whether the caller may choose the owner: an Admin or Owner, as a person."
+      required:
+        - owners
+        - current
+        - canChange
     CreateSkillBody:
       anyOf:
         - type: object
@@ -31260,6 +31500,7 @@ paths:
                         - log_issue
                         - finalize_review
                         - deploy_health
+                        - signal
                     sourceId:
                       type: string
                       nullable: true
@@ -71337,6 +71578,90 @@ paths:
                     - auto
                     - null
                   description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions."
+                signals:
+                  type: object
+                  nullable: true
+                  properties:
+                    sources:
+                      type: object
+                      properties:
+                        logIssues:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                        bugReports:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                        infraAlerts:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                      additionalProperties: false
+                    sessionOwnerUserId:
+                      type: string
+                      nullable: true
+                      minLength: 1
+                      description: The user who owns the sessions the Hub starts from signals. They must be able to open the project. Only an Admin or Owner may change it. `GET /api/projects/{projectId}/signals/owners` lists the choices.
+                    cardsPerDay:
+                      type: integer
+                      minimum: 1
+                      maximum: 200
+                      description: Most cards filed per UTC day, all sources together. Default 20.
+                    maxSessions:
+                      type: integer
+                      minimum: 1
+                      maximum: 20
+                      description: Most sessions started from signals that work at once, all sources together. Default 2.
+                    epicId:
+                      type: string
+                      nullable: true
+                      minLength: 1
+                      description: Epic on the board of this project that filed cards are grouped in. While the epic is running, cards are filed without it.
+                  additionalProperties: false
+                  description: Merged over the stored value; `null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. A new `sessionOwnerUserId` needs the Admin role (403 `signals_owner_requires_admin`), must be a member who can open the project (400 `signals_owner_not_member`) and gets a notification. `autoCreateSessions` without `fileCards` (`signals_sessions_need_cards`) or without an owner (`signals_owner_required`) is refused with 400.
                 finalizeQa:
                   allOf:
                     - $ref: "#/components/schemas/FinalizeQaSettings"
@@ -72097,6 +72422,90 @@ paths:
                     - auto
                     - null
                   description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions."
+                signals:
+                  type: object
+                  nullable: true
+                  properties:
+                    sources:
+                      type: object
+                      properties:
+                        logIssues:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                        bugReports:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                        infraAlerts:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                      additionalProperties: false
+                    sessionOwnerUserId:
+                      type: string
+                      nullable: true
+                      minLength: 1
+                      description: The user who owns the sessions the Hub starts from signals. They must be able to open the project. Only an Admin or Owner may change it. `GET /api/projects/{projectId}/signals/owners` lists the choices.
+                    cardsPerDay:
+                      type: integer
+                      minimum: 1
+                      maximum: 200
+                      description: Most cards filed per UTC day, all sources together. Default 20.
+                    maxSessions:
+                      type: integer
+                      minimum: 1
+                      maximum: 20
+                      description: Most sessions started from signals that work at once, all sources together. Default 2.
+                    epicId:
+                      type: string
+                      nullable: true
+                      minLength: 1
+                      description: Epic on the board of this project that filed cards are grouped in. While the epic is running, cards are filed without it.
+                  additionalProperties: false
+                  description: Merged over the stored value; `null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. A new `sessionOwnerUserId` needs the Admin role (403 `signals_owner_requires_admin`), must be a member who can open the project (400 `signals_owner_not_member`) and gets a notification. `autoCreateSessions` without `fileCards` (`signals_sessions_need_cards`) or without an owner (`signals_owner_required`) is refused with 400.
                 finalizeQa:
                   allOf:
                     - $ref: "#/components/schemas/FinalizeQaSettings"
@@ -72346,6 +72755,90 @@ paths:
                     - auto
                     - null
                   description: "`null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. Does not change existing sessions."
+                signals:
+                  type: object
+                  nullable: true
+                  properties:
+                    sources:
+                      type: object
+                      properties:
+                        logIssues:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                        bugReports:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                        infraAlerts:
+                          type: object
+                          properties:
+                            fileCards:
+                              type: boolean
+                              description: File a card for each new problem of this source. Default false. Turning it off turns `autoCreateSessions` off too.
+                            autoCreateSessions:
+                              type: boolean
+                              description: Filing a card also starts a session on it. Default false. Needs `fileCards` and a `sessionOwnerUserId`.
+                            buildLevel:
+                              type: string
+                              enum:
+                                - manual
+                                - review
+                                - push
+                                - merge
+                              description: "Finalize automation level of those sessions: `manual` (Build, the default), `review`, `push` or `merge` (Auto Merge)."
+                          additionalProperties: false
+                      additionalProperties: false
+                    sessionOwnerUserId:
+                      type: string
+                      nullable: true
+                      minLength: 1
+                      description: The user who owns the sessions the Hub starts from signals. They must be able to open the project. Only an Admin or Owner may change it. `GET /api/projects/{projectId}/signals/owners` lists the choices.
+                    cardsPerDay:
+                      type: integer
+                      minimum: 1
+                      maximum: 200
+                      description: Most cards filed per UTC day, all sources together. Default 20.
+                    maxSessions:
+                      type: integer
+                      minimum: 1
+                      maximum: 20
+                      description: Most sessions started from signals that work at once, all sources together. Default 2.
+                    epicId:
+                      type: string
+                      nullable: true
+                      minLength: 1
+                      description: Epic on the board of this project that filed cards are grouped in. While the epic is running, cards are filed without it.
+                  additionalProperties: false
+                  description: Merged over the stored value; `null` clears it. Only a person may set it; an agent credential gets 403 `person_only`. A new `sessionOwnerUserId` needs the Admin role (403 `signals_owner_requires_admin`), must be a member who can open the project (400 `signals_owner_not_member`) and gets a notification. `autoCreateSessions` without `fileCards` (`signals_sessions_need_cards`) or without an owner (`signals_owner_required`) is refused with 400.
                 finalizeQa:
                   allOf:
                     - $ref: "#/components/schemas/FinalizeQaSettings"
@@ -79041,6 +79534,110 @@ paths:
                 $ref: "#/components/schemas/GetSpawnedSessionsResponse"
         "404":
           description: Session not found, or the caller does not own it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/signals:
+    get:
+      tags: &a15
+        - Production signals
+      summary: List the production signals of a project, last seen first
+      description: One row per problem the Hub filed a card for or held back, with its current card and session. The WebSocket event `signals_updated` with the `projectId` says that the list changed.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - log_issue
+              - bug_report
+              - infra_alert
+          required: false
+          name: source
+          in: query
+        - schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+            description: Only signals that are held back, or only those that are not.
+          required: false
+          description: Only signals that are held back, or only those that are not.
+          name: held
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: string
+            maxLength: 500
+            description: "`nextCursor` of the last page."
+          required: false
+          description: "`nextCursor` of the last page."
+          name: cursor
+          in: query
+      responses:
+        "200":
+          description: A page of signals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalList"
+        "400":
+          description: Invalid filter, limit or cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/signals/owners:
+    get:
+      tags: *a15
+      summary: List who may own the sessions started from signals
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The choices and the stored owner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalOwnerList"
+        "404":
+          description: Unknown project.
           content:
             application/json:
               schema:

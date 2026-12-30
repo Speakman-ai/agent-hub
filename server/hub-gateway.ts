@@ -1136,13 +1136,22 @@ const SESSION_PATCH_RE = /^\/api\/sessions\/[^/]+\/?$/i;
 
 const PROJECT_PATCH_RE = /^\/api\/projects\/[^/]+(?:\/settings)?\/?$/i;
 
-/** Whether the request chooses who approves acceptance cases, in a session or a project. */
-function setsAcceptanceCaseApproval(req: Request, pathname: string): boolean {
-  if (req.method !== 'PATCH') return false;
+const CASE_APPROVAL_IS_FOR_PEOPLE = 'Only a person can choose who approves acceptance cases.';
+
+/** Why an agent may not send this change of a session or project, or null when it may. */
+function personOnlyChange(req: Request, pathname: string): string | null {
+  if (req.method !== 'PATCH') return null;
   const body = req.body as Record<string, unknown> | null | undefined;
-  if (SESSION_PATCH_RE.test(pathname)) return body?.acceptance_case_approval !== undefined;
-  if (!PROJECT_PATCH_RE.test(pathname)) return false;
-  return body?.acceptanceCases !== undefined || body?.acceptanceCasesApproval !== undefined;
+  if (SESSION_PATCH_RE.test(pathname)) {
+    return body?.acceptance_case_approval !== undefined ? CASE_APPROVAL_IS_FOR_PEOPLE : null;
+  }
+  if (!PROJECT_PATCH_RE.test(pathname)) return null;
+  if (body?.acceptanceCases !== undefined || body?.acceptanceCasesApproval !== undefined) {
+    return CASE_APPROVAL_IS_FOR_PEOPLE;
+  }
+  return body?.signals !== undefined
+    ? 'Only a person can change what the Hub does with production signals.'
+    : null;
 }
 
 /** The session the Hub records as the writer of an agent's acceptance case list, or null. */
@@ -2417,11 +2426,9 @@ export function createHubGatewayMiddleware(
         code: 'person_only',
       });
     }
-    if (setsAcceptanceCaseApproval(req, pathname) && isAgentCaller(req)) {
-      return res.status(403).json({
-        error: 'Only a person can choose who approves acceptance cases.',
-        code: 'person_only',
-      });
+    const personOnly = personOnlyChange(req, pathname);
+    if (personOnly && isAgentCaller(req)) {
+      return res.status(403).json({ error: personOnly, code: 'person_only' });
     }
     const agentCaller = !windowForward && gatewayAgentCaller(req, pathname);
     const agentFinalize = agentCaller

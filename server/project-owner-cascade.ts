@@ -93,6 +93,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   getDb().prepare('DELETE FROM setup_records WHERE project_id = ?').run(project.id);
   stmts.deleteQaEnvironmentsByProject.run(project.id);
   stmts.deleteBoardsByProject.run(project.id);
+  getDb().prepare('DELETE FROM signal_cards WHERE project_id = ?').run(project.id);
   // Nothing looks after a deleted project's PR environments, so give up the
   // claim on them; the environment sweep then removes what is still running.
   getDb()
