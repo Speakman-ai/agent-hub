@@ -401,6 +401,7 @@ import { initQaTurnOns, observeBroadcastForQaTurnOn, sweepQaTurnOns } from './qa
 import { observeBroadcastForQaSetupOffer } from './qa-setup-offer.js';
 import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createSetupRecordRoutes from './routes/setup-records.js';
+import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import {
   UNATTENDED_SETUP_SWEEP_CRON,
   initUnattendedSetups,
@@ -3588,6 +3589,7 @@ app.use(createQaEnvironmentRoutes(routeDeps));
 app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
 app.use(createSetupRecordRoutes(routeDeps));
+app.use(createProjectSetupStatusRoutes(routeDeps));
 initUnattendedSetups(routeDeps);
 app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createHighlightRoutes());

@@ -17,6 +17,7 @@ import { colors } from '../theme/colors';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import ProjectDefaultAutomationSection from '../components/settings/ProjectDefaultAutomationSection';
 import ProjectAutonomySection from '../components/settings/ProjectAutonomySection';
+import ProjectSetupStatus from '../components/settings/ProjectSetupStatus';
 import ProjectEmailLogoSection from '../components/settings/ProjectEmailLogoSection';
 import PrePushHookSection from '../components/settings/PrePushHookSection';
 import ReflectorSection from '../components/settings/ReflectorSection';
@@ -95,6 +96,11 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
       </SafeAreaView>
     );
   }
+  const openStartedSession = (session: { id: string; agent_id: string }) => {
+    setActiveAgentId(session.agent_id);
+    setActiveSessionId(session.id);
+    navigation.navigate('Chat');
+  };
   const githubRepo = project.githubRepo || '';
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
@@ -141,6 +147,13 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
             project={project}
             revision={projects}
             onProjectsChange={refreshProjects}
+          />
+        ) : null}
+        {project.autonomy ? (
+          <ProjectSetupStatus
+            project={project}
+            revision={projects}
+            onSessionStarted={openStartedSession}
           />
         ) : null}
 
@@ -241,11 +254,7 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
           <RulesSettingsSection
             projectId={projectId}
             proposeAgentId={proposeAgentIdFor(project)}
-            onSessionStarted={(session) => {
-              setActiveAgentId(session.agent_id);
-              setActiveSessionId(session.id);
-              navigation.navigate('Chat');
-            }}
+            onSessionStarted={openStartedSession}
           />
         </View>
 

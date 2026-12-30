@@ -24,6 +24,7 @@ export default function ProjectMenuPage({
   onAgentsChange,
   onProjectsChange,
   onNavigate,
+  onSessionStarted,
   showToast,
 }: any) {
   const activeTab = TAB_META[tab] ? tab : 'agents';
@@ -73,6 +74,7 @@ export default function ProjectMenuPage({
             projectId={projectId}
             onProjectsChange={onProjectsChange}
             showToast={showToast}
+            onSessionStarted={onSessionStarted}
             section={settingsSection}
             onSectionChange={(section: any) =>
               onNavigate?.(projectSettingsView(projectId, section))

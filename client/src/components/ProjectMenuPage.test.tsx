@@ -4,10 +4,13 @@ import ProjectMenuPage from './ProjectMenuPage';
 
 (vi as any).mock('./SettingsPage.jsx', () => ({
   AgentConfigSection: () => <div data-testid="agent-config-section" />,
-  ProjectsSection: ({ section, onSectionChange }: any) => (
-    <button data-testid="projects-section" onClick={() => onSectionChange('git')}>
-      {section ?? 'default'}
-    </button>
+  ProjectsSection: ({ section, onSectionChange, onSessionStarted }: any) => (
+    <>
+      <button data-testid="projects-section" onClick={() => onSectionChange('git')}>
+        {section ?? 'default'}
+      </button>
+      <button data-testid="start-session" onClick={() => onSessionStarted({ id: 's1' })} />
+    </>
   ),
 }));
 
@@ -45,6 +48,13 @@ describe('ProjectMenuPage', () => {
     expect(section).toHaveTextContent('alerts');
     section.click();
     expect(baseProps.onNavigate).toHaveBeenCalledWith('project-settings:p1:git');
+  });
+
+  it('opens a session that was started from project settings', () => {
+    const onSessionStarted = vi.fn();
+    render(<ProjectMenuPage {...baseProps} tab="settings" onSessionStarted={onSessionStarted} />);
+    screen.getByTestId('start-session').click();
+    expect(onSessionStarted).toHaveBeenCalledWith({ id: 's1' });
   });
 
   it('falls back to Agents for the removed crons tab', () => {

@@ -159,6 +159,25 @@ export function isUnattendedSetupRunning(sessionId: string): boolean {
   return openUnattendedSetup(sessionId)?.status === 'running';
 }
 
+/**
+ * `project.prEnv` without what an open run saved to try out: that is put back when
+ * the run stops. A value somebody else set since counts, as it does for the undo.
+ */
+export function settledPrEnv(
+  project: Project,
+  org: DbHandle = currentDbHandle(),
+): Project['prEnv'] | null {
+  const rows = org.db
+    .prepare(`SELECT undo FROM setup_records WHERE project_id = ? AND ${OPEN}`)
+    .all(project.id) as Array<Pick<SetupRecordRow, 'undo'>>;
+  const now = project.prEnv ? JSON.stringify(project.prEnv) : null;
+  for (const { undo } of rows) {
+    const change = (JSON.parse(undo ?? '{}') as SetupUndo).prEnv;
+    if (change && change.after === now) return change.before ? JSON.parse(change.before) : null;
+  }
+  return project.prEnv ?? null;
+}
+
 /** Change the row, unless its status changed since it was read or a new run replaced it. */
 function updateRow(org: DbHandle, row: SetupRecordRow, fields: Partial<SetupRecordRow>): boolean {
   const names = Object.keys(fields);

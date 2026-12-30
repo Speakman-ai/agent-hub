@@ -33,6 +33,9 @@
  *     answer could not be passed on, and one for a request whose session is gone;
  *   - one on a repository this Hub hosts, for an unattended setup of its CI:
  *     `fake-agent-cli.sh` ends that run with a setup record;
+ *   - four for the Setup list: everything set up that can be, as created, one with a
+ *     setup run that stopped, and one whose CI config was deleted after its setup
+ *     completed (`setup-status.ts`);
  *   - one with deploys whose app was checked: verified, rolled back and unhealthy
  *     (`deploy-health.ts`);
  *   - one with a request left waiting while the Hub had another organization
@@ -55,6 +58,7 @@ import {
   type SeedSend,
 } from './always-ask.js';
 import { seedDeployHealth } from './deploy-health.js';
+import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -172,6 +176,8 @@ const PROJECTS: Array<{
   asksToSend?: SeedSend;
   /** Its repository is hosted here, which work that ships through Finalize needs. */
   hosted?: true;
+  /** What its Setup list shows. */
+  setup?: SeedSetup;
   /** Who it ran as, set once it exists: no route can store someone else. */
   goneOwnerId?: string;
 }> = [
@@ -227,6 +233,51 @@ const PROJECTS: Array<{
     icon: '🧰',
     epics: [],
     hosted: true,
+  },
+  // The Admin may start a setup in these, the User only sees the list.
+  {
+    id: 'self-running-setup-ready',
+    name: 'Self-running (all set up)',
+    color: '#22C55E',
+    icon: '✅',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    setup: 'ready',
+  },
+  {
+    id: 'self-running-setup-fresh',
+    name: 'Self-running (nothing set up)',
+    color: '#0EA5E9',
+    icon: '🌱',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    setup: 'fresh',
+  },
+  {
+    id: 'self-running-setup-stopped',
+    name: 'Self-running (setup stopped)',
+    color: '#F97316',
+    icon: '🛑',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    setup: 'stopped',
+  },
+  {
+    id: 'self-running-setup-deleted',
+    name: 'Self-running (checks deleted)',
+    color: '#EF4444',
+    icon: '🗑️',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    setup: 'deleted',
   },
   // A project per deploy, so that a case never changes what another one looks at.
   {
@@ -652,7 +703,12 @@ export async function seedSelfRunningProjects(opts: {
     }
 
     if (seed.hosted && !findProject(id)!.gitHost) {
+      if (seed.setup) commitSetupFiles(findProject(id)!.cwd!, seed.setup);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
+    }
+    if (seed.setup) {
+      await send('POST', `${base}/qa/agent`);
+      await seedSetupStatus(id, seed.setup);
     }
     if (deploy) {
       await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });

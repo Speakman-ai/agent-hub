@@ -9290,6 +9290,7 @@ function HubApp({
                       focusAgentSession(extra.agentId, extra.sessionId);
                     }
                   }}
+                  onSessionStarted={handleOpenCreatedSession}
                   showToast={showToast}
                 />
               ) : currentView.startsWith('runners:') ? (

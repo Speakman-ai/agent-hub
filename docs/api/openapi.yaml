@@ -69863,6 +69863,152 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectRulesErrorResponse"
+  /api/projects/{projectId}/setup-status:
+    get:
+      tags:
+        - Projects
+      summary: What a self-running project has set up and what is missing
+      description: One row per item, worked out from the default branch, the project settings and the database, not from whether a setup once ran. It calls no outside service. Rows can be 15 seconds old. More kinds of item can be added, so show whatever is returned.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The rows, in the order to show them.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  canStart:
+                    type: boolean
+                    description: "Whether this caller may start setup sessions: an Admin or Owner."
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          example: finalize_checks
+                        label:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - ready
+                            - missing
+                            - failing
+                            - not_needed
+                          description: "`ready`: it exists and nothing on record says it is broken. `missing`: it does not exist, or only in part. `failing`: it exists and its last real check failed, or it could not be read. `not_needed`: recorded as not applying to the project."
+                        reason:
+                          type: string
+                          description: One line, for people.
+                        checkedAt:
+                          type: string
+                          description: ISO time the Hub last worked this row out.
+                        start:
+                          type: object
+                          nullable: true
+                          properties:
+                            path:
+                              type: string
+                              description: POST to `/api/projects/{projectId}/<path>` starts the setup session.
+                              example: finalize/setup-wizard
+                            unattended:
+                              type: boolean
+                              description: 'Whether `{"unattended": true}` can be sent, for a session that asks nothing.'
+                          required:
+                            - path
+                            - unattended
+                          description: Null when no setup session exists or helps, or one is at work.
+                        lastRun:
+                          type: object
+                          nullable: true
+                          properties:
+                            status:
+                              type: string
+                              enum:
+                                - running
+                                - finalizing
+                                - complete
+                                - stopped
+                            reason:
+                              type: string
+                              nullable: true
+                              enum:
+                                - no_code
+                                - no_test_command
+                                - no_start_command
+                                - build_failed
+                                - checks_failed
+                                - app_does_not_boot
+                                - missing_secret
+                                - not_applicable
+                                - missing_input
+                                - asked_a_question
+                                - no_record
+                                - malformed_record
+                                - not_verified
+                                - session_failed
+                                - session_ended
+                                - timed_out
+                                - finalize_not_started
+                                - finalize_failed
+                                - null
+                            detail:
+                              type: string
+                              nullable: true
+                            sessionId:
+                              type: string
+                            agentId:
+                              type: string
+                            startedAt:
+                              type: string
+                            endedAt:
+                              type: string
+                              nullable: true
+                            mergedAt:
+                              type: string
+                              nullable: true
+                          required:
+                            - status
+                            - reason
+                            - detail
+                            - sessionId
+                            - agentId
+                            - startedAt
+                            - endedAt
+                            - mergedAt
+                          description: The latest unattended setup run, for items that have them.
+                      required:
+                        - id
+                        - label
+                        - state
+                        - reason
+                        - checkedAt
+                        - start
+                        - lastRun
+                required:
+                  - projectId
+                  - canStart
+                  - items
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/spend:
     get:
       tags:

@@ -1,3 +1,4 @@
+import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import {
   acceptanceCasesPath,
   type AcceptanceCaseEdit,
@@ -536,6 +537,14 @@ export const api = {
     fetchJSON('/projects/provision/suggest', { method: 'POST', body: JSON.stringify(data) }),
   provisionProject: (data: any) =>
     fetchJSON('/projects/provision', { method: 'POST', body: JSON.stringify(data) }),
+  getProjectSetupStatus: (projectId: string): Promise<SetupStatusWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/setup-status`),
+  // `path` is the `start.path` of a setup status row.
+  startProjectSetup: (projectId: string, path: string, unattended: boolean) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/${path}`, {
+      method: 'POST',
+      body: JSON.stringify(unattended ? { unattended: true } : {}),
+    }),
   getProjectAutonomy: (projectId: string) =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy`),
   getProjectAlwaysAsk: (projectId: string) =>

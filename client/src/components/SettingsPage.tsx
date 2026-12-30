@@ -57,6 +57,8 @@ import FindingCheckThresholdSection from './FindingCheckThresholdSection';
 import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomationSection';
 import ProjectMembersSection from './ProjectMembersSection';
 import ProjectAutonomySection from './ProjectAutonomySection';
+import ProjectSetupStatus from './ProjectSetupStatus';
+import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
 import ContextFilePanel from './ContextFilePanel';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
@@ -944,6 +946,7 @@ function ProjectReactBudgetsEditor({ project, showToast, onProjectsChange }: any
 const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   'session-setup': 'Commands, startup steps and defaults for new sessions in this project.',
   autonomy: 'What agents may do in this project without a person, and what stops them.',
+  setup: SETUP_STATUS_COPY.hint,
   optimization: 'Budgets and learning loops that tune how agents work in this project.',
   secrets: "Environment secrets injected into this project's sessions.",
   members: 'Who can see and open this project. Only Owners can change members.',
@@ -1208,6 +1211,10 @@ export function ProjectsSection({
             revision={projects}
             onProjectsChange={onProjectsChange}
           />
+        );
+      case 'setup':
+        return (
+          <ProjectSetupStatus project={p} revision={projects} onSessionStarted={onSessionStarted} />
         );
       case 'optimization':
         return (

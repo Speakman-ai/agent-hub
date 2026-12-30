@@ -45,7 +45,7 @@ export function autonomySourceFrom(api: AutonomyApi): AutonomySource {
 }
 
 /** The project as the clients list it. `autonomy` is there only when it was created with the option. */
-interface ListedProject {
+export interface ListedProject {
   id: string;
   autonomy?: unknown;
 }
@@ -58,7 +58,7 @@ const messageOf = (err: unknown) =>
  * `revision` is the client's project list: the server's `projects_updated`
  * replaces it, which is how a pause made elsewhere arrives.
  */
-function useLoaded<T>(
+export function useLoaded<T>(
   load: (projectId: string) => Promise<T>,
   project: ListedProject | null | undefined,
   revision: unknown,
@@ -101,7 +101,7 @@ function useLoaded<T>(
 }
 
 /** `reload` is another function per project, which is what ends a save's say here. */
-function useSave(reload: () => Promise<void>, onSaved: (() => void) | undefined) {
+export function useSave(reload: () => Promise<void>, onSaved: (() => void) | undefined) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   /** The save under way for the project on screen. */

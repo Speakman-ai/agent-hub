@@ -33,11 +33,13 @@ describe('project settings section routes', () => {
     expect(projectSettingsView('p1', 'rules')).toBe('project-settings:p1:rules');
   });
 
-  it('has an Autonomy section only on a project created with the option', () => {
+  it('has Autonomy and Setup sections only on a project created with the option', () => {
     const keys = (project: any) => projectSettingsSectionsFor(project).map((s) => s.key);
-    expect(keys({ autonomy: { enabled: false } })).toContain('autonomy');
-    expect(keys({})).not.toContain('autonomy');
-    expect(keys(null)).not.toContain('autonomy');
+    for (const key of ['autonomy', 'setup']) {
+      expect(keys({ autonomy: { enabled: false } })).toContain(key);
+      expect(keys({})).not.toContain(key);
+      expect(keys(null)).not.toContain(key);
+    }
   });
 
   it('keeps the sidebar entry active on every section, for that project only', () => {

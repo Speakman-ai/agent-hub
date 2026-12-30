@@ -1531,6 +1531,20 @@ describe('ProjectsSection: project settings sections', () => {
     expect(view.getByTestId('project-settings-section-git')).toBeTruthy();
   });
 
+  it('has no Setup section on a project created without the option, also from a link', () => {
+    const linked = render(
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="setup"
+        onSectionChange={vi.fn()}
+      />,
+    );
+    expect(linked.queryByTestId('project-settings-tab-setup')).toBeNull();
+    expect(linked.queryByTestId('project-setup-status')).toBeNull();
+    expect(linked.getByTestId('project-settings-section-session-setup')).toBeTruthy();
+  });
+
   it('has no Autonomy section on a project created without the option, also from a link', () => {
     const linked = render(
       <ProjectsSection
@@ -1553,6 +1567,7 @@ describe('ProjectsSection: project settings sections', () => {
       />,
     );
     expect(view.getByTestId('project-settings-tab-autonomy')).toBeTruthy();
+    expect(view.getByTestId('project-settings-tab-setup')).toBeTruthy();
   });
 
   it('saves commands without touching ReAct budgets', async () => {

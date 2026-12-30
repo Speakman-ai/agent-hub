@@ -54,6 +54,9 @@ vi.mock('../components/settings/ProjectDefaultAutomationSection', () => ({ defau
 vi.mock('../components/settings/ProjectAutonomySection', () => ({
   default: () => <div data-testid="autonomy" />,
 }));
+vi.mock('../components/settings/ProjectSetupStatus', () => ({
+  default: () => <div data-testid="setup-status" />,
+}));
 vi.mock('../components/settings/ProjectEmailLogoSection', () => ({ default: () => null }));
 
 const appState: any = { projects: [], refreshProjects: vi.fn(() => Promise.resolve()) };
@@ -127,6 +130,7 @@ describe('ProjectSettingsScreen, Autonomy', () => {
       );
       await flush();
       expect(container.querySelectorAll('[data-testid="autonomy"]')).toHaveLength(count);
+      expect(container.querySelectorAll('[data-testid="setup-status"]')).toHaveLength(count);
       flushSync(() => root.unmount());
     }
   });

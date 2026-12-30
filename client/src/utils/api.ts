@@ -1,3 +1,4 @@
+import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type {
@@ -959,6 +960,14 @@ export const api = {
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/background-agents/${encodeURIComponent(agentId)}/last-run`,
     ),
+  getProjectSetupStatus: (projectId: string): Promise<SetupStatusWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/setup-status`),
+  // `path` is the `start.path` of a setup status row.
+  startProjectSetup: (projectId: string, path: string, unattended: boolean) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/${path}`, {
+      method: 'POST',
+      body: JSON.stringify(unattended ? { unattended: true } : {}),
+    }),
   getProjectAutonomy: (projectId: string) =>
     fetchJSON<AutonomyStateWire>(`/projects/${encodeURIComponent(projectId)}/autonomy`),
   getProjectAlwaysAsk: (projectId: string) =>
