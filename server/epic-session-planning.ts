@@ -19,6 +19,7 @@ import { getDb } from './db.js';
 import { getEpicManager } from './epic-manager.js';
 import { pauseEpicDispatch } from './epic-session-close.js';
 import { enrichSessionForClient, type SessionWireRow } from './session-checkpoint-rewind.js';
+import { holdSpendOutsideEpic } from './spend-ledger.js';
 import { getOrCreateBoard } from './routes/board.js';
 import {
   scheduleAutonomousEpic,
@@ -153,6 +154,7 @@ export async function setEpicSessionPlanning(
 
   // Everything this start may write, so a refused start leaves the session,
   // the phase and the epic exactly as they were.
+  const releaseSpend = holdSpendOutsideEpic(getDb(), session.id);
   const restore = () => {
     stmts.updateSessionLinkedEpic.run(session.linked_epic_id ?? null, session.id);
     stmts.updateSessionMode.run(session.session_mode, session.id);
@@ -170,6 +172,7 @@ export async function setEpicSessionPlanning(
       phase.id,
     );
     stmts.setPhaseAutonomousRunning.run(phase.autonomous_running ?? 0, phase.id);
+    releaseSpend();
   };
 
   stmts.updateSessionLinkedEpic.run(epic.id, session.id);

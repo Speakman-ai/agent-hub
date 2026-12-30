@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, beforeEach, vi, type MockInstance } fr
 import { getRequest, createProject, createAgent, createSession, createCard } from './helpers.js';
 import { getDb, getStmts } from '../db.js';
 import { findProject } from '../project-model.js';
+import { epicSpend } from '../project-spend.js';
 import { startEpicFromAnswer } from '../epic-session-planning.js';
 import { getEpicManager, type EpicManager } from '../epic-manager.js';
 import { OrchestrateLaunchStore } from '../orchestrate-launch-store.js';
@@ -569,6 +570,36 @@ describe('starting the epic manager', () => {
     expect(phaseBefore).toMatchObject({ autonomous: 0, autonomous_enabled_by: null });
     expect(sessionRow(sessionId)).toEqual(sessionBefore);
     expect(epicRow(epicId).manager_session_id).toBeNull();
+  });
+
+  it('does not keep planning spend on an epic whose start was refused', async () => {
+    const { projectId, agentId } = await projectWithDev();
+    const epicId = await createEpic(projectId, 'Refused start spend');
+    await request
+      .post(`/api/projects/${projectId}/board/phases`)
+      .send({ epicId, name: 'Phase 1' })
+      .expect(200);
+    const sessionId = (await createSession({ agentId })).id as string;
+    getStmts().updateSessionMode.run('scoping', sessionId);
+    getDb()
+      .prepare(
+        `INSERT INTO model_spend_turns
+           (turn_id, project_id, session_id, agent_id, engine, cost_usd)
+         VALUES (?, ?, ?, ?, 'claude-code', 2)`,
+      )
+      .run(`turn-${sessionId}`, projectId, sessionId, agentId);
+    const start = () =>
+      request
+        .post(`/api/projects/${projectId}/board/epics/${epicId}/session-planning`)
+        .send({ sessionId, planning: false });
+
+    startup.fail = true;
+    await start().expect(400);
+    expect(epicSpend(getDb(), epicId).total_usd).toBe(0);
+
+    startup.fail = false;
+    await start().expect(200);
+    expect(epicSpend(getDb(), epicId).total_usd).toBe(2);
   });
 
   it("turning an epic on adopts the operator's own Epic mode chat", async () => {

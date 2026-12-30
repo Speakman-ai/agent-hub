@@ -41,7 +41,7 @@ function epic(managerSessionId: string | null = null): string {
   return epicId;
 }
 
-function workerCard(epicId: string, sessionId: string, link: 'worker' | 'card'): string {
+function workerCard(epicId: string | null, sessionId: string, link: 'worker' | 'card'): string {
   const cardId = id('card');
   getDb()
     .prepare(
@@ -346,6 +346,78 @@ describe('epic spend', () => {
     const epicId = epic(planner);
     turn(planner, [result({ costUsd: 3 })]);
     expect(epicSpend(getDb(), epicId).total_usd).toBe(5);
+  });
+
+  const moveCard = (cardId: string, epicId: string) =>
+    getStmts().updateKanbanCardEpic.run(epicId, cardId);
+
+  it.each<[string, (sessionId: string, epicId: string) => void]>([
+    ['is linked to it in Epic mode', (s, e) => getStmts().updateSessionLinkedEpic.run(e, s)],
+    ['becomes its manager', (s, e) => getStmts().setEpicManagerSession.run(s, e)],
+    ['becomes the worker of one of its cards', (s, e) => void workerCard(e, s, 'worker')],
+    ['is linked to one of its cards', (s, e) => void workerCard(e, s, 'card')],
+    ['has its worker card moved into it', (s, e) => moveCard(workerCard(null, s, 'worker'), e)],
+    ['has its linked card moved into it', (s, e) => moveCard(workerCard(null, s, 'card'), e)],
+  ])('adds earlier spend, without another run, when a session %s', (_how, link) => {
+    const [planner, other, epicId] = [session(), session(), epic()];
+    turn(other, [result({ costUsd: 9 })]);
+    [2, 3, 4].forEach((costUsd) => turn(planner, [result({ costUsd })]));
+    link(planner, epicId);
+    expect(epicSpend(getDb(), epicId)).toMatchObject({ total_usd: 9, priced: { turns: 3 } });
+  });
+
+  it('decides for each session of a card on its own when the card moves into an epic', () => {
+    const [earlier, epicId] = [epic(), epic()];
+    const [linked, worker, settled] = [session(), session(), session()];
+    const cardId = workerCard(null, linked, 'card');
+    for (const s of [linked, worker, settled]) {
+      turn(s, [result({ costUsd: 2 })]);
+      turn(s, [result({ costUsd: 3 })]);
+    }
+    getStmts().updateSessionLinkedEpic.run(earlier, settled);
+    getStmts().updateSessionLinkedEpic.run(null, settled);
+    turn(settled, [result({ costUsd: 7 })]);
+    getStmts().setSessionWorkerCard.run(cardId, worker);
+    getStmts().setSessionWorkerCard.run(cardId, settled);
+
+    moveCard(cardId, epicId);
+    expect(epicSpend(getDb(), epicId).total_usd).toBe(10);
+    expect(epicSpend(getDb(), earlier).total_usd).toBe(5);
+  });
+
+  it('leaves spend with the first epic when the session is linked to a second', () => {
+    const [first, second] = [epic(), epic()];
+    const planner = session();
+    const link = getStmts().updateSessionLinkedEpic;
+    turn(planner, [result({ costUsd: 2 })]);
+    link.run(first, planner);
+    link.run(null, planner);
+    // Outside any epic, but not from before the first one.
+    turn(planner, [result({ costUsd: 5 })]);
+    link.run(second, planner);
+    getStmts().setEpicManagerSession.run(planner, second);
+
+    expect(epicSpend(getDb(), first).total_usd).toBe(2);
+    expect(epicSpend(getDb(), second).total_usd).toBe(0);
+  });
+
+  it('adds a run in progress to the first epic when the session moves on before it ends', () => {
+    const [first, second] = [epic(), epic()];
+    const planner = session();
+    turn(planner, [result({ costUsd: 2 })]);
+    const run = createSpendRecorder(getDb(), {
+      turnId: id('message'),
+      projectId: project,
+      sessionId: planner,
+      agentId: agent,
+      engine: 'claude-code',
+      model: null,
+    });
+    getStmts().updateSessionLinkedEpic.run(first, planner);
+    getStmts().updateSessionLinkedEpic.run(second, planner);
+    run.onEvent(result({ costUsd: 3 }));
+    expect(epicSpend(getDb(), first).total_usd).toBe(5);
+    expect(epicSpend(getDb(), second).total_usd).toBe(0);
   });
 });
 
