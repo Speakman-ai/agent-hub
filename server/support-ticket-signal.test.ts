@@ -24,6 +24,24 @@ vi.mock('./card-attachments.js', async (original) => ({
   ...(await original<typeof import('./card-attachments.js')>()),
   loadCardUploadAttachments: vi.fn(async () => [{ url: '/uploads/support-screenshot-a.png' }]),
 }));
+/** Passes run one after the other, so a filing can wait here for another card's session. */
+const sessionGate = vi.hoisted(() => ({
+  reached: () => {},
+  open: Promise.resolve(),
+}));
+vi.mock('./signals/signal-sessions.js', async (original) => {
+  const real = await original<typeof import('./signals/signal-sessions.js')>();
+  return {
+    ...real,
+    startWaitingSignalSessions: async (
+      ...args: Parameters<typeof real.startWaitingSignalSessions>
+    ) => {
+      sessionGate.reached();
+      await sessionGate.open;
+      return real.startWaitingSignalSessions(...args);
+    },
+  };
+});
 
 import { getDb, getStmts } from './db.js';
 import { assignKanbanCard } from './kanban-assign.js';
@@ -42,6 +60,8 @@ import {
   createSupportTicket,
   getSupportTicket,
   setSupportTicketWontDoReason,
+  SUPPORT_TICKET_STATUSES,
+  ticketsOfCard,
   updateSupportTicketStatus,
 } from './support-tickets-store.js';
 import { addSupportTicketComment } from './support-ticket-voting-store.js';
@@ -72,8 +92,17 @@ beforeEach(() => {
   chat.mockReset().mockResolvedValue(undefined);
   broadcast.mockReset();
   answer.mockReset();
+  sessionGate.reached = () => {};
+  sessionGate.open = Promise.resolve();
   _resetRateLimit();
 });
+/** Holds the next filing between storing its card and starting its session. */
+function pauseSessionStart() {
+  let resume = () => {};
+  sessionGate.open = new Promise<void>((resolve) => (resume = resolve));
+  const reached = new Promise<void>((resolve) => (sessionGate.reached = resolve));
+  return { reached, resume };
+}
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -104,6 +133,10 @@ async function setup(
     ...over,
   };
   const base = `/api/projects/${projectId}`;
+  await request
+    .post(`${base}/board/columns`)
+    .send({ name: 'Cancelled' })
+    .expect((r) => expect(r.status).toBeLessThan(300));
   const ticket = (subject = 'Export broken', body = 'The file I get is empty.') =>
     createSupportTicket({ projectId, type: 'bug', subject, body }).id;
   const investigate = (id: string, verdict: object | string = DEFECT) => {
@@ -386,10 +419,51 @@ describe('sessions', () => {
     expect(await investigate(id)).toMatchObject({
       status: 'wont_do',
       wont_do_reason: 'Works as designed',
-      converted_card_id: null,
+      converted_card_id: cards()[0]!.id,
     });
     expect(cards()).toHaveLength(1);
     expect(cards()[0]!.session_id).toBeTruthy();
+  });
+
+  it('leave the ticket of the signal the primary one when a duplicate finishes first', async () => {
+    const { projectId, ticket, investigate, cards } = await setup(SESSIONS);
+    const start = pauseSessionStart();
+    const original = ticket();
+    const running = investigate(original);
+    await start.reached;
+
+    const card = cards()[0]!;
+    const duplicate = ticket('Again', 'Me too');
+    await investigate(duplicate, { ...DEFECT, duplicate_of: 'T1' });
+    // A second run of the same ticket has nothing left to do.
+    await investigate(original);
+    start.resume();
+    await running;
+
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toMatchObject({ support_ticket_id: original, customer_report_id: original });
+    expect(getSupportTicket(duplicate)).toMatchObject({
+      status: 'converted',
+      converted_card_id: card.id,
+    });
+    expect(ticketsOfCard(projectId, card.id).map((t) => t.id)).toEqual([original, duplicate]);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it('are waited for by a ticket that is already on the card', async () => {
+    const { ticket, investigate, cards, convert } = await setup(SESSIONS);
+    const start = pauseSessionStart();
+    const id = ticket();
+    const running = investigate(id);
+    await start.reached;
+    expect(getSupportTicket(id)).toMatchObject({
+      status: 'converted',
+      converted_card_id: cards()[0]!.id,
+    });
+    expect((await convert(id).expect(200)).body).toMatchObject({ existing: true });
+    start.resume();
+    await running;
+    expect(cards()).toHaveLength(1);
   });
 
   it('get nothing more when they start late, but do when a person starts them', async () => {
@@ -445,6 +519,92 @@ describe('a person', () => {
     const list = await request.get(`${base}/support-tickets?status=converted`).expect(200);
     expect(list.body[0].converted_card.signal_source).toBe('bug_report');
   });
+
+  it('converts a duplicate, which never becomes the ticket of the signal card', async () => {
+    const { ticket, investigate, cards, convert } = await setup();
+    const original = ticket();
+    await investigate(original);
+    const card = cards()[0]!;
+    // As when a person closed the original before its card was linked.
+    getStmts().linkKanbanCardSupportTicket.run(null, null, card.id);
+    const duplicate = ticket();
+    await investigate(duplicate, { ...DEFECT, duplicate_of: 'T1' });
+    expect(getSupportTicket(duplicate)!.converted_card_id).toBe(card.id);
+    updateSupportTicketStatus(duplicate, 'new');
+    expect((await convert(duplicate).expect(200)).body.card.id).toBe(card.id);
+    expect(cards()[0]).toMatchObject({ support_ticket_id: null, customer_report_id: null });
+  });
+
+  it.each([
+    ['a person made', 'Done', 'closed', 'done'],
+    ['a person made', 'Cancelled', 'new', 'cancelled'],
+    ['the Hub filed', 'Done', 'wont_do', 'done'],
+    ['the Hub filed', 'Done', 'new', 'done'],
+  ] as const)(
+    'converts again after the card %s is in %s and the ticket %s: a new card, linked both ways',
+    async (maker, column, status, state) => {
+      const { projectId, ticket, investigate, cards, comments, convert, move } = await setup();
+      const id = ticket();
+      if (maker === 'the Hub filed') await investigate(id);
+      else await convert(id).expect(201);
+      const earlier = cards()[0]!;
+      await move(earlier.id, column);
+      // Until the ticket is reopened or closed, it still stands for this card.
+      expect((await convert(id).expect(200)).body.card.id).toBe(earlier.id);
+      updateSupportTicketStatus(id, status);
+
+      const { body } = await convert(id).expect(201);
+      expect(body.existing).toBeUndefined();
+      expect(body.card.id).not.toBe(earlier.id);
+      expect(body.ticket).toMatchObject({ status: 'converted', converted_card_id: body.card.id });
+      expect(body.card.description).toContain(`(card \`${earlier.id}\`) was ${state}`);
+      expect(comments(earlier.id)).toHaveLength(1);
+      expect(comments(earlier.id)[0]).toContain(`(card \`${body.card.id}\`)`);
+      // A release of either card still reaches the reporter.
+      for (const cardId of [earlier.id, body.card.id]) {
+        expect(ticketsOfCard(projectId, cardId).map((t) => t.id)).toEqual([id]);
+      }
+
+      expect((await convert(id).expect(200)).body).toMatchObject({
+        existing: true,
+        card: { id: body.card.id },
+      });
+      expect(cards()).toHaveLength(2);
+      expect(comments(earlier.id)).toHaveLength(1);
+    },
+  );
+
+  it('takes the session replay along to the new card', async () => {
+    const { projectId, ticket, convert, move } = await setup();
+    const id = ticket();
+    const first = (await convert(id).expect(201)).body.card.id as string;
+    const replay = `replay-${id}`;
+    getDb()
+      .prepare(
+        `INSERT INTO session_replays (id, project_id, storage_kind, storage_key, support_ticket_id, card_id)
+         VALUES (?, ?, 'local', 'k', ?, ?)`,
+      )
+      .run(replay, projectId, id, first);
+    await move(first, 'Done');
+    updateSupportTicketStatus(id, 'new');
+    const second = (await convert(id).expect(201)).body.card.id as string;
+    expect(getStmts().getSessionReplayByCard.get(second)).toMatchObject({ id: replay });
+  });
+
+  it.each(SUPPORT_TICKET_STATUSES)(
+    'gets the open card of a ticket that is %s, and no new one',
+    async (status) => {
+      const { ticket, cards, comments, convert } = await setup();
+      const id = ticket();
+      const { card } = (await convert(id).expect(201)).body;
+      updateSupportTicketStatus(id, status);
+      const { body } = await convert(id).expect(200);
+      expect(body).toMatchObject({ existing: true, card: { id: card.id } });
+      expect(body.ticket).toMatchObject({ status: 'converted', converted_card_id: card.id });
+      expect(cards()).toHaveLength(1);
+      expect(comments(card.id)).toEqual([]);
+    },
+  );
 
   it('converts a ticket whose card was held back', async () => {
     const { ticket, investigate, cards, convert, signals } = await setup(CARDS_ONLY, {

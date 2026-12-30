@@ -86,15 +86,30 @@ const cardById = (stmts: Stmts, id: string | null | undefined): KanbanCardRow | 
   (id ? (stmts.getKanbanCard.get(id) as KanbanCardRow | undefined) : undefined) ?? null;
 
 /**
- * The card that stands for the ticket now. After a person reopened the ticket, a
- * card that is done or cancelled no longer does. A signal card whose link was not
- * written yet counts.
+ * The card that stands for the ticket now: an open one whatever the status of the
+ * ticket, and a done or cancelled one only while the ticket is `converted`. Once a
+ * person reopened or closed the ticket such a card cannot take new work, so a
+ * convert makes a new one that names it. A signal card whose link was not written
+ * yet counts.
  */
 export function cardOfTicket(stmts: Stmts, ticket: SupportTicketRow): KanbanCardRow | null {
   const linked = cardById(stmts, ticket.converted_card_id);
   if (linked && (ticket.status === 'converted' || isOpenCard(stmts, linked))) return linked;
   const signal = getSignalCard(signalRef(ticket.project_id, ticket.id));
   return signal?.cardState === 'open' ? cardById(stmts, signal.cardId) : null;
+}
+
+/** For a ticket without a card that stands for it: the done or cancelled one it had. */
+export function earlierCardOfTicket(
+  stmts: Stmts,
+  ticket: SupportTicketRow,
+): (KanbanCardRow & { state: 'done' | 'cancelled' }) | null {
+  const card =
+    cardById(stmts, ticket.converted_card_id) ??
+    cardById(stmts, getSignalCard(signalRef(ticket.project_id, ticket.id))?.cardId);
+  if (!card) return null;
+  const column = stmts.getKanbanColumn.get(card.column_id) as KanbanColumnRow | undefined;
+  return { ...card, state: isColumnDone(column?.name) ? 'done' : 'cancelled' };
 }
 
 /** Never rejects: the investigation is stored whatever happens to the card. */
@@ -164,23 +179,30 @@ async function file(
   findings: TicketFindings,
 ): Promise<void> {
   const ref = signalRef(ticket.project_id, sourceId);
+  const linkTo = (cardId: string | null | undefined): void => {
+    const card = cardById(deps.stmts, cardId);
+    const fresh = getSupportTicket(ticket.id);
+    // A person may have closed or converted the ticket while the session started.
+    if (card && fresh && isOpenTicket(fresh)) link(deps, fresh, card);
+  };
   // Whether an open card of the signal stands for this ticket too. After a
   // failure that is sure only for the ticket's own signal: its card may have been
   // filed before the session start failed.
   let onCard = sourceId === ticket.id;
   try {
-    const { outcome } = await fileSignalCard(deps, {
-      ...ref,
-      title: cardTitle(ticket, findings),
-      evidence: ticketEvidence(ticket, findings),
-    });
+    const { outcome } = await fileSignalCard(
+      deps,
+      {
+        ...ref,
+        title: cardTitle(ticket, findings),
+        evidence: ticketEvidence(ticket, findings),
+      },
+      linkTo,
+    );
     onCard = outcome !== 'held' && outcome !== 'off';
   } finally {
     const signal = onCard ? getSignalCard(ref) : null;
-    const card = signal?.cardState === 'open' ? cardById(deps.stmts, signal.cardId) : null;
-    const fresh = getSupportTicket(ticket.id);
-    // A person may have closed or converted the ticket while the session started.
-    if (card && fresh && isOpenTicket(fresh)) link(deps, fresh, card);
+    if (signal?.cardState === 'open') linkTo(signal.cardId);
   }
 }
 

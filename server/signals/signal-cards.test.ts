@@ -156,6 +156,36 @@ describe('fileSignalCard', () => {
     expect(broadcast).toHaveBeenCalledWith({ type: 'signals_updated', projectId });
   });
 
+  it('tells its caller of a new card before anyone else, and of no other', async () => {
+    const { projectId, move } = await setup(ON);
+    const seen: Array<string | null> = [];
+    const file = () =>
+      fileSignalCard(
+        deps,
+        {
+          projectId,
+          source: 'log_issue',
+          sourceId: 'a',
+          title: 'A',
+          evidence: { whatHappened: 'x' },
+        },
+        (cardId) => {
+          expect(card(cardId).session_id).toBeNull();
+          expect(broadcast).not.toHaveBeenCalled();
+          seen.push(cardId);
+        },
+      );
+    const first = await file();
+    expect(first.sessionId).toBeTruthy();
+    await file();
+    expect(seen).toEqual([first.cardId]);
+    await move(first.cardId!, 'Done');
+    broadcast.mockReset();
+    const again = await file();
+    expect(again.outcome).toBe('refiled');
+    expect(seen).toEqual([first.cardId, again.cardId]);
+  });
+
   it('files once for occurrences at the same moment', async () => {
     const { file, board } = await setup();
     const results = await Promise.all([file(), file(), file()]);

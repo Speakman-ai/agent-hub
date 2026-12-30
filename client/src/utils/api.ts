@@ -4851,7 +4851,9 @@ export const api = {
   // Promote a support ticket to a To Do kanban card. The source ticket is
   // RETAINED and flagged `converted` (it leaves the default open queue but is
   // not deleted). Returns { card, ticket, ticketId, converted: true }.
-  // A ticket that already has a card returns it with `existing: true`.
+  // A ticket that already has an open card returns it with `existing: true`.
+  // After that card is done or cancelled and the ticket was reopened or closed,
+  // a new card is made that names the earlier one.
   convertSupportTicketToCard: (projectId: any, id: any, opts: any = {}) => {
     const body: Record<string, any> = {};
     if (typeof opts.autoMerge === 'boolean') body.autoMerge = opts.autoMerge;

@@ -651,7 +651,7 @@ registerPath({
   tags: ['Support'],
   summary: 'Convert a support ticket into a To Do kanban card',
   description:
-    'Creates a To Do card from the ticket (title/description, severity→priority, support,<type> labels), then flags the source ticket `converted` and marks it read (it is retained, not deleted). Re-converting an already-converted ticket 409s rather than creating a duplicate card. An optional body carries an auto-merge preference and a note onto the new card.',
+    'Creates a To Do card from the ticket (title/description, severity→priority, support,<type> labels), then flags the source ticket `converted` and marks it read (it is retained, not deleted). A ticket that already has an open card gets that card back, whatever the status of the ticket, and so does a `converted` ticket whose card is done or cancelled. Once a ticket with a done or cancelled card was reopened or closed, converting it creates a new card that names the earlier one, comments on the earlier card, and links the ticket to the new card. An optional body carries an auto-merge preference and a note onto the new card.',
   request: {
     params: ticketParams,
     body: {
@@ -661,11 +661,13 @@ registerPath({
   },
   responses: {
     201: {
-      description: 'Ticket converted to a new card; the source ticket is retained as converted.',
+      description:
+        'Ticket converted to a new card; the source ticket is retained as converted. The description of the card names the earlier card, if the ticket had one.',
       content: jsonContent(ConvertSupportTicketResponse),
     },
     200: {
-      description: 'The ticket already had a card, which is returned with `existing: true`.',
+      description:
+        'The ticket already had an open card, or is `converted` and its card is done or cancelled. That card is returned with `existing: true`.',
       content: jsonContent(ConvertSupportTicketResponse),
     },
     404: errorResponse('Project or ticket not found.'),

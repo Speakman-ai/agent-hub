@@ -1,10 +1,11 @@
 /**
  * Support tickets the investigation has judged: one whose card the Hub filed, a
- * repeat of it linked to the same card, and a question that filed nothing.
+ * repeat of it linked to the same card, and a question that filed nothing. Then
+ * one a person converted, reopened once its card was done, and converted again.
  */
 import type { AssignCardDeps } from '../kanban-assign.js';
 import { investigateSupportTicket } from '../support-ticket-investigation.js';
-import { createSupportTicket } from '../support-tickets-store.js';
+import { createSupportTicket, updateSupportTicketStatus } from '../support-tickets-store.js';
 
 const TICKETS = [
   {
@@ -48,4 +49,21 @@ export async function seedFixtureInvestigatedTickets(
       signals: { ...deps, mayRun: () => true },
     });
   }
+}
+
+/** No page offers the second conversion, so it goes through the convert route. */
+export async function seedFixtureTicketConvertedAgain(
+  projectId: string,
+  convert: (ticketId: string) => Promise<{ cardId: string }>,
+  moveToDone: (cardId: string) => void,
+): Promise<void> {
+  const ticket = createSupportTicket({
+    projectId,
+    type: 'bug',
+    subject: 'The screen goes dark while I pay',
+    body: 'The screen turned black when I held my card to the reader. I had to start over.',
+  });
+  moveToDone((await convert(ticket.id)).cardId);
+  updateSupportTicketStatus(ticket.id, 'new');
+  await convert(ticket.id);
 }

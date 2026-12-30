@@ -165,6 +165,13 @@ export function listProjectReplays(opts: {
   return { replays, total, limit, offset, hasMore: offset + replays.length < total };
 }
 
+/** A ticket got a new card: its replay goes along, so a session on that card sees it. */
+export function moveTicketReplayToCard(ticketId: string, fromCardId: string, toCardId: string) {
+  getDb()
+    .prepare('UPDATE session_replays SET card_id = ? WHERE support_ticket_id = ? AND card_id = ?')
+    .run(toCardId, ticketId, fromCardId);
+}
+
 /**
  * Clear the support-ticket link on a replay, scoped to the owning project so a
  * caller can only unlink captures that belong to their project. Leaves

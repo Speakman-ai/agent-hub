@@ -38,7 +38,10 @@ import {
 } from '../../shared/utils/signals.js';
 import { seedFixtureInfraAlert } from './infra-alerts.js';
 import type { HubRequest } from './seed.js';
-import { seedFixtureInvestigatedTickets } from './support-tickets.js';
+import {
+  seedFixtureInvestigatedTickets,
+  seedFixtureTicketConvertedAgain,
+} from './support-tickets.js';
 
 export const SIGNALS_PROJECT_ID = 'night-kiosk';
 const MINUTE = 60_000;
@@ -385,6 +388,15 @@ export async function seedFixtureSignals(opts: {
     },
   };
   await seedFixtureInvestigatedTickets(projectId, opts.deps);
+  await seedFixtureTicketConvertedAgain(
+    projectId,
+    async (ticketId) => {
+      const url = `/api/projects/${projectId}/support-tickets/${ticketId}/convert`;
+      const { card } = (await call('POST', url, {})) as { card: { id: string } };
+      return { cardId: card.id };
+    },
+    (cardId) => move(cardId, 'Done'),
+  );
   await seedFixtureInfraAlert(projectId, { ...opts.deps, handleChat: async () => {} });
   project.signals = settings;
   for (const { source, id, reason, detail } of HELD_SESSIONS) {

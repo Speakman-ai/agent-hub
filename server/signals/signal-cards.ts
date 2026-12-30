@@ -118,9 +118,15 @@ function comment(stmts: Stmts, cardId: string, content: string): void {
   stmts.createKanbanCardComment.run(randomUUID(), cardId, AUTHOR, content);
 }
 
+/**
+ * `onFiled` gets the id of a new card as soon as it is stored, before anyone is
+ * told of it and before its session starts. That start can take a while, and
+ * other occurrences find the card meanwhile.
+ */
 export async function fileSignalCard(
   deps: SignalCardDeps,
   input: FileSignalCardInput,
+  onFiled?: (cardId: string) => void,
 ): Promise<FileSignalCardResult> {
   const { projectId, source, sourceId } = input;
   if (!mayFile(deps)) return OFF;
@@ -147,6 +153,8 @@ export async function fileSignalCard(
     .immediate();
 
   const filed = outcome === 'filed' || outcome === 'refiled';
+  const filedCardId = filed ? currentSignal(projectId, source, sourceId)?.card_id : null;
+  if (filedCardId) onFiled?.(filedCardId);
   if (outcome !== 'held') deps.broadcast({ type: 'kanban_update', projectId });
   if (filed) announceCard(deps, currentSignal(projectId, source, sourceId));
   deps.broadcast({ type: SIGNALS_UPDATED_EVENT, projectId });

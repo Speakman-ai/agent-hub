@@ -14,6 +14,7 @@ import type {
   SupportTicketSeverity,
 } from './types.js';
 import { linkReplay } from './replays/replay-store.js';
+import { nameCard, type EarlierCard } from './signals/signal-card-body.js';
 import { parseSourceMeta } from './source-provenance.js';
 import { attachmentMarkdownLines } from './support-ticket-attachments.js';
 import {
@@ -57,6 +58,7 @@ export interface CardFieldsFromTicket {
  * - **description**: the full ticket body plus a footer linking back to the
  *   source support ticket (id + type/severity) so the card is traceable, then
  *   the screenshot and any attachments as server-relative links.
+ *   An earlier card of the ticket is named too.
  * - **priority**: mapped from severity (see {@link SEVERITY_TO_PRIORITY}).
  * - **labels**: a comma-joined `support,<type>` tag pair so converted cards are
  *   filterable on the board.
@@ -64,6 +66,7 @@ export interface CardFieldsFromTicket {
 export function buildCardFieldsFromTicket(
   ticket: SupportTicketRow,
   attachments: SupportTicketAttachmentRow[] = [],
+  earlier: EarlierCard | null = null,
 ): CardFieldsFromTicket {
   const subject = (ticket.subject ?? '').trim();
   const body = (ticket.body ?? '').trim();
@@ -74,7 +77,12 @@ export function buildCardFieldsFromTicket(
       .find((l) => l.length > 0) ?? '';
   const title = subject || firstLine || `Support ticket ${ticket.id.slice(0, 8)}`;
 
-  const footer = `Converted from support ticket \`${ticket.id}\` (${ticket.type}, ${ticket.severity}).`;
+  const footer = [
+    `Converted from support ticket \`${ticket.id}\` (${ticket.type}, ${ticket.severity}).`,
+    ...(earlier
+      ? [`The ticket was converted again after ${nameCard(earlier)} was ${earlier.state}.`]
+      : []),
+  ].join('\n\n');
   // Preserve a reporter-attached screenshot on the card as a markdown image so
   // it survives the conversion. The ref is stored server-relative (/uploads/…)
   // on purpose: the card markdown renderer runs every image/link `src` through
@@ -109,22 +117,30 @@ export function markTicketConverted(
   if (ticket.wont_do_reason) setSupportTicketWontDoReason(ticket.id, null);
 }
 
+/** For the earlier card of a ticket that was converted again. */
+export const convertedAgainComment = (ticketId: string, card: Omit<EarlierCard, 'state'>): string =>
+  `Support ticket \`${ticketId}\` was converted again. New card: ${nameCard(card)}.`;
+
 /**
  * Link both sides. A card names one ticket, so one that already names another
- * keeps it, and only the ticket points at the card.
+ * keeps it, and only the ticket points at the card. A card the Hub filed from a
+ * ticket can name only that one: a session a person starts on the card gets the
+ * comments and files of the ticket it names.
  */
 export function linkTicketToCard(
   stmts: Pick<Stmts, 'claimKanbanCardForSupportTicket'>,
   ticket: Pick<SupportTicketRow, 'id' | 'wont_do_reason'>,
-  card: Pick<KanbanCardRow, 'id' | 'board_id'>,
+  card: Pick<KanbanCardRow, 'id' | 'board_id' | 'source_type' | 'source_id' | 'source_meta'>,
 ): void {
-  stmts.claimKanbanCardForSupportTicket.run(
-    ticket.id,
-    ticket.id,
-    card.id,
-    card.board_id,
-    ticket.id,
-  );
+  if (!hasUnreviewedReport(card) || card.source_id === ticket.id) {
+    stmts.claimKanbanCardForSupportTicket.run(
+      ticket.id,
+      ticket.id,
+      card.id,
+      card.board_id,
+      ticket.id,
+    );
+  }
   markTicketConverted(ticket, card.id);
 }
 

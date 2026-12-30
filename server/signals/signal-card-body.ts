@@ -182,7 +182,8 @@ export interface EarlierCard {
   state: string;
 }
 
-const nameCard = (card: { id: string; title: string; shortId: number | null }): string =>
+/** Safe to put in a card or comment: titles can hold text of a stranger. */
+export const nameCard = (card: { id: string; title: string; shortId: number | null }): string =>
   `${card.shortId === null ? '' : `#${card.shortId} `}${code(card.title)} (card \`${card.id}\`)`;
 
 export function signalCardBody(args: {

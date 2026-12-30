@@ -970,6 +970,27 @@ describe('support-tickets routes', () => {
     expect(detail.body.screenshot_ref).toBe(ref);
   });
 
+  it('keeps a file that an earlier card of the ticket still shows', async () => {
+    const projectId = await newProjectId();
+    const created = await request
+      .post(`/api/projects/${projectId}/support-tickets`)
+      .send({ body: 'converted twice', severity: 'high', screenshot: PNG_DATA_URL })
+      .expect(201);
+    const url = `/api/projects/${projectId}/support-tickets/${created.body.id}`;
+    const ref = created.body.screenshot_ref as string;
+    const first = await request.post(`${url}/convert`).expect(201);
+    const board = await request.get(`/api/projects/${projectId}/board`).expect(200);
+    const done = board.body.columns.find((col: { name: string }) => col.name === 'Done');
+    getStmts().moveKanbanCard.run(done.id, 0, first.body.card.id);
+    await request.patch(url).send({ status: 'new' }).expect(200);
+    const second = await request.post(`${url}/convert`).expect(201);
+    expect(second.body.card.id).not.toBe(first.body.card.id);
+    getStmts().deleteKanbanCard.run(second.body.card.id);
+
+    await request.delete(url).expect((r) => expect(r.status).toBeLessThan(300));
+    await request.get(ref).expect(200);
+  });
+
   it('DELETE removes the screenshot file of an unconverted ticket', async () => {
     const projectId = await newProjectId();
     const created = await request
