@@ -5,6 +5,7 @@
 import { registerWaitingWork } from '../always-ask.js';
 import type { ApprovalRequest } from '../approvals-store.js';
 import { getMembershipRole } from '../memberships-store.js';
+import { heldForNewOwner } from '../project-autonomy-owner.js';
 import {
   approveDeployment,
   cancelDeployment,
@@ -31,12 +32,17 @@ export function initDeployPersonApproval(deps: DeployOrchestratorDeps): () => vo
   const tell = async (approval: ApprovalRequest) => {
     const deploymentId = approval.waiting!.ref;
     // Cancelled, already approved on the Deployments page, or deleted.
-    if (getDeployment(deploymentId)?.status !== 'awaiting_approval') return true;
+    const deployment = getDeployment(deploymentId);
+    if (deployment?.status !== 'awaiting_approval') return true;
     const stop = (reason: string) => {
       cancelDeployment({ deploymentId, reason }, deps);
       return true;
     };
     if (approval.status !== 'allowed') return stop(refusedReason(approval));
+    // Its steps use the sign-ins of this person.
+    if (heldForNewOwner(deps.findProject?.(deployment.project_id), deployment.triggered_by)) {
+      return false;
+    }
     try {
       await approveDeployment(
         {

@@ -38,6 +38,23 @@ export function autonomyOwnerProblem(
   return canView ? null : AUTONOMY_OWNER_NO_ACCESS;
 }
 
+/**
+ * Work that would run as `userId` has to wait, because that is the person
+ * automatic work runs as and they are unavailable. A takeover moves it to the
+ * new owner. This is no failure: telling the work about its answer
+ * (`always-ask.ts`) returns false meanwhile, also when a person gave the answer.
+ */
+export function heldForNewOwner(
+  project: Project | null | undefined,
+  userId: string | null,
+): boolean {
+  return (
+    !!project?.autonomy?.enabled &&
+    userId === automaticWorkOwner(project) &&
+    autonomyOwnerProblem(project, userId) !== null
+  );
+}
+
 const TAKE_OVER = 'an Admin or Owner can take over in the Autonomy settings of the project';
 
 const EXPLANATIONS: Record<string, string> = {

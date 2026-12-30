@@ -23,6 +23,9 @@
  *   - two whose owner is gone, one removed and one who can no longer open it, each
  *     with an epic the Owner started and nothing offered. In the second an agent
  *     asked to send something, which waits for the person who lost access;
+ *   - two more whose owner lost access, each with an answer that is held until
+ *     someone takes over: a request to send nobody answered for a day, and a
+ *     production deploy that person allowed;
  *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
  *     answered for a day, an agent that asks to send, and one that asks from a
  *     session on a computer that is not connected (`always-ask.ts`);
@@ -350,6 +353,26 @@ const PROJECTS: Array<{
     epics: OWNER_GONE_EPICS,
     asksToSend: 'hub',
     // Has an account, but is not a member of this project.
+    goneOwnerId: BULK_COLLEAGUES[1]!.id,
+  },
+  {
+    id: 'self-running-owner-gone-expired',
+    name: 'Self-running (owner gone, request expired)',
+    color: '#DC2626',
+    icon: '⏰',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    asksToSend: 'expired',
+    goneOwnerId: BULK_COLLEAGUES[1]!.id,
+  },
+  {
+    id: 'self-running-owner-gone-deploy',
+    name: 'Self-running (owner gone, deploy allowed)',
+    color: '#D97706',
+    icon: '🚧',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    deploy: 'merge-held',
     goneOwnerId: BULK_COLLEAGUES[1]!.id,
   },
   {

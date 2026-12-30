@@ -27,6 +27,8 @@ import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import { lastMessageFromPerson } from './message-person.js';
 import { getActiveOrgId } from './orgs.js';
 import { automaticWorkRefusal } from './project-autonomy.js';
+import { heldForNewOwner } from './project-autonomy-owner.js';
+import { getSessionOwner } from './session-ownership.js';
 import type { ChatMessage, Project, SessionRow } from './types.js';
 
 /** `waiting.type` of a session whose agent asked and ended its turn. */
@@ -136,6 +138,7 @@ export async function wakeAskingSession(
   ) {
     return false;
   }
+  if (heldForNewOwner(project, getSessionOwner(sessionId))) return false;
   if (
     deps.isSessionBusy(sessionId) ||
     deps.isSessionFinalizing(sessionId) ||

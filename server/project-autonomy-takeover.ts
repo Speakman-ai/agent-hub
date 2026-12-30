@@ -3,13 +3,14 @@
  * runs as and reports to. Nobody can do it for someone else.
  *
  * What already waits for the previous person moves along: approvals asked of
- * them, and the deploys those are about. Work that is running keeps the
+ * them, and the sessions and deploys that wait for an answer or have one they
+ * did not hear yet. An answer already given, or a day that passed, stands. Work that is running keeps the
  * identity it started with; an epic's manager changes hands at its next wake.
  */
 import { announceApproval } from './always-ask.js';
 import { WAITING_SESSION } from './always-ask-agent.js';
 import type { ApprovalRequest } from './approvals-store.js';
-import { movePendingApprovals } from './approvals-store.js';
+import { moveWaitingApprovals } from './approvals-store.js';
 import { AUTONOMY_OWNER_CHANGED_EVENT } from './autonomy-owner-event.js';
 import { getStmts } from './db.js';
 import { DEPLOYMENT_WAITING_TYPE } from './deploy/deploy-orchestrator.js';
@@ -37,7 +38,7 @@ export function takeOverAutomaticWork(
   const previousGone = autonomyOwnerProblem(project, previous) !== null;
   // Both or neither: a request left with someone who is gone could never be answered.
   const moved = getOrgsDb().transaction(() => {
-    const approvals = movePendingApprovals({
+    const approvals = moveWaitingApprovals({
       orgId: getActiveOrgId(),
       projectId: project.id,
       fromUserId: previous,
@@ -77,7 +78,7 @@ export function takeOverAutomaticWork(
         moveAskingSession(approval, previous, userId, deps.broadcast),
       );
     }
-    announceMoved(project, approval);
+    if (approval.status === 'pending') announceMoved(project, approval);
   }
   if (previous && !previousGone) tellPrevious(project, previous, userId, deps.broadcast);
 }

@@ -339,11 +339,13 @@ export function findPendingWaiting(key: {
 }
 
 /**
- * Hand a project's open requests from one person to another, and return them:
- * those stored work waits for, and those in `alsoIds`. `keep` names ones that
- * stay. Call it in a transaction.
+ * Hand a project's open requests from one person to another: those stored work
+ * waits for, and those in `alsoIds`. `keep` names ones that stay. Returns them
+ * with the settled requests whose work has not heard the answer, whoever was
+ * asked: that work still has to run as someone, but its answer is final, so
+ * those rows do not change. Call it in a transaction.
  */
-export function movePendingApprovals(input: {
+export function moveWaitingApprovals(input: {
   orgId: string;
   projectId: string;
   fromUserId: string | null;
@@ -355,9 +357,12 @@ export function movePendingApprovals(input: {
   const rows = db
     .prepare(
       `SELECT * FROM approval_requests
-        WHERE status = 'pending' AND project_id = @projectId AND user_id IS @fromUserId
-          AND ((waiting_type IS NOT NULL AND org_id = @orgId)
-            OR id IN (SELECT value FROM json_each(@alsoIds)))`,
+        WHERE project_id = @projectId
+          AND ((status = 'pending' AND user_id IS @fromUserId
+              AND ((waiting_type IS NOT NULL AND org_id = @orgId)
+                OR id IN (SELECT value FROM json_each(@alsoIds))))
+            OR (status != 'pending' AND waiting_type IS NOT NULL AND org_id = @orgId
+              AND told_at IS NULL AND undelivered IS NULL))`,
     )
     .all({
       orgId: input.orgId,
@@ -370,6 +375,7 @@ export function movePendingApprovals(input: {
     .map(toRequest)
     .filter((approval) => !input.keep(approval))
     .map((approval) => {
+      if (approval.status !== 'pending') return approval;
       update.run(input.toUserId, approval.id);
       return { ...approval, userId: input.toUserId };
     });

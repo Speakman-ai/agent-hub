@@ -4,9 +4,15 @@
  */
 import type supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initAlwaysAsk, requirePersonFor, sweepWaitingApprovals } from '../always-ask.js';
+import {
+  initAlwaysAsk,
+  MAX_TELL_TRIES,
+  requirePersonFor,
+  sweepWaitingApprovals,
+} from '../always-ask.js';
+import { initAlwaysAskAgent } from '../always-ask-agent.js';
 import { requestEpicStartApproval } from '../agent-epic-start.js';
-import { __resetApprovalWaitersForTests } from '../approval-requests.js';
+import { __resetApprovalWaitersForTests, answerApprovalRequest } from '../approval-requests.js';
 import {
   getApprovalRequest,
   insertApprovalRequest,
@@ -16,6 +22,7 @@ import { createApiKey } from '../api-keys-store.js';
 import { runAutonomousLoop } from '../autonomous.js';
 import config from '../config.js';
 import { getStmts } from '../db.js';
+import { initDeployPersonApproval } from '../deploy/deploy-person-approval.js';
 import { createDeployment, getDeployment } from '../deploy/deployment-store.js';
 import { setPendingEpicStartApproval } from '../epic-plan-approval.js';
 import { getEpicManager } from '../epic-manager.js';
@@ -23,10 +30,11 @@ import { dispatchBackgroundCustomAgent } from '../heartbeat.js';
 import { createMembership, deleteMembership } from '../memberships-store.js';
 import { markMessageFromPerson } from '../message-person.js';
 import * as notificationsStore from '../notifications-store.js';
-import { getActiveOrgId } from '../orgs.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
 import * as projectModel from '../project-model.js';
 import { addProjectMember, removeProjectMember } from '../project-members-store.js';
+import { getSessionOwner, setSessionOwner } from '../session-ownership.js';
 import type { KanbanEpicRow, MessageRow, Project, SessionRow } from '../types.js';
 import { createUser, getUserById } from '../users-store.js';
 import { createAgent, createCard, createProject, getRequest } from './helpers.js';
@@ -276,7 +284,6 @@ describe('what waits for the previous owner', () => {
       ...[sessionId, agent.id, 'Launch', 'claude-code', 'auto', 1, 0, 1],
     );
     const owner = () => (getStmts().getSession.get(sessionId) as SessionRow).owner_user_id;
-    const { setSessionOwner } = await import('../session-ownership.js');
     setSessionOwner(sessionId, left.id);
     const id = ask(p, { type: 'session', ref: sessionId }, sessionId);
     if (gone) deleteMembership(left.id, getActiveOrgId());
@@ -388,6 +395,180 @@ describe('what waits for the previous owner', () => {
       expect(start).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe('an answer the waiting work has not heard', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const woken: Array<{ runsAs: string | null; content: string }> = [];
+  let busy = false;
+  let stop: Array<() => void> = [];
+  beforeEach(() => {
+    // Requests of the tests above would be denied and told by the sweeps here.
+    getOrgsDb().prepare('DELETE FROM approval_requests').run();
+    woken.length = 0;
+    busy = false;
+    stop = [
+      initAlwaysAskAgent({
+        findProject,
+        getSession: (id) => getStmts().getSession.get(id) as SessionRow | undefined,
+        isSessionBusy: () => busy,
+        isSessionFinalizing: () => false,
+        isAwaitingUser: () => false,
+        dispatchChat: (msg) => {
+          const runsAs = getSessionOwner(msg.sessionId!);
+          // A deleted account has no sign-ins to start a CLI with.
+          if (!runsAs || !getUserById(runsAs)) throw new Error('no credentials');
+          woken.push({ runsAs, content: msg.content });
+          msg._onUserMessagePersisted(true);
+        },
+        postNote: () => {},
+      }),
+      initDeployPersonApproval({ broadcast: () => {}, findProject } as never),
+    ];
+  });
+  afterEach(() => stop.forEach((s) => s()));
+
+  async function session(p: Project, ownerUserId: string) {
+    const agent = await createAgent({ projectId: p.id, role: 'dev' });
+    const id = `unheard-${++seq}`;
+    getStmts().createSession.run(...[id, agent.id, 'Launch', 'claude-code', 'auto', 1, 0, 1]);
+    setSessionOwner(id, ownerUserId);
+    return id;
+  }
+  const ask = (p: Project, waiting: { type: string; ref: string }, target = 'example.com') => {
+    const asked = requirePersonFor(p, 'purchase', {
+      ...{ target, evidence: 'Costs $12.', askedBy: 'a test', waiting },
+      session: waiting.type === 'session' ? { id: waiting.ref, name: 'Launch' } : null,
+    });
+    return (asked as { approvalId: string }).approvalId;
+  };
+  const sweeps = async (n: number) => {
+    for (let i = 0; i < n; i++) await sweepWaitingApprovals();
+  };
+  const told = (p: Project, userId: string) =>
+    listNotifications(userId).items.filter(
+      (n) => n.projectId === p.id && n.sourceKey.startsWith('approval_undelivered'),
+    );
+
+  it('expired during a long outage: wakes the session once as the new owner and stays denied', async () => {
+    const p = await project(GONE);
+    const s = await session(p, GONE);
+    const id = ask(p, { type: 'session', ref: s });
+    const second = ask(p, { type: 'session', ref: s }, 'example.org');
+    const open = ask(p, { type: 'test_work', ref: 'open' });
+    getOrgsDb()
+      .prepare('UPDATE approval_requests SET expires_at = ? WHERE id = ?')
+      .run(Date.now() + 2 * DAY, open);
+    await sweepWaitingApprovals(Date.now() + DAY + 1000);
+    await sweeps(2 * MAX_TELL_TRIES);
+    const denied = getApprovalRequest(id)!;
+    expect(denied).toMatchObject({ status: 'denied', resolution: 'timeout' });
+    expect(woken).toEqual([]);
+
+    await takeOver(p.id, person(admin.key)).expect(200);
+    expect(getApprovalRequest(id)).toEqual(denied);
+    const pending = listApprovalRequestsForUser(admin.id, { status: 'pending' });
+    expect(pending.filter((a) => a.projectId === p.id).map((a) => a.id)).toEqual([open]);
+    expect(
+      listNotifications(admin.id).items.filter((n) => n.sourceKey === `approval_requested:${id}`),
+    ).toEqual([]);
+
+    await takeOver(p.id, person(admin.key)).expect(200);
+    await sweeps(3);
+    expect(woken).toHaveLength(2);
+    for (const target of ['example.com', 'example.org']) {
+      expect(woken.filter((w) => w.content.includes(target))).toEqual([
+        { runsAs: admin.id, content: expect.stringContaining('within 24 hours') },
+      ]);
+    }
+    expect(getApprovalRequest(second)!.status).toBe('denied');
+    const notes = (getStmts().getMessages.all(s) as MessageRow[]).filter((m) =>
+      m.content.includes('took over'),
+    );
+    expect(notes).toHaveLength(1);
+    expect(told(p, admin.id)).toEqual([]);
+  });
+
+  it.each(['allow_once', 'deny'] as const)(
+    'given by the previous owner (%s): waits for the takeover without failing, and is kept',
+    async (decision) => {
+      const left = user('User');
+      const p = await project(left.id);
+      const s = await session(p, left.id);
+      const id = ask(p, { type: 'session', ref: s });
+      busy = true;
+      answerApprovalRequest(id, decision, left.id);
+      await sweeps(1);
+      deleteMembership(left.id, getActiveOrgId());
+      busy = false;
+      await sweeps(2 * MAX_TELL_TRIES);
+      expect(woken).toEqual([]);
+
+      await takeOver(p.id, person(admin.key)).expect(200);
+      await sweeps(2);
+      expect(woken).toEqual([
+        {
+          runsAs: admin.id,
+          content: expect.stringContaining(
+            decision === 'deny' ? 'A person denied' : 'A person allowed',
+          ),
+        },
+      ]);
+      expect(getApprovalRequest(id)).toMatchObject({ resolution: decision, resolvedBy: left.id });
+      expect(told(p, admin.id)).toEqual([]);
+    },
+  );
+
+  it('moves on again when the new owner leaves before the session could be woken', async () => {
+    const p = await project(GONE);
+    const s = await session(p, GONE);
+    ask(p, { type: 'session', ref: s });
+    await sweepWaitingApprovals(Date.now() + DAY + 1000);
+    const between = user('Admin');
+    await takeOver(p.id, person(between.key)).expect(200);
+    busy = true;
+    await sweeps(1);
+    deleteMembership(between.id, getActiveOrgId());
+    busy = false;
+    await sweeps(1);
+    expect(woken).toEqual([]);
+    await takeOver(p.id, person(admin.key)).expect(200);
+    await sweeps(2);
+    expect(woken.map((w) => w.runsAs)).toEqual([admin.id]);
+  });
+
+  it("wakes another person's session as them, without waiting for a takeover", async () => {
+    const p = await project(member.id);
+    const s = await session(p, admin.id);
+    const id = ask(p, { type: 'session', ref: s });
+    busy = true;
+    answerApprovalRequest(id, 'allow_once', member.id);
+    p.autonomy!.ownerUserId = GONE;
+    busy = false;
+    await vi.waitFor(async () => {
+      await sweeps(1);
+      expect(woken.map((w) => w.runsAs)).toEqual([admin.id]);
+    });
+  });
+
+  it('allowed, on a deploy that did not start: it waits and then runs as the new owner', async () => {
+    const left = user('User');
+    const p = await project(left.id);
+    const deployment = createDeployment({
+      ...{ projectId: p.id, environment: 'production', ref: 'a'.repeat(40) },
+      ...{ status: 'awaiting_approval', trigger: 'push', triggeredBy: left.id },
+    } as never).id;
+    const id = ask(p, { type: 'deployment', ref: deployment });
+    deleteMembership(left.id, getActiveOrgId());
+    answerApprovalRequest(id, 'allow_once', left.id);
+    await sweeps(2 * MAX_TELL_TRIES);
+    expect(getDeployment(deployment)).toMatchObject({ status: 'awaiting_approval' });
+    stop.pop()!();
+
+    await takeOver(p.id, person(admin.key)).expect(200);
+    expect(getDeployment(deployment)!.triggered_by).toBe(admin.id);
+    expect(getApprovalRequest(id)).toMatchObject({ status: 'allowed', resolvedBy: left.id });
+  });
 });
 
 describe('work held because of the owner', () => {
