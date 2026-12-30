@@ -6,13 +6,15 @@
 import { describeFeature, type FeatureEntry } from '../feature-map.js';
 import { buildQaEnvironmentsBlock, type QaEnvironmentView } from '../qa-environments.js';
 import { clipQaText, qaCardRef, type QaSessionContext } from '../qa-session-context.js';
-import type { Project } from '../types.js';
+import type { Project, QaCaseRow } from '../types.js';
 import { QA_CASES_TAG } from './qa-plan-block.js';
 import type { QaChange, QaChangedFile } from './qa-plan-change.js';
 
 const CARD_CHARS = 10_000;
 const FILE_LIST_CHARS = 8_000;
 const FEATURES_CHARS = 10_000;
+const EXISTING_CASES_CHARS = 16_000;
+const EXISTING_FIELD_CHARS = 1_000;
 
 /** A fence longer than any run of backticks in `body`, so `body` cannot close it. */
 export function dataBlock(body: string, info = 'text'): string {
@@ -60,6 +62,44 @@ function featureList(features: readonly FeatureEntry[]): string[] {
   ];
 }
 
+type ExistingCase = Pick<QaCaseRow, 'title' | 'steps' | 'expected' | 'covers'>;
+
+function existingCaseList(cases: readonly ExistingCase[]): string[] {
+  if (cases.length === 0) return [];
+  const { kept, left } = fit(
+    cases.map((c, i) =>
+      [
+        `${i + 1}. ${c.title}`,
+        ...(c.covers ? [`Covers: ${c.covers}`] : []),
+        `Steps: ${clipQaText(c.steps, EXISTING_FIELD_CHARS)}`,
+        `Expected: ${clipQaText(c.expected, EXISTING_FIELD_CHARS)}`,
+      ].join('\n'),
+    ),
+    EXISTING_CASES_CHARS,
+  );
+  return [
+    '',
+    '### Cases that are already planned',
+    '',
+    'These were approved before the change was built, or added since. All of them run, whatever you answer.',
+    '',
+    dataBlock(kept.join('\n\n')),
+    ...(left > 0
+      ? [
+          '',
+          'By title only:',
+          '',
+          dataBlock(
+            cases
+              .slice(-left)
+              .map((c) => c.title)
+              .join('\n'),
+          ),
+        ]
+      : []),
+  ];
+}
+
 const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export function buildFinalizeQaDraftSeed(args: {
@@ -71,8 +111,10 @@ export function buildFinalizeQaDraftSeed(args: {
   sourcePath: string;
   /** The test accounts, which a case names by label. */
   environments: readonly QaEnvironmentView[];
+  /** Cases that run anyway. Only what they leave out is asked for. */
+  existing?: readonly ExistingCase[];
 }): string {
-  const { context, change, maxCases } = args;
+  const { context, change, maxCases, existing = [] } = args;
   const { card } = context;
   const envBlock = buildQaEnvironmentsBlock(args.environments);
   const lines = [
@@ -120,13 +162,16 @@ export function buildFinalizeQaDraftSeed(args: {
   lines.push(
     `To read more, use git in the change's worktree, for example \`git -C ${shellQuote(args.sourcePath)} show ${change.headSha}:<path>\`. Your own folder is another checkout and may not contain the change. If that fails, work from what is shown here.`,
     ...featureList(change.features),
+    ...existingCaseList(existing),
   );
   if (envBlock) lines.push('', envBlock);
   lines.push(
     '',
     '### What to do',
     '',
-    `1. Write at most **${maxCases}** case(s), most important first; any beyond that are dropped. Prefer cases that prove the acceptance criteria over general smoke tests.`,
+    existing.length > 0
+      ? `1. Write cases only for what the diff changes and no planned case covers, at most **${maxCases}**, most important first; any beyond that are dropped. Do not repeat, split or reword a planned case. When the planned cases cover everything a browser can observe, answer \`nothingToTest\` and say so.`
+      : `1. Write at most **${maxCases}** case(s), most important first; any beyond that are dropped. Prefer cases that prove the acceptance criteria over general smoke tests.`,
     '2. Each case checks one behavior a browser can observe: numbered steps starting from a route such as `/settings` (never a full URL), and an expected result visible on screen.',
     '3. The environment starts with only its seed data and is destroyed afterwards. Cases may create, change and delete data, and should create what they need. Do not skip a behavior because it needs data a user cannot create, such as history or the result of a background job: name that data in the first step. If the seed lacks it, the agent that wrote the change is asked to add it.',
     '4. When a step signs in, name the test account by its label from Environments. Never write a password or its placeholder into a case.',

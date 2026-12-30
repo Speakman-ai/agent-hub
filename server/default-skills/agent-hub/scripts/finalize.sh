@@ -217,6 +217,8 @@ for c in cases:
     title = " ".join((c.get("title") or "").split())
     result = c.get("result")
     print(f'\n=== Case {c["number"]}: {title}: {(result or "not tested").replace("_", " ")}')
+    if c.get("origin") == "approved":
+        print("Approved before the build.")
     if result not in ("passed", "withdrawn"):
         quoted("Steps", c.get("steps"))
         quoted("Expected", c.get("expected"))

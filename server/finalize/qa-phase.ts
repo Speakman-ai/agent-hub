@@ -31,6 +31,7 @@
  * with a dispute (`recordDisputes`), which stays with its case until QA decides.
  */
 import { closeBrowserSession } from '../browser.js';
+import { approvedAcceptanceCases } from '../card-acceptance-cases.js';
 import { currentDbHandle, withDbHandle } from '../db.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
@@ -815,7 +816,17 @@ export function beginFinalizeQa(
         )
         .get(run.sessionId, run.runId) as { qa_outcome: string } | undefined;
       const pass = parseFinalizeQaOutcome(row?.qa_outcome);
-      return pass?.status === 'passed' ? pass : null;
+      if (pass?.status !== 'passed') return null;
+      // Cases approved after its plan was made have not been run.
+      const plan = pass.planId ? org.stmts.getQaPlan.get(pass.planId) : undefined;
+      const plannedAt = plan
+        ? Date.parse(`${plan.created_at.replace(' ', 'T')}Z`)
+        : pass.recordedAt;
+      const approved = withDbHandle(org, () =>
+        approvedAcceptanceCases(run.sessionId, ctx.project.id),
+      );
+      const approvedAt = Date.parse(approved?.decision?.at ?? '');
+      return approvedAt > plannedAt ? null : pass;
     }
 
     function bootEnvironment(

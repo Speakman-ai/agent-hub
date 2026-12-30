@@ -301,6 +301,14 @@ function CaseRow({
         <QaToneIcon tone={qaCase.tone} />
         <View style={styles.grow}>
           <Text style={styles.caseTitle}>{`${qaCase.number}. ${qaCase.title}`}</Text>
+          {qaCase.origin ? (
+            <Text
+              style={[styles.origin, qaCase.origin.kind === 'approved' && styles.originApproved]}
+              testID="finalize-qa-case-origin"
+            >
+              {qaCase.origin.label}
+            </Text>
+          ) : null}
           <Text style={[styles.label, { color: QA_TONE_COLOR[qaCase.tone] }]}>{qaCase.label}</Text>
         </View>
         <AppIcon
@@ -477,6 +485,8 @@ const styles = StyleSheet.create({
   },
   caseTitle: { fontSize: 12, lineHeight: 17, color: colors.gray200 },
   label: { fontSize: 12, lineHeight: 17 },
+  origin: { fontSize: 11, lineHeight: 16, color: colors.gray400 },
+  originApproved: { color: colors.indigo300 },
   caseBody: { gap: 10, paddingHorizontal: 10, paddingBottom: 12 },
   dispute: {
     gap: 8,

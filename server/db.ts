@@ -81,6 +81,7 @@ import {
   QA_CARD_PLAN_SCHEMA,
   SESSION_CASE_GATES_BACKFILL,
   SESSION_CASE_GATES_SCHEMA,
+  QA_CASE_ADDED_COLUMNS,
   QA_PLAN_ADDED_COLUMNS,
   QA_PLAN_KINDS,
   QA_RESULT_ADDED_COLUMNS,
@@ -5020,6 +5021,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     'ALTER TABLE qa_cases ADD COLUMN feature_id TEXT',
     'ALTER TABLE qa_cases ADD COLUMN covers TEXT',
     "ALTER TABLE qa_cases ADD COLUMN screen_size TEXT NOT NULL DEFAULT 'desktop'",
+    ...QA_CASE_ADDED_COLUMNS.map((col) => `ALTER TABLE qa_cases ADD COLUMN ${col}`),
   ]) {
     try {
       db.exec(ddl);

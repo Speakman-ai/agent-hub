@@ -6,7 +6,21 @@ import path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentDbHandle, getDb, getStmts, initDb } from '../db.js';
 import { createQaEnvironment } from '../qa-environments.js';
-import { approveQaPlan } from '../qa-status.js';
+import {
+  acceptanceCaseTargetForSession,
+  approveAcceptanceCases,
+  editAcceptanceCases,
+  getAcceptanceCases,
+  markAcceptanceCasesNotNeeded,
+} from '../card-acceptance-cases.js';
+import {
+  approveQaPlan,
+  completeQaRunIfCovered,
+  markQaRunRunning,
+  recordQaResult,
+  startQaRun,
+  type QaPlanApprover,
+} from '../qa-status.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { __setSecretCryptoKeyFilePathForTests } from '../secret-crypto.js';
 import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
@@ -406,6 +420,222 @@ describe('a plan that was copied from one people approved', () => {
     expect(loadFinalizeQaProgress(currentDbHandle(), run)?.plan).toMatchObject({
       source: 'card_plan',
     });
+  });
+});
+
+describe('acceptance cases approved before the build', () => {
+  const PERSON: QaPlanApprover = { by: 'user', userId: 'owner' };
+  const seedOf = (call = 0) => handleChat.mock.calls[call]![1].content as string;
+  const titles = (out: Awaited<ReturnType<typeof prepareFinalizeQaPlan>>) => {
+    if (out.kind !== 'plan') throw new Error(JSON.stringify(out));
+    return out.cases.map((c) => `${c.origin}: ${c.title}`);
+  };
+  const target = (sessionId: string) => acceptanceCaseTargetForSession(sessionId, 'proj');
+  function approvedSession(n: number, approver = PERSON): string {
+    const { sessionId } = devSession();
+    const cases = Array.from({ length: n }, (_, i) => ({
+      ...{ title: `Agreed ${i + 1}`, steps: '1. Open /pay', expected: 'Paid' },
+      ...{ covers: `Criterion ${i + 1}`, featureId: 'pay', screenSize: 'tablet' as const },
+    }));
+    editAcceptanceCases({}, target(sessionId), { cases });
+    if (approver.by === 'auto') {
+      // The Hub only approves a fresh draft, which this list is.
+      expect(getAcceptanceCases(target(sessionId)).state).toBe('draft');
+    }
+    approveAcceptanceCases({}, target(sessionId), { approver });
+    return sessionId;
+  }
+  const progressOf = (runId: string) => {
+    getDb()
+      .prepare('UPDATE finalize_runs SET qa_outcome = ? WHERE id = ?')
+      .run(
+        JSON.stringify({
+          ...{ status: 'not_verified', reasonCode: 'in_progress', mode: 'required' },
+          ...{ headSha: HEAD, round: 1, recordedAt: 1 },
+        }),
+        runId,
+      );
+    const run = getStmts().getFinalizeRun.get(runId) as FinalizeRunRow;
+    return loadFinalizeQaProgress(currentDbHandle(), run)!;
+  };
+
+  it.each([
+    ['user', PERSON],
+    ['auto', { by: 'auto' }],
+  ] as const)('are copied first, with who approved them: %s', async (by, approver) => {
+    const sessionId = approvedSession(2, approver);
+    const req = request({ sessionId });
+    const out = await prepareFinalizeQaPlan(deps, req);
+    expect(titles(out)).toEqual([
+      ...['approved: Agreed 1', 'approved: Agreed 2'],
+      ...['diff: Case 1', 'diff: Case 2'],
+    ]);
+    expect(out.kind === 'plan' && out.plan).toMatchObject({ kind: 'finalize', decided_by: by });
+    expect(out.kind === 'plan' && out.cases[0]).toMatchObject({
+      ...{ steps: '1. Open /pay', expected: 'Paid', covers: 'Criterion 1' },
+      ...{ feature_id: 'pay', screen_size: 'tablet' },
+    });
+    expect(family(req.runId)).toMatchObject({ source: 'card_plan', status: 'plan' });
+    // The agent is told what is there already, and how many it may add.
+    expect(seedOf()).toContain('Cases that are already planned');
+    expect(seedOf()).toContain('Agreed 2');
+    expect(seedOf()).toContain('no planned case covers, at most **6**');
+
+    const { plan, cases } = progressOf(req.runId);
+    expect(plan).toMatchObject({ source: 'card_plan', approvedBy: by, reason: null });
+    expect(cases.map((c) => c.origin)).toEqual(['approved', 'approved', 'diff', 'diff']);
+  });
+
+  it('adds nothing when the agent finds the change covered', async () => {
+    agentTurn = (id) => reply(id, answer({ nothingToTest: 'All covered.' }));
+    const out = await prepareFinalizeQaPlan(deps, request({ sessionId: approvedSession(1) }));
+    expect(titles(out)).toEqual(['approved: Agreed 1']);
+  });
+
+  it('adds only as many as the limit leaves room for', async () => {
+    agentTurn = (id) => reply(id, answer({ cases: [1, 2, 3].map(qaCase) }));
+    const req = request({ sessionId: approvedSession(2), maxCases: 3 });
+    const out = await prepareFinalizeQaPlan(deps, req);
+    expect(titles(out)).toHaveLength(3);
+    expect(out).toMatchObject({ omittedCases: 2 });
+  });
+
+  it.each([2, 4])('runs all of them at a limit of 2: %i approved', async (n) => {
+    const req = request({ sessionId: approvedSession(n), maxCases: 2 });
+    expect(titles(await prepareFinalizeQaPlan(deps, req))).toHaveLength(n);
+    expect(handleChat).not.toHaveBeenCalled();
+    expect(progressOf(req.runId).plan!.reason).toContain('limit of 2, so none were added');
+  });
+
+  it('runs them when only docs or tests changed, without asking for more', async () => {
+    files = ['README.md'];
+    const out = await prepareFinalizeQaPlan(deps, request({ sessionId: approvedSession(1) }));
+    expect(titles(out)).toEqual(['approved: Agreed 1']);
+    expect(handleChat).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'stale',
+      (id: string) =>
+        editAcceptanceCases({}, target(id), { cases: [{ ...qaCase(9), id: undefined }] }),
+    ],
+    [
+      'not needed',
+      (id: string) => markAcceptanceCasesNotNeeded({}, target(id), { decider: PERSON }),
+    ],
+  ])('are not used when the list is %s', async (_state, change) => {
+    const sessionId = approvedSession(1);
+    change(sessionId);
+    const req = request({ sessionId });
+    expect(titles(await prepareFinalizeQaPlan(deps, req))).toEqual([
+      'diff: Case 1',
+      'diff: Case 2',
+    ]);
+    expect(family(req.runId)).toMatchObject({ source: 'agent' });
+    expect(seedOf()).not.toContain('already planned');
+  });
+
+  it('are not used before they are approved', async () => {
+    const { sessionId } = devSession();
+    editAcceptanceCases({}, target(sessionId), { cases: [qaCase(9)] });
+    const out = await prepareFinalizeQaPlan(deps, request({ sessionId }));
+    expect(titles(out)).toEqual(['diff: Case 1', 'diff: Case 2']);
+  });
+
+  it('stay with their results when the list is edited afterwards', async () => {
+    const sessionId = approvedSession(1);
+    const req = request({ sessionId });
+    const first = await prepareFinalizeQaPlan(deps, req);
+    if (first.kind !== 'plan') throw new Error('no plan');
+    const { run } = startQaRun(first.plan.id);
+    markQaRunRunning(run.id);
+    for (const c of first.cases) recordQaResult(run.id, c.id, { verdict: 'pass' });
+    completeQaRunIfCovered(run.id);
+
+    editAcceptanceCases({}, target(sessionId), { cases: [{ ...qaCase(9), title: 'Rewritten' }] });
+    const again = await prepareFinalizeQaPlan(deps, req);
+    expect(again.kind === 'plan' && again.cases).toEqual(first.cases);
+    expect(getStmts().listQaResultsByRun.all(run.id)).toHaveLength(3);
+    expect(handleChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('get company in a fix round only when the diff changed, and keep their places', async () => {
+    const req = request({ sessionId: approvedSession(1), maxCases: 4 });
+    const first = await prepareFinalizeQaPlan(deps, req);
+    if (first.kind !== 'plan') throw new Error('no plan');
+    agentTurn = (id) => reply(id, answer({ cases: [qaCase(3), qaCase(4)] }));
+    const same = await prepareFinalizeQaPlan(deps, req);
+    expect(titles(same)).toHaveLength(3);
+
+    patch += '+a fix';
+    const fixed = await prepareFinalizeQaPlan(deps, { ...req, headSha: 'c'.repeat(40) });
+    if (fixed.kind !== 'plan') throw new Error('no plan');
+    expect(fixed).toMatchObject({ reused: true, omittedCases: 1, plan: { id: first.plan.id } });
+    expect(fixed.cases.slice(0, 3)).toEqual(first.cases);
+    expect(titles(fixed).at(-1)).toBe('diff: Case 3');
+    expect(seedOf(1)).toContain('at most **1**');
+    // Full now: another fix changes nothing.
+    patch += '+again';
+    expect(titles(await prepareFinalizeQaPlan(deps, req))).toHaveLength(4);
+    expect(handleChat).toHaveBeenCalledTimes(2);
+  });
+
+  it('run even when the rest cannot be drafted, and the next round tries that again', async () => {
+    const good = agentTurn;
+    agentTurn = (id) => void setTimeout(() => notifyFinalizeSessionSpawnFailed(id));
+    const req = request({ sessionId: approvedSession(1) });
+    expect(titles(await prepareFinalizeQaPlan(deps, req))).toEqual(['approved: Agreed 1']);
+    expect(progressOf(req.runId).plan!.reason).toContain('could not be added: The QA agent turn');
+    agentTurn = good;
+    expect(titles(await prepareFinalizeQaPlan(deps, req))).toHaveLength(3);
+  });
+
+  it('survive a cancelled draft and a restart, without a second copy', async () => {
+    const good = agentTurn;
+    agentTurn = () => {};
+    const sessionId = approvedSession(1);
+    const req = request({ sessionId });
+    const stop = new AbortController();
+    const pending = prepareFinalizeQaPlan(deps, { ...req, signal: stop.signal });
+    pending.catch(() => {});
+    await until(() => handleChat.mock.calls.length === 1);
+    // They show while the rest is being written.
+    expect(progressOf(req.runId)).toMatchObject({
+      plan: { state: 'drafting', approvedBy: 'user' },
+      cases: [{ title: 'Agreed 1', origin: 'approved' }],
+    });
+    stop.abort(new Error('stop'));
+    await expect(pending).rejects.toThrow('stop');
+    const planId = family(req.runId)!.plan_id;
+    expect(family(req.runId)).toMatchObject({ status: 'plan', source: 'card_plan' });
+
+    getDb()
+      .prepare(`UPDATE finalize_qa_plans SET status = 'drafting' WHERE family_run_id = ?`)
+      .run(req.runId);
+    closeInterruptedFinalizeQaDrafts(broadcast);
+    expect(family(req.runId)).toMatchObject({ status: 'plan', plan_id: planId });
+
+    editAcceptanceCases({}, target(sessionId), { cases: [qaCase(9)] });
+    agentTurn = good;
+    const out = await prepareFinalizeQaPlan(deps, req);
+    expect(titles(out)[0]).toBe('approved: Agreed 1');
+    expect(titles(out)).toHaveLength(3);
+    expect(out.kind === 'plan' && out.plan.id).toBe(planId);
+  });
+
+  it("are the session's own when it has no card", async () => {
+    const sessionId = randomUUID();
+    getStmts().createSession.run(
+      ...([sessionId, 'proj-dev', 'S', 'claude-code', 's'] as const),
+      1,
+      0,
+      1,
+    );
+    editAcceptanceCases({}, target(sessionId), { cases: [{ ...qaCase(1), title: 'Own' }] });
+    approveAcceptanceCases({}, target(sessionId), { approver: PERSON });
+    const out = await prepareFinalizeQaPlan(deps, request({ sessionId }));
+    expect(titles(out)[0]).toBe('approved: Own');
   });
 });
 

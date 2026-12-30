@@ -149,6 +149,49 @@ describe('a running round', () => {
     expect(stages({ ...progress, plan })).toContain("2 cases from the card's approved QA plan");
   });
 
+  describe('with cases approved before the build', () => {
+    const cases = [
+      { ...caseOf(1), origin: 'approved' as const },
+      { ...caseOf(2), origin: 'diff' as const },
+    ];
+    const plan = { state: 'ready', source: 'card_plan', reason: null, omittedCases: 0 } as const;
+    const view = (over: Partial<FinalizeQaProgress>) => finalizeQaRoundView(live(over));
+    const casesStage = (over: Partial<FinalizeQaProgress>) =>
+      view(over).stages.find((s) => s.key === 'cases')!;
+
+    it('marks where each case comes from and says who approved', () => {
+      const p = { cases, plan: { ...plan, approvedBy: 'user' as const } };
+      expect(view(p).cases.map((c) => c.origin?.label)).toEqual([
+        'Approved before the build',
+        'Added from the diff',
+      ]);
+      expect(casesStage(p)).toMatchObject({
+        text: '1 case approved before the build, 1 added from the diff',
+        detail: 'Approved by a person.',
+      });
+      expect(casesStage({ cases, plan: { ...plan, approvedBy: 'auto' } }).detail).toBe(
+        'Approved automatically.',
+      );
+    });
+
+    it('says why none were added, and shows them while more are written', () => {
+      const own = [cases[0]!];
+      const full = { ...plan, approvedBy: 'auto' as const, reason: 'The limit is reached.' };
+      expect(casesStage({ cases: own, plan: full })).toMatchObject({
+        text: '1 case approved before the build',
+        detail: 'Approved automatically. The limit is reached.',
+      });
+      const drafting = { ...plan, state: 'drafting' as const };
+      expect(casesStage({ cases: own, plan: drafting }).text).toBe(
+        '1 case approved before the build, checking what else changed',
+      );
+    });
+
+    it('marks nothing when all cases were written for the change', () => {
+      expect(view({ cases: [cases[1]!] }).cases[0]!.origin).toBeNull();
+    });
+  });
+
   it('labels each case as verdicts arrive, and again in the second attempt', () => {
     const testing = finalizeQaRoundView(
       live({ qaRunId: 'q1', cases: [caseOf(1, 'pass'), caseOf(2, 'fail'), caseOf(3, null)] }),

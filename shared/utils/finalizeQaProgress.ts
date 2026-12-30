@@ -11,9 +11,11 @@
  *
  * Clients show the text from here and never a status or reason code.
  */
+import type { AcceptanceCaseDecider } from './acceptanceCases.js';
 import type {
   FinalizeQaCaseAttempt,
   FinalizeQaCaseDispute,
+  FinalizeQaCaseOrigin,
   FinalizeQaCaseOutcome,
   FinalizeQaMode,
   FinalizeQaOutcome,
@@ -47,11 +49,14 @@ export interface FinalizeQaProgressEnvironment {
 
 export interface FinalizeQaProgressPlan {
   state: 'drafting' | 'ready' | 'nothing_to_test' | 'failed';
-  /** `card_plan` is only on older rounds: copied from a plan a person approved for the card. */
+  /** `card_plan`: it starts with the acceptance cases approved before the build. */
   source: 'card_plan' | 'agent' | 'rule' | null;
+  /** With `card_plan`, why no cases were added to the approved ones. */
   reason: string | null;
   /** Cases left out by the project's case limit. */
   omittedCases: number;
+  /** Who approved them. Absent on older rounds. */
+  approvedBy?: AcceptanceCaseDecider | null;
 }
 
 export interface FinalizeQaProgressCase {
@@ -63,6 +68,8 @@ export interface FinalizeQaProgressCase {
   expected: string;
   /** Absent from a Hub that does not store it. */
   screenSize?: QaScreenSize;
+  /** Absent or null where it was not recorded. */
+  origin?: FinalizeQaCaseOrigin | null;
   /** Oldest first. A null verdict: planned in that QA run, not judged yet. */
   attempts: FinalizeQaCaseAttempt[];
 }
@@ -238,6 +245,8 @@ export interface FinalizeQaCaseView extends FinalizeQaCaseText {
   expected: string;
   /** The screen it is tested at, when that is not the default. */
   screen: string | null;
+  /** Where the case comes from, on a plan that has cases approved before the build. */
+  origin: { kind: FinalizeQaCaseOrigin; label: string } | null;
   attempts: FinalizeQaCaseAttempt[];
   dispute: FinalizeQaCaseDispute | null;
 }
@@ -295,13 +304,35 @@ function duration(seconds: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
+const ORIGIN_LABELS: Record<FinalizeQaCaseOrigin, string> = {
+  approved: 'Approved before the build',
+  diff: 'Added from the diff',
+};
+const APPROVED_BY: Record<AcceptanceCaseDecider, string> = {
+  user: 'Approved by a person.',
+  auto: 'Approved automatically.',
+};
+
 function casesStage(p: FinalizeQaProgress): FinalizeQaStageView | null {
   const stage = (tone: FinalizeQaTone, text: string, detail: string | null = null) =>
     ({ key: 'cases', tone, text, detail }) as const;
   const { plan } = p;
   if (!plan) return p.active ? stage('active', 'Preparing the test cases') : null;
+  const approved = p.cases.filter((c) => c.origin === 'approved').length;
+  const added = p.cases.length - approved;
+  const approvedText = `${plural(approved, 'case')} approved before the build`;
+  const approvedBy = plan.approvedBy ? APPROVED_BY[plan.approvedBy] : null;
+  const omitted =
+    plan.omittedCases > 0
+      ? `${plural(plan.omittedCases, 'more case')} left out by the project's case limit.`
+      : null;
   switch (plan.state) {
     case 'drafting':
+      if (approved > 0) {
+        return p.active
+          ? stage('active', `${approvedText}, checking what else changed`, approvedBy)
+          : stage('idle', approvedText, approvedBy);
+      }
       return p.active
         ? stage('active', 'Writing the test cases')
         : stage('idle', 'The test cases were not finished');
@@ -310,14 +341,19 @@ function casesStage(p: FinalizeQaProgress): FinalizeQaStageView | null {
     case 'failed':
       return stage('warn', 'The test cases could not be written', plan.reason);
     case 'ready':
+      if (approved > 0) {
+        return stage(
+          'ok',
+          added > 0 ? `${approvedText}, ${added} added from the diff` : approvedText,
+          [approvedBy, plan.reason, omitted].filter(Boolean).join(' ') || null,
+        );
+      }
       return stage(
         'ok',
         plan.source === 'card_plan'
           ? `${plural(p.cases.length, 'case')} from the card's approved QA plan`
           : `${plural(p.cases.length, 'case')} written for this change`,
-        plan.omittedCases > 0
-          ? `${plural(plan.omittedCases, 'more case')} left out by the project's case limit.`
-          : null,
+        omitted,
       );
   }
 }
@@ -463,6 +499,7 @@ export function finalizeQaRoundView(p: FinalizeQaProgress): FinalizeQaRoundView 
   const { outcome } = p;
   const cancelled = cancelledBecause(p);
   const judged = new Map((outcome?.cases ?? []).map((c) => [c.caseId, c]));
+  const showOrigin = p.cases.some((c) => c.origin === 'approved');
   const cases = p.cases.map((c): FinalizeQaCaseView => {
     const result = judged.get(c.caseId);
     return {
@@ -472,6 +509,7 @@ export function finalizeQaRoundView(p: FinalizeQaProgress): FinalizeQaRoundView 
       steps: c.steps ?? '',
       expected: c.expected ?? '',
       screen: qaCaseScreenLabel(c.screenSize),
+      origin: showOrigin && c.origin ? { kind: c.origin, label: ORIGIN_LABELS[c.origin] } : null,
       attempts: c.attempts,
       dispute: result?.dispute ?? null,
       ...(result ? describeFinalizeQaCase(result) : describeOpenCase(c, p.active)),

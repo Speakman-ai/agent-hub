@@ -23,6 +23,13 @@ export const FINALIZE_QA_LIMITS = {
   timeoutMinutes: { default: 30, min: 1, max: 180 },
 } as const;
 
+/**
+ * Where a case of a Finalize QA plan comes from: `approved` before the build as an
+ * acceptance case, or written for the `diff` of the finished change.
+ */
+export const FINALIZE_QA_CASE_ORIGINS = ['approved', 'diff'] as const;
+export type FinalizeQaCaseOrigin = (typeof FINALIZE_QA_CASE_ORIGINS)[number];
+
 export type FinalizeQaLimitKey = keyof typeof FINALIZE_QA_LIMITS;
 
 /** Stored project setting; every field optional, as in projects.json. */

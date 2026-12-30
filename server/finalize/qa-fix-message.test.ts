@@ -27,6 +27,7 @@ const qaCase = (
     steps: '1. Open /board\n2. Click Add',
     expected: 'The card is listed.',
     screenSize: 'desktop',
+    origin: null,
     result: 'failed',
     reasonCode: null,
     dispute: null,
@@ -55,6 +56,17 @@ describe('composeQaFixBody', () => {
     expect(body([qaCase({ screenSize: 'tablet' }, [{}, {}])])).toContain(
       'Tested at: Tablet, portrait (744x1133), with touch\nSteps:',
     );
+  });
+
+  it('says which cases were approved before the build', () => {
+    const approved = 'approved before the build';
+    expect(body([qaCase({}), qaCase({ number: 2, origin: 'diff' })])).not.toContain(approved);
+    const text = body([
+      qaCase({ origin: 'approved' }),
+      qaCase({ number: 2, title: 'Export', origin: 'approved', result: 'flaky' }),
+    ]);
+    expect(text).toContain('Case 1: "Add a card"\nThis case was approved before the build.');
+    expect(text).toContain('> Case 2: "Export" (approved before the build)');
   });
 
   it('gives each failing case in full, and blocked ones as information', () => {

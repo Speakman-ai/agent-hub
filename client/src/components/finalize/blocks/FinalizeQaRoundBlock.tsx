@@ -285,6 +285,16 @@ function CaseRow({
           <span className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-0.5">
             <span className="min-w-0 break-words text-slate-200">
               {qaCase.number}. {qaCase.title}
+              {qaCase.origin ? (
+                <span
+                  className={`block text-[11px] ${
+                    qaCase.origin.kind === 'approved' ? 'text-indigo-300' : 'text-slate-500'
+                  }`}
+                  data-testid="finalize-qa-case-origin"
+                >
+                  {qaCase.origin.label}
+                </span>
+              ) : null}
             </span>
             <span className={`sm:ml-auto ${QA_TONE_TEXT[qaCase.tone]}`}>{qaCase.label}</span>
           </span>

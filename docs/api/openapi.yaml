@@ -1638,8 +1638,17 @@ components:
             reason:
               type: string
               nullable: true
+              description: Why it failed or has nothing to test; with `card_plan`, why no cases were added to the approved ones.
             omittedCases:
               type: integer
+            approvedBy:
+              type: string
+              nullable: true
+              enum:
+                - user
+                - auto
+                - null
+              description: "Who approved the acceptance cases the plan starts with: a person (`user`) or the Hub (`auto`). `null` when it has none."
           required:
             - state
             - source
@@ -1675,6 +1684,14 @@ components:
                   - desktop
                   - tablet
                   - phone
+              origin:
+                type: string
+                nullable: true
+                enum:
+                  - approved
+                  - diff
+                  - null
+                description: "`approved`: an acceptance case approved before the build. `diff`: written for the finished change. `null` when that was not recorded."
               attempts:
                 type: array
                 items:
@@ -1868,6 +1885,14 @@ components:
                       - desktop
                       - tablet
                       - phone
+                  origin:
+                    type: string
+                    nullable: true
+                    enum:
+                      - approved
+                      - diff
+                      - null
+                    description: "`approved`: an acceptance case approved before the build. `diff`: written for the finished change. `null` when that was not recorded."
                   result:
                     type: string
                     enum:

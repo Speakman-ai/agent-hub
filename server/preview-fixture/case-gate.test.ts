@@ -9,10 +9,14 @@ import { buildAcceptanceCaseSeed } from '../card-case-seed.js';
 import { parseQaCasesAnswer } from '../finalize/qa-plan-block.js';
 import { getRequest } from '../test/helpers.js';
 import {
+  CASE_GATE_AUTO_TESTED_SESSION,
   CASE_GATE_FAILED_SESSION,
+  CASE_GATE_FIX_ROUND_SESSION,
+  CASE_GATE_TESTED_SESSION,
   CASE_GATE_WAITING_SESSION,
   seedFixtureCaseGate,
 } from './case-gate.js';
+import type { MessageRow } from '../types.js';
 import type { HubRequest } from './seed.js';
 
 let agent: supertest.Agent;
@@ -36,11 +40,14 @@ it('leaves a project whose sessions wait for their acceptance cases, once', asyn
   });
   const sessions = (await agent.get(`/api/agents/${projectId}-dev/sessions`).expect(200))
     .body as Array<{ id: string; name: string; needs_input: string; state: string }>;
-  expect(sessions.map((s) => `${s.name}: ${s.needs_input} ${s.state}`).sort()).toEqual([
+  const held = sessions.filter(
+    (s) => ![CASE_GATE_TESTED_SESSION, CASE_GATE_FIX_ROUND_SESSION].includes(s.name),
+  );
+  expect(held.map((s) => `${s.name}: ${s.needs_input} ${s.state}`).sort()).toEqual([
     `${CASE_GATE_FAILED_SESSION}: acceptance_cases needs_input`,
     `${CASE_GATE_WAITING_SESSION}: acceptance_cases needs_input`,
   ]);
-  for (const s of sessions) {
+  for (const s of held) {
     expect(computeSessionNeedsInput(getStmts(), s.id)).toBe('acceptance_cases');
   }
   const cards = (await agent.get(`/api/projects/${projectId}/board/cards`).expect(200))
@@ -48,6 +55,30 @@ it('leaves a project whose sessions wait for their acceptance cases, once', asyn
   expect(cards.filter((c) => c.acceptance_case_waiting).map((c) => c.title)).toEqual([
     CASE_GATE_WAITING_SESSION,
   ]);
+
+  for (const [id, name, result, approvedBy, origins] of [
+    [projectId, CASE_GATE_TESTED_SESSION, 'passed', 'user', ['approved', 'approved', 'diff']],
+    [projectId, CASE_GATE_FIX_ROUND_SESSION, 'failed', 'user', ['approved', 'diff']],
+    [`${projectId}-desk`, CASE_GATE_AUTO_TESTED_SESSION, 'passed', 'auto', ['approved', 'diff']],
+  ] as const) {
+    const page = (await agent.get(`/api/projects/${id}/qa/history`).expect(200)).body;
+    const entry = page.entries.find((e: { name: string }) => e.name === name);
+    expect(entry).toMatchObject({ result });
+    const detail = (await agent.get(`/api/projects/${id}/qa/history/${entry.id}`).expect(200)).body;
+    expect(detail.rounds).toHaveLength(1);
+    const { plan, cases } = detail.rounds[0].progress;
+    expect(plan).toMatchObject({ source: 'card_plan', approvedBy });
+    expect(cases.map((c: { origin: string }) => c.origin)).toEqual(origins);
+  }
+
+  const fixed = sessions.find((s) => s.name === CASE_GATE_FIX_ROUND_SESSION)!;
+  const messages = getStmts().getMessages.all(fixed.id) as MessageRow[];
+  expect(messages.map((m) => (m.metadata ? JSON.parse(m.metadata).kind : m.role))).toEqual([
+    ...['user', 'assistant', 'finalize_qa_round', 'finalize_fix_dispatch'],
+  ]);
+  expect(messages.at(-1)!.content).toContain(
+    'Case 1: "The chosen pickup time is on the order"\nThis case was approved before the build.',
+  );
 });
 
 describe('the stand-in CLI, asked for acceptance cases', () => {

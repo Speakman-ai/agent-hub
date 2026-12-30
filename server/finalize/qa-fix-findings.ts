@@ -13,6 +13,7 @@ import { qaMissingData, qaRunCaseIds } from '../qa-status.js';
 import { qaScreenSizeOf, type QaScreenSize } from '../../shared/utils/qaScreenSize.js';
 import {
   parseFinalizeQaOutcome,
+  type FinalizeQaCaseOrigin,
   type FinalizeQaCaseOutcome,
   type FinalizeQaOutcome,
 } from '../../shared/utils/finalizeQa.js';
@@ -45,6 +46,8 @@ export interface FinalizeQaCaseReport extends Omit<FinalizeQaAttemptReport, 'qaR
   steps: string;
   expected: string;
   screenSize: QaScreenSize;
+  /** Null on a case from before this was recorded. */
+  origin: FinalizeQaCaseOrigin | null;
   result: FinalizeQaCaseOutcome['result'];
   reasonCode: FinalizeQaCaseOutcome['reasonCode'];
   dispute: FinalizeQaCaseOutcome['dispute'];
@@ -184,7 +187,12 @@ export function loadFinalizeQaReport(
   const judged = new Map(
     outcome.qaRunId === first.id ? outcome.cases?.map((c) => [c.caseId, c]) : [],
   );
-  report.cases = stmts.listQaCasesByPlan.all(first.plan_id).map((c, i) => {
+  // A case added for a later fix is not part of this round. Added ones come last,
+  // so the numbers stay.
+  const planned = stmts.listQaCasesByPlan
+    .all(first.plan_id)
+    .filter((c) => qaRuns[0]!.scope.has(c.id));
+  report.cases = planned.map((c, i) => {
     const attempts = qaRuns
       .filter((r) => r.scope.has(c.id))
       .map((r) => attemptReport(org, r.qaRun, r.results.get(c.id)));
@@ -199,6 +207,7 @@ export function loadFinalizeQaReport(
       steps: c.steps,
       expected: c.expected,
       screenSize: qaScreenSizeOf(c.screen_size),
+      origin: c.origin,
       result,
       reasonCode,
       dispute,

@@ -6,7 +6,8 @@
  * makes and approves them. A `card` plan is the list of acceptance cases of a
  * card, or of a session without one, agreed before the change is built; see
  * card-acceptance-cases.ts, which owns the columns from `session_id` to
- * `draft_error`. They are empty for other kinds. A `card` plan without a `case_state`
+ * `draft_error`. They are empty for other kinds, except that the `decided_*`
+ * columns of a `finalize` plan say who approved the cases copied into it. A `card` plan without a `case_state`
  * is no list yet: it only keeps the `draft_error` of a drafting that failed.
  * `drafting_session_id` is the hidden session of the latest drafting, without a
  * foreign key because it is claimed before that session exists. `status` is `new` until the first run and then
@@ -19,7 +20,9 @@
  * the acceptance criterion or changed behavior a drafted case proves, and
  * `feature_id` the feature-map entry it is about. `screen_size` is the screen the
  * host gives the browser for the case, one of QA_SCREEN_SIZES; read it with
- * `qaScreenSizeOf`.
+ * `qaScreenSizeOf`. `origin` says where a case of a `finalize` plan comes from:
+ * `approved`, copied from the acceptance cases agreed before the build, or `diff`,
+ * written for the finished change; NULL on older rows and other kinds.
  *
  * qa_runs: one row per execution. `iteration` is 1-based and unique per plan.
  * `case_ids` is the JSON array of case ids in scope, in the order they are
@@ -50,8 +53,12 @@
  * infra retries, keyed by the first run's id), so every fix round and retry
  * gets the same cases. `drafting` has a hidden QA session writing them;
  * `plan` has `plan_id`; `nothing_to_test` and `failed` hold `reason`.
+ * `source` is `card_plan` when the plan starts with approved acceptance cases; its
+ * `reason` then says why none were added for the rest of the change. Such a row
+ * keeps `plan_id` while it is `drafting`, so the approved cases are never lost.
  * `diff_fingerprint` identifies the branch's own diff: a "nothing to test"
- * answer only holds for the diff it was given for. `drafting_session_id` has no
+ * answer, and what was added to approved cases, only hold for the diff they were
+ * given for. `drafting_session_id` has no
  * foreign key, because the purge deletes that session and the record stays.
  *
  * Nothing uses `qa_plans.target_url` (always empty), `qa_plans.epic_id` and
@@ -62,6 +69,7 @@
  * must not erase QA history. Timestamps use `datetime('now')` like the kanban
  * tables.
  */
+import { FINALIZE_QA_CASE_ORIGINS } from '../shared/utils/finalizeQa.js';
 import {
   ACCEPTANCE_CASE_DECIDERS,
   ACCEPTANCE_CASE_STATES,
@@ -86,7 +94,7 @@ export type QaSignInResult = (typeof QA_SIGN_IN_RESULTS)[number];
 export const QA_MISSING_DATA_MAX = 2000;
 export const FINALIZE_QA_PLAN_STATUSES = ['drafting', 'plan', 'nothing_to_test', 'failed'] as const;
 export type FinalizeQaPlanStatus = (typeof FINALIZE_QA_PLAN_STATUSES)[number];
-/** Who decided: the drafting agent, the docs-and-tests rule, or (only stored) a copied card plan. */
+/** Who decided: the drafting agent, the docs-and-tests rule, or the approved acceptance cases. */
 const FINALIZE_QA_PLAN_SOURCES = ['card_plan', 'agent', 'rule'] as const;
 export type FinalizeQaPlanSource = (typeof FINALIZE_QA_PLAN_SOURCES)[number];
 
@@ -98,6 +106,11 @@ export const QA_RESULT_ADDED_COLUMNS = [
 ];
 
 const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
+
+/** Columns added to qa_cases after it first shipped, for the db.ts migration. */
+export const QA_CASE_ADDED_COLUMNS = [
+  `origin TEXT CHECK (origin IS NULL OR origin IN (${inList(FINALIZE_QA_CASE_ORIGINS)}))`,
+];
 
 /**
  * The columns of `card` plans, also for the db.ts migration. None may be named
@@ -242,6 +255,7 @@ export const QA_SCHEMA = `
     feature_id TEXT,
     covers     TEXT,
     screen_size TEXT NOT NULL DEFAULT 'desktop',
+    ${QA_CASE_ADDED_COLUMNS.join(',\n    ')},
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );

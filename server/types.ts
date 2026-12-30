@@ -1,6 +1,6 @@
 import type { HubRelayStartAction } from '../shared/utils/hubRelay.js';
 import type { UploadedAttachment } from '../shared/types/uploads.js';
-import type { FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
+import type { FinalizeQaCaseOrigin, FinalizeQaSettings } from '../shared/utils/finalizeQa.js';
 import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
 import type { QaPlanKind } from './qa-schema.js';
 import type { SessionCaseGateRow } from './session-case-wait.js';
@@ -2156,6 +2156,8 @@ export interface QaCaseRow {
   feature_id: string | null;
   /** One of QA_SCREEN_SIZES; read it with `qaScreenSizeOf`. */
   screen_size: string;
+  /** Where a case of a Finalize plan comes from; null on older ones and other kinds. */
+  origin: FinalizeQaCaseOrigin | null;
   created_at: string;
   updated_at: string;
 }

@@ -16,7 +16,11 @@ import { z, registerPath, registerComponent } from '../openapi/registry.js';
 import { levelApprovalRequiredResponse } from './level-approval.openapi.js';
 import { METRIC_NAMES } from '../finalize/metrics.js';
 import { QA_VERDICTS } from '../qa-schema.js';
-import { FINALIZE_QA_CASE_RESULTS } from '../../shared/utils/finalizeQa.js';
+import { ACCEPTANCE_CASE_DECIDERS } from '../../shared/utils/acceptanceCases.js';
+import {
+  FINALIZE_QA_CASE_ORIGINS,
+  FINALIZE_QA_CASE_RESULTS,
+} from '../../shared/utils/finalizeQa.js';
 import { QA_SCREEN_SIZES } from '../../shared/utils/qaScreenSize.js';
 import { FINDING_REPLY_OUTCOMES } from '../finalize/finding-replies.js';
 
@@ -257,6 +261,11 @@ export const InheritedFailuresComponent = registerComponent(
     }),
 );
 
+const FinalizeQaCaseOriginSchema = z.enum(FINALIZE_QA_CASE_ORIGINS).nullable().optional().openapi({
+  description:
+    '`approved`: an acceptance case approved before the build. `diff`: written for the finished change. `null` when that was not recorded.',
+});
+
 export const FinalizeQaProgressComponent = registerComponent(
   'FinalizeQaProgress',
   z
@@ -284,8 +293,15 @@ export const FinalizeQaProgressComponent = registerComponent(
         .object({
           state: z.enum(['drafting', 'ready', 'nothing_to_test', 'failed']),
           source: z.enum(['card_plan', 'agent', 'rule']).nullable(),
-          reason: z.string().nullable(),
+          reason: z.string().nullable().openapi({
+            description:
+              'Why it failed or has nothing to test; with `card_plan`, why no cases were added to the approved ones.',
+          }),
           omittedCases: z.number().int(),
+          approvedBy: z.enum(ACCEPTANCE_CASE_DECIDERS).nullable().optional().openapi({
+            description:
+              'Who approved the acceptance cases the plan starts with: a person (`user`) or the Hub (`auto`). `null` when it has none.',
+          }),
         })
         .nullable(),
       qaRunId: z.string().nullable(),
@@ -302,6 +318,7 @@ export const FinalizeQaProgressComponent = registerComponent(
           steps: z.string(),
           expected: z.string(),
           screenSize: z.enum(QA_SCREEN_SIZES),
+          origin: FinalizeQaCaseOriginSchema,
           attempts: z.array(
             z.object({ qaRunId: z.string(), verdict: z.enum(QA_VERDICTS).nullable() }),
           ),
@@ -489,6 +506,7 @@ export const FinalizeQaReportResponseSchema = registerComponent(
             steps: z.string(),
             expected: z.string(),
             screenSize: z.enum(QA_SCREEN_SIZES),
+            origin: FinalizeQaCaseOriginSchema,
             result: z.enum(FINALIZE_QA_CASE_RESULTS).openapi({
               description:
                 'What the case came to. A failure counts (`failed`) only after a second attempt failed too; `flaky` passed the second time. `withdrawn` and `upheld` are findings the session agent disputed.',

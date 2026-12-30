@@ -9,7 +9,7 @@ import {
   type FinalizeQaFollowUp,
   type FinalizeQaProgress,
 } from '../../shared/utils/finalizeQaProgress.js';
-import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import type { FinalizeQaCaseOrigin, FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import type { QaScreenSize } from '../../shared/utils/qaScreenSize.js';
 import { currentDbHandle } from '../db.js';
 import { createQaEnvironmentStore } from '../finalize/qa-environment-store.js';
@@ -20,7 +20,13 @@ import { loadFinalizeQaProgress } from '../finalize/qa-progress.js';
 import { judgeQaCase, judgeQaRound } from '../finalize/qa-verdict-policy.js';
 import { getActiveOrgId } from '../orgs.js';
 import { qaLoginBlock } from '../qa-logins.js';
-import { addQaCase, approveQaPlan, qaMissingData, qaRunCaseIds } from '../qa-status.js';
+import {
+  addQaCase,
+  approveQaPlan,
+  qaMissingData,
+  qaRunCaseIds,
+  type QaPlanApprover,
+} from '../qa-status.js';
 import type { FinalizeRunRow, QaCaseRow } from '../types.js';
 
 export const MINUTE = 60_000;
@@ -40,9 +46,11 @@ export interface FixtureCase {
   expected: string;
   covers?: string;
   screenSize?: QaScreenSize;
+  /** Left out: written for the diff. */
+  origin?: FinalizeQaCaseOrigin;
 }
 
-const sqlTime = (at: number) => new Date(at).toISOString().replace('T', ' ').slice(0, 19);
+export const sqlTime = (at: number) => new Date(at).toISOString().replace('T', ' ').slice(0, 19);
 
 /**
  * Ended by a person after QA: a pushed or parked run would lock the session or
@@ -109,10 +117,15 @@ export function insertFixtureEnvironment(
   return id;
 }
 
-/** The approved cases of the run, as the QA agent drafts them. */
+/** The approved cases of the run: from the QA agent, or with `approvedBy` from before the build. */
 export function insertFixturePlan(
   run: FixtureRun,
-  opts: { title: string; goal: string; cases: readonly FixtureCase[] },
+  opts: {
+    title: string;
+    goal: string;
+    cases: readonly FixtureCase[];
+    approvedBy?: QaPlanApprover;
+  },
 ): { id: string; cases: QaCaseRow[] } {
   const { db, stmts: s } = currentDbHandle();
   const id = randomUUID();
@@ -120,17 +133,28 @@ export function insertFixturePlan(
     ...([id, run.projectId, 'finalize', `Finalize QA: ${opts.title}`, opts.goal] as const),
     ...([null, run.ownerId] as const),
   );
-  const cases = opts.cases.map(({ covers, ...input }) => {
+  const cases = opts.cases.map(({ covers, origin = 'diff', ...input }) => {
     const added = addQaCase(id, input);
-    if (covers) db.prepare('UPDATE qa_cases SET covers = ? WHERE id = ?').run(covers, added.id);
+    db.prepare('UPDATE qa_cases SET covers = ?, origin = ? WHERE id = ?').run(
+      covers ?? null,
+      origin,
+      added.id,
+    );
     return added;
   });
-  approveQaPlan(id);
+  approveQaPlan(id, opts.approvedBy);
   db.prepare(
     `INSERT INTO finalize_qa_plans
        (family_run_id, project_id, session_id, status, source, plan_id, head_sha)
-     VALUES (?, ?, ?, 'plan', 'agent', ?, ?)`,
-  ).run(run.id, run.projectId, run.sessionId, id, run.headSha);
+     VALUES (?, ?, ?, 'plan', ?, ?, ?)`,
+  ).run(
+    run.id,
+    run.projectId,
+    run.sessionId,
+    opts.approvedBy ? 'card_plan' : 'agent',
+    id,
+    run.headSha,
+  );
   return { id, cases };
 }
 

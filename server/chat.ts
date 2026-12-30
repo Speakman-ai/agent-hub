@@ -512,6 +512,12 @@ import { applyAssistantTextChunk } from './assistant-stream-buffer.js';
 import { createAgentPlanEmitter } from './agent-plan.js';
 import { isSessionChatBusy } from './session-chat-busy.js';
 import {
+  acceptanceCasePrompt,
+  acceptanceCasesUpdateForResumedTurn,
+  extractAcceptanceCaseSection,
+  noteAcceptanceCasesDelivered,
+} from './acceptance-case-prompt.js';
+import {
   CASE_GATE_NOTE_KIND,
   holdTurnForCases,
   sessionCaseGateDecision,
@@ -748,6 +754,8 @@ interface BuildEnrichedPromptOptions {
   sessionHasLinkedCard?: boolean;
   /** Locked epic spec decisions for implementation sessions linked to an epic. */
   epicSpecContext?: string | null;
+  /** The approved acceptance cases as definition of done (`acceptance-case-prompt.ts`). */
+  acceptanceCases?: string;
   /** The session's linked card belongs to an epic. */
   epicWorker?: boolean;
   /**
@@ -2024,6 +2032,7 @@ Do not omit \`Evidence\`. **\`Next step\` is optional and must NOT be a parking 
   if (options.epicSpecContext) {
     prompt += `\n\n${options.epicSpecContext}`;
   }
+  if (options.acceptanceCases) prompt += `\n\n${options.acceptanceCases}`;
 
   if (options.epicWorker) {
     prompt += `\n\n${EPIC_WORKER_MANUAL_TESTING_NOTE}`;
@@ -4579,6 +4588,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         epicSpecContext = null;
       }
 
+      let acceptanceCases = '';
+      try {
+        acceptanceCases = acceptanceCasePrompt(session!, {
+          projectId,
+          agentRole: agent.role,
+          workflowProject: getProjectMode(project as Project) === 'workflow',
+        });
+      } catch (err: unknown) {
+        console.warn('[chat] Failed to read the acceptance cases:', (err as Error).message);
+      }
+
       // Scoping is planning-only unless the session is a spike: the build
       // lifecycle and "just build" sections would otherwise outweigh the
       // scoping preamble and the agent starts coding.
@@ -4658,6 +4678,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           defaultBranch: resolvedDefaultBranch,
           sessionHasLinkedCard: !!linkedCardForPr,
           epicSpecContext,
+          acceptanceCases,
           epicWorker: Boolean(linkedCardForPr?.epic_id),
           finalizeConfigured: worktreeHasFinalizeCi(session!.worktree_path),
           noGuardrails: sessionRunsWithoutGuardrails(project as Project, session),
@@ -5930,8 +5951,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       let rulesDeliveryPending: string | null = null;
       const resumedRulesUpdate = () => {
         const rules = currentRulesPrompt();
-        return rules === null ? '' : rulesUpdateForResumedTurn(sessionId, rules);
+        const cases = extractAcceptanceCaseSection(enrichedPrompt);
+        return (
+          (rules === null ? '' : rulesUpdateForResumedTurn(sessionId, rules)) +
+          acceptanceCasesUpdateForResumedTurn(sessionId, cases)
+        );
       };
+      let casesDeliveryPending: string | null = null;
 
       const CLAUDE_BIN = getClaudeBin();
       const CURSOR_BIN = getCursorBin();
@@ -6141,6 +6167,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const museSessionId = engineSessionId ?? uuidv4();
         const fullPrompt = isNewEngineSession || forceSystemPromptThisTurn;
         rulesDeliveryPending = currentRulesPrompt();
+        casesDeliveryPending = extractAcceptanceCaseSection(enrichedPrompt);
         const prompt = fullPrompt
           ? buildInlineHubPrompt({ enrichedPrompt, finalPrompt, committable })
           : resumedRulesUpdate() + cliContent + imagePromptSuffix;
@@ -6176,6 +6203,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const isAskMode = readOnlyCliSession;
         const fullPrompt = isNewEngineSession || forceSystemPromptThisTurn;
         rulesDeliveryPending = currentRulesPrompt();
+        casesDeliveryPending = extractAcceptanceCaseSection(enrichedPrompt);
         const prompt = fullPrompt
           ? `${enrichedPrompt}\n\n${finalPrompt}`
           : resumedRulesUpdate() + cliContent + imagePromptSuffix;
@@ -7022,6 +7050,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (rulesDeliveryPending !== null && incoming.type !== 'error') {
           noteRulesDelivered(sessionId, rulesDeliveryPending);
           rulesDeliveryPending = null;
+        }
+        if (casesDeliveryPending !== null && incoming.type !== 'error') {
+          noteAcceptanceCasesDelivered(sessionId, casesDeliveryPending);
+          casesDeliveryPending = null;
         }
         if (incoming.type === 'context_usage') {
           // Subagent steps run in their own context window; only the parent's

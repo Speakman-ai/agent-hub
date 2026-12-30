@@ -20,6 +20,13 @@ import {
 import { tmpdir } from 'os';
 import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
+import { clearDeliveredAcceptanceCases } from './acceptance-case-prompt.js';
+import {
+  acceptanceCaseTargetForSession,
+  approveAcceptanceCases,
+  editAcceptanceCases,
+  markAcceptanceCasesNotNeeded,
+} from './card-acceptance-cases.js';
 import { getStmts } from './db.js';
 import {
   clearProjectRulesCache,
@@ -187,6 +194,47 @@ describe.each(['codex-cli', 'muse-code'] as const)(
       expect(third).toContain('RELEASE-RULE-BODY');
       expect(third).toContain('BASE-RULE-BODY');
       expect(third).toContain('Ship it, see @release');
+    });
+
+    it('sends the approved acceptance cases once, and again only when they change', async () => {
+      const dir = mkdtempSync(path.join(root, `${engine}-cases-`));
+      const agentId = `${prefix}-${engine}-cases-agent`;
+      const sessionId = `${prefix}-${engine}-cases-session`;
+      getStmts().createSession.run(sessionId, agentId, 'cases', engine, 'auto', 0, 0, 1);
+      const activeProcesses = new Map<string, ActiveChatProcess>();
+      const { handleChat } = createChatHandler(
+        makeDeps(engine, agentId, writeFakeCli(engine, dir), activeProcesses),
+      );
+      const turn = async (n: number): Promise<string> => {
+        await handleChat(null, { type: 'chat', agentId, sessionId, content: 'Go on' });
+        await waitFor(() => existsSync(path.join(dir, `${n}.prompt`)));
+        await waitFor(() => activeProcesses.size === 0);
+        await waitFor(
+          () =>
+            !!(getStmts().getSession.get(sessionId) as SessionRow | undefined)?.engine_session_id,
+        );
+        return readFileSync(path.join(dir, `${n}.prompt`), 'utf8');
+      };
+      const target = acceptanceCaseTargetForSession(sessionId, `${prefix}-project`);
+      const cases = [{ title: 'Pay', steps: 'Open /checkout', expected: 'A receipt' }];
+      editAcceptanceCases({}, target, { cases });
+      approveAcceptanceCases({}, target, { approver: { by: 'user', userId: null } });
+
+      expect(await turn(0)).toContain('Open /checkout');
+      expect(await turn(1)).not.toContain('cceptance cases');
+      editAcceptanceCases({}, target, { cases: [{ ...cases[0]!, title: 'Pay twice' }] });
+      const revised = await turn(2);
+      expect(revised).toContain('Acceptance cases: being revised');
+      expect(revised).not.toContain('Open /checkout');
+      expect(await turn(3)).not.toContain('cceptance cases');
+
+      // The engine still has the cases after a Hub restart, which loses the record.
+      approveAcceptanceCases({}, target, { approver: { by: 'user', userId: null } });
+      expect(await turn(4)).toContain('Open /checkout');
+      clearDeliveredAcceptanceCases();
+      markAcceptanceCasesNotNeeded({}, target, { decider: { by: 'user', userId: null } });
+      expect(await turn(5)).toContain('no acceptance cases apply now');
+      expect(await turn(6)).not.toContain('cceptance cases');
     });
 
     it("tracks the Hub prompt's rules on a desktop-run session, not the local ones", async () => {

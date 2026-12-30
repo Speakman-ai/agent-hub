@@ -65,6 +65,14 @@ function failedAttempt(a: FinalizeQaAttemptReport, i: number): string[] {
   ];
 }
 
+function originLine(c: FinalizeQaCaseReport): string[] {
+  return c.origin === 'approved'
+    ? [
+        'This case was approved before the build. It is part of the definition of done, so make the product do what it says.',
+      ]
+    : [];
+}
+
 function screenLine(c: FinalizeQaCaseReport): string[] {
   const label = qaCaseScreenLabel(c.screenSize);
   return label ? [`Tested at: ${label}, with touch`] : [];
@@ -73,6 +81,7 @@ function screenLine(c: FinalizeQaCaseReport): string[] {
 function failingCase(c: FinalizeQaCaseReport): string {
   return [
     `Case ${c.number}: ${title(c)}`,
+    ...originLine(c),
     ...screenLine(c),
     'Steps:',
     ...quoteText(c.steps),
@@ -85,7 +94,7 @@ function failingCase(c: FinalizeQaCaseReport): string {
 function missingDataCase(c: FinalizeQaCaseReport): string {
   const [attempt] = c.attempts;
   return [
-    `Case ${c.number}: ${title(c)}`,
+    `Case ${c.number}: ${title(c)}${c.origin === 'approved' ? ' (approved before the build)' : ''}`,
     'Missing data:',
     ...quoteText(attempt?.missingData ?? ''),
     ...(attempt?.actual.trim() ? ['What QA saw:', ...quoteText(attempt.actual)] : []),
@@ -104,7 +113,13 @@ function listed(heading: string, cases: readonly FinalizeQaCaseReport[], why = f
     why
       ? `: ${clip((c.missingData || c.actual).replace(/\s+/g, ' ').trim() || 'no reason given', LOG_LINE_CHARS)}`
       : '';
-  return [heading, ...quote(cases.map((c) => `Case ${c.number}: ${title(c)}${reason(c)}`)), ''];
+  const origin = (c: FinalizeQaCaseReport) =>
+    c.origin === 'approved' ? ' (approved before the build)' : '';
+  return [
+    heading,
+    ...quote(cases.map((c) => `Case ${c.number}: ${title(c)}${origin(c)}${reason(c)}`)),
+    '',
+  ];
 }
 
 const QUOTED_NOTE =

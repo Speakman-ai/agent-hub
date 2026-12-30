@@ -31,7 +31,8 @@
  * changed: edited, cancelled, moved in the queue, added to after Stop, or asked
  * after other conversation. The turn is compared once more when it starts.
  *
- * `approvedAcceptanceCases` is how a turn that went ahead reads its cases.
+ * A turn that went ahead reads its cases with `approvedAcceptanceCases`
+ * (`card-acceptance-cases.ts`), as Finalize QA does.
  */
 import { randomUUID } from 'crypto';
 import {
@@ -446,16 +447,4 @@ export function reviewHeldSessionsOfProject(projectId: string): void {
   for (const { id, agentId } of held) {
     if (deps.findAgent(agentId)?.project.id === projectId) void reviewSessionCaseHold(id);
   }
-}
-
-/**
- * The approved acceptance cases of a session: its card's list, else its own. Null
- * when there is none, it is stale or being drafted again, or no cases are needed.
- */
-export function approvedAcceptanceCases(
-  sessionId: string,
-  projectId: string,
-): AcceptanceCaseList | null {
-  const list = getAcceptanceCases(acceptanceCaseTargetForSession(sessionId, projectId));
-  return list.state === 'approved' ? list : null;
 }

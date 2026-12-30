@@ -188,6 +188,19 @@ export function getAcceptanceCases(target: AcceptanceCaseTarget): AcceptanceCase
   };
 }
 
+/**
+ * The approved acceptance cases of a session: its card's list, else its own. Null
+ * when there is none, it is stale or being drafted again, or no cases are needed.
+ * The builder's prompt and Finalize QA both read it here, so they cannot disagree.
+ */
+export function approvedAcceptanceCases(
+  sessionId: string,
+  projectId: string,
+): AcceptanceCaseList | null {
+  const list = getAcceptanceCases(acceptanceCaseTargetForSession(sessionId, projectId));
+  return list.state === 'approved' ? list : null;
+}
+
 /** For a page of cards, in one query. Cards without a list are left out. */
 export function loadAcceptanceCaseSummaries(
   stmts: Stmts,

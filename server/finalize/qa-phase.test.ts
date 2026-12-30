@@ -15,6 +15,11 @@ import {
   incrementBrowserToolOpEntered,
   notifyBrowserToolOpEnded,
 } from '../browser.js';
+import {
+  acceptanceCaseTargetForSession,
+  approveAcceptanceCases,
+  editAcceptanceCases,
+} from '../card-acceptance-cases.js';
 import { getDb, getStmts, initDb } from '../db.js';
 import { insertOldQaData, oldQaColumns } from '../test/old-qa-data.js';
 import { createReleasedDatabase } from '../test/released-database.js';
@@ -226,6 +231,15 @@ function environmentService(
     launchSettleMs: 5,
     log: () => {},
   });
+}
+
+/** Acceptance cases approved before the build, on the card of the session. */
+function approveCases(...titles: string[]): void {
+  const target = acceptanceCaseTargetForSession(sessionId, 'proj');
+  editAcceptanceCases({}, target, {
+    cases: titles.map((title) => ({ title, steps: '1. Go', expected: 'Shown' })),
+  });
+  approveAcceptanceCases({}, target, { approver: { by: 'user', userId: 'u' } });
 }
 
 let planId: string;
@@ -885,6 +899,53 @@ describe('a failed round goes back to the session', () => {
       qaPrNote(getStmts(), latest(), head, (to) => (to.runId === qaRunId ? '/x' : null)),
     ).toMatch(/\n\n\[First try\]\(\/x\)$/);
     await expectNothingLeft();
+  });
+
+  it('names a failing case that was approved before the build, and runs it first', async () => {
+    approveCases('Pay with a card');
+    fixTurns(commit);
+    qaAgent = rounds(['fail'], ['pass']);
+    await finalize({
+      qa: { mode: 'required', maxCases: 1 },
+      seams: { preparePlan: prepareFinalizeQaPlan },
+    });
+    expect(sent()).toHaveLength(1);
+    expect(composeDispatchBody(sent()[0]!.trigger)).toContain(
+      'Case 1: "Pay with a card"\nThis case was approved before the build.',
+    );
+    expect(outcome()).toMatchObject({ status: 'passed', fixRounds: 1 });
+    expect(qaTests().map((r) => r.plan_id)).toEqual([outcome()!.planId, outcome()!.planId]);
+  });
+
+  it('keeps the cases of a finished round when a later one adds to the plan', async () => {
+    approveCases('Pay with a card');
+    qaAgent = rounds(['pass']);
+    await finalize({
+      qa: { mode: 'required', maxCases: 1 },
+      seams: { preparePlan: prepareFinalizeQaPlan },
+    });
+    const run = latest();
+    const titles = () =>
+      loadFinalizeQaProgress(currentDbHandle(), run)!.cases.map((c) => `${c.number} ${c.title}`);
+    expect(titles()).toEqual(['1 Pay with a card']);
+    const plan = outcome()!.planId!;
+    getStmts().insertQaCase.run(randomUUID(), plan, 1, 'Added for a later fix', '1. Go', 'Shown');
+    expect(titles()).toEqual(['1 Pay with a card']);
+
+    // Before a round is tested, all planned cases show.
+    getDb()
+      .prepare('UPDATE finalize_runs SET qa_outcome = ? WHERE id = ?')
+      .run(
+        JSON.stringify({
+          ...{ status: 'not_verified', reasonCode: 'in_progress', mode: 'required', round: 2 },
+          ...{ headSha: head, recordedAt: Date.now() + 1000 },
+        }),
+        run.id,
+      );
+    expect(loadFinalizeQaProgress(currentDbHandle(), latest())!.cases.map((c) => c.title)).toEqual([
+      'Pay with a card',
+      'Added for a later fix',
+    ]);
   });
 
   it('counts the rounds over infrastructure retries', async () => {
@@ -1829,6 +1890,19 @@ describe('a pass after the base moved', () => {
     head = 'f'.repeat(40);
     await finalize({ seams });
     expect(outcome()).toMatchObject({ testedHeadSha: head });
+  });
+
+  it('is not reused for cases that were approved after it', async () => {
+    await finalize();
+    getDb().exec("UPDATE qa_plans SET created_at = datetime('now', '-1 hour')");
+    approveCases('Pay with a card');
+    head = NEW_HEAD;
+    baseSha = NEW_BASE;
+    await finalize({
+      seams: { git: git(same, 'src/other.ts\0') },
+      triggerSource: 'agent_block',
+    });
+    expect(outcome()).toMatchObject({ testedHeadSha: NEW_HEAD });
   });
 });
 

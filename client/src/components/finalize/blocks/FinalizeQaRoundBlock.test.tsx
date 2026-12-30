@@ -99,6 +99,26 @@ describe('a recorded QA round', () => {
     expect(screen.queryByTestId('finalize-qa-consequence')).toBeNull();
   });
 
+  it('marks the cases approved before the build and the ones added from the diff', () => {
+    show(
+      progress({
+        plan: {
+          ...{ state: 'ready', source: 'card_plan', reason: null, omittedCases: 0 },
+          approvedBy: 'auto',
+        },
+        cases: [
+          { ...caseOf(1), origin: 'approved' },
+          { ...caseOf(2), origin: 'diff' },
+        ],
+      }),
+    );
+    expect(screen.getAllByTestId('finalize-qa-case-origin').map((e) => e.textContent)).toEqual([
+      'Approved before the build',
+      'Added from the diff',
+    ]);
+    expect(text('finalize-qa-stage-cases')).toContain('Approved automatically.');
+  });
+
   it('flaky, and a case QA could not check', () => {
     show(
       progress({

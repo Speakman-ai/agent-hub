@@ -13,6 +13,7 @@ import type { ActiveChatProcess } from './active-chat-process.js';
 import {
   acceptanceCaseTargetForSession,
   approveAcceptanceCases,
+  approvedAcceptanceCases,
   editAcceptanceCases,
   getAcceptanceCases,
   loadAcceptanceCaseSummaries,
@@ -38,7 +39,6 @@ import { drainedQueueChatMessage, type DrainedQueueRow } from './queued-turn-kin
 import { drainIdleQueuedSessions } from './session-chat-busy.js';
 import {
   CASE_GATE_NOTE_KIND,
-  approvedAcceptanceCases,
   configureSessionCaseGate,
   dropSessionCaseHold,
   onSessionQueueChanged,
@@ -151,6 +151,9 @@ const boot = () =>
 
 const builds = (): string[] =>
   existsSync(argFile) ? readFileSync(argFile, 'utf8').split('\u0000').slice(0, -1) : [];
+/** The system prompt of each build. */
+const systemPrompts = (): string[] =>
+  readFileSync(`${argFile}.system`, 'utf8').split('\u0000').slice(0, -1);
 const drafts = () => handleChat.mock.calls.filter(([, m]) => m.agentId === QA).length;
 /** What the QA agent was asked in its newest draft. */
 const draftPrompt = () =>
@@ -208,7 +211,7 @@ beforeEach(() => {
   const bin = path.join(root, `${randomUUID()}-fake-cli.sh`);
   writeFileSync(
     bin,
-    `#!/bin/sh\nfor a in "$@"; do last="$a"; done\nprintf '%s\\000' "$last" >> "${argFile}"\ncat >/dev/null 2>&1\nexit 0\n`,
+    `#!/bin/sh\nfor a in "$@"; do\n  [ "$last" = "--system-prompt-file" ] && { cat "$a"; printf '\\000'; } >> "${argFile}.system"\n  last="$a"\ndone\nprintf '%s\\000' "$last" >> "${argFile}"\ncat >/dev/null 2>&1\nexit 0\n`,
   );
   chmodSync(bin, 0o755);
   project = {
@@ -506,6 +509,78 @@ describe('Auto approve', () => {
     expect(notes(id).map((n) => n.content)).toEqual([expect.stringContaining('without them')]);
     const comments = getStmts().getKanbanCardComments.all(card) as Array<{ content: string }>;
     expect(comments.map((c) => c.content)).toEqual([notes(id)[0]!.content]);
+  });
+});
+
+describe('the approved cases in the prompt of the build', () => {
+  const DONE = '## Acceptance cases: the definition of done';
+  const REVISED = '## Acceptance cases: being revised';
+  /** Send a turn and return the system prompt it ran with. */
+  async function turn(sessionId: string, content: string, flags: object = {}): Promise<string> {
+    await until(() => expect(active.size).toBe(0));
+    const before = builds().length;
+    await send(sessionId, content, flags);
+    await until(() => expect(builds()).toHaveLength(before + 1));
+    return systemPrompts().at(-1)!;
+  }
+
+  // What each way of starting a session sends besides the text.
+  it.each([
+    ['plain chat', {}],
+    ['a kanban assignment', { hookSpecificOutput: { sessionTitle: 'Checkout' } }],
+    ['autonomous dispatch', { _fromAutonomousDispatch: true }],
+    ['a forwarded or seeded session', { _seedTurn: true }],
+  ])('are there after an approval by a person or the Hub: %s', async (_path, flags) => {
+    const byPerson = newSession();
+    newCard(byPerson);
+    await send(byPerson, 'Build the checkout', flags);
+    await until(() => expect(needs(byPerson)).toBe('acceptance_cases'));
+    approveAcceptanceCases({ broadcast }, target(byPerson), { approver: owner });
+    await until(() => expect(builds()).toHaveLength(1));
+    expect(systemPrompts()[0]).toContain(DONE);
+    expect(systemPrompts()[0]).toContain('approved by a person before the build');
+    for (const text of [CASE.title, CASE.steps, CASE.expected]) {
+      expect(systemPrompts()[0]).toContain(text);
+    }
+    expect(systemPrompts()[0]).toContain('do not edit, approve or mark them as not needed');
+
+    // Without a card, from the session's own list.
+    const byHub = newSession({ approval: 'auto' });
+    await send(byHub, 'Build the checkout', flags);
+    await until(() => expect(builds()).toHaveLength(2));
+    expect(systemPrompts()[1]).toContain('approved automatically by Agent Hub before the build');
+  });
+
+  it('stay for later turns and fix turns, and are withdrawn while the list is revised', async () => {
+    const id = newSession({ approval: 'auto' });
+    await send(id);
+    await until(() => expect(builds()).toHaveLength(1));
+    const fix = await turn(id, 'Finalize Code Changes: phase=qa, 1 of 1 QA case failed', {
+      _finalizeInternal: true,
+    });
+    expect(fix).toContain(DONE);
+    expect(fix).toContain(CASE.steps);
+
+    editAcceptanceCases({ broadcast }, target(id), { cases: [{ ...CASE, title: 'Other' }] });
+    const revised = await turn(id, 'Go on');
+    expect(revised).toContain(REVISED);
+    expect(revised).not.toContain(DONE);
+    expect(revised).not.toContain(CASE.steps);
+
+    approveAcceptanceCases({ broadcast }, target(id), { approver: owner });
+    expect(await turn(id, 'Go on')).toContain('Case 1: Other');
+    markAcceptanceCasesNotNeeded({ broadcast }, target(id), { decider: owner });
+    expect(await turn(id, 'Go on')).not.toContain('## Acceptance cases');
+  });
+
+  it('are not mentioned without a list, or in a session that writes no code', async () => {
+    project.acceptanceCases = 'off';
+    const id = newSession();
+    expect(await turn(id, 'Hi')).not.toContain('## Acceptance cases');
+    editAcceptanceCases({ broadcast }, target(id), { cases: [CASE] });
+    approveAcceptanceCases({ broadcast }, target(id), { approver: owner });
+    getDb().prepare('UPDATE sessions SET ask_mode = 1 WHERE id = ?').run(id);
+    expect(await turn(id, 'What does it do?')).not.toContain('## Acceptance cases');
   });
 });
 

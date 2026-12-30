@@ -165,6 +165,28 @@ describe('FinalizeQaRound states', () => {
     }
   });
 
+  it('marks the cases approved before the build and the ones added from the diff', () => {
+    const [first, second] = live().cases;
+    const out = show(
+      live({
+        plan: { ...live().plan!, source: 'card_plan', approvedBy: 'user' },
+        cases: [
+          { ...first!, origin: 'approved' },
+          { ...second!, origin: 'diff' },
+        ],
+      }),
+    );
+    expect(byId(out, 'finalize-qa-case-origin').map((n) => n.children.length)).toEqual([1, 1]);
+    for (const line of [
+      'Approved before the build',
+      'Added from the diff',
+      '1 case approved before the build, 1 added from the diff',
+      'Approved by a person.',
+    ]) {
+      expect(text(out)).toContain(line);
+    }
+  });
+
   it('running: the app still starting and the cases still being written', () => {
     const env = { ...live().environment!, status: 'starting' as const, readyAt: null };
     const plan = { ...live().plan!, state: 'drafting' as const };

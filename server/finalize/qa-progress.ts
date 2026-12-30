@@ -11,6 +11,7 @@ import { loadQaProjectPasswords } from '../qa-environments.js';
 import { redactQaSecrets } from '../qa-secret-redaction.js';
 import { qaRunCaseIds } from '../qa-status.js';
 import type { BroadcastFn, FinalizeRunRow, QaRunRow } from '../types.js';
+import type { AcceptanceCaseDecider } from '../../shared/utils/acceptanceCases.js';
 import { parseFinalizeQaOutcome, type FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import {
   FINALIZE_QA_PROGRESS_EVENT,
@@ -49,7 +50,19 @@ function environmentOf(env: QaEnvironment, number: number): FinalizeQaProgressEn
   };
 }
 
-function planOf(row: PlanRow | undefined, headSha: string): FinalizeQaProgressPlan | null {
+/** Who approved the acceptance cases a plan starts with. Null when it has none. */
+export function approvedByOf(
+  org: DbHandle,
+  planId: string | null | undefined,
+): AcceptanceCaseDecider | null {
+  return (planId && org.stmts.getQaPlan.get(planId)?.decided_by) || null;
+}
+
+function planOf(
+  org: DbHandle,
+  row: PlanRow | undefined,
+  headSha: string,
+): FinalizeQaProgressPlan | null {
   if (!row) return null;
   // Only a plan outlives its round; anything else was about another commit.
   if (row.status !== 'plan' && row.head_sha !== headSha) return null;
@@ -58,6 +71,7 @@ function planOf(row: PlanRow | undefined, headSha: string): FinalizeQaProgressPl
     source: row.source,
     reason: row.reason,
     omittedCases: row.omitted_cases,
+    approvedBy: approvedByOf(org, row.plan_id),
   };
 }
 
@@ -97,7 +111,7 @@ export function loadFinalizeQaProgress(
   const planRow = org.db
     .prepare('SELECT * FROM finalize_qa_plans WHERE family_run_id = ?')
     .get(family) as PlanRow | undefined;
-  const plan = outcome?.status === 'skipped' ? null : planOf(planRow, stored.headSha);
+  const plan = outcome?.status === 'skipped' ? null : planOf(org, planRow, stored.headSha);
 
   // A kept pass names an earlier run's environment; its cases are the result.
   const qaRuns = env ? environmentRuns(org, env.id) : [];
@@ -106,16 +120,22 @@ export function loadFinalizeQaProgress(
     scope: new Set(qaRunCaseIds(r)),
     verdicts: new Map(org.stmts.listQaResultsByRun.all(r.id).map((x) => [x.case_id, x.verdict])),
   }));
-  const planId = outcome?.planId ?? (plan?.state === 'ready' ? planRow?.plan_id : null);
-  const cases: FinalizeQaProgressCase[] = (
-    planId ? org.stmts.listQaCasesByPlan.all(planId) : []
-  ).map((c, i) => ({
+  // Approved cases are there while others are still being added to them.
+  const planId = outcome?.planId ?? (plan ? planRow?.plan_id : null);
+  // The plan can grow in a later fix round. Once this one is tested, its first QA
+  // run says which cases it had; later ones come last, so the numbers stay.
+  const scope = attempts[0]?.scope;
+  const planned = (planId ? org.stmts.listQaCasesByPlan.all(planId) : []).filter(
+    (c) => !scope || scope.has(c.id),
+  );
+  const cases: FinalizeQaProgressCase[] = planned.map((c, i) => ({
     caseId: c.id,
     number: i + 1,
     title: c.title,
     steps: c.steps,
     expected: c.expected,
     screenSize: qaScreenSizeOf(c.screen_size),
+    origin: c.origin,
     attempts: attempts
       .filter((a) => a.scope.has(c.id))
       .map((a) => ({ qaRunId: a.id, verdict: a.verdicts.get(c.id) ?? null })),

@@ -2,8 +2,15 @@
  * Where Finalize QA gets its cases for an unmerged change. In order:
  *   1. the plan this run family already has, so the cases stay fixed while the
  *      agent is fixing and when infrastructure forces a retry;
- *   2. "nothing to test", when only docs or automated tests changed;
- *   3. cases the project's QA agent drafts in a hidden session.
+ *   2. the acceptance cases approved before the build. They are copied, because
+ *      editing the list changes and deletes its rows, and they all run, whatever
+ *      the diff looks like and however low the case limit is;
+ *   3. "nothing to test", when only docs or automated tests changed;
+ *   4. cases the project's QA agent drafts in a hidden session.
+ *
+ * To approved cases the agent adds only what the diff changes and none of them
+ * covers, as far as the case limit leaves room. It is asked again when a fix
+ * round changes the diff. The approved cases run also when that fails.
  *
  * The decision is stored in `finalize_qa_plans` under the family's first run.
  * One draft per family is in progress at a time; other callers wait for it.
@@ -14,9 +21,11 @@
  */
 import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
+import { approvedAcceptanceCases } from '../card-acceptance-cases.js';
 import { currentDbHandle, getDb, getStmts, withDbHandle, type DbHandle } from '../db.js';
 import { findProjectQaAgent } from '../qa-agent-prompt.js';
 import { listQaEnvironments } from '../qa-environments.js';
+import type { FinalizeQaCaseOrigin } from '../../shared/utils/finalizeQa.js';
 import type { FinalizeQaPlanSource, FinalizeQaPlanStatus } from '../qa-schema.js';
 import { loadQaSessionContext, openQaDraftingSession } from '../qa-session-context.js';
 import { approveQaPlan } from '../qa-status.js';
@@ -82,18 +91,20 @@ export type FinalizeQaPlanFailure =
   | 'draft_removed'
   | 'unexpected';
 
+interface FinalizeQaPlan {
+  kind: 'plan';
+  /** Approved, kind `finalize`, ready for `launchQaRun` with an environment. */
+  plan: QaPlanRow;
+  cases: QaCaseRow[];
+  /** Cases left out because of `maxCases`. */
+  omittedCases: number;
+  /** The family already had this plan. */
+  reused: boolean;
+}
+
 /** `failed` is always an infrastructure outcome, never a fault in the change. */
 export type FinalizeQaPlanOutcome =
-  | {
-      kind: 'plan';
-      /** Approved, kind `finalize`, ready for `launchQaRun` with an environment. */
-      plan: QaPlanRow;
-      cases: QaCaseRow[];
-      /** Cases left out because of `maxCases`. */
-      omittedCases: number;
-      /** The family already had this plan. */
-      reused: boolean;
-    }
+  | FinalizeQaPlan
   | { kind: 'nothing_to_test'; reason: string; source: 'rule' | 'agent'; reused: boolean }
   | { kind: 'failed'; code: FinalizeQaPlanFailure; error: string };
 
@@ -103,6 +114,7 @@ interface FamilyRow {
   source: FinalizeQaPlanSource | null;
   plan_id: string | null;
   omitted_cases: number;
+  /** With a plan: why no cases were added to the approved ones. */
   reason: string | null;
   diff_fingerprint: string | null;
   drafting_session_id: string | null;
@@ -186,12 +198,28 @@ function writeFamily(
   });
 }
 
+/**
+ * A draft ended without a result. The approved cases copied for it stay the
+ * family's plan, without a fingerprint, so that the next round tries again.
+ */
+function writeDraftEnded(
+  db: Database.Database,
+  familyId: string,
+  req: Pick<FinalizeQaPlanRequest, 'project' | 'sessionId' | 'headSha'>,
+  reason: string,
+): void {
+  const row = readFamily(db, familyId);
+  if (!row?.plan_id) return writeFamily(db, familyId, req, { status: 'failed', reason });
+  const { source, plan_id, omitted_cases } = row;
+  writeFamily(db, familyId, req, { status: 'plan', source, plan_id, omitted_cases });
+}
+
 /** The family's stored plan, or null when it has none any more. */
 function storedPlan(
   org: DbHandle,
   row: FamilyRow | undefined,
   reused: boolean,
-): FinalizeQaPlanOutcome | null {
+): FinalizeQaPlan | null {
   if (row?.status !== 'plan' || !row.plan_id) return null;
   const plan = org.stmts.getQaPlan.get(row.plan_id);
   if (!plan) return null;
@@ -216,6 +244,69 @@ function archiveDraftingSession(
 
 type NewCase = Pick<QaCaseRow, 'title' | 'steps' | 'expected'> &
   Partial<Pick<QaCaseRow, 'covers' | 'feature_id' | 'screen_size'>>;
+
+/** Put cases at the end of a plan of the active database handle. */
+function appendCases(
+  planId: string,
+  cases: readonly NewCase[],
+  origin: FinalizeQaCaseOrigin,
+): void {
+  const s = getStmts();
+  const extras = getDb().prepare(
+    'UPDATE qa_cases SET covers = ?, feature_id = ?, origin = ? WHERE id = ?',
+  );
+  let position = s.getNextQaCasePosition.get(planId)!.next;
+  for (const c of cases) {
+    const caseId = randomUUID();
+    s.insertQaCase.run(caseId, planId, position++, c.title, c.steps, c.expected);
+    extras.run(c.covers ?? null, c.feature_id ?? null, origin, caseId);
+    s.setQaCaseScreenSize.run(qaScreenSizeOf(c.screen_size), caseId);
+  }
+}
+
+const isApprovedCase = (c: Pick<QaCaseRow, 'origin'>) => c.origin === 'approved';
+
+/**
+ * Copy the approved acceptance cases of the run's session into a plan of the
+ * run's own, with who approved them. Null when no list is approved now.
+ */
+function copyApprovedCases(
+  org: DbHandle,
+  req: FinalizeQaPlanRequest,
+  title: string,
+  cardId: string | null,
+): string | null {
+  return withDbHandle(org, () =>
+    getDb().transaction(() => {
+      const list = approvedAcceptanceCases(req.sessionId, req.project.id);
+      if (!list) return null;
+      const planId = randomUUID();
+      getStmts().insertQaPlan.run(
+        planId,
+        req.project.id,
+        'finalize',
+        title.slice(0, 200),
+        'Acceptance cases approved before the build, then cases for the rest of the change.',
+        cardId,
+        req.ownerUserId,
+      );
+      appendCases(
+        planId,
+        list.cases.map((c) => ({
+          ...{ title: c.title, steps: c.steps, expected: c.expected, covers: c.covers },
+          ...{ feature_id: c.featureId, screen_size: c.screenSize },
+        })),
+        'approved',
+      );
+      const { decision } = list;
+      approveQaPlan(
+        planId,
+        decision?.by === 'auto' ? { by: 'auto' } : { by: 'user', userId: decision?.userId ?? null },
+      );
+      return planId;
+    })(),
+  );
+}
 
 /** Create and approve the family's plan from `cases`, keeping the first `maxCases`. */
 function storePlan(
@@ -250,13 +341,7 @@ function storePlan(
         cardId,
         req.ownerUserId,
       );
-      const extras = db.prepare('UPDATE qa_cases SET covers = ?, feature_id = ? WHERE id = ?');
-      kept.forEach((c, i) => {
-        const caseId = randomUUID();
-        s.insertQaCase.run(caseId, planId, i, c.title, c.steps, c.expected);
-        extras.run(c.covers ?? null, c.feature_id ?? null, caseId);
-        s.setQaCaseScreenSize.run(qaScreenSizeOf(c.screen_size), caseId);
-      });
+      appendCases(planId, kept, 'diff');
       approveQaPlan(planId);
       writeFamily(db, familyId, req, {
         status: 'plan',
@@ -394,8 +479,11 @@ async function decide(
   if (!run) {
     throw new DraftFailure('run_missing', `Finalize run ${req.runId} is not in this organization.`);
   }
-  const before = readFamily(org.db, familyId);
-  if (before?.status === 'drafting') closeInterruptedDraft(org, deps.broadcast, before);
+  let before = readFamily(org.db, familyId);
+  if (before?.status === 'drafting') {
+    closeInterruptedDraft(org, deps.broadcast, before);
+    before = readFamily(org.db, familyId);
+  }
 
   const session = (org.stmts.getSession.get(req.sessionId) as SessionRow | undefined) ?? {
     id: req.sessionId,
@@ -408,23 +496,109 @@ async function decide(
   // The row is the claim that this project still wants a plan: deleting the
   // project deletes it. Taken before anything is awaited, and checked after.
   const draftingId = randomUUID();
-  writeFamily(org.db, familyId, req, { status: 'drafting', drafting_session_id: draftingId });
+  const approvedPlanId =
+    storedPlan(org, before, true)?.plan.id ??
+    copyApprovedCases(
+      org,
+      req,
+      title,
+      cardId && org.stmts.getKanbanCard.get(cardId) ? cardId : null,
+    );
+  writeFamily(org.db, familyId, req, {
+    status: 'drafting',
+    drafting_session_id: draftingId,
+    ...(approvedPlanId
+      ? {
+          source: 'card_plan',
+          plan_id: approvedPlanId,
+          omitted_cases: before?.omitted_cases ?? 0,
+        }
+      : {}),
+  });
   flight.draftingId = draftingId;
   const assertStillWanted = () => {
     signal.throwIfAborted();
     if (!holdsDraft(org.db, familyId, draftingId)) throw draftRemoved();
   };
 
-  let change: QaChange;
-  try {
-    change = await readQaChange({ ...req, runGit: deps.runGit });
-  } catch (e) {
-    assertStillWanted();
-    const detail = e instanceof Error ? e.message : String(e);
-    throw new DraftFailure('change_unreadable', `The change could not be read: ${detail}`);
-  }
-  assertStillWanted();
+  const readChange = async (): Promise<QaChange> => {
+    try {
+      const change = await readQaChange({ ...req, runGit: deps.runGit });
+      assertStillWanted();
+      return change;
+    } catch (e) {
+      assertStillWanted();
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new DraftFailure('change_unreadable', `The change could not be read: ${detail}`);
+    }
+  };
 
+  /** Have the QA agent write cases for the change, besides the `existing` ones. */
+  const askAgent = async (
+    change: QaChange,
+    maxCases: number,
+    existing: readonly QaCaseRow[] = [],
+  ): Promise<UsableAnswer> => {
+    const agent = findProjectQaAgent(req.project);
+    if (!agent) throw new DraftFailure('no_qa_agent', 'This project has no QA agent.');
+    const { handleChat } = deps;
+    if (!handleChat) {
+      throw new DraftFailure('chat_unavailable', 'Chat is unavailable on this server.');
+    }
+    // The turn runs in the active org, so it cannot start in another one's database.
+    if (getDb() !== org.db) {
+      throw new DraftFailure(
+        'org_changed',
+        'The active organization changed before QA cases were drafted.',
+      );
+    }
+    const stop = () => {
+      deps.handleCancel?.(draftingId);
+      archiveDraftingSession(org, deps.broadcast, draftingId);
+    };
+    flight.stop = stop;
+    try {
+      const answer = await draftAnswer(
+        org,
+        { ...deps, handleChat },
+        req,
+        {
+          familyId,
+          agent,
+          sessionId: draftingId,
+          title,
+          content: buildFinalizeQaDraftSeed({
+            project: req.project,
+            context,
+            change,
+            maxCases,
+            sourcePath: req.sourcePath,
+            environments: listQaEnvironments(req.project.id),
+            existing,
+          }),
+        },
+        signal,
+      );
+      signal.throwIfAborted();
+      archiveDraftingSession(org, deps.broadcast, draftingId);
+      return answer;
+    } catch (e) {
+      if (!signal.aborted) stop();
+      throw e;
+    }
+  };
+
+  if (approvedPlanId) {
+    return addToApprovedCases(org, familyId, req, approvedPlanId, {
+      before,
+      draftingId,
+      readChange,
+      askAgent,
+      assertStillWanted,
+    });
+  }
+
+  const change = await readChange();
   const nothing = (reason: string, source: 'rule' | 'agent', draftingSessionId?: string) => {
     writeFamily(org.db, familyId, req, {
       status: 'nothing_to_test',
@@ -443,52 +617,7 @@ async function decide(
   const rule = nothingToTestByRule(change);
   if (rule) return nothing(rule, 'rule');
 
-  const agent = findProjectQaAgent(req.project);
-  if (!agent) throw new DraftFailure('no_qa_agent', 'This project has no QA agent.');
-  const { handleChat } = deps;
-  if (!handleChat) {
-    throw new DraftFailure('chat_unavailable', 'Chat is unavailable on this server.');
-  }
-  // The turn runs in the active org, so it cannot start in another one's database.
-  if (getDb() !== org.db) {
-    throw new DraftFailure(
-      'org_changed',
-      'The active organization changed before QA cases were drafted.',
-    );
-  }
-
-  flight.stop = () => {
-    deps.handleCancel?.(draftingId);
-    archiveDraftingSession(org, deps.broadcast, draftingId);
-  };
-  let answer: UsableAnswer;
-  try {
-    answer = await draftAnswer(
-      org,
-      { ...deps, handleChat },
-      req,
-      {
-        familyId,
-        agent,
-        sessionId: draftingId,
-        title,
-        content: buildFinalizeQaDraftSeed({
-          project: req.project,
-          context,
-          change,
-          maxCases: req.maxCases,
-          sourcePath: req.sourcePath,
-          environments: listQaEnvironments(req.project.id),
-        }),
-      },
-      signal,
-    );
-    signal.throwIfAborted();
-  } catch (e) {
-    if (!signal.aborted) flight.stop();
-    throw e;
-  }
-  archiveDraftingSession(org, deps.broadcast, draftingId);
+  const answer = await askAgent(change, req.maxCases);
   if (answer.kind === 'nothing_to_test') return nothing(answer.reason, 'agent', draftingId);
   return storePlan(org, familyId, req, {
     title,
@@ -497,6 +626,84 @@ async function decide(
     cases: answer.cases.map(({ screenSize, ...c }) => ({ ...c, screen_size: screenSize })),
     draftingSessionId: draftingId,
   });
+}
+
+/**
+ * Finish a plan that starts with approved cases: add what the change still lacks,
+ * if anything. Only a draft nobody wants any more fails; whatever else goes wrong,
+ * the cases there are run, and the plan says what is missing.
+ */
+async function addToApprovedCases(
+  org: DbHandle,
+  familyId: string,
+  req: FinalizeQaPlanRequest,
+  planId: string,
+  draft: {
+    before: FamilyRow | undefined;
+    draftingId: string;
+    readChange: () => Promise<QaChange>;
+    askAgent: (
+      change: QaChange,
+      maxCases: number,
+      existing: readonly QaCaseRow[],
+    ) => Promise<UsableAnswer>;
+    assertStillWanted: () => void;
+  },
+): Promise<FinalizeQaPlanOutcome> {
+  const { before, draftingId } = draft;
+  const existing = org.stmts.listQaCasesByPlan.all(planId);
+  const finish = (
+    result: { added?: readonly NewCase[] } & Partial<
+      Pick<FamilyRow, 'omitted_cases' | 'reason' | 'diff_fingerprint'>
+    >,
+  ): FinalizeQaPlanOutcome => {
+    const { added = [], ...fields } = result;
+    return withDbHandle(org, () =>
+      getDb().transaction(() => {
+        appendCases(planId, added, 'diff');
+        writeFamily(getDb(), familyId, req, {
+          status: 'plan',
+          source: 'card_plan',
+          plan_id: planId,
+          drafting_session_id: draftingId,
+          ...fields,
+        });
+        return storedPlan(org, readFamily(getDb(), familyId), before?.status === 'plan')!;
+      })(),
+    );
+  };
+
+  const room = req.maxCases - existing.length;
+  if (room <= 0) {
+    return finish({
+      reason: `The approved cases fill the project's limit of ${req.maxCases}, so none were added for the rest of the change.`,
+    });
+  }
+  try {
+    const change = await draft.readChange();
+    const diff_fingerprint = change.fingerprint;
+    if (before?.status === 'plan' && before.diff_fingerprint === diff_fingerprint) {
+      const { omitted_cases, reason } = before;
+      return finish({ omitted_cases, reason, diff_fingerprint });
+    }
+    if (nothingToTestByRule(change)) return finish({ diff_fingerprint });
+    const answer = await draft.askAgent(change, room, existing);
+    const cases = answer.kind === 'cases' ? answer.cases : [];
+    return finish({
+      added: cases.slice(0, room).map(({ screenSize, featureId, ...c }) => ({
+        ...c,
+        screen_size: screenSize,
+        feature_id: featureId ?? null,
+      })),
+      omitted_cases: Math.max(0, cases.length - room),
+      diff_fingerprint,
+    });
+  } catch (e) {
+    draft.assertStillWanted();
+    if (!(e instanceof DraftFailure)) console.error('[qa] adding to approved cases failed:', e);
+    const detail = e instanceof Error ? e.message : String(e);
+    return finish({ reason: `Cases for the rest of the change could not be added: ${detail}` });
+  }
 }
 
 function startFlight(
@@ -526,7 +733,7 @@ function startFlight(
       const error = e instanceof Error ? e.message : String(e);
       // A removed draft means the project went away, so leave no row behind.
       if (code !== 'draft_removed' && code !== 'run_missing') {
-        writeFamily(org.db, familyId, req, { status: 'failed', reason: error });
+        writeDraftEnded(org.db, familyId, req, error);
       }
       return { kind: 'failed', code, error };
     })
@@ -556,7 +763,7 @@ function join(
           map.delete(familyId);
           flight.abort.abort(signal!.reason);
           if (flight.draftingId && holdsDraft(org.db, familyId, flight.draftingId)) {
-            writeFamily(org.db, familyId, req, { status: 'failed', reason: 'Cancelled.' });
+            writeDraftEnded(org.db, familyId, req, 'Cancelled.');
           }
           flight.stop?.();
         }
@@ -570,10 +777,15 @@ function join(
   });
 }
 
+/** Approved cases can get company when a fix changes the diff. Any other plan is fixed. */
+function mayAddCases(stored: FinalizeQaPlan, req: FinalizeQaPlanRequest): boolean {
+  return stored.cases.some(isApprovedCase) && stored.cases.length < req.maxCases;
+}
+
 /**
  * The QA plan for a Finalize run, "nothing to test" with a reason, or a
- * failure. Safe to call again for every fix round and infra retry: a plan is
- * returned unchanged, "nothing to test" is kept while the branch's own diff is
+ * failure. Safe to call again for every fix round and infra retry: a plan keeps
+ * its cases, and only one with approved cases may get more; "nothing to test" is kept while the branch's own diff is
  * the same, and a failure is tried again.
  *
  * Needs no environment, so it can run while one boots. Rejects only with the
@@ -588,7 +800,7 @@ export async function prepareFinalizeQaPlan(
   for (;;) {
     req.signal?.throwIfAborted();
     const stored = storedPlan(org, readFamily(org.db, familyId), true);
-    if (stored) return stored;
+    if (stored && !mayAddCases(stored, req)) return stored;
     const running = flightsOf(org.db).get(familyId);
     const outcome = await join(
       org,
@@ -609,7 +821,8 @@ function closeInterruptedDraft(
 ): void {
   org.db
     .prepare(
-      `UPDATE finalize_qa_plans SET status = 'failed', updated_at = datetime('now'),
+      `UPDATE finalize_qa_plans SET updated_at = datetime('now'),
+         status = CASE WHEN plan_id IS NULL THEN 'failed' ELSE 'plan' END,
          reason = 'Agent Hub restarted while the cases were being drafted.'
         WHERE family_run_id = ? AND status = 'drafting'`,
     )

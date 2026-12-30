@@ -38,7 +38,7 @@ import type {
 import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { runChain } from './late-finding-follow-up.js';
 import { createQaEnvironmentStore, type QaEnvironment } from './qa-environment-store.js';
-import { environmentRuns, loadFinalizeQaProgress } from './qa-progress.js';
+import { approvedByOf, environmentRuns, loadFinalizeQaProgress } from './qa-progress.js';
 import {
   mayReadFinalizeQaRun,
   QA_READABLE_SQL,
@@ -397,7 +397,12 @@ function rebuildRound(
     scope: new Set(qaRunCaseIds(r)),
     results: new Map(org.stmts.listQaResultsByRun.all(r.id).map((x) => [x.case_id, x])),
   }));
-  const cases = (first ? org.stmts.listQaCasesByPlan.all(first.plan_id) : []).map((c, i) => ({
+  // Cases added in a later fix round were not part of this one.
+  const planned = first
+    ? org.stmts.listQaCasesByPlan.all(first.plan_id).filter((c) => tries[0]!.scope.has(c.id))
+    : [];
+  const approvedBy = approvedByOf(org, first?.plan_id);
+  const cases = planned.map((c, i) => ({
     row: c,
     number: i + 1,
     attempts: tries
@@ -453,7 +458,15 @@ function rebuildRound(
       startedAt: env.launchedAt,
       readyAt: env.readyAt,
     },
-    plan: first ? { state: 'ready', source: null, reason: null, omittedCases: 0 } : null,
+    plan: first
+      ? {
+          state: 'ready',
+          source: approvedBy ? 'card_plan' : null,
+          reason: null,
+          omittedCases: 0,
+          approvedBy,
+        }
+      : null,
     qaRunId: first?.id ?? null,
     recheckQaRunId: second?.id ?? null,
     watchable: false,
@@ -464,6 +477,7 @@ function rebuildRound(
       steps: row.steps,
       expected: row.expected,
       screenSize: qaScreenSizeOf(row.screen_size),
+      origin: row.origin,
       attempts: attempts.map(({ qaRunId, verdict: v }) => ({ qaRunId, verdict: v })),
     })),
     outcome,
