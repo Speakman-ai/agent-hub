@@ -16,6 +16,14 @@ export type AutonomyLevel = (typeof AUTONOMY_LEVELS)[number];
 
 export const DEFAULT_AUTONOMY_LEVEL: AutonomyLevel = 'supervised';
 
+/** What a project's model runs may cost before automatic work stops. Null: no cap. */
+export interface ModelSpendCaps {
+  /** USD per UTC day. */
+  dailyUsd: number | null;
+  /** USD per UTC calendar month. */
+  monthlyUsd: number | null;
+}
+
 export interface ProjectAutonomy {
   /** Off means the project works like one created without the option. */
   enabled: boolean;
@@ -26,12 +34,16 @@ export interface ProjectAutonomy {
   pausedReason: string | null;
   /** ISO time of the pause. */
   pausedAt: string | null;
+  /** Absent: no cap was ever set. `self_running` cannot be chosen without one. */
+  modelSpend?: ModelSpendCaps;
 }
 
 /** Fields a person may change after creation. Pausing has its own routes. */
-export const AUTONOMY_EDITABLE_FIELDS = ['enabled', 'level'] as const satisfies ReadonlyArray<
-  keyof ProjectAutonomy
->;
+export const AUTONOMY_EDITABLE_FIELDS = [
+  'enabled',
+  'level',
+  'modelSpend',
+] as const satisfies ReadonlyArray<keyof ProjectAutonomy>;
 
 /** Error codes of the autonomy writes. */
 export const AUTONOMY_ERROR = {
@@ -39,9 +51,17 @@ export const AUTONOMY_ERROR = {
   off: 'autonomy_off',
   requiresPerson: 'autonomy_requires_person',
   requiresAdmin: 'autonomy_requires_admin',
+  spendCapRequired: 'autonomy_model_spend_cap_required',
 } as const;
 
 /** The refusal a paused project gives automatic work. */
 export const PROJECT_PAUSED = 'project_paused';
+
+/** The refusal a project over its model spend cap gives automatic work. */
+export const MODEL_SPEND_CAP = 'model_spend_cap';
+
+export function hasModelSpendCap(autonomy: Pick<ProjectAutonomy, 'modelSpend'>): boolean {
+  return autonomy.modelSpend?.dailyUsd != null || autonomy.modelSpend?.monthlyUsd != null;
+}
 
 export const AUTONOMY_PAUSE_REASON_MAX = 500;

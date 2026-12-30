@@ -88,7 +88,11 @@ import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatc
 import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
 import { buildEpicCompleteManualTestingSection } from './epic-manual-testing.js';
 import { buildEpicCompleteSpecAuditSection } from './epic-spec-coverage.js';
-import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
+import {
+  automaticWorkOwner,
+  automaticWorkRefusal,
+  automaticWorkRefusalDetail,
+} from './project-autonomy.js';
 import { epicRunTarget, runTargetMachineLabel } from './desktop-runner/epic-run-target.js';
 
 /** Events collected for this long before one wake message goes out. */
@@ -304,6 +308,8 @@ export class EpicManager implements EpicManagerPort {
   private readonly lastActivity = new Map<string, number>();
   /** Epics with queued items their project does not let out yet; each re-checks on a timer. */
   private readonly heldWakes = new Set<string>();
+  /** Why offers were held since the last wake, for the next one. Each tick on hold sets it again. */
+  private readonly offerHolds = new Map<string, { since: number; detail: string }>();
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -1168,8 +1174,15 @@ export class EpicManager implements EpicManagerPort {
     if (wake && !wake.inFlight) this.wakes.delete(epicId);
   }
 
+  noteOffersHeld(epicId: string, detail: string | null): void {
+    if (!detail) return;
+    const since = this.offerHolds.get(epicId)?.since ?? this.now();
+    this.offerHolds.set(epicId, { since, detail });
+  }
+
   /** Forget everything queued for the epic (it is gone, or its manager is). */
   private discardQueued(epicId: string): void {
+    this.offerHolds.delete(epicId);
     this.heldWakes.delete(epicId);
     this.lastActivity.delete(epicId);
     this.machineWaits.delete(epicId);
@@ -1292,6 +1305,7 @@ export class EpicManager implements EpicManagerPort {
       this.clearWakeTimer(epicId);
       return;
     }
+    const offerHold = this.offerHolds.get(epicId);
     const content = this.composeWake(epic, [...ready.values()], events, unbriefed, inactivity);
     // These cards are being put to the manager afresh; an earlier answer is spent.
     if (ready.size) this.holds.deleteAnswered(epicId);
@@ -1299,6 +1313,7 @@ export class EpicManager implements EpicManagerPort {
     wake.carrying = new Set(ready.keys());
     const delivered = () => {
       this.noteActivity(epicId);
+      if (this.offerHolds.get(epicId) === offerHold) this.offerHolds.delete(epicId);
       this.markDelivered(consumed);
       wake.inFlight = false;
       wake.carrying.clear();
@@ -1365,7 +1380,10 @@ export class EpicManager implements EpicManagerPort {
    */
   private wakeHeld(epic: KanbanEpicRow): boolean {
     const project = this.projectForEpic(epic);
-    return !!project && automaticWorkRefusal(project, 'epic', `${epic.name}: manager`) !== null;
+    const held = project && automaticWorkRefusal(project, 'epic', `${epic.name}: manager`);
+    if (!held) return false;
+    this.noteOffersHeld(epic.id, automaticWorkRefusalDetail(project, held));
+    return true;
   }
 
   private automaticOwner(epic: KanbanEpicRow): string | null {
@@ -1641,6 +1659,15 @@ export class EpicManager implements EpicManagerPort {
         'Fallback check after 30 minutes without activity. Check the linked workers and board for missed outcomes or stalled work before deciding whether to intervene.',
       );
     }
+    const hold = this.offerHolds.get(epic.id);
+    if (hold) {
+      out.push(
+        '',
+        '### Why no cards were offered for a while',
+        '',
+        `The server offered no cards and held your wake-ups from ${new Date(hold.since).toISOString()} until now. The reason it had: ${hold.detail} That hold is over.`,
+      );
+    }
     const disputes: string[] = [];
     if (events.length) {
       out.push('', '### What happened');
@@ -1773,6 +1800,7 @@ export class EpicManager implements EpicManagerPort {
     }
     this.wakes.clear();
     this.lastActivity.clear();
+    this.offerHolds.clear();
     this.idleChecked.clear();
   }
 }

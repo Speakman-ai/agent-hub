@@ -70,6 +70,7 @@ function makeManager(offered: string[]): EpicManagerPort {
     kickoff: () => null,
     pause: () => {},
     noteRetryCapRefusal: () => {},
+    noteOffersHeld: () => {},
     observeCards: () => {},
   };
 }

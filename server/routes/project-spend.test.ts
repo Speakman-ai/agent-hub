@@ -7,7 +7,8 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { getDb } from '../db.js';
 import { createProjectVisibilityGate } from '../project-visibility-middleware.js';
 import { createSpendRecorder } from '../spend-ledger.js';
-import { getRequest } from '../test/helpers.js';
+import { autonomy } from '../test/autonomy.js';
+import { createProject, getRequest } from '../test/helpers.js';
 import type supertest from 'supertest';
 import type { EnrichedAgent, Project } from '../types.js';
 import createProjectSpendRoutes from './project-spend.js';
@@ -18,6 +19,7 @@ const project = {
   visibility: 'private',
   ownerUserId: 'member',
   agents: [],
+  autonomy: autonomy(),
 } as unknown as Project;
 
 /** The router behind the gate that `index.ts` mounts, with a signed-in caller. */
@@ -91,12 +93,17 @@ describe('GET /api/projects/:projectId/spend', () => {
   });
 
   it('is served by the Hub', async () => {
-    const id = `spend-hub-${randomUUID().slice(0, 8)}`;
-    await hub.post('/api/projects').send({ id, name: id, cwd: '/tmp', color: '#3B82F6' });
+    const id = (await createProject({ autonomy: { level: 'supervised' } })).id as string;
     const res = await hub.get(`/api/projects/${id}/spend?from=2026-12-01&to=2026-12-31`);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ from: '2026-12-01 00:00:00', to: '2027-01-01 00:00:00' });
     expect(res.body.by_epic).toEqual([]);
     await hub.get('/api/projects/no-such-project/spend').expect(404);
+  });
+
+  it('answers as for an unknown project when the project was created without the option', async () => {
+    const id = (await createProject()).id as string;
+    const res = await hub.get(`/api/projects/${id}/spend`).expect(404);
+    expect(res.body).toEqual({ error: 'Project not found' });
   });
 });

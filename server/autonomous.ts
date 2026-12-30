@@ -97,7 +97,11 @@ import {
 } from './kanban-blocker-placement.js';
 import { scheduleHubJob } from './hub-jobs.js';
 import { mayChangeRecordedFolder } from './own-folders.js';
-import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
+import {
+  automaticWorkOwner,
+  automaticWorkRefusal,
+  automaticWorkRefusalDetail,
+} from './project-autonomy.js';
 import { recordEpicStart, type AgentEpicStarter } from './epic-plan-approval.js';
 import { epicIsRunning } from './epic-worker-manager.js';
 
@@ -517,6 +521,11 @@ export interface EpicManagerPort {
   /** The epic stopped: no more wakes, offers lapse, pending Auto starts cancelled. */
   pause(epicId: string): void;
   noteRetryCapRefusal(epicId: string, cardId: string): void;
+  /**
+   * The project holds the epic's offers; `detail` explains why, or null when
+   * there is nothing to add. The manager reads it in its next wake.
+   */
+  noteOffersHeld(epicId: string, detail: string | null): void;
   /** Diff the epic's cards against the last look; Done and Cancelled moves become events. */
   observeCards(
     epic: KanbanEpicRow,
@@ -1189,9 +1198,13 @@ async function runAutonomousLoopInner(
   if (!project) return;
   // Before any bookkeeping: completing a phase starts the next one and wakes
   // the manager, so a refused epic picks all of that up on its first free tick.
-  if (automaticWorkRefusal(project, 'epic', epic.name, { epicId: epic.id })) return;
+  const held = automaticWorkRefusal(project, 'epic', epic.name, { epicId: epic.id });
   // Ready cards go to the epic's manager thread, which starts the workers.
   const epicManager = d.epicManager;
+  if (held) {
+    epicManager?.noteOffersHeld(epic.id, automaticWorkRefusalDetail(project, held));
+    return;
+  }
 
   const boardData = getOrCreateBoard(d.stmts, projectId);
   if (!boardData?.board) return;
@@ -1870,7 +1883,11 @@ function startWorkerForCard(
       // Withdrawn rather than left to lapse, so the card is offered again on
       // the first tick after the hold and this does not count as unused.
       epicManagerForEpic(epic)?.withdrawOffer(card.id);
-      return refuse('paused', `Automatic work on "${project.name}" is on hold (${held})`);
+      const detail = automaticWorkRefusalDetail(project, held);
+      return refuse(
+        'paused',
+        `Automatic work on "${project.name}" is on hold (${held})${detail ? `. ${detail}` : ''}`,
+      );
     }
   }
   const unready = epicCardReadinessRefusal({ project, epic, card, startedByPerson: byPerson });

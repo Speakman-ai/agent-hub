@@ -982,7 +982,7 @@ export const ProjectUpdateRequestSchema = z
       }),
     autonomy: AutonomyPatchSchema.optional().openapi({
       description:
-        'Turn the self-running option off or back on, or change its level. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes.',
+        'Turn the self-running option off or back on, or change its level or its model spend caps. `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes.',
     }),
     workInPlace: z.boolean().nullable().optional().openapi({
       description:

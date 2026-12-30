@@ -3566,6 +3566,23 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       `);
     })();
   }
+  // Which cap notices a self-running project's owner got, per window
+  // (spend-limit-notices.ts). `told_at` null: still to be delivered.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS spend_limit_notices (
+      project_id TEXT NOT NULL,
+      limit_name TEXT NOT NULL,
+      window TEXT NOT NULL,
+      window_start TEXT NOT NULL,
+      percent INTEGER NOT NULL,
+      source_key TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      settled_users TEXT NOT NULL DEFAULT '[]',
+      told_at TEXT,
+      PRIMARY KEY (project_id, limit_name, window, window_start, percent)
+    );
+  `);
   // The epic manager's outbox: events, ready cards, and the kickoff brief
   // waiting to wake the manager. A row is deleted only once its wake was
   // delivered, so a failed send or a restart loses nothing.

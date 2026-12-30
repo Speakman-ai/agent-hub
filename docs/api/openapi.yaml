@@ -6834,6 +6834,19 @@ components:
           type: string
           nullable: true
           description: ISO time of the pause.
+        modelSpend:
+          type: object
+          properties:
+            dailyUsd:
+              type: number
+              nullable: true
+            monthlyUsd:
+              type: number
+              nullable: true
+          required:
+            - dailyUsd
+            - monthlyUsd
+          description: "Model spend in USD at which automatic work stops until the UTC day or month ends. Null: no cap for that window. Absent: never set."
       required:
         - enabled
         - level
@@ -38686,6 +38699,90 @@ paths:
                   - error
                   - previewStatus
                   - message
+  /api/projects/{projectId}/autonomy:
+    get:
+      tags:
+        - Projects
+      summary: The self-running option of a project and its limits
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The option, and the current spend against each cap.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  autonomy:
+                    $ref: "#/components/schemas/ProjectAutonomy"
+                  limits:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        limit:
+                          type: string
+                          description: "`model_spend`."
+                        window:
+                          type: string
+                          enum:
+                            - day
+                            - month
+                          description: A UTC day or calendar month.
+                        capUsd:
+                          type: number
+                          nullable: true
+                          description: "Null: this window has no cap."
+                        spentUsd:
+                          type: number
+                          description: What the cap is compared with. Runs with no reported cost count at a high estimate, so it can be above `totals.total_usd` of the spend route.
+                        estimatedUsd:
+                          type: number
+                          description: The part of `spentUsd` that no engine reported.
+                        estimatedRuns:
+                          type: integer
+                        reached:
+                          type: boolean
+                          description: Automatic work is refused with `model_spend_cap` while the option is on.
+                        windowStart:
+                          type: string
+                        resetsAt:
+                          type: string
+                          description: ISO time the window ends and spend starts over.
+                      required:
+                        - limit
+                        - window
+                        - capUsd
+                        - spentUsd
+                        - estimatedUsd
+                        - estimatedRuns
+                        - reached
+                        - windowStart
+                        - resetsAt
+                required:
+                  - projectId
+                  - autonomy
+                  - limits
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/autonomy/pause:
     post:
       tags:
@@ -68955,7 +69052,7 @@ paths:
       tags:
         - Projects
       summary: Model spend of a project
-      description: Totals, per epic, per agent and per UTC day, each split into priced, estimated and unpriced runs. Sessions that were deleted stay counted. A run counts toward the epic its session worked for when it ran, so moving a card to another epic does not move past spend.
+      description: Only for projects created with the self-running option. Totals, per epic, per agent and per UTC day, each split into priced, estimated and unpriced runs. Sessions that were deleted stay counted. A run counts toward the epic its session worked for when it ran, so moving a card to another epic does not move past spend.
       parameters:
         - schema:
             type: string
@@ -69337,7 +69434,7 @@ paths:
                 required:
                   - error
         "404":
-          description: Unknown project, or one the caller cannot open.
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
           content:
             application/json:
               schema:
@@ -70721,8 +70818,26 @@ paths:
                       enum:
                         - supervised
                         - self_running
+                    modelSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        dailyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC day. Null: no cap for it."
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. `self_running` needs at least one of the two.
                   additionalProperties: false
-                  description: "Turn the self-running option off or back on, or change its level. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
+                  description: "Turn the self-running option off or back on, or change its level or its model spend caps. `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
                 workInPlace:
                   type: boolean
                   nullable: true
@@ -71461,6 +71576,24 @@ paths:
                         - supervised
                         - self_running
                       description: "`supervised`: a person approves each plan before it runs. `self_running`: agents start work themselves inside the limits. Default `supervised`."
+                    modelSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        dailyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC day. Null: no cap for it."
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend at which automatic work stops until the window ends. `self_running` needs at least one of the two.
                   additionalProperties: false
                   description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
                 workInPlace:
@@ -71689,8 +71822,26 @@ paths:
                       enum:
                         - supervised
                         - self_running
+                    modelSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        dailyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC day. Null: no cap for it."
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. `self_running` needs at least one of the two.
                   additionalProperties: false
-                  description: "Turn the self-running option off or back on, or change its level. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
+                  description: "Turn the self-running option off or back on, or change its level or its model spend caps. `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. Pausing has its own routes."
                 noGuardrails:
                   type: object
                   nullable: true
@@ -71918,6 +72069,24 @@ paths:
                         - supervised
                         - self_running
                       description: "`supervised`: a person approves each plan before it runs. `self_running`: agents start work themselves inside the limits. Default `supervised`."
+                    modelSpend:
+                      type: object
+                      nullable: true
+                      properties:
+                        dailyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC day. Null: no cap for it."
+                        monthlyUsd:
+                          type: number
+                          nullable: true
+                          minimum: 0
+                          exclusiveMinimum: true
+                          description: "USD per UTC calendar month. Null: no cap for it."
+                      additionalProperties: false
+                      description: Model spend at which automatic work stops until the window ends. `self_running` needs at least one of the two.
                   additionalProperties: false
                   description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
               required:

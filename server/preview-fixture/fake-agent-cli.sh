@@ -56,6 +56,13 @@ case "$prompt" in
   *"Finished while paused"*) sleep 5 ;;
 esac
 
+# A run with no cost counts as a fixed $2 toward a project's spend cap. This epic's
+# project has a $5 cap that the test data needs to stay unreached.
+cost=""
+case "$prompt" in
+  *"Free again after the spend cap"*) cost=',"total_cost_usd":0.01' ;;
+esac
+
 text="This is the preview stand-in agent. It streams a canned reply so chat works without an AI account. Real replies need a real CLI and account."
 if [ -n "$refused" ]; then
   case "$refused" in
@@ -100,5 +107,5 @@ for word in $text; do
 done
 reply="${reply% }"
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$reply"
-printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"%s"}\n' "$reply" "$sid"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"%s"%s}\n' "$reply" "$sid" "$cost"
 exit 0

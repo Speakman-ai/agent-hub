@@ -34,6 +34,7 @@
  */
 import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js';
 import { QA_HEALTH_EVENT } from './qa-health-event.js';
+import { SPEND_LIMIT_EVENT } from './spend-limit-event.js';
 import { QA_TURN_ON_EVENT } from './qa-turn-on-event.js';
 import { SESSION_NEEDS_INPUT_EVENT } from './session-needs-input.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -858,6 +859,29 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         recipients: notify.length ? { kind: 'users', userIds: notify } : { kind: 'project' },
         // Sent again until it is in the inbox, so a push must not go first.
         ...(data.type === QA_HEALTH_EVENT ? { pushAfterInbox: true } : {}),
+      };
+    }
+
+    case SPEND_LIMIT_EVENT: {
+      const projectId = str(data.projectId);
+      const title = str(data.title);
+      const sourceKey = str(data.sourceKey);
+      if (!projectId || !title || !sourceKey) return null;
+      const notify = Array.isArray(data.notifyUserIds)
+        ? data.notifyUserIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      return {
+        category: 'escalation',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title,
+        body: str(data.message) ?? '',
+        data: { projectId, type: 'escalation' },
+        projectId,
+        sourceKey,
+        recipients: { kind: 'users', userIds: notify },
+        // Sent again until it is in the inbox, so a push must not go first.
+        pushAfterInbox: true,
       };
     }
 

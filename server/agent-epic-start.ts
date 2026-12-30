@@ -28,7 +28,11 @@ import {
 import { epicIsRunning } from './epic-worker-manager.js';
 import { postSessionSystemNote } from './finalize/desktop-reviewer.js';
 import { lastMessageFromPerson } from './message-person.js';
-import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
+import {
+  automaticWorkOwner,
+  automaticWorkRefusal,
+  automaticWorkRefusalDetail,
+} from './project-autonomy.js';
 import { getSessionOwner } from './session-ownership.js';
 import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow, Stmts } from './types.js';
 
@@ -118,7 +122,12 @@ export function agentEpicDecision(
     ask.action === 'start' ? `${ask.epic.name}: agent start` : 'agent create',
   );
   if (held) {
-    return refused(409, held, `Automatic work on this project is held (${held}).`);
+    const detail = automaticWorkRefusalDetail(project, held);
+    return refused(
+      409,
+      held,
+      `Automatic work on this project is held (${held}).${detail ? ` ${detail}` : ''}`,
+    );
   }
   if (ask.action === 'create') return { outcome: 'allowed' };
   if (autonomy.level === 'supervised') {

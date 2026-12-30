@@ -12,6 +12,7 @@ import type { Agent, Project } from './types.js';
 import { buildEpicManagerManualTestingSection } from './epic-manual-testing.js';
 import { buildEpicManagerSpecCoverageSection } from './epic-spec-coverage.js';
 import { buildEpicManagerSpikeSection } from './epic-spec.js';
+import { automaticWorkRefusal, automaticWorkRefusalDetail } from './project-autonomy.js';
 
 export const ORCHESTRATE_SKILL_IDS = ['agent-hub', 'agent-hub-sessions'] as const;
 
@@ -107,18 +108,28 @@ export function buildEpicModeManagerLead(): string {
 }
 
 export function buildEpicManagerPreamble(args: {
-  project: Pick<Project, 'id' | 'name'>;
+  project: Pick<Project, 'id' | 'name' | 'autonomy'>;
   epic: { id: string; name: string };
   maxWorkerAttempts: number;
   holdLabel: string;
 }): string {
   const { project, epic, maxWorkerAttempts, holdLabel } = args;
+  // Asked under the same name as the manager's wakes, so it is logged once.
+  const gated = project as Project;
+  const held = automaticWorkRefusal(gated, 'epic', `${epic.name}: manager`);
+  const heldDetail = held && automaticWorkRefusalDetail(gated, held);
   const api = `/api/projects/${project.id}/board`;
   return [
     '## Epic manager',
     '',
     `This chat manages epic **${epic.name}** (\`${epic.id}\`). Most turns are server wake-ups: they list cards that are ready to start and what workers did since the last wake. No person is driving those turns, so act on them without asking.`,
     '',
+    ...(heldDetail
+      ? [
+          `**No cards are being offered now.** ${heldDetail} A forward you emit before then is refused.`,
+          '',
+        ]
+      : []),
     '### Starting ready cards',
     '',
     '- For every card under **Ready to start**, emit one `agenthub:forward` block. One message may hold several; the one-card-per-kickoff and `agenthub:ask` rules above do not apply to server wake-ups.',

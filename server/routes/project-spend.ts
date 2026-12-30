@@ -69,7 +69,7 @@ registerPath({
   tags: ['Projects'],
   summary: 'Model spend of a project',
   description:
-    'Totals, per epic, per agent and per UTC day, each split into priced, estimated and unpriced runs. Sessions that were deleted stay counted. A run counts toward the epic its session worked for when it ran, so moving a card to another epic does not move past spend.',
+    'Only for projects created with the self-running option. Totals, per epic, per agent and per UTC day, each split into priced, estimated and unpriced runs. Sessions that were deleted stay counted. A run counts toward the epic its session worked for when it ran, so moving a card to another epic does not move past spend.',
   request: {
     params: z.object({ projectId: z.string() }),
     query: z.object({
@@ -89,7 +89,8 @@ registerPath({
     200: { description: 'Model spend.', content: json(ProjectSpendResponse) },
     400: { description: 'Malformed or reversed window.', content: json(ErrorResponse) },
     404: {
-      description: 'Unknown project, or one the caller cannot open.',
+      description:
+        'Unknown project, one the caller cannot open, or one created without the self-running option.',
       content: json(ErrorResponse),
     },
     500: { description: 'Spend could not be read.', content: json(ErrorResponse) },
@@ -103,7 +104,8 @@ export default function createProjectSpendRoutes(
 
   router.get('/api/projects/:projectId/spend', (req: Request, res: Response) => {
     const project = deps.findProject(req.params.projectId as string);
-    if (!project) return res.status(404).json({ error: 'Project not found' });
+    // Spend is shown only on projects created with the self-running option.
+    if (!project?.autonomy) return res.status(404).json({ error: 'Project not found' });
     const window = parseSpendWindow(req.query.from, req.query.to);
     if (!window) {
       return res.status(400).json({

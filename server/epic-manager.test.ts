@@ -11,6 +11,7 @@ import {
   EpicManager,
   type EpicManagerDeps,
 } from './epic-manager.js';
+import { registerAutomaticWorkCheck } from './project-autonomy.js';
 import { PAUSED, autonomy } from './test/autonomy.js';
 import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from './types.js';
 import type { NeedsInputKind } from '../shared/utils/sessionState.js';
@@ -2461,6 +2462,33 @@ describe('EpicManager on a paused project', () => {
     await h.runTimers();
     expect(h.dispatchChat).toHaveBeenCalledTimes(1);
     expect(h.dispatchChat.mock.calls[0]![0].content).toContain('boom');
+  });
+
+  it('says in the next wake, once, why offers stopped, and sends no wake only for that', async () => {
+    const project = { id: 'p', name: 'P', autonomy: autonomy() } as unknown as Project;
+    const h = setup({ findProject: () => project });
+    await briefed(h);
+    const remove = registerAutomaticWorkCheck(
+      'cap',
+      () => 'cap',
+      () => 'The cap was reached: $5.00 of $5.00.',
+    );
+    h.manager.noteOffersHeld(h.epic().id, 'The cap was reached: $5.00 of $5.00.');
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    const event = (detail: string) =>
+      h.manager.noteWorkerEvent(h.epic().id, { kind: 'error', detail });
+    event('boom');
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    remove();
+    await h.runTimers();
+    event('again');
+    await h.runTimers();
+    const wakes = h.dispatchChat.mock.calls.map((c) => c[0].content as string);
+    expect(wakes).toHaveLength(2);
+    expect(wakes[0]).toContain('The cap was reached: $5.00 of $5.00.');
+    expect(wakes[1]).not.toContain('The cap was reached');
   });
 
   /** An epic whose completion was queued behind a busy manager, then held by a pause. */

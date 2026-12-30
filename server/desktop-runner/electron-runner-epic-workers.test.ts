@@ -77,6 +77,7 @@ const manager: EpicManagerPort = {
   kickoff: () => null,
   pause: () => {},
   noteRetryCapRefusal: () => {},
+  noteOffersHeld: () => {},
   observeCards: () => {},
 };
 

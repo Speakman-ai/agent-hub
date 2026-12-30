@@ -46,7 +46,9 @@ afterEach(() => vi.restoreAllMocks());
 
 /** An epic with one phase and one ready card, planned in an Epic mode session. */
 async function plannedEpic(autonomy?: { level: 'supervised' | 'self_running' }) {
-  const projectId = (await createProject((autonomy ? { autonomy } : {}) as never)).id as string;
+  const option = autonomy && { ...autonomy, modelSpend: { dailyUsd: 50 } };
+  const projectId = (await createProject((option ? { autonomy: option } : {}) as never))
+    .id as string;
   await createAgent({ projectId, role: 'dev' });
   const board = `/api/projects/${projectId}/board`;
   const post = async (path: string, body: object) =>

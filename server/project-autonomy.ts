@@ -12,6 +12,7 @@ import {
   AUTONOMY_PAUSE_REASON_MAX,
   DEFAULT_AUTONOMY_LEVEL,
   PROJECT_PAUSED,
+  type ModelSpendCaps,
   type ProjectAutonomy,
 } from '../shared/utils/projectAutonomy.js';
 import type { Project } from './types.js';
@@ -38,18 +39,42 @@ export type AutomaticWorkCheck = (
   context: AutomaticWorkContext,
 ) => string | null;
 
-const checks = new Map<string, AutomaticWorkCheck>();
+/** What a person should know about a reason this check gave, in full sentences. */
+export type AutomaticWorkExplanation = (project: Project, reason: string) => string | null;
+
+const checks = new Map<
+  string,
+  { check: AutomaticWorkCheck; explain?: AutomaticWorkExplanation | undefined }
+>();
 
 /**
  * Add a reason to refuse automatic work. Asked only for projects with the
  * option on, after the pause, in registration order. The same name replaces.
  * Returns a function that removes the check.
  */
-export function registerAutomaticWorkCheck(name: string, check: AutomaticWorkCheck): () => void {
-  checks.set(name, check);
+export function registerAutomaticWorkCheck(
+  name: string,
+  check: AutomaticWorkCheck,
+  explain?: AutomaticWorkExplanation,
+): () => void {
+  const entry = { check, explain };
+  checks.set(name, entry);
   return () => {
-    if (checks.get(name) === check) checks.delete(name);
+    if (checks.get(name) === entry) checks.delete(name);
   };
+}
+
+/** The explanation of a reason {@link automaticWorkRefusal} gave, when its check has one. */
+export function automaticWorkRefusalDetail(project: Project, reason: string): string | null {
+  for (const [name, { explain }] of checks) {
+    try {
+      const detail = explain?.(project, reason);
+      if (detail) return detail;
+    } catch (err) {
+      console.error(`[autonomy] explaining ${name} failed for ${project.id}:`, err);
+    }
+  }
+  return null;
 }
 
 function refusalOf(
@@ -58,7 +83,7 @@ function refusalOf(
   context: AutomaticWorkContext,
 ): string | null {
   if (project.autonomy?.paused) return PROJECT_PAUSED;
-  for (const [name, check] of checks) {
+  for (const [name, { check }] of checks) {
     try {
       const reason = check(project, kind, context);
       if (reason) return reason;
@@ -92,8 +117,9 @@ export function automaticWorkRefusal(
     logged.delete(key);
   } else if (logged.get(key) !== reason) {
     logged.set(key, reason);
+    const detail = automaticWorkRefusalDetail(project, reason);
     console.log(
-      `[autonomy] ${project.id}: ${kind}${subject ? ` (${subject})` : ''} not started: ${reason}`,
+      `[autonomy] ${project.id}: ${kind}${subject ? ` (${subject})` : ''} not started: ${reason}${detail ? `. ${detail}` : ''}`,
     );
   }
   return reason;
@@ -118,6 +144,20 @@ function forgetLogged(projectId: string): void {
 
 // Writes
 
+const capUsd = (window: string) =>
+  z
+    .number()
+    .positive()
+    .nullable()
+    .optional()
+    .openapi({ description: `USD per ${window}. Null: no cap for it.` });
+
+const ModelSpendInputSchema = z
+  .object({ dailyUsd: capUsd('UTC day'), monthlyUsd: capUsd('UTC calendar month') })
+  .strict();
+
+const CAP_REQUIRED = '`self_running` needs at least one of the two.';
+
 export const AutonomyCreateSchema = z
   .object({
     enabled: z.boolean().optional().openapi({
@@ -129,6 +169,11 @@ export const AutonomyCreateSchema = z
       .openapi({
         description: `\`supervised\`: a person approves each plan before it runs. \`self_running\`: agents start work themselves inside the limits. Default \`${DEFAULT_AUTONOMY_LEVEL}\`.`,
       }),
+    modelSpend: ModelSpendInputSchema.nullable()
+      .optional()
+      .openapi({
+        description: `Model spend at which automatic work stops until the window ends. ${CAP_REQUIRED}`,
+      }),
   })
   .strict();
 
@@ -136,12 +181,26 @@ export const AutonomyPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
     level: z.enum(AUTONOMY_LEVELS).optional(),
+    modelSpend: ModelSpendInputSchema.nullable()
+      .optional()
+      .openapi({
+        description: `Model spend at which automatic work stops until the window ends. A cap left out stays, null removes it. ${CAP_REQUIRED}`,
+      }),
   })
   .strict();
 
 export const AutonomyPauseSchema = z.object({
   reason: z.string().trim().max(AUTONOMY_PAUSE_REASON_MAX).optional(),
 });
+
+function mergedCaps(
+  current: ModelSpendCaps | undefined,
+  input: z.infer<typeof ModelSpendInputSchema> | null | undefined,
+): Pick<ProjectAutonomy, 'modelSpend'> {
+  if (input === undefined) return current ? { modelSpend: current } : {};
+  const next = { dailyUsd: null, monthlyUsd: null, ...(input && current), ...input };
+  return { modelSpend: next };
+}
 
 /** The stored value for a new project, or null when the option was not chosen. */
 export function autonomyForNewProject(
@@ -156,6 +215,7 @@ export function autonomyForNewProject(
     paused: false,
     pausedReason: null,
     pausedAt: null,
+    ...mergedCaps(undefined, option.modelSpend),
   };
 }
 
@@ -168,6 +228,7 @@ export function patchedAutonomy(
     ...current,
     enabled: patch.enabled ?? current.enabled,
     level: patch.level ?? current.level,
+    ...mergedCaps(current.modelSpend, patch.modelSpend),
   };
 }
 

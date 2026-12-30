@@ -128,7 +128,11 @@ import {
   patchedAutonomy,
 } from '../project-autonomy.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
-import { autonomyPersonRefusal, autonomyWriteRefusal } from './project-autonomy.js';
+import {
+  autonomyPersonRefusal,
+  autonomyWriteRefusal,
+  spendCapRefusal,
+} from './project-autonomy.js';
 import {
   getProjectMode,
   getWorkflowWorkspaceDir,
@@ -2024,7 +2028,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     if (createMode) (project as Record<string, unknown>).mode = createMode;
     const autonomy = autonomyForNewProject(autonomyOption.data, ownerUserId);
     if (autonomy) {
-      const refused = autonomyPersonRefusal(req);
+      const refused = autonomyPersonRefusal(req) ?? spendCapRefusal(autonomy, autonomy);
       if (refused) return res.status(refused.status).json(refused.body);
       project.autonomy = autonomy;
     }
@@ -2397,10 +2401,12 @@ This workspace has no git repo and no PR automation — your job is planning, or
       const parsed = AutonomyPatchSchema.safeParse((req.body as Record<string, unknown>).autonomy);
       if (!parsed.success) {
         return res.status(400).json({
-          error: `autonomy accepts only "enabled" and "level": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
+          error: `autonomy accepts only "enabled", "level" and "modelSpend": ${parsed.error.issues[0]?.message ?? 'invalid value'}`,
         });
       }
       pendingAutonomy = patchedAutonomy(project.autonomy!, parsed.data);
+      const uncapped = spendCapRefusal(pendingAutonomy, parsed.data);
+      if (uncapped) return res.status(uncapped.status).json(uncapped.body);
     }
 
     // Checked before any in-place mutation so a refused toggle cannot leave

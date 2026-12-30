@@ -20,6 +20,13 @@ export const ProjectAutonomySchema = registerComponent(
       paused: z.boolean(),
       pausedReason: z.string().nullable(),
       pausedAt: z.string().nullable().openapi({ description: 'ISO time of the pause.' }),
+      modelSpend: z
+        .object({ dailyUsd: z.number().nullable(), monthlyUsd: z.number().nullable() })
+        .optional()
+        .openapi({
+          description:
+            'Model spend in USD at which automatic work stops until the UTC day or month ends. Null: no cap for that window. Absent: never set.',
+        }),
     })
     .openapi({
       description:

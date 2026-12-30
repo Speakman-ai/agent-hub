@@ -72,3 +72,30 @@ export function estimateCostUsd(
     1_000_000
   );
 }
+
+const HIGHEST_PRICE: ModelPrice = Object.values(MODEL_PRICES).reduce((a, b) => ({
+  input: Math.max(a.input, b.input),
+  cachedInput: Math.max(a.cachedInput, b.cachedInput),
+  cacheWrite: Math.max(a.cacheWrite, b.cacheWrite),
+  output: Math.max(a.output, b.output),
+}));
+
+/**
+ * The most these tokens can have cost, for limits rather than for reporting: a
+ * model without a list price is valued at the highest rates in the table, and
+ * input not split into its buckets at the dearest of them.
+ */
+export function ceilingCostUsd(
+  model: string | null | undefined,
+  tokens: PricedTokens & { split: boolean },
+): number {
+  const p = modelPrice(model) ?? HIGHEST_PRICE;
+  const inputRate = tokens.split ? p.input : Math.max(p.input, p.cachedInput, p.cacheWrite);
+  return (
+    (tokens.input * inputRate +
+      tokens.cachedInput * p.cachedInput +
+      tokens.cacheWrite * p.cacheWrite +
+      tokens.output * p.output) /
+    1_000_000
+  );
+}

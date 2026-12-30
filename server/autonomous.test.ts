@@ -249,6 +249,7 @@ function instantForwardManager(stmts: MockStmts): EpicManagerPort {
     kickoff: () => null,
     pause: () => {},
     noteRetryCapRefusal: () => {},
+    noteOffersHeld: () => {},
   };
 }
 

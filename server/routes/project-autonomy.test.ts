@@ -23,7 +23,11 @@ beforeAll(async () => {
 }, 60_000);
 
 const selfRunning = async (): Promise<string> =>
-  (await createProject({ autonomy: { level: 'self_running' } } as never)).id as string;
+  (
+    await createProject({
+      autonomy: { level: 'self_running', modelSpend: { dailyUsd: 5 } },
+    } as never)
+  ).id as string;
 
 const stored = async (id: string) =>
   (await request.get(`/api/projects/${id}`).expect(200)).body.autonomy;
@@ -81,13 +85,83 @@ describe('a project created with the option', () => {
     expect(res.body.code).toBe('autonomy_off');
   });
 
-  it('takes only on/off and level in a PATCH, and applies nothing of a refused one', async () => {
+  it('takes only on/off, level and caps in a PATCH, and applies nothing of a refused one', async () => {
     const id = await selfRunning();
-    for (const autonomy of [null, { paused: true }, { ownerUserId: 'x' }, { level: 'yolo' }]) {
+    for (const autonomy of [
+      null,
+      { paused: true },
+      { ownerUserId: 'x' },
+      { level: 'yolo' },
+      { modelSpend: { dailyUsd: 0 } },
+      { modelSpend: { weeklyUsd: 5 } },
+    ]) {
       await request.patch(`/api/projects/${id}`).send({ name: 'renamed', autonomy }).expect(400);
     }
     expect(findProject(id)!.name).not.toBe('renamed');
     expect(await stored(id)).toMatchObject({ enabled: true, paused: false });
+  });
+});
+
+describe('the model spend cap', () => {
+  it('is required to create a project at self_running, and not to create a supervised one', async () => {
+    const create = (autonomy: unknown) =>
+      request
+        .post('/api/projects')
+        .send({ id: `cap-${Math.random().toString(36).slice(2)}`, autonomy });
+    for (const modelSpend of [undefined, null, { dailyUsd: null, monthlyUsd: null }]) {
+      const res = await create({ level: 'self_running', modelSpend }).expect(400);
+      expect(res.body.code).toBe('autonomy_model_spend_cap_required');
+      expect(res.body.error).toContain('model spend cap');
+    }
+    await create({ level: 'supervised' }).expect(201);
+  });
+
+  it('is required to switch to self_running, and cannot be removed there', async () => {
+    const id = (await createProject({ autonomy: { level: 'supervised' } } as never)).id as string;
+    const patch = (autonomy: unknown) => request.patch(`/api/projects/${id}`).send({ autonomy });
+    const refused = await patch({ level: 'self_running' }).expect(400);
+    expect(refused.body.code).toBe('autonomy_model_spend_cap_required');
+    expect(await stored(id)).toMatchObject({ level: 'supervised' });
+
+    await patch({ level: 'self_running', modelSpend: { dailyUsd: 5 } }).expect(200);
+    await patch({ modelSpend: { monthlyUsd: 60 } }).expect(200);
+    restart();
+    expect(await stored(id)).toMatchObject({
+      level: 'self_running',
+      modelSpend: { dailyUsd: 5, monthlyUsd: 60 },
+    });
+    await patch({ modelSpend: { dailyUsd: null } }).expect(200);
+    await patch({ modelSpend: null }).expect(400);
+    await patch({ level: 'supervised', modelSpend: null }).expect(200);
+  });
+
+  it('lets a project stored without one be turned off, but not back on', async () => {
+    const id = await selfRunning();
+    delete findProject(id)!.autonomy!.modelSpend;
+    const patch = (autonomy: unknown) => request.patch(`/api/projects/${id}`).send({ autonomy });
+    await patch({ enabled: false }).expect(200);
+    await patch({ enabled: true }).expect(400);
+    await patch({ enabled: true, modelSpend: { dailyUsd: 5 } }).expect(200);
+  });
+
+  it('is read with the current spend, and only on a project created with the option', async () => {
+    const id = await selfRunning();
+    const res = await request.get(`/api/projects/${id}/autonomy`).expect(200);
+    expect(res.body).toMatchObject({
+      projectId: id,
+      autonomy: { modelSpend: { dailyUsd: 5, monthlyUsd: null } },
+      limits: [
+        { limit: 'model_spend', window: 'day', capUsd: 5, spentUsd: 0, reached: false },
+        { limit: 'model_spend', window: 'month', capUsd: null, spentUsd: 0, reached: false },
+      ],
+    });
+    const plain = (await createProject()).id as string;
+    await request.get(`/api/projects/${plain}/autonomy`).expect(404);
+    const res409 = await request
+      .patch(`/api/projects/${plain}`)
+      .send({ autonomy: { modelSpend: { dailyUsd: 5 } } })
+      .expect(409);
+    expect(res409.body.code).toBe('autonomy_only_at_creation');
   });
 });
 
@@ -136,15 +210,23 @@ describe('New Project provisioning', () => {
         .expect(201);
       return findProject(res.body.projectId as string)!;
     };
-    expect((await provision({ level: 'self_running' })).autonomy).toMatchObject({
+    expect(
+      (await provision({ level: 'self_running', modelSpend: { monthlyUsd: 100 } })).autonomy,
+    ).toMatchObject({
       enabled: true,
       level: 'self_running',
+      modelSpend: { dailyUsd: null, monthlyUsd: 100 },
     });
     expect('autonomy' in (await provision(undefined))).toBe(false);
     await request
       .post('/api/projects/provision')
       .send({ description: 'An app', autonomy: 'yes' })
       .expect(400);
+    const uncapped = await request
+      .post('/api/projects/provision')
+      .send({ description: 'An app', autonomy: { level: 'self_running' } })
+      .expect(400);
+    expect(uncapped.body.code).toBe('autonomy_model_spend_cap_required');
   });
 });
 
@@ -196,6 +278,16 @@ describe('who may change it', () => {
       expect(res.status).toBe(403);
       expect(res.body.code).toBe('autonomy_requires_person');
     }
+  });
+
+  it("refuses a desktop app's agent, which carries the person's own key", async () => {
+    const res = await request
+      .patch(`/api/projects/${id}`)
+      .set('x-api-key', keys.Admin)
+      .set('x-agent-hub-gateway-caller', 'agent')
+      .send({ autonomy: { modelSpend: { dailyUsd: 5000 } } })
+      .expect(403);
+    expect(res.body.code).toBe('autonomy_requires_person');
   });
 
   it('refuses a User and accepts an Admin', async () => {

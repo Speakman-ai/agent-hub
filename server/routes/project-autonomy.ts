@@ -1,11 +1,13 @@
 /**
- * Pause and resume a self-running project's automatic work.
+ * Read a self-running project's option and limits, and pause and resume its
+ * automatic work.
  *
+ *   GET  /api/projects/:projectId/autonomy
  *   POST /api/projects/:projectId/autonomy/pause
  *   POST /api/projects/:projectId/autonomy/resume
  *
- * Turning the option off and on and changing its level go through the project
- * PATCH, which uses {@link autonomyWriteRefusal} too.
+ * Turning the option off and on and changing its level and caps go through the
+ * project PATCH, which uses {@link autonomyWriteRefusal} too.
  */
 import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -13,13 +15,19 @@ import { hasAtLeastRole } from '../roles.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
 import { getEpicManager } from '../epic-manager.js';
+import { GATEWAY_CALLER_HEADER } from '../epic-plan-approval.js';
 import { AutonomyPauseSchema, pausedAutonomy, resumedAutonomy } from '../project-autonomy.js';
-import { AUTONOMY_ERROR, type ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
+import { modelSpendLimits } from '../project-spend-limit.js';
+import {
+  AUTONOMY_ERROR,
+  hasModelSpendCap,
+  type ProjectAutonomy,
+} from '../../shared/utils/projectAutonomy.js';
 import type { Project, RouteDeps } from '../types.js';
 import { isAgentCaller } from './approvals.js';
 
 export interface AutonomyRefusal {
-  status: 403 | 409;
+  status: 400 | 403 | 409;
   body: { error: string; code: string };
 }
 
@@ -31,7 +39,8 @@ const refusal = (
 
 /** The option hands agents work to start on their own, so an agent may not take it. */
 export function autonomyPersonRefusal(req: Request): AutonomyRefusal | null {
-  return isAgentCaller(req)
+  // A desktop app's agents reach the Hub with the person's own key; its gateway says who asked.
+  return isAgentCaller(req) || req.get(GATEWAY_CALLER_HEADER) === 'agent'
     ? refusal(
         403,
         AUTONOMY_ERROR.requiresPerson,
@@ -62,12 +71,68 @@ export function autonomyWriteRefusal(req: Request, project: Project): AutonomyRe
   return null;
 }
 
+/**
+ * Why `next` may not be stored, or null. Agents that start work themselves need
+ * a model spend cap. A write that only turns the option off always passes.
+ */
+export function spendCapRefusal(
+  next: ProjectAutonomy,
+  patch: { enabled?: boolean; level?: string; modelSpend?: unknown },
+): AutonomyRefusal | null {
+  const onlyOff =
+    patch.enabled !== true && patch.level === undefined && patch.modelSpend === undefined;
+  if (onlyOff || next.level !== 'self_running' || hasModelSpendCap(next)) return null;
+  return refusal(
+    400,
+    AUTONOMY_ERROR.spendCapRequired,
+    'A self-running project needs a model spend cap. Set autonomy.modelSpend.dailyUsd or autonomy.modelSpend.monthlyUsd.',
+  );
+}
+
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
 });
 const ErrorSchema = z.object({ error: z.string(), code: z.string().optional() });
 const Params = z.object({ projectId: z.string() });
 const AutonomyResponse = z.object({ projectId: z.string(), autonomy: ProjectAutonomySchema });
+
+const LimitSchema = z.object({
+  limit: z.string().openapi({ description: '`model_spend`.' }),
+  window: z.enum(['day', 'month']).openapi({ description: 'A UTC day or calendar month.' }),
+  capUsd: z.number().nullable().openapi({ description: 'Null: this window has no cap.' }),
+  spentUsd: z.number().openapi({
+    description:
+      'What the cap is compared with. Runs with no reported cost count at a high estimate, so it can be above `totals.total_usd` of the spend route.',
+  }),
+  estimatedUsd: z
+    .number()
+    .openapi({ description: 'The part of `spentUsd` that no engine reported.' }),
+  estimatedRuns: z.number().int(),
+  reached: z.boolean().openapi({
+    description: 'Automatic work is refused with `model_spend_cap` while the option is on.',
+  }),
+  windowStart: z.string(),
+  resetsAt: z.string().openapi({ description: 'ISO time the window ends and spend starts over.' }),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/autonomy',
+  tags: ['Projects'],
+  summary: 'The self-running option of a project and its limits',
+  request: { params: Params },
+  responses: {
+    200: {
+      description: 'The option, and the current spend against each cap.',
+      content: jsonContent(AutonomyResponse.extend({ limits: z.array(LimitSchema) })),
+    },
+    404: {
+      description:
+        'Unknown project, one the caller cannot open, or one created without the self-running option.',
+      content: jsonContent(ErrorSchema),
+    },
+  },
+});
 
 registerPath({
   method: 'post',
@@ -155,6 +220,19 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
     deps.broadcast({ type: 'projects_updated', reason: 'project-autonomy-updated' });
     res.json({ projectId: project.id, autonomy: next });
   }
+
+  router.get('/api/projects/:projectId/autonomy', (req: Request, res: Response) => {
+    const project = deps.findProject(String(req.params.projectId));
+    if (!project?.autonomy) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    res.json({
+      projectId: project.id,
+      autonomy: project.autonomy,
+      limits: modelSpendLimits(project),
+    });
+  });
 
   router.post('/api/projects/:projectId/autonomy/pause', (req: Request, res: Response) => {
     const found = writable(req, res);

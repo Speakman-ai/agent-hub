@@ -78,6 +78,7 @@ export const HUB_JOBS = {
   'environment-reaper': job('own-records', 'removes environments from the Docker host and fleet'),
   'environment-cleanup-alerts': job('safe', 'in-app inbox'),
   'qa-health-alerts': job('safe', 'in-app inbox'),
+  'spend-limit-notices': job('safe', 'in-app inbox'),
   'qa-environment-run-recovery': job('own-records', 'ends QA runs, wakes sessions'),
   'qa-video-sweep': job('safe', 'videos in the data folder'),
   'stored-desktop-cleanup': job('own-records', 'deletes stored desktops listed in the database'),

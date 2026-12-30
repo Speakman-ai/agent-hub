@@ -242,7 +242,7 @@ describe('starting one epic card through the desktop app', () => {
   it.each(['supervised', 'self_running'])(
     "on a %s project an agent's start is automatic work of the project owner, the window's is not",
     async (level) => {
-      const epic = await supervisedEpic({ level });
+      const epic = await supervisedEpic({ level, modelSpend: { dailyUsd: 50 } });
       const owner = ownedByAnother(epic);
       expect(await askedOf(epic, AGENT)).toMatchObject({
         startedByPerson: false,

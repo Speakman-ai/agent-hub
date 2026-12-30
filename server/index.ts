@@ -36,6 +36,8 @@ import createPrEnvironmentShareRoutes from './routes/pr-environment-share.js';
 import createPrEnvironmentSettingsRoutes from './routes/pr-environment-settings.js';
 import createProjectAutonomyRoutes from './routes/project-autonomy.js';
 import './project-autonomy-owner.js';
+import './project-spend-limit.js';
+import { SPEND_LIMIT_NOTICES_CRON, createSpendLimitNotices } from './spend-limit-notices.js';
 import { refreshGitHostNotifyConfigs } from './git-host/lifecycle.js';
 import { hostedBarePathForProject } from './git-host/repo-store.js';
 import { notifyMirrorPush } from './git-host/mirror.js';
@@ -3000,6 +3002,12 @@ const qaHealthAlerts = createQaHealthAlerts({
   broadcast,
 });
 
+const spendLimitNotices = createSpendLimitNotices({
+  projects: getProjects,
+  projectViewers: (id) => listProjectViewerUserIds(id, findProject),
+  notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+});
+
 /** Remove QA and PR environments that have no live owner. */
 async function sweepEnvironments(): Promise<void> {
   await environmentReaper.sweep().catch((err: unknown) => {
@@ -5015,6 +5023,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       scheduleHubJob('qa-health-alerts', QA_HEALTH_ALERTS_CRON, () => void qaHealthAlerts.check(), {
         name: 'qa-health-alerts',
       });
+      scheduleHubJob(
+        'spend-limit-notices',
+        SPEND_LIMIT_NOTICES_CRON,
+        () => void spendLimitNotices.check(),
+        { name: 'spend-limit-notices' },
+      );
     }
     // Re-trigger interrupted runs from scratch so a deploy/crash mid-Finalize is
     // non-destructive. Guarded out of tests (kicks off real git + orchestrators)

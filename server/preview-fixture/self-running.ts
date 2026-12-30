@@ -6,7 +6,9 @@
  *     Owner (one to allow, one to deny), and one nobody started;
  *   - a running one, whose epic finished while its manager was busy and the
  *     project was then paused and resumed (`finishEpicWhilePaused`), and with an
- *     epic an agent started that keeps running.
+ *     epic an agent started that keeps running;
+ *   - one whose runs today cost as much as its daily model spend cap, and one
+ *     whose runs did so yesterday, so its epic is offered today.
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
@@ -18,6 +20,7 @@ import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import type { KanbanEpicRow } from '../types.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_USERS } from './bulk/projects.js';
+import { createSpendRecorder } from '../spend-ledger.js';
 import type { HubRequest } from './seed.js';
 
 interface SeedEpic {
@@ -27,7 +30,7 @@ interface SeedEpic {
   /** Default "To Do". */
   column?: string;
   /** What happens to it once it is made. */
-  then?: 'agent-starts' | 'finishes-while-paused';
+  then?: 'agent-starts' | 'person-starts' | 'finishes-while-paused';
 }
 
 /** One epic per case that changes its ticket. */
@@ -72,6 +75,25 @@ const ACTIVE_EPICS: SeedEpic[] = [
   },
 ];
 
+const CAPPED_EPICS: SeedEpic[] = [
+  {
+    name: 'Held by the spend cap',
+    phase: 'Build',
+    ticket: 'Add a dark theme',
+    then: 'person-starts',
+  },
+];
+
+/** `fake-agent-cli.sh` reports a small cost for this epic, or its manager's turns would fill the cap. */
+const CAPPED_YESTERDAY_EPICS: SeedEpic[] = [
+  {
+    name: 'Free again after the spend cap',
+    phase: 'Build',
+    ticket: 'Add a search box to the start page',
+    then: 'person-starts',
+  },
+];
+
 const PROJECTS: Array<{
   id: string;
   name: string;
@@ -84,6 +106,10 @@ const PROJECTS: Array<{
   reason?: string;
   epics: SeedEpic[];
   off?: boolean;
+  /** USD per UTC day. */
+  dailyCap?: number;
+  /** What its earlier runs cost, and how many UTC days ago that was. */
+  spent?: { usd: number; daysAgo: number };
 }> = [
   {
     id: 'self-running-paused',
@@ -118,6 +144,24 @@ const PROJECTS: Array<{
     color: '#22C55E',
     icon: '▶️',
     epics: ACTIVE_EPICS,
+  },
+  {
+    id: 'self-running-capped',
+    name: 'Self-running (at its cap)',
+    color: '#F59E0B',
+    icon: '💰',
+    epics: CAPPED_EPICS,
+    dailyCap: 5,
+    spent: { usd: 5, daysAgo: 0 },
+  },
+  {
+    id: 'self-running-capped-yesterday',
+    name: 'Self-running (cap reached yesterday)',
+    color: '#14B8A6',
+    icon: '🌅',
+    epics: CAPPED_YESTERDAY_EPICS,
+    dailyCap: 5,
+    spent: { usd: 5, daysAgo: 1 },
   },
 ];
 
@@ -189,7 +233,8 @@ export async function seedSelfRunningProjects(opts: {
     await send('POST', `${base}/autonomy/resume`);
   }
 
-  for (const { id, name, color, icon, level, members, reason, epics, off } of PROJECTS) {
+  for (const seed of PROJECTS) {
+    const { id, name, color, icon, level, members, reason, epics, off } = seed;
     const base = `/api/projects/${id}`;
     let project = (await send<Listed[]>('GET', '/api/projects')).find((p) => p.id === id);
     if (!project) {
@@ -199,8 +244,33 @@ export async function seedSelfRunningProjects(opts: {
         ...{ id, name, color, icon, cwd },
         // The stand-in agent runs nothing, so there is nothing to install.
         commands: { install: 'true' },
-        autonomy: { level: level ?? 'self_running' },
+        autonomy: {
+          level: level ?? 'self_running',
+          modelSpend: { dailyUsd: seed.dailyCap ?? 100 },
+        },
       });
+      if (seed.spent) {
+        const at = new Date(Date.now() - seed.spent.daysAgo * 86_400_000)
+          .toISOString()
+          .slice(0, 19)
+          .replace('T', ' ');
+        const spentRun = {
+          turnId: `${id}-spent`,
+          projectId: id,
+          sessionId: `${id}-earlier-session`,
+          agentId: `${id}-dev`,
+          engine: 'claude-code',
+          model: null,
+        };
+        createSpendRecorder(getDb(), spentRun, { replayedAt: () => at }).onEvent({
+          type: 'result',
+          text: '',
+          durationMs: null,
+          costUsd: seed.spent.usd,
+          numTurns: 1,
+          isError: false,
+        });
+      }
     }
     for (const userId of members ?? []) await send('POST', `${base}/members`, { userId });
     // Paused before there is anything to start. A pause needs the option on.
@@ -251,6 +321,11 @@ export async function seedSelfRunningProjects(opts: {
         await send('POST', `/api/sessions/${sessionId}/start-epic`, undefined, {
           [AGENT_HUB_SESSION_ID_HEADER]: sessionId,
         });
+      }
+      // At the cap an agent's start is refused, a person's is not.
+      if (epic.then === 'person-starts') {
+        await send('PUT', `${base}/board/phases/${phaseId}`, { autonomous: 1 });
+        await send('POST', `${base}/board/phases/${phaseId}/run`);
       }
       if (epic.then === 'finishes-while-paused') {
         const doneId = columnId('Done')!;

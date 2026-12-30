@@ -35,7 +35,7 @@ import {
 import { kickoffInitialBuild } from '../provisioning/initial-build.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
 import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
-import { autonomyPersonRefusal } from './project-autonomy.js';
+import { autonomyPersonRefusal, spendCapRefusal } from './project-autonomy.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
 import { getTemplate } from '../provisioning/templates.js';
 import { trackQaSetupOffer } from '../qa-setup-offer-store.js';
@@ -451,7 +451,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       (req as AuthenticatedRequest).authUserId ?? null,
     );
     if (autonomy) {
-      const refused = autonomyPersonRefusal(req);
+      const refused = autonomyPersonRefusal(req) ?? spendCapRefusal(autonomy, autonomy);
       if (refused) return res.status(refused.status).json(refused.body);
     }
 

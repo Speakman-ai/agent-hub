@@ -126,6 +126,7 @@ function instantForwardManager(): EpicManagerPort & { offered: ReadyCardOffer[][
     kickoff: () => null,
     pause: () => {},
     noteRetryCapRefusal: () => {},
+    noteOffersHeld: () => {},
   };
 }
 
@@ -470,6 +471,7 @@ function recordingManager(overrides: Partial<Record<keyof EpicManagerPort, Mock>
     kickoff: vi.fn(),
     pause: vi.fn(),
     noteRetryCapRefusal: vi.fn(),
+    noteOffersHeld: vi.fn(),
     ...overrides,
   };
 }

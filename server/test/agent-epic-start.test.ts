@@ -64,7 +64,14 @@ type Level = 'supervised' | 'self_running' | 'off' | 'none';
 
 async function project(level: Level) {
   const autonomy =
-    level === 'none' ? {} : { autonomy: { level: level === 'off' ? undefined : level } };
+    level === 'none'
+      ? {}
+      : {
+          autonomy: {
+            level: level === 'off' ? undefined : level,
+            modelSpend: { dailyUsd: 50 },
+          },
+        };
   const projectId = (await createProject(autonomy as never)).id as string;
   const agent = await createAgent({ projectId, role: 'dev', name: 'Builder' });
   const option = findProject(projectId)!.autonomy;
