@@ -49,9 +49,16 @@ vi.mock('./components/SkillsPage', () => ({
   ),
 }));
 
+vi.mock('./components/CustomerSupportPage', () => ({
+  default: ({ projectId }: { projectId: string }) => (
+    <div data-testid="project-page" data-project-id={projectId} />
+  ),
+}));
+
 vi.mock('./components/SettingsPage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./components/SettingsPage')>()),
   default: function MockSettingsPage(props: any) {
+    (globalThis as any).__ahSettingsProps = props;
     return <div data-testid="settings" data-project-id={props.projectId || ''} />;
   },
 }));
@@ -137,6 +144,7 @@ describe('App Settings project context', () => {
     delete (globalThis as any).__ahSidebarProps;
     delete (globalThis as any).__ahKanbanBoardProps;
     delete (globalThis as any).__ahShortcuts;
+    delete (globalThis as any).__ahSettingsProps;
   });
 
   async function navigate(view: string, projectId?: string) {
@@ -188,6 +196,16 @@ describe('App Settings project context', () => {
       expect(screen.getByTestId('settings')).toHaveAttribute('data-project-id', 'linked-b');
     },
   );
+
+  it('opens Customer Issues of the project named by a link in Settings', async () => {
+    render(<App initialView="settings:projects" />);
+    await waitFor(() => expect((globalThis as any).__ahSidebarProps.projects).toHaveLength(2));
+    // Another project's page was open before, and must not be shown again.
+    await navigate('support', 'local-a');
+    await navigate('settings:projects');
+    await act(async () => (globalThis as any).__ahSettingsProps.onNavigate('support', 'linked-b'));
+    expect(screen.getByTestId('project-page')).toHaveAttribute('data-project-id', 'linked-b');
+  });
 
   it('falls back to the active agent project when Settings is the initial view', async () => {
     render(<App initialView="settings:projects" />);

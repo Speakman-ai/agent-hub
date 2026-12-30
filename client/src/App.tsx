@@ -8381,6 +8381,13 @@ function HubApp({
     setSidebarOpen(false);
   };
 
+  // Links inside global Settings and the project menu pages. A setup wizard
+  // there opens the session it started with `chat` and that session.
+  const navigateFromSettings = (view: string, extra?: any) => {
+    if (view === 'chat' && extra) focusAgentSession(extra.agentId, extra.sessionId);
+    else navigateTo(view, extra);
+  };
+
   // Top bar: the project in view, its sessions, and Chat | Code | Board | Repository.
   const topBarProjectId: string | null = currentProjectId;
   const topBarProject = projects.find((p: any) => p.id === topBarProjectId) ?? null;
@@ -9293,12 +9300,7 @@ function HubApp({
                   agents={agents}
                   onAgentsChange={refreshAgents}
                   onProjectsChange={refreshProjects}
-                  onNavigate={(view: any, extra: any) => {
-                    if (view === 'chat' && extra) {
-                      setCurrentView(view);
-                      focusAgentSession(extra.agentId, extra.sessionId);
-                    } else navigateTo(view, extra);
-                  }}
+                  onNavigate={navigateFromSettings}
                   onSessionStarted={handleOpenCreatedSession}
                   showToast={showToast}
                 />
@@ -9488,17 +9490,7 @@ function HubApp({
                   onAgentsChange={refreshAgents}
                   initialTab={currentView.includes(':') ? currentView.split(':')[1] : undefined}
                   initialSection={currentView.split(':')[2]}
-                  onNavigate={(view: any, extra: any) => {
-                    setCurrentView(view);
-                    if (view === 'deployments' && extra) setDeploymentsProjectId(extra);
-                    // Direct-jump into a chat session (e.g. from the
-                    // Settings → Preview "AI Setup" wizard, which spawns
-                    // a wizard session and needs the user to land on it
-                    // immediately to see the streaming response).
-                    if (view === 'chat' && extra) {
-                      focusAgentSession(extra.agentId, extra.sessionId);
-                    }
-                  }}
+                  onNavigate={navigateFromSettings}
                   onOpenSession={({ sessionId, agentId }: any) =>
                     focusAgentSession(agentId, sessionId)
                   }

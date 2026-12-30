@@ -512,7 +512,7 @@ features:
       signal with its card, its session and what held it back.
     route: /#/project-settings%3Anight-kiosk%3Asignals
     steps:
-      - 'Settings on web: Project Configuration of the project, tab Production signals. On mobile: Project Configuration in the drawer, then Production signals'
+      - 'Settings on web: Project Configuration of the project (or Settings, then Project settings), tab Production signals. On mobile: Project Configuration in the drawer, then Production signals'
       - 'Signals list on web: Signals under Support in the sidebar (/#/signals%3Anight-kiosk), or "Open the Signals list" on the settings tab. On mobile: Signals under Support in the drawer, or the same link'
       - 'In the list filter by source and by "Held back", click a card link or "Open session"; project Day Kiosk (/#/signals%3Aday-kiosk) has a second page behind "Load more"'
       - 'On the settings tab turn on File cards for a source, then Auto create sessions, then pick a Build level; Build and Push and Auto Merge ask first'

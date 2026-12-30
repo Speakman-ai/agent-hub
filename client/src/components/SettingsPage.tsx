@@ -65,7 +65,7 @@ import { PRODUCTION_DATABASE_COPY } from '@shared/utils/productionDatabase';
 import { DOMAIN_COPY } from '@shared/utils/productionDomain';
 import ContextFilePanel from './ContextFilePanel';
 import InfraAlertCardsSection from './InfraAlertCardsSection';
-import SignalsSettingsTab from './SignalsSettingsTab';
+import SignalsSettingsTab, { type Navigate } from './SignalsSettingsTab';
 import { SIGNAL_SETTINGS_COPY } from '@shared/utils/signalSettingsForm';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
@@ -967,6 +967,12 @@ const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   other: 'Optional project modules, and deleting the project.',
 };
 
+/** `onNavigate` is required because links inside project settings do nothing without it. */
+export interface NavigatingProps {
+  onNavigate: Navigate;
+  [prop: string]: any;
+}
+
 /**
  * ProjectsSection — per-project repository, workflow, and lifecycle settings.
  *
@@ -990,7 +996,7 @@ export function ProjectsSection({
   /** Section shown in single-project mode; controlled when `onSectionChange` is set. */
   section,
   onSectionChange,
-}: any) {
+}: NavigatingProps) {
   const [localSection, setLocalSection] = useState<ProjectSettingsSection>(() =>
     isProjectSettingsSection(section) ? section : DEFAULT_PROJECT_SETTINGS_SECTION,
   );
@@ -4686,7 +4692,7 @@ export default function SettingsPage({
   onSessionStarted,
   showToast,
   wsRef,
-}: any) {
+}: NavigatingProps) {
   const initialLocation = resolveSettingsLocation(initialTab, initialSection);
   const [tab, setTab] = useState(
     initialTab === 'integrations' || initialTab === 'tool-errors' || initialTab === 'slack'
@@ -4888,6 +4894,7 @@ export default function SettingsPage({
                       projectId={selectedProject?.id}
                       onProjectsChange={onProjectsChange}
                       showToast={showToast}
+                      onNavigate={onNavigate}
                       initialExpandedProjectId={initialGithubExpandedProjectId}
                       onSessionStarted={
                         onSessionStarted ??
@@ -4910,8 +4917,8 @@ export default function SettingsPage({
                           className="text-blue-400"
                           onClick={() =>
                             view === 'deployments'
-                              ? onNavigate?.(view, selectedProject.id)
-                              : onNavigate?.(`${view}:${selectedProject.id}`)
+                              ? onNavigate(view, selectedProject.id)
+                              : onNavigate(`${view}:${selectedProject.id}`)
                           }
                         >
                           {label}

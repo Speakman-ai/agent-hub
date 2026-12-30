@@ -1,6 +1,6 @@
 import ProjectIcon from './ProjectIcon';
 import { Bot, FolderGit2, Sparkles } from 'lucide-react';
-import { AgentConfigSection, ProjectsSection } from './SettingsPage';
+import { AgentConfigSection, ProjectsSection, type NavigatingProps } from './SettingsPage';
 import BackgroundAgentsSection from './BackgroundAgentsSection';
 import { projectSettingsView } from '@shared/utils/projectSettingsSections';
 
@@ -26,7 +26,7 @@ export default function ProjectMenuPage({
   onNavigate,
   onSessionStarted,
   showToast,
-}: any) {
+}: NavigatingProps) {
   const activeTab = TAB_META[tab] ? tab : 'agents';
   const meta = TAB_META[activeTab];
   const Icon = meta.Icon;
@@ -77,9 +77,7 @@ export default function ProjectMenuPage({
             onSessionStarted={onSessionStarted}
             onNavigate={onNavigate}
             section={settingsSection}
-            onSectionChange={(section: any) =>
-              onNavigate?.(projectSettingsView(projectId, section))
-            }
+            onSectionChange={(section: any) => onNavigate(projectSettingsView(projectId, section))}
           />
         )}
       </div>

@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, waitFor, fireEvent, within } from '@testing-library/react';
-import SettingsPage, { GeneralSection, ProjectsSection, AgentConfigSection } from './SettingsPage';
+import RealSettingsPage, {
+  GeneralSection,
+  ProjectsSection as RealProjectsSection,
+  AgentConfigSection,
+} from './SettingsPage';
+import ProjectMenuPage from './ProjectMenuPage';
 import { api } from '../utils/api';
 
 (vi as any).mock('../utils/api.js', () => ({
@@ -127,6 +132,10 @@ import { api } from '../utils/api';
     switchOrg: vi.fn(),
   };
 });
+
+// Most tests here follow no links; those that do pass their own `onNavigate`.
+const SettingsPage = (props: any) => <RealSettingsPage onNavigate={() => {}} {...props} />;
+const ProjectsSection = (props: any) => <RealProjectsSection onNavigate={() => {}} {...props} />;
 
 describe('SettingsPage — tab labels', () => {
   beforeEach(() => {
@@ -1464,6 +1473,58 @@ describe('settings ownership scopes', () => {
     fireEvent.click(view.getByRole('button', { name: 'CLI paths and default folder' }));
     await view.findByDisplayValue('/local/claude');
     expect(view.getByLabelText('Default folder')).toBeTruthy();
+  });
+});
+
+describe('Production signals links from each way into project settings', () => {
+  const projects = [
+    { id: 'p0', name: 'First', cwd: '/tmp/0', agents: [] },
+    { id: 'p1', name: 'Acme', cwd: '/tmp/a', agents: [] },
+  ];
+  const links = [
+    ['Open the Signals list', 'signals:p1'],
+    ['Set the spike threshold in Logs, Sources', 'logs:p1:sources'],
+    ['Open Customer Issues', 'support', 'p1'],
+    ['Choose the alert rules', 'project-settings:p1:alerts'],
+  ];
+
+  async function expectLinksWork(view: ReturnType<typeof render>, onNavigate: any) {
+    await view.findByLabelText('Session owner');
+    for (const [name, ...target] of links) {
+      onNavigate.mockClear();
+      fireEvent.click(view.getByRole('button', { name }));
+      expect(onNavigate.mock.calls).toEqual([target]);
+    }
+  }
+
+  it('work from global Settings', async () => {
+    const onNavigate = vi.fn();
+    const view = render(
+      <RealSettingsPage
+        projects={projects}
+        projectId="p1"
+        agents={[]}
+        initialTab="projects"
+        onNavigate={onNavigate}
+      />,
+    );
+    fireEvent.click(view.getByTestId('project-settings-tab-signals'));
+    await expectLinksWork(view, onNavigate);
+  });
+
+  it('work from the project menu', async () => {
+    const onNavigate = vi.fn();
+    const view = render(
+      <ProjectMenuPage
+        projects={projects}
+        project={projects[1]}
+        projectId="p1"
+        tab="settings"
+        settingsSection="signals"
+        onNavigate={onNavigate}
+      />,
+    );
+    await expectLinksWork(view, onNavigate);
   });
 });
 

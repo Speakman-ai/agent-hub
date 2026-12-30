@@ -29,7 +29,8 @@ import type { FinalizeAutomationLevel } from '@shared/utils/sessionLabels';
 import { api } from '../utils/api';
 import { subscribeToSignals } from '../utils/signalEvents';
 
-type Navigate = (view: string, projectId?: string) => void;
+/** Opens another page of the app: a view, and its project when the view does not name it. */
+export type Navigate = (view: string, projectId?: string) => void;
 
 const FIELD =
   'rounded-lg border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-200 disabled:cursor-not-allowed disabled:opacity-50';
@@ -53,7 +54,7 @@ export default function SignalsSettingsTab({
 }: {
   project: { id: string; signals?: SignalSettings | null };
   onSaved?: () => unknown;
-  onNavigate?: Navigate;
+  onNavigate: Navigate;
 }) {
   const form = useSignalSettings(project, {
     api,
@@ -65,11 +66,7 @@ export default function SignalsSettingsTab({
   return (
     <div className="space-y-4" data-testid="signals-settings">
       <div className="flex min-h-5 items-center gap-3">
-        <button
-          type="button"
-          className={LINK}
-          onClick={() => onNavigate?.(`signals:${project.id}`)}
-        >
+        <button type="button" className={LINK} onClick={() => onNavigate(`signals:${project.id}`)}>
           {COPY.openList} <ArrowRight size={12} />
         </button>
         {saving && <Loader2 size={14} className="animate-spin text-gray-500" aria-label="Saving" />}
@@ -88,7 +85,7 @@ export default function SignalsSettingsTab({
           key={source}
           source={source}
           form={form}
-          onConfigure={() => onNavigate && openSource(source, project.id, onNavigate)}
+          onConfigure={() => openSource(source, project.id, onNavigate)}
         />
       ))}
       <section className={`${PANEL} space-y-4`} aria-label="Limits and grouping">
