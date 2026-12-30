@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { signJwt, verifyJwt } from './jwt.js';
+import { createHmac } from 'crypto';
+import { HUB_JWT_HEADER, signJwt, verifyJwt } from './jwt.js';
 
 describe('signJwt / verifyJwt', () => {
   const SECRET = 'unit-test-secret-do-not-use-in-prod';
@@ -13,6 +14,15 @@ describe('signJwt / verifyJwt', () => {
     expect(typeof result.payload!.iat).toBe('number');
     expect(typeof result.payload!.exp).toBe('number');
     expect(result.payload!.exp).toBeGreaterThan(result.payload!.iat);
+  });
+
+  it('marks every token as the Hub’s, and still takes one from before the mark', () => {
+    const token = signJwt('alice', SECRET);
+    expect(token.startsWith(`${HUB_JWT_HEADER}.`)).toBe(true);
+    const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const unsigned = `${part({ alg: 'HS256', typ: 'JWT' })}.${token.split('.')[1]}`;
+    const signature = createHmac('sha256', SECRET).update(unsigned).digest('base64url');
+    expect(verifyJwt(`${unsigned}.${signature}`, SECRET).ok).toBe(true);
   });
 
   it('rejects a token signed with a different secret', () => {

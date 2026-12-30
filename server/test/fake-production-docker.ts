@@ -160,10 +160,20 @@ export class FakeProductionDocker implements ProductionDocker {
   }
 }
 
+function portBindings(argv: string[]) {
+  return Object.fromEntries(
+    flagValues(argv, '--publish').map((p) => {
+      const [HostIp, HostPort, inside] = p.split(':');
+      return [inside, [{ HostIp, HostPort }]];
+    }),
+  );
+}
+
 const inspected = (c: FakeContainer) => ({
   Id: c.id,
   Name: `/${c.name}`,
   Config: { Image: c.image, Labels: c.labels },
+  HostConfig: { PortBindings: portBindings(c.argv) },
   State: {
     Running: c.running,
     ExitCode: c.exitCode,

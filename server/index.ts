@@ -94,6 +94,7 @@ import {
   setProjects,
   findProject,
   findProjectIn,
+  listProjectsIn,
   findAgent,
   allAgents,
   getEnrichedAgent,
@@ -168,7 +169,7 @@ import {
 import { SESSION_WORKSPACE_PREP_DETAIL } from '../shared/utils/sessionEnvLaunch.js';
 import { ensureReviewerGhConfigDir } from './spawn-github-credentials.js';
 import { authMiddleware } from './auth.js';
-import { initOrgsDb, orgDataDir, getActiveOrgId } from './orgs.js';
+import { initOrgsDb, orgDataDir, getActiveOrgId, getAllOrgs } from './orgs.js';
 import { getUserById, migrateAuthRecordIfNeeded } from './users-store.js';
 import { maybeAutoProvisionOwner } from './auth-bootstrap.js';
 import { getProjectMode, sessionUsesWorktree } from './project-mode.js';
@@ -346,6 +347,8 @@ import { resolveFinalizeBaseBranchForCard } from './finalize/resolve-base-branch
 import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.js';
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
 import createProductionEnvironmentRoutes from './routes/production-environment.js';
+import createProductionDomainRoutes from './routes/production-domain.js';
+import createProductionEdgeRoutes from './routes/production-edge.js';
 import createRunningEnvironmentsRoutes from './routes/running-environments.js';
 import createFinalizeQaSetupRoutes from './routes/finalize-qa-setup.js';
 import createFinalizeWizardRoutes from './routes/finalize-wizard.js';
@@ -754,6 +757,8 @@ import {
   listProductionInstances,
   onProductionEnvironmentChange,
 } from './preview/production-environment.js';
+import { checkDueDomains, initDomainChangeApproval } from './preview/production-domains.js';
+import { syncAddresses, watchEdge } from './preview/production-edge.js';
 import {
   PRODUCTION_SUPERVISE_MS,
   createProductionSupervisor,
@@ -2014,6 +2019,8 @@ const inProductionOrg: Pick<
 };
 const productionApps = createProductionSupervisor(inProductionOrg);
 
+app.use(createProductionEdgeRoutes());
+
 // Remote runner-fleet control plane (pull-based agents). Mounted BEFORE
 // authMiddleware: fleet agents have no Hub session — these routes self-auth via
 // the fleet token (/register) and HMAC agent tokens (all others). Inert until a
@@ -2444,6 +2451,7 @@ initAlwaysAskAgent({
   postNote: (sessionId, text) =>
     postSessionSystemNote({ stmts: stmts!, broadcast }, sessionId, text),
 });
+initDomainChangeApproval();
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
     broadcast,
@@ -3549,6 +3557,7 @@ app.use(createPrEnvironmentSettingsRoutes(routeDeps));
 app.use(createProjectAutonomyRoutes(routeDeps));
 app.use(createRunningEnvironmentsRoutes(routeDeps));
 app.use(createProductionEnvironmentRoutes(routeDeps));
+app.use(createProductionDomainRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
 app.use(createInfraRoutes(routeDeps));
@@ -5185,6 +5194,20 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         () => void productionApps.tick(),
         PRODUCTION_SUPERVISE_MS,
       ).unref?.();
+      const edgeWatchedSince = Date.now();
+      scheduleHubJob(
+        'production-edge',
+        '* * * * *',
+        () => {
+          syncAddresses(
+            getAllOrgs().map((org) => org.id),
+            (orgId) => listProjectsIn(orgDataDir(orgId)),
+          );
+          watchEdge(edgeWatchedSince);
+          void checkDueDomains();
+        },
+        { name: 'production-edge' },
+      );
       scheduleHubJob(
         'production-databases',
         PRODUCTION_DATABASE_CRON,

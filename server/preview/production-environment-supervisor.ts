@@ -98,6 +98,7 @@ import {
   type ProductionInstance,
   type ProductionInstancePatch,
 } from './production-environment-store.js';
+import { nextAppPort, takeAppPort } from './production-domains-store.js';
 import {
   getProductionSlot,
   listProductionHosts,
@@ -451,6 +452,15 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
 
   function start(i: ProductionInstance, host: { instanceId: string; runnerClass: string }): void {
     const { runnerClass } = host;
+    // Before a migration is held for this start, which then has to go ahead.
+    if (nextAppPort() === null) {
+      return unhealthy(
+        i,
+        'production_ports_used_up',
+        'Every port for production apps on this Hub is taken. The app starts once another one was stopped.',
+        { startJobId: null },
+      );
+    }
     const detail = startWaitsFor(i, host.instanceId);
     if (detail) {
       if (i.state !== 'starting' || i.detail !== detail) change(i, { state: 'starting', detail });
@@ -490,6 +500,8 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       reportedAt: null,
       address: null,
       port: null,
+      edgeHost: null,
+      edgePort: takeAppPort(),
       liveSince: null,
     });
   }
@@ -528,6 +540,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         reportedAt: null,
         address: null,
         port: null,
+        edgeHost: null,
         liveSince: null,
       } as const;
       change(i, moved);
@@ -640,7 +653,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   // Taking down
 
   function end(i: ProductionInstance): void {
-    change(i, { endedAt: now(), address: null, port: null });
+    change(i, { endedAt: now(), address: null, port: null, edgeHost: null });
     releaseProductionSlot({ projectId: i.projectId, orgId: i.orgId, slot: i.slot }, now());
     log(`${i.projectId} ${i.id}: gone`);
   }
@@ -789,7 +802,11 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           ...{ plan: loadPlan(i.id), now: now() },
         });
         const archiveUrl = await store.downloadUrl(imageKey);
-        return { ...spec, productionStart: { instanceId: i.id, plan, archiveUrl } };
+        const productionStart = {
+          ...{ instanceId: i.id, plan, archiveUrl },
+          ...(i.edgePort ? { edgePort: i.edgePort } : {}),
+        };
+        return { ...spec, productionStart };
       }
       const env = inOrgOf(i, () => buildVariables(i));
       if (!env) throw new Error("The organization's database cannot be opened.");
@@ -891,6 +908,8 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           reportedAt: at,
           address: app.address?.host ?? null,
           port: app.address?.port ?? null,
+          // Any other port would be one it was not given.
+          edgeHost: app.edge && app.edge.port === i.edgePort ? app.edge.host : null,
           restarts: app.restarts,
           ...(app.logs ? { logs: inOrgOf(i, () => redacted(i, app.logs!)) } : {}),
         });

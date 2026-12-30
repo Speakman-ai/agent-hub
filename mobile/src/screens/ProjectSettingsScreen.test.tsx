@@ -60,6 +60,9 @@ vi.mock('../components/settings/ProjectSetupStatus', () => ({
 vi.mock('../components/settings/ProductionDatabaseSection', () => ({
   default: () => <div data-testid="database" />,
 }));
+vi.mock('../components/settings/ProductionDomainSection', () => ({
+  default: () => <div data-testid="production-domain" />,
+}));
 vi.mock('../components/settings/ProjectEmailLogoSection', () => ({ default: () => null }));
 
 const appState: any = { projects: [], refreshProjects: vi.fn(() => Promise.resolve()) };
@@ -157,6 +160,7 @@ describe('ProjectSettingsScreen, Autonomy', () => {
       await flush();
       expect(container.querySelectorAll('[data-testid="autonomy"]')).toHaveLength(count);
       expect(container.querySelectorAll('[data-testid="setup-status"]')).toHaveLength(count);
+      expect(container.querySelectorAll('[data-testid="production-domain"]')).toHaveLength(count);
       flushSync(() => root.unmount());
     }
   });

@@ -70132,6 +70132,1484 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/production/domain:
+    get:
+      tags:
+        - Environments
+      summary: The web address and custom domain of a production app
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Its addresses.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address:
+                    type: object
+                    nullable: true
+                    properties:
+                      url:
+                        type: string
+                        example: https://shop.example-apps.com
+                      redirectsTo:
+                        type: string
+                        nullable: true
+                    required:
+                      - url
+                      - redirectsTo
+                    description: The built-in address. Null while this Hub gives apps none.
+                  problem:
+                    type: string
+                    nullable: true
+                  domains:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hostname:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - checking
+                            - issuing
+                            - live
+                            - gave_up
+                            - moved_away
+                          description: "`checking`: its DNS is not right yet. `issuing`: DNS is right and the certificate is on its way. `gave_up`: it did not work for 7 days. `moved_away`: it was live and its DNS points elsewhere. The last two are neither served nor checked until the domain is set again."
+                        detail:
+                          type: string
+                          nullable: true
+                        checkedAt:
+                          type: number
+                          nullable: true
+                          description: Epoch ms.
+                        names:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              hostname:
+                                type: string
+                              redirects:
+                                type: boolean
+                                description: The `www` or bare name beside the domain, which redirects to it.
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - A
+                                        - AAAA
+                                        - CNAME
+                                        - TXT
+                                        - MX
+                                    name:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                    - type
+                                    - name
+                                    - value
+                                description: All of these.
+                              alternative:
+                                type: object
+                                nullable: true
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - A
+                                      - AAAA
+                                      - CNAME
+                                      - TXT
+                                      - MX
+                                  name:
+                                    type: string
+                                  value:
+                                    type: string
+                                required:
+                                  - type
+                                  - name
+                                  - value
+                                description: "For a bare domain: an ALIAS, ANAME or flattened CNAME in place of `records`."
+                            required:
+                              - hostname
+                              - redirects
+                              - ok
+                              - detail
+                              - records
+                              - alternative
+                        otherRecords:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - A
+                                  - AAAA
+                                  - CNAME
+                                  - TXT
+                                  - MX
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              purpose:
+                                type: string
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                            required:
+                              - type
+                              - name
+                              - value
+                              - purpose
+                              - ok
+                              - detail
+                      required:
+                        - hostname
+                        - state
+                        - detail
+                        - checkedAt
+                        - names
+                        - otherRecords
+                    description: The live one first, then the one that is to replace it.
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - set
+                          - remove
+                      hostname:
+                        type: string
+                      askedBy:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - waiting
+                          - done
+                          - denied
+                          - failed
+                      detail:
+                        type: string
+                        nullable: true
+                      createdAt:
+                        type: number
+                    required:
+                      - action
+                      - hostname
+                      - askedBy
+                      - state
+                      - detail
+                      - createdAt
+                    description: The last change that was not sent by a person.
+                  canChange:
+                    type: boolean
+                required:
+                  - address
+                  - problem
+                  - domains
+                  - request
+                  - canChange
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      tags:
+        - Environments
+      summary: Use a custom domain for the production app (Admin)
+      description: A live domain keeps working until the new one does. Not sent by a person signed in to Agent Hub, it changes nothing until a person allows it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hostname:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+                  example: shop.example.com
+              required:
+                - hostname
+              additionalProperties: false
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address:
+                    type: object
+                    nullable: true
+                    properties:
+                      url:
+                        type: string
+                        example: https://shop.example-apps.com
+                      redirectsTo:
+                        type: string
+                        nullable: true
+                    required:
+                      - url
+                      - redirectsTo
+                    description: The built-in address. Null while this Hub gives apps none.
+                  problem:
+                    type: string
+                    nullable: true
+                  domains:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hostname:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - checking
+                            - issuing
+                            - live
+                            - gave_up
+                            - moved_away
+                          description: "`checking`: its DNS is not right yet. `issuing`: DNS is right and the certificate is on its way. `gave_up`: it did not work for 7 days. `moved_away`: it was live and its DNS points elsewhere. The last two are neither served nor checked until the domain is set again."
+                        detail:
+                          type: string
+                          nullable: true
+                        checkedAt:
+                          type: number
+                          nullable: true
+                          description: Epoch ms.
+                        names:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              hostname:
+                                type: string
+                              redirects:
+                                type: boolean
+                                description: The `www` or bare name beside the domain, which redirects to it.
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - A
+                                        - AAAA
+                                        - CNAME
+                                        - TXT
+                                        - MX
+                                    name:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                    - type
+                                    - name
+                                    - value
+                                description: All of these.
+                              alternative:
+                                type: object
+                                nullable: true
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - A
+                                      - AAAA
+                                      - CNAME
+                                      - TXT
+                                      - MX
+                                  name:
+                                    type: string
+                                  value:
+                                    type: string
+                                required:
+                                  - type
+                                  - name
+                                  - value
+                                description: "For a bare domain: an ALIAS, ANAME or flattened CNAME in place of `records`."
+                            required:
+                              - hostname
+                              - redirects
+                              - ok
+                              - detail
+                              - records
+                              - alternative
+                        otherRecords:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - A
+                                  - AAAA
+                                  - CNAME
+                                  - TXT
+                                  - MX
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              purpose:
+                                type: string
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                            required:
+                              - type
+                              - name
+                              - value
+                              - purpose
+                              - ok
+                              - detail
+                      required:
+                        - hostname
+                        - state
+                        - detail
+                        - checkedAt
+                        - names
+                        - otherRecords
+                    description: The live one first, then the one that is to replace it.
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - set
+                          - remove
+                      hostname:
+                        type: string
+                      askedBy:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - waiting
+                          - done
+                          - denied
+                          - failed
+                      detail:
+                        type: string
+                        nullable: true
+                      createdAt:
+                        type: number
+                    required:
+                      - action
+                      - hostname
+                      - askedBy
+                      - state
+                      - detail
+                      - createdAt
+                    description: The last change that was not sent by a person.
+                  canChange:
+                    type: boolean
+                required:
+                  - address
+                  - problem
+                  - domains
+                  - request
+                  - canChange
+        "202":
+          description: It waits for a person to allow it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address:
+                    type: object
+                    nullable: true
+                    properties:
+                      url:
+                        type: string
+                        example: https://shop.example-apps.com
+                      redirectsTo:
+                        type: string
+                        nullable: true
+                    required:
+                      - url
+                      - redirectsTo
+                    description: The built-in address. Null while this Hub gives apps none.
+                  problem:
+                    type: string
+                    nullable: true
+                  domains:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hostname:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - checking
+                            - issuing
+                            - live
+                            - gave_up
+                            - moved_away
+                          description: "`checking`: its DNS is not right yet. `issuing`: DNS is right and the certificate is on its way. `gave_up`: it did not work for 7 days. `moved_away`: it was live and its DNS points elsewhere. The last two are neither served nor checked until the domain is set again."
+                        detail:
+                          type: string
+                          nullable: true
+                        checkedAt:
+                          type: number
+                          nullable: true
+                          description: Epoch ms.
+                        names:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              hostname:
+                                type: string
+                              redirects:
+                                type: boolean
+                                description: The `www` or bare name beside the domain, which redirects to it.
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - A
+                                        - AAAA
+                                        - CNAME
+                                        - TXT
+                                        - MX
+                                    name:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                    - type
+                                    - name
+                                    - value
+                                description: All of these.
+                              alternative:
+                                type: object
+                                nullable: true
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - A
+                                      - AAAA
+                                      - CNAME
+                                      - TXT
+                                      - MX
+                                  name:
+                                    type: string
+                                  value:
+                                    type: string
+                                required:
+                                  - type
+                                  - name
+                                  - value
+                                description: "For a bare domain: an ALIAS, ANAME or flattened CNAME in place of `records`."
+                            required:
+                              - hostname
+                              - redirects
+                              - ok
+                              - detail
+                              - records
+                              - alternative
+                        otherRecords:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - A
+                                  - AAAA
+                                  - CNAME
+                                  - TXT
+                                  - MX
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              purpose:
+                                type: string
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                            required:
+                              - type
+                              - name
+                              - value
+                              - purpose
+                              - ok
+                              - detail
+                      required:
+                        - hostname
+                        - state
+                        - detail
+                        - checkedAt
+                        - names
+                        - otherRecords
+                    description: The live one first, then the one that is to replace it.
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - set
+                          - remove
+                      hostname:
+                        type: string
+                      askedBy:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - waiting
+                          - done
+                          - denied
+                          - failed
+                      detail:
+                        type: string
+                        nullable: true
+                      createdAt:
+                        type: number
+                    required:
+                      - action
+                      - hostname
+                      - askedBy
+                      - state
+                      - detail
+                      - createdAt
+                    description: The last change that was not sent by a person.
+                  canChange:
+                    type: boolean
+                required:
+                  - address
+                  - problem
+                  - domains
+                  - request
+                  - canChange
+        "400":
+          description: "Not a domain that can be used. `code`: `invalid_domain` or `reserved_domain`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or `person_required` while the option is off.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "Not possible now: `domain_taken`, `domain_already_set`, `domain_change_waiting`, `production_edge_not_set_up`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/domain/{hostname}:
+    delete:
+      tags:
+        - Environments
+      summary: Remove a custom domain of the production app (Admin)
+      description: The built-in address answers again. Not sent by a person signed in to Agent Hub, it changes nothing until a person allows it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: hostname
+          in: path
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address:
+                    type: object
+                    nullable: true
+                    properties:
+                      url:
+                        type: string
+                        example: https://shop.example-apps.com
+                      redirectsTo:
+                        type: string
+                        nullable: true
+                    required:
+                      - url
+                      - redirectsTo
+                    description: The built-in address. Null while this Hub gives apps none.
+                  problem:
+                    type: string
+                    nullable: true
+                  domains:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hostname:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - checking
+                            - issuing
+                            - live
+                            - gave_up
+                            - moved_away
+                          description: "`checking`: its DNS is not right yet. `issuing`: DNS is right and the certificate is on its way. `gave_up`: it did not work for 7 days. `moved_away`: it was live and its DNS points elsewhere. The last two are neither served nor checked until the domain is set again."
+                        detail:
+                          type: string
+                          nullable: true
+                        checkedAt:
+                          type: number
+                          nullable: true
+                          description: Epoch ms.
+                        names:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              hostname:
+                                type: string
+                              redirects:
+                                type: boolean
+                                description: The `www` or bare name beside the domain, which redirects to it.
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - A
+                                        - AAAA
+                                        - CNAME
+                                        - TXT
+                                        - MX
+                                    name:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                    - type
+                                    - name
+                                    - value
+                                description: All of these.
+                              alternative:
+                                type: object
+                                nullable: true
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - A
+                                      - AAAA
+                                      - CNAME
+                                      - TXT
+                                      - MX
+                                  name:
+                                    type: string
+                                  value:
+                                    type: string
+                                required:
+                                  - type
+                                  - name
+                                  - value
+                                description: "For a bare domain: an ALIAS, ANAME or flattened CNAME in place of `records`."
+                            required:
+                              - hostname
+                              - redirects
+                              - ok
+                              - detail
+                              - records
+                              - alternative
+                        otherRecords:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - A
+                                  - AAAA
+                                  - CNAME
+                                  - TXT
+                                  - MX
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              purpose:
+                                type: string
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                            required:
+                              - type
+                              - name
+                              - value
+                              - purpose
+                              - ok
+                              - detail
+                      required:
+                        - hostname
+                        - state
+                        - detail
+                        - checkedAt
+                        - names
+                        - otherRecords
+                    description: The live one first, then the one that is to replace it.
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - set
+                          - remove
+                      hostname:
+                        type: string
+                      askedBy:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - waiting
+                          - done
+                          - denied
+                          - failed
+                      detail:
+                        type: string
+                        nullable: true
+                      createdAt:
+                        type: number
+                    required:
+                      - action
+                      - hostname
+                      - askedBy
+                      - state
+                      - detail
+                      - createdAt
+                    description: The last change that was not sent by a person.
+                  canChange:
+                    type: boolean
+                required:
+                  - address
+                  - problem
+                  - domains
+                  - request
+                  - canChange
+        "202":
+          description: It waits for a person to allow it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address:
+                    type: object
+                    nullable: true
+                    properties:
+                      url:
+                        type: string
+                        example: https://shop.example-apps.com
+                      redirectsTo:
+                        type: string
+                        nullable: true
+                    required:
+                      - url
+                      - redirectsTo
+                    description: The built-in address. Null while this Hub gives apps none.
+                  problem:
+                    type: string
+                    nullable: true
+                  domains:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hostname:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - checking
+                            - issuing
+                            - live
+                            - gave_up
+                            - moved_away
+                          description: "`checking`: its DNS is not right yet. `issuing`: DNS is right and the certificate is on its way. `gave_up`: it did not work for 7 days. `moved_away`: it was live and its DNS points elsewhere. The last two are neither served nor checked until the domain is set again."
+                        detail:
+                          type: string
+                          nullable: true
+                        checkedAt:
+                          type: number
+                          nullable: true
+                          description: Epoch ms.
+                        names:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              hostname:
+                                type: string
+                              redirects:
+                                type: boolean
+                                description: The `www` or bare name beside the domain, which redirects to it.
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - A
+                                        - AAAA
+                                        - CNAME
+                                        - TXT
+                                        - MX
+                                    name:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                    - type
+                                    - name
+                                    - value
+                                description: All of these.
+                              alternative:
+                                type: object
+                                nullable: true
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - A
+                                      - AAAA
+                                      - CNAME
+                                      - TXT
+                                      - MX
+                                  name:
+                                    type: string
+                                  value:
+                                    type: string
+                                required:
+                                  - type
+                                  - name
+                                  - value
+                                description: "For a bare domain: an ALIAS, ANAME or flattened CNAME in place of `records`."
+                            required:
+                              - hostname
+                              - redirects
+                              - ok
+                              - detail
+                              - records
+                              - alternative
+                        otherRecords:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - A
+                                  - AAAA
+                                  - CNAME
+                                  - TXT
+                                  - MX
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              purpose:
+                                type: string
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                            required:
+                              - type
+                              - name
+                              - value
+                              - purpose
+                              - ok
+                              - detail
+                      required:
+                        - hostname
+                        - state
+                        - detail
+                        - checkedAt
+                        - names
+                        - otherRecords
+                    description: The live one first, then the one that is to replace it.
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - set
+                          - remove
+                      hostname:
+                        type: string
+                      askedBy:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - waiting
+                          - done
+                          - denied
+                          - failed
+                      detail:
+                        type: string
+                        nullable: true
+                      createdAt:
+                        type: number
+                    required:
+                      - action
+                      - hostname
+                      - askedBy
+                      - state
+                      - detail
+                      - createdAt
+                    description: The last change that was not sent by a person.
+                  canChange:
+                    type: boolean
+                required:
+                  - address
+                  - problem
+                  - domains
+                  - request
+                  - canChange
+        "400":
+          description: "Not a domain that can be used. `code`: `invalid_domain` or `reserved_domain`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or `person_required` while the option is off.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or domain.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "Not possible now: `domain_taken`, `domain_already_set`, `domain_change_waiting`, `production_edge_not_set_up`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/domain/check:
+    post:
+      tags:
+        - Environments
+      summary: Look at the DNS of a production domain now (Admin)
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: What was found.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  address:
+                    type: object
+                    nullable: true
+                    properties:
+                      url:
+                        type: string
+                        example: https://shop.example-apps.com
+                      redirectsTo:
+                        type: string
+                        nullable: true
+                    required:
+                      - url
+                      - redirectsTo
+                    description: The built-in address. Null while this Hub gives apps none.
+                  problem:
+                    type: string
+                    nullable: true
+                  domains:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        hostname:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - checking
+                            - issuing
+                            - live
+                            - gave_up
+                            - moved_away
+                          description: "`checking`: its DNS is not right yet. `issuing`: DNS is right and the certificate is on its way. `gave_up`: it did not work for 7 days. `moved_away`: it was live and its DNS points elsewhere. The last two are neither served nor checked until the domain is set again."
+                        detail:
+                          type: string
+                          nullable: true
+                        checkedAt:
+                          type: number
+                          nullable: true
+                          description: Epoch ms.
+                        names:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              hostname:
+                                type: string
+                              redirects:
+                                type: boolean
+                                description: The `www` or bare name beside the domain, which redirects to it.
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - A
+                                        - AAAA
+                                        - CNAME
+                                        - TXT
+                                        - MX
+                                    name:
+                                      type: string
+                                    value:
+                                      type: string
+                                  required:
+                                    - type
+                                    - name
+                                    - value
+                                description: All of these.
+                              alternative:
+                                type: object
+                                nullable: true
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - A
+                                      - AAAA
+                                      - CNAME
+                                      - TXT
+                                      - MX
+                                  name:
+                                    type: string
+                                  value:
+                                    type: string
+                                required:
+                                  - type
+                                  - name
+                                  - value
+                                description: "For a bare domain: an ALIAS, ANAME or flattened CNAME in place of `records`."
+                            required:
+                              - hostname
+                              - redirects
+                              - ok
+                              - detail
+                              - records
+                              - alternative
+                        otherRecords:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - A
+                                  - AAAA
+                                  - CNAME
+                                  - TXT
+                                  - MX
+                              name:
+                                type: string
+                              value:
+                                type: string
+                              purpose:
+                                type: string
+                              ok:
+                                type: boolean
+                              detail:
+                                type: string
+                                nullable: true
+                            required:
+                              - type
+                              - name
+                              - value
+                              - purpose
+                              - ok
+                              - detail
+                      required:
+                        - hostname
+                        - state
+                        - detail
+                        - checkedAt
+                        - names
+                        - otherRecords
+                    description: The live one first, then the one that is to replace it.
+                  request:
+                    type: object
+                    nullable: true
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - set
+                          - remove
+                      hostname:
+                        type: string
+                      askedBy:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - waiting
+                          - done
+                          - denied
+                          - failed
+                      detail:
+                        type: string
+                        nullable: true
+                      createdAt:
+                        type: number
+                    required:
+                      - action
+                      - hostname
+                      - askedBy
+                      - state
+                      - detail
+                      - createdAt
+                    description: The last change that was not sent by a person.
+                  canChange:
+                    type: boolean
+                required:
+                  - address
+                  - problem
+                  - domains
+                  - request
+                  - canChange
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: This Hub has no production edge (`production_edge_not_set_up`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/production-edge/config:
+    get:
+      tags:
+        - Environments
+      summary: The configuration of the production edge
+      description: For the edge only, with its own bearer token. `If-None-Match` names the version it has loaded; the request is held until there is another.
+      parameters:
+        - schema:
+            type: string
+          required: false
+          name: If-None-Match
+          in: header
+      responses:
+        "200":
+          description: Caddy JSON. `ETag` is its version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                additionalProperties:
+                  nullable: true
+        "304":
+          description: Nothing new.
+        "401":
+          description: Not the token of the edge.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: This Hub has no production edge.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/production-edge/refused:
+    post:
+      tags:
+        - Environments
+      summary: The production edge could not load a configuration
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version:
+                  type: string
+                  maxLength: 64
+                error:
+                  type: string
+                  maxLength: 4000
+              required:
+                - version
+                - error
+      responses:
+        "204":
+          description: Noted.
+        "400":
+          description: Not a valid report.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Not the token of the edge.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: This Hub has no production edge.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/production:
     get:
       tags:
@@ -70168,7 +71646,7 @@ paths:
                       reason:
                         type: string
                         nullable: true
-                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, `production_ports_used_up`, or why the host pool refused it, such as `production_pool_full`."
                       detail:
                         type: string
                         nullable: true
@@ -70216,9 +71694,14 @@ paths:
                   canRestart:
                     type: boolean
                     description: Whether `last` has a version to start.
+                  publicUrl:
+                    type: string
+                    nullable: true
+                    description: Where people reach the app. Null while this Hub gives apps no addresses.
                 required:
                   - environment
                   - canRestart
+                  - publicUrl
         "404":
           description: No such project, or it was created without the self-running option.
           content:
@@ -70341,7 +71824,7 @@ paths:
                       reason:
                         type: string
                         nullable: true
-                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, `production_ports_used_up`, or why the host pool refused it, such as `production_pool_full`."
                       detail:
                         type: string
                         nullable: true
@@ -70389,9 +71872,14 @@ paths:
                   canRestart:
                     type: boolean
                     description: Whether `last` has a version to start.
+                  publicUrl:
+                    type: string
+                    nullable: true
+                    description: Where people reach the app. Null while this Hub gives apps no addresses.
                 required:
                   - environment
                   - canRestart
+                  - publicUrl
         "400":
           description: Not a valid request.
           content:
@@ -70481,7 +71969,7 @@ paths:
                       reason:
                         type: string
                         nullable: true
-                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, `production_ports_used_up`, or why the host pool refused it, such as `production_pool_full`."
                       detail:
                         type: string
                         nullable: true
@@ -70529,9 +72017,14 @@ paths:
                   canRestart:
                     type: boolean
                     description: Whether `last` has a version to start.
+                  publicUrl:
+                    type: string
+                    nullable: true
+                    description: Where people reach the app. Null while this Hub gives apps no addresses.
                 required:
                   - environment
                   - canRestart
+                  - publicUrl
         "403":
           description: Not an Admin, or not a person signed in to Agent Hub.
           content:

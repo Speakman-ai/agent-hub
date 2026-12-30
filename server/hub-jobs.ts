@@ -58,6 +58,7 @@ export const HUB_JOBS = {
   'fleet-scaler': job('safe', 'expires leases in the database; the AWS part refuses separately'),
   'production-host-pool': job('live-only', 'starts and ends the machines public apps run on'),
   'production-environments': job('live-only', 'keeps public apps running on the production hosts'),
+  'production-edge': job('live-only', 'looks up customer DNS, and says when the edge is silent'),
   'preview-reaper': job('safe', 'dev servers this process or a previous one of this Hub started'),
   'finalize-reaper': job('live-only', 'removes runner containers from the Docker host'),
   'docker-leftover-sweep': job('live-only', 'removes containers and volumes from the Docker host'),

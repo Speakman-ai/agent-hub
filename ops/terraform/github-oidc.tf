@@ -109,11 +109,13 @@ resource "aws_iam_role_policy" "gha_ecr_push" {
           "ecr-public:DescribeImageTags"
         ]
         # Note: ECR Public repo ARNs are account-scoped, not region-scoped.
-        Resource = [
+        Resource = concat([
           "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_repo_name}",
           "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_finalize_runner_repo_name}",
           "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_desktop_repo_name}",
-        ]
+          ], var.enable_production_edge ? [
+          "arn:aws:ecr-public::${data.aws_caller_identity.current.account_id}:repository/${var.ecr_public_edge_repo_name}",
+        ] : [])
       }
     ]
   })

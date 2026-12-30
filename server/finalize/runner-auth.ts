@@ -82,7 +82,7 @@ function safeEqual(a: string, b: string): boolean {
  * blast radius is the single org the runner already serves, so it cannot claim
  * other tenants' jobs (see the register route + macos-runner.md).
  */
-function parseOrgFleetTokens(env: NodeJS.ProcessEnv): Array<{ org: string; token: string }> {
+export function orgFleetTokens(env: NodeJS.ProcessEnv): Array<{ org: string; token: string }> {
   const raw = env[ORG_FLEET_TOKENS_ENV];
   if (!raw) return [];
   let obj: unknown;
@@ -102,9 +102,7 @@ function parseOrgFleetTokens(env: NodeJS.ProcessEnv): Array<{ org: string; token
 /** True when runner registration is enabled (a global or org-scoped token is configured). */
 export function isRunnerFleetEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
-    !!env[FLEET_TOKEN_ENV] ||
-    !!env[PRODUCTION_POOL_TOKEN_ENV] ||
-    parseOrgFleetTokens(env).length > 0
+    !!env[FLEET_TOKEN_ENV] || !!env[PRODUCTION_POOL_TOKEN_ENV] || orgFleetTokens(env).length > 0
   );
 }
 
@@ -136,7 +134,7 @@ export function authenticateFleetToken(
   if (global && safeEqual(provided, global)) return { ok: true };
   const pool = env[PRODUCTION_POOL_TOKEN_ENV];
   if (pool && safeEqual(provided, pool)) return { ok: true, productionPool: true };
-  for (const { org, token } of parseOrgFleetTokens(env)) {
+  for (const { org, token } of orgFleetTokens(env)) {
     if (safeEqual(provided, token)) return { ok: true, forcedOrgScope: org };
   }
   return { ok: false };

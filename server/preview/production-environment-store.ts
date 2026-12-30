@@ -34,6 +34,9 @@ export interface ProductionInstance {
   /** Where it answers, on that machine's container network. */
   address: string | null;
   port: number | null;
+  /** The machine's address in the VPC, where the edge finds the app at `edgePort`. */
+  edgeHost: string | null;
+  edgePort: number | null;
   /** What the machine last said: a `ProductionAppStatus`, `incomplete` or `missing`. */
   reportedStatus: string | null;
   reportedDetail: string | null;
@@ -66,6 +69,8 @@ const COLUMNS = {
   hostInstanceId: 'host_instance_id',
   address: 'address',
   port: 'port',
+  edgeHost: 'edge_host',
+  edgePort: 'edge_port',
   reportedStatus: 'reported_status',
   reportedDetail: 'reported_detail',
   reportedAt: 'reported_at',

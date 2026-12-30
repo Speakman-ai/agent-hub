@@ -34,7 +34,7 @@ The app's own PostgreSQL database is in `docs/deployment/production-database.md`
 
 ### Reaching an app
 
-No address is public yet. The network lets nothing into a machine, the Hub included, so unlike a pull request environment an app cannot be opened through the Hub either. The machine's agent checks the health path from beside it. `listProductionInstances` gives the machine and the address on it.
+Visitors come through the [production edge](production-edge.md), a machine of its own. Each start of an app gets one port from 20000 to 29999 on the machine's private address, for the service that answers visitors. With the edge set up, the network lets the edge connect to those ports; nothing else gets into a machine, the Hub included, and without the edge nothing does. The machine's agent checks the health path from beside the app. `listProductionInstances` gives the machine and the address on it.
 
 ## Sizes and room
 
@@ -65,7 +65,7 @@ The machines run code agents wrote and serve strangers. Each layer assumes the o
 | Metadata tokens required, one network hop                                                                              | `aws_launch_template.host`                   | A container getting the machine's AWS role if the firewall were gone                                                                                    |
 | Machine role reads one secret (its registration token) and allows SSM                                                  | `aws_iam_role.host`                          | Someone with root on a machine using AWS                                                                                                                |
 | Subnet of its own whose network ACL denies the whole VPC, both ways                                                    | `aws_network_acl.pool`                       | Someone with root on a machine reaching the Hub, its registry mirror, a CI runner or a database                                                         |
-| Security group with no inbound rule                                                                                    | `aws_security_group.pool`                    | Reaching a machine from the internet or from another machine of the pool                                                                                |
+| Security group with no inbound rule but the edge's, for the ports of apps                                              | `aws_security_group.pool`                    | Reaching a machine from the internet or from another machine of the pool                                                                                |
 | Its own registration token and queue class; `production_app` jobs only                                                 | `runner-auth.ts`, `runner-queue.ts`          | A production machine taking a CI job with its secrets, or an app landing on a CI runner                                                                 |
 
 Disk limits need Docker's `overlay2` driver on XFS mounted with `pquota`, so `/var/lib/docker` is a disk of its own set up that way, and the containerd image store is off. Docker refuses to start a container with a disk limit it cannot enforce. Volumes an image declares would escape the limit and become memory-backed instead.
@@ -95,7 +95,7 @@ The boot check uses containers of its own. This one looks at what the Hub really
    sudo agent-hub-pool-check app <instanceId> --use-up-memory
    ```
 
-   Expect `ok` on every line: no privileged mode, mounts, devices or published ports; memory and CPU limited; the internet is reached; instance metadata, the Hub's loopback and private address and the other app are refused; using up the memory is stopped by the limit while the other app goes on. A `FAILED` for exit 126 or 127 in the memory step means that the image has no shell or no `tail`; use one that does.
+   Expect `ok` on every line: no privileged mode, mounts, devices or published ports other than the one for the edge; memory and CPU limited; the internet is reached; instance metadata, the Hub's loopback and private address and the other app are refused; using up the memory is stopped by the limit while the other app goes on. A `FAILED` for exit 126 or 127 in the memory step means that the image has no shell or no `tail`; use one that does.
 
 3. `sudo docker kill` a container of the app. The page shows **Starting** and then **Live** again, with one restart.
 4. End the machine in the EC2 console. Both apps come back on another one, and no build runs.

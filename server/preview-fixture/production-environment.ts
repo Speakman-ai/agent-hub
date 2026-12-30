@@ -2,10 +2,21 @@
  * A production app in every state, on projects that exist for other cases. The rows
  * are written directly: a preview is a second Hub, which has no production hosts and
  * runs no supervisor, so they stay as they are. Stop works on them; Start answers
- * that the hosts belong to the live Hub.
+ * that the hosts belong to the live Hub. Their web addresses are the same: domains can
+ * be added and removed, and nothing looks at DNS.
  */
 import { getActiveOrgId } from '../orgs.js';
 import { planProductionApp } from '../preview/production-app-plan.js';
+import {
+  insertDomain,
+  listDomains,
+  patchDomain,
+  patchName,
+  setEdgeState,
+  unclaimNames,
+  type ProductionDomain,
+} from '../preview/production-domains-store.js';
+import type { PublicEdge } from '../preview/production-edge-settings.js';
 import {
   getCurrentInstanceId,
   insertInstance,
@@ -49,6 +60,56 @@ export const PRODUCTION_SEEDS: Record<string, (now: number) => ProductionInstanc
     endedAt: now,
   }),
 };
+
+type SeedDomain = Pick<ProductionDomain, 'hostname' | 'state' | 'detail'>;
+
+/** A custom domain in every state. Nothing looks them up: a preview has no edge. */
+export const DOMAIN_SEEDS: Record<string, SeedDomain> = {
+  'self-running-paused': { hostname: 'example.com', state: 'live', detail: null },
+  'self-running-active': {
+    ...{ hostname: 'shop.example.org', state: 'checking' },
+    detail:
+      'shop.example.org points at 198.51.100.4. Expected a CNAME record to self-running-active.example-apps.com, or an A record with 203.0.113.10.',
+  },
+  'self-running-supervised': {
+    ...{ hostname: 'shop.example.net', state: 'issuing' },
+    detail: 'DNS is right. The certificate usually takes a minute.',
+  },
+  'self-running-off': {
+    ...{ hostname: 'old.example.org', state: 'moved_away' },
+    detail:
+      'It is not served any more. There is no record for old.example.org yet. Expected a CNAME record to self-running-off.example-apps.com, or an A record with 203.0.113.10.',
+  },
+};
+/** Its agent asked for a domain, which waits for the Owner (`self-running.ts`). */
+export const ASKS_FOR_DOMAIN = { projectId: 'self-running-settings', hostname: 'example.net' };
+
+export function seedProductionDomain(projectId: string, now = Date.now()): void {
+  const edge: PublicEdge = {
+    appsBase: 'example-apps.com',
+    ipv4: '203.0.113.10',
+    ipv6: '2001:db8::a',
+  };
+  setEdgeState('public', JSON.stringify(edge));
+  const seed = DOMAIN_SEEDS[projectId];
+  const key = { orgId: getActiveOrgId(), projectId };
+  if (!seed || listDomains(key).length) return;
+  const { hostname, state, detail } = seed;
+  const ok = state === 'live' || state === 'issuing';
+  const bare = hostname === 'example.com';
+  const id = insertDomain(
+    key,
+    [
+      { hostname, redirects: false },
+      ...(bare ? [{ hostname: `www.${hostname}`, redirects: true }] : []),
+    ],
+    now,
+  );
+  patchName(id, hostname, { ok, detail: ok ? null : detail });
+  if (bare) patchName(id, `www.${hostname}`, { ok: true, detail: null });
+  patchDomain(id, { state, detail, checkedAt: now, liveSince: state === 'live' ? now : null });
+  if (state === 'moved_away') unclaimNames(id);
+}
 
 export function seedProductionEnvironment(projectId: string, now = Date.now()): void {
   const seed = PRODUCTION_SEEDS[projectId];

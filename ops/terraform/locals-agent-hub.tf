@@ -198,6 +198,8 @@ locals {
     local.production_pool_hub_env,
     # Databases of production apps; empty unless enable_production_database.
     local.production_database_hub_env,
+    # Their public entrance; empty unless enable_production_edge.
+    local.production_edge_hub_env,
     # Self log-shipping (server/log-shipper.ts). Empty unless agent_hub_ahlog_token is set.
     local.agent_hub_ahlog_env_docker,
   ))
@@ -296,6 +298,17 @@ locals {
     "AGENT_HUB_PRODUCTION_DATABASE_APP_STORAGE_GIB",
     "AGENT_HUB_PRODUCTION_DATABASE_RETENTION_DAYS",
     "AGENT_HUB_PRODUCTION_DATABASE_FINAL_BACKUP_DAYS",
+    "AGENT_HUB_PRODUCTION_EDGE_APPS_BASE",
+    "AGENT_HUB_PRODUCTION_EDGE_IPV4",
+    "AGENT_HUB_PRODUCTION_EDGE_IPV6",
+    "AGENT_HUB_PRODUCTION_EDGE_ACME_EMAIL",
+    "AGENT_HUB_PRODUCTION_EDGE_ACME_DIRECTORY",
+    "AGENT_HUB_PRODUCTION_EDGE_ZONE_ID",
+    "AGENT_HUB_PRODUCTION_EDGE_REGION",
+    "AGENT_HUB_PRODUCTION_EDGE_APP_RPS",
+    "AGENT_HUB_PRODUCTION_EDGE_VISITOR_RPS",
+    "AGENT_HUB_PRODUCTION_EDGE_MAX_BODY_MB",
+    "AGENT_HUB_PRODUCTION_EDGE_LOG_GROUP",
     "AHLOG_ENDPOINT",
     "AHLOG_SERVICE",
     "AHLOG_ENVIRONMENT",

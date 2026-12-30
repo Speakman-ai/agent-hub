@@ -1,11 +1,13 @@
 /**
  * Docker arguments for production apps, which run code agents wrote and serve
  * strangers. There is no way to ask for privileged mode, a mount of the host, the
- * Docker socket or the host's network: the options do not exist here.
+ * Docker socket or the host's network: the options do not exist here. The one port an
+ * app gets is on the host's private address, where only the edge may connect.
  *
  * What a container can reach is decided on the host, by
  * `ops/terraform/modules/production-pool/firewall.nft.tftpl`.
  */
+import { isAppPort, isPrivateHostAddress } from './production-app-ports.js';
 import { buildRunnerResourceArgs } from '../finalize/runner-resource-profile.js';
 import {
   PRODUCTION_APP_SIZES,
@@ -124,6 +126,8 @@ export interface AppContainerOptions {
   user?: string;
   workdir?: string;
   health?: AppHealthcheck;
+  /** For the container that answers visitors: where the edge reaches it. */
+  publish?: { address: string; port: number; containerPort: number };
 }
 
 export interface AppHealthcheck {
@@ -153,6 +157,7 @@ export function buildAppContainerArgv(opts: AppContainerOptions): string[] {
     '--network',
     network,
     ...productionAppLimitArgs(limits),
+    ...publishArgs(opts.publish),
     ...opts.imageVolumes.flatMap((path) => ['--tmpfs', tmpfsPath(path)]),
     ...(opts.envFile ? ['--env-file', opts.envFile] : []),
     ...(opts.passEnv ?? []).flatMap((name) => ['--env', envName(name)]),
@@ -167,6 +172,16 @@ export function buildAppContainerArgv(opts: AppContainerOptions): string[] {
     opts.image,
     ...(opts.command ?? []),
   ];
+}
+
+function publishArgs(publish: AppContainerOptions['publish']): string[] {
+  if (!publish) return [];
+  const { address, port, containerPort } = publish;
+  // Without an address Docker would listen on all of them.
+  if (!isPrivateHostAddress(address) || !isAppPort(port)) {
+    throw new Error(`Not a usable address for an app: ${address}:${port}`);
+  }
+  return ['--publish', `${address}:${port}:${containerPort}/tcp`];
 }
 
 function flagValue(what: string, value: string, shape: RegExp): string {

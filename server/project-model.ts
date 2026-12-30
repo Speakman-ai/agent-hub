@@ -329,6 +329,13 @@ function writeProjectsFile(filePath: string, list: Project[]): void {
   renameSync(temporary, filePath);
 }
 
+/** All projects of the organization in `dataDir`, also while another one is active. */
+function listProjectsIn(dataDir: string): Project[] {
+  const filePath = path.join(dataDir, 'projects.json');
+  if (filePath === PROJECTS_PATH) return projects;
+  return existsSync(filePath) ? readProjectsFile(filePath) : [];
+}
+
 /** A project of the organization in `dataDir`, also while another one is active. */
 function findProjectIn(dataDir: string, projectId: string): Project | null {
   const filePath = path.join(dataDir, 'projects.json');
@@ -792,6 +799,7 @@ export {
   // Core lookups
   findProject,
   findProjectIn,
+  listProjectsIn,
   changeProjectIn,
   findAgent,
   allAgents,

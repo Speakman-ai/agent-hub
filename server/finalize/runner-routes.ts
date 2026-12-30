@@ -45,6 +45,7 @@ import {
   clearHubTaskProtection,
   loadHubTaskProtectionConfig,
 } from './hub-task-protection.js';
+import { isAppPort, isPrivateHostAddress } from '../preview/production-app-ports.js';
 import { parseProductionResources } from '../preview/production-app-size.js';
 import type { JobResourceSummary } from './job-resource-sampler.js';
 import {
@@ -170,6 +171,7 @@ function parseProductionReport(
     partial: partial.filter(isText),
     apps: apps.flatMap((a: Record<string, unknown>): ProductionAppReport[] => {
       if (!isText(a?.instanceId) || !isText(a.status)) return [];
+      const edge = a.edge as { host?: unknown; port?: unknown } | null | undefined;
       const to = a.address as { host?: unknown; port?: unknown } | null | undefined;
       const address =
         to && isText(to.host) && /^[0-9.]{7,15}$/.test(to.host) && Number.isInteger(to.port)
@@ -181,6 +183,10 @@ function parseProductionReport(
           status: a.status as ProductionAppReport['status'],
           detail: isText(a.detail) ? a.detail : null,
           address,
+          edge:
+            isPrivateHostAddress(edge?.host) && isAppPort(edge?.port)
+              ? { host: edge!.host as string, port: edge!.port as number }
+              : null,
           restarts: Number.isInteger(a.restarts) ? (a.restarts as number) : 0,
           ...(isText(a.logs) ? { logs: a.logs } : {}),
         },

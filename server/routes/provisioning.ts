@@ -34,6 +34,7 @@ import {
 } from '../provisioning/hosted-git-bootstrap.js';
 import { kickoffInitialBuild } from '../provisioning/initial-build.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
+import { reserveAddress } from '../preview/production-domains.js';
 import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
 import { autonomyPersonRefusal, spendCapRefusal } from './project-autonomy.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
@@ -510,6 +511,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       });
     }
 
+    reserveAddress(project);
     trackQaSetupOffer(projectId, 'waiting_for_app');
     broadcast({ type: 'projects_updated', reason: 'provisioning-started' });
 

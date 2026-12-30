@@ -1077,14 +1077,14 @@ features:
   - id: project-setup-status
     name: Setup status of a self-running project
     aliases: [setup list, setup status, what is set up, what is missing, what is left]
-    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, database, custom domain, logs and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state comes from the default branch, the project settings and the database, never from a setup that once ran, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute in an open list. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server and QA also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain says that it is not available yet. None of the three has a button.
+    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, database, custom domain, logs and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state comes from the default branch, the project settings and the database, never from a setup that once ran, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute in an open list. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server and QA also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain is Not needed until someone asks for one, then follows its DNS record and certificate (Web address tab). None of the three has a button.
     route: /#/project-settings%3Aself-running-setup-fresh%3Asetup
     steps:
       - Select a project created with the option in the top bar, then in the sidebar open Settings, Project Configuration and the Setup tab (mobile, open Project Configuration and scroll to Setup)
       - Press Set up on a missing row to open its guided setup session, or Set up without questions
       - GET /api/projects/<id>/setup-status returns the same rows
     proof:
-      - 'In the QA environment, "Self-running (nothing set up)" shows Finalize checks Missing (still the placeholder the project was created with) and every other row Missing; the three hosting rows have no button'
+      - 'In the QA environment, "Self-running (nothing set up)" shows Finalize checks Missing (still the placeholder the project was created with) custom domain Not needed and every other row Missing; the three hosting rows have no button'
       - '"Self-running (all set up)" shows Finalize checks, Dev server, QA readiness, Logs and Session replay Ready, with no button on them'
       - '"Self-running (setup stopped)" shows Finalize checks Missing with "The last setup run stopped: No command that tests the project could be found.", and Dev server and QA readiness Failing because the app did not start'
       - 'As the Owner or Admin, Set up on Finalize checks of "Self-running (nothing set up)" opens the session "[Finalize Setup] Self-running (nothing set up)"'
@@ -1210,6 +1210,51 @@ features:
       - server/finalize/runner-agent-production*.ts
       - server/finalize/production-job-wire.ts
       - server/preview-fixture/production-environment.ts
+
+  - id: production-domain
+    name: Web address and custom domain of the production app
+    aliases:
+      [
+        web address,
+        custom domain,
+        public address,
+        domain settings,
+        dns record,
+        production edge,
+        app url,
+        custom_domain_change,
+      ]
+    description: Only in projects created with the self-running option. Every production app is open to the public at <project>.<apps base>, served by the production edge, a machine of its own that visitors reach instead of the Hub. An Admin can add a domain the person owns. The page shows the DNS records to create (a CNAME for a subdomain; A and AAAA, or an ALIAS, for a bare domain), what the last lookup found, and the state of the certificate. A bare domain and its www name go together, one redirecting to the other. Once a domain is live the built-in address redirects to it; removing it brings the built-in address back. A domain whose DNS points elsewhere for 6 hours is given up. A change an agent asks for waits for a person in the inbox. Off on a Hub whose operator has not set up the edge.
+    route: /#/project-settings%3Aself-running-paused%3Adomain
+    steps:
+      - Select "Self-running (paused)" in the top bar, then in the sidebar open Settings, Project Configuration and the Web address tab (mobile, open Project Configuration and scroll to Web address)
+      - As an Admin type a domain and press Add domain or Change domain, then create the records it shows
+      - Press Check now to look at DNS at once, or Remove and confirm
+    proof:
+      - 'In the QA environment "Self-running (paused)" shows example.com as Live, with A, AAAA and the ALIAS alternative, www.example.com below it, and "Redirects to https://example.com" under the built-in address'
+      - 'self-running-active shows shop.example.org Waiting for DNS and says that it points at 198.51.100.4; self-running-supervised shows Getting a certificate; self-running-off shows No longer points here with Try again'
+      - 'self-running-settings has no domain and says that an agent asked to use example.net; allowing it in the inbox as the Owner adds it within a minute, denying it adds nothing'
+      - 'Adding shop.example.com there as the Owner works at once and shows a CNAME record to the built-in address; "co.uk" or "localhost" is refused with a reason, and so is anything under example-apps.com'
+      - 'Check now in the QA environment answers that only the Hub with the production edge checks domains, because a preview has none'
+      - 'The Production app card on the Deployments page links to the address'
+      - 'Signed in as the User the fields are disabled; Harbor Ledger has no Web address tab and GET /api/projects/harbor-ledger/production/domain returns 404'
+      - 'PUT /api/projects/self-running-active/production/domain with an X-Agent-Hub-Session-Id header (an agent) returns 202 and changes no domain'
+    paths:
+      - client/src/components/ProductionDomainSection.tsx
+      - mobile/src/components/settings/ProductionDomainSection.tsx
+      - shared/utils/productionDomain*.ts
+      - shared/hooks/useProductionDomain.ts
+      - server/routes/production-domain.ts
+      - server/routes/production-edge.ts
+      - server/preview/production-domains*.ts
+      - server/preview/production-dns-check.ts
+      - server/hub-credentials.ts
+      - server/preview/production-edge*.ts
+      - server/setup-status/custom-domain.ts
+      - server/preview-fixture/production-environment.ts
+      - ops/terraform/production-edge.tf
+      - ops/terraform/modules/production-edge/**
+      - ops/edge/**
 
   - id: project-self-running
     name: Self-running project, Autonomy settings, pause and resume

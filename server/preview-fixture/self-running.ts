@@ -38,8 +38,9 @@
  *     completed (`setup-status.ts`);
  *   - one with deploys whose app was checked: verified, rolled back and unhealthy
  *     (`deploy-health.ts`);
- *   - five of the ones above with a production app, one in each state
- *     (`production-environment.ts`);
+ *   - five of the ones above with a production app, one in each state, four of them
+ *     with a custom domain, and one whose agent asked for a domain, which waits for
+ *     the Owner (`production-environment.ts`);
  *   - four of the ones above with a production database: ready, full with a failed
  *     restore test, being created and failed (`production-database.ts`);
  *   - one with a request left waiting while the Hub had another organization
@@ -64,7 +65,11 @@ import {
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
-import { seedProductionEnvironment } from './production-environment.js';
+import {
+  ASKS_FOR_DOMAIN,
+  seedProductionDomain,
+  seedProductionEnvironment,
+} from './production-environment.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -722,6 +727,19 @@ export async function seedSelfRunningProjects(opts: {
     if (seed.deployHealth) await seedDeployHealth(id, broadcast);
     seedProductionEnvironment(id);
     seedProductionDatabase(id);
+    seedProductionDomain(id);
+    if (id === ASKS_FOR_DOMAIN.projectId && project.autonomy?.enabled) {
+      const domainUrl = `${base}/production/domain`;
+      const { request } = await send<{ request: unknown }>('GET', domainUrl);
+      if (!request) {
+        await send(
+          'PUT',
+          domainUrl,
+          { hostname: ASKS_FOR_DOMAIN.hostname },
+          { [AGENT_HUB_SESSION_ID_HEADER]: `${id}-domain` },
+        );
+      }
+    }
     if (asksToSend) {
       await seedRequestToSend({ send, broadcast, projectId: id, agentId, on: asksToSend });
     }

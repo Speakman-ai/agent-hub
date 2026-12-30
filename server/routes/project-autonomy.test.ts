@@ -15,6 +15,7 @@ import { createUser } from '../users-store.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { createApiKey } from '../api-keys-store.js';
+import { getAddressLabel } from '../preview/production-domains-store.js';
 import { getEpicManager } from '../epic-manager.js';
 import { findProject, getProjectsPath, reloadProjects } from '../project-model.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
@@ -41,7 +42,15 @@ const stored = async (id: string) =>
 
 const restart = () => reloadProjects(path.dirname(getProjectsPath()));
 
+const addressOf = (projectId: string) => getAddressLabel({ orgId: getActiveOrgId(), projectId });
+
 describe('a project created with the option', () => {
+  it('has the name of its public address at once, and no other project has one', async () => {
+    const id = await selfRunning();
+    expect(addressOf(id)).toEqual(expect.any(String));
+    expect(addressOf((await createProject()).id as string)).toBeNull();
+  });
+
   it('can be turned off, back on and re-levelled, and survives a restart', async () => {
     const id = await selfRunning();
     expect(await stored(id)).toMatchObject({ enabled: true, level: 'self_running', paused: false });
@@ -313,14 +322,16 @@ describe('New Project provisioning', () => {
         .expect(201);
       return findProject(res.body.projectId as string)!;
     };
-    expect(
-      (await provision({ level: 'self_running', modelSpend: { monthlyUsd: 100 } })).autonomy,
-    ).toMatchObject({
+    const chosen = await provision({ level: 'self_running', modelSpend: { monthlyUsd: 100 } });
+    expect(addressOf(chosen.id)).toEqual(expect.any(String));
+    expect(chosen.autonomy).toMatchObject({
       enabled: true,
       level: 'self_running',
       modelSpend: { dailyUsd: null, monthlyUsd: 100 },
     });
-    expect('autonomy' in (await provision(undefined))).toBe(false);
+    const plain = await provision(undefined);
+    expect('autonomy' in plain).toBe(false);
+    expect(addressOf(plain.id)).toBeNull();
     await request
       .post('/api/projects/provision')
       .send({ description: 'An app', autonomy: 'yes' })

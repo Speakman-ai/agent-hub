@@ -56,6 +56,7 @@ import {
   stopProductionInstance,
 } from './production-environment.js';
 import { createEnvironmentReaper } from './environment-reaper.js';
+import { APP_PORT_RANGE } from './production-app-ports.js';
 import { getInstance } from './production-environment-store.js';
 import {
   HOST_SILENCE_MS,
@@ -225,7 +226,10 @@ async function boot(id: string) {
   );
   const docker = new FakeProductionDocker(() => clock);
   docker.archives = archives;
-  const host = createProductionHost({ docker, probe: async () => answers, tmpDir: dir });
+  const host = createProductionHost({
+    ...{ docker, probe: async () => answers, tmpDir: dir },
+    address: `10.0.153.${10 + Number(id.slice(2))}`,
+  });
   machines.set(id, { docker, host, hub: httpTransport(hubUrl, token) });
 }
 
@@ -295,6 +299,75 @@ const state = () => {
 };
 const slot = (name = 'live') => getProductionSlot({ projectId: project.id, slot: name });
 const onlyMachine = () => machines.get(group.ids[0]!)!;
+
+describe('the address the edge gets', () => {
+  const edgeOf = (id: string) => {
+    const i = getInstance(id)!;
+    return i.edgeHost && `${i.edgeHost}:${i.edgePort}`;
+  };
+  const published = (c: { argv: string[] }) => flagValues(c.argv, '--publish');
+
+  it('is the port on the host, and another one after the app moved to a new machine', async () => {
+    const id = await goLive();
+    const first = edgeOf(id);
+    expect(first).toBe('10.0.153.11:20000');
+    expect(published(onlyMachine().docker.service('web'))).toEqual([`${first}:80/tcp`]);
+    group.ids = [];
+    await machinesCome();
+    await supervisor.tick();
+    // Nothing is behind the old one any more, so visitors get the status page.
+    expect(edgeOf(id)).toBeNull();
+    await hostsWork();
+    await hostsWork();
+    expect(edgeOf(id)).toBe('10.0.153.12:20001');
+  });
+
+  it('stays while the Hub does not hear from the host', async () => {
+    const id = await goLive();
+    const before = edgeOf(id);
+    advance(HOST_SILENCE_MS + MINUTE);
+    await supervisor.tick();
+    expect(getInstance(id)).toMatchObject({ state: 'unhealthy' });
+    expect(edgeOf(id)).toBe(before);
+  });
+
+  it('has to wait when every port is taken, and the app starts once one is free', async () => {
+    const id = started();
+    await runnerBuilds();
+    await machinesCome();
+    const db = getOrgsDb();
+    db.prepare(
+      `WITH RECURSIVE p(n) AS (SELECT ${APP_PORT_RANGE.from} UNION ALL SELECT n + 1 FROM p WHERE n < ${APP_PORT_RANGE.to})
+       INSERT INTO production_instances
+         (id, org_id, project_id, slot, size, image_id, state, edge_port, created_at, updated_at)
+       SELECT 'other-' || n, 'gone', 'other-' || n, 'live', 'small', 'x', 'live', n, 1, 1 FROM p`,
+    ).run();
+    // Of an organization the supervisor cannot open, so it leaves them alone.
+    const orgs = () => [...openOrgDatabases(), { orgId: 'gone', handle: null, error: 'closed' }];
+    newHub({ orgs });
+    await supervisor.tick();
+    expect(getInstance(id)).toMatchObject({
+      state: 'unhealthy',
+      reason: 'production_ports_used_up',
+      startJobId: null,
+      startAttempts: 0,
+    });
+    db.prepare("DELETE FROM production_instances WHERE id = 'other-20500'").run();
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(id)).toMatchObject({ state: 'live', edgePort: 20500 });
+  });
+
+  it('is not taken from a report that names a port the app was not given', async () => {
+    const id = await goLive();
+    const report = (await onlyMachine().host.check()).apps[0]!;
+    supervisor.recordReport(group.ids[0]!, {
+      apps: [{ ...report, edge: { host: '10.0.153.99', port: 20555 } }],
+      partial: [],
+    });
+    expect(edgeOf(id)).toBeNull();
+  });
+});
 
 describe('starting an app', () => {
   it('goes through the pool, the queue and the host to containers held to its size', async () => {

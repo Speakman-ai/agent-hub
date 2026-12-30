@@ -81,6 +81,15 @@ describe('ProductionAppCard', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('hosts are full');
   });
 
+  it('links to the public address when there is one', async () => {
+    mocked.getProductionApp.mockResolvedValue({ ...answer(env()), publicUrl: 'https://a.test' });
+    show();
+    expect((await screen.findByTestId('production-app-url')).getAttribute('href')).toBe(
+      'https://a.test',
+    );
+    expect(screen.queryByText(/no public address/)).toBeNull();
+  });
+
   it('gives someone who is not an Admin no buttons', async () => {
     mocked.getProductionApp.mockResolvedValue(answer(env()));
     show(false);

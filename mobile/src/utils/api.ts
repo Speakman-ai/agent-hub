@@ -11,6 +11,7 @@ import type { SignalListQuery } from '@shared/hooks/useSignalList';
 import type { SignalList, SignalOwnerList } from '@shared/utils/signals';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '../../../shared/utils/productionEnvironment';
+import type { ProductionDomainResponse } from '../../../shared/utils/productionDomain';
 import type {
   RunningEnvironmentKind,
   RunningEnvironmentsWire,
@@ -577,6 +578,25 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production`),
   getProductionAppLogs: (projectId: string): Promise<{ logs: string | null }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/logs`),
+  getProductionDomain: (projectId: string): Promise<ProductionDomainResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/domain`),
+  setProductionDomain: (projectId: string, hostname: string): Promise<ProductionDomainResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/domain`, {
+      method: 'PUT',
+      body: JSON.stringify({ hostname }),
+    }),
+  removeProductionDomain: (
+    projectId: string,
+    hostname: string,
+  ): Promise<ProductionDomainResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/production/domain/${encodeURIComponent(hostname)}`,
+      { method: 'DELETE' },
+    ),
+  checkProductionDomain: (projectId: string): Promise<ProductionDomainResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/domain/check`, {
+      method: 'POST',
+    }),
   startProductionApp: (
     projectId: string,
     version: 'latest' | 'last',

@@ -94,6 +94,7 @@ describe('the production app routes', () => {
     expect((await request(app()).get(URL).expect(200)).body).toEqual({
       environment: null,
       canRestart: false,
+      publicUrl: null,
     });
     const { body } = await request(app()).post(`${URL}/start`).send({ size: 'medium' }).expect(202);
     expect(body.environment).toMatchObject({ state: 'building', size: 'medium', stopping: false });

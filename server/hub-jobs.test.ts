@@ -177,6 +177,7 @@ const NOT_A_JOB: Record<string, string> = {
   initUnattendedSetups: 'wiring',
   initAlwaysAskAgent: 'wiring',
   initDeployPersonApproval: 'wiring',
+  initDomainChangeApproval: 'wiring',
   initBackgroundAgentSessionHook: 'wiring',
   initAgentChannels: 'wiring',
   initHubRelay: 'wiring',
@@ -395,6 +396,8 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
   ],
   'protects a live app, which a pause leaves running; putting a commit live asks in startProductionInstance':
     ['production-environments'],
+  'keeps live apps reachable, which a pause does not touch; a new domain asks a person in changeDomain':
+    ['production-edge'],
   'a person set it up in their own chat; epic workers it starts go through startWorkerForCard': [
     'session-pollers',
     'orchestrate-auto-start',

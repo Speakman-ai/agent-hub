@@ -12,7 +12,7 @@ export const PRODUCTION_INTRO =
   "The live app, on Agent Hub's own hosts. It keeps running while the project is paused.";
 export const PRODUCTION_EMPTY = 'Nothing is running in production yet.';
 export const PRODUCTION_NOT_PUBLIC =
-  'It has no public address yet. Agent Hub checks its health path from the host it runs on.';
+  'It has no public address, because this Hub has none set up for apps. Agent Hub checks its health path from the host it runs on.';
 
 export interface ProductionEnvironmentWire {
   instanceId: string;
@@ -38,6 +38,8 @@ export interface ProductionEnvironmentResponse {
   environment: ProductionEnvironmentWire | null;
   /** Whether Start can run the same version again without building it. */
   canRestart: boolean;
+  /** Where people reach the app. Null while this Hub gives apps no addresses. */
+  publicUrl?: string | null;
 }
 
 export type ProductionTone = 'ok' | 'busy' | 'error' | 'idle';

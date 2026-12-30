@@ -140,7 +140,21 @@ export default function ProductionAppCard({
               {note}
             </p>
           ))}
-          {env.state === 'live' && <p>{PRODUCTION_NOT_PUBLIC}</p>}
+          {data?.publicUrl ? (
+            <p>
+              <a
+                href={data.publicUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-sky-300 underline"
+                data-testid="production-app-url"
+              >
+                {data.publicUrl}
+              </a>
+            </p>
+          ) : (
+            env.state === 'live' && <p>{PRODUCTION_NOT_PUBLIC}</p>
+          )}
         </div>
       )}
       {canManage && can && (

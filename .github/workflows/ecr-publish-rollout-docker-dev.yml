@@ -327,6 +327,34 @@ jobs:
           cache-from: type=gha,scope=agent-hub-desktop
           cache-to: type=gha,mode=max,scope=agent-hub-desktop,ignore-error=true
 
+      # Optional like the desktop image: its repo exists only where the production
+      # edge is turned on (ops/terraform/production-edge.tf). The tag is the hash of
+      # ops/edge, so an unchanged edge is neither built again nor retagged.
+      - name: Check edge ECR repo
+        id: edge_repo
+        env:
+          REGISTRY: ${{ vars.ECR_REGISTRY || 'public.ecr.aws/h9t4v7h0' }}
+        run: |
+          tag="$(git rev-parse HEAD:ops/edge | cut -c1-12)"
+          echo "uri=${REGISTRY}/agent-hub-edge:${tag}" >> "$GITHUB_OUTPUT"
+          publish=false
+          if aws ecr-public describe-repositories --region "$AWS_REGION" \
+              --repository-names agent-hub-edge >/dev/null 2>&1 &&
+            ! aws ecr-public describe-images --region "$AWS_REGION" \
+              --repository-name agent-hub-edge --image-ids "imageTag=${tag}" >/dev/null 2>&1; then
+            publish=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+      - name: Build + push edge image
+        if: steps.edge_repo.outputs.publish == 'true'
+        uses: docker/build-push-action@v5
+        with:
+          context: ops/edge
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.edge_repo.outputs.uri }}
+
       # Runs after every primary push so a mirror problem never costs the
       # primary images. A failure here fails the job, which holds the rollout:
       # the point of dual publish is that both registries hold the same tags.

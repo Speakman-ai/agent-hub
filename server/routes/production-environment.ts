@@ -21,6 +21,7 @@ import {
   startProductionInstance,
   stopProductionInstance,
 } from '../preview/production-environment.js';
+import { publicUrlOf } from '../preview/production-domains.js';
 import { PRODUCTION_APP_SIZES, type ProductionAppSize } from '../preview/production-app-size.js';
 import { requireRole } from '../roles.js';
 import type { Project, RouteDeps } from '../types.js';
@@ -54,7 +55,7 @@ const Environment = z.object({
   state: z.enum(PRODUCTION_STATES),
   reason: z.string().nullable().openapi({
     description:
-      '`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`.',
+      '`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, `production_ports_used_up`, or why the host pool refused it, such as `production_pool_full`.',
   }),
   detail: z.string().nullable(),
   stopping: z.boolean().openapi({
@@ -76,6 +77,9 @@ const Environment = z.object({
 const Body = z.object({
   environment: Environment.nullable().openapi({ description: 'Null while nothing was started.' }),
   canRestart: z.boolean().openapi({ description: 'Whether `last` has a version to start.' }),
+  publicUrl: z.string().nullable().openapi({
+    description: 'Where people reach the app. Null while this Hub gives apps no addresses.',
+  }),
 });
 
 const notHere = err('No such project, or it was created without the self-running option.');
@@ -167,8 +171,10 @@ export default function createProductionEnvironmentRoutes(
     return null;
   }
 
-  const body = (project: Project): ProductionEnvironmentResponse =>
-    readProductionEnvironment(project.id);
+  const body = (project: Project): ProductionEnvironmentResponse => ({
+    ...readProductionEnvironment(project.id),
+    publicUrl: publicUrlOf(project.id),
+  });
 
   router.get(BASE, (req: Request, res: Response) => {
     const project = selfRunning(req, res);

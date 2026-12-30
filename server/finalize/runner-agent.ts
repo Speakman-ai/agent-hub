@@ -1382,7 +1382,12 @@ export async function runProductionHostAgent(args: {
   host?: ReturnType<typeof createProductionHost>;
 }): Promise<void> {
   const { transport, shutdown } = args;
-  const host = args.host ?? createProductionHost({ docker: realProductionDocker() });
+  const host =
+    args.host ??
+    createProductionHost({
+      docker: realProductionDocker(),
+      address: process.env.AGENT_HUB_PRODUCTION_HOST_ADDRESS?.trim() || null,
+    });
   let registering: Promise<void> | null = null;
   const reregister = () =>
     (registering ??= args.reregister().finally(() => {

@@ -253,6 +253,9 @@ export function isPreviewManifestAssetPath(pathname: string | undefined | null):
   return /\.webmanifest$/i.test(pathname);
 }
 
+/** Every preview cookie starts with this. */
+export const PREVIEW_COOKIE_PREFIX = 'ah_preview_';
+
 /**
  * Cookie name for a given session. Namespacing by session id ensures
  * two preview cookies (different sessions) can coexist on the same
@@ -265,7 +268,7 @@ export function isPreviewManifestAssetPath(pathname: string | undefined | null):
  */
 export function previewCookieName(sessionId: string): string {
   const safe = String(sessionId).replace(/[^A-Za-z0-9-]/g, '');
-  return `ah_preview_${safe}`;
+  return `${PREVIEW_COOKIE_PREFIX}${safe}`;
 }
 
 /**

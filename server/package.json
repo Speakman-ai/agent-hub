@@ -63,6 +63,7 @@
     "sanitize-html": "^2.18.2",
     "smol-toml": "^1.9.1",
     "swagger-ui-express": "^5.0.1",
+    "tldts": "^7.4.6",
     "tsx": "^4.21.0",
     "undici": "^7.30.5",
     "unpdf": "^1.8.1",

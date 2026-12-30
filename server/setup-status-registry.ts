@@ -5,9 +5,7 @@
  * run take whatever is registered.
  *
  * To add a row, call {@link registerSetupItem} at the top level of a module and
- * import that module in `project-setup-status.ts`. To replace a placeholder of
- * `setup-status/hosting.ts`, delete its registration there: an id that is taken
- * throws, so a forgotten one is noticed.
+ * import that module in `project-setup-status.ts`. An id that is taken throws.
  *
  * A check reads what the Hub already stores. It starts nothing and calls no
  * outside service. What the states mean is in `shared/utils/setupStatus.ts`;

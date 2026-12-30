@@ -4,7 +4,9 @@
  * What other modules use:
  *   - {@link startProductionInstance}: put a commit on a host, beside what runs
  *   - {@link listProductionInstances}: host, address and state of each
- *   - {@link makeProductionInstanceCurrent}: which one visitors are meant to get
+ *   - {@link makeProductionInstanceCurrent}: which one visitors are meant to get. A
+ *     caller that has to know when they do uses `moveProductionTraffic`
+ *     (`production-edge.ts`) instead
  *   - {@link stopProductionInstance}
  *
  * Nothing here replaces a running version with another one. A caller starts the new
@@ -38,6 +40,8 @@ import {
   type ProductionInstance,
 } from './production-environment-store.js';
 import { noteDatabaseInUse } from './production-database.js';
+import { forgetProjectDomains } from './production-domains.js';
+import { ensureAddressLabel } from './production-domains-store.js';
 import {
   releaseProductionSlot,
   reserveProductionSlot,
@@ -159,6 +163,7 @@ export function startProductionInstance(args: {
     );
   }
 
+  ensureAddressLabel({ orgId, projectId: project.id }, now);
   const id = randomUUID();
   insertInstance({
     id,
@@ -228,7 +233,7 @@ export interface ProductionInstanceInfo {
   commit: string | null;
   /** EC2 id of the machine it was started on. */
   hostInstanceId: string | null;
-  /** Reachable from that machine only: the pool's network lets nothing else in. */
+  /** Reachable from that machine only. The edge uses another address (`production-edge.ts`). */
   address: { host: string; port: number } | null;
 }
 
@@ -298,5 +303,6 @@ export function removeProductionEnvironment(
     if (i.orgId === orgId && i.projectId === projectId) stopProductionInstance(i.id, now);
   }
   purgeEnvironment(orgId, projectId);
+  forgetProjectDomains({ orgId, projectId });
   wake();
 }

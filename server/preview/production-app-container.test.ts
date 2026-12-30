@@ -124,3 +124,25 @@ it('the check on a host runs its containers under exactly these limits', () => {
     buildAppNetworkArgv({ name: 'n' }),
   );
 });
+
+describe('the port for the edge', () => {
+  const publish = { address: '10.0.153.7', port: 20001, containerPort: 3000 };
+
+  it('is bound to the private address, and is the only one', () => {
+    expect(values(run({ publish }), '--publish')).toEqual(['10.0.153.7:20001:3000/tcp']);
+    expect(run().join(' ')).not.toMatch(/--publish|-p /);
+  });
+
+  it.each([
+    { address: '0.0.0.0' },
+    { address: '' },
+    { address: '127.0.0.1' },
+    { address: '169.254.169.254' },
+    { address: '203.0.113.10' },
+    { port: 22 },
+    { port: 19999 },
+    { port: 30000 },
+  ])('is refused as %o', (over) => {
+    expect(() => run({ publish: { ...publish, ...over } })).toThrow(/Not a usable address/);
+  });
+});

@@ -43,6 +43,15 @@ function sign(payload: string, secret: string): string {
   return base64urlEncode(createHmac('sha256', secret).update(payload).digest());
 }
 
+/**
+ * The first part of every token this Hub signs. `kid` names the Hub, so that a token
+ * of its own can be told from one of an app without the secret: the production edge
+ * drops it (`preview/production-edge-config.ts`).
+ */
+export const HUB_JWT_HEADER = base64urlEncode(
+  JSON.stringify({ alg: 'HS256', typ: 'JWT', kid: 'agent-hub' }),
+);
+
 export interface SignOptions {
   /** Token lifetime in seconds. Default 7 days. */
   expiresInSec?: number;
@@ -55,16 +64,14 @@ export function signJwt(subject: string, secret: string, options: SignOptions = 
   if (!secret) throw new Error('signJwt: secret is required');
   const { expiresInSec = 7 * 24 * 60 * 60, claims = {} } = options;
   const now = Math.floor(Date.now() / 1000);
-  const header = { alg: 'HS256', typ: 'JWT' };
   const payload: JwtPayload = {
     ...claims,
     sub: subject,
     iat: now,
     exp: now + expiresInSec,
   };
-  const encodedHeader = base64urlEncode(JSON.stringify(header));
   const encodedPayload = base64urlEncode(JSON.stringify(payload));
-  const signingInput = `${encodedHeader}.${encodedPayload}`;
+  const signingInput = `${HUB_JWT_HEADER}.${encodedPayload}`;
   const signature = sign(signingInput, secret);
   return `${signingInput}.${signature}`;
 }

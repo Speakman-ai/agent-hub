@@ -42,6 +42,8 @@ export const PRODUCTION_ENVIRONMENT_SCHEMA = `
     host_instance_id  TEXT,
     address           TEXT,
     port              INTEGER,
+    edge_host         TEXT,
+    edge_port         INTEGER,
     reported_status   TEXT,
     reported_detail   TEXT,
     reported_at       INTEGER,

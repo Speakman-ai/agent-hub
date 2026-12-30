@@ -25,6 +25,8 @@ export interface ProductionStartSpec {
   plan: ProductionAppPlan;
   /** Presigned download of the archive. */
   archiveUrl: string;
+  /** Its port on the machine, for the edge. */
+  edgePort?: number;
 }
 
 export type ProductionJobResult =
@@ -60,6 +62,8 @@ export interface ProductionAppReport {
   detail: string | null;
   /** Where the app answers, on the host's own container network. */
   address: { host: string; port: number } | null;
+  /** Where the edge reaches it, on the host's address in the VPC. */
+  edge?: { host: string; port: number } | null;
   restarts: number;
   /** The end of the containers' output, sent when the app is not well. */
   logs?: string;

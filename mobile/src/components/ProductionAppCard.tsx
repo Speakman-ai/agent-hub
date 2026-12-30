@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Linking,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -155,7 +156,18 @@ export default function ProductionAppCard({
               {note}
             </Text>
           ))}
-          {env.state === 'live' ? <Text style={styles.meta}>{PRODUCTION_NOT_PUBLIC}</Text> : null}
+          {data?.publicUrl ? (
+            <Text
+              style={styles.link}
+              accessibilityRole="link"
+              testID="production-app-url"
+              onPress={() => void Linking.openURL(data.publicUrl!).catch(() => {})}
+            >
+              {data.publicUrl}
+            </Text>
+          ) : env.state === 'live' ? (
+            <Text style={styles.meta}>{PRODUCTION_NOT_PUBLIC}</Text>
+          ) : null}
         </>
       ) : null}
       {canManage && can ? (
@@ -196,6 +208,7 @@ const styles = StyleSheet.create({
   text: { fontSize: 13, color: colors.gray300 },
   meta: { fontSize: 12, color: colors.gray500 },
   warning: { fontSize: 12, color: colors.amber400 },
+  link: { fontSize: 13, color: colors.sky300, textDecorationLine: 'underline' },
   error: { fontSize: 13, color: colors.red400 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   button: {

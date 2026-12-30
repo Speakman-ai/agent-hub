@@ -190,6 +190,7 @@ describe('keeping an app running', () => {
       status: 'running',
       detail: null,
       address: { host: docker.service('web').ip, port: 3000 },
+      edge: null,
       restarts: 0,
     });
     expect(probed.at(-1)).toBe(`http://${docker.service('web').ip}:3000/healthz`);
@@ -389,6 +390,40 @@ describe('images on the host', () => {
     await checked;
     expect(removals()).toEqual([]);
     expect(docker.containers).toHaveLength(3);
+  });
+});
+
+describe('the port for the edge', () => {
+  const published = () =>
+    docker.containers.map((c) => [
+      c.labels['agent-hub.app.service'],
+      flagValues(c.argv, '--publish'),
+    ]);
+
+  it('is on the private address, for the service that answers visitors only', async () => {
+    host = createProductionHost({
+      ...{ docker, probe: async () => answers, now: () => clock, tmpDir: dir },
+      address: '10.0.153.7',
+    });
+    docker.finishes.set('migrate', 0);
+    await start({ ...spec(), edgePort: 20001 });
+    expect(Object.fromEntries(published())).toEqual({
+      ...{ db: [], migrate: [] },
+      web: ['10.0.153.7:20001:3000/tcp'],
+    });
+    const edge = { host: '10.0.153.7', port: 20001 };
+    expect(await app()).toMatchObject({ status: 'running', edge });
+    // Started again on the host, as also happens while the Hub is down.
+    docker.end(docker.service('web'));
+    expect(await app()).toMatchObject({ status: 'starting', edge });
+    expect(await app()).toMatchObject({ status: 'running', edge });
+  });
+
+  it('is not there without an address or a port', async () => {
+    docker.finishes.set('migrate', 0);
+    await start({ ...spec(), edgePort: 20001 });
+    expect(published().flatMap(([, ports]) => ports)).toEqual([]);
+    expect(await app()).toMatchObject({ edge: null });
   });
 });
 

@@ -19,7 +19,11 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import type { ReadableStream } from 'stream/web';
 import { sleepUnlessAborted } from './abortable-sleep.js';
-import { buildAppContainerArgv, buildAppNetworkArgv } from '../preview/production-app-container.js';
+import {
+  buildAppContainerArgv,
+  buildAppNetworkArgv,
+  type AppContainerOptions,
+} from '../preview/production-app-container.js';
 import {
   assertProductionPlan,
   serviceContainerOptions,
@@ -123,6 +127,8 @@ interface ContainerState {
   finishedAt: number;
   healthStatus: string | null;
   address: string | null;
+  /** Its port on the host, for the edge. */
+  published: { host: string; port: number } | null;
 }
 
 function parseHealthTarget(raw: string | undefined): HealthTarget | null {
@@ -132,6 +138,11 @@ function parseHealthTarget(raw: string | undefined): HealthTarget | null {
   } catch {
     return null;
   }
+}
+
+function parsePublished(bindings: unknown): ContainerState['published'] {
+  const [first] = Object.values((bindings ?? {}) as Record<string, any[]>).flatMap((b) => b ?? []);
+  return first ? { host: String(first.HostIp), port: Number(first.HostPort) } : null;
 }
 
 function parseContainers(stdout: string): ContainerState[] {
@@ -155,6 +166,7 @@ function parseContainers(stdout: string): ContainerState[] {
       finishedAt: Date.parse(c.State?.FinishedAt) || 0,
       healthStatus: c.State?.Health?.Status ?? null,
       address: networks.map((n) => n?.IPAddress).find(Boolean) ?? null,
+      published: parsePublished(c.HostConfig?.PortBindings),
     };
   });
 }
@@ -169,6 +181,8 @@ export interface ProductionHostDeps {
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   tmpDir?: string;
+  /** This machine's address in the VPC. Without it the edge reaches no app here. */
+  address?: string | null;
 }
 
 export interface ProductionHost {
@@ -383,7 +397,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     suffix: string;
     labels: Record<string, string>;
     env?: Record<string, string>;
-    options?: Partial<ReturnType<typeof serviceContainerOptions>>;
+    options?: Partial<AppContainerOptions>;
     what: string;
   }): Promise<void> {
     const { instanceId, plan } = args.spec;
@@ -481,6 +495,13 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
         };
         await runContainer({
           ...{ spec, service, dir, suffix: String(i), what: service.name },
+          ...(service.name === plan.service && deps.address && spec.edgePort
+            ? {
+                options: {
+                  publish: { address: deps.address, port: spec.edgePort, containerPort: plan.port },
+                },
+              }
+            : {}),
           labels: {
             [LABEL.service]: service.name,
             ...(service.oneShot ? { [LABEL.once]: '1' } : {}),
@@ -533,7 +554,8 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
       detail: string | null = null,
       logsFrom: readonly ContainerState[] = [],
     ): Promise<ProductionAppReport> => {
-      const report = { instanceId, status, detail, address, restarts: total() };
+      const edge = front?.published ?? null;
+      const report = { instanceId, status, detail, address, edge, restarts: total() };
       if (status !== 'crashed' && status !== 'unhealthy') {
         logsSentFor.delete(instanceId);
         return report;

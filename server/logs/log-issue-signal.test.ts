@@ -131,10 +131,11 @@ async function setup(logIssues: SignalSettings['sources']['logIssues'] = CARDS) 
 }
 
 const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+/** Without the note that the session has no worktree, which comes whenever that failed. */
 const comments = (cardId: string) =>
-  (getStmts().getKanbanCardComments.all(cardId) as Array<{ content: string }>).map(
-    (c) => c.content,
-  );
+  (getStmts().getKanbanCardComments.all(cardId) as Array<{ content: string }>)
+    .map((c) => c.content)
+    .filter((content) => !content.includes('Worktree creation failed'));
 
 describe('a new log issue', () => {
   it('files one card with its evidence, however many records follow', async () => {

@@ -19,6 +19,7 @@ fi
 
 imds="$(curl -sf -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)"
 instance_id="$(curl -sf -H "X-aws-ec2-metadata-token: $imds" http://169.254.169.254/latest/meta-data/instance-id)"
+address="$(curl -sf -H "X-aws-ec2-metadata-token: $imds" http://169.254.169.254/latest/meta-data/local-ipv4)"
 
 umask 077
 aws secretsmanager get-secret-value --region "$POOL_REGION" --secret-id "$POOL_TOKEN_SECRET" \
@@ -34,5 +35,6 @@ exec docker run --rm --name agent-hub-pool-agent \
   -e FINALIZE_RUNNER_HUB_URL="$POOL_HUB_URL" \
   -e FINALIZE_RUNNER_CLASS="production-$instance_id" \
   -e AGENT_HUB_PRODUCTION_HOST_CAPACITY="$POOL_CAPACITY" \
+  -e AGENT_HUB_PRODUCTION_HOST_ADDRESS="$address" \
   -e FINALIZE_RUNNER_FLEET_TOKEN_FILE=/run/pool-token \
   "$POOL_IMAGE" agent

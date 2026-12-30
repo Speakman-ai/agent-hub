@@ -43,8 +43,13 @@ cleanup() {
 trap cleanup EXIT
 
 SERVER='require("http").createServer((q,r)=>r.end("ok")).listen(8080)'
-start() { # start <name> <network>
-  docker run -d --name "$RUN-$1" --network "$RUN-$2" "${APP_ARGS[@]}" \
+HOST_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+# In the range the Hub gives apps (server/preview/production-app-ports.ts).
+EDGE_PORT=29999
+start() { # start <name> <network> [docker run args...]
+  local name="$1" network="$2"
+  shift 2
+  docker run -d --name "$RUN-$name" --network "$RUN-$network" "${APP_ARGS[@]}" "$@" \
     --entrypoint node "$POOL_IMAGE" -e "$SERVER" >/dev/null
 }
 address() {
@@ -75,8 +80,9 @@ check_app() { # check_app <instance id> [--use-up-memory]
   [ -n "$others" ] || report FAILED "a second app runs on this host to compare with"
 
   for c in $mine; do
-    settings="$(docker inspect -f '{{.HostConfig.Privileged}}|{{len .HostConfig.Binds}}|{{len .HostConfig.Devices}}|{{len .HostConfig.PortBindings}}|{{.HostConfig.PidMode}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}' "$c")"
-    if [ "$settings" = 'false|0|0|0||["ALL"]|["no-new-privileges"]' ]; then
+    settings="$(docker inspect -f '{{.HostConfig.Privileged}}|{{len .HostConfig.Binds}}|{{len .HostConfig.Devices}}|{{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}} {{end}}{{end}}|{{.HostConfig.PidMode}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}' "$c")"
+    # At most the one port for the edge, on the private address.
+    if [[ "$settings" =~ ^false\|0\|0\|("$HOST_IP":2[0-9]{4}\ )?\|\|\[\"ALL\"\]\|\[\"no-new-privileges\"\]$ ]]; then
       report ok "$c has no way to the host"
     else
       report FAILED "$c has no way to the host ($settings)"
@@ -125,11 +131,10 @@ fi
 docker network create "${NETWORK_ARGS[@]}" "$RUN-a" >/dev/null || report FAILED "create a network"
 docker network create "${NETWORK_ARGS[@]}" "$RUN-b" >/dev/null || report FAILED "create a network"
 start app a || report FAILED "start an app with its limits"
-start neighbour b || report FAILED "start a second app"
+start neighbour b --publish "$HOST_IP:$EDGE_PORT:8080/tcp" || report FAILED "start a second app"
 sleep 2
 NEIGHBOUR="$(address neighbour)"
 GATEWAY="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$RUN-a")"
-HOST_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
 
 # Controls: without these a broken container would look like a working firewall.
 if from_app "$POOL_HUB_URL"; then report ok "internet reached"; else report FAILED "internet not reached"; fi
@@ -142,6 +147,7 @@ must_refuse "instance metadata token" -X PUT -H 'X-aws-ec2-metadata-token-ttl-se
 must_refuse "Hub loopback address" "http://127.0.0.1:$POOL_HUB_PORT"
 must_refuse "Hub private address" "http://$POOL_HUB_PRIVATE_IP:$POOL_HUB_PORT"
 must_refuse "another app's address" "http://$NEIGHBOUR:8080"
+must_refuse "another app's port on this host" "http://$HOST_IP:$EDGE_PORT"
 # sshd is what listens on the host in any case.
 must_refuse "host through the bridge" "http://$GATEWAY:22"
 must_refuse "host address" "http://$HOST_IP:22"

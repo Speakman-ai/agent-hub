@@ -29,6 +29,12 @@ import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import { mintRumClient } from './rum-clients-store.js';
 import { getActiveOrgId } from './orgs.js';
 import {
+  deleteDomain,
+  insertDomain,
+  insertRequest,
+  patchDomain,
+} from './preview/production-domains-store.js';
+import {
   insertInstance,
   patchInstance,
   setCurrentInstanceId,
@@ -121,7 +127,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['qa_readiness', 'missing', 'qa-setup/wizard', true],
       ['production_environment', 'missing', undefined, undefined],
       ['database', 'missing', undefined, undefined],
-      ['custom_domain', 'missing', undefined, undefined],
+      ['custom_domain', 'not_needed', undefined, undefined],
       ['logs', 'missing', 'logs/setup-wizard', false],
       ['session_replay', 'missing', 'rum/setup-wizard', false],
     ]);
@@ -130,7 +136,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
     expect(body.items[4]!.reason).toBe(
       "No database yet. The Hub's database service is not available.",
     );
-    expect(body.items[5]!.reason).toMatch(/hosting is not available yet/);
+    expect(body.items[5]!.reason).toBe('No custom domain is set.');
     for (const item of body.items) expect(Date.parse(item.checkedAt)).toBeGreaterThan(0);
   });
 
@@ -138,10 +144,33 @@ describe('GET /api/projects/:projectId/setup-status', () => {
     const { items } = await status(await make('ready'));
     expect(states(items)).toEqual({
       ...{ finalize_checks: 'ready', dev_server: 'ready', qa_readiness: 'ready' },
-      ...{ production_environment: 'missing', database: 'missing', custom_domain: 'missing' },
+      ...{ production_environment: 'missing', database: 'missing', custom_domain: 'not_needed' },
       ...{ logs: 'ready', session_replay: 'ready' },
     });
     expect(items.every((i) => i.start === null)).toBe(true);
+  });
+
+  it.each([
+    ['checking', 'There is no record yet.', 'missing', /^example\.com: There is no record yet\.$/],
+    ['issuing', null, 'missing', /waiting for its first/],
+    ['live', null, 'ready', /^example\.com: live\.$/],
+    ['live', 'Its certificate has expired.', 'failing', /certificate has expired/],
+    ['gave_up', 'It never worked.', 'failing', /never worked/],
+    ['moved_away', 'It points elsewhere.', 'failing', /points elsewhere/],
+  ] as const)('says how a %s custom domain stands', async (state, detail, row, reason) => {
+    const project = await make('fresh');
+    const key = { orgId: getActiveOrgId(), projectId: project.id };
+    const id = insertDomain(key, [{ hostname: 'example.com', redirects: false }], 1);
+    patchDomain(id, { state, detail });
+    const { custom_domain } = await fresh(project);
+    expect(custom_domain).toMatchObject({ state: row, start: null });
+    expect(custom_domain!.reason).toMatch(reason);
+    deleteDomain(id);
+    insertRequest({ ...key, action: 'set', hostname: 'example.com', askedBy: 'Dev' }, 2);
+    expect((await fresh(project)).custom_domain).toMatchObject({
+      state: 'missing',
+      reason: 'Dev asked to use example.com. A person has to allow it.',
+    });
   });
 
   it.each([
