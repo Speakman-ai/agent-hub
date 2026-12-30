@@ -1,3 +1,4 @@
+import { GATEWAY_PERSON_FIELD } from './ws-person-sender.js';
 import { locateChatMarkdownCode } from './hub-chat-markdown.js';
 import {
   decodeRuleRefId,
@@ -68,6 +69,7 @@ export function clientChatFrameForHandleChat(
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(msg)) {
     if (key.startsWith('_') || key === 'extraEnv' || key === 'interruptQueuedMessageId') continue;
+    if (key === GATEWAY_PERSON_FIELD) continue;
     safe[key] = value;
   }
   if ('manualRules' in safe) {

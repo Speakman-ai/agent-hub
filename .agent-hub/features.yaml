@@ -894,7 +894,7 @@ features:
   - id: project-self-running
     name: Self-running project, pause and resume
     aliases: [autonomy, self running, pause automatic work, resume automatic work, supervised]
-    description: An option stored when a project is created, and only then. Such a project can be turned off and on, switched between supervised and self_running, and paused. While paused, running turns and deploys finish and nothing automatic starts (epic cards, scheduled background agents, deploys on push, merge, schedule or release gate, automatic fix sessions, docs on merge). API only so far; there is no page for it yet.
+    description: An option stored when a project is created, and only then. Such a project can be turned off and on, switched between supervised and self_running, and paused. While paused, running turns and deploys finish and nothing automatic starts (epic cards, scheduled background agents, deploys on push, merge, schedule or release gate, automatic fix sessions, docs on merge). Automatic work runs as the person who created the project. On a supervised project an epic offers its cards only after a person starts it; an agent starting it is not enough. API only so far; there is no page for it yet.
     route: /#/project-settings%3Aagent-hub
     steps:
       - 'Create a project with "autonomy": {"level": "self_running"} in the body of POST /api/projects or POST /api/projects/provision, signed in as a person'
@@ -904,11 +904,14 @@ features:
     proof:
       - GET /api/projects/<id> returns autonomy with paused, pausedReason and pausedAt set, and cleared after resume
       - A running epic on the paused project offers no cards, and offers its ready cards right after resume
+      - 'With level supervised, an epic started with an X-Agent-Hub-Session-Id header (an agent) offers no cards and the server log names plan_approval_required once; after a person starts the same epic its cards are offered'
       - 'On a project created without the option every one of these writes returns 409 autonomy_only_at_creation'
-      - 'In the QA environment, project "Self-running (paused)" stays paused and has a Dev agent and two epics with one To Do ticket each ("Weekly summary" and "Start a ticket by hand"); "Self-running (turned off)" has the option off with a pause kept'
+      - 'In the QA environment, project "Self-running (paused)" stays paused and has a Dev agent and two epics with one To Do ticket each ("Weekly summary" and "Start a ticket by hand"); "Self-running (turned off)" has the option off with a pause kept; "Self-running (supervised)", which the Admin can open too, has an epic an agent started ("Started by an agent") and one nobody started ("Waiting for approval"); in "Self-running (active)" the epic "Finished while paused" completed while its manager was busy, and its wake-up went out after a pause and resume'
     paths:
       - shared/utils/projectAutonomy.ts
       - server/project-autonomy.ts
+      - server/project-autonomy-owner.ts
+      - server/epic-plan-approval.ts
       - server/routes/project-autonomy.ts
       - server/preview-fixture/self-running.ts
 

@@ -28,7 +28,7 @@ import type {
 import { setSessionOwner, resolveWikiDocOwnerUserId } from './session-ownership.js';
 import { broadcastSessionCreated } from './session-checkpoint-rewind.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
-import { automaticWorkRefusal } from './project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
 import { isBackgroundTaskLive } from './background-task-liveness.js';
 
 /** Session name prefix stamped on every wiki-doc session (idempotency key). */
@@ -594,7 +594,10 @@ export function maybeDispatchWikiDocOnMerge(event: WikiDocMergeEvent): WikiDocOu
     if (project && automaticWorkRefusal(project, 'docs', 'merged card')) {
       return { skipped: true, reason: 'automatic_work_refused' };
     }
-    return dispatchWikiDocOnMerge(mergeHook, event);
+    return dispatchWikiDocOnMerge(mergeHook, {
+      ...event,
+      ownerUserId: project ? automaticWorkOwner(project) : null,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     console.warn(`[wiki-doc] merge dispatch failed for ${event.projectId}: ${message}`);

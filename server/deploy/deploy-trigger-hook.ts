@@ -25,7 +25,8 @@
  *      as a normal skip.
  *
  * Both git events enqueue a deployment with `trigger: 'push'` and
- * `triggeredBy: null` (system-driven, no initiating user); the originating git
+ * `triggeredBy: null` (system-driven, no initiating user), or the owner of a
+ * self-running project; the originating git
  * event (push|merge) is recorded in the deployment `meta` for audit.
  */
 import path from 'path';
@@ -47,7 +48,7 @@ import {
 } from './deployment-trigger-store.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { secondaryHubReason } from '../second-hub.js';
-import { automaticWorkRefusal } from '../project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -283,7 +284,7 @@ async function runTriggeredDeployments(
             worktreePath: checkout.worktreePath,
             config,
             trigger: 'push',
-            triggeredBy: null,
+            triggeredBy: automaticWorkOwner(project),
             meta: { triggeredByEvent: event, branch },
             deferRun: true,
             cleanupWorktreeOnTerminal: true,

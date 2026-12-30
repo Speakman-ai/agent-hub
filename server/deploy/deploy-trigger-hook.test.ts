@@ -405,4 +405,18 @@ describe('the automatic work gate', () => {
     const r = await withEverythingRefused(() => run(PROJECT));
     expect(r.triggerDeployment).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [
+      'the project owner on a self-running project',
+      autonomy({ ownerUserId: 'creator' }),
+      'creator',
+    ],
+    ['nobody without the option', undefined, null],
+    ['nobody with it off', autonomy({ enabled: false, ownerUserId: 'creator' }), null],
+  ])('deploys as %s', async (_name, option, expected) => {
+    const project: Project = { ...PROJECT, ...(option ? { autonomy: option } : {}) };
+    const { triggerDeployment } = await run(project);
+    expect(triggerDeployment.mock.calls[0]![0]).toMatchObject({ triggeredBy: expected });
+  });
 });

@@ -51,7 +51,7 @@ describe('edit_queue_item refusal', () => {
       await vi.waitFor(() => expect(got.some((e) => e.type === 'queue_item_edited')).toBe(true), {
         timeout: 2000,
       });
-      expect(handler).toHaveBeenCalledWith('s1', 'm1', 'notice');
+      expect(handler).toHaveBeenCalledWith('s1', 'm1', 'notice', true);
       expect(got.find((e) => e.type === 'error')).toMatchObject({
         sessionId: 's1',
         error: expect.stringContaining('system notice'),

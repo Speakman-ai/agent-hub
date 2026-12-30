@@ -66,6 +66,7 @@ import {
   type HubGatewayDeps,
   type HubGatewayStatus,
 } from './hub-gateway.js';
+import { GATEWAY_PERSON_FIELD, wsFrameFromPerson } from './ws-person-sender.js';
 import { eventSessionId } from './event-project-resolver.js';
 import {
   getRemoteHubCredential,
@@ -82,6 +83,7 @@ const SERVER_ONLY_FIELDS = [
   '_desktopTurnSource',
   '_desktopTurnPerson',
   '_desktopSentFrom',
+  '_sentByPerson',
 ];
 const SNAPSHOT_TYPE_RE = /snapshot$/i;
 /** Event telling the UI a linked project's reachability changed. */
@@ -823,6 +825,8 @@ export function createHubGatewayWs(
     }
     const clean: Record<string, unknown> = { ...msg };
     for (const f of SERVER_ONLY_FIELDS) delete clean[f];
+    delete clean[GATEWAY_PERSON_FIELD];
+    if (wsFrameFromPerson(client, msg)) clean[GATEWAY_PERSON_FIELD] = true;
     const frame = JSON.stringify(toRemoteIds(clean, hubScope(deps.getProjects, target)));
     const up = ensureUpstream(target);
     const sender: Sender = { client, sessionId, at: 0 };

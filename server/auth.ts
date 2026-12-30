@@ -776,6 +776,10 @@ export interface WsAuthResult {
   spawnSessionId?: string;
   /** The key is one the server minted for an agent (`isAgentKeyName`), with or without a session. */
   viaAgentKey?: boolean;
+  /** A sign-in token, which only people get. */
+  viaPersonLogin?: boolean;
+  /** A key a person made: the desktop app's Hub gateway, or a script. */
+  viaUserApiKey?: boolean;
   /** Bundled local mode retains its legacy bypass while also attributing a real user. */
   localBypass?: boolean;
   /** When `ok === false`, a short reason so callers can log / close-code. */
@@ -851,6 +855,7 @@ export function authenticateWsDetailed(request: IncomingMessage): WsAuthResult {
           userId: resolved.userId,
           orgId: resolved.orgId,
           role: resolved.role,
+          viaPersonLogin: true,
         };
       }
     }
@@ -887,7 +892,7 @@ export function authenticateWsDetailed(request: IncomingMessage): WsAuthResult {
             orgId,
             role: role ?? 'User',
             ...(spawnSessionId ? { spawnSessionId } : {}),
-            ...(isAgentKeyName(verified.name) ? { viaAgentKey: true } : {}),
+            ...(isAgentKeyName(verified.name) ? { viaAgentKey: true } : { viaUserApiKey: true }),
           };
         }
         return { ok: false, reason: 'unauthenticated' };

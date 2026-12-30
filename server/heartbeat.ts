@@ -31,7 +31,7 @@ import { ALL_SUPPORTED_ENGINES, type SupportedEngine } from './engine-availabili
 import type { EnrichedAgent, Project, BackgroundCustomAgentConfig } from './types.js';
 import { hubJobMayRun, runHubJob, scheduleHubJob } from './hub-jobs.js';
 import { isolateCheckoutHome } from './child-env.js';
-import { automaticWorkRefusal } from './project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
 
 const db = _db!;
 const stmts = _stmts!;
@@ -423,7 +423,7 @@ export async function dispatchBackgroundWikiAgent(projectId: string): Promise<vo
     if (automaticWorkRefusal(project, 'background_agent', 'wiki')) return;
     const outcome = maybeDispatchScheduledWikiBackfill({
       projectId,
-      ownerUserId: wiki.ownerUserId ?? null,
+      ownerUserId: automaticWorkOwner(project) ?? wiki.ownerUserId ?? null,
       model: wiki.model ?? null,
       limit: wiki.limit,
     });
@@ -564,16 +564,18 @@ export async function dispatchBackgroundCustomAgent(
   try {
     const project = getProjects().find((p) => p.id === projectId);
     if (!project) return { status: 'skipped', reason: 'no_project' };
-    const agent = (project.backgroundAgents?.custom ?? []).find((a) => a && a.id === agentId);
-    if (!agent) return { status: 'skipped', reason: 'no_agent' };
+    const configured = (project.backgroundAgents?.custom ?? []).find((a) => a && a.id === agentId);
+    if (!configured) return { status: 'skipped', reason: 'no_agent' };
+    // A test run is a person pressing Run.
+    const manual = opts.trigger === 'manual';
+    const runAs = manual ? null : automaticWorkOwner(project);
+    const agent = runAs ? { ...configured, ownerUserId: runAs } : configured;
     if (!agent.enabled && !opts.force) return { status: 'skipped', reason: 'disabled' };
     if (!agent.prompt || !agent.prompt.trim()) return { status: 'skipped', reason: 'no_prompt' };
     if (isBackgroundAgentRunning(projectId, agentId)) return { status: 'skipped', reason: 'busy' };
-    // A test run is a person pressing Run.
-    const refused =
-      opts.trigger === 'manual'
-        ? null
-        : automaticWorkRefusal(project, 'background_agent', agent.name || agentId);
+    const refused = manual
+      ? null
+      : automaticWorkRefusal(project, 'background_agent', agent.name || agentId);
     if (refused) return { status: 'skipped', reason: refused, automaticWorkRefused: true };
 
     run = startBackgroundAgentRun(projectId, agentId, opts.trigger ?? 'schedule');

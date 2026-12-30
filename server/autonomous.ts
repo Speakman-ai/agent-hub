@@ -96,7 +96,8 @@ import {
 } from './kanban-blocker-placement.js';
 import { scheduleHubJob } from './hub-jobs.js';
 import { mayChangeRecordedFolder } from './own-folders.js';
-import { automaticWorkRefusal } from './project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
+import { recordEpicPlanApproval } from './epic-plan-approval.js';
 
 /** Placement check for the skip comment; a lookup failure must not block dispatch. */
 function safePlacementHazard(
@@ -1184,7 +1185,7 @@ async function runAutonomousLoopInner(
   if (!project) return;
   // Before any bookkeeping: completing a phase starts the next one and wakes
   // the manager, so a refused epic picks all of that up on its first free tick.
-  if (automaticWorkRefusal(project, 'epic', epic.name)) return;
+  if (automaticWorkRefusal(project, 'epic', epic.name, { epicId: epic.id })) return;
   // Ready cards go to the epic's manager thread, which starts the workers.
   const epicManager = d.epicManager;
 
@@ -1566,8 +1567,10 @@ async function runAutonomousLoopInner(
   if (offerSlots === 0) return;
 
   // The manager's workers run as the person who kicked the epic (or phase)
-  // off; scheduled kickoffs fall back to the card-level owner chain.
+  // off; scheduled kickoffs fall back to the card-level owner chain. On a
+  // self-running project they run as its owner, whoever that was.
   const ownerUserId =
+    automaticWorkOwner(project) ??
     resolveAutonomousOwnerUserId(null, dispatchEpic) ??
     eligible.map((card) => resolveAutonomousOwnerUserId(card, dispatchEpic)).find(Boolean) ??
     null;
@@ -1852,11 +1855,13 @@ function startWorkerForCard(
     code,
     error,
   });
-  const { projectId, ownerUserId, project, epic } = args;
+  const { projectId, project, epic } = args;
   let card = args.card;
   const byPerson = args.startedByPerson === true;
+  // A manager's forward names the manager chat's owner, who may be someone else.
+  const ownerUserId = (byPerson ? null : automaticWorkOwner(project)) ?? args.ownerUserId;
   if (!byPerson) {
-    const held = automaticWorkRefusal(project, 'epic', epic.name);
+    const held = automaticWorkRefusal(project, 'epic', epic.name, { epicId: epic.id });
     if (held) {
       // Withdrawn rather than left to lapse, so the card is offered again on
       // the first tick after the hold and this does not count as unused.
@@ -2714,13 +2719,15 @@ export async function runAutonomousLoopForPhase(projectId: string, phaseId: stri
 export function ensureOrchestratedEpicManager(
   projectId: string,
   epicId: string,
-  ownerUserId: string,
+  startedByUserId: string,
   opts: { managerSessionId?: string | null } = {},
 ): string | null {
   const d = getDeps();
-  if (!d.epicManager || !ownerUserId) return null;
+  if (!d.epicManager || !startedByUserId) return null;
   const project = d.findProject(projectId);
   if (!project) return null;
+  // On a self-running project the manager is its owner's, whoever started it.
+  const ownerUserId = automaticWorkOwner(project) ?? startedByUserId;
   const epic = d.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
   if (!epic) return null;
   // The epic must sit on this project's board: the session is created on this
@@ -2857,7 +2864,11 @@ export async function startAutonomousPhase(
   projectId: string,
   phaseId: string,
   operatorUserId?: string | null,
-  opts: { managerSessionId?: string | null } = {},
+  opts: {
+    managerSessionId?: string | null;
+    /** A person pressed start, not an agent acting as `operatorUserId`. */
+    startedByPerson?: boolean;
+  } = {},
 ): Promise<void> {
   const d = getDeps();
   const project = d.findProject(projectId);
@@ -2897,7 +2908,10 @@ export async function startAutonomousPhase(
   }
   d.stmts.setPhaseAutonomousEnabledBy.run(operatorUserId, phaseId);
   ensureOrchestratedEpicManager(projectId, epic.id, operatorUserId, opts);
-  handOverEpicManager(epic.id, operatorUserId);
+  // On a self-running project the manager's next wake moves it to the owner.
+  if (!automaticWorkOwner(project)) handOverEpicManager(epic.id, operatorUserId);
+  // Before the run is scheduled: its first tick asks for the approval.
+  if (opts.startedByPerson) recordEpicPlanApproval(project, epic.id, operatorUserId);
 
   d.stmts.setPhaseAutonomousRunning.run(1, phaseId);
   const updated = d.stmts.getKanbanPhase.get(phaseId) as KanbanPhaseRow;

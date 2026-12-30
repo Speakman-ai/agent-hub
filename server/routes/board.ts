@@ -92,7 +92,13 @@ import {
   resolveOwnerUserId,
   userOwnsSession,
 } from '../session-ownership.js';
+import { automaticWorkOwner } from '../project-autonomy.js';
 import { setEpicSessionPlanning } from '../epic-session-planning.js';
+import {
+  clearEpicPlanApproval,
+  isPersonStart,
+  recordEpicPlanApproval,
+} from '../epic-plan-approval.js';
 import { enrichSessionForClient } from '../session-checkpoint-rewind.js';
 import {
   broadcastSessionAcceptanceCases,
@@ -2251,7 +2257,14 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
             req.params.epicId as string,
             enablerId,
           );
-          handOverEpicManager(req.params.epicId as string, enablerId);
+          const project = findProject(req.params.projectId as string);
+          // On a self-running project the manager's next wake moves it to the owner.
+          if (!project || !automaticWorkOwner(project)) {
+            handOverEpicManager(req.params.epicId as string, enablerId);
+          }
+          if (project && isPersonStart(req)) {
+            recordEpicPlanApproval(project, epic.id, enablerId);
+          }
         }
       }
 
@@ -2443,6 +2456,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         },
         epic.id,
       );
+      clearEpicPlanApproval(findProject(req.params.projectId as string), epic.id);
       const updated = (stmts.getKanbanEpics.all(board.id) as KanbanEpicRow[]).find(
         (e) => e.id === epic.id,
       );
@@ -2479,6 +2493,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
           sessionId: parsed.sessionId,
           planning: parsed.planning,
           ownerUserId,
+          startedByPerson: isPersonStart(req),
         },
       );
       if (!result.ok) {
@@ -2527,6 +2542,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
         sessionId,
         planning: false,
         ownerUserId,
+        startedByPerson: isPersonStart(req),
       },
     );
     if (!result.ok) {
@@ -2664,6 +2680,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
           req.params.projectId as string,
           req.params.phaseId as string,
           enablerId,
+          { startedByPerson: isPersonStart(req) },
         );
         const phase = stmts.getKanbanPhase.get(req.params.phaseId) as KanbanPhaseRow;
         broadcast({ type: 'kanban_update', projectId: req.params.projectId });

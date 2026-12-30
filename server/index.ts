@@ -35,6 +35,7 @@ import createSessionHandoffRoutes from './routes/session-handoffs.js';
 import createPrEnvironmentShareRoutes from './routes/pr-environment-share.js';
 import createPrEnvironmentSettingsRoutes from './routes/pr-environment-settings.js';
 import createProjectAutonomyRoutes from './routes/project-autonomy.js';
+import './project-autonomy-owner.js';
 import { refreshGitHostNotifyConfigs } from './git-host/lifecycle.js';
 import { hostedBarePathForProject } from './git-host/repo-store.js';
 import { notifyMirrorPush } from './git-host/mirror.js';
@@ -4639,12 +4640,14 @@ function handleEditQueueItem(
   sessionId: string,
   messageId: string,
   content: string,
+  editedByPerson: boolean,
 ): QueueEditRefusal | null {
   return editQueuedMessage(
     { stmts: stmts!, broadcast: broadcast as (msg: Record<string, unknown>) => void },
     sessionId,
     messageId,
     content,
+    editedByPerson,
   );
 }
 

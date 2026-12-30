@@ -48,6 +48,11 @@ nobody="no-such-agent"
 epic_card="78b5cdf0-10ef-5749-879e-0a9315a9b27a"
 other_card="85d96238-9411-5600-9450-3f29762d2735"
 
+# The test data needs this epic's manager busy long enough to pause the project.
+case "$prompt" in
+  *"Finished while paused"*) sleep 5 ;;
+esac
+
 text="This is the preview stand-in agent. It streams a canned reply so chat works without an AI account. Real replies need a real CLI and account."
 if [ -n "$refused" ]; then
   case "$refused" in

@@ -53,6 +53,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type Database from 'better-sqlite3';
 import { isLocalBundledServer } from './local-mode.js';
 import { isAgentCaller } from './routes/approvals.js';
+import { GATEWAY_CALLER_HEADER } from './epic-plan-approval.js';
 import {
   RemoteHubBridgeError,
   remoteHubCredentialSuperseded,
@@ -2513,6 +2514,8 @@ export function createHubGatewayMiddleware(
     // for the Orchestrate parent and an epic manager's card.
     const namedSession = forwardParent ?? acceptanceCaseWriter(deps, req, pathname, target);
     if (namedSession) headers.set('x-agent-hub-session-id', namedSession);
+    // The key sent along is the person's either way, so say who asks.
+    headers.set(GATEWAY_CALLER_HEADER, agentCaller ? 'agent' : 'person');
     const method = req.method.toUpperCase();
     const opaque = isFileRoute(method, route.path);
     const init: RequestInit & { duplex?: 'half' } = { method, headers };

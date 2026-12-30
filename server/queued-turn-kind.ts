@@ -57,6 +57,7 @@ export interface DrainedQueueRow {
   desktop_turn_source?: string | null;
   desktop_sent_from?: string | null;
   turn_kind?: string | null;
+  sent_by_person?: number | null;
 }
 
 /** The chat message the queue drain sends for a row. */
@@ -72,6 +73,7 @@ export function drainedQueueChatMessage(row: DrainedQueueRow): Record<string, un
     _existingMsgId: row.id,
     ...queuedDesktopTurnSource(row.desktop_turn_source),
     ...queuedTurnKindFlags(row.turn_kind),
+    ...(row.sent_by_person === 1 ? { _sentByPerson: true } : {}),
     ...(sentFrom ? { _desktopSentFrom: sentFrom } : {}),
   };
 }

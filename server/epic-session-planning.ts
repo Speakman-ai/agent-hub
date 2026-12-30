@@ -15,8 +15,10 @@ import {
 } from './desktop-runner/session-runner.js';
 import { desktopRunManagerRefusal } from './desktop-runner/turn-access.js';
 import { getSessionOwner } from './session-ownership.js';
+import { automaticWorkOwner } from './project-autonomy.js';
 import { getDb } from './db.js';
 import { getEpicManager } from './epic-manager.js';
+import { clearEpicPlanApproval } from './epic-plan-approval.js';
 import { pauseEpicDispatch } from './epic-session-close.js';
 import { enrichSessionForClient, type SessionWireRow } from './session-checkpoint-rewind.js';
 import { holdSpendOutsideEpic } from './spend-ledger.js';
@@ -42,6 +44,8 @@ export interface EpicSessionPlanningInput {
   sessionId: string;
   planning: boolean;
   ownerUserId: string;
+  /** A person asked for this, not an agent acting as `ownerUserId`. */
+  startedByPerson?: boolean;
 }
 
 export type EpicSessionPlanningResult =
@@ -108,6 +112,14 @@ export async function setEpicSessionPlanning(
     if (!sessionOwner || sessionOwner !== ownerUserId) {
       return fail(400, DESKTOP_RUN_EPIC_START_OWNER_REFUSAL, 'desktop_run_session');
     }
+    // The manager would become the project owner's, who cannot use this machine.
+    if ((automaticWorkOwner(project) ?? sessionOwner) !== sessionOwner) {
+      return fail(
+        400,
+        'Automatic work on this project runs as the person who set it up, so the epic cannot run from a session on your machine. Start it from a cloud session.',
+        'desktop_run_session',
+      );
+    }
     const outdated = desktopRunManagerRefusal(
       desktopRunnerSupportsTurnAccess(sessionOwner, desktopTarget),
     );
@@ -140,6 +152,7 @@ export async function setEpicSessionPlanning(
       },
       epic.id,
     );
+    clearEpicPlanApproval(project, epic.id);
     stmts.updateSessionMode.run('scoping', session.id);
     stmts.setSessionEpicPlanning.run(1, session.id);
     const updated = stmts.getSession.get(session.id) as SessionRow;
@@ -192,6 +205,7 @@ export async function setEpicSessionPlanning(
   try {
     await startAutonomousPhase(projectId, phase.id, ownerUserId, {
       managerSessionId: session.id,
+      startedByPerson: input.startedByPerson,
     });
   } catch (err: unknown) {
     restore();
@@ -228,6 +242,8 @@ export async function startEpicFromAnswer(
     projectId: string;
     content: string | null | undefined;
     ownerUserId: string | null;
+    /** The message is a person's, not a turn the Hub sent. */
+    startedByPerson?: boolean;
   },
 ): Promise<{ started: true } | { started: false; error: string } | null> {
   const { session, projectId, content, ownerUserId } = input;
@@ -245,6 +261,7 @@ export async function startEpicFromAnswer(
     sessionId: session.id,
     planning: false,
     ownerUserId,
+    startedByPerson: input.startedByPerson,
   });
   if (!result.ok) return { started: false, error: result.error };
   return { started: true };

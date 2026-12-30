@@ -8,6 +8,7 @@ import { createUser } from '../users-store.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { createApiKey } from '../api-keys-store.js';
+import { getEpicManager } from '../epic-manager.js';
 import { findProject, getProjectsPath, reloadProjects } from '../project-model.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
 import {
@@ -58,6 +59,16 @@ describe('a project created with the option', () => {
     await request.post(`/api/projects/${id}/autonomy/resume`).expect(200);
     expect(automaticWorkRefusal(findProject(id)!, 'epic')).toBeNull();
     expect(await stored(id)).toMatchObject({ paused: false, pausedReason: null, pausedAt: null });
+  });
+
+  it('releases the wakes its epic managers were holding on resume', async () => {
+    const id = await selfRunning();
+    const release = vi.spyOn(getEpicManager()!, 'releaseHeldWakes');
+    await request.post(`/api/projects/${id}/autonomy/pause`).expect(200);
+    expect(release).not.toHaveBeenCalled();
+    await request.post(`/api/projects/${id}/autonomy/resume`).expect(200);
+    expect(release).toHaveBeenCalledWith(id);
+    release.mockRestore();
   });
 
   it('refuses to pause while turned off, since that would hold nothing', async () => {

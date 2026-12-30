@@ -5,6 +5,7 @@ type EditStmts = Pick<
   Stmts,
   | 'updateQueueMessage'
   | 'updateMessageContent'
+  | 'setQueuedSentByPerson'
   | 'getQueuedMessages'
   | 'getSessionSystemNoticesMinLength'
 >;
@@ -31,6 +32,7 @@ export function editQueuedMessage(
   sessionId: string,
   messageId: string,
   content: string,
+  editedByPerson = false,
 ): QueueEditRefusal | null {
   const queued = (
     deps.stmts.getQueuedMessages.all(sessionId) as Array<{ id?: unknown; content?: unknown }>
@@ -45,6 +47,8 @@ export function editQueuedMessage(
   }
   deps.stmts.updateQueueMessage.run(content, messageId);
   deps.stmts.updateMessageContent.run(content, messageId);
+  // The words are now the editor's, whoever queued the message.
+  deps.stmts.setQueuedSentByPerson.run(editedByPerson ? 1 : 0, messageId);
   deps.broadcast({
     type: 'queue_updated',
     sessionId,

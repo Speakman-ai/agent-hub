@@ -7,7 +7,7 @@
  * no CLI is ever spawned.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PAUSED, withEverythingRefused } from './test/autonomy.js';
+import { PAUSED, autonomy, withEverythingRefused } from './test/autonomy.js';
 import type { Project } from './types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -310,5 +310,48 @@ describe('the automatic work gate', () => {
     mocks.getProjects.mockReturnValue([proj({ backgroundAgents: wiki })]);
     await dispatchBackgroundWikiAgent('p1');
     expect(mocks.wikiBackfill).toHaveBeenCalledTimes(1);
+  });
+
+  describe('who the work runs as', () => {
+    const owned = {
+      custom: [
+        { id: 'a1', name: 'N', enabled: true, prompt: 'Do it', ownerUserId: 'agent-owner' },
+        {
+          id: 's1',
+          name: 'S',
+          enabled: true,
+          prompt: 'Do it',
+          ownerUserId: 'agent-owner',
+          runAsSession: true,
+        },
+      ],
+      wiki: { enabled: true, ownerUserId: 'agent-owner' },
+    } as Project['backgroundAgents'];
+    const on = autonomy({ ownerUserId: 'creator' });
+
+    it.each([
+      ['the project creator on a self-running project', on, 'creator'],
+      ['the configured owner without the option', undefined, 'agent-owner'],
+      ['the configured owner with it off', { ...on, enabled: false }, 'agent-owner'],
+    ])('is %s', async (_name, option, expected) => {
+      mocks.dispatchSession.mockReturnValue({ sessionId: 's', agentId: 'x', skippedSkills: [] });
+      mocks.getProjects.mockReturnValue([
+        proj({ backgroundAgents: owned, ...(option ? { autonomy: option } : {}) }),
+      ]);
+      await dispatchBackgroundCustomAgent('p1', 'a1');
+      expect(mocks.runWithFailover.mock.calls[0]![0]).toMatchObject({ userId: expected });
+      await dispatchBackgroundCustomAgent('p1', 's1');
+      expect(mocks.dispatchSession.mock.calls[0]![1]).toMatchObject({ ownerUserId: expected });
+      await dispatchBackgroundWikiAgent('p1');
+      expect(mocks.wikiBackfill).toHaveBeenCalledWith(
+        expect.objectContaining({ ownerUserId: expected }),
+      );
+    });
+
+    it('stays the configured owner for a test run a person presses', async () => {
+      mocks.getProjects.mockReturnValue([proj({ backgroundAgents: owned, autonomy: on })]);
+      await dispatchBackgroundCustomAgent('p1', 'a1', { force: true, trigger: 'manual' });
+      expect(mocks.runWithFailover.mock.calls[0]![0]).toMatchObject({ userId: 'agent-owner' });
+    });
   });
 });

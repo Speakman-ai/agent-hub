@@ -1782,6 +1782,13 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   } catch {
     /* column already exists */
   }
+  // A person sent the message, so an answer in it still counts as theirs when
+  // the queue drains (ws-person-sender.ts).
+  try {
+    db.exec('ALTER TABLE message_queue ADD COLUMN sent_by_person INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    /* column already exists */
+  }
 
   // session_replays.updated_at — added for the continuous-replay dashboard's
   // live/in-progress signal. ALTER ADD COLUMN can't take a non-constant default,
@@ -3525,6 +3532,15 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       stalled_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_epic_manager_offers_epic ON epic_manager_offers(epic_id);
+  `);
+  // Epics whose plan a person approved by starting them; written only on
+  // projects created with the self-running option (epic-plan-approval.ts).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS epic_plan_approvals (
+      epic_id TEXT PRIMARY KEY REFERENCES kanban_epics(id) ON DELETE CASCADE,
+      approved_by TEXT NOT NULL,
+      approved_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
   // The epic manager's outbox: events, ready cards, and the kickoff brief
   // waiting to wake the manager. A row is deleted only once its wake was
@@ -7216,6 +7232,7 @@ function initDb(dataDir: string): void {
       'UPDATE message_queue SET desktop_sent_from = ? WHERE id = ?',
     ),
     setQueuedTurnKind: db.prepare('UPDATE message_queue SET turn_kind = ? WHERE id = ?'),
+    setQueuedSentByPerson: db.prepare('UPDATE message_queue SET sent_by_person = ? WHERE id = ?'),
     // A cancelled or expired queued message never ran; its transcript row goes too.
     deleteQueuedUserMessage: db.prepare(
       "DELETE FROM messages WHERE id = ? AND session_id = ? AND role = 'user'",

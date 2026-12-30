@@ -1283,4 +1283,47 @@ describe('the automatic work gate', () => {
     await withEverythingRefused(() => runAutonomousLoop('proj-1'));
     expect(manager.offerReady).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [
+      'the autonomy owner on a self-running project',
+      autonomy({ ownerUserId: 'creator' }),
+      'creator',
+    ],
+    ['the epic owner without the option', undefined, 'test-operator'],
+    [
+      'the epic owner with it off',
+      autonomy({ enabled: false, ownerUserId: 'creator' }),
+      'test-operator',
+    ],
+  ])('offers cards to run as %s', async (_name, option, expected) => {
+    const { deps } = epicDeps([makeCard({ id: 'c1' })]);
+    deps.findProject.mockReturnValue(makeProject(option ? { autonomy: option } : {}));
+    const manager = recordingManager();
+    initAutonomous({ ...deps, epicManager: manager } as never);
+    await runAutonomousLoop('proj-1');
+    expect(manager.offerReady.mock.calls[0]![0]).toMatchObject({ ownerUserId: expected });
+  });
+
+  it.each([
+    [
+      'the autonomy owner on a self-running project',
+      autonomy({ ownerUserId: 'creator' }),
+      'creator',
+    ],
+    ['the manager chat owner without the option', undefined, 'manager-owner'],
+  ])('starts a forwarded worker as %s', async (_name, option, expected) => {
+    const { deps } = epicDeps([makeCard({ id: 'c1' })]);
+    deps.findProject.mockReturnValue(makeProject(option ? { autonomy: option } : {}));
+    initAutonomous({ ...deps, epicManager: recordingManager() } as never);
+    const ownership = await import('./session-ownership.js');
+    (ownership.setSessionOwner as Mock).mockReset();
+    const started = spawnEpicWorkerForCard({
+      projectId: 'proj-1',
+      cardId: 'c1',
+      ownerUserId: 'manager-owner',
+    });
+    expect(started.status).toBe('started');
+    expect(ownership.setSessionOwner).toHaveBeenCalledWith(expect.any(String), expected);
+  });
 });

@@ -647,6 +647,26 @@ describe('missed slot recovery', () => {
     expect(triggerDeployment).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [
+      'the project owner on a self-running project',
+      autonomy({ ownerUserId: 'creator' }),
+      'creator',
+    ],
+    ['the schedule owner without the option', undefined, 'user-42'],
+    [
+      'the schedule owner with it off',
+      autonomy({ enabled: false, ownerUserId: 'creator' }),
+      'user-42',
+    ],
+  ])('deploys as %s', async (_name, option, expected) => {
+    const project: Project = { ...PROJECT, ...(option ? { autonomy: option } : {}) };
+    const row = nightly(SLOT - DAY + MINUTE);
+    vi.setSystemTime(SLOT);
+    await handleDueSlot(row, deps({ findProject: () => project }), 'tick');
+    expect(triggerDeployment.mock.calls[0]![0]).toMatchObject({ triggeredBy: expected });
+  });
+
   it('does not fire a past slot for a new, re-enabled or re-timed schedule', async () => {
     nightly(SLOT + MINUTE);
 

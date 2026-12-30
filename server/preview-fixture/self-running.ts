@@ -1,22 +1,74 @@
 /**
- * Two projects created with the self-running option, which no page offers yet:
- * one paused for good, and one where the option is off and a pause was kept.
+ * Projects created with the self-running option, which no page offers yet:
+ *
+ *   - one paused for good, and one where the option is off and a pause was kept;
+ *   - a supervised one, with an epic an agent started and one nobody started;
+ *   - a running one, whose epic finished while its manager was busy and the
+ *     project was then paused and resumed (`finishEpicWhilePaused`).
  *
  * Through the routes, signed in as the Owner: only project creation stores the
  * option, and it refuses an agent's key.
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { getDb, getStmts } from '../db.js';
+import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
+import type { KanbanEpicRow } from '../types.js';
 import { createCheckout } from './bulk/create-hub.js';
+import { BULK_USERS } from './bulk/projects.js';
 import type { HubRequest } from './seed.js';
 
+interface SeedEpic {
+  name: string;
+  phase: string;
+  ticket: string;
+  /** Default "To Do". */
+  column?: string;
+  /** What happens to it once it is made. */
+  then?: 'agent-starts' | 'finishes-while-paused';
+}
+
 /** One epic per case that changes its ticket. */
-const PAUSED_EPICS = [
+const PAUSED_EPICS: SeedEpic[] = [
   { name: 'Weekly summary', phase: 'Build', ticket: 'Send the weekly summary on Mondays' },
   { name: 'Start a ticket by hand', phase: 'Build', ticket: 'Add a footer to the start page' },
 ];
 
-const PROJECTS = [
+const SUPERVISED_EPICS: SeedEpic[] = [
+  {
+    name: 'Started by an agent',
+    phase: 'Build',
+    ticket: 'Show the opening hours on the start page',
+    then: 'agent-starts',
+  },
+  { name: 'Waiting for approval', phase: 'Build', ticket: 'Add a contact form' },
+];
+
+/** `fake-agent-cli.sh` answers slowly for this epic, so its manager is busy for a while. */
+const ACTIVE_EPICS: SeedEpic[] = [
+  {
+    name: 'Finished while paused',
+    phase: 'Build',
+    ticket: 'Compress the start page images',
+    // Not To Do: the manager would be offered it.
+    column: 'In Progress',
+    then: 'finishes-while-paused',
+  },
+];
+
+const PROJECTS: Array<{
+  id: string;
+  name: string;
+  color: string;
+  icon: string;
+  level?: 'supervised';
+  /** People besides the Owner who can open it. */
+  members?: string[];
+  /** Why it is paused; without one it is not. */
+  reason?: string;
+  epics: SeedEpic[];
+  off?: boolean;
+}> = [
   {
     id: 'self-running-paused',
     name: 'Self-running (paused)',
@@ -24,7 +76,6 @@ const PROJECTS = [
     icon: '⏸️',
     reason: 'Paused in the test data.',
     epics: PAUSED_EPICS,
-    off: false,
   },
   {
     id: 'self-running-off',
@@ -35,7 +86,34 @@ const PROJECTS = [
     epics: [],
     off: true,
   },
+  {
+    id: 'self-running-supervised',
+    name: 'Self-running (supervised)',
+    color: '#0EA5E9',
+    icon: '👀',
+    level: 'supervised',
+    // An Admin sets up a background agent in it.
+    members: [BULK_USERS.admin.id],
+    epics: SUPERVISED_EPICS,
+  },
+  {
+    id: 'self-running-active',
+    name: 'Self-running (active)',
+    color: '#22C55E',
+    icon: '▶️',
+    epics: ACTIVE_EPICS,
+  },
 ];
+
+/** Polls until `done`, and says whether it came true in time. */
+async function until(done: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return true;
+}
 
 /** Adds what is missing, so a container that restarts keeps what QA changed. */
 export async function seedSelfRunningProjects(opts: {
@@ -43,11 +121,12 @@ export async function seedSelfRunningProjects(opts: {
   dataDir: string;
 }): Promise<void> {
   async function send<T>(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH',
     url: string,
     json?: unknown,
+    headers?: Record<string, string>,
   ): Promise<T> {
-    const res = await opts.request(method, url, json === undefined ? undefined : { json });
+    const res = await opts.request(method, url, json === undefined ? undefined : { json }, headers);
     if (res.status !== 200 && res.status !== 201) {
       throw new Error(
         `Preview fixture: ${method} ${url} failed with ${res.status}: ${JSON.stringify(res.body)}`,
@@ -61,7 +140,40 @@ export async function seedSelfRunningProjects(opts: {
     autonomy?: { enabled: boolean; paused: boolean };
   };
 
-  for (const { id, name, color, icon, reason, epics, off } of PROJECTS) {
+  /**
+   * The Owner starts the epic, its last ticket is done while the manager is
+   * busy, the project is paused before the manager hears of it, and resumed.
+   */
+  async function finishEpicWhilePaused(ids: {
+    base: string;
+    epicId: string;
+    cardId: string;
+    doneId: string;
+  }): Promise<void> {
+    const { base, epicId, cardId, doneId } = ids;
+    await send('PUT', `${base}/board/epics/${epicId}`, { autonomous: 1 });
+    const managerBusy = () => {
+      const epic = getStmts().getKanbanEpic.get(epicId) as KanbanEpicRow;
+      return !!getStmts().getActiveTask.get(epic.manager_session_id ?? '');
+    };
+    const wasBusy = await until(managerBusy, 30_000);
+    await send('POST', `${base}/board/cards/${cardId}/move`, { columnId: doneId, position: 0 });
+    // The tick that finds the epic complete, now rather than within a minute.
+    await send('POST', `${base}/board/autonomous/run`);
+    await send('POST', `${base}/autonomy/pause`, { reason: 'Paused in the test data.' });
+    const queued = getDb()
+      .prepare("SELECT 1 FROM epic_manager_wake_queue WHERE epic_id = ? AND kind = 'epic_complete'")
+      .get(epicId);
+    // Its turn ends while the project is paused, which is when the wake is held.
+    await until(() => !managerBusy(), 60_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (!wasBusy || !queued) {
+      console.error('[preview-fixture] the completion wake of a self-running epic was not held');
+    }
+    await send('POST', `${base}/autonomy/resume`);
+  }
+
+  for (const { id, name, color, icon, level, members, reason, epics, off } of PROJECTS) {
     const base = `/api/projects/${id}`;
     let project = (await send<Listed[]>('GET', '/api/projects')).find((p) => p.id === id);
     if (!project) {
@@ -71,13 +183,16 @@ export async function seedSelfRunningProjects(opts: {
         ...{ id, name, color, icon, cwd },
         // The stand-in agent runs nothing, so there is nothing to install.
         commands: { install: 'true' },
-        autonomy: { level: 'self_running' },
+        autonomy: { level: level ?? 'self_running' },
       });
     }
+    for (const userId of members ?? []) await send('POST', `${base}/members`, { userId });
     // Paused before there is anything to start. A pause needs the option on.
-    if (project.autonomy?.enabled && !project.autonomy.paused) {
+    if (reason && project.autonomy?.enabled && !project.autonomy.paused) {
       await send('POST', `${base}/autonomy/pause`, { reason });
     }
+    // A container that stopped between the two leaves it paused.
+    if (!reason && project.autonomy?.paused) await send('POST', `${base}/autonomy/resume`);
     if (off && project.autonomy?.enabled) {
       await send('PATCH', base, { autonomy: { enabled: false } });
     }
@@ -95,7 +210,7 @@ export async function seedSelfRunningProjects(opts: {
       'GET',
       `${base}/board`,
     );
-    const columnId = columns.find((c) => c.name === 'To Do')?.id;
+    const columnId = (column: string) => columns.find((c) => c.name === column)?.id;
     for (const epic of epics) {
       if (known.some((e) => e.name === epic.name)) continue;
       const { id: epicId } = await send<{ id: string }>('POST', `${base}/board/epics`, {
@@ -106,11 +221,21 @@ export async function seedSelfRunningProjects(opts: {
         epicId,
         name: epic.phase,
       });
-      await send('POST', `${base}/board/cards`, {
-        ...{ title: epic.ticket, columnId, epicId, phaseId },
+      const card = await send<{ id: string }>('POST', `${base}/board/cards`, {
+        ...{ title: epic.ticket, columnId: columnId(epic.column ?? 'To Do'), epicId, phaseId },
         description: 'A small change, only here to be started.',
         priority: 'medium',
       });
+      if (epic.then === 'agent-starts') {
+        await send('PUT', `${base}/board/phases/${phaseId}`, { autonomous: 1 });
+        await send('POST', `${base}/board/phases/${phaseId}/run`, undefined, {
+          [AGENT_HUB_SESSION_ID_HEADER]: 'preview-fixture-agent',
+        });
+      }
+      if (epic.then === 'finishes-while-paused') {
+        const doneId = columnId('Done')!;
+        await finishEpicWhilePaused({ base, epicId, cardId: card.id, doneId });
+      }
     }
   }
 }

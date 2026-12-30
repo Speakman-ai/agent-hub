@@ -72,7 +72,7 @@ import {
 } from './deploy-schedule-notice.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { scheduleHubJob } from '../hub-jobs.js';
-import { automaticWorkRefusal } from '../project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 
 /** How late a slot may still start. Older slots are reported, not deployed. */
 export const CATCH_UP_GRACE_MS = 15 * 60_000;
@@ -228,8 +228,9 @@ export async function runScheduledDeployment(
         config,
         trigger: 'schedule',
         // Runs under the schedule owner's identity (deploy-scheduling); null =
-        // system-owned, matching a push-driven trigger.
-        triggeredBy: current.owner_user_id,
+        // system-owned, matching a push-driven trigger. On a self-running
+        // project it is the project's owner.
+        triggeredBy: automaticWorkOwner(project) ?? current.owner_user_id,
         meta: { triggeredBySchedule: current.id, cron: current.cron },
         deferRun: true,
         cleanupWorktreeOnTerminal: true,

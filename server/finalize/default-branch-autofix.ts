@@ -22,7 +22,7 @@ import { assignKanbanCard, type AssignCardDeps } from '../kanban-assign.js';
 import { pickMainDevAgent } from '../routing.js';
 import { getSessionOwner } from '../session-ownership.js';
 import { defaultHeartbeatOwnerUserId } from '../heartbeat-ownership.js';
-import { automaticWorkRefusal } from '../project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 import type { RecordDefaultBranchResult } from './default-branch-health.js';
 
 const CARD_AUTHOR = 'Agent Hub CI';
@@ -152,11 +152,14 @@ export async function maybeDispatchDefaultBranchFix(
       });
     }
 
-    const owners = fixSessionOwnerCandidates(
-      result.suspectSessionIds ?? [],
-      deps.sessionOwner ?? getSessionOwner,
-      deps.fallbackOwner ?? defaultHeartbeatOwnerUserId,
-    );
+    const projectOwner = automaticWorkOwner(project);
+    const owners = projectOwner
+      ? [projectOwner]
+      : fixSessionOwnerCandidates(
+          result.suspectSessionIds ?? [],
+          deps.sessionOwner ?? getSessionOwner,
+          deps.fallbackOwner ?? defaultHeartbeatOwnerUserId,
+        );
     const assign = deps.assign ?? assignKanbanCard;
     let lastError = 'no session owner has engine credentials';
     for (const ownerUserId of owners) {

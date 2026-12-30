@@ -28,6 +28,7 @@ export type HubRequest = (
   method: 'GET' | 'POST' | 'PUT' | 'PATCH',
   path: string,
   body?: { json: unknown } | { ndjson: string },
+  headers?: Record<string, string>,
 ) => Promise<HubResponse>;
 
 export interface SeedOptions {
@@ -310,8 +311,8 @@ export function fetchHubRequest(
   baseUrl: string,
   auth: { apiKey?: string; token?: string } = {},
 ): HubRequest {
-  return async (method, path, body) => {
-    const headers: Record<string, string> = {};
+  return async (method, path, body, extraHeaders) => {
+    const headers: Record<string, string> = { ...extraHeaders };
     if (auth.token) headers.authorization = `Bearer ${auth.token}`;
     else if (auth.apiKey) headers['x-api-key'] = auth.apiKey;
     let payload: string | undefined;

@@ -62,7 +62,7 @@ import {
 import { buildDeployOrchestratorDeps } from './deploy-trigger-hook.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { scheduleHubJob } from '../hub-jobs.js';
-import { automaticWorkRefusal } from '../project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -209,7 +209,7 @@ export async function fireReleaseGate(
         worktreePath: checkout.worktreePath,
         config,
         trigger: 'release_gate',
-        triggeredBy: current.owner_user_id,
+        triggeredBy: automaticWorkOwner(project) ?? current.owner_user_id,
         meta: { triggeredByReleaseGate: current.id },
         deferRun: true,
         cleanupWorktreeOnTerminal: true,

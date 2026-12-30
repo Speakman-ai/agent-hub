@@ -2462,4 +2462,100 @@ describe('EpicManager on a paused project', () => {
     expect(h.dispatchChat).toHaveBeenCalledTimes(1);
     expect(h.dispatchChat.mock.calls[0]![0].content).toContain('boom');
   });
+
+  /** An epic whose completion was queued behind a busy manager, then held by a pause. */
+  async function completedWhilePaused(project: Project): Promise<Harness> {
+    const h = setup({ findProject: () => project });
+    const manager = await briefed(h);
+    h.card('Cart', 'Done');
+    h.busy.add(manager.id);
+    h.manager.noteWorkerEvent(h.epic().id, { kind: 'epic_complete', detail: 'all done' });
+    getDb().prepare('UPDATE kanban_epics SET autonomous = 0 WHERE id = ?').run(h.epic().id);
+    h.manager.pause(h.epic().id);
+    await h.runTimers();
+
+    if (project.autonomy) project.autonomy = { ...project.autonomy, paused: true };
+    h.busy.delete(manager.id);
+    h.manager.noteBroadcast({ type: 'awaiting_input', sessionId: manager.id });
+    return h;
+  }
+
+  it('delivers a completion held by a pause once, on resume, though the epic has no more ticks', async () => {
+    const project = { id: 'p', name: 'P', autonomy: autonomy() } as unknown as Project;
+    const h = await completedWhilePaused(project);
+    await h.runTimers();
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+
+    project.autonomy = autonomy();
+    h.manager.releaseHeldWakes('another-project');
+    expect(h.timers.filter((t) => t.live && t.ms === 0)).toHaveLength(0);
+    h.manager.releaseHeldWakes(h.projectId);
+    expect(h.timers.filter((t) => t.live).map((t) => t.ms)).toEqual([0]);
+    for (let i = 0; i < 3; i++) await h.runTimers();
+    h.manager.releaseHeldWakes(h.projectId);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0]![0].content).toContain('all done');
+  });
+
+  it('delivers it without a resume too, once whatever held it is gone', async () => {
+    const project = { id: 'p', name: 'P', autonomy: autonomy() } as unknown as Project;
+    const h = await completedWhilePaused(project);
+    await h.runTimers();
+    project.autonomy = { ...PAUSED, enabled: false };
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['without the option', undefined],
+    ['with it turned off', autonomy({ enabled: false })],
+  ])('holds no completion on a project %s', async (_name, option) => {
+    const project = { id: 'p', name: 'P', autonomy: option } as unknown as Project;
+    const h = await completedWhilePaused(project);
+    await h.runTimers();
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('who the automatic manager runs as', () => {
+  /** Owner of the manager's chat, whose sign-ins the turn uses, when the wake goes out. */
+  async function wakeOwner(option: Project['autonomy']) {
+    const project = { id: 'p', name: 'P', autonomy: option } as unknown as Project;
+    const h = setup({ findProject: () => project });
+    const owners: Array<string | null | undefined> = [];
+    h.dispatchChat.mockImplementation(async (msg: Record<string, unknown>) => {
+      owners.push(session(msg.sessionId as string).owner_user_id);
+    });
+    h.manager.kickoff(h.projectId, h.epic(), OWNER);
+    await h.runTimers();
+    return { h, owners };
+  }
+
+  it('is the project owner, not the person who started the epic, and the first wake keeps its brief', async () => {
+    const { h, owners } = await wakeOwner(autonomy({ ownerUserId: 'creator' }));
+    expect(owners).toEqual(['creator']);
+    expect(h.persistSystemMessage).toHaveBeenCalledWith(
+      h.managerId,
+      expect.stringContaining('runs as the person who set it up'),
+      expect.objectContaining({ previousOwnerUserId: OWNER, ownerUserId: 'creator' }),
+    );
+    const plain = await wakeOwner(undefined);
+    const brief = (x: Harness) => (x.dispatchChat.mock.calls[0]![0].content as string).length;
+    expect(brief(h)).toBe(brief(plain.h));
+
+    h.manager.noteWorkerEvent(h.epic().id, { kind: 'error', detail: 'boom' });
+    await h.runTimers();
+    expect(owners).toEqual(['creator', 'creator']);
+    expect(h.persistSystemMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['without the option', undefined],
+    ['with it turned off', autonomy({ enabled: false, ownerUserId: 'creator' })],
+  ])('stays the starter on a project %s', async (_name, option) => {
+    const { h, owners } = await wakeOwner(option);
+    expect(owners).toEqual([OWNER]);
+    expect(h.persistSystemMessage).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,5 @@
 import '../test/setup.js';
-import { PAUSED } from '../test/autonomy.js';
+import { PAUSED, autonomy } from '../test/autonomy.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   maybeDispatchAutofixAfterScan,
@@ -223,6 +223,24 @@ describe('maybeAutofixAfterUnattendedScan', () => {
     });
     expect(out.session?.sessionId).toBe('sess-1');
     expect(log).toHaveBeenCalledWith(expect.stringContaining('dispatched fix session sess-1'));
+  });
+
+  it('runs the fix as the autonomy owner only on a self-running project', () => {
+    const run = (over: Partial<Project>) => {
+      dispatch.mockClear();
+      maybeAutofixAfterUnattendedScan({
+        project: project({ securityAutoPr: { enabled: true }, ...over }),
+        result,
+        autofix: deps(),
+        log: vi.fn(),
+        tag: 't',
+      });
+      return (dispatch.mock.calls[0] as unknown[])[1];
+    };
+    const on = autonomy({ ownerUserId: 'creator' });
+    expect(run({ autonomy: on })).toMatchObject({ ownerUserId: 'creator' });
+    expect(run({ autonomy: { ...on, enabled: false } })).toMatchObject({ ownerUserId: null });
+    expect(run({})).toMatchObject({ ownerUserId: null });
   });
 
   it('starts nothing while the project is paused', () => {

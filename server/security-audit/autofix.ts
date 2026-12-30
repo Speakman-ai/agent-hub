@@ -25,7 +25,7 @@
 
 import type { Project } from '../types.js';
 import type { FinalizeAutomationLevel } from '../finalize/automation.js';
-import { automaticWorkRefusal } from '../project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 import type { SecurityAuditStore } from './findings-store.js';
 import {
   dispatchSecurityFixSession,
@@ -158,6 +158,7 @@ export function maybeAutofixAfterUnattendedScan(args: {
         newFindings: result.summary.newFindings.length,
         reopened: result.summary.reopenedFindings.length,
       },
+      ownerUserId: automaticWorkOwner(project),
     });
     if (outcome.error) {
       log(`[${tag}] autofix skipped for ${project.id}: ${outcome.error}`);

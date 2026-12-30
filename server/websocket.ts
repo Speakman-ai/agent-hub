@@ -10,6 +10,7 @@ import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { isUpgradeClaimed } from './upgrade-claim.js';
 import type { Server } from 'http';
 import type { IncomingMessage } from 'http';
+import { stampWsPersonSender, wsFrameFromPerson } from './ws-person-sender.js';
 import { authenticateWsDetailed, isLocalBundledServer } from './auth.js';
 import { clientChatFrameForHandleChat } from './ws-chat-frame.js';
 import {
@@ -735,6 +736,7 @@ export default function createWebSocket(
     setWsAuthUserId(ws as AuthStampedWs, wsAuth.userId);
     setWsAuthSpawnSessionId(ws as AuthStampedWs, wsAuth.spawnSessionId);
     setWsAuthViaAgentKey(ws as AuthStampedWs, wsAuth.viaAgentKey);
+    stampWsPersonSender(ws, wsAuth, request);
     setWsClientMachineId(ws as AuthStampedWs, parseWsClientMachineId(request.url));
 
     // Also stamp the visibility snapshot used by `broadcast()` to skip
@@ -836,6 +838,7 @@ export default function createWebSocket(
           return;
         }
         const safeMsg = clientChatFrameForHandleChat(msg);
+        if (wsFrameFromPerson(ws, msg)) safeMsg._sentByPerson = true;
         void handleChat(ws, safeMsg as unknown as import('./types.js').ChatMessage).catch(
           (err: unknown) => {
             const message = err instanceof Error ? err.message : String(err);
@@ -878,7 +881,12 @@ export default function createWebSocket(
         typeof msg.content === 'string'
       ) {
         if (!mayActOnSession(msg.sessionId)) return;
-        const refused = handleEditQueueItem(msg.sessionId, msg.messageId, msg.content);
+        const refused = handleEditQueueItem(
+          msg.sessionId,
+          msg.messageId,
+          msg.content,
+          wsFrameFromPerson(ws, msg),
+        );
         if (refused) {
           ws.send(
             JSON.stringify({ type: 'error', sessionId: msg.sessionId, error: refused.error }),

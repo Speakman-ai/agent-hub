@@ -88,7 +88,7 @@ import { sessionForwardDispatchKey } from '../shared/utils/sessionForwardDispatc
 import { ORCHESTRATE_AUTO_START_MS } from './orchestrate-auto-start.js';
 import { buildEpicCompleteManualTestingSection } from './epic-manual-testing.js';
 import { buildEpicCompleteSpecAuditSection } from './epic-spec-coverage.js';
-import { automaticWorkRefusal } from './project-autonomy.js';
+import { automaticWorkOwner, automaticWorkRefusal } from './project-autonomy.js';
 import { epicRunTarget, runTargetMachineLabel } from './desktop-runner/epic-run-target.js';
 
 /** Events collected for this long before one wake message goes out. */
@@ -97,6 +97,9 @@ export const EPIC_MANAGER_WAKE_DEBOUNCE_MS = 3_000;
 export const EPIC_MANAGER_KICKOFF_DELAY_MS = 3_000;
 /** Safety net, checked by the autonomous tick, after this long without activity. */
 export const EPIC_MANAGER_IDLE_MS = 30 * 60_000;
+
+/** How often a wake its project holds back checks whether it may go out. */
+export const EPIC_MANAGER_HELD_RECHECK_MS = 60_000;
 /**
  * An offer the manager neither forwarded nor withdrew lapses this long after
  * the wake carrying it was delivered. Offers still waiting to be delivered
@@ -284,6 +287,11 @@ export function withdrawEpicManagerOffer(db: Database, cardId: string): void {
   ).run(cardId);
 }
 
+const KICKED_OFF_BY_ANOTHER =
+  'This epic was kicked off again by another person, so this manager now runs as them. New workers start under their account; workers already running keep theirs.';
+const RUNS_AS_PROJECT_OWNER =
+  'Automatic work on this project runs as the person who set it up, so this manager now runs as them, and so do the workers it starts.';
+
 export class EpicManager implements EpicManagerPort {
   private readonly wakes = new Map<string, WakeTimer>();
   /** Worker session -> the turn whose end was last checked for idle-with-nothing-to-merge. */
@@ -294,7 +302,7 @@ export class EpicManager implements EpicManagerPort {
   private readonly machineWaitOwners = new Map<string, string | null>();
   /** A restart begins a fresh quiet period; persisted outcome wakes still resume immediately. */
   private readonly lastActivity = new Map<string, number>();
-  /** Epics with queued items their project does not let out yet. */
+  /** Epics with queued items their project does not let out yet; each re-checks on a timer. */
   private readonly heldWakes = new Set<string>();
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -583,7 +591,7 @@ export class EpicManager implements EpicManagerPort {
    * owner. Only explicit kickoffs call this; boot restores and settings saves
    * reuse the manager as it is.
    */
-  handOver(epicId: string, ownerUserId: string): boolean {
+  handOver(epicId: string, ownerUserId: string, notice = KICKED_OFF_BY_ANOTHER): boolean {
     const epic = this.deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
     const manager = epic ? this.managerFor(epic) : null;
     if (!epic || !manager) return false;
@@ -591,11 +599,12 @@ export class EpicManager implements EpicManagerPort {
     if (previous === ownerUserId) return false;
     this.deps.setSessionOwner(manager.id, ownerUserId);
     try {
-      this.deps.persistSystemMessage(
-        manager.id,
-        'This epic was kicked off again by another person, so this manager now runs as them. New workers start under their account; workers already running keep theirs.',
-        { kind: 'epic_manager_handover', epicId, previousOwnerUserId: previous, ownerUserId },
-      );
+      this.deps.persistSystemMessage(manager.id, notice, {
+        kind: 'epic_manager_handover',
+        epicId,
+        previousOwnerUserId: previous,
+        ownerUserId,
+      });
     } catch (err) {
       console.error('[epic-manager] handover notice failed:', (err as Error).message);
     }
@@ -700,7 +709,7 @@ export class EpicManager implements EpicManagerPort {
     cards: KanbanCardRow[],
     columnNameById: Record<string, string>,
   ): void {
-    if (this.heldWakes.delete(epic.id)) this.schedule(epic.id, this.debounceMs);
+    this.releaseHeldWake(epic.id, this.debounceMs);
     // The last look is persisted, so moves made while the server was down
     // still reach the manager after a restart.
     const seen = this.deps.db
@@ -1161,6 +1170,7 @@ export class EpicManager implements EpicManagerPort {
 
   /** Forget everything queued for the epic (it is gone, or its manager is). */
   private discardQueued(epicId: string): void {
+    this.heldWakes.delete(epicId);
     this.lastActivity.delete(epicId);
     this.machineWaits.delete(epicId);
     this.machineWaitOwners.delete(epicId);
@@ -1192,7 +1202,7 @@ export class EpicManager implements EpicManagerPort {
     const wake = this.wakeFor(epicId);
     if (wake.inFlight) return;
     const epic = this.deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
-    const manager = epic ? this.managerFor(epic) : null;
+    let manager = epic ? this.managerFor(epic) : null;
     if (!epic || !manager) {
       this.discardQueued(epicId);
       return;
@@ -1208,17 +1218,28 @@ export class EpicManager implements EpicManagerPort {
       this.discardQueued(epicId);
       return;
     }
-    // Kept until `observeCards`, which only runs on a tick that may dispatch.
+    // Kept until the project lets work out again. A completed epic has no tick
+    // left to notice that, so the wake looks again by itself.
     if (this.wakeHeld(epic)) {
       this.heldWakes.add(epicId);
-      this.clearWakeTimer(epicId);
+      wake.waitingForTurn = false;
+      this.schedule(epicId, EPIC_MANAGER_HELD_RECHECK_MS);
       return;
     }
+    this.heldWakes.delete(epicId);
     if (this.deps.isSessionBusy(manager.id)) {
       wake.waitingForTurn = true;
       return;
     }
     wake.waitingForTurn = false;
+    // Read before a handover, whose notice would count as a message.
+    const unbriefed = !this.hasMessages(manager.id);
+    // The turn uses the sign-ins of the chat's owner, so the chat changes hands
+    // before it, whoever started the epic.
+    const runsAs = this.automaticOwner(epic);
+    if (runsAs && this.handOver(epicId, runsAs, RUNS_AS_PROJECT_OWNER)) {
+      manager = this.managerFor(epic) ?? manager;
+    }
     const offlineMachine = this.deps.managerMachineWait?.(manager) ?? null;
     if (offlineMachine) {
       this.startMachineWait(epic, manager, offlineMachine);
@@ -1271,13 +1292,7 @@ export class EpicManager implements EpicManagerPort {
       this.clearWakeTimer(epicId);
       return;
     }
-    const content = this.composeWake(
-      epic,
-      [...ready.values()],
-      events,
-      !this.hasMessages(manager.id),
-      inactivity,
-    );
+    const content = this.composeWake(epic, [...ready.values()], events, unbriefed, inactivity);
     // These cards are being put to the manager afresh; an earlier answer is spent.
     if (ready.size) this.holds.deleteAnswered(epicId);
     wake.inFlight = true;
@@ -1329,11 +1344,38 @@ export class EpicManager implements EpicManagerPort {
     }
   }
 
-  /** A wake is a turn no person asked for, so the project may refuse it. */
+  /** The project may start automatic work again: deliver what its managers missed. */
+  releaseHeldWakes(projectId: string): void {
+    for (const epicId of [...this.heldWakes]) {
+      const epic = this.deps.stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined;
+      if (epic && this.projectIdForEpic(epic) === projectId) this.releaseHeldWake(epicId, 0);
+    }
+  }
+
+  private releaseHeldWake(epicId: string, delayMs: number): void {
+    if (!this.heldWakes.delete(epicId)) return;
+    this.clearWakeTimer(epicId);
+    this.schedule(epicId, delayMs);
+  }
+
+  /**
+   * A wake is a turn no person asked for, so the project may refuse it. The
+   * epic is not named to the checks: a wake dispatches no card, so an epic
+   * whose plan nobody approved still hears from its manager.
+   */
   private wakeHeld(epic: KanbanEpicRow): boolean {
+    const project = this.projectForEpic(epic);
+    return !!project && automaticWorkRefusal(project, 'epic', `${epic.name}: manager`) !== null;
+  }
+
+  private automaticOwner(epic: KanbanEpicRow): string | null {
+    const project = this.projectForEpic(epic);
+    return project ? automaticWorkOwner(project) : null;
+  }
+
+  private projectForEpic(epic: KanbanEpicRow): Project | null {
     const projectId = this.projectIdForEpic(epic);
-    const project = projectId ? this.deps.findProject?.(projectId) : null;
-    return !!project && automaticWorkRefusal(project, 'epic', epic.name) !== null;
+    return (projectId && this.deps.findProject?.(projectId)) || null;
   }
 
   /**

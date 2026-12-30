@@ -3787,6 +3787,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             (front?.min_pos ?? 0) - 1,
             0,
           );
+          if (msg._sentByPerson) stmts.setQueuedSentByPerson.run(1, msg._existingMsgId);
           if (desktopSentFrom) {
             stmts.setQueuedDesktopSentFrom.run(
               encodeDesktopSentFrom(desktopSentFrom),
@@ -4071,6 +4072,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         }
         const turnKind = queuedTurnKindOf(msg);
         if (turnKind) stmts.setQueuedTurnKind.run(turnKind, queueMsgId);
+        if (msg._sentByPerson) stmts.setQueuedSentByPerson.run(1, queueMsgId);
         if (desktopSentFrom) {
           stmts.setQueuedDesktopSentFrom.run(encodeDesktopSentFrom(desktopSentFrom), queueMsgId);
         }
@@ -4166,6 +4168,23 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         reportUserMessagePersisted(true);
       }
 
+      // Only genuine user turns may drive the auto-title; synthetic/auto turns
+      // (commit nudge, ship trigger, auto-continuation) send a CLI-only prompt
+      // whose text would otherwise hijack the session/card/PR name.
+      const isRealUserTurn = isRealUserTitleTurn({
+        fromQueue: msg._fromQueue,
+        isAutoContinuation,
+        skipUserMessagePersist: msg._skipUserMessagePersist,
+        seedTurn: msg._seedTurn,
+        backgroundShellWake:
+          msg._backgroundShellWake ||
+          msg._sessionPollerRun ||
+          msg._epicManagerWake ||
+          msg._epicManagerRuling ||
+          msg._epicManagerMessage ||
+          msg._hubRelayWake,
+      });
+
       // "Start the epic" on the Epic mode picker turns planning off and makes
       // this chat the manager before the turn runs, whichever client sent the
       // answer, so the turn below gets the manager brief.
@@ -4184,6 +4203,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             projectId: (project as Project).id,
             content,
             ownerUserId: getSessionOwner(sessionId) ?? localAutomationOwner(),
+            startedByPerson: msg._sentByPerson === true && isRealUserTurn && !msg._autoResume,
           },
         );
         if (outcome && !outcome.started) {
@@ -4199,23 +4219,6 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // Re-drives of this same message (error retries) reuse its stored row.
       const redriveUserMsgId = userMsgId ?? undefined;
       const isFirstMessage = priorMessages.length === 0;
-
-      // Only genuine user turns may drive the auto-title; synthetic/auto turns
-      // (commit nudge, ship trigger, auto-continuation) send a CLI-only prompt
-      // whose text would otherwise hijack the session/card/PR name.
-      const isRealUserTurn = isRealUserTitleTurn({
-        fromQueue: msg._fromQueue,
-        isAutoContinuation,
-        skipUserMessagePersist: msg._skipUserMessagePersist,
-        seedTurn: msg._seedTurn,
-        backgroundShellWake:
-          msg._backgroundShellWake ||
-          msg._sessionPollerRun ||
-          msg._epicManagerWake ||
-          msg._epicManagerRuling ||
-          msg._epicManagerMessage ||
-          msg._hubRelayWake,
-      });
 
       // A crash-resume replays the interrupted turn; nobody answered anything.
       if (isRealUserTurn && !msg._autoResume) getEpicManager()?.notePersonMessage(sessionId);

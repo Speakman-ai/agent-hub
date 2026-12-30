@@ -12,6 +12,7 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { hasAtLeastRole } from '../roles.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
+import { getEpicManager } from '../epic-manager.js';
 import { AutonomyPauseSchema, pausedAutonomy, resumedAutonomy } from '../project-autonomy.js';
 import { AUTONOMY_ERROR, type ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import type { Project, RouteDeps } from '../types.js';
@@ -177,6 +178,7 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
     const found = writable(req, res);
     if (!found) return;
     save(found.project, resumedAutonomy(found.project, found.autonomy), res);
+    getEpicManager()?.releaseHeldWakes(found.project.id);
     deps.runAutonomousLoop(found.project.id).catch((err: unknown) => {
       console.error(`[autonomy] dispatch after resume failed for ${found.project.id}:`, err);
     });

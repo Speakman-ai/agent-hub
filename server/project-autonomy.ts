@@ -25,8 +25,18 @@ export type AutomaticWorkKind =
   | 'docs'
   | (string & {});
 
+/** What a check may need to know beyond the project and the kind of work. */
+export interface AutomaticWorkContext {
+  /** The epic whose cards are about to be dispatched. */
+  epicId?: string;
+}
+
 /** Why this work may not start now, as a stable snake_case name, or null. */
-export type AutomaticWorkCheck = (project: Project, kind: AutomaticWorkKind) => string | null;
+export type AutomaticWorkCheck = (
+  project: Project,
+  kind: AutomaticWorkKind,
+  context: AutomaticWorkContext,
+) => string | null;
 
 const checks = new Map<string, AutomaticWorkCheck>();
 
@@ -42,11 +52,15 @@ export function registerAutomaticWorkCheck(name: string, check: AutomaticWorkChe
   };
 }
 
-function refusalOf(project: Project, kind: AutomaticWorkKind): string | null {
+function refusalOf(
+  project: Project,
+  kind: AutomaticWorkKind,
+  context: AutomaticWorkContext,
+): string | null {
   if (project.autonomy?.paused) return PROJECT_PAUSED;
   for (const [name, check] of checks) {
     try {
-      const reason = check(project, kind);
+      const reason = check(project, kind, context);
       if (reason) return reason;
     } catch (err) {
       // These are limits: one that cannot be read holds the work.
@@ -69,9 +83,10 @@ export function automaticWorkRefusal(
   project: Project,
   kind: AutomaticWorkKind,
   subject = '',
+  context: AutomaticWorkContext = {},
 ): string | null {
   if (!project.autonomy?.enabled) return null;
-  const reason = refusalOf(project, kind);
+  const reason = refusalOf(project, kind, context);
   const key = JSON.stringify([project.id, kind, subject]);
   if (!reason) {
     logged.delete(key);
@@ -82,6 +97,17 @@ export function automaticWorkRefusal(
     );
   }
   return reason;
+}
+
+/**
+ * Who work that no person asked for runs as on this project. Null when the
+ * option is absent or off, or was chosen on an install with no sign-in: the
+ * caller then picks the owner it would pick without the option. The gate
+ * refuses the work when this person is gone (`project-autonomy-owner.ts`), so
+ * ask {@link automaticWorkRefusal} first.
+ */
+export function automaticWorkOwner(project: Project): string | null {
+  return project.autonomy?.enabled ? project.autonomy.ownerUserId : null;
 }
 
 function forgetLogged(projectId: string): void {

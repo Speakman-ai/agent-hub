@@ -2648,6 +2648,7 @@ export interface Stmts {
   setQueuedDesktopTurnSource: Stmt;
   setQueuedDesktopSentFrom: Stmt;
   setQueuedTurnKind: Stmt;
+  setQueuedSentByPerson: Stmt;
   deleteQueuedUserMessage: Stmt;
   dequeueMessage: Stmt;
   clearSessionQueue: Stmt;
@@ -4955,6 +4956,11 @@ export interface ChatMessage {
   interrupt?: boolean;
   images?: string[] | UploadedAttachment[];
   _fromQueue?: boolean;
+  /**
+   * Internal: a person sent this over a socket (`ws-person-sender.ts`), kept
+   * through the queue. Unset for agents and for every turn the Hub starts.
+   */
+  _sentByPerson?: boolean;
   /** Internal: the turn runs a session's seed context block; it never drives the auto-title. */
   _seedTurn?: boolean;
   _existingMsgId?: string;
@@ -5093,6 +5099,7 @@ export interface WebSocketDeps {
     sessionId: string,
     messageId: string,
     content: string,
+    editedByPerson: boolean,
   ) => { error: string; currentContent: string | null } | null | void;
   handleDesignChat: (ws: unknown, msg: DesignChatMessage) => Promise<void>;
   handleDesignCancel: (designId: string) => void;

@@ -19,6 +19,7 @@ import {
 } from './hub-gateway.js';
 import { createHubGatewayWs, type HubGatewayWs } from './hub-gateway-ws.js';
 import { RemoteHubBridgeError, setRemoteHubBridge, type RemoteHubBridge } from './remote-hubs.js';
+import { stampWsPersonSender } from './ws-person-sender.js';
 import type { Project } from './types.js';
 
 const KEY = 'ahub_wsgatewaysecret00000000';
@@ -218,6 +219,37 @@ afterEach(async () => {
 });
 
 describe('hub gateway websocket relay', () => {
+  it('tells the Hub when the window, not an agent, sent a frame', async () => {
+    makeGateway().sync();
+    await waitFor(() => hub.sockets.length === 1);
+    const local = (headers: Record<string, string>) => {
+      const client = { send: vi.fn() };
+      stampWsPersonSender(client, { ok: true, localBypass: true }, {
+        headers,
+        url: '/',
+      } as unknown as IncomingMessage);
+      return client;
+    };
+    const chat = { type: 'chat', agentId: localAgentId(hub.url, 'dev'), sessionId: 's1' };
+    await gw.forward(local({}), { ...chat, content: 'window' });
+    await gw.forward(local({ 'x-api-key': 'k' }), {
+      ...{ ...chat, content: 'agent' },
+      gatewaySentByPerson: true,
+      _sentByPerson: true,
+    });
+    await waitFor(() => hub.frames.length === 2);
+    expect(hub.frames).toEqual([
+      {
+        type: 'chat',
+        agentId: 'dev',
+        sessionId: 's1',
+        content: 'window',
+        gatewaySentByPerson: true,
+      },
+      { type: 'chat', agentId: 'dev', sessionId: 's1', content: 'agent' },
+    ]);
+  });
+
   it('forwards a chat frame and streams the reply back with local ids', async () => {
     makeGateway().sync();
     await waitFor(() => hub.sockets.length === 1);

@@ -357,4 +357,31 @@ describe('the automatic work gate', () => {
     expect(triggerDeployment).toHaveBeenCalledTimes(1);
     expect(markReleaseGateFired).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [
+      'the project owner on a self-running project',
+      autonomy({ ownerUserId: 'creator' }),
+      'creator',
+    ],
+    ['the gate owner without the option', undefined, 'user-42'],
+    ['the gate owner with it off', autonomy({ enabled: false, ownerUserId: 'creator' }), 'user-42'],
+  ])('deploys as %s', async (_name, option, expected) => {
+    const project: Project = { ...PROJECT, ...(option ? { autonomy: option } : {}) };
+    const triggerDeployment = mockTrigger('dep-1');
+    await fireReleaseGate(
+      gateRow(),
+      baseDeps({
+        findProject: () => project,
+        prepareCheckout: makeCheckoutTracker().prepareCheckout,
+        loadConfig: async () => configWith('prod'),
+        isEnvironmentDeployable: () => true,
+        getReleaseGate: () => gateRow(),
+        resolvers: completeResolvers(['s1'], []),
+        triggerDeployment,
+        markReleaseGateFired: vi.fn(() => true),
+      }),
+    );
+    expect(triggerDeployment.mock.calls[0]![0]).toMatchObject({ triggeredBy: expected });
+  });
 });

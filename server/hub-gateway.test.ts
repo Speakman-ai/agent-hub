@@ -687,6 +687,20 @@ describe('project routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('tells the Hub whether the window or an agent sent a call, whatever the caller claims', async () => {
+      fakeHubs({ [HUB_A]: { 'POST /api/projects/acme/board/phases/p1/run': () => json({}) } });
+      const run = (app: express.Express) =>
+        request(app).post('/api/projects/local-a/board/phases/p1/run');
+      await run(makeApp());
+      await run(makeApp({ agentCaller: true })).set('x-agent-hub-gateway-caller', 'person');
+      await run(makeApp()).set('x-agent-hub-session-id', 'agent-session');
+      expect(calls().map((c) => c.headers.get('x-agent-hub-gateway-caller'))).toEqual([
+        'person',
+        'agent',
+        'agent',
+      ]);
+    });
+
     it('does not let an agent choose who approves the acceptance cases of its session', async () => {
       const res = await request(makeApp({ agentCaller: true }))
         .patch('/api/sessions/s1')
