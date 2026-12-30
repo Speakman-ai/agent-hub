@@ -102,6 +102,25 @@ describe('the approval of a new session', () => {
     expect(approval((forwarded.body as { sessionId: string }).sessionId)).toBe('auto');
   });
 
+  it('is in the payloads that clients draw the toggle from', async () => {
+    const projectId = (await createProject()).id as string;
+    const agentId = (await createAgent({ projectId })).id as string;
+    await request
+      .patch(`/api/projects/${projectId}`)
+      .send({ acceptanceCasesApproval: 'auto' })
+      .expect(200);
+    const url = `/api/agents/${agentId}/sessions`;
+    const created = await request.post(url).send({ name: 'Chat' });
+    expect(created.body).toMatchObject({ acceptance_case_approval: 'auto' });
+    const { id } = created.body as { id: string };
+    const read = await request.get(`/api/sessions/${id}`).expect(200);
+    expect(read.body).toMatchObject({ acceptance_case_approval: 'auto' });
+    const listed = await request.get(url).expect(200);
+    expect(listed.body).toContainEqual(
+      expect.objectContaining({ id, acceptance_case_approval: 'auto' }),
+    );
+  });
+
   it('cannot be missed by a new way of creating sessions: there is one INSERT', () => {
     const db = readFileSync(path.join(import.meta.dirname, '../db.ts'), 'utf8');
     expect(db.match(/INSERT INTO sessions \(/g)).toHaveLength(1);
