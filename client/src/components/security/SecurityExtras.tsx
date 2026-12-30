@@ -1,4 +1,4 @@
-import { Cloud, Sparkles } from 'lucide-react';
+import { Cloud, Sparkles, Wrench } from 'lucide-react';
 
 /**
  * Cloud tab when the project has no AWS monitoring profile: the cloud scan
@@ -66,6 +66,47 @@ export function AiTriageToggle({
         yet, with the nearby code, to this project&apos;s agent for an advisory verdict and
         explanation, a limited number per scan. It never dismisses a finding. The agent must run on
         Claude Code.
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Per-tab Auto-fix switch. It only takes effect while the Auto-fix setting in
+ * the header is on, so the copy says so.
+ */
+export function AutofixTabToggle({
+  label,
+  enabled,
+  saving,
+  onChange,
+}: {
+  label: string;
+  enabled: boolean;
+  saving: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div
+      data-testid="security-autofix-tab"
+      className="px-4 py-2 border-b border-gray-800 bg-gray-900/20 flex items-start gap-2 text-[11px]"
+    >
+      <label className="inline-flex items-center gap-1.5 text-gray-300 cursor-pointer whitespace-nowrap">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={saving}
+          onChange={() => onChange(!enabled)}
+          data-testid="security-autofix-tab-toggle"
+          className="accent-emerald-500"
+        />
+        <Wrench size={12} className="text-emerald-300" />
+        Auto-fix {label}
+      </label>
+      <span className="text-gray-500">
+        While Auto-fix is on, each scan hands this tab's open findings that no fix session has had
+        yet to a fix session, the same one Autofix starts. A finding that comes back is handed
+        again.
       </span>
     </div>
   );

@@ -23,6 +23,30 @@ const CHANGED_TEXT = `# Card order
 A card dropped between two others keeps that place after a refresh.
 `;
 
+/**
+ * A lockfile on main that pins a package with a published OSV advisory
+ * (lodash 4.17.11, prototype pollution, fixed in 4.17.12), so the first
+ * dependency scan of the hosted repo has open findings.
+ */
+export const VULNERABLE_LOCKFILE = 'fixtures/vulnerable-deps/package-lock.json';
+const VULNERABLE_LOCKFILE_TEXT = `${JSON.stringify(
+  {
+    name: 'vulnerable-deps',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    requires: true,
+    packages: {
+      '': { name: 'vulnerable-deps', version: '1.0.0', dependencies: { lodash: '4.17.11' } },
+      'node_modules/lodash': {
+        version: '4.17.11',
+        resolved: 'https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz',
+      },
+    },
+  },
+  null,
+  2,
+)}\n`;
+
 function git(cwd: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile('git', args, { cwd, timeout: 60_000 }, (err, stdout) =>
@@ -63,6 +87,33 @@ async function createBranch(cwd: string): Promise<void> {
   );
 }
 
+/** Commit {@link VULNERABLE_LOCKFILE} on the base branch once, leaving the checkout clean. */
+async function addVulnerableLockfile(cwd: string): Promise<void> {
+  const { baseBranch } = FIXTURE_PULL_REQUEST;
+  const ref = `refs/heads/${baseBranch}`;
+  if (await succeeds(git(cwd, ['cat-file', '-e', `${ref}:${VULNERABLE_LOCKFILE}`]))) return;
+  const blob = await git(cwd, ['hash-object', '-w', '--stdin'], VULNERABLE_LOCKFILE_TEXT);
+  const message = 'Add a lockfile with a known-vulnerable dependency';
+  const stamp = `${Math.floor(Date.now() / 1000)} +0000`;
+  await git(
+    cwd,
+    ['fast-import', '--quiet'],
+    [
+      `commit ${ref}`,
+      `committer Agent Hub Dev <dev@agent-hub.invalid> ${stamp}`,
+      `data ${Buffer.byteLength(message)}`,
+      message,
+      `from ${ref}^0`,
+      `M 100644 ${blob} ${VULNERABLE_LOCKFILE}`,
+      '',
+    ].join('\n'),
+  );
+  // The branch moved under a checkout that may have it checked out: put the
+  // new file in the index and working tree so the checkout stays clean.
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD']).catch(() => '');
+  if (head === ref) await git(cwd, ['checkout', 'HEAD', '--', VULNERABLE_LOCKFILE]);
+}
+
 function expectStatus(step: string, res: HubResponse, status: number): void {
   if (res.status !== status) {
     throw new Error(
@@ -96,6 +147,7 @@ export async function seedFixtureRepository(opts: {
   if ((await status()).enabled) return false;
   if (await succeeds(git(cwd, ['remote', 'get-url', 'origin']))) return false;
 
+  await addVulnerableLockfile(cwd);
   await createBranch(cwd);
   const enabled = await request('POST', `${base}/git-host/enable`, { json: { importFrom: 'cwd' } });
   expectStatus('hosting the repository', enabled, 202);

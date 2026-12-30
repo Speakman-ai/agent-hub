@@ -1,4 +1,5 @@
 import { isLocalProjectPatch } from '../../shared/utils/settingsScopes.js';
+import { isSecurityAutofixCategory } from '../../shared/utils/securityAutofix.js';
 import {
   CreateBranchError,
   CreateProjectBranchRequestSchema,
@@ -89,6 +90,7 @@ import {
 } from '../project-members-store.js';
 import { getMembershipRole } from '../memberships-store.js';
 import { hasAtLeastRole } from '../roles.js';
+import { requireAdminForSecuritySettings } from '../security-settings-guard.js';
 import {
   devServerExecutionChanges,
   devServerCommandWriteRefusal,
@@ -2883,6 +2885,28 @@ This workspace has no git repo and no PR automation — your job is planning, or
         if (autoMerge !== undefined && typeof autoMerge !== 'boolean') {
           return res.status(400).json({ error: 'securityAutoPr.autoMerge must be a boolean' });
         }
+        const rawCategories = sec.categories;
+        if (rawCategories !== undefined) {
+          if (
+            typeof rawCategories !== 'object' ||
+            rawCategories === null ||
+            Array.isArray(rawCategories)
+          ) {
+            return res.status(400).json({ error: 'securityAutoPr.categories must be an object' });
+          }
+          for (const [key, value] of Object.entries(rawCategories)) {
+            if (!isSecurityAutofixCategory(key)) {
+              return res.status(400).json({
+                error: `securityAutoPr.categories.${key} is not a category (dependency, secret, code, iac)`,
+              });
+            }
+            if (typeof value !== 'boolean') {
+              return res
+                .status(400)
+                .json({ error: `securityAutoPr.categories.${key} must be a boolean` });
+            }
+          }
+        }
         // actorUserId: null/'' clears it; a string must reference an Admin/Owner
         // member of the caller's org (unattended automation acts as this user
         // and must hold merge rights).
@@ -2913,6 +2937,14 @@ This workspace has no git repo and no PR automation — your job is planning, or
           ...(project.securityAutoPr ?? {}),
           ...(enabled !== undefined ? { enabled } : {}),
           ...(autoMerge !== undefined ? { autoMerge } : {}),
+          ...(rawCategories !== undefined
+            ? {
+                categories: {
+                  ...(project.securityAutoPr?.categories ?? {}),
+                  ...(rawCategories as Record<string, boolean>),
+                },
+              }
+            : {}),
         };
         if (hasActor) {
           if (actorUserId === null) delete nextSec.actorUserId;
@@ -3575,7 +3607,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
       .then((refusal) => (refusal ? res.status(400).json({ error: refusal }) : next()))
       .catch(next);
   };
-  const guards = [checkSecretsAllowlist, finalizeQaTurnOnGate({ findProject })];
+  const guards = [
+    requireAdminForSecuritySettings,
+    checkSecretsAllowlist,
+    finalizeQaTurnOnGate({ findProject }),
+  ];
   router.patch('/api/projects/:projectId', guards, patchProjectSettings);
   router.patch('/api/projects/:projectId/settings', guards, patchProjectSettings);
 

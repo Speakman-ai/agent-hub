@@ -128,4 +128,35 @@ describe('PATCH /api/projects/:projectId — securityAutoPr', () => {
       .expect(400);
     expect((res.body as { error: string }).error).toMatch(/securityAutoPr.autoMerge must be/);
   });
+  it('merges securityAutoPr.categories per key', async () => {
+    const project = await createProject();
+    const projectId = project.id as string;
+    await request
+      .patch(`/api/projects/${projectId}`)
+      .send({ securityAutoPr: { enabled: true, categories: { code: true } } })
+      .expect(200);
+    const res = await request
+      .patch(`/api/projects/${projectId}`)
+      .send({ securityAutoPr: { categories: { dependency: false } } })
+      .expect(200);
+    expect((res.body as { securityAutoPr?: Record<string, unknown> }).securityAutoPr).toEqual({
+      enabled: true,
+      categories: { code: true, dependency: false },
+    });
+  });
+
+  it('rejects an unknown or non-boolean category with 400', async () => {
+    const project = await createProject();
+    const projectId = project.id as string;
+    const cloud = await request
+      .patch(`/api/projects/${projectId}`)
+      .send({ securityAutoPr: { categories: { cloud: true } } })
+      .expect(400);
+    expect((cloud.body as { error: string }).error).toMatch(/categories.cloud is not a category/);
+    const notBool = await request
+      .patch(`/api/projects/${projectId}`)
+      .send({ securityAutoPr: { categories: { iac: 'yes' } } })
+      .expect(400);
+    expect((notBool.body as { error: string }).error).toMatch(/categories.iac must be a boolean/);
+  });
 });

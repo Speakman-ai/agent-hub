@@ -44,6 +44,7 @@ vi.mock('../components/security/SecurityRunPanel', () => ({
 }));
 vi.mock('../components/security/SecurityExtras', () => ({
   AiTriageToggle: 'AiTriage',
+  AutofixTabToggle: 'AutofixTab',
   ConnectAwsEmptyState: 'ConnectAws',
   SecretsAllowlistNote: 'Allowlist',
 }));

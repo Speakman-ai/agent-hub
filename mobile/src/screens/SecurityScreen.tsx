@@ -23,6 +23,7 @@ import {
   scanInProgress,
   scanNowControl,
   SECURITY_EMPTY_HINT,
+  tabLabel,
   tabShowsAiTriage,
   tabShowsDependencyRescan,
   tabShowsFixActions,
@@ -31,6 +32,12 @@ import {
   type SecurityTab,
 } from '@shared/utils/securityScanner';
 import { readSecretsAllowlist, secretsAllowlistActive } from '@shared/utils/secretsAllowlist';
+import {
+  buildSecurityAutofixCategoryPatch,
+  isSecurityAutofixCategory,
+  readSecurityAutofixCategory,
+  type SecurityAutofixCategory,
+} from '@shared/utils/securityAutofix';
 import { useApp } from '../context/AppContext';
 import { SidebarContext } from '../context/SidebarContext';
 import { api } from '../utils/api';
@@ -48,6 +55,7 @@ import {
 } from '../components/security/SecurityRunPanel';
 import {
   AiTriageToggle,
+  AutofixTabToggle,
   ConnectAwsEmptyState,
   SecretsAllowlistNote,
 } from '../components/security/SecurityExtras';
@@ -111,6 +119,10 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
   // Optimistic AI triage value while its save is in flight; null once the
   // project in context holds the saved value.
   const [aiTriageSaved, setAiTriageSaved] = useState<boolean | null>(null);
+  const [tabAutofixSaved, setTabAutofixSaved] = useState<{
+    tab: SecurityAutofixCategory;
+    on: boolean;
+  } | null>(null);
   const activeStatus = STATUS_FILTERS.find((f) => f.key === statusFilter) || STATUS_FILTERS[0];
 
   // Requests resolve out of order (mount, scan events, actions). A generation
@@ -305,13 +317,17 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
     }
   };
 
-  const persistSecurityScan = async (patch: Record<string, unknown>, failure: string) => {
+  const persistSecurityScan = async (
+    patch: Record<string, unknown>,
+    failure: string,
+    key: 'securityScan' | 'securityAutoPr' = 'securityScan',
+  ) => {
     setSavingSetting(true);
     try {
-      const updated: any = await api.updateProject(projectId, { securityScan: patch });
+      const updated: any = await api.updateProject(projectId, { [key]: patch });
       // The project in context is what every security control reads, here and
       // when it next mounts, so the save goes there, not into local state.
-      if (aliveRef.current) applyProjectUpdate(projectId, updated, ['securityScan']);
+      if (aliveRef.current) applyProjectUpdate(projectId, updated, [key]);
       return updated ?? {};
     } catch (err: any) {
       Alert.alert('Could not save', err?.message || failure);
@@ -346,6 +362,26 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
     // A rejected save (e.g. 403 for a non-Admin) puts the persisted value back.
     if (!updated) setAiTriageSaved(before);
     else if (updated.securityScan) setAiTriageSaved(null);
+  };
+
+  const autofixTab = isSecurityAutofixCategory(tab) ? tab : null;
+  const tabAutofix =
+    autofixTab && tabAutofixSaved?.tab === autofixTab
+      ? tabAutofixSaved.on
+      : autofixTab
+        ? readSecurityAutofixCategory(project, autofixTab)
+        : false;
+  const toggleTabAutofix = async (next: boolean) => {
+    if (savingSetting || !autofixTab) return;
+    setTabAutofixSaved({ tab: autofixTab, on: next });
+    await persistSecurityScan(
+      buildSecurityAutofixCategoryPatch(autofixTab, next),
+      'Failed to update auto-fix for this tab',
+      'securityAutoPr',
+    );
+    if (!aliveRef.current) return;
+    // Saved: the project in context has the value. Rejected: it still has the old one.
+    setTabAutofixSaved(null);
   };
 
   const tabCounts = openCountsByTab(findingsResponse);
@@ -475,6 +511,14 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
 
       {project && tab === 'secret' ? (
         <SecretsAllowlistNote active={secretsAllowlistActive(readSecretsAllowlist(project))} />
+      ) : null}
+      {autofixTab && project?.gitHost === 'agenthub' ? (
+        <AutofixTabToggle
+          label={tabLabel(autofixTab)}
+          enabled={tabAutofix}
+          saving={savingSetting}
+          onChange={toggleTabAutofix}
+        />
       ) : null}
       {project && tabShowsAiTriage(tab) ? (
         <AiTriageToggle enabled={aiTriage} saving={savingSetting} onChange={toggleAiTriage} />

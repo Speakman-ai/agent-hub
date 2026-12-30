@@ -51,6 +51,7 @@ import {
   scanFindingFixProjectRefusal,
   selectFixableFindings,
 } from '../security-audit/fix-session.js';
+import { autofixScannerTabsAfterScan } from '../security-audit/category-autofix.js';
 import {
   autofixScopeAfterScan,
   dispatchCategoryFixes,
@@ -395,6 +396,23 @@ export default function createSecurityAuditRoutes(
           .then((all) => {
             if (!explicitAutofix) {
               if (all.dependency) autofixAfter(all.dependency);
+              autofixScannerTabsAfterScan(
+                {
+                  ...dispatchDeps(),
+                  store: store(),
+                  scanStore: scanStore(),
+                  dispatch: dispatchFixSession,
+                  dispatchScanBatch: dispatchScanBatchSession,
+                },
+                {
+                  project,
+                  scan: all,
+                  ownerUserId: createdBy,
+                  unattended: false,
+                  log: (msg) => console.log(msg),
+                  tag: 'security-audit',
+                },
+              );
               return;
             }
             const scope = autofixScopeAfterScan(toFix, all);

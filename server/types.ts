@@ -3959,7 +3959,17 @@ export interface Project {
    *   (merge rights). A manual Autofix click still attributes to the clicking
    *   user regardless of this field.
    */
-  securityAutoPr?: { enabled?: boolean; autoMerge?: boolean; actorUserId?: string };
+  securityAutoPr?: {
+    enabled?: boolean;
+    autoMerge?: boolean;
+    actorUserId?: string;
+    /**
+     * Per Security tab: whether scans hand that tab's open findings to a fix
+     * session while `enabled` is on (scanner tabs: server/security-audit/category-autofix.ts). A missing key means on for `dependency`
+     * and off for the scanner tabs (see shared/utils/securityAutofix.ts).
+     */
+    categories?: Partial<Record<'dependency' | 'secret' | 'code' | 'iac', boolean>>;
+  };
   /**
    * Project-scoped scheduled "background agents" — unattended AI jobs that run
    * on a cadence, distinct from interactive sessions and from per-agent

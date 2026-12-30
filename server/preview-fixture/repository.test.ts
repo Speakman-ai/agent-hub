@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type supertest from 'supertest';
 import { createProject, getRequest } from '../test/helpers.js';
-import { FIXTURE_PULL_REQUEST, seedFixtureRepository } from './repository.js';
+import { FIXTURE_PULL_REQUEST, seedFixtureRepository, VULNERABLE_LOCKFILE } from './repository.js';
 import type { HubRequest } from './seed.js';
 
 let request: supertest.Agent;
@@ -49,6 +49,21 @@ describe('preview fixture repository', () => {
       'docs/board-card-order.md',
     );
     expect(git('status', '--porcelain')).toBe('');
+  }, 30_000);
+
+  it('puts a lockfile with a vulnerable dependency on main, once', async () => {
+    const project = await createProject({ cwd });
+    const projectId = project.id as string;
+    expect(await seedFixtureRepository({ request: hub, projectId, cwd, pollMs: 20 })).toBe(true);
+
+    const lock = JSON.parse(git('show', `main:${VULNERABLE_LOCKFILE}`));
+    expect(lock.packages['node_modules/lodash'].version).toBe('4.17.11');
+    expect(git('log', '--format=%s', '-1', 'main')).toMatch(/vulnerable dependency/);
+    expect(git('status', '--porcelain')).toBe('');
+    // The pull request branch starts from it, so its diff stays one file.
+    expect(git('diff', '--name-only', 'main', FIXTURE_PULL_REQUEST.headBranch)).toBe(
+      'docs/board-card-order.md',
+    );
   }, 30_000);
 
   it('leaves a checkout that has an origin alone', async () => {

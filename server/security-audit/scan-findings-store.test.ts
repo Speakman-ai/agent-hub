@@ -463,3 +463,41 @@ describe('allowlist suppression', () => {
     expect(one()).toMatchObject({ status: 'fixed', dismiss_reason: null, dismissed_by: null });
   });
 });
+
+describe('Auto-fix handed records', () => {
+  it('lives only while the finding is open, whoever changes its status', () => {
+    run([finding({ fingerprint: 'a' }), finding({ fingerprint: 'b' })], 1000);
+    const [a, b] = store
+      .listFindings('p1')
+      .sort((x, y) => x.fingerprint.localeCompare(y.fingerprint));
+    store.markAutofixHanded('p1', [a!.id, b!.id], 'batch-1');
+    expect(store.autofixHandedIds('p1')).toEqual(new Set([a!.id, b!.id]));
+
+    // A run that fixes A drops its record; reopening it later starts clean.
+    run([finding({ fingerprint: 'b' })], 2000);
+    expect(store.autofixHandedIds('p1')).toEqual(new Set([b!.id]));
+    const reopened = run([finding({ fingerprint: 'a' }), finding({ fingerprint: 'b' })], 3000);
+    expect(reopened.reopenedFindings.map((f) => f.id)).toEqual([a!.id]);
+    expect(store.autofixHandedIds('p1')).toEqual(new Set([b!.id]));
+
+    // A person's dismissal drops it too.
+    store.dismissFinding({ projectId: 'p1', id: b!.id, reason: 'accepted risk' });
+    expect(store.autofixHandedIds('p1')).toEqual(new Set());
+  });
+
+  it('keeps records through a failed run', () => {
+    run([finding({ fingerprint: 'a' })], 1000);
+    const [a] = store.listFindings('p1');
+    store.markAutofixHanded('p1', [a!.id], 'batch-1');
+    store.recordRun({
+      projectId: 'p1',
+      scanner: 'opengrep',
+      category: 'code',
+      ref: 'main',
+      startedAt: 2000,
+      finishedAt: 2000,
+      error: 'crashed',
+    });
+    expect(store.autofixHandedIds('p1')).toEqual(new Set([a!.id]));
+  });
+});

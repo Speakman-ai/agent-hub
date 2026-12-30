@@ -22,8 +22,11 @@ import {
   type SecurityScheduleConfig,
 } from '../utils/securitySchedule';
 import {
+  buildSecurityAutofixCategoryPatch,
   buildSecurityAutofixPatch,
+  isSecurityAutofixCategory,
   nextAutofixConfig,
+  readSecurityAutofixCategory,
   readSecurityAutofixConfig,
   securityAutofixMode,
   SECURITY_AUTOFIX_OPTIONS,
@@ -52,7 +55,7 @@ import DependencyFindingCard from './security/DependencyFindingCard';
 import ScanFindingCard from './security/ScanFindingCard';
 import SecurityCategoryTabs from './security/SecurityCategoryTabs';
 import { AllCategoriesRunSummary, CategoryRunHeader } from './security/SecurityRunPanel';
-import { AiTriageToggle, ConnectAwsEmptyState } from './security/SecurityExtras';
+import { AiTriageToggle, AutofixTabToggle, ConnectAwsEmptyState } from './security/SecurityExtras';
 import { SecretsAllowlistPanel } from './security/SecretsAllowlistPanel';
 
 // Severity → sort rank (most urgent first). Mirrors the server's ORDER BY so a
@@ -616,12 +619,13 @@ function SecurityPageForProject({
   const persistProjectSetting = async (
     patch: Record<string, unknown>,
     failure: string,
+    key: 'securityScan' | 'securityAutoPr' = 'securityScan',
   ): Promise<boolean> => {
     setSavingSetting(true);
     // A save supersedes any project read still in flight.
     const gen = ++projectGenRef.current;
     try {
-      const updated: any = await api.updateProject(projectId, { securityScan: patch });
+      const updated: any = await api.updateProject(projectId, { [key]: patch });
       if (updated && gen === projectGenRef.current) setProject(updated);
       return true;
     } catch (err: any) {
@@ -658,6 +662,29 @@ function SecurityPageForProject({
       'Failed to update AI triage',
     );
     // A rejected save (e.g. 403 for a non-Admin) puts the persisted value back.
+    if (!saved) {
+      projectGenRef.current += 1;
+      setProject(before);
+    }
+  };
+
+  const autofixTab = isSecurityAutofixCategory(tab) ? tab : null;
+  const tabAutofix = autofixTab ? readSecurityAutofixCategory(project, autofixTab) : false;
+  const toggleTabAutofix = async (next: boolean) => {
+    if (savingSetting || !autofixTab) return;
+    const before = project;
+    setProject((prev: any) => ({
+      ...(prev ?? {}),
+      securityAutoPr: {
+        ...(prev?.securityAutoPr ?? {}),
+        categories: { ...(prev?.securityAutoPr?.categories ?? {}), [autofixTab]: next },
+      },
+    }));
+    const saved = await persistProjectSetting(
+      buildSecurityAutofixCategoryPatch(autofixTab, next),
+      'Failed to update auto-fix for this tab',
+      'securityAutoPr',
+    );
     if (!saved) {
       projectGenRef.current += 1;
       setProject(before);
@@ -774,6 +801,15 @@ function SecurityPageForProject({
             onToggleEnabled={toggleCategory}
           />
         )
+      ) : null}
+
+      {autofixTab && project?.gitHost === 'agenthub' ? (
+        <AutofixTabToggle
+          label={tabLabel(autofixTab)}
+          enabled={tabAutofix}
+          saving={savingSetting}
+          onChange={toggleTabAutofix}
+        />
       ) : null}
 
       {showTriageToggle ? (

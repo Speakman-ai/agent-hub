@@ -33,13 +33,13 @@ export const SECURITY_AUTOFIX_OPTIONS: {
     value: 'pr',
     label: 'Open PR',
     title:
-      'Every scan that finds a new vulnerable dependency starts a session to fix it, then opens a pull request for review.',
+      'Scans start sessions to fix findings in the tabs with Auto-fix on, then open a pull request for review.',
   },
   {
     value: 'merge',
     label: 'Auto-merge',
     title:
-      'Every scan that finds a new vulnerable dependency starts a session to fix it, opens a pull request, and merges it automatically once checks pass.',
+      'Scans start sessions to fix findings in the tabs with Auto-fix on, open a pull request, and merge it automatically once checks pass.',
   },
 ];
 
@@ -88,4 +88,52 @@ export function nextAutofixConfig(
 ): SecurityAutofixConfig | null {
   if (!isSecurityAutofixMode(value) || value === securityAutofixMode(config)) return null;
   return { enabled: value !== 'off', autoMerge: value === 'merge' };
+}
+
+/** Security page tabs Auto-fix can act on. Cloud findings are fixed in AWS. */
+export type SecurityAutofixCategory = 'dependency' | 'secret' | 'code' | 'iac';
+export const SECURITY_AUTOFIX_CATEGORIES: readonly SecurityAutofixCategory[] = [
+  'dependency',
+  'secret',
+  'code',
+  'iac',
+];
+
+export function isSecurityAutofixCategory(value: unknown): value is SecurityAutofixCategory {
+  return (SECURITY_AUTOFIX_CATEGORIES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Whether the tab's own Auto-fix switch is on, read from
+ * `securityAutoPr.categories`. Dependencies default to on, since Auto-fix
+ * covered them alone before tabs had a switch; the other tabs default to off.
+ * This is the switch only: nothing runs unless Auto-fix itself is on too.
+ */
+export function readSecurityAutofixCategory(
+  project: unknown,
+  category: SecurityAutofixCategory,
+): boolean {
+  const raw = (project as { securityAutoPr?: { categories?: unknown } } | null | undefined)
+    ?.securityAutoPr?.categories as Record<string, unknown> | null | undefined;
+  const value = raw && typeof raw === 'object' ? raw[category] : undefined;
+  if (typeof value === 'boolean') return value;
+  return category === 'dependency';
+}
+
+/** Whether scans fix the tab's findings on their own: Auto-fix on and the tab's switch on. */
+export function securityAutofixCategoryActive(
+  project: unknown,
+  category: SecurityAutofixCategory,
+): boolean {
+  return (
+    readSecurityAutofixConfig(project).enabled && readSecurityAutofixCategory(project, category)
+  );
+}
+
+/** `securityAutoPr` PATCH body for one tab's switch. The server merges `categories` per key. */
+export function buildSecurityAutofixCategoryPatch(
+  category: SecurityAutofixCategory,
+  on: boolean,
+): { categories: Partial<Record<SecurityAutofixCategory, boolean>> } {
+  return { categories: { [category]: on } };
 }

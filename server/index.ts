@@ -58,6 +58,7 @@ import { maybeRunPushSecurityScan } from './security-audit/on-push.js';
 import { startScheduledSecurityScanner } from './security-audit/scheduled-scan.js';
 import type { SecurityAutofixDeps } from './security-audit/autofix.js';
 import { createSecurityAuditStore } from './security-audit/findings-store.js';
+import { createScanFindingsStore } from './security-audit/scan-findings-store.js';
 import { recordRecentPush } from './git-host/recent-pushes.js';
 import { createNativePrService } from './native-pr/service.js';
 import {
@@ -913,6 +914,7 @@ const securityAutofixDeps = (): SecurityAutofixDeps => {
     handleChat: routeDeps.handleChat,
     broadcast,
     store: securityAuditStore,
+    scanStore: createScanFindingsStore(getDb()),
   };
 };
 

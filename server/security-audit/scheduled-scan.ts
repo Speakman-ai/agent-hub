@@ -36,6 +36,7 @@ import {
   maybeDispatchAutofixAfterScan,
   type SecurityAutofixDeps,
 } from './autofix.js';
+import { autofixScannerTabsAfterScan } from './category-autofix.js';
 
 export type SecurityScanSchedule = 'off' | 'daily' | 'weekly';
 
@@ -195,6 +196,16 @@ export async function runScheduledSecurityScans(deps: ScheduledSecurityScanDeps)
           result,
           autofix: deps.autofix,
           dispatchAutofix: deps.dispatchAutofix,
+          log,
+          tag: 'security-schedule',
+        });
+      }
+      if (deps.autofix) {
+        autofixScannerTabsAfterScan(deps.autofix, {
+          project,
+          scan: all,
+          ownerUserId: null,
+          unattended: true,
           log,
           tag: 'security-schedule',
         });

@@ -64,6 +64,40 @@ export function AiTriageToggle({
   );
 }
 
+/** Per-tab Auto-fix switch. It only takes effect while Auto-fix itself is on. */
+export function AutofixTabToggle({
+  label,
+  enabled,
+  saving,
+  onChange,
+}: {
+  label: string;
+  enabled: boolean;
+  saving: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <View style={styles.triage} testID="security-autofix-tab">
+      <View style={styles.triageRow}>
+        <Text style={styles.triageLabel}>Auto-fix {label}</Text>
+        <Switch
+          testID="security-autofix-tab-toggle"
+          value={enabled}
+          disabled={saving}
+          onValueChange={onChange}
+          trackColor={{ false: colors.gray700, true: colors.emerald500 }}
+          style={styles.switch}
+        />
+      </View>
+      <Text style={styles.triageDesc}>
+        While Auto-fix is on, each scan hands this tab's open findings that no fix session has had
+        yet to a fix session, the same one Autofix starts. A finding that comes back is handed
+        again.
+      </Text>
+    </View>
+  );
+}
+
 /** Secrets tab: whether the project's allowlist suppresses findings. Edited on the web. */
 export function SecretsAllowlistNote({ active }: { active: boolean }) {
   if (!active) return null;

@@ -77,6 +77,19 @@ beforeEach(() => {
 });
 
 describe('securityAutofixEnabled', () => {
+  it('is off when the Dependencies tab switch is turned off', () => {
+    expect(
+      securityAutofixEnabled(
+        project({ securityAutoPr: { enabled: true, categories: { dependency: false } } }),
+      ),
+    ).toBe(false);
+    expect(
+      securityAutofixEnabled(
+        project({ securityAutoPr: { enabled: true, categories: { code: true } } }),
+      ),
+    ).toBe(true);
+  });
+
   it('is off unless the project is Hub-hosted AND opted in', () => {
     expect(securityAutofixEnabled(project())).toBe(false);
     expect(securityAutofixEnabled(project({ securityAutoPr: { enabled: true } }))).toBe(true);

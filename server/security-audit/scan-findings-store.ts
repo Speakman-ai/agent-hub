@@ -96,6 +96,19 @@ export const SECURITY_SCAN_SCHEMA = `
     created_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, kind, finding_id)
   );
+
+  -- Findings an Auto-fix session was handed, so later scans do not hand them
+  -- again. A row lives only while its finding is open: every write here that
+  -- changes a finding's status drops the rows of findings that are not open,
+  -- in the same transaction, so a finding that reopens is due again whichever
+  -- path reopened it.
+  CREATE TABLE IF NOT EXISTS security_scan_autofix_handed (
+    project_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    handed_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, finding_id)
+  );
 `;
 
 /**
@@ -342,6 +355,10 @@ export interface ScanFindingsStore {
    * transaction rolls back and the findings stay queued for the next scan.
    */
   deliverPendingCard<T>(projectId: string, deliver: (pending: PendingCardFindings) => T): T;
+  /** Record that an Auto-fix session was handed these findings. */
+  markAutofixHanded(projectId: string, ids: string[], sessionId: string, now?: number): void;
+  /** Findings an Auto-fix session has been handed. */
+  autofixHandedIds(projectId: string): Set<string>;
 }
 
 /**
@@ -466,6 +483,21 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
     for (const id of ids) insertPending.run(projectId, kind, id, now);
   };
 
+  const insertAutofixHanded = db.prepare(`
+    INSERT OR REPLACE INTO security_scan_autofix_handed (project_id, finding_id, session_id, handed_at)
+    VALUES (?, ?, ?, ?)
+  `);
+  const selectAutofixHanded = db.prepare(
+    `SELECT finding_id FROM security_scan_autofix_handed WHERE project_id = ?`,
+  );
+  const pruneAutofixHanded = db.prepare(`
+    DELETE FROM security_scan_autofix_handed
+     WHERE project_id = ?
+       AND finding_id NOT IN (
+         SELECT id FROM security_scan_findings WHERE project_id = ? AND status = 'open'
+       )
+  `);
+
   const get = (projectId: string, id: string): ScanFinding | null => {
     const row = selectFinding.get(projectId, id) as ScanFindingRow | undefined;
     return row ? fromRow(row) : null;
@@ -572,6 +604,10 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
             ? JSON.stringify(result.notEvaluated)
             : null,
       });
+      // Only a successful run changes statuses. A finding it fixed or
+      // allowlisted loses its Auto-fix handed record here, so one that comes
+      // back later starts with none.
+      if (status === 'succeeded') pruneAutofixHanded.run(projectId, projectId);
       const run = runFromRow(selectRun.get(runId) as ScanRunRow);
       return { run, newFindings, reopenedFindings, updated, fixed };
     })();
@@ -589,6 +625,18 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
   return {
     recordRun,
     queueCardFindings: queueCard,
+    markAutofixHanded(projectId, ids, sessionId, now = Date.now()) {
+      db.transaction(() => {
+        for (const id of ids) insertAutofixHanded.run(projectId, id, sessionId, now);
+      })();
+    },
+    autofixHandedIds(projectId) {
+      return new Set(
+        (selectAutofixHanded.all(projectId) as Array<{ finding_id: string }>).map(
+          (r) => r.finding_id,
+        ),
+      );
+    },
     deliverPendingCard(projectId, deliver) {
       return db.transaction(() => {
         const rows = selectPending.all(projectId) as Array<{ kind: string; finding_id: string }>;
@@ -667,7 +715,10 @@ export function createScanFindingsStore(db: Database.Database): ScanFindingsStor
     },
     dismissFinding({ projectId, id, reason = null, dismissedBy = null, now = Date.now() }) {
       if (!selectFinding.get(projectId, id)) return null;
-      setDismissed.run(reason, dismissedBy, now, projectId, id);
+      db.transaction(() => {
+        setDismissed.run(reason, dismissedBy, now, projectId, id);
+        pruneAutofixHanded.run(projectId, projectId);
+      })();
       return get(projectId, id);
     },
     setTriage(projectId, id, triage) {

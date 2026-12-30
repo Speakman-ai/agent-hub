@@ -1122,6 +1122,28 @@ describe('SecurityPage category tabs and scanner findings', () => {
     });
   });
 
+  it('saves a tab Auto-fix switch to securityAutoPr.categories', async () => {
+    (api.updateProject as any).mockResolvedValue({
+      id: 'proj-1',
+      gitHost: 'agenthub',
+      securityAutoPr: { categories: { code: true } },
+    });
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    await waitFor(() => expect(screen.getByTestId('security-run-summary')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('security-tab-code'));
+    const toggle = (await screen.findByTestId('security-autofix-tab-toggle')) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(api.updateProject).toHaveBeenCalledWith('proj-1', {
+      securityAutoPr: { categories: { code: true } },
+    });
+    expect((screen.getByTestId('security-autofix-tab-toggle') as HTMLInputElement).checked).toBe(
+      true,
+    );
+  });
+
   it('AI triage is off by default and saves to securityScan.aiTriage', async () => {
     (api.updateProject as any).mockResolvedValue({
       id: 'proj-1',

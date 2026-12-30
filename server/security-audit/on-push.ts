@@ -30,6 +30,7 @@ import {
   maybeDispatchAutofixAfterScan,
   type SecurityAutofixDeps,
 } from './autofix.js';
+import { autofixScannerTabsAfterScan } from './category-autofix.js';
 
 export interface PushSecurityScanDeps {
   stmts: Stmts;
@@ -151,6 +152,16 @@ export function maybeRunPushSecurityScan(
           result,
           autofix: deps.autofix,
           dispatchAutofix: deps.dispatchAutofix,
+          log,
+          tag: 'security-on-push',
+        });
+      }
+      if (deps.autofix) {
+        autofixScannerTabsAfterScan(deps.autofix, {
+          project,
+          scan: all,
+          ownerUserId: null,
+          unattended: true,
           log,
           tag: 'security-on-push',
         });

@@ -23,10 +23,13 @@
  * fatal: the session is still dispatched, just unowned.
  */
 
+import { readSecurityAutofixCategory } from '../../shared/utils/securityAutofix.js';
 import type { Project } from '../types.js';
 import type { FinalizeAutomationLevel } from '../finalize/automation.js';
 import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 import type { SecurityAuditStore } from './findings-store.js';
+import type { ScanFindingsStore } from './scan-findings-store.js';
+import type { dispatchScanBatchFixSession } from './fix-batch.js';
 import {
   dispatchSecurityFixSession,
   selectFixableFindings,
@@ -42,6 +45,10 @@ export interface SecurityAutofixDeps extends DispatchSecurityFixDeps {
   store: SecurityAuditStore;
   /** Test seam — defaults to {@link dispatchSecurityFixSession}. */
   dispatch?: typeof dispatchSecurityFixSession;
+  /** Scanner findings, for the Secrets, Code and IaC tabs. Defaults to the shared db. */
+  scanStore?: ScanFindingsStore;
+  /** Test seam for the scanner tabs' batch session. */
+  dispatchScanBatch?: typeof dispatchScanBatchFixSession;
 }
 
 export interface SecurityAutofixSession {
@@ -64,9 +71,16 @@ export interface SecurityAutofixOutcome {
 
 const NO_OP: SecurityAutofixOutcome = { session: null, error: null };
 
-/** Whether the project opted into fixing findings automatically on every scan. */
+/**
+ * Whether scans fix new vulnerable dependencies on their own: Auto-fix on and
+ * the Dependencies tab's switch not turned off.
+ */
 export function securityAutofixEnabled(project: Project): boolean {
-  return project.gitHost === 'agenthub' && project.securityAutoPr?.enabled === true;
+  return (
+    project.gitHost === 'agenthub' &&
+    project.securityAutoPr?.enabled === true &&
+    readSecurityAutofixCategory(project, 'dependency')
+  );
 }
 
 /**
@@ -100,7 +114,7 @@ export function maybeDispatchAutofixAfterScan(
   const explicit = args.explicit === true;
 
   if (project.gitHost !== 'agenthub') return NO_OP;
-  if (!explicit && project.securityAutoPr?.enabled !== true) return NO_OP;
+  if (!explicit && !securityAutofixEnabled(project)) return NO_OP;
   // A dry run persisted nothing, so there is no authoritative open-finding set.
   if (scan.dryRun) return NO_OP;
   if (!explicit && scan.newFindings + scan.reopened <= 0) return NO_OP;
