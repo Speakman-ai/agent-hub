@@ -23,6 +23,7 @@ import {
   readDeployYamlAtCommit,
 } from '../deploy/deployment-checkout.js';
 import { loadStoredDeployConfig } from '../deploy/deploy-settings-lazy.js';
+import type { DeployMigrateConfig } from '../deploy/deploy-migrate.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { loadEnvironmentSecretsForDeploy } from '../deploy/deployment-env-secrets-store.js';
 import { createSecretRedactor } from '../deploy/secret-redaction.js';
@@ -61,9 +62,28 @@ import {
   assertProductionPlan,
   type ProductionAppTarget,
 } from './production-app-plan.js';
+import {
+  DATABASE_URL,
+  databaseSecretsToMask,
+  ensureProductionDatabase,
+  migrationToRun,
+  noteDatabaseInUse,
+  productionMigrationOf,
+  startPlan,
+  waitsForDatabase,
+  withBuildPlaceholder,
+} from './production-database.js';
+import {
+  endMigration,
+  listOpenMigrations,
+  noteMigrationHost,
+  releaseMigration,
+  reserveMigration,
+} from './production-database-store.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './production-environment-event.js';
 import { PRODUCTION_ENVIRONMENT, removeProductionEnvironment } from './production-environment.js';
 import {
+  getCurrentInstanceId,
   getInstance,
   getInstanceByJob,
   keptLogs,
@@ -80,6 +100,7 @@ import {
 } from './production-environment-store.js';
 import {
   getProductionSlot,
+  listProductionHosts,
   releaseProductionSlot,
   reserveProductionSlot,
 } from './production-host-pool.js';
@@ -106,6 +127,8 @@ const REPORT_LAG_MS = 30 * SECOND;
 const INCOMPLETE_GRACE_MS = 30 * SECOND;
 /** An agent whose job was taken away may go on until its next heartbeat. */
 const CANCEL_LAG_MS = MINUTE;
+/** AWS lists a machine as gone when it begins to end it. Its programs run a little longer. */
+const MACHINE_END_MS = 10 * MINUTE;
 /** Live for this long, the next failure is news again. */
 const RECOVERED_AFTER_MS = 10 * MINUTE;
 /** Built versions kept per project, so that one can be started again or gone back to. */
@@ -145,17 +168,21 @@ class CannotBuildError extends Error {}
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export async function previewConfigAt(project: Project, sha: string): Promise<PreviewConfig> {
+/** What a commit runs in production, and what migrates its database first. */
+export async function productionConfigAt(
+  project: Project,
+  sha: string,
+): Promise<{ preview: PreviewConfig; migrate: DeployMigrateConfig | null }> {
   const stored = await loadStoredDeployConfig(project.id);
   const at = stored ? null : await readDeployYamlAtCommit({ project, sha });
-  const preview =
-    stored?.preview ?? (at?.kind === 'present' ? parseDeployConfig(at.raw).preview : null);
+  const config = stored ?? (at?.kind === 'present' ? parseDeployConfig(at.raw) : null);
+  const preview = config?.preview;
   if (!preview) {
     throw new CannotBuildError(
       'The project has no "preview" block in .agent-hub/deploy.yaml, which says what to run.',
     );
   }
-  return preview;
+  return { preview, migrate: config.environments.get(PRODUCTION_ENVIRONMENT)?.migrate ?? null };
 }
 
 /** Check the commit out, make sure it is on the default branch, and ship it to the runners. */
@@ -177,7 +204,7 @@ async function prepareBuildFromRepo(
         `Commit ${sha.slice(0, 12)} is not on the default branch, and only that goes to production.`,
       );
     });
-    const preview = await previewConfigAt(project, sha);
+    const { preview, migrate } = await productionConfigAt(project, sha);
     // Never the values pull request environments get, which are not production's.
     const missing = preview.secrets.filter((name) => !Object.hasOwn(variables, name));
     if (missing.length) {
@@ -200,6 +227,13 @@ async function prepareBuildFromRepo(
         port: preview.port,
         health: preview.health,
         healthTimeoutMs: preview.healthTimeoutMinutes * MINUTE,
+        ...(migrate && {
+          migrate: {
+            service: migrate.service ?? preview.service,
+            command: migrate.run,
+            timeoutMs: migrate.timeoutMinutes * MINUTE,
+          },
+        }),
       },
       worktree,
       skippedSteps: preview.steps.map((s) => s.name),
@@ -220,12 +254,15 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   const scale = deps.scale ?? (() => void reconcileFleetCapacity());
   const secretsOf =
     deps.secrets ?? ((id) => loadEnvironmentSecretsForDeploy(id, PRODUCTION_ENVIRONMENT));
+  /** What a build gets. The CI fleet runs code agents wrote, so no database address. */
+  const buildVariables = (i: ProductionInstance): Record<string, string> =>
+    withBuildPlaceholder(i.orgId, i.projectId, secretsOf(i.projectId).env);
   const prepareBuild =
     deps.prepareBuild ??
     (async (project, instance) => {
       const store = bundles();
       if (!store) throw new Error('This Hub has no bucket for worktrees.');
-      return prepareBuildFromRepo(store, secretsOf(project.id).env, project, instance);
+      return prepareBuildFromRepo(store, buildVariables(instance), project, instance);
     });
   const reportedUnknown = new Set<string>();
 
@@ -240,7 +277,10 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
 
   const redacted = (i: ProductionInstance, text: string): string => {
     try {
-      const redact = createSecretRedactor(secretsOf(i.projectId).redactValues);
+      const redact = createSecretRedactor([
+        ...secretsOf(i.projectId).redactValues,
+        ...databaseSecretsToMask(i.orgId, i.projectId),
+      ]);
       return keptLogs(text.split('\n').map(redact).join('\n'));
     } catch (err) {
       return `The output is withheld, because the secrets to mask in it cannot be read: ${message(err)}`;
@@ -301,6 +341,16 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     const project = deps.findProject(i.projectId);
     if (!project) return;
     const buildAttempts = i.buildAttempts + 1;
+    // Before the build, which has to know that there is one. It is made meanwhile.
+    const database = ensureProductionDatabase({ project, orgId: i.orgId, now: now() });
+    // Built without one, the app would fall back to a database of its compose file, whose
+    // data does not last, and nothing could put the real address into that plan later.
+    const without = !database.ok && database.reason !== 'production_database_not_set_up';
+    if (without && !Object.hasOwn(secretsOf(i.projectId).env, DATABASE_URL)) {
+      const detail = `Waiting for a database. ${database.message}`;
+      if (i.detail !== detail) change(i, { detail });
+      return;
+    }
     try {
       const { sha, composeFile, target, worktree, skippedSteps } = await prepareBuild(project, i);
       if (!stillWanted(i.id)) return;
@@ -358,7 +408,54 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
 
   // Running
 
-  function start(i: ProductionInstance, runnerClass: string): void {
+  /** What has to happen before this version may start on a machine, or null. */
+  function startWaitsFor(i: ProductionInstance, hostInstanceId: string): string | null {
+    const plan = loadPlan(i.id);
+    if (waitsForDatabase(i.orgId, i.projectId, plan)) {
+      return 'Waiting for the database of the app.';
+    }
+    const about = { orgId: i.orgId, projectId: i.projectId, commitSha: i.commitSha ?? '' };
+    const name = migrationToRun({ ...about, plan });
+    if (name === null) return null;
+    releaseStoppedMigrations();
+    // Held from here on, so a version queued for another host meanwhile has to wait.
+    return reserveMigration({
+      ...{ instanceId: i.id, name, commitSha: about.commitSha, hostInstanceId, startedAt: now() },
+    })
+      ? null
+      : 'Waiting for the migration of another version.';
+  }
+
+  const migrationJobIsLive = (instanceId: string): boolean => {
+    const jobId = getInstance(instanceId)?.startJobId;
+    return !!jobId && isLive(getRunnerJobStatus(jobId));
+  };
+
+  /**
+   * Give back the right to migrate where nothing can be migrating. A start that is lost
+   * or cancelled here says nothing about its machine, which may be cut off from the Hub
+   * and not from the database. So once a machine took it, it ends with that machine's
+   * word (`recordResult`, `recordReport`) or with the machine.
+   */
+  function releaseStoppedMigrations(): void {
+    const machines = new Set(listProductionHosts().map((h) => h.instanceId));
+    for (const m of listOpenMigrations()) {
+      if (m.hostInstanceId === null) {
+        if (!migrationJobIsLive(m.instanceId)) releaseMigration(m.instanceId);
+        continue;
+      }
+      const since = noteMigrationHost(m.instanceId, !machines.has(m.hostInstanceId), now());
+      if (since !== null && now() - since >= MACHINE_END_MS) releaseMigration(m.instanceId);
+    }
+  }
+
+  function start(i: ProductionInstance, host: { instanceId: string; runnerClass: string }): void {
+    const { runnerClass } = host;
+    const detail = startWaitsFor(i, host.instanceId);
+    if (detail) {
+      if (i.state !== 'starting' || i.detail !== detail) change(i, { state: 'starting', detail });
+      return;
+    }
     const wire: RunnerJobWireSpec = {
       orgId: i.orgId,
       projectId: i.projectId,
@@ -445,21 +542,26 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     const job = i.startJobId ? getRunnerJobStatus(i.startJobId) : null;
     if (!i.startJobId) {
       if (host.state === 'unreachable') return unreachable(i, host.instanceId);
-      return start(i, host.runnerClass);
+      return start(i, { instanceId: host.instanceId, runnerClass: host.runnerClass });
     }
     if (job && LIVE_JOB_STATES.includes(job.state)) {
       if (host.state === 'unreachable') unreachable(i, host.instanceId);
       return;
     }
     if (job?.state === 'failed') {
-      const logs = i.reason === 'start_failed' ? {} : { logs: redacted(i, jobLogs(job.id)) };
-      return unhealthy(i, 'start_failed', job.detail ?? 'The app did not start.', logs);
+      const logs = ['start_failed', 'migration_failed'].includes(i.reason ?? '')
+        ? {}
+        : { logs: redacted(i, jobLogs(job.id)) };
+      const reason =
+        productionMigrationOf(i.id)?.ok === false ? 'migration_failed' : 'start_failed';
+      return unhealthy(i, reason, job.detail ?? 'The app did not start.', logs);
     }
     const reported = i.reportedAt !== null ? i.reportedStatus : null;
     // Gone from its host, or the agent went away before it had started everything.
     if (reported === 'missing' || (reported === null && job?.state !== 'succeeded')) {
       if (reported === null && endedAgo(i.startJobId) < REPORT_LAG_MS) return;
-      if (i.startAttempts < MAX_ATTEMPTS) return start(i, host.runnerClass);
+      if (i.startAttempts < MAX_ATTEMPTS)
+        return start(i, { instanceId: host.instanceId, runnerClass: host.runnerClass });
       return unhealthy(
         i,
         'start_failed',
@@ -486,7 +588,12 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         const recovered =
           i.noticeKey !== null && i.liveSince !== null && now() - i.liveSince >= RECOVERED_AFTER_MS;
         if (i.state === 'live' && !recovered) return;
-        if (i.state !== 'live') log(`${i.projectId} ${i.id}: live on ${i.hostInstanceId}`);
+        if (i.state !== 'live') {
+          log(`${i.projectId} ${i.id}: live on ${i.hostInstanceId}`);
+          if (getCurrentInstanceId(i.orgId, i.projectId) === i.id) {
+            noteDatabaseInUse(i.orgId, i.projectId, i.id, { now: now(), fromItsStart: true });
+          }
+        }
         return change(i, {
           state: 'live',
           reason: null,
@@ -634,6 +741,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
 
   async function round(): Promise<void> {
     stopOrphans();
+    releaseStoppedMigrations();
     await Promise.all(listOpenInstances().map((i) => step(i.id)));
     await sendNotices();
     await removeOldArchives();
@@ -675,16 +783,20 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       const spec = JSON.parse(job.specJson) as RunnerJobWireSpec;
       const imageKey = productionImageKey(i.orgId, i.projectId, i.imageId);
       if (job.kind === 'production_app') {
-        const plan = loadPlan(i.id);
+        const plan = startPlan({
+          ...{ orgId: i.orgId, projectId: i.projectId, instanceId: i.id },
+          ...{ commitSha: i.commitSha ?? '', hostInstanceId: i.hostInstanceId! },
+          ...{ plan: loadPlan(i.id), now: now() },
+        });
         const archiveUrl = await store.downloadUrl(imageKey);
         return { ...spec, productionStart: { instanceId: i.id, plan, archiveUrl } };
       }
-      const secrets = inOrgOf(i, () => secretsOf(i.projectId));
-      if (!secrets) throw new Error("The organization's database cannot be opened.");
+      const env = inOrgOf(i, () => buildVariables(i));
+      if (!env) throw new Error("The organization's database cannot be opened.");
       const getUrl = (await bundles()?.presignGet?.(spec.worktreeRef!.key)) ?? undefined;
       return {
         ...spec,
-        env: { ...secrets.env },
+        env,
         worktreeRef: { ...spec.worktreeRef!, ...(getUrl ? { getUrl } : {}) },
         productionBuild: { ...spec.productionBuild!, uploadUrl: await store.uploadUrl(imageKey) },
       };
@@ -695,6 +807,16 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       const i = getInstanceByJob(jobId);
       const finish = (state: 'succeeded' | 'failed' | 'lost', detail: string | null = null) =>
         reportRunnerJob({ jobId, state, detail: detail?.slice(0, 2000) ?? null, now: now() });
+      if (i && result.status === 'started') endMigration(i.id, true, null, now());
+      if (i && result.status === 'failed') {
+        const done = result.migration === 'done';
+        if (done) endMigration(i.id, true, null, now());
+        // With containers left it may go on. A later report says when they are gone.
+        else if (!result.uncleared) {
+          if (result.migration) endMigration(i.id, false, result.detail, now());
+          else releaseMigration(i.id);
+        }
+      }
       if (result.status === 'failed') finish(result.appFault ? 'failed' : 'lost', result.detail);
       else if (!i || result.status === 'started') finish('succeeded');
       else if (!stillWanted(i.id) || !isLive(getRunnerJobStatus(jobId))) {
@@ -746,6 +868,11 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       };
       for (const id of report.partial) {
         const i = wanted(id);
+        // A start that failed keeps nothing, so this is what its host could not remove.
+        if (i?.startJobId && getRunnerJobStatus(i.startJobId)?.state === 'failed') {
+          remove.push(id);
+          continue;
+        }
         // While it is being started it is not complete yet.
         if (!i?.startJobId || !startIsOver(i.startJobId)) continue;
         if (i.reportedStatus === 'missing') continue;
@@ -776,6 +903,14 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         } else if (startIsOver(i.startJobId)) {
           change(i, { reportedStatus: 'missing', reportedAt: at });
         }
+      }
+      for (const m of listOpenMigrations()) {
+        if (m.hostInstanceId !== hostInstanceId || migrationJobIsLive(m.instanceId)) continue;
+        // One that was on its way when the start was taken does not show it yet.
+        if (at - m.startedAt < REPORT_LAG_MS) continue;
+        // A machine that says so is there, whatever AWS lists.
+        if (report.partial.includes(m.instanceId)) noteMigrationHost(m.instanceId, false, at);
+        else releaseMigration(m.instanceId);
       }
       void tick();
       return remove;

@@ -127,7 +127,10 @@ describe('GET /api/projects/:projectId/setup-status', () => {
     ]);
     expect(body.items[0]!.reason).toMatch(/placeholder/);
     expect(body.items[3]!.reason).toBe('Production hosting is not turned on for this Hub.');
-    expect(body.items[4]!.reason).toMatch(/hosting is not available yet/);
+    expect(body.items[4]!.reason).toBe(
+      "No database yet. The Hub's database service is not available.",
+    );
+    expect(body.items[5]!.reason).toMatch(/hosting is not available yet/);
     for (const item of body.items) expect(Date.parse(item.checkedAt)).toBeGreaterThan(0);
   });
 

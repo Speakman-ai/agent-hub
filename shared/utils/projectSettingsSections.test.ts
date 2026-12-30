@@ -33,9 +33,9 @@ describe('project settings section routes', () => {
     expect(projectSettingsView('p1', 'rules')).toBe('project-settings:p1:rules');
   });
 
-  it('has Autonomy and Setup sections only on a project created with the option', () => {
+  it('has Autonomy, Setup and Database sections only on a project created with the option', () => {
     const keys = (project: any) => projectSettingsSectionsFor(project).map((s) => s.key);
-    for (const key of ['autonomy', 'setup']) {
+    for (const key of ['autonomy', 'setup', 'database']) {
       expect(keys({ autonomy: { enabled: false } })).toContain(key);
       expect(keys({})).not.toContain(key);
       expect(keys(null)).not.toContain(key);

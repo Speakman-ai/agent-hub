@@ -86,6 +86,9 @@ module "production_pool" {
   hub_port         = var.agent_hub_target_port
   token_secret_arn = aws_secretsmanager_secret.production_pool_token[0].arn
 
+  # Empty without a database service (production-database.tf).
+  allowed_private_destinations = local.production_database_destinations
+
   tags = { Project = var.project_name }
 }
 

@@ -57,6 +57,9 @@ vi.mock('../components/settings/ProjectAutonomySection', () => ({
 vi.mock('../components/settings/ProjectSetupStatus', () => ({
   default: () => <div data-testid="setup-status" />,
 }));
+vi.mock('../components/settings/ProductionDatabaseSection', () => ({
+  default: () => <div data-testid="database" />,
+}));
 vi.mock('../components/settings/ProjectEmailLogoSection', () => ({ default: () => null }));
 
 const appState: any = { projects: [], refreshProjects: vi.fn(() => Promise.resolve()) };

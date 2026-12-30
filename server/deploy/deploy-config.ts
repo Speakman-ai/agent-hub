@@ -53,6 +53,9 @@
  *     its production hosts (`preview/production-environment.ts`). It has no steps,
  *     runner or timeout, and is not deployed through the orchestrator. Allowed in
  *     the same projects as `health`.
+ *   - `migrate` is an optional block with the command that migrates the production
+ *     database before a commit goes live (`deploy-migrate.ts`). Only with
+ *     `hosting: hub`: no deploy step or runner reaches that database.
  *   - `preview` is an optional block declaring what a PR environment boots
  *     (compose file, exposed service + port, post-up steps, health path,
  *     preview-secret names). See `deploy-preview-config.ts`. When present,
@@ -68,6 +71,7 @@ import { parse as parseYaml, YAMLParseError } from 'yaml';
 import type { Project } from '../types.js';
 import { DeployConfigError } from './deploy-config-error.js';
 import { parseHealthConfig, type DeployHealthConfig } from './deploy-health.js';
+import { parseMigrateConfig, type DeployMigrateConfig } from './deploy-migrate.js';
 import {
   compileGithubWorkflowRun,
   parseGithubWorkflowStepConfig,
@@ -102,6 +106,7 @@ const SUPPORTED_ENV_KEYS = new Set([
   'readiness',
   'health',
   'hosting',
+  'migrate',
   'steps',
 ]);
 const SUPPORTED_STEP_KEYS = new Set(['name', 'run', 'github_workflow']);
@@ -146,6 +151,8 @@ export interface DeployEnvironmentConfig {
   health?: DeployHealthConfig | null;
   /** Agent Hub runs this environment on its own hosts. Absent: the steps deploy it. */
   hosting?: 'hub';
+  /** What migrates the production database before a commit goes live. */
+  migrate?: DeployMigrateConfig;
   /** Ordered steps: at least one, or none with `hosting`. */
   steps: DeployStep[];
 }
@@ -375,6 +382,7 @@ function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
   const origin = parseOptionalOrigin(raw.origin, name);
   const readiness = parseOptionalReadiness(raw.readiness, origin, name);
   const health = parseHealthConfig(raw.health, origin, name);
+  const migrate = parseMigrateConfig(raw.migrate, raw.hosting, name);
 
   return {
     name,
@@ -385,6 +393,7 @@ function parseEnvironment(name: string, raw: unknown): DeployEnvironmentConfig {
     readiness,
     ...(health && { health }),
     ...(hosting && { hosting }),
+    ...(migrate && { migrate }),
     steps: (hosting ? [] : (steps as unknown[])).map((step, i) => parseStep(step, i + 1, name)),
   };
 }

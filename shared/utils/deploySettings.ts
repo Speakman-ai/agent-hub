@@ -59,6 +59,8 @@ export interface DeployEnvironmentForm {
   health: DeployHealthForm;
   /** Agent Hub runs it on its own hosts, so it has no steps. */
   hosting?: 'hub';
+  /** The `migrate:` block, which the form keeps as it is. */
+  migrate?: unknown;
   steps: DeployStepForm[];
 }
 
@@ -214,6 +216,7 @@ export function deployDocumentToForm(
     readiness: str(env.readiness),
     health: healthToForm(env.health),
     ...(env.hosting === 'hub' && { hosting: 'hub' as const }),
+    ...(env.migrate ? { migrate: env.migrate } : {}),
     steps: Array.isArray(env.steps) ? env.steps.map(stepToForm) : [],
   }));
 }
@@ -270,6 +273,7 @@ export function deployFormToDocument(envs: DeployEnvironmentForm[]): DeployFormR
     if (env.readiness.trim()) out.readiness = env.readiness.trim();
     const health = healthToDocument(env.health, label, errors);
     if (health) out.health = health;
+    if (env.migrate) out.migrate = env.migrate;
 
     if (env.hosting) {
       if (name && !hasOwn(document, name)) document[name] = out;

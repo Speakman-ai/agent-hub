@@ -8,6 +8,7 @@ import { FakeProductionDocker, flagValues } from '../test/fake-production-docker
 import type { ProductionStartSpec } from './production-job-wire.js';
 import {
   AppStartError,
+  MIGRATION_SERVICE,
   HEALTH_GRACE_MS,
   RESTART_DELAYS_MS,
   STABLE_AFTER_MS,
@@ -282,6 +283,77 @@ describe('keeping an app running', () => {
     await start();
     docker.containers.pop();
     expect(await host.check()).toEqual({ apps: [], partial: [ID] });
+  });
+});
+
+describe('a migration', () => {
+  const single = (): ProductionStartSpec => {
+    const web = { image: tag(0), volumes: [], hasHealthcheck: false };
+    const target = { size: 'small', service: 'web', port: 3000, health: '/', healthTimeoutMs: 1 };
+    const migrate = { service: 'web', command: 'migrate', timeoutMs: 60_000 };
+    const plan = planProductionApp({ services: { web: {} } }, { ...target, migrate } as never, {
+      web,
+    });
+    return { instanceId: ID, plan, archiveUrl: URL };
+  };
+  beforeEach(() => docker.archives.set(URL, [tag(0)]));
+
+  it('is reported as unfinished from the moment the start is taken', async () => {
+    const seen: string[][] = [];
+    const load = docker.load.bind(docker);
+    docker.load = async (url) => {
+      // No container exists yet.
+      seen.push((await host.check()).partial);
+      return load(url);
+    };
+    docker.onRun = () => void host.check().then((r) => seen.push(r.partial));
+    docker.finishes.set(MIGRATION_SERVICE, 0);
+    await start(single());
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.every((p) => p.includes(ID))).toBe(true);
+    expect(await host.check()).toMatchObject({ partial: [], apps: [{ instanceId: ID }] });
+  });
+
+  it('is not taken for the app of one service by an agent that was started again', async () => {
+    const running = new Promise<void>((resolve) => (docker.onRun = () => resolve()));
+    const stop = new AbortController();
+    void host.start(single(), stop.signal, () => {}).catch(() => {});
+    await running;
+    await new Promise((r) => setImmediate(r));
+    const left = [...docker.containers];
+    makeHost();
+    docker.containers = left;
+    expect(await host.check()).toMatchObject({ partial: [ID], apps: [] });
+    stop.abort();
+  });
+
+  it('is not started any more after the Hub gave the start up', async () => {
+    const stop = new AbortController();
+    const load = docker.load.bind(docker);
+    docker.load = async (url) => (stop.abort(), load(url));
+    await expect(host.start(single(), stop.signal, () => {})).rejects.toThrow(/stopped/);
+    expect(docker.calls.filter((c) => c[1] === 'run')).toEqual([]);
+  });
+
+  it('that cannot be removed is not said to have ended', async () => {
+    docker.finishes.set(MIGRATION_SERVICE, 1);
+    const run = docker.run.bind(docker);
+    docker.run = async (argv, opts) =>
+      argv[1] === 'rm' ? { ok: false, stdout: '', stderr: 'docker hangs' } : run(argv, opts);
+    const results: unknown[] = [];
+    await runProductionHostJob({
+      jobId: 'j',
+      spec: { kind: 'production_app', productionStart: single() } as RunnerJobWireSpec,
+      host,
+      transport: {
+        postLogs: async () => {},
+        heartbeat: async () => {},
+        postProductionResult: async (_id: string, r: unknown) => void results.push(r),
+      } as unknown as ProductionHostTransport,
+    });
+    expect(results).toEqual([
+      expect.objectContaining({ status: 'failed', migration: 'failed', uncleared: true }),
+    ]);
   });
 });
 

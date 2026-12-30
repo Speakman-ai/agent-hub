@@ -1,4 +1,5 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
+import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import {
   acceptanceCasesPath,
   type AcceptanceCaseEdit,
@@ -539,6 +540,27 @@ export const api = {
     fetchJSON('/projects/provision/suggest', { method: 'POST', body: JSON.stringify(data) }),
   provisionProject: (data: any) =>
     fetchJSON('/projects/provision', { method: 'POST', body: JSON.stringify(data) }),
+  getProductionDatabase: (projectId: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/database`),
+  restoreProductionDatabase: (projectId: string, time: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/database/restores`, {
+      method: 'POST',
+      body: JSON.stringify({ time }),
+    }),
+  switchProductionDatabase: (projectId: string, id: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/production/database/databases/${encodeURIComponent(id)}/use`,
+      { method: 'POST' },
+    ),
+  deleteProductionDatabase: (projectId: string, id: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/production/database/databases/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  changeProductionDatabasePassword: (projectId: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/database/password`, {
+      method: 'POST',
+    }),
   getProjectSetupStatus: (projectId: string): Promise<SetupStatusWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/setup-status`),
   // `path` is the `start.path` of a setup status row.

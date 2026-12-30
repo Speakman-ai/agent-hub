@@ -30,8 +30,18 @@ export interface ProductionStartSpec {
 export type ProductionJobResult =
   | { status: 'built'; plan: ProductionAppPlan }
   | { status: 'started' }
-  /** `appFault`: trying again gives the same answer. */
-  | { status: 'failed'; detail: string; appFault: boolean };
+  /**
+   * `appFault`: trying again gives the same answer. `migration`: how that of the plan
+   * went, when it was reached. `uncleared`: its containers could not be removed, so some
+   * may still run.
+   */
+  | {
+      status: 'failed';
+      detail: string;
+      appFault: boolean;
+      migration?: 'done' | 'failed';
+      uncleared?: true;
+    };
 
 /**
  * An app on a production host.

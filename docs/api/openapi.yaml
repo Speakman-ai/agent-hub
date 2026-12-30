@@ -5282,6 +5282,22 @@ components:
       required:
         - url
       description: Asked after each deploy. A release that fails is replaced by the last verified one (trigger `auto_rollback`). Only in projects created with the self-running option; refused with 400 in any other.
+    DeployMigrate:
+      type: object
+      properties:
+        run:
+          type: string
+          description: Shell command, run in the image of the commit and signed in as the app.
+          example: npm run db:migrate
+        service:
+          type: string
+          description: "Compose service whose image it runs in. Default: the one visitors reach."
+        timeout_minutes:
+          type: integer
+          description: From 1 to 60. Default 10.
+      required:
+        - run
+      description: "Migrates the production database before a commit goes live. A failure stops the deploy. Only in an environment Agent Hub hosts (`hosting: hub`); refused with 400 in any other."
     DeploySettingsEnvironment:
       type: object
       properties:
@@ -5308,6 +5324,10 @@ components:
             - hub
             - null
           description: Agent Hub builds and runs this environment on its own hosts (`/api/projects/{projectId}/production`), so it has no steps, runner or timeout. Only in projects created with the self-running option; refused with 400 in any other.
+        migrate:
+          allOf:
+            - $ref: "#/components/schemas/DeployMigrate"
+            - nullable: true
         steps:
           type: array
           items:
@@ -69121,6 +69141,997 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PreviewSecretsErrorResponse"
+  /api/projects/{projectId}/production/database:
+    get:
+      tags:
+        - Environments
+      summary: The database of a self-running project's production app
+      description: Holds no address, user name or password.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Its state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - waiting
+                      - ready
+                      - failed
+                    description: "`none`: the app has none yet. `waiting`: it is being made."
+                  detail:
+                    type: string
+                    nullable: true
+                  sizeBytes:
+                    type: integer
+                    nullable: true
+                  limitBytes:
+                    type: integer
+                    nullable: true
+                    description: The owner is told at 80% and 100%. Nothing is stopped at the limit.
+                  measuredAt:
+                    type: string
+                    nullable: true
+                  backup:
+                    type: object
+                    nullable: true
+                    properties:
+                      from:
+                        type: string
+                      to:
+                        type: string
+                      retentionDays:
+                        type: integer
+                    required:
+                      - from
+                      - to
+                      - retentionDays
+                    description: A restore can go to any second from `from` to `to`.
+                  drill:
+                    type: object
+                    nullable: true
+                    properties:
+                      ok:
+                        type: boolean
+                      detail:
+                        type: string
+                      at:
+                        type: string
+                    required:
+                      - ok
+                      - detail
+                      - at
+                    description: The last weekly test that the newest backup can be restored.
+                  databases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        active:
+                          type: boolean
+                          description: The app gets this one at its next start.
+                        inUse:
+                          type: boolean
+                          description: The app was last started with this one.
+                        restoredTo:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: string
+                      required:
+                        - id
+                        - active
+                        - inUse
+                        - restoredTo
+                        - createdAt
+                  restores:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - restoring
+                            - copying
+                            - ready
+                            - failed
+                        restoreTo:
+                          type: string
+                          description: What was asked for.
+                        detail:
+                          type: string
+                          nullable: true
+                        startedAt:
+                          type: string
+                        finishedAt:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - state
+                        - restoreTo
+                        - detail
+                        - startedAt
+                        - finishedAt
+                  password:
+                    type: object
+                    nullable: true
+                    properties:
+                      changedAt:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - settled
+                          - changing
+                          - old_still_works
+                    required:
+                      - changedAt
+                      - state
+                  canManage:
+                    type: boolean
+                    description: Whether this caller is an Admin or Owner.
+                required:
+                  - state
+                  - detail
+                  - sizeBytes
+                  - limitBytes
+                  - measuredAt
+                  - backup
+                  - drill
+                  - databases
+                  - restores
+                  - password
+                  - canManage
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/database/restores:
+    post:
+      tags:
+        - Environments
+      summary: Restore into a new database (Admin)
+      description: "People only: agent credentials are refused. The database in use is not changed, and the app goes on using it."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                time:
+                  type: string
+                  format: date-time
+                  description: The moment to go back to, to the second, inside `backup`.
+                  example: 2026-12-30T14:05:09Z
+              required:
+                - time
+              additionalProperties: false
+      responses:
+        "202":
+          description: It is on its way.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - waiting
+                      - ready
+                      - failed
+                    description: "`none`: the app has none yet. `waiting`: it is being made."
+                  detail:
+                    type: string
+                    nullable: true
+                  sizeBytes:
+                    type: integer
+                    nullable: true
+                  limitBytes:
+                    type: integer
+                    nullable: true
+                    description: The owner is told at 80% and 100%. Nothing is stopped at the limit.
+                  measuredAt:
+                    type: string
+                    nullable: true
+                  backup:
+                    type: object
+                    nullable: true
+                    properties:
+                      from:
+                        type: string
+                      to:
+                        type: string
+                      retentionDays:
+                        type: integer
+                    required:
+                      - from
+                      - to
+                      - retentionDays
+                    description: A restore can go to any second from `from` to `to`.
+                  drill:
+                    type: object
+                    nullable: true
+                    properties:
+                      ok:
+                        type: boolean
+                      detail:
+                        type: string
+                      at:
+                        type: string
+                    required:
+                      - ok
+                      - detail
+                      - at
+                    description: The last weekly test that the newest backup can be restored.
+                  databases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        active:
+                          type: boolean
+                          description: The app gets this one at its next start.
+                        inUse:
+                          type: boolean
+                          description: The app was last started with this one.
+                        restoredTo:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: string
+                      required:
+                        - id
+                        - active
+                        - inUse
+                        - restoredTo
+                        - createdAt
+                  restores:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - restoring
+                            - copying
+                            - ready
+                            - failed
+                        restoreTo:
+                          type: string
+                          description: What was asked for.
+                        detail:
+                          type: string
+                          nullable: true
+                        startedAt:
+                          type: string
+                        finishedAt:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - state
+                        - restoreTo
+                        - detail
+                        - startedAt
+                        - finishedAt
+                  password:
+                    type: object
+                    nullable: true
+                    properties:
+                      changedAt:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - settled
+                          - changing
+                          - old_still_works
+                    required:
+                      - changedAt
+                      - state
+                  canManage:
+                    type: boolean
+                    description: Whether this caller is an Admin or Owner.
+                required:
+                  - state
+                  - detail
+                  - sizeBytes
+                  - limitBytes
+                  - measuredAt
+                  - backup
+                  - drill
+                  - databases
+                  - restores
+                  - password
+                  - canManage
+        "400":
+          description: Not a time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or not a person signed in to Agent Hub (`production_database_requires_person`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Not possible now. `code` says why, such as `restore_time_not_covered`, `restore_under_way`, `too_many_databases`, `database_in_use` or `production_database_not_ready`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/database/databases/{databaseId}/use:
+    post:
+      tags:
+        - Environments
+      summary: Switch the app to another of its databases (Admin)
+      description: "People only: agent credentials are refused. Takes effect when the app is next started. The database it used is kept."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: databaseId
+          in: path
+      responses:
+        "200":
+          description: Switched.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - waiting
+                      - ready
+                      - failed
+                    description: "`none`: the app has none yet. `waiting`: it is being made."
+                  detail:
+                    type: string
+                    nullable: true
+                  sizeBytes:
+                    type: integer
+                    nullable: true
+                  limitBytes:
+                    type: integer
+                    nullable: true
+                    description: The owner is told at 80% and 100%. Nothing is stopped at the limit.
+                  measuredAt:
+                    type: string
+                    nullable: true
+                  backup:
+                    type: object
+                    nullable: true
+                    properties:
+                      from:
+                        type: string
+                      to:
+                        type: string
+                      retentionDays:
+                        type: integer
+                    required:
+                      - from
+                      - to
+                      - retentionDays
+                    description: A restore can go to any second from `from` to `to`.
+                  drill:
+                    type: object
+                    nullable: true
+                    properties:
+                      ok:
+                        type: boolean
+                      detail:
+                        type: string
+                      at:
+                        type: string
+                    required:
+                      - ok
+                      - detail
+                      - at
+                    description: The last weekly test that the newest backup can be restored.
+                  databases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        active:
+                          type: boolean
+                          description: The app gets this one at its next start.
+                        inUse:
+                          type: boolean
+                          description: The app was last started with this one.
+                        restoredTo:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: string
+                      required:
+                        - id
+                        - active
+                        - inUse
+                        - restoredTo
+                        - createdAt
+                  restores:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - restoring
+                            - copying
+                            - ready
+                            - failed
+                        restoreTo:
+                          type: string
+                          description: What was asked for.
+                        detail:
+                          type: string
+                          nullable: true
+                        startedAt:
+                          type: string
+                        finishedAt:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - state
+                        - restoreTo
+                        - detail
+                        - startedAt
+                        - finishedAt
+                  password:
+                    type: object
+                    nullable: true
+                    properties:
+                      changedAt:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - settled
+                          - changing
+                          - old_still_works
+                    required:
+                      - changedAt
+                      - state
+                  canManage:
+                    type: boolean
+                    description: Whether this caller is an Admin or Owner.
+                required:
+                  - state
+                  - detail
+                  - sizeBytes
+                  - limitBytes
+                  - measuredAt
+                  - backup
+                  - drill
+                  - databases
+                  - restores
+                  - password
+                  - canManage
+        "403":
+          description: Not an Admin, or not a person signed in to Agent Hub (`production_database_requires_person`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Not possible now. `code` says why, such as `restore_time_not_covered`, `restore_under_way`, `too_many_databases`, `database_in_use` or `production_database_not_ready`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/database/databases/{databaseId}:
+    delete:
+      tags:
+        - Environments
+      summary: Delete a database the app does not use (Admin)
+      description: "People only: agent credentials are refused."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: databaseId
+          in: path
+      responses:
+        "200":
+          description: It is being deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - waiting
+                      - ready
+                      - failed
+                    description: "`none`: the app has none yet. `waiting`: it is being made."
+                  detail:
+                    type: string
+                    nullable: true
+                  sizeBytes:
+                    type: integer
+                    nullable: true
+                  limitBytes:
+                    type: integer
+                    nullable: true
+                    description: The owner is told at 80% and 100%. Nothing is stopped at the limit.
+                  measuredAt:
+                    type: string
+                    nullable: true
+                  backup:
+                    type: object
+                    nullable: true
+                    properties:
+                      from:
+                        type: string
+                      to:
+                        type: string
+                      retentionDays:
+                        type: integer
+                    required:
+                      - from
+                      - to
+                      - retentionDays
+                    description: A restore can go to any second from `from` to `to`.
+                  drill:
+                    type: object
+                    nullable: true
+                    properties:
+                      ok:
+                        type: boolean
+                      detail:
+                        type: string
+                      at:
+                        type: string
+                    required:
+                      - ok
+                      - detail
+                      - at
+                    description: The last weekly test that the newest backup can be restored.
+                  databases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        active:
+                          type: boolean
+                          description: The app gets this one at its next start.
+                        inUse:
+                          type: boolean
+                          description: The app was last started with this one.
+                        restoredTo:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: string
+                      required:
+                        - id
+                        - active
+                        - inUse
+                        - restoredTo
+                        - createdAt
+                  restores:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - restoring
+                            - copying
+                            - ready
+                            - failed
+                        restoreTo:
+                          type: string
+                          description: What was asked for.
+                        detail:
+                          type: string
+                          nullable: true
+                        startedAt:
+                          type: string
+                        finishedAt:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - state
+                        - restoreTo
+                        - detail
+                        - startedAt
+                        - finishedAt
+                  password:
+                    type: object
+                    nullable: true
+                    properties:
+                      changedAt:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - settled
+                          - changing
+                          - old_still_works
+                    required:
+                      - changedAt
+                      - state
+                  canManage:
+                    type: boolean
+                    description: Whether this caller is an Admin or Owner.
+                required:
+                  - state
+                  - detail
+                  - sizeBytes
+                  - limitBytes
+                  - measuredAt
+                  - backup
+                  - drill
+                  - databases
+                  - restores
+                  - password
+                  - canManage
+        "403":
+          description: Not an Admin, or not a person signed in to Agent Hub (`production_database_requires_person`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Not possible now. `code` says why, such as `restore_time_not_covered`, `restore_under_way`, `too_many_databases`, `database_in_use` or `production_database_not_ready`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/production/database/password:
+    post:
+      tags:
+        - Environments
+      summary: Change the password of the database (Admin)
+      description: "People only: agent credentials are refused. The app gets the new password when it is next started. The old one works until no running copy of the app uses it. The answer does not hold the password."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "202":
+          description: It is being changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - waiting
+                      - ready
+                      - failed
+                    description: "`none`: the app has none yet. `waiting`: it is being made."
+                  detail:
+                    type: string
+                    nullable: true
+                  sizeBytes:
+                    type: integer
+                    nullable: true
+                  limitBytes:
+                    type: integer
+                    nullable: true
+                    description: The owner is told at 80% and 100%. Nothing is stopped at the limit.
+                  measuredAt:
+                    type: string
+                    nullable: true
+                  backup:
+                    type: object
+                    nullable: true
+                    properties:
+                      from:
+                        type: string
+                      to:
+                        type: string
+                      retentionDays:
+                        type: integer
+                    required:
+                      - from
+                      - to
+                      - retentionDays
+                    description: A restore can go to any second from `from` to `to`.
+                  drill:
+                    type: object
+                    nullable: true
+                    properties:
+                      ok:
+                        type: boolean
+                      detail:
+                        type: string
+                      at:
+                        type: string
+                    required:
+                      - ok
+                      - detail
+                      - at
+                    description: The last weekly test that the newest backup can be restored.
+                  databases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        active:
+                          type: boolean
+                          description: The app gets this one at its next start.
+                        inUse:
+                          type: boolean
+                          description: The app was last started with this one.
+                        restoredTo:
+                          type: string
+                          nullable: true
+                        createdAt:
+                          type: string
+                      required:
+                        - id
+                        - active
+                        - inUse
+                        - restoredTo
+                        - createdAt
+                  restores:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        state:
+                          type: string
+                          enum:
+                            - restoring
+                            - copying
+                            - ready
+                            - failed
+                        restoreTo:
+                          type: string
+                          description: What was asked for.
+                        detail:
+                          type: string
+                          nullable: true
+                        startedAt:
+                          type: string
+                        finishedAt:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - state
+                        - restoreTo
+                        - detail
+                        - startedAt
+                        - finishedAt
+                  password:
+                    type: object
+                    nullable: true
+                    properties:
+                      changedAt:
+                        type: string
+                      state:
+                        type: string
+                        enum:
+                          - settled
+                          - changing
+                          - old_still_works
+                    required:
+                      - changedAt
+                      - state
+                  canManage:
+                    type: boolean
+                    description: Whether this caller is an Admin or Owner.
+                required:
+                  - state
+                  - detail
+                  - sizeBytes
+                  - limitBytes
+                  - measuredAt
+                  - backup
+                  - drill
+                  - databases
+                  - restores
+                  - password
+                  - canManage
+        "403":
+          description: Not an Admin, or not a person signed in to Agent Hub (`production_database_requires_person`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Not possible now. `code` says why, such as `restore_time_not_covered`, `restore_under_way`, `too_many_databases`, `database_in_use` or `production_database_not_ready`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/production:
     get:
       tags:
@@ -69157,7 +70168,7 @@ paths:
                       reason:
                         type: string
                         nullable: true
-                        description: "`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
                       detail:
                         type: string
                         nullable: true
@@ -69330,7 +70341,7 @@ paths:
                       reason:
                         type: string
                         nullable: true
-                        description: "`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
                       detail:
                         type: string
                         nullable: true
@@ -69470,7 +70481,7 @@ paths:
                       reason:
                         type: string
                         nullable: true
-                        description: "`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
+                        description: "`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`."
                       detail:
                         type: string
                         nullable: true

@@ -46,6 +46,7 @@ export class FakeProductionDocker implements ProductionDocker {
   /** One-shot services by exit code. */
   finishes = new Map<string, number>();
   onRun: (argv: string[]) => void = () => {};
+  logOutput = (container: string): string => `output of ${container}`;
   private next = 1;
 
   constructor(private readonly now: () => number) {}
@@ -150,7 +151,7 @@ export class FakeProductionDocker implements ProductionDocker {
       this.begin(this.containers.find((c) => c.name === argv[2])!);
       return ok();
     }
-    if (what === 'logs') return ok(`output of ${argv.at(-1)}\n`);
+    if (what === 'logs') return ok(`${this.logOutput(argv.at(-1)!)}\n`);
     if (what === 'rm') {
       this.containers = this.containers.filter((c) => !argv.includes(c.id));
       return ok();

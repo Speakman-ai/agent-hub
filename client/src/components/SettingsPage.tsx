@@ -58,7 +58,9 @@ import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomation
 import ProjectMembersSection from './ProjectMembersSection';
 import ProjectAutonomySection from './ProjectAutonomySection';
 import ProjectSetupStatus from './ProjectSetupStatus';
+import ProductionDatabaseSection from './ProductionDatabaseSection';
 import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
+import { PRODUCTION_DATABASE_COPY } from '@shared/utils/productionDatabase';
 import ContextFilePanel from './ContextFilePanel';
 import InfraAlertCardsSection from './InfraAlertCardsSection';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
@@ -948,6 +950,7 @@ const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   'session-setup': 'Commands, startup steps and defaults for new sessions in this project.',
   autonomy: 'What agents may do in this project without a person, and what stops them.',
   setup: SETUP_STATUS_COPY.hint,
+  database: PRODUCTION_DATABASE_COPY.hint,
   optimization: 'Budgets and learning loops that tune how agents work in this project.',
   secrets: "Environment secrets injected into this project's sessions.",
   members: 'Who can see and open this project. Only Owners can change members.',
@@ -1217,6 +1220,8 @@ export function ProjectsSection({
         return (
           <ProjectSetupStatus project={p} revision={projects} onSessionStarted={onSessionStarted} />
         );
+      case 'database':
+        return <ProductionDatabaseSection project={p} />;
       case 'optimization':
         return (
           <>

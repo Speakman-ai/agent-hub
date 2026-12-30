@@ -6,7 +6,7 @@
  */
 import '../test/setup.js';
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
@@ -16,13 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
 import { initDb } from '../db.js';
 import {
+  MIGRATION_SERVICE,
   createProductionHost,
   reportProductionHost,
   runProductionHostJob,
   type ProductionHost,
 } from '../finalize/runner-agent-production.js';
 import { httpTransport, registerAgent, type HttpAgentTransport } from '../finalize/runner-agent.js';
-import { enqueueRunnerJob } from '../finalize/runner-queue.js';
+import { enqueueRunnerJob, readRunnerJobLogs } from '../finalize/runner-queue.js';
 import createRunnerRoutes from '../finalize/runner-routes.js';
 import { LocalDirBundleStore } from '../finalize/worktree-bundle.js';
 import { openOrgDatabases } from '../org-databases.js';
@@ -30,7 +31,20 @@ import { getActiveOrgId, getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from '..
 import { pausedAutonomy } from '../project-autonomy.js';
 import { autonomy } from '../test/autonomy.js';
 import { FakeProductionDocker, flagValues } from '../test/fake-production-docker.js';
+import { FakeDatabaseService } from '../test/fake-database-service.js';
 import type { Project } from '../types.js';
+import {
+  DATABASE_URL_PLACEHOLDER,
+  connectionString,
+  ensureProductionDatabase,
+  productionMigrationOf,
+  removeProductionDatabase,
+  requestPasswordChange,
+  startPlan,
+  switchToDatabase,
+} from './production-database.js';
+import { databaseInUseAt, getProjectDatabase, insertCopy } from './production-database-store.js';
+import { createProductionDatabaseSupervisor } from './production-database-supervisor.js';
 import {
   getProductionEnvironment,
   listProductionInstances,
@@ -831,4 +845,479 @@ it('answers only production hosts, and hands builds only to agents that can do t
   const hub = httpTransport(hubUrl, token);
   expect(await hub.claim()).toBeNull();
   await expect(hub.postProductionReport({ apps: [], partial: [] })).rejects.toThrow('403');
+});
+
+describe('the database of the app', () => {
+  const migrate = { service: 'web', command: 'npm run migrate', timeoutMs: 10 * MINUTE };
+  let service: FakeDatabaseService;
+  let databases: ReturnType<typeof createProductionDatabaseSupervisor>;
+
+  beforeEach(() => {
+    for (const [name, value] of Object.entries({
+      ...{ INSTANCE: 'db', REGION: 'us-east-2', ADMIN_ARN: 'arn', SUBNET_GROUP: 'g' },
+      ...{ SECURITY_GROUP: 'sg', PARAMETER_GROUP: 'p', BACKUP_BUCKET: 'b', MAX_APPS: '3' },
+      ...{ APP_STORAGE_GIB: '1', RETENTION_DAYS: '14', FINAL_BACKUP_DAYS: '30' },
+    })) {
+      vi.stubEnv(`AGENT_HUB_PRODUCTION_DATABASE_${name}`, value);
+    }
+    service = new FakeDatabaseService(() => clock);
+    databases = createProductionDatabaseSupervisor({
+      findProject: (id) => (id === project.id ? project : null),
+      notify: async () => ({ settled: [] }),
+      projectViewers: () => [],
+      runningInstances: (orgId, id) => listProductionInstances(id, orgId).map((i) => i.id),
+      cloud: () => service,
+      server: () => service,
+      log: () => {},
+    });
+  });
+
+  async function databaseWork() {
+    await databases.tick();
+    await databases.settled();
+  }
+
+  /** A CI runner builds an app that reads DATABASE_URL and brings a migration. */
+  async function runnerBuildsWithDatabase() {
+    await supervisor.tick();
+    const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, [
+      'production-build',
+    ]);
+    const hub = httpTransport(hubUrl, token);
+    const { jobId, spec } = (await hub.claim())!;
+    const { instanceId, uploadUrl, target } = spec.productionBuild!;
+    const image = `agent-hub-app/${instanceId}:0`;
+    archives.set(uploadUrl.replace('up:', 'get:'), [image]);
+    const plan = planProductionApp(
+      { services: { web: { environment: { DATABASE_URL: spec.env.DATABASE_URL } } } },
+      { ...target, migrate },
+      { web: { image, volumes: [], hasHealthcheck: false } },
+    );
+    await hub.postProductionResult(jobId, { status: 'built', plan });
+    return JSON.stringify(spec);
+  }
+
+  /** Every container a machine starts, with its variables, and how its migration ends. */
+  function watch(exitCode: number) {
+    const runs: Array<{ service: string; env: string; argv: string[] }> = [];
+    const { docker } = onlyMachine();
+    docker.finishes.set(MIGRATION_SERVICE, exitCode);
+    docker.onRun = (argv) => {
+      const file = flagValues(argv, '--env-file')[0]!;
+      const label = 'agent-hub.app.service=';
+      const service = flagValues(argv, '--label').find((l) => l.startsWith(label))!;
+      runs.push({
+        ...{ service: service.slice(label.length), env: readFileSync(file, 'utf8'), argv },
+      });
+    };
+    return runs;
+  }
+  const url = () => connectionString(getProjectDatabase(getActiveOrgId(), project.id)!);
+
+  async function live() {
+    const id = started();
+    const build = await runnerBuildsWithDatabase();
+    await machinesCome();
+    const runs = watch(0);
+    await hostsWork();
+    expect(getInstance(id)).toMatchObject({ detail: 'Waiting for the database of the app.' });
+    expect(runs).toEqual([]);
+    await databaseWork();
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(id)).toMatchObject({ state: 'live' });
+    return { id, build, runs };
+  }
+
+  it('is made with the app, waited for, migrated first, and known to its host only', async () => {
+    const { id, build, runs } = await live();
+    expect(runs.map((r) => r.service)).toEqual([MIGRATION_SERVICE, 'web']);
+    expect(runs[0]!.argv.slice(-3)).toEqual([
+      expect.stringMatching(/:0$/),
+      '-c',
+      'npm run migrate',
+    ]);
+    expect(runs[0]!.env).toContain('PGOPTIONS=-c statement_timeout=0');
+    for (const { env, argv } of runs) {
+      expect(env).toContain(`DATABASE_URL=${url()}\n`);
+      expect(argv.join(' ')).not.toContain(new URL(url()).password);
+    }
+    // Neither the CI runner, nor the queue, nor any table in the clear.
+    const { password, hostname, username } = new URL(url());
+    const stored = ['runner_jobs', 'production_instances', 'production_databases'].map((t) =>
+      getOrgsDb().prepare(`SELECT * FROM ${t}`).all(),
+    );
+    for (const secret of [password, hostname, username]) expect(build).not.toContain(secret);
+    expect(JSON.stringify(stored)).not.toContain(password);
+    expect(productionMigrationOf(id)).toMatchObject({ ok: true, commitSha: SHA });
+    // Only the containers of the app are left.
+    expect(onlyMachine().docker.containers).toHaveLength(1);
+  });
+
+  it('is not migrated again when the app moves to another host', async () => {
+    const { id } = await live();
+    group.ids = [];
+    await machinesCome();
+    const runs = watch(1);
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(id)).toMatchObject({ state: 'live' });
+    expect(runs.map((r) => r.service)).toEqual(['web']);
+  });
+
+  it('is migrated once per database, also when one version goes from one to another and back', async () => {
+    const { id } = await live();
+    const { id: databaseId, name: a } = getProjectDatabase(getActiveOrgId(), project.id)!;
+    const b = `${a}_r0a1b2c`;
+    insertCopy({ id: 'copy', databaseId, name: b, restoredTo: clock, ready: true, now: clock });
+    // The version stays, and is started again on another machine each time.
+    const moved = async () => {
+      group.ids = [];
+      await machinesCome();
+      const runs = watch(0);
+      for (let i = 0; i < 3; i++) await hostsWork();
+      expect(getInstance(id)).toMatchObject({ state: 'live' });
+      return runs.map((r) => r.service);
+    };
+    const use = (copy: string) =>
+      switchToDatabase({ projectId: project.id, id: copy, userId: 'u' });
+    use('copy');
+    expect(await moved()).toEqual([MIGRATION_SERVICE, 'web']);
+    expect(productionMigrationOf(id)).toMatchObject({ name: b, ok: true });
+    use(databaseId);
+    expect(await moved()).toEqual(['web']);
+    expect(url()).toContain(`/${a}`);
+    use('copy');
+    expect(await moved()).toEqual(['web']);
+  });
+
+  it('keeps visitors on the old version when the migration of the new one fails', async () => {
+    const { id: old } = await live();
+    const next = started({ commit: 'd'.repeat(40) });
+    await runnerBuildsWithDatabase();
+    const runs = watch(3);
+    onlyMachine().docker.logOutput = () => `cannot reach ${url()}`;
+    await hostsWork();
+    await hostsWork();
+    expect(runs.map((r) => r.service)).toEqual([MIGRATION_SERVICE]);
+    expect(getInstance(next)).toMatchObject({
+      ...{ state: 'unhealthy', reason: 'migration_failed' },
+      detail: 'The migration ended with exit code 3.',
+    });
+    expect(getInstance(next)!.logs).toContain('cannot reach');
+    expect(getInstance(next)!.logs).not.toContain(new URL(url()).password);
+    expect(productionMigrationOf(next)).toMatchObject({ ok: false });
+    const raw = JSON.stringify(
+      readRunnerJobLogs({ jobId: getInstance(next)!.startJobId!, afterSeq: -1 }),
+    );
+    expect(raw).toContain('cannot reach');
+    expect(raw).not.toContain(new URL(url()).password);
+    // It cannot be made the current one.
+    expect(makeProductionInstanceCurrent(next)).toBe(false);
+    expect(getInstance(old)).toMatchObject({ state: 'live' });
+    expect(getProductionEnvironment(project.id)!.id).toBe(old);
+  });
+
+  it('gets its new password with the next version, and the old one is closed after it', async () => {
+    const { id: old } = await live();
+    const before = url();
+    requestPasswordChange({ projectId: project.id });
+    await databaseWork();
+    const next = started({ commit: 'd'.repeat(40) });
+    await runnerBuildsWithDatabase();
+    const runs = watch(0);
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(next)).toMatchObject({ state: 'live' });
+    expect(url()).not.toBe(before);
+    expect(runs.at(-1)!.env).toContain(url());
+    const { username } = new URL(before);
+    await databaseWork();
+    expect(service.live_.state.roles[username]!.login).toBe(true);
+    makeProductionInstanceCurrent(next);
+    stopProductionInstance(old);
+    await hostsWork();
+    await hostsWork();
+    await databaseWork();
+    expect(service.live_.state.roles[username]!.login).toBe(false);
+  });
+
+  it('is migrated by one version at a time, also when both are queued for different hosts', async () => {
+    // Too large to share a host, so each is started by an agent of its own.
+    const first = started({ size: 'medium' });
+    await runnerBuildsWithDatabase();
+    const second = started({ size: 'medium', commit: 'd'.repeat(40) });
+    await runnerBuildsWithDatabase();
+    await machinesCome();
+    await databaseWork();
+    expect(group.ids).toHaveLength(2);
+    // Both are looked at before any host takes a job.
+    await supervisor.tick();
+    await supervisor.tick();
+    const [a, b] = [first, second].map((id) => getInstance(id)!);
+    expect(a!.startJobId).not.toBeNull();
+    expect(b).toMatchObject({
+      startJobId: null,
+      detail: 'Waiting for the migration of another version.',
+    });
+    for (const id of group.ids) machines.get(id)!.docker.finishes.set(MIGRATION_SERVICE, 0);
+    for (let i = 0; i < 4; i++) await hostsWork();
+    for (const id of [first, second]) {
+      expect(getInstance(id)).toMatchObject({ state: 'live' });
+      expect(productionMigrationOf(id)).toMatchObject({ ok: true });
+    }
+  });
+
+  it('can be migrated by the next version once a start that held it is stopped', async () => {
+    const first = started({ size: 'medium' });
+    await runnerBuildsWithDatabase();
+    const second = started({ size: 'medium', commit: 'd'.repeat(40) });
+    await runnerBuildsWithDatabase();
+    await machinesCome();
+    await databaseWork();
+    await supervisor.tick();
+    expect(getInstance(second)!.startJobId).toBeNull();
+    stopProductionInstance(first);
+    await supervisor.tick();
+    await supervisor.tick();
+    expect(getInstance(second)!.startJobId).not.toBeNull();
+  });
+
+  describe('while the machine that migrates is cut off from the Hub', () => {
+    const waits = { startJobId: null, detail: 'Waiting for the migration of another version.' };
+    let first: string;
+    let second: string;
+    let cutOff: string;
+
+    /** A machine took the start and runs its migration, and the Hub gave the job up. */
+    beforeEach(async () => {
+      first = started({ size: 'medium' });
+      await runnerBuildsWithDatabase();
+      await machinesCome();
+      await databaseWork();
+      await supervisor.tick();
+      cutOff = group.ids[0]!;
+      const { hub, docker } = machines.get(cutOff)!;
+      const job = (await hub.claim())!;
+      expect(job.spec.productionStart!.plan.migrate).toEqual(migrate);
+      // As its agent would have started it.
+      docker.containers.push({
+        ...{ id: 'm', name: `app-${first}-migration`, image: '', argv: [], running: true },
+        ...{ exitCode: 0, oom: false, startedAt: clock, finishedAt: 0, health: null, ip: '' },
+        labels: {
+          'agent-hub.app.instance': first,
+          'agent-hub.app.service': MIGRATION_SERVICE,
+          'agent-hub.app.count': '1',
+        },
+      });
+      getOrgsDb()
+        .prepare("UPDATE runner_jobs SET state = 'lost', ended_at = ? WHERE id = ?")
+        .run(clock, job.jobId);
+      second = started({ size: 'medium', commit: 'd'.repeat(40) });
+      await runnerBuildsWithDatabase();
+      await machinesCome();
+      expect(group.ids).toHaveLength(2);
+    });
+
+    const wait = async (minutes: number) => {
+      for (let i = 0; i < minutes; i += 5) {
+        advance(5 * MINUTE);
+        await supervisor.tick();
+      }
+    };
+    const healthyHostWorks = async () => {
+      const { host, hub, docker } = machines.get(group.ids.find((id) => id !== cutOff)!)!;
+      docker.finishes.set(MIGRATION_SERVICE, 0);
+      for (let i = 0; i < 3; i++) {
+        await supervisor.tick();
+        const job = await hub.claim();
+        if (job) await runProductionHostJob({ ...job, host, transport: hub });
+        await reportProductionHost(host, hub);
+      }
+    };
+
+    it('keeps another version on another machine from migrating, however long it is silent', async () => {
+      await wait(120);
+      await healthyHostWorks();
+      expect(getInstance(second)).toMatchObject(waits);
+      // Nor does stopping it here end it there.
+      stopProductionInstance(first);
+      await wait(120);
+      await healthyHostWorks();
+      expect(getInstance(second)).toMatchObject(waits);
+    });
+
+    it('lets the other one go on once the machine says that nothing of it runs there', async () => {
+      stopProductionInstance(first);
+      const { host, hub, docker } = machines.get(cutOff)!;
+      advance(5 * MINUTE);
+      // Heard again: it still migrates, and is told to stop.
+      await reportProductionHost(host, hub);
+      await healthyHostWorks();
+      expect(getInstance(second)).toMatchObject(waits);
+      expect(docker.containers).toEqual([]);
+      await reportProductionHost(host, hub);
+      await healthyHostWorks();
+      expect(getInstance(second)).toMatchObject({ state: 'live' });
+      expect(productionMigrationOf(second)).toMatchObject({ ok: true });
+    });
+
+    it('lets the other one go on once the machine has ended, with time for its last programs', async () => {
+      group.ids = group.ids.filter((id) => id !== cutOff);
+      group.desired = 1;
+      stopProductionInstance(first);
+      await scaler.sync();
+      await supervisor.tick();
+      expect(getInstance(second)).toMatchObject(waits);
+      await wait(15);
+      await healthyHostWorks();
+      expect(getInstance(second)).toMatchObject({ state: 'live' });
+    });
+  });
+
+  it('is refused to a second version when a host takes its job, whatever was queued', async () => {
+    await live();
+    const about = { orgId: getActiveOrgId(), projectId: project.id };
+    const plan = { migrate, services: [{ env: { U: DATABASE_URL_PLACEHOLDER } }] } as never;
+    const claim = (instanceId: string) =>
+      startPlan({
+        ...about,
+        instanceId,
+        commitSha: 'e'.repeat(40),
+        hostInstanceId: 'i-1',
+        plan,
+        now: clock,
+      });
+    claim('x');
+    expect(() => claim('y')).toThrow('Another version is migrating the database.');
+    expect(claim('x').migrate).toEqual(migrate);
+  });
+
+  it('counts as in use once the version that has it is the current one', async () => {
+    const { id: old } = await live();
+    const use = () => databaseInUseAt(getProjectDatabase(getActiveOrgId(), project.id)!, clock);
+    const first = use();
+    // A database a restore made, selected for the next start.
+    const { id: databaseId, name } = getProjectDatabase(getActiveOrgId(), project.id)!;
+    const other = `${name}_r0a1b2c`;
+    insertCopy({ id: 'copy', databaseId, name: other, restoredTo: clock, ready: true, now: clock });
+    switchToDatabase({ projectId: project.id, id: 'copy', userId: 'u' });
+    const next = started({ commit: 'd'.repeat(40) });
+    await runnerBuildsWithDatabase();
+    watch(0);
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(next)).toMatchObject({ state: 'live' });
+    // Beside the old one, which visitors still get.
+    expect(getProductionEnvironment(project.id)!.id).toBe(old);
+    expect(use()).toBe(first);
+    makeProductionInstanceCurrent(next);
+    expect(use()).toBe(other);
+  });
+
+  it('is waited for before the build while the service has no room, and is in the plan then', async () => {
+    vi.stubEnv('AGENT_HUB_PRODUCTION_DATABASE_MAX_APPS', '1');
+    const other = { id: 'other', name: 'Other', autonomy: autonomy() } as Project;
+    expect(ensureProductionDatabase({ project: other, now: clock }).ok).toBe(true);
+    const id = started();
+    await supervisor.tick();
+    await supervisor.tick();
+    expect(getInstance(id)).toMatchObject({
+      ...{ state: 'building', buildJobId: null, buildAttempts: 0 },
+      detail: expect.stringMatching(/^Waiting for a database\. .* limit of 1 apps/),
+    });
+
+    removeProductionDatabase(other.id, getActiveOrgId(), clock);
+    await databaseWork();
+    const build = await runnerBuildsWithDatabase();
+    expect(build).toContain(DATABASE_URL_PLACEHOLDER);
+    await machinesCome();
+    await databaseWork();
+    const runs = watch(0);
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(id)).toMatchObject({ state: 'live' });
+    expect(runs.at(-1)!.env).toContain(url());
+  });
+
+  it('does not hold an app that has one from elsewhere when the service has no room', async () => {
+    vi.stubEnv('AGENT_HUB_PRODUCTION_DATABASE_MAX_APPS', '1');
+    const other = { id: 'other', name: 'Other', autonomy: autonomy() } as Project;
+    ensureProductionDatabase({ project: other, now: clock });
+    newHub({ secrets: () => ({ env: { DATABASE_URL: 'postgresql://own' }, redactValues: [] }) });
+    const id = started();
+    expect(await runnerBuildsWithDatabase()).toContain('postgresql://own');
+    expect(getInstance(id)).toMatchObject({ hasPlan: true });
+  });
+
+  it('is still the one before when the start with a selected one fails', async () => {
+    const { id: old } = await live();
+    const database = () => getProjectDatabase(getActiveOrgId(), project.id)!;
+    const first = database().name;
+    const other = `${first}_r0a1b2c`;
+    insertCopy({
+      ...{ id: 'copy', databaseId: database().id, name: other },
+      ...{ restoredTo: clock, ready: true, now: clock },
+    });
+    switchToDatabase({ projectId: project.id, id: 'copy', userId: 'u' });
+    stopProductionInstance(old);
+    await hostsWork();
+    await hostsWork();
+
+    // The host takes the job, and cannot get the images.
+    const kept = new Map(archives);
+    archives.clear();
+    const failing = started({ restart: {} });
+    for (let i = 0; i < 8; i++) {
+      await hostsWork();
+      advance(MINUTE);
+    }
+    expect(getInstance(failing)!.startAttempts).toBeGreaterThan(0);
+    expect(getInstance(failing)!.state).not.toBe('live');
+    expect(getProductionEnvironment(project.id)!.id).toBe(failing);
+    expect(databaseInUseAt(database(), clock)).toBe(first);
+
+    for (const [k, v] of kept) archives.set(k, v);
+    stopProductionInstance(failing);
+    await hostsWork();
+    await hostsWork();
+    advance(MINUTE);
+    const before = clock;
+    advance(MINUTE);
+    const next = started({ restart: {} });
+    watch(0);
+    const startedAt = clock;
+    // It comes up, and answers its health path only a while later.
+    answers = false;
+    await hostsWork();
+    advance(10_000);
+    await hostsWork();
+    expect(databaseInUseAt(database(), clock)).toBe(first);
+    answers = true;
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(next)).toMatchObject({ state: 'live' });
+    expect(databaseInUseAt(database(), before)).toBe(first);
+    expect(databaseInUseAt(database(), startedAt)).toBe(other);
+  });
+
+  it('is not waited for by an app with one from elsewhere, whose migration still runs', async () => {
+    vi.stubEnv('AGENT_HUB_PRODUCTION_DATABASE_INSTANCE', '');
+    newHub({ secrets: () => ({ env: { DATABASE_URL: 'postgresql://own' }, redactValues: [] }) });
+    const id = started();
+    await runnerBuildsWithDatabase();
+    await machinesCome();
+    const runs = watch(0);
+    await hostsWork();
+    await hostsWork();
+    expect(getInstance(id)).toMatchObject({ state: 'live' });
+    expect(runs.map((r) => r.service)).toEqual([MIGRATION_SERVICE, 'web']);
+    expect(runs[0]!.env).toContain('DATABASE_URL=postgresql://own\n');
+  });
+
+  it('is not part of an app on a Hub without the service', async () => {
+    vi.stubEnv('AGENT_HUB_PRODUCTION_DATABASE_INSTANCE', '');
+    await goLive();
+    expect(getProjectDatabase(getActiveOrgId(), project.id)).toBeNull();
+  });
 });

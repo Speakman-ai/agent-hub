@@ -39,6 +39,22 @@ It is built from the `preview` block below, and started and stopped under
 **Production app** on the Deployments page. What production refuses in the
 compose file is in `docs/deployment/production-host-pool.md`.
 
+It can also name the command that migrates its database:
+
+```yaml
+environments:
+  production:
+    hosting: hub
+    migrate:
+      run: npm run db:migrate
+      service: web # optional, default: the service visitors reach
+      timeout_minutes: 10 # optional, 1 to 60
+```
+
+It runs in the image of the commit, signed in as the app, before visitors reach that
+commit. When it fails the deploy stops, so write migrations the running version can
+live with. `docs/deployment/production-database.md` has the rest.
+
 See the `deploy-setup` skill for the full environment and step reference
 (`approval`, `runs-on`, `timeout_minutes`, `origin`, `readiness`,
 `github_workflow` steps).

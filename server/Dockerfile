@@ -273,6 +273,21 @@ RUN install -m 0755 -d /etc/apt/keyrings \
       docker-ce-cli docker-compose-plugin \
  && rm -rf /var/lib/apt/lists/*
 
+# PostgreSQL client tools and Amazon's certificates, for the databases of production
+# apps (server/preview/production-database-server.ts). pg_dump must not be older than
+# the server, which is version 17 (ops/terraform/production-database.tf); Debian's is.
+RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+      | gpg --dearmor -o /usr/share/keyrings/postgresql-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/postgresql-archive-keyring.gpg] \
+      https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 \
+ && rm -rf /var/lib/apt/lists/* \
+ && install -d /usr/local/share/agent-hub \
+ && curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+      -o /usr/local/share/agent-hub/rds-global-bundle.pem \
+ && pg_dump --version | grep -q ' 17\.'
+
 # Claude Code CLI
 # Pin an exact version. Unpinned installs are frozen by Docker layer caching at
 # whatever was latest when the layer first built (and never refresh), which

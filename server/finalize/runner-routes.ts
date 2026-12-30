@@ -156,6 +156,8 @@ function parseProductionResult(raw: unknown): ProductionJobResult | null {
     status: 'failed',
     detail: isText(r.detail) ? r.detail : 'The runner gave no reason.',
     appFault: r.appFault === true,
+    ...(r.migration === 'done' || r.migration === 'failed' ? { migration: r.migration } : {}),
+    ...(r.uncleared === true ? { uncleared: true as const } : {}),
   };
 }
 

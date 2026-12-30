@@ -17,7 +17,7 @@
 import { randomUUID } from 'crypto';
 import config from '../config.js';
 import { resolveBundleStore, resolveRunnerBackendKind } from '../finalize/runner-backend.js';
-import { getActiveOrgId } from '../orgs.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
 import type { Project } from '../types.js';
 import type {
@@ -37,6 +37,7 @@ import {
   setCurrentInstanceId,
   type ProductionInstance,
 } from './production-environment-store.js';
+import { noteDatabaseInUse } from './production-database.js';
 import {
   releaseProductionSlot,
   reserveProductionSlot,
@@ -199,7 +200,11 @@ export function stopProductionInstance(instanceId: string, now = Date.now()): bo
 export function makeProductionInstanceCurrent(instanceId: string): boolean {
   const instance = getInstance(instanceId);
   if (instance?.state !== 'live') return false;
-  setCurrentInstanceId(instance.orgId, instance.projectId, instanceId);
+  // Which database is in use follows from it, and is noted at no other time.
+  getOrgsDb().transaction(() => {
+    setCurrentInstanceId(instance.orgId, instance.projectId, instanceId);
+    noteDatabaseInUse(instance.orgId, instance.projectId, instanceId);
+  })();
   return true;
 }
 

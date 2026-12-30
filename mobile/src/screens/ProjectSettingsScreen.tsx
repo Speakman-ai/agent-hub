@@ -18,6 +18,7 @@ import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import ProjectDefaultAutomationSection from '../components/settings/ProjectDefaultAutomationSection';
 import ProjectAutonomySection from '../components/settings/ProjectAutonomySection';
 import ProjectSetupStatus from '../components/settings/ProjectSetupStatus';
+import ProductionDatabaseSection from '../components/settings/ProductionDatabaseSection';
 import ProjectEmailLogoSection from '../components/settings/ProjectEmailLogoSection';
 import PrePushHookSection from '../components/settings/PrePushHookSection';
 import ReflectorSection from '../components/settings/ReflectorSection';
@@ -156,6 +157,7 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
             onSessionStarted={openStartedSession}
           />
         ) : null}
+        {project.autonomy ? <ProductionDatabaseSection project={project} /> : null}
 
         <View style={styles.toggleRow}>
           <View style={styles.toggleTextCol}>

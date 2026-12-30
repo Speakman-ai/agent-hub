@@ -378,6 +378,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'stale-pr-check',
     'replay-retention',
     'replay-bucket-lifecycle',
+    'production-databases',
   ],
   'carries on work that had already started, which a pause lets finish': [
     'deployment-recovery',

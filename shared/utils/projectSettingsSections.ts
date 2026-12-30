@@ -7,6 +7,7 @@ export const PROJECT_SETTINGS_SECTIONS = [
   { key: 'session-setup', label: 'Session setup' },
   { key: 'autonomy', label: 'Autonomy' },
   { key: 'setup', label: 'Setup' },
+  { key: 'database', label: 'Database' },
   { key: 'optimization', label: 'Optimization' },
   { key: 'secrets', label: 'Secrets' },
   { key: 'members', label: 'Members' },
@@ -22,7 +23,7 @@ export type ProjectSettingsSection = (typeof PROJECT_SETTINGS_SECTIONS)[number][
 export const DEFAULT_PROJECT_SETTINGS_SECTION: ProjectSettingsSection = 'session-setup';
 
 /** Only on a project created with the self-running option; on any other nothing may hint at them. */
-const SELF_RUNNING_SECTIONS: readonly string[] = ['autonomy', 'setup'];
+const SELF_RUNNING_SECTIONS: readonly string[] = ['autonomy', 'setup', 'database'];
 
 /** The sections this project has. */
 export function projectSettingsSectionsFor(project: { autonomy?: unknown } | null | undefined) {

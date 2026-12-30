@@ -29,6 +29,7 @@ import { AUTH_CREDENTIAL_AUDIT_SCHEMA } from './auth-credential-audit-schema.js'
 import { ENVIRONMENT_CLEANUP_SCHEMA } from './preview/environment-cleanup-schema.js';
 import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
 import { PRODUCTION_ENVIRONMENT_SCHEMA } from './preview/production-environment-schema.js';
+import { PRODUCTION_DATABASE_SCHEMA } from './preview/production-database-schema.js';
 import { PRODUCTION_POOL_SCHEMA } from './preview/production-pool-schema.js';
 import {
   initRunnerJobLogsDb,
@@ -368,6 +369,7 @@ export function initOrgsDb(): void {
   orgsDb.exec(ENVIRONMENT_CLEANUP_SCHEMA);
   orgsDb.exec(PRODUCTION_POOL_SCHEMA);
   orgsDb.exec(PRODUCTION_ENVIRONMENT_SCHEMA);
+  orgsDb.exec(PRODUCTION_DATABASE_SCHEMA);
   // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
   try {
     orgsDb.prepare('SELECT settled_users FROM environment_cleanup_alerts LIMIT 1').get();

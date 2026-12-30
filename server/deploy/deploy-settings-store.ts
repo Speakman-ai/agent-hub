@@ -21,6 +21,7 @@ import {
   type DeployEnvironmentConfig,
 } from './deploy-config.js';
 import { healthToDocument } from './deploy-health.js';
+import { migrateToDocument } from './deploy-migrate.js';
 import { parsePreviewConfig, type PreviewConfig } from './deploy-preview-config.js';
 
 /** Wire-shape environments map, as saved and as edited by the UI. */
@@ -182,6 +183,7 @@ export function environmentToDocument(env: DeployEnvironmentConfig): Record<stri
   if (env.origin) out.origin = env.origin;
   if (env.readiness) out.readiness = env.readiness;
   if (env.health) out.health = healthToDocument(env.health);
+  if (env.migrate) out.migrate = migrateToDocument(env.migrate);
   out.steps = env.steps.map((step) => {
     if (!step.githubWorkflow) return { name: step.name, run: step.run };
     const gw = step.githubWorkflow;

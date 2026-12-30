@@ -1,4 +1,5 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
+import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '@shared/utils/productionEnvironment';
@@ -962,6 +963,27 @@ export const api = {
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/background-agents/${encodeURIComponent(agentId)}/last-run`,
     ),
+  getProductionDatabase: (projectId: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/database`),
+  restoreProductionDatabase: (projectId: string, time: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/database/restores`, {
+      method: 'POST',
+      body: JSON.stringify({ time }),
+    }),
+  switchProductionDatabase: (projectId: string, id: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/production/database/databases/${encodeURIComponent(id)}/use`,
+      { method: 'POST' },
+    ),
+  deleteProductionDatabase: (projectId: string, id: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/production/database/databases/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  changeProductionDatabasePassword: (projectId: string): Promise<ProductionDatabaseWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/database/password`, {
+      method: 'POST',
+    }),
   getProjectSetupStatus: (projectId: string): Promise<SetupStatusWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/setup-status`),
   // `path` is the `start.path` of a setup status row.

@@ -30,7 +30,7 @@ The `steps` of the `preview` block are not run, because they usually load exampl
 
 ### Data
 
-A database in the compose file has no durable storage. Volume paths an image declares are memory, other named volumes are the container's own disk, and both are gone when the app is started again or moved. The page says so for each such service.
+The app's own PostgreSQL database is in `docs/deployment/production-database.md`. A database in the compose file has no durable storage. Volume paths an image declares are memory, other named volumes are the container's own disk, and both are gone when the app is started again or moved. The page says so for each such service.
 
 ### Reaching an app
 

@@ -54,7 +54,7 @@ const Environment = z.object({
   state: z.enum(PRODUCTION_STATES),
   reason: z.string().nullable().openapi({
     description:
-      '`build_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`.',
+      '`build_failed`, `migration_failed`, `start_failed`, `keeps_crashing`, `not_answering`, `production_host_unreachable`, or why the host pool refused it, such as `production_pool_full`.',
   }),
   detail: z.string().nullable(),
   stopping: z.boolean().openapi({

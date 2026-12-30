@@ -82,6 +82,31 @@ const IMAGE_PREFIX = 'agent-hub-app/';
 /** The app did not start because of what it is, not because of the host. */
 export class AppStartError extends Error {}
 
+/** Not a name a compose service can have. */
+export const MIGRATION_SERVICE = 'agent-hub:migration';
+const MIGRATION = 'migration';
+/** For clients that read it. The app's limit per statement is too short to build an index. */
+const MIGRATION_ENV = { PGOPTIONS: '-c statement_timeout=0' };
+
+/** The migration of this version ended badly. */
+class MigrationError extends AppStartError {}
+/** Failures of a start whose migration had gone through. */
+const migratedBefore = new WeakSet<Error>();
+/** Failures that may have left containers running, a migration among them. */
+const uncleared = new WeakSet<Error>();
+
+/**
+ * Passwords in the addresses an app is started with, such as DATABASE_URL. What its
+ * containers print goes to the Hub's job log, and a client that cannot connect often
+ * prints the whole address.
+ */
+function addressPasswords(plan: ProductionAppPlan): string[] {
+  const values = plan.services.flatMap((s) => Object.values(s.env));
+  return values.flatMap((v) => [...v.matchAll(/:\/\/[^\s:/@]*:([^\s@]{4,})@/g)].map((m) => m[1]!));
+}
+
+const appName = (instanceId: string): string => `app-${instanceId.toLowerCase()}`;
+
 interface ContainerState {
   id: string;
   name: string;
@@ -350,50 +375,122 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     await sweeping;
   }
 
-  async function startContainers(
-    { instanceId, plan }: ProductionStartSpec,
+  /** One container from a service's image, with its variables in a file nobody else reads. */
+  async function runContainer(args: {
+    spec: ProductionStartSpec;
+    service: ProductionServicePlan;
+    dir: string;
+    suffix: string;
+    labels: Record<string, string>;
+    env?: Record<string, string>;
+    options?: Partial<ReturnType<typeof serviceContainerOptions>>;
+    what: string;
+  }): Promise<void> {
+    const { instanceId, plan } = args.spec;
+    const name = appName(instanceId);
+    const { file, passed } = splitEnvironment(args.env ?? args.service.env);
+    const envFile = path.join(args.dir, args.suffix);
+    await writeFile(envFile, file, { mode: 0o600 });
+    const argv = buildAppContainerArgv({
+      ...serviceContainerOptions(plan, args.service),
+      ...args.options,
+      name: `${name}-${args.suffix}`,
+      network: name,
+      envFile,
+      passEnv: Object.keys(passed),
+      labels: {
+        [LABEL.instance]: instanceId,
+        [LABEL.count]: String(plan.services.length),
+        ...args.labels,
+      },
+    });
+    await must(argv, `could not start ${args.what}`, passed);
+  }
+
+  /**
+   * Run the plan's migration to its end, before any service of this version exists.
+   * When it fails nothing of the version starts, so visitors stay with the old one.
+   */
+  async function migrate(
+    spec: ProductionStartSpec,
+    dir: string,
     signal: AbortSignal,
     log: (line: string) => void,
   ): Promise<void> {
-    const name = `app-${instanceId.toLowerCase()}`;
+    const migration = spec.plan.migrate;
+    if (!migration) return;
+    const service = spec.plan.services.find((s) => s.name === migration.service)!;
+    // The Hub may have given the start up while the images were loading.
+    if (signal.aborted) throw new Error('The start was stopped.');
+    log(`==> migrating the database: ${migration.command}`);
+    await runContainer({
+      ...{ spec, service, dir, suffix: MIGRATION, what: 'the migration' },
+      labels: { [LABEL.service]: MIGRATION_SERVICE, [LABEL.once]: '1' },
+      env: { ...MIGRATION_ENV, ...service.env },
+      options: { entrypoint: 'sh', command: ['-c', migration.command], health: undefined },
+    });
+    const deadline = now() + migration.timeoutMs;
+    for (;;) {
+      if (signal.aborted) throw new Error('The start was stopped.');
+      const c = (await containers(spec.instanceId)).find((x) => x.service === MIGRATION_SERVICE);
+      if (!c) throw new Error('The migration went away while it ran.');
+      if (!c.running && c.startedAt > 0) {
+        if (c.exitCode !== 0 || c.outOfMemory) {
+          throw new MigrationError(`The migration ${howItEnded(c)}.`);
+        }
+        log(await logsOf([c]));
+        await must(['docker', 'rm', '-f', '-v', c.id], 'could not remove the migration');
+        return;
+      }
+      if (now() >= deadline) {
+        throw new MigrationError(
+          `The migration did not end within ${migration.timeoutMs / MINUTE} minutes.`,
+        );
+      }
+      await sleep(DEPENDENCY_POLL_MS, signal);
+    }
+  }
+
+  async function startContainers(
+    spec: ProductionStartSpec,
+    signal: AbortSignal,
+    log: (line: string) => void,
+  ): Promise<void> {
+    const { instanceId, plan } = spec;
     await must(
       buildAppNetworkArgv({
-        name,
+        name: appName(instanceId),
         labels: { [LABEL.instance]: instanceId },
         ownContainersTalk: plan.services.length > 1,
       }),
       'could not create the network',
     );
     const dir = await mkdtemp(path.join(deps.tmpDir ?? os.tmpdir(), 'app-env-'));
+    let migrated = false;
     try {
+      await migrate(spec, dir, signal, log);
+      migrated = plan.migrate !== undefined;
       for (const [i, service] of plan.services.entries()) {
         await waitFor(instanceId, service, signal);
         if (signal.aborted) throw new Error('The start was stopped.');
         log(`==> starting ${service.name}`);
-        const { file, passed } = splitEnvironment(service.env);
-        const envFile = path.join(dir, String(i));
-        await writeFile(envFile, file, { mode: 0o600 });
         const health: HealthTarget = {
           port: plan.port,
           path: plan.health,
           timeoutMs: plan.healthTimeoutMs,
         };
-        const argv = buildAppContainerArgv({
-          ...serviceContainerOptions(plan, service),
-          name: `${name}-${i}`,
-          network: name,
-          envFile,
-          passEnv: Object.keys(passed),
+        await runContainer({
+          ...{ spec, service, dir, suffix: String(i), what: service.name },
           labels: {
-            [LABEL.instance]: instanceId,
             [LABEL.service]: service.name,
-            [LABEL.count]: String(plan.services.length),
             ...(service.oneShot ? { [LABEL.once]: '1' } : {}),
             ...(service.name === plan.service ? { [LABEL.health]: JSON.stringify(health) } : {}),
           },
         });
-        await must(argv, `could not start ${service.name}`, passed);
       }
+    } catch (err) {
+      if (migrated) migratedBefore.add(err as Error);
+      throw err;
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -484,11 +581,19 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
   }
 
   return {
-    start: (spec, signal, log) =>
+    start: (spec, signal, logRaw) =>
       exclusive(spec.instanceId, async () => {
         assertProductionPlan(spec.plan);
+        const secrets = addressPasswords(spec.plan);
+        const log = (text: string) =>
+          logRaw(secrets.reduce((out, secret) => out.replaceAll(secret, '***'), text));
         await sweeping;
-        await clear(spec.instanceId);
+        const clearAll = (failure?: Error): Promise<unknown> =>
+          clear(spec.instanceId).catch((err: Error) => {
+            uncleared.add(failure ?? err);
+            if (!failure) throw err;
+          });
+        await clearAll();
         try {
           await ensureImages(spec.plan, spec.archiveUrl, signal, log);
           await startContainers(spec, signal, log);
@@ -497,7 +602,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
             .then(logsOf)
             .catch(() => '');
           if (output) log(output);
-          await clear(spec.instanceId).catch(() => {});
+          await clearAll(err as Error);
           throw err;
         }
       }),
@@ -508,10 +613,15 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
         byApp.set(c.instanceId, [...(byApp.get(c.instanceId) ?? []), c]);
       }
       const apps: ProductionAppReport[] = [];
-      const partial: string[] = [];
+      // An app that is being started may have no container yet. The Hub takes a report
+      // without it as proof that nothing of it runs here, a migration in particular.
+      const partial = [...busy.keys()];
+      const unfinished = (list: readonly ContainerState[]): boolean =>
+        list.length !== list[0]!.count || list.some((c) => c.service === MIGRATION_SERVICE);
       await Promise.all(
         [...byApp].map(async ([instanceId, list]) => {
-          if (busy.has(instanceId) || list.length !== list[0]!.count) partial.push(instanceId);
+          if (partial.includes(instanceId)) return;
+          if (unfinished(list)) partial.push(instanceId);
           else apps.push(await exclusive(instanceId, () => checkApp(instanceId, list)));
         }),
       );
@@ -570,6 +680,12 @@ export async function runProductionHostJob(args: {
           status: 'failed',
           detail: err.message,
           appFault: err instanceof AppStartError,
+          ...(uncleared.has(err) ? { uncleared: true as const } : {}),
+          ...(err instanceof MigrationError
+            ? { migration: 'failed' as const }
+            : migratedBefore.has(err)
+              ? { migration: 'done' as const }
+              : {}),
         }),
       );
     if (stop.signal.aborted) return;

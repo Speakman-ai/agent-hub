@@ -1054,7 +1054,7 @@ features:
   - id: project-setup-status
     name: Setup status of a self-running project
     aliases: [setup list, setup status, what is set up, what is missing, what is left]
-    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, database, custom domain, logs and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state comes from the default branch, the project settings and the database, never from a setup that once ran, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute in an open list. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server and QA also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; it, database and custom domain have no button, and the last two say that they are not available yet.
+    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, database, custom domain, logs and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state comes from the default branch, the project settings and the database, never from a setup that once ran, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute in an open list. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server and QA also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain says that it is not available yet. None of the three has a button.
     route: /#/project-settings%3Aself-running-setup-fresh%3Asetup
     steps:
       - Select a project created with the option in the top bar, then in the sidebar open Settings, Project Configuration and the Setup tab (mobile, open Project Configuration and scroll to Setup)
@@ -1077,6 +1077,45 @@ features:
       - server/setup-status/*.ts
       - server/routes/project-setup-status*.ts
       - server/preview-fixture/setup-status.ts
+
+  - id: production-database
+    name: Production database, restore and restore test
+    aliases:
+      [
+        postgres,
+        app database,
+        backup,
+        restore,
+        point in time recovery,
+        restore drill,
+        database password,
+        migrate,
+        DATABASE_URL,
+      ]
+    description: Only on a project created with the self-running option. Its production app gets a PostgreSQL database and login of its own on the Hub's shared database service, which Terraform creates and which is off by default. Project settings have a Database section (web, a tab beside Setup; mobile, under Setup) with the status, the size against the limit, the last backup and the time it reaches back to, the last weekly restore test and its result, and the password state. An Admin can restore to any second the backups cover into a new database, switch the app to it, delete a database the app does not use and change the password; agents are refused. The owner gets a notice at 80% and 100% of the storage limit, when a restore ends and when a restore test fails. A deleted project's database is backed up once more and removed at once, and that backup is deleted after 30 days. The app gets the address as DATABASE_URL, which pull request and QA environments, builds and sessions never do. An environment in deploy.yaml with hosting set to hub can have a migrate block (run, service, timeout_minutes) with the command that migrates the database before a commit goes live.
+    route: /#/project-settings%3Aself-running-paused%3Adatabase
+    steps:
+      - Select "Self-running (paused)" in the top bar, then in the sidebar open Settings, Project Configuration and the Database tab (mobile, open Project Configuration and scroll to Database)
+      - Read Size, Last backup, Last restore test and Password
+      - As an Admin type a time under Restore and press Restore to a new database, or press Use this one or Delete on the database that is not used
+    proof:
+      - 'In the QA environment "Self-running (paused)" shows Ready, "212 MiB of 5 GiB (4%)", a restore test that passed, one restore that is Done and two databases, the first "Used by the app."'
+      - '"Self-running (settings)" shows "4.3 GiB of 5 GiB (86%)" and a failed restore test, both in red, and a failed restore; self-running-active shows "Being created" and self-running-supervised "Failed" with a reason'
+      - 'As the Owner, Use this one, Delete, Restore and Change password ask first and then answer "The database service belongs to the live Hub", because a preview has none'
+      - 'The Setup tab of self-running-paused shows Database Ready, and that of self-running-settings shows it Failing'
+      - Signed in as the User, every button and the time field are disabled and it reads "Only an Admin or Owner can change the database."
+      - 'The ordinary project Harbor Ledger has no Database tab, and GET /api/projects/harbor-ledger/production/database returns 404'
+      - 'POST /api/projects/self-running-paused/production/database/password with an X-Agent-Hub-Session-Id header (an agent) returns 403 production_database_requires_person'
+    paths:
+      - shared/utils/productionDatabase.ts
+      - shared/hooks/useProductionDatabase.ts
+      - client/src/components/ProductionDatabaseSection.tsx
+      - mobile/src/components/settings/ProductionDatabaseSection.tsx
+      - server/preview/production-database*.ts
+      - server/routes/production-database*.ts
+      - server/setup-status/production-database.ts
+      - server/deploy/deploy-migrate.ts
+      - server/preview-fixture/production-database.ts
 
   - id: deploy-health-check
     name: Deploy health check and automatic rollback

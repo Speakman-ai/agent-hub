@@ -102,6 +102,26 @@ const HostingSchema = z.enum(['hub']).openapi({
   description:
     'Agent Hub builds and runs this environment on its own hosts (`/api/projects/{projectId}/production`), so it has no steps, runner or timeout. Only in projects created with the self-running option; refused with 400 in any other.',
 });
+const DeployMigrateSchema = registerComponent(
+  'DeployMigrate',
+  z
+    .object({
+      run: z.string().openapi({
+        description: 'Shell command, run in the image of the commit and signed in as the app.',
+        example: 'npm run db:migrate',
+      }),
+      service: z.string().optional().openapi({
+        description: 'Compose service whose image it runs in. Default: the one visitors reach.',
+      }),
+      timeout_minutes: z.number().int().optional().openapi({
+        description: 'From 1 to 60. Default 10.',
+      }),
+    })
+    .openapi({
+      description:
+        'Migrates the production database before a commit goes live. A failure stops the deploy. Only in an environment Agent Hub hosts (`hosting: hub`); refused with 400 in any other.',
+    }),
+);
 
 const DeploySettingsEnvironmentSchema = registerComponent(
   'DeploySettingsEnvironment',
@@ -113,6 +133,7 @@ const DeploySettingsEnvironmentSchema = registerComponent(
     readiness: z.string().nullable().optional(),
     health: DeployHealthSchema.nullable().optional(),
     hosting: HostingSchema.nullable().optional(),
+    migrate: DeployMigrateSchema.nullable().optional(),
     steps: z.array(DeploySettingsStepSchema).optional().openapi({
       description: 'At least one, or none at all with `hosting`.',
     }),

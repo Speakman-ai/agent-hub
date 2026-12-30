@@ -26,6 +26,15 @@ const DOC = {
   },
 };
 
+it('keeps a migration command it has no field for', () => {
+  const doc = {
+    production: { hosting: 'hub', migrate: { run: 'npm run migrate', timeout_minutes: 5 } },
+  };
+  const { document, errors } = deployFormToDocument(deployDocumentToForm(doc));
+  expect(errors).toEqual([]);
+  expect(document.production).toMatchObject(doc.production);
+});
+
 describe('deploy settings form', () => {
   it('round-trips a document through the form', () => {
     const form = deployDocumentToForm(DOC);

@@ -40,6 +40,8 @@
  *     (`deploy-health.ts`);
  *   - five of the ones above with a production app, one in each state
  *     (`production-environment.ts`);
+ *   - four of the ones above with a production database: ready, full with a failed
+ *     restore test, being created and failed (`production-database.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -60,6 +62,7 @@ import {
   type SeedSend,
 } from './always-ask.js';
 import { seedDeployHealth } from './deploy-health.js';
+import { seedProductionDatabase } from './production-database.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedProductionEnvironment } from './production-environment.js';
 import { createCheckout } from './bulk/create-hub.js';
@@ -718,6 +721,7 @@ export async function seedSelfRunningProjects(opts: {
     }
     if (seed.deployHealth) await seedDeployHealth(id, broadcast);
     seedProductionEnvironment(id);
+    seedProductionDatabase(id);
     if (asksToSend) {
       await seedRequestToSend({ send, broadcast, projectId: id, agentId, on: asksToSend });
     }

@@ -44,6 +44,15 @@ export interface ProductionServicePlan {
   health?: AppHealthcheck;
 }
 
+/** Brings the app's database to the shape this version needs, before any of it starts. */
+export interface ProductionMigration {
+  /** The service whose image and variables the command runs with. */
+  service: string;
+  /** Run by a shell. */
+  command: string;
+  timeoutMs: number;
+}
+
 export interface ProductionAppPlan {
   size: ProductionAppSize;
   /** The service that answers visitors, its port and its health path. */
@@ -55,6 +64,7 @@ export interface ProductionAppPlan {
   services: ProductionServicePlan[];
   /** Services that keep data somewhere that does not last. */
   ephemeral: string[];
+  migrate?: ProductionMigration;
 }
 
 export interface ProductionAppTarget {
@@ -63,6 +73,7 @@ export interface ProductionAppTarget {
   port: number;
   health: string;
   healthTimeoutMs: number;
+  migrate?: ProductionMigration;
 }
 
 /** The app cannot run in production as it is written. */
@@ -631,6 +642,15 @@ export function assertProductionPlan(raw: unknown): ProductionAppPlan {
     }
   }
   if (!names.has(plan.service)) throw bad('service');
+  if (plan.migrate !== undefined) {
+    const { service, command, timeoutMs } = plan.migrate;
+    if (!names.has(service)) {
+      throw new ProductionPlanError(
+        `The migration names the service "${String(service)}", which is not in the compose file.`,
+      );
+    }
+    if (typeof command !== 'string' || !command.trim() || !(timeoutMs > 0)) throw bad('migration');
+  }
   try {
     assertWithinAppSize(
       plan.size,

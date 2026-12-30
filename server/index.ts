@@ -406,6 +406,7 @@ import { initQaTurnOns, observeBroadcastForQaTurnOn, sweepQaTurnOns } from './qa
 import { observeBroadcastForQaSetupOffer } from './qa-setup-offer.js';
 import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createSetupRecordRoutes from './routes/setup-records.js';
+import createProductionDatabaseRoutes from './routes/production-database.js';
 import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import {
   UNATTENDED_SETUP_SWEEP_CRON,
@@ -748,11 +749,19 @@ import {
   createProductionHostScaler,
 } from './preview/production-host-scaler.js';
 import { onProductionPoolChange } from './preview/production-host-pool.js';
-import { onProductionEnvironmentChange } from './preview/production-environment.js';
+import {
+  listProductionInstances,
+  onProductionEnvironmentChange,
+} from './preview/production-environment.js';
 import {
   PRODUCTION_SUPERVISE_MS,
   createProductionSupervisor,
 } from './preview/production-environment-supervisor.js';
+import { onProductionDatabaseChange } from './preview/production-database.js';
+import {
+  PRODUCTION_DATABASE_CRON,
+  createProductionDatabaseSupervisor,
+} from './preview/production-database-supervisor.js';
 import { ENVIRONMENT_REAPER_CRON, createEnvironmentReaper } from './preview/environment-reaper.js';
 import { createLocalEnvironmentRunner } from './preview/pr-environment-runner.js';
 import {
@@ -1987,8 +1996,11 @@ app.use((req, _res, next) => {
   return next();
 });
 
-const productionApps = createProductionSupervisor({
-  // Also of an organization that is not the active one.
+// For work in the organization an app belongs to, which need not be the active one.
+const inProductionOrg: Pick<
+  Parameters<typeof createProductionSupervisor>[0],
+  'findProject' | 'notify' | 'projectViewers'
+> = {
   findProject: (id) => findProjectIn(orgDataDir(getActiveOrgId()), id),
   notify: (event) =>
     handleBroadcastForNotifications(event, {
@@ -1998,7 +2010,8 @@ const productionApps = createProductionSupervisor({
     }),
   projectViewers: (id) =>
     listProjectViewerUserIds(id, (p) => findProjectIn(orgDataDir(getActiveOrgId()), p)),
-});
+};
+const productionApps = createProductionSupervisor(inProductionOrg);
 
 // Remote runner-fleet control plane (pull-based agents). Mounted BEFORE
 // authMiddleware: fleet agents have no Hub session — these routes self-auth via
@@ -3088,6 +3101,12 @@ const productionHosts = createProductionHostScaler({
   notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
 });
 
+const productionDatabases = createProductionDatabaseSupervisor({
+  ...inProductionOrg,
+  runningInstances: (orgId, projectId) =>
+    listProductionInstances(projectId, orgId).map((i) => i.id),
+});
+
 const spendLimitNotices = createSpendLimitNotices({
   projects: getProjects,
   projectViewers: (id) => listProjectViewerUserIds(id, findProject),
@@ -3623,6 +3642,7 @@ app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
 app.use(createSetupRecordRoutes(routeDeps));
 app.use(createProjectSetupStatusRoutes(routeDeps));
+app.use(createProductionDatabaseRoutes(routeDeps));
 initUnattendedSetups(routeDeps);
 app.use(createCorrectionCheckRoutes(routeDeps));
 app.use(createHighlightRoutes());
@@ -5163,6 +5183,15 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         () => void productionApps.tick(),
         PRODUCTION_SUPERVISE_MS,
       ).unref?.();
+      scheduleHubJob(
+        'production-databases',
+        PRODUCTION_DATABASE_CRON,
+        () => void productionDatabases.tick(),
+        { name: 'production-databases' },
+      );
+      runHubJob('production-databases', () =>
+        onProductionDatabaseChange(() => void productionDatabases.tick()),
+      );
       scheduleHubJob(
         'spend-limit-notices',
         SPEND_LIMIT_NOTICES_CRON,

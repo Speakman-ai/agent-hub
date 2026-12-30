@@ -118,6 +118,7 @@ export const HUB_JOBS = {
   'scheduled-security-scan': job('live-only', "scans project folders and projects' AWS accounts"),
   'replay-retention': job('own-records', 'deletes stored session recordings'),
   'replay-bucket-lifecycle': job('live-only', 'rewrites the expiry rules of the production bucket'),
+  'production-databases': job('live-only', 'makes, restores and deletes databases of public apps'),
 } as const satisfies Record<string, HubJob>;
 
 export type HubJobName = keyof typeof HUB_JOBS;
