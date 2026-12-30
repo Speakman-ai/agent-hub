@@ -48,12 +48,16 @@ import { assignKanbanCard } from './kanban-assign.js';
 import {
   createDeployment,
   ensureDeploymentReleaseItem,
+  getDeployment,
+  listDeploymentReleaseItems,
+  listDeploymentReleaseItemsWithContext,
   updateDeploymentStatus,
 } from './deploy/deployment-store.js';
 import { createMembership } from './memberships-store.js';
 import { getActiveOrgId } from './orgs.js';
 import { assertEngineCredsOrThrow } from './per-user-cli-spawn.js';
 import { findProject } from './project-model.js';
+import { buildDeploymentReleaseDigestGenerationPrompt } from './release-digest.js';
 import { enqueueReleaseNotificationsForDeployment } from './release-notification-outbox.js';
 import createBugReportRoutes, { _resetRateLimit } from './routes/bug-reports.js';
 import { startWaitingSignalSessions } from './signals/signal-sessions.js';
@@ -663,14 +667,18 @@ describe('the release of a card', () => {
     const first = s.cards()[0]!.id;
     expect(getSupportTicket(duplicate)!.converted_card_id).toBe(first);
 
-    /** Who is told when one production deployment ships these cards. */
-    const release = async (...cardIds: string[]) => {
+    /** A production deployment that recorded these cards and has not finished. */
+    const record = (...cardIds: string[]) => {
       const { id } = createDeployment({
         projectId: s.projectId,
         environment: 'production',
         ref: 'abc',
       });
       for (const cardId of cardIds) ensureDeploymentReleaseItem({ deploymentId: id, cardId });
+      return id;
+    };
+    /** Who is told when the deployment succeeds. */
+    const finish = async (id: string) => {
       await enqueueReleaseNotificationsForDeployment(updateDeploymentStatus(id, 'success')!);
       return (
         getDb()
@@ -681,6 +689,7 @@ describe('the release of a card', () => {
           .all(id) as Array<{ email: string }>
       ).map((row) => row.email);
     };
+    const release = (...cardIds: string[]) => finish(record(...cardIds));
     const newCard = async () => {
       const board = (await request.get(`${s.base}/board`).expect(200)).body;
       const todo = board.columns.find((c: { name: string }) => c.name === 'To Do');
@@ -692,7 +701,7 @@ describe('the release of a card', () => {
     };
     const linkCard = (id: string, cardId: string) =>
       request.post(`${s.base}/support-tickets/${id}/link-card`).send({ cardId });
-    return { ...s, original, duplicate, first, release, newCard, linkCard };
+    return { ...s, original, duplicate, first, record, finish, release, newCard, linkCard };
   }
 
   it.each(['original', 'duplicate'] as const)(
@@ -763,6 +772,89 @@ describe('the release of a card', () => {
     await s.linkCard(s.duplicate, other).expect(200);
     expect(await s.release(s.first)).toEqual(['a@example.com', 'b@example.com']);
     expect(await s.release(other)).toEqual(['b@example.com']);
+  });
+
+  describe('recorded before the ticket changed', () => {
+    const BOTH = ['a@example.com', 'b@example.com'];
+    const deleteCard = (id: string) => getStmts().deleteKanbanCard.run(id);
+
+    it.each(['original', 'duplicate'] as const)(
+      'does not reach the reporter of the %s ticket a person moved to another card',
+      async (which) => {
+        const s = await shared();
+        const [moved, stays] = which === 'original' ? BOTH : [...BOTH].reverse();
+        const other = await s.newCard();
+        const [alone, together, afterDelete, linkedBack] = [
+          s.record(s.first),
+          s.record(s.first, other),
+          s.record(s.first),
+          s.record(s.first),
+        ];
+        const stored = () =>
+          listDeploymentReleaseItems(alone!).map((item) => item.support_ticket_id);
+        expect(stored()).toEqual([s.original]);
+        updateSupportTicketStatus(s[which], 'new');
+        await s.linkCard(s[which], other).expect(200);
+
+        expect(await s.finish(alone!)).toEqual([stays]);
+        expect(stored()).toEqual([s.original]);
+        expect(await s.release(other)).toEqual([moved]);
+        expect(await s.finish(together!)).toEqual(BOTH);
+        if (which === 'original') {
+          updateSupportTicketStatus(s.original, 'new');
+          await s.linkCard(s.original, s.first).expect(200);
+          expect(await s.finish(linkedBack!)).toEqual(BOTH);
+          updateSupportTicketStatus(s.original, 'new');
+          await s.linkCard(s.original, other).expect(200);
+        }
+        deleteCard(s.first);
+        expect(await s.finish(afterDelete!)).toEqual(which === 'original' ? [] : [stays]);
+      },
+    );
+
+    it('reaches the reporter when the ticket was converted again', async () => {
+      const s = await shared();
+      const id = s.record(s.first);
+      await s.move(s.first, 'Done');
+      updateSupportTicketStatus(s.original, 'new');
+      await s.convert(s.original).expect(201);
+      expect(await s.finish(id)).toEqual(BOTH);
+    });
+
+    it('reaches the reporter when the card was deleted, unless a person then linked another', async () => {
+      const s = await shared();
+      const [before, after] = [s.record(s.first), s.record(s.first)];
+      deleteCard(s.first);
+      expect(await s.finish(before)).toEqual(['a@example.com']);
+      const { body } = getDb()
+        .prepare(
+          'SELECT body_text AS body FROM release_notification_outbox WHERE deployment_id = ?',
+        )
+        .get(before) as { body: string };
+      expect(body).toContain('Ticket: Export broken');
+      expect(body).not.toContain('Released item');
+
+      const other = await s.newCard();
+      updateSupportTicketStatus(s.original, 'new');
+      await s.linkCard(s.original, other).expect(200);
+      expect(await s.finish(after)).toEqual([]);
+      expect(await s.release(other)).toEqual(['a@example.com']);
+    });
+
+    it('does not name a moved ticket in the release digest', async () => {
+      const s = await shared();
+      const id = s.record(s.first);
+      const digestTickets = () =>
+        buildDeploymentReleaseDigestGenerationPrompt({
+          projectId: s.projectId,
+          deployment: getDeployment(id)!,
+          releaseItems: listDeploymentReleaseItemsWithContext(id),
+        }).facts.releaseItems.map((item) => item.supportTicket?.id ?? null);
+      expect(digestTickets()).toEqual([s.original]);
+      updateSupportTicketStatus(s.original, 'new');
+      await s.linkCard(s.original, await s.newCard()).expect(200);
+      expect(digestTickets()).toEqual([null]);
+    });
   });
 });
 

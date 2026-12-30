@@ -137,7 +137,7 @@ import { collectReleaseRangeLinks, type ReleaseRangeLinks } from './release-rang
 import {
   countUnreadSupportTickets,
   markSupportTicketsReleasedToProd,
-  supportTicketIdsForCards,
+  ticketsOfReleaseItem,
 } from '../support-tickets-store.js';
 import { serializeSupportTicketForBroadcast } from '../support-ticket-serialization.js';
 import { enqueueReleaseNotificationsForDeployment } from '../release-notification-outbox.js';
@@ -696,27 +696,15 @@ function markReleasedSupportTicketsForDeployment(
   });
   const includedReleaseItems = releaseItems.filter((item) => item.inclusion_status === 'included');
   const excludedReleaseItems = releaseItems.filter((item) => item.inclusion_status === 'excluded');
-  const excludedCardIds = excludedReleaseItems
-    .map((item) => item.card_id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0);
-  const excludedSupportTicketIds = new Set(
-    [
-      ...excludedReleaseItems.map((item) => item.support_ticket_id),
-      ...supportTicketIdsForCards(deployment.project_id, excludedCardIds),
-    ].filter((id): id is string => typeof id === 'string' && id.length > 0),
-  );
+  const ticketIdsOf = (items: typeof releaseItems): string[] =>
+    items.flatMap((item) => ticketsOfReleaseItem(deployment.project_id, item).map((t) => t.id));
+  const excludedSupportTicketIds = new Set(ticketIdsOf(excludedReleaseItems));
   const cardIds = includedReleaseItems
     .map((item) => item.card_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
   const supportTicketIds = [
-    ...new Set([
-      ...includedReleaseItems.map((item) => item.support_ticket_id),
-      ...explicitSupportTicketIds,
-    ]),
-  ].filter(
-    (id): id is string =>
-      typeof id === 'string' && id.length > 0 && !excludedSupportTicketIds.has(id),
-  );
+    ...new Set([...ticketIdsOf(includedReleaseItems), ...explicitSupportTicketIds]),
+  ].filter((id) => id.length > 0 && !excludedSupportTicketIds.has(id));
   console.info(
     `[deploy-release-resolver] deployment=${deployment.id} project=${deployment.project_id} ` +
       `env=${deployment.environment} ref=${deployment.ref} ` +

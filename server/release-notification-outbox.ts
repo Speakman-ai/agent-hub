@@ -4,8 +4,11 @@ import { sendEmailResult } from './email-sender.js';
 import { buildBrandedReleaseEmail } from './email-branding.js';
 import { resolveProjectEmailLogoAttachment } from './project-branding.js';
 import { findProject } from './project-model.js';
-import { ticketsOfCard } from './support-tickets-store.js';
-import { listDeploymentReleaseItemsWithContext } from './deploy/deployment-store.js';
+import { ticketsOfReleaseItem } from './support-tickets-store.js';
+import {
+  listDeploymentReleaseItemsWithContext,
+  listIncludedDeploymentReleaseItems,
+} from './deploy/deployment-store.js';
 import { deploymentReleaseLabel } from './deploy/release-label.js';
 import { generateDeploymentReleaseDigest, type ReleaseDigestRunner } from './release-digest.js';
 import { listReleaseDigestRecipients } from './release-notification-settings.js';
@@ -13,10 +16,10 @@ import { resolveNotificationRouting } from './deploy/deployment-notification-rou
 import type {
   AppConfig,
   BroadcastFn,
-  DeploymentReleaseItemDetailRow,
   DeploymentRow,
   ReleaseNotificationOutboxRow,
   ReleaseNotificationType,
+  SupportTicketRow,
 } from './types.js';
 
 const DEFAULT_DELIVERY_LIMIT = 25;
@@ -160,20 +163,21 @@ export function nextReleaseNotificationAttemptAt(
   return sqliteDateTimeAfterMinutes(minutes, now);
 }
 
-function ticketSubject(item: DeploymentReleaseItemDetailRow): string {
-  const subject = item.support_ticket_subject?.trim() || item.card_title.trim();
+function ticketSubject(ticket: SupportTicketRow, cardTitle: string | undefined): string {
+  const subject = ticket.subject?.trim() || cardTitle?.trim() || ticket.id;
   return `Update on your support ticket: ${subject}`;
 }
 
 function renderTicketReleaseBody(
   deployment: Pick<DeploymentRow, 'environment' | 'ref' | 'meta' | 'completed_at'>,
-  item: DeploymentReleaseItemDetailRow,
+  ticket: SupportTicketRow,
+  cardTitle: string | undefined,
 ): string {
   const lines = [
     'The fix linked to your support ticket has shipped to production.',
     '',
-    `Ticket: ${item.support_ticket_subject?.trim() || item.support_ticket_id || 'Support ticket'}`,
-    `Released item: ${item.card_title}`,
+    `Ticket: ${ticket.subject?.trim() || ticket.id}`,
+    ...(cardTitle === undefined ? [] : [`Released item: ${cardTitle}`]),
     `Deployment: ${deployment.environment} (${deploymentReleaseLabel(deployment).label})`,
   ];
   if (deployment.completed_at) lines.push(`Completed at: ${deployment.completed_at}`);
@@ -460,47 +464,40 @@ export async function enqueueReleaseNotificationsForDeployment(
   // so pre-routing behaviour is preserved until an operator opts an env in/out.
   const routing = resolveNotificationRouting(deployment.project_id, deployment.environment);
   if (!routing.ticketReleaseEnabled && !routing.releaseDigestEnabled) return [];
-  const items = listDeploymentReleaseItemsWithContext(deployment.id).filter(
-    (item) => item.inclusion_status === 'included',
-  );
+  const items = listIncludedDeploymentReleaseItems(deployment.id);
   if (!items.length) return [];
+  // Has no entry for an item whose card was deleted.
+  const cardTitles = new Map(
+    listDeploymentReleaseItemsWithContext(deployment.id).map((item) => [item.id, item.card_title]),
+  );
 
   const queued: ReleaseNotificationOutboxRow[] = [];
   if (routing.ticketReleaseEnabled) {
-    // A release item names one ticket of its card; the others are its duplicates.
-    const reported = items.flatMap((item) => [
-      item,
-      ...(item.card_id ? ticketsOfCard(deployment.project_id, item.card_id) : [])
-        .filter((ticket) => ticket.id !== item.support_ticket_id)
-        .map((ticket) => ({
-          ...item,
-          support_ticket_id: ticket.id,
-          support_ticket_subject: ticket.subject,
-          support_ticket_reporter_email: ticket.reporter_email,
-        })),
-    ]);
-    for (const item of reported) {
-      const recipientEmail = item.support_ticket_reporter_email;
-      if (!item.support_ticket_id || !recipientEmail) continue;
-      queued.push(
-        enqueueReleaseNotificationOutbox({
-          projectId: deployment.project_id,
-          deploymentId: deployment.id,
-          releaseItemId: item.id,
-          supportTicketId: item.support_ticket_id,
-          notificationType: 'ticket_release',
-          idempotencyKey: `deployment:${deployment.id}:support-ticket:${item.support_ticket_id}:ticket_release`,
-          recipientEmail,
-          subject: ticketSubject(item),
-          bodyText: renderTicketReleaseBody(deployment, item),
-        }),
-      );
+    for (const item of items) {
+      const cardTitle = cardTitles.get(item.id);
+      for (const ticket of ticketsOfReleaseItem(deployment.project_id, item)) {
+        if (!ticket.reporter_email) continue;
+        queued.push(
+          enqueueReleaseNotificationOutbox({
+            projectId: deployment.project_id,
+            deploymentId: deployment.id,
+            releaseItemId: item.id,
+            supportTicketId: ticket.id,
+            notificationType: 'ticket_release',
+            idempotencyKey: `deployment:${deployment.id}:support-ticket:${ticket.id}:ticket_release`,
+            recipientEmail: ticket.reporter_email,
+            subject: ticketSubject(ticket, cardTitle),
+            bodyText: renderTicketReleaseBody(deployment, ticket, cardTitle),
+          }),
+        );
+      }
     }
   }
 
-  const recipients = routing.releaseDigestEnabled
-    ? listReleaseDigestRecipients(deployment.project_id).filter((recipient) => recipient.enabled)
-    : [];
+  const recipients =
+    routing.releaseDigestEnabled && items.some((item) => cardTitles.has(item.id))
+      ? listReleaseDigestRecipients(deployment.project_id).filter((recipient) => recipient.enabled)
+      : [];
   if (recipients.length > 0) {
     const digestRecipients = recipients.map((recipient) => {
       const idempotencyKey = releaseDigestIdempotencyKey(deployment.id, recipient.email);

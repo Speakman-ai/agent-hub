@@ -15,6 +15,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getStmts, getDb } from './db.js';
 import { findProject } from './project-model.js';
 import type {
+  DeploymentReleaseItemRow,
   KanbanCardRow,
   SupportTicketRow,
   SupportTicketReleaseState,
@@ -511,6 +512,20 @@ export function unlinkSupportTicketFromCard(ticketId: string, cardId: string): b
 }
 
 /**
+ * A person linked the ticket to a card that exists, so the links to deleted
+ * cards no longer count: a deployment may still hold a release item of one.
+ */
+export function unlinkSupportTicketFromDeletedCards(ticketId: string): void {
+  getDb()
+    .prepare(
+      `UPDATE support_ticket_card_links SET unlinked_at = datetime('now')
+        WHERE support_ticket_id = ? AND unlinked_at IS NULL
+          AND card_id NOT IN (SELECT id FROM kanban_cards)`,
+    )
+    .run(ticketId);
+}
+
+/**
  * Human-facing identity of the kanban card a ticket was converted into or
  * linked to. The ticket row only stores an opaque `converted_card_id`, which
  * matches nothing an operator can see on the board — cards are identified
@@ -643,6 +658,36 @@ export function supportTicketIdsForCards(projectId: string, cardIds: string[]): 
 /** The tickets of a card, as `supportTicketIdsForCards`, oldest first. */
 export function ticketsOfCard(projectId: string, cardId: string): SupportTicketRow[] {
   return rowsByIds(supportTicketIdsForCards(projectId, [cardId]));
+}
+
+type RecordedReleaseTicket = Pick<DeploymentReleaseItemRow, 'card_id' | 'support_ticket_id'>;
+
+/**
+ * The ticket a release item was recorded with, unless a person has since moved
+ * it off the card. Stays when the card was deleted or the ticket converted again.
+ */
+export function recordedTicketOfReleaseItem(item: RecordedReleaseTicket): string | null {
+  if (!item.support_ticket_id) return null;
+  const moved = getDb()
+    .prepare(
+      `SELECT 1 FROM support_ticket_card_links
+        WHERE support_ticket_id = ? AND card_id = ? AND unlinked_at IS NOT NULL`,
+    )
+    .get(item.support_ticket_id, item.card_id);
+  return moved ? null : item.support_ticket_id;
+}
+
+/** The tickets the release of an item is news for: those of its card and the recorded one. */
+export function ticketsOfReleaseItem(
+  projectId: string,
+  item: RecordedReleaseTicket,
+): SupportTicketRow[] {
+  return rowsByIds(
+    uniqueStrings([
+      recordedTicketOfReleaseItem(item),
+      ...supportTicketIdsForCards(projectId, uniqueStrings([item.card_id])),
+    ]),
+  );
 }
 
 export function markSupportTicketsFixedPendingReleaseForCard(

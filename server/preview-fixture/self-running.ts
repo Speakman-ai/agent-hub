@@ -67,6 +67,7 @@ import {
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
+import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
   seedProductionDomain,
@@ -669,6 +670,9 @@ export async function seedSelfRunningProjects(opts: {
       await seedRequestToSend({ send, broadcast, projectId, agentId, on: 'other-organization' });
     });
   }
+
+  // Ordinary projects. Before the others, whose notices should be the newest.
+  await seedTicketReleases({ send, dataDir: opts.dataDir });
 
   for (const seed of PROJECTS) {
     const { id, name, color, icon, level, members, reason, epics, off } = seed;

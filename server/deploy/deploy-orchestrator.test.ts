@@ -45,7 +45,12 @@ import type { SpawnedStep, SpawnStepFn } from '../finalize/step-runner.js';
 import type { RunnerJobLossProbe } from '../finalize/runner-queue.js';
 import { AGENT_SHUTDOWN_DETAIL } from '../finalize/runner-agent.js';
 import type { JobClaimSpec, RunnerBackend, RunnerLease } from '../finalize/runner-backend.js';
-import { createSupportTicket, getSupportTicket } from '../support-tickets-store.js';
+import {
+  convertSupportTicketToCard,
+  createSupportTicket,
+  getSupportTicket,
+  unlinkSupportTicketFromCard,
+} from '../support-tickets-store.js';
 import { addReleaseDigestRecipient } from '../release-notification-settings.js';
 import { listReleaseNotificationOutboxByDeployment } from '../release-notification-outbox.js';
 import { replaceEnvironmentSecrets } from './deployment-env-secrets-store.js';
@@ -2865,6 +2870,50 @@ environments:
     expect(releasedTicketIds).toContain(untouchedTicket.id);
     expect(releasedTicketIds).toContain(directTicket.id);
     expect(releasedTicketIds).not.toContain(excludedTicket.id);
+  });
+
+  it('does not release a ticket a person moved off the card after it was recorded', async () => {
+    const report = (body: string) =>
+      createSupportTicket({ projectId: PROJECT, body, reporterEmail: `${body}@example.com` });
+    const [moved, stays] = [report('moved'), report('stays')];
+    const [movedCard, staysCard] = [
+      createLinkedCard(PROJECT, moved.id),
+      createLinkedCard(PROJECT, stays.id),
+    ];
+    const otherCard = createLinkedCard(PROJECT, report('other').id);
+    convertSupportTicketToCard(moved.id, movedCard);
+    convertSupportTicketToCard(stays.id, staysCard);
+    const fb = makeFakeBackend([{ exitCode: 0 }]);
+    const parked = await triggerDeployment(
+      {
+        projectId: PROJECT,
+        environment: 'production',
+        ref: 'prod-sha',
+        worktreePath: WORKTREE,
+        config: REVIEW_RELEASE_CONFIG,
+        meta: { cardIds: [movedCard, staysCard] },
+      },
+      makeDeps(fb.backend),
+    );
+    for (const cardId of [movedCard, staysCard]) {
+      ensureDeploymentReleaseItem({ deploymentId: parked.id, cardId });
+    }
+    unlinkSupportTicketFromCard(moved.id, movedCard);
+    convertSupportTicketToCard(moved.id, otherCard);
+
+    const approved = await approveDeployment(
+      { deploymentId: parked.id, approverUserId: 'user-1', approverRole: 'Admin' },
+      makeDeps(fb.backend),
+    );
+    expect(approved.status).toBe('success');
+    expect(getSupportTicket(stays.id)!.release_deployment_id).toBe(parked.id);
+    expect(getSupportTicket(moved.id)).toMatchObject({
+      release_deployment_id: null,
+      released_to_prod_at: null,
+    });
+    expect(
+      listReleaseNotificationOutboxByDeployment(parked.id).map((row) => row.recipient_email),
+    ).toEqual(['stays@example.com']);
   });
 
   it('does not release explicit support tickets linked to excluded cards', async () => {

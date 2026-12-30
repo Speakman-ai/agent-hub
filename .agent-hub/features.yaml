@@ -591,6 +591,7 @@ features:
       - The card name opens that card on the board, with one "Seen again" comment for the second ticket
       - '"Can I pay in cash?" is still open, its verdict is a question, and it has the Convert to card button'
       - 'API: POST /api/projects/night-kiosk/support-tickets/<id>/convert on a ticket with a card answers 200 with that card and `existing: true`'
+      - 'Projects "Ticket release (...)": a production deploy waits for approval with its cards and tickets recorded; one project per thing to try'
       - Setting such a ticket to Done or Won't do adds a "resolved" comment to its card on the live Hub; a preview writes none
     paths:
       - client/src/components/CustomerSupport*.tsx

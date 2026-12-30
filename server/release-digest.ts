@@ -9,7 +9,10 @@ import {
   buildFactBoundedReleaseDigestPrompt,
   getReleaseNotificationSettings,
 } from './release-notification-settings.js';
-import { deriveSupportTicketReleaseState } from './support-tickets-store.js';
+import {
+  deriveSupportTicketReleaseState,
+  recordedTicketOfReleaseItem,
+} from './support-tickets-store.js';
 import { getDeployment, listDeploymentReleaseItemsWithContext } from './deploy/deployment-store.js';
 import { getDb } from './db.js';
 import { runReleaseDigestModel } from './release-digest-model.js';
@@ -143,6 +146,7 @@ function clipRequiredFactString(raw: string, maxBytes: number): string {
 }
 
 function itemFact(row: DeploymentReleaseItemDetailRow): ReleaseDigestFact {
+  const ticketId = recordedTicketOfReleaseItem(row);
   const fact = {
     card: {
       id: row.card_id,
@@ -156,10 +160,10 @@ function itemFact(row: DeploymentReleaseItemDetailRow): ReleaseDigestFact {
       status: clipFactString(row.card_column_name, RELEASE_DIGEST_SHORT_FIELD_MAX_BYTES),
     },
     supportTicket:
-      row.support_ticket_id === null
+      ticketId === null
         ? null
         : {
-            id: row.support_ticket_id,
+            id: ticketId,
             subject: clipFactString(
               row.support_ticket_subject,
               RELEASE_DIGEST_SHORT_FIELD_MAX_BYTES,

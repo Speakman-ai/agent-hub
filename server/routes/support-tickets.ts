@@ -13,6 +13,7 @@ import {
   cardsEverLinkedToTicket,
   deleteSupportTicket,
   unlinkSupportTicketFromCard,
+  unlinkSupportTicketFromDeletedCards,
   markSupportTicketRead,
   markSupportTicketUnread,
   markAllSupportTicketsRead,
@@ -1166,6 +1167,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
       // The person says the ticket belongs to this card. A done card keeps the
       // ticket: its change merged, and its release is news for the reporter.
       const moveTicketOffUnfinishedCards = (ticketId: string, to: KanbanCardRow): void => {
+        unlinkSupportTicketFromDeletedCards(ticketId);
         for (const earlier of cardsEverLinkedToTicket(ticketId)) {
           if (earlier.id === to.id) continue;
           const column = stmts.getKanbanColumn.get(earlier.column_id) as
