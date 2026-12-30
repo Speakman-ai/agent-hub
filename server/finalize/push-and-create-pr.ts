@@ -454,6 +454,7 @@ export function createPushAndCreatePr(deps: {
   async function pushAndCreatePrInner(args: PushAndCreatePrArgs): Promise<PushAndCreatePrResult> {
     const complete =
       deps.titleHooks?.titleCompleterFor({
+        projectId: args.project.id,
         sessionId: args.sessionId,
         authorUserId: args.authorUserId,
       }) ?? null;

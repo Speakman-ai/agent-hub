@@ -55,6 +55,7 @@ describe('support-ticket investigation runs with no tools', () => {
     expect(mocks.runOneShotPrompt).toHaveBeenCalledTimes(1);
     const input = mocks.runOneShotPrompt.mock.calls[0][0] as RunOneShotOptions;
     expect(input.noTools).toBe(true);
+    expect(input.spend?.projectId).toBe('p1');
     expect(input.cwd).not.toBe(process.cwd());
     expect(existsSync(seenCwd)).toBe(false);
     expect(Object.keys(input.env ?? {}).filter((k) => k.startsWith('AGENT_HUB_'))).toEqual([]);

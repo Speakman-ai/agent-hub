@@ -386,6 +386,7 @@ export async function runWikiMemorySync(): Promise<void> {
       await reconcileMemoryFromWiki(project.ahw, wikiPages, {
         ...opts,
         cwd: project.cwd,
+        spend: { projectId: project.id },
       });
     } catch (err) {
       console.error(`[Wiki→Memory Sync] Failed for "${project.name}":`, (err as Error).message);
@@ -654,6 +655,8 @@ export async function dispatchBackgroundCustomAgent(
         timeoutMs: config.defaultTimeoutMs,
         buildEnv,
         detailed: true,
+        // A run opened as a session returned above; its turns record themselves.
+        spend: { projectId: project.id, agentId: agent.id },
       },
       config,
     );

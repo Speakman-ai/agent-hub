@@ -16,6 +16,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import { trackChild, killProcessGroup } from './process-groups.js';
 import { readFileSync, existsSync } from 'fs';
 import path from 'path';
+import { StringDecoder } from 'string_decoder';
 import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { mergeSkillCredentialSpawnEnv } from './skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
@@ -23,6 +24,7 @@ import { mergeProjectAwsSpawnEnv, projectHasAwsSsoProfiles } from './project-aws
 import { DESIGN_SKILL_PRINCIPAL_AGENT_ID } from './design-skill-principal.js';
 import { getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { appendDesignMessage, listDesignMessages, listDesignFiles } from './designs-store.js';
+import { createRunMeter, recordRunSpend } from './project-run-spend.js';
 import { createStreamParser } from './stream-parser.js';
 import { pickProcessErrorMessage } from './process-error-message.js';
 import { createCursorChatBounded } from './cursor-create-chat.js';
@@ -373,6 +375,9 @@ export async function handleDesignChat(
     });
 
     const parser = createStreamParser(engine);
+    // The first linked project is the one whose secrets and skills the turn uses.
+    const meter = linkedProject ? createRunMeter(engine) : null;
+    const meterDecoder = new StringDecoder('utf8');
     let buffers = { finalText: '', partialFallback: '' };
     let toolResultOutputs = '';
     let streamErrorMessage = '';
@@ -452,6 +457,7 @@ export async function handleDesignChat(
 
         proc.stdout!.on('data', (chunk: Buffer) => {
           for (const event of parser.feed(chunk)) handleEvent(event);
+          meter?.feed(meterDecoder.write(chunk));
         });
 
         proc.stderr!.on('data', (chunk: Buffer) => {
@@ -498,6 +504,17 @@ export async function handleDesignChat(
           }
 
           resolve(assembled.trim() || errorOutput.trim() || '(empty response)');
+        });
+
+        // Its own listener, so every way a turn can end is recorded.
+        proc.on('close', (code: number | null) => {
+          if (!linkedProject || !meter) return;
+          recordRunSpend(
+            { projectId: linkedProject.id, agentId: DESIGN_SKILL_PRINCIPAL_AGENT_ID },
+            { engine, model, ledgerSessionId: `design:${designId}` },
+            meter.end(),
+            code === 0,
+          );
         });
 
         proc.on('error', (err: Error) => {

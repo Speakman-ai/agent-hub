@@ -463,6 +463,7 @@ describe('createDefaultTriageRunner', () => {
     expect(out.output).toContain('likely_real');
     const input = vi.mocked(runOneShotPromptWithFailover).mock.calls[0]![0];
     expect(input.noTools).toBe(true);
+    expect(input.spend).toEqual({ projectId: 'p1', agentId: agent.id });
     expect(input.systemPrompt).toBe('s');
     expect(input.cwd).not.toBe('/tmp/p1');
     expect(input.buildEnv('claude-code').AGENT_HUB_API_KEY).toBeUndefined();

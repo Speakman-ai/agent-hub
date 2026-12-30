@@ -4341,7 +4341,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // A desktop-run session's CLI login lives on the owner's machine.
         const titleCompleter =
           !desktopTarget && shouldRunCliTitleOnTurn(priorUserMessages.length)
-            ? createCliTitleCompleter(config, titleOwner)
+            ? createCliTitleCompleter(config, titleOwner, { spend: { projectId: project.id } })
             : null;
         const plan = planTurnSessionTitle({
           currentTitle: session.name,
@@ -9634,6 +9634,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                     spawnEnv: sessionCliEnv,
                     cwd: project.cwd,
                     spawnOwnerUserId: ownerId,
+                    spend: { projectId: project.id, agentId: agent.id },
                   }).catch((err: unknown) => {
                     const message = err instanceof Error ? err.message : String(err);
                     console.error('[Memory Reconciliation] Post-session failed:', message);

@@ -3658,6 +3658,8 @@ This workspace has no git repo and no PR automation — your job is planning, or
       return res.status(400).json({ error: 'Path does not exist or is not a directory' });
     }
 
+    // The folder is not a project yet, so this run has no project to record its
+    // spend for.
     const analyzeId = uuidv4();
 
     // Resolve which engine to drive the analysis. Claude Code is preferred

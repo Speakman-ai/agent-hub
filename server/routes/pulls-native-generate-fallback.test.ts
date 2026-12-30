@@ -48,7 +48,7 @@ describe('generatePrText engine fallback', () => {
     });
     runOneShotPrompt.mockResolvedValue('TITLE: hi\nBODY:\nx');
 
-    const out = await generatePrText('prompt', 'system', '/cwd', 'user-1');
+    const out = await generatePrText('prompt', 'system', '/cwd', 'user-1', 'p1');
 
     expect(out).toBe('TITLE: hi\nBODY:\nx');
     // Preferred is Claude, but the acting user's id is threaded so the probe
@@ -63,7 +63,11 @@ describe('generatePrText engine fallback', () => {
     );
     // The one-shot spawn uses the resolved engine + model.
     expect(runOneShotPrompt).toHaveBeenCalledWith(
-      expect.objectContaining({ engine: 'cursor-agent', model: 'cursor-default' }),
+      expect.objectContaining({
+        engine: 'cursor-agent',
+        model: 'cursor-default',
+        spend: { projectId: 'p1' },
+      }),
       expect.anything(),
     );
   });
@@ -77,7 +81,7 @@ describe('generatePrText engine fallback', () => {
     });
     runOneShotPrompt.mockResolvedValue('TITLE: hi\nBODY:\nx');
 
-    await generatePrText('prompt', 'system', '/cwd', 'user-1');
+    await generatePrText('prompt', 'system', '/cwd', 'user-1', 'p1');
 
     expect(resolveSessionCliSpawnEnv).toHaveBeenCalledWith(
       expect.objectContaining({ engine: 'claude-code' }),
@@ -94,7 +98,7 @@ describe('generatePrText engine fallback', () => {
     });
     resolveOneShotEngine.mockRejectedValue(err);
 
-    await expect(generatePrText('prompt', 'system', '/cwd', null)).rejects.toMatchObject({
+    await expect(generatePrText('prompt', 'system', '/cwd', null, 'p1')).rejects.toMatchObject({
       name: 'NoEnginesAvailableError',
     });
     expect(runOneShotPrompt).not.toHaveBeenCalled();

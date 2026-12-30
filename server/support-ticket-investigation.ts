@@ -309,6 +309,7 @@ export async function resolveReplayTranscriptContext(
 
 /** Injectable model runner — defaults to the real one-shot spawn path. */
 export type InvestigationRunner = (input: {
+  projectId: string;
   prompt: string;
   cfg: AppConfig;
   cwd: string;
@@ -362,6 +363,7 @@ export async function resolveInvestigationEngine(
 }
 
 const defaultRunner: InvestigationRunner = async ({
+  projectId,
   prompt,
   cfg,
   preferredEngine,
@@ -400,6 +402,7 @@ const defaultRunner: InvestigationRunner = async ({
         timeoutMs: DEFAULT_INVESTIGATION_TIMEOUT_MS,
         env: stripAgentHubAccess(baseEnv),
         noTools: true,
+        spend: { projectId, agentId },
       },
       cfg,
     );
@@ -464,6 +467,7 @@ export async function investigateSupportTicket(
   });
 
   const raw = await runner({
+    projectId: ticket.project_id,
     prompt,
     cfg,
     cwd,

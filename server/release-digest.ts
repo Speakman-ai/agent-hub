@@ -106,13 +106,14 @@ export interface ReleaseDigestGenerationPrompt {
 }
 
 export type ReleaseDigestRunner = (input: {
+  projectId: string;
   prompt: string;
   cfg: AppConfig;
   userId?: string | null;
 }) => Promise<string>;
 
-const defaultRunner: ReleaseDigestRunner = ({ prompt, cfg, userId }) =>
-  runReleaseDigestModel({ prompt, cfg, userId: userId ?? null });
+const defaultRunner: ReleaseDigestRunner = ({ projectId, prompt, cfg, userId }) =>
+  runReleaseDigestModel({ projectId, prompt, cfg, userId: userId ?? null });
 
 function parseCardLabels(raw: string | null): string[] {
   if (!raw) return [];
@@ -295,6 +296,7 @@ export async function generateDeploymentReleaseDigest(args: {
   const runner = args.runner ?? defaultRunner;
   const digestMarkdown = sanitizeReleaseDigestMarkdown(
     await runner({
+      projectId: args.projectId,
       prompt: generation.prompt,
       cfg: args.cfg,
       // Runs on a person's Claude login: the requester, else whoever triggered

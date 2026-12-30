@@ -70,6 +70,7 @@ export async function generatePrText(
   systemPrompt: string,
   cwd: string,
   userId: string | null,
+  projectId: string,
 ): Promise<string> {
   if (generatorOverride) return generatorOverride(prompt, systemPrompt, cwd, userId);
   const [
@@ -105,6 +106,7 @@ export async function generatePrText(
       cwd,
       timeoutMs: 90_000,
       env: spawnEnv,
+      spend: { projectId },
     },
     config,
   );
@@ -1625,7 +1627,7 @@ export default function createPullsNativeRoutes(deps: RouteDeps): Router {
 
       const actingUserId = (req as AuthenticatedRequest).authUserId ?? null;
       try {
-        const raw = await generatePrText(prompt, systemPrompt, repoPath, actingUserId);
+        const raw = await generatePrText(prompt, systemPrompt, repoPath, actingUserId, project.id);
         const parsed = parseGeneratedPrText(raw);
         if (!parsed) {
           return res.status(502).json({ error: 'Model returned no usable title' });

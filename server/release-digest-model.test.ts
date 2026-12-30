@@ -36,7 +36,7 @@ describe('runReleaseDigestModel', () => {
     });
 
     const digest = await runReleaseDigestModel(
-      { prompt: 'facts', cfg, userId: 'user-1' },
+      { projectId: 'p1', prompt: 'facts', cfg, userId: 'user-1' },
 
       { resolveEngine: resolveEngine as any, runFailover: runFailover as any },
     );
@@ -57,6 +57,7 @@ describe('runReleaseDigestModel', () => {
         prompt: 'facts',
         systemPrompt: RELEASE_DIGEST_SYSTEM_PROMPT,
         claudePermissionMode: 'default',
+        spend: { projectId: 'p1' },
         userId: 'user-1',
       }),
       cfg,
@@ -68,7 +69,7 @@ describe('runReleaseDigestModel', () => {
   it('throws when the CLI run fails so the digest is held', async () => {
     await expect(
       runReleaseDigestModel(
-        { prompt: 'facts', cfg, userId: 'user-1' },
+        { projectId: 'p1', prompt: 'facts', cfg, userId: 'user-1' },
         {
           resolveEngine: (async () => ({
             engine: 'claude-code',
@@ -85,7 +86,10 @@ describe('runReleaseDigestModel', () => {
   it('refuses to run without a user to own the Claude login', async () => {
     const runFailover = vi.fn();
     await expect(
-      runReleaseDigestModel({ prompt: 'facts', cfg, userId: null }, { runFailover }),
+      runReleaseDigestModel(
+        { projectId: 'p1', prompt: 'facts', cfg, userId: null },
+        { runFailover },
+      ),
     ).rejects.toThrow('needs a user');
     expect(runFailover).not.toHaveBeenCalled();
   });

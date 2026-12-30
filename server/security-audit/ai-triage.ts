@@ -395,6 +395,7 @@ export function createDefaultTriageRunner(
           buildEnv,
           noTools: true,
           detailed: true,
+          spend: { projectId: project.id, agentId: agent.id },
         },
         cfg,
       );

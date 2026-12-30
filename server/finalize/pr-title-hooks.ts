@@ -11,6 +11,7 @@ import type { AppConfig, BroadcastFn, Stmts } from '../types.js';
 export interface PrTitleHooks {
   /** Completer on the session owner's engine login, or null with no owner. */
   titleCompleterFor: (args: {
+    projectId: string;
     sessionId?: string | null;
     authorUserId?: string | null;
   }) => TitleCompleter | null;
@@ -24,10 +25,11 @@ export function createPrTitleHooks(deps: {
   broadcast: BroadcastFn;
 }): PrTitleHooks {
   return {
-    titleCompleterFor: ({ sessionId, authorUserId }) =>
+    titleCompleterFor: ({ projectId, sessionId, authorUserId }) =>
       createCliTitleCompleter(
         deps.config,
         authorUserId ?? (sessionId ? getSessionOwner(sessionId) : null),
+        { spend: { projectId } },
       ),
     onPrTitle: ({ sessionId, title }) => {
       if (!sessionId) return;

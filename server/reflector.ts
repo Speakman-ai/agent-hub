@@ -401,6 +401,7 @@ export async function reflectOnTrigger(trigger: ReflectorTrigger): Promise<Refle
         timeoutMs: REFLECTOR_TIMEOUT_MS,
         env: prepared.env,
         noTools: true,
+        spend: { projectId: trigger.projectId },
       },
       rt.cfg,
     );

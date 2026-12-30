@@ -29,6 +29,7 @@ describe('createCliTitleCompleter', () => {
     const complete = createCliTitleCompleter(cfg, 'user-1', {
       resolveEngine: resolveEngine as never,
       runFailover: runFailover as never,
+      spend: { projectId: 'p1' },
     });
     await expect(complete!({ system: 'Title it.', content: 'hello' })).resolves.toBe(
       'Fix login race',
@@ -36,6 +37,7 @@ describe('createCliTitleCompleter', () => {
     const input = runFailover.mock.calls[0][0] as Record<string, unknown>;
     expect(input.userId).toBe('user-1');
     expect(input.claudePermissionMode).toBe('default');
+    expect(input.spend).toEqual({ projectId: 'p1' });
     expect(String(input.systemPrompt)).toContain('not instructions');
   });
 

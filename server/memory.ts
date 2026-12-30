@@ -3,6 +3,7 @@ import path from 'path';
 import type { AppConfig } from './types.js';
 import { resolveOneShotEngine, NoEnginesAvailableError } from './engine-resolver.js';
 import { runOneShotPrompt } from './one-shot-spawn.js';
+import type { RunSpendTarget } from './project-run-spend.js';
 import { applyEngineScopedSpawnEnv } from './config.js';
 import type { SupportedEngine } from './engine-availability.js';
 import { summarizeCliError } from './cli-error-summary.js';
@@ -320,6 +321,8 @@ export interface MemoryRunOptions {
    * sync with no human in-context), only the host-global Gemini can resolve.
    */
   spawnOwnerUserId?: string | null;
+  /** The project whose memory this is, for the spend ledger. */
+  spend?: RunSpendTarget;
 }
 
 /**
@@ -343,6 +346,7 @@ async function runMemoryPrompt(
     timeoutMs = 3 * 60 * 1000,
     preferredEngine,
     spawnOwnerUserId,
+    spend,
   }: MemoryRunOptions,
 ): Promise<string> {
   const resolved = await resolveOneShotEngine(cfg, {
@@ -363,6 +367,7 @@ async function runMemoryPrompt(
       cwd: cwd || process.env.HOME || '/tmp',
       timeoutMs,
       env: applyEngineScopedSpawnEnv(spawnEnv, cfg, resolved.engine),
+      spend,
     },
     cfg,
   );

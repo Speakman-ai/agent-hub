@@ -163,6 +163,7 @@ describe('handleChat post-session memory reconciliation', () => {
         spawnEnv: ownerPinnedEnv,
         cwd: '/tmp',
         spawnOwnerUserId: ownerId,
+        spend: { projectId: expect.any(String), agentId: expect.any(String) },
       }),
     );
   });

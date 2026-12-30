@@ -163,6 +163,7 @@ describe('reflector', () => {
 
     const call = mocks.runOneShotPrompt.mock.calls[0]![0];
     expect(call.noTools).toBe(true);
+    expect(call.spend).toEqual({ projectId: trigger().projectId });
     expect(call.env.AGENT_HUB_API_KEY).toBeUndefined();
     expect(call.env.ANTHROPIC_API_KEY).toBe('a');
     expect(call.cwd).not.toBe(tmp);

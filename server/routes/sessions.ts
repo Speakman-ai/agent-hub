@@ -982,7 +982,11 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         heuristicTitle: name,
         content: seed,
         config: { anthropicApiKey: null, openaiApiKey: deps.config?.openaiApiKey ?? null },
-        complete: deps.config ? createCliTitleCompleter(deps.config, ownerUid) : null,
+        complete: deps.config
+          ? createCliTitleCompleter(deps.config, ownerUid, {
+              spend: found?.project && { projectId: found.project.id },
+            })
+          : null,
         getSessionName: (sid) =>
           (stmts.getSession.get(sid) as SessionRow | undefined)?.name ?? null,
         getSessionTitleSource: (sid) =>

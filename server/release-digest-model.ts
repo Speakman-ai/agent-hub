@@ -48,7 +48,7 @@ export function cleanReleaseDigestOutput(raw: string): string {
 }
 
 export async function runReleaseDigestModel(
-  input: { prompt: string; cfg: AppConfig; userId: string | null },
+  input: { projectId: string; prompt: string; cfg: AppConfig; userId: string | null },
   deps: RunReleaseDigestModelDeps = {},
 ): Promise<string> {
   const { cfg, userId } = input;
@@ -82,6 +82,7 @@ export async function runReleaseDigestModel(
         scope: 'release-digest',
         claudePermissionMode: 'default',
         detailed: true,
+        spend: { projectId: input.projectId },
       },
       cfg,
     );

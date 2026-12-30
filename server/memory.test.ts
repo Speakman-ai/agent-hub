@@ -250,8 +250,10 @@ describe('reconcileMemoryAfterSession', () => {
       );
       setupRunReturn('{"deltas":[]}');
 
-      await reconcileMemoryAfterSession(tmpDir, 'session summary', DEFAULT_OPTS);
+      const spend = { projectId: 'p1', agentId: 'a1' };
+      await reconcileMemoryAfterSession(tmpDir, 'session summary', { ...DEFAULT_OPTS, spend });
 
+      expect(runOneShotMock.mock.calls[0]![0]).toMatchObject({ spend });
       const prompt = (runOneShotMock.mock.calls[0]![0] as { prompt: string }).prompt;
       expect(prompt).toContain('Deploys need Owner approval.');
       expect(prompt).toContain('| api | 3051 |');
