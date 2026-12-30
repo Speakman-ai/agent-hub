@@ -43,6 +43,8 @@ import { publishSessionNeedsInput } from '../session-needs-input.js';
 import { hubRelaySessionEvent, recordHubRelayFromCallingSession } from '../hub-relay-store.js';
 import { getLinkTransfer } from '../project-link-transfer.js';
 import { checkForwardCaller, forwardTargetRefusal } from '../session-forward-check.js';
+import { isPersonStart } from '../epic-plan-approval.js';
+import { automaticWorkOwner } from '../project-autonomy.js';
 import { getEpicWorkerStarter, resolveEpicForwardTarget } from '../epic-worker-dispatch.js';
 import {
   FINALIZE_AUTOMATION_LEVELS,
@@ -204,7 +206,7 @@ registerPath({
   tags: ['Board'],
   summary: "Start one epic card's worker session",
   description:
-    "Starts a session for one To Do card on an epic, owned by the caller, with the epic's target branch, run target, phase model and Finalize level. The epic does not have to be running, and its ticket caps, phase order, holds and open spec decisions do not apply. Moves the card to In Progress. Only a person may call it.",
+    "Starts a session for one To Do card on an epic, owned by the caller, with the epic's target branch, run target, phase model and Finalize level. The epic does not have to be running, and its ticket caps, phase order, holds and open spec decisions do not apply. Moves the card to In Progress. Only a person may call it. On a project with the self-running option on, a call the desktop app passes on for an agent, or one with a personal API key that does not say a person sent it, is automatic work instead: the epic must be running, a supervised project needs a person's approval of the plan, the epic's limits apply, and the session is owned by the project's owner.",
   request: {
     params: z.object({ projectId: z.string(), cardId: z.string() }),
     body: { content: { 'application/json': { schema: StartInEpicRequestSchema } } },
@@ -229,7 +231,7 @@ registerPath({
     404: { description: 'Project, card or epic not found.', content: errorContent },
     409: {
       description:
-        'The card cannot start: not in To Do, blocked, or already being worked on (`epic_card_ineligible`), the epic machine cannot take it (`epic_card_machine_wait`), the caller has no login for the engine (`epic_card_no_account_credentials`), no agent takes epic cards (`epic_card_no_agent`), the project moved to its Hub (`project_transfer_locked`), or it has no folder on this computer yet (`project_folder_required`).',
+        'The card cannot start: not in To Do, blocked, or already being worked on (`epic_card_ineligible`), the epic machine cannot take it (`epic_card_machine_wait`), the caller has no login for the engine (`epic_card_no_account_credentials`), no agent takes epic cards (`epic_card_no_agent`), the project moved to its Hub (`project_transfer_locked`), or it has no folder on this computer yet (`project_folder_required`). For automatic work also: the epic is not running or the project holds automatic work (`epic_card_paused`), the epic is at its limit (`epic_card_cap`, `epic_card_agent_busy`), or the card is held or out of retries (`epic_card_held`, `epic_card_retry_cap`).',
       content: errorContent,
     },
     503: { description: 'Epic worker starts are not ready.', content: errorContent },
@@ -370,6 +372,12 @@ export default function createSessionDispatchRoutes(
         res.status(503).json({ error: 'Epic worker starts are not available', code: 'not_ready' });
         return;
       }
+      // The desktop app's gateway passes an agent's call on with the person's own
+      // key, so the check above lets it through. On a self-running project it is
+      // automatic work: held to the plan approval and the epic's limits, and run
+      // as the project's owner.
+      const startedByPerson = !project.autonomy?.enabled || isPersonStart(req);
+      const runAsUserId = (startedByPerson ? null : automaticWorkOwner(project)) ?? ownerUserId;
       const cardId = String(req.params.cardId);
       const card = deps.stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
       const epic = card?.epic_id
@@ -378,11 +386,11 @@ export default function createSessionDispatchRoutes(
       const started = start({
         projectId: project.id,
         cardId,
-        ownerUserId,
+        ownerUserId: runAsUserId,
         parentSessionId: epic
-          ? epicSessionForStart(deps.stmts, epic, ownerUserId, parsed.data.fromSessionId)
+          ? epicSessionForStart(deps.stmts, epic, runAsUserId, parsed.data.fromSessionId)
           : null,
-        startedByPerson: true,
+        startedByPerson,
       });
       if (started.status === 'refused') {
         res.status(started.code === 'not_found' ? 404 : 409).json({

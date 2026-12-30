@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
 import type { RouteDeps } from '../types.js';
+import { autonomy } from '../test/autonomy.js';
 import { setEpicWorkerStarter } from '../epic-worker-dispatch.js';
 import createSessionDispatchRoutes from './session-dispatch.js';
 
@@ -18,6 +19,7 @@ const EPIC_SESSION = {
 let sessions: Record<string, Record<string, unknown>> = {};
 let managerId: string | null = null;
 let latestPlanning: string | null = null;
+let option: ReturnType<typeof autonomy> | undefined;
 
 function mount(auth: Record<string, unknown>) {
   const app = express();
@@ -30,7 +32,9 @@ function mount(auth: Record<string, unknown>) {
   app.use(
     createSessionDispatchRoutes({
       findProject: (id: string) =>
-        id === 'web' ? { id: 'web', name: 'Web', cwd: '/tmp/web', agents: [] } : null,
+        id === 'web'
+          ? { id: 'web', name: 'Web', cwd: '/tmp/web', agents: [], autonomy: option }
+          : null,
       stmts: {
         getKanbanCard: { get: () => ({ id: 'card-1', epic_id: 'epic-1' }) },
         getKanbanEpic: { get: () => ({ id: 'epic-1', manager_session_id: managerId }) },
@@ -46,6 +50,7 @@ beforeEach(() => {
   sessions = { mgr: { ...EPIC_SESSION, epic_planning: 0 } };
   managerId = 'mgr';
   latestPlanning = null;
+  option = undefined;
   start.mockReset().mockReturnValue({
     status: 'started',
     sessionId: 's-1',
@@ -110,6 +115,45 @@ describe('POST start-in-epic', () => {
       expect(res.body.code).toBe('person_required');
     }
     expect(start).not.toHaveBeenCalled();
+  });
+
+  describe("a call with the person's API key", () => {
+    const byKey = { ...asUser, authViaPersonLogin: false, authViaUserApiKey: true };
+    const on = autonomy({ ownerUserId: 'creator' });
+    const startedFor = async (caller: string | null) => {
+      const call = request(mount(byKey)).post(URL);
+      if (caller) call.set('x-agent-hub-gateway-caller', caller);
+      await call.send({}).expect(201);
+      return start.mock.lastCall![0];
+    };
+    const asPerson = {
+      ownerUserId: 'user-1',
+      parentSessionId: 'mgr',
+      startedByPerson: true,
+    };
+
+    it.each([
+      ['the option absent', undefined],
+      ['the option off', { ...on, enabled: false }],
+    ])('starts as the person whoever the desktop app says asked, with %s', async (_name, value) => {
+      option = value;
+      for (const caller of ['agent', 'person', null]) {
+        expect(await startedFor(caller)).toMatchObject(asPerson);
+      }
+    });
+
+    it("counts as a person's on a self-running project only when the desktop app says so", async () => {
+      option = on;
+      sessions.mgr!.owner_user_id = 'creator';
+      expect(await startedFor('person')).toMatchObject({ ...asPerson, parentSessionId: null });
+      for (const caller of ['agent', null]) {
+        expect(await startedFor(caller)).toMatchObject({
+          ownerUserId: 'creator',
+          parentSessionId: 'mgr',
+          startedByPerson: false,
+        });
+      }
+    });
   });
 
   it('passes a refusal through with its reason', async () => {

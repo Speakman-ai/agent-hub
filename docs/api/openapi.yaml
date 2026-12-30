@@ -35735,7 +35735,7 @@ paths:
       tags:
         - Board
       summary: Start one epic card's worker session
-      description: Starts a session for one To Do card on an epic, owned by the caller, with the epic's target branch, run target, phase model and Finalize level. The epic does not have to be running, and its ticket caps, phase order, holds and open spec decisions do not apply. Moves the card to In Progress. Only a person may call it.
+      description: "Starts a session for one To Do card on an epic, owned by the caller, with the epic's target branch, run target, phase model and Finalize level. The epic does not have to be running, and its ticket caps, phase order, holds and open spec decisions do not apply. Moves the card to In Progress. Only a person may call it. On a project with the self-running option on, a call the desktop app passes on for an agent, or one with a personal API key that does not say a person sent it, is automatic work instead: the epic must be running, a supervised project needs a person's approval of the plan, the epic's limits apply, and the session is owned by the project's owner."
       parameters:
         - schema:
             type: string
@@ -35826,7 +35826,7 @@ paths:
                 required:
                   - error
         "409":
-          description: "The card cannot start: not in To Do, blocked, or already being worked on (`epic_card_ineligible`), the epic machine cannot take it (`epic_card_machine_wait`), the caller has no login for the engine (`epic_card_no_account_credentials`), no agent takes epic cards (`epic_card_no_agent`), the project moved to its Hub (`project_transfer_locked`), or it has no folder on this computer yet (`project_folder_required`)."
+          description: "The card cannot start: not in To Do, blocked, or already being worked on (`epic_card_ineligible`), the epic machine cannot take it (`epic_card_machine_wait`), the caller has no login for the engine (`epic_card_no_account_credentials`), no agent takes epic cards (`epic_card_no_agent`), the project moved to its Hub (`project_transfer_locked`), or it has no folder on this computer yet (`project_folder_required`). For automatic work also: the epic is not running or the project holds automatic work (`epic_card_paused`), the epic is at its limit (`epic_card_cap`, `epic_card_agent_busy`), or the card is held or out of retries (`epic_card_held`, `epic_card_retry_cap`)."
           content:
             application/json:
               schema:
