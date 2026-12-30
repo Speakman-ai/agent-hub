@@ -574,7 +574,7 @@ import {
   findSetupRecordBlock,
   hostRequestsToPerson,
 } from './setup-record-block.js';
-import { endUnattendedSetupTurn, isUnattendedSetupRunning } from './unattended-setup.js';
+import { endUnattendedSetupTurn, openUnattendedSetup } from './unattended-setup.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
 import {
@@ -5630,7 +5630,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           userScopedApiKey:
             isHubModeActive(session!) ||
             Boolean(session!.dev_server_wizard_project_id) ||
-            isUnattendedSetupRunning(sessionId),
+            openUnattendedSetup(sessionId) !== null,
         });
       } catch (err) {
         if (err instanceof EngineAuthRequiredError) {
@@ -8060,7 +8060,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const reactObservations: string[] = [];
         const reactLoopEnabled = (session!.react_loop_enabled ?? 1) !== 0;
         // Nobody answers an unattended setup, so a turn that asks for a person ends it.
-        const unattendedSetup = isUnattendedSetupRunning(sessionId);
+        // Finalize sends its fix turns to the same session, so they count too.
+        const unattendedSetup = openUnattendedSetup(sessionId) !== null;
         const askedOfPerson = unattendedSetup
           ? [
               ...questionsThisTurn,
@@ -8221,6 +8222,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             if (requests.length > 0) {
               askedOfPerson.push(...requests);
               actions.length = 0;
+              // Like a card in the reply: no retry or recovery turn comes before the end.
+              awaitingUserInput = true;
             }
           }
 

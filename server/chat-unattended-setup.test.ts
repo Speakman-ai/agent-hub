@@ -60,17 +60,27 @@ const row = (sessionId: string) =>
     | undefined;
 
 /** One turn whose agent says `text`. Returns what is left behind. */
-async function turn(text: string, opts: { unattended: boolean; watched?: boolean }) {
+async function turn(
+  text: string,
+  opts: { unattended: boolean; watched?: boolean; finalizing?: boolean; besideSetup?: boolean },
+) {
   const sessionId = `${prefix}-${randomUUID().slice(0, 8)}`;
   getStmts().createSession.run(sessionId, agentId, '[QA Setup] P', 'claude-code', 'auto', 1, 0, 1);
-  if (opts.unattended) {
+  if (opts.unattended || opts.besideSetup) {
     getDb()
       .prepare(
         `INSERT OR REPLACE INTO setup_records
-           (project_id, kind, session_id, agent_id, status, started_at)
-         VALUES (?, 'qa', ?, ?, 'running', ?)`,
+           (project_id, kind, session_id, agent_id, status, started_at, accepted_at)
+         VALUES (?, 'qa', ?, ?, ?, ?, ?)`,
       )
-      .run(projectId, sessionId, agentId, Date.now());
+      .run(
+        projectId,
+        opts.unattended ? sessionId : `${sessionId}-setup`,
+        agentId,
+        opts.finalizing ? 'finalizing' : 'running',
+        Date.now(),
+        opts.finalizing ? Date.now() : null,
+      );
   }
   const spawns = path.join(root, `${sessionId}.spawns`);
   const lines = path.join(root, `${sessionId}.jsonl`);
@@ -115,7 +125,14 @@ async function turn(text: string, opts: { unattended: boolean; watched?: boolean
         ? [{ id: 's', label: 'tests', command: 'npm test', status: 'running', exit_code: null }]
         : [],
   } as unknown as ChatHandlerDeps);
-  await handleChat(null, { type: 'chat', agentId, sessionId, content: 'Go.' });
+  await handleChat(null, {
+    type: 'chat',
+    agentId,
+    sessionId,
+    content: 'Go.',
+    // What Finalize sends for a fix turn.
+    ...(opts.finalizing ? { _skipUserMessagePersist: true, _finalizeInternal: true } : {}),
+  });
   await vi.waitFor(() => expect(autoCommitAndPR).toHaveBeenCalled(), { timeout: 10_000 });
   // A further turn would be dispatched after the process map empties.
   await new Promise((resolve) => setTimeout(resolve, 250));
@@ -150,38 +167,74 @@ const RECORD = `<agenthub:setup-record>${JSON.stringify({
   detail: 'It is a library.',
 })}</agenthub:setup-record>`;
 
+const WAITS_FOR_A_PERSON: Array<[string, string, string]> = [
+  ['an ask picker', `Before I go on:\n${ASK}`, 'Turn QA on?'],
+  [
+    'a credential card',
+    fence('agenthub:credential-request', {
+      requestId: 'x',
+      service: 'X',
+      purpose: 'Sign in',
+      fields: [{ key: 'password', label: 'Password', type: 'password' }],
+    }),
+    'A credential card.',
+  ],
+  [
+    'an approval request',
+    react({ tool: 'approval', op: 'request', action: 'delete', target: 'https://x.example.com' }),
+    'approval request (https://x.example.com)',
+  ],
+  [
+    'a sign-in request',
+    react({ tool: 'browser', op: 'request_login', domain: 'x.example.com', reason: 'Sign in' }),
+    'browser request_login (Sign in)',
+  ],
+  [
+    'a poller card',
+    fence('agenthub:poller', { pollerId: 'p', task: 't', intervalMinutes: 5 }),
+    'A poller card.',
+  ],
+];
+
 describe('the end of a turn of an unattended setup', () => {
-  it.each([
-    ['an ask picker', `Before I go on:\n${ASK}`, 'Turn QA on?'],
-    [
-      'a credential card',
-      fence('agenthub:credential-request', {
-        requestId: 'x',
-        service: 'X',
-        purpose: 'Sign in',
-        fields: [{ key: 'password', label: 'Password', type: 'password' }],
-      }),
-      'A credential card.',
-    ],
-    [
-      'an approval request',
-      react({ tool: 'approval', op: 'request', action: 'delete', target: 'https://x.example.com' }),
-      'approval request (https://x.example.com)',
-    ],
-    [
-      'a sign-in request',
-      react({ tool: 'browser', op: 'request_login', domain: 'x.example.com', reason: 'Sign in' }),
-      'browser request_login (Sign in)',
-    ],
-    [
-      'a poller card',
-      fence('agenthub:poller', { pollerId: 'p', task: 't', intervalMinutes: 5 }),
-      'A poller card.',
-    ],
-  ])('with %s ends the run and starts no other turn', async (_name, text, detail) => {
-    const { record, spawns } = await turn(text, { unattended: true });
-    expect(record).toMatchObject({ status: 'stopped', reason: 'asked_a_question', detail });
-    expect(spawns).toBe(1);
+  it.each(WAITS_FOR_A_PERSON)(
+    'with %s ends the run and starts no other turn',
+    async (_name, text, detail) => {
+      const { record, spawns } = await turn(text, { unattended: true });
+      expect(record).toMatchObject({ status: 'stopped', reason: 'asked_a_question', detail });
+      expect(spawns).toBe(1);
+    },
+  );
+
+  it.each(WAITS_FOR_A_PERSON)(
+    'does the same in a fix turn of Finalize with %s',
+    async (_name, text, detail) => {
+      const { record, spawns, atFinalizeStart } = await turn(text, {
+        unattended: true,
+        finalizing: true,
+      });
+      expect(record).toMatchObject({ status: 'stopped', reason: 'asked_a_question', detail });
+      expect(atFinalizeStart).toBe('stopped');
+      expect(spawns).toBe(1);
+    },
+  );
+
+  it('leaves a fix turn that asks nothing to Finalize', async () => {
+    const { record } = await turn('Fixed the test.', { unattended: true, finalizing: true });
+    expect(record).toMatchObject({ status: 'finalizing', reason: null });
+  });
+
+  it("lets a person's own session ask during its Finalize, beside an open setup", async () => {
+    const { record, reply } = await turn(`Tell me:\n${ASK}`, {
+      unattended: false,
+      finalizing: true,
+      besideSetup: true,
+    });
+    expect(record).toBeUndefined();
+    expect(reply).toContain('Tell me:');
+    expect(
+      getDb().prepare('SELECT status FROM setup_records WHERE project_id = ?').get(projectId),
+    ).toEqual({ status: 'finalizing' });
   });
 
   it('with a record ends the run before Finalize can start, and shows no block', async () => {

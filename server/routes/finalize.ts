@@ -79,7 +79,7 @@ import {
   SPIKE_SESSION_SHIP_ERROR,
   SPIKE_SESSION_SHIP_MESSAGE,
 } from '../epic-spec.js';
-import { abortFinalizeRunInProcess } from '../finalize/run-abort-registry.js';
+import { cancelFinalizeRun } from '../finalize/cancel-run.js';
 import { cancelSessionChatRun } from '../session-chat-cancel.js';
 import { runFinalizePush, runSessionPushToGithub } from '../finalize/push-run.js';
 import { pushReadyRunAsPerson } from '../finalize/automation-runner.js';
@@ -719,53 +719,19 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       });
     }
 
-    // Trip the orchestrator's in-process CancelSignal (if the run is owned by
-    // this process) so the fix-dispatch loop and any in-flight reviewer turn
-    // stop instead of dispatching another fix. The DB flip below is still the
-    // authoritative UI signal even when no live handle is registered.
-    abortFinalizeRunInProcess(runId);
-
-    // Halt the originating session's agent turn so the session falls idle and
-    // waits for user input. Aborting the orchestrator stops it from waiting,
-    // but the dev-agent's fix turn keeps running until its process is killed.
-    if (agentSessionId) {
-      try {
-        cancelSessionChatRun({ sessionId: agentSessionId, activeProcesses: deps.activeProcesses });
-      } catch (err) {
-        console.warn(
-          `[finalize] session turn halt failed for session=${run.session_id}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
-
-    // Flip status → cancelled. The UI subscribes to the broadcast pair below.
     try {
-      stmts.failFinalizeRun.run('cancelled', 'cancelled', runId);
+      cancelFinalizeRun(
+        { stmts, broadcast: deps.broadcast },
+        run,
+        agentSessionId
+          ? (sessionId) =>
+              cancelSessionChatRun({ sessionId, activeProcesses: deps.activeProcesses })
+          : undefined,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[finalize] cancel write failed for run=${runId}: ${msg}`);
       return res.status(500).json({ error: 'cancel_failed', message: msg });
-    }
-    deps.broadcast({
-      type: 'finalize_run_phase_changed',
-      run_id: runId,
-      ...(run.session_id ? { session_id: run.session_id } : {}),
-      phase: null,
-      status: 'cancelled',
-      failure_reason: 'cancelled',
-    });
-    deps.broadcast({
-      type: 'finalize_run_completed',
-      run_id: runId,
-      ...(run.session_id ? { session_id: run.session_id } : {}),
-      status: 'cancelled',
-    });
-    // Tell the session UI the agent turn was interrupted so it stops streaming
-    // and waits for user input.
-    if (agentSessionId) {
-      deps.broadcast({ type: 'interrupted', sessionId: agentSessionId });
     }
     return res.json({ ok: true, status: 'cancelled' });
   });

@@ -672,6 +672,7 @@ import {
   sweepParkedFinalizeRuns,
   recoverDroppedMergesOnBoot,
   maybeAutoStartFinalizeForSession,
+  parkedRunNeedsPerson,
   setFinalizeAutomationRouteDeps,
 } from './finalize/automation-runner.js';
 import { initWikiDocMergeHook } from './wiki-doc-session.js';
@@ -5282,6 +5283,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
             willResume: (id) => backgroundShellRuntime.listWatched(id).length > 0,
             hasUnreadResults: (id) => backgroundShellRuntime.listHeldForNextTurn(id).length > 0,
             startFinalize: maybeAutoStartFinalizeForSession,
+            parkedRunNeedsPerson,
           }),
         { name: 'unattended-setups' },
       );

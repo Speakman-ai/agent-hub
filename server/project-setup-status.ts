@@ -25,8 +25,8 @@ import './setup-status/custom-domain.js';
 import './setup-status/app-email.js';
 import './setup-status/logs.js';
 import './setup-status/session-replay.js';
-import type { Project, RouteDeps } from './types.js';
-import { readSetupRecords } from './unattended-setup.js';
+import type { Project } from './types.js';
+import { readSetupRecords, type SetupEndDeps } from './unattended-setup.js';
 import type { SetupRecord, SetupRecords } from '../shared/utils/setupRecord.js';
 import {
   setupRunNote,
@@ -34,7 +34,7 @@ import {
   type SetupStatusItem,
 } from '../shared/utils/setupStatus.js';
 
-export type SetupStatusDeps = Pick<RouteDeps, 'findProject' | 'saveProjects' | 'broadcast'>;
+export type SetupStatusDeps = SetupEndDeps;
 
 /** Long enough for clients that poll together, short enough to notice a merge. */
 export const SETUP_STATUS_CACHE_MS = 15_000;

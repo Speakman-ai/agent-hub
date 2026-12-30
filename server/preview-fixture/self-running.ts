@@ -38,6 +38,9 @@
  *   - four for the Setup list: everything set up that can be, as created, one with a
  *     setup run that stopped, and one whose CI config was deleted after its setup
  *     completed (`setup-status.ts`);
+ *   - four with an unattended setup whose change is in Finalize: two that stay there,
+ *     one that waits for a credential and one with a disputed review, which the Hub
+ *     stops (`setup-in-finalize.ts`);
  *   - one with deploys whose app was checked: verified, rolled back and unhealthy
  *     (`deploy-health.ts`);
  *   - five of the ones above with a production app, one in each state, four of them
@@ -74,6 +77,7 @@ import { seedProductionDatabase } from './production-database.js';
 import { seedProductionEmail } from './production-email.js';
 import { seedProductionDeploys } from './production-deploys.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
+import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
@@ -216,6 +220,8 @@ const PROJECTS: Array<{
   hosted?: true;
   /** What its Setup list shows. */
   setup?: SeedSetup;
+  /** An unattended setup of it is in Finalize. */
+  setupInFinalize?: SeedSetupInFinalize;
   /** Who it ran as, set once it exists: no route can store someone else. */
   goneOwnerId?: string;
 }> = [
@@ -316,6 +322,47 @@ const PROJECTS: Array<{
     epics: [],
     hosted: true,
     setup: 'deleted',
+  },
+  // `fake-agent-cli.sh` knows what to ask in the first one.
+  {
+    id: 'self-running-finalizing-asks',
+    name: 'Self-running (setup in Finalize, to ask in)',
+    color: '#0EA5E9',
+    icon: '❓',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    setupInFinalize: 'asks',
+  },
+  {
+    id: 'self-running-finalizing-quiet',
+    name: 'Self-running (setup in Finalize, to leave there)',
+    color: '#22C55E',
+    icon: '⏳',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    setupInFinalize: 'quiet',
+  },
+  {
+    id: 'self-running-finalizing-credential',
+    name: 'Self-running (setup in Finalize, asked for a token)',
+    color: '#F59E0B',
+    icon: '🔑',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    setupInFinalize: 'credential',
+  },
+  {
+    id: 'self-running-finalizing-disputed',
+    name: 'Self-running (setup in Finalize, disputed review)',
+    color: '#EF4444',
+    icon: '⚖️',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    setupInFinalize: 'disputed',
   },
   // A project per deploy, so that a case never changes what another one looks at.
   {
@@ -784,11 +831,22 @@ export async function seedSelfRunningProjects(opts: {
 
     if (seed.hosted && !findProject(id)!.gitHost) {
       if (seed.setup) commitSetupFiles(findProject(id)!.cwd!, seed.setup);
+      else if (seed.setupInFinalize && seed.setupInFinalize !== 'disputed') {
+        // A dev server setup starts only in a project that has its checks.
+        commitSetupFiles(findProject(id)!.cwd!, 'ready');
+      }
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
     }
     if (seed.setup) {
       await send('POST', `${base}/qa/agent`);
       await seedSetupStatus(id, seed.setup);
+    }
+    if (seed.setupInFinalize) {
+      await seedSetupInFinalize({
+        ...{ projectId: id, agentId, kind: seed.setupInFinalize },
+        createSession: (sessionName) =>
+          send('POST', `/api/agents/${agentId}/sessions`, { name: sessionName }),
+      });
     }
     if (deploy) {
       await seedProductionDeploy({ send, broadcast, projectId: id, agentId, by: deploy });

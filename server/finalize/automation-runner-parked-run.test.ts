@@ -53,6 +53,7 @@ import {
   __resetParkedRunStateForTests,
   autoPushReadyFinalizeRun,
   maybeAutoStartFinalizeForSession,
+  parkedRunNeedsPerson,
   pushReadyRunAsPerson,
   setFinalizeAutomationRouteDeps,
   sweepParkedFinalizeRuns,
@@ -601,5 +602,45 @@ describe('a parked run whose required QA did not pass', () => {
       runId: 'run-new',
     });
     expect(runFinalizePush).not.toHaveBeenCalled();
+  });
+});
+
+describe('parkedRunNeedsPerson', () => {
+  const needs = (after = 0) => parkedRunNeedsPerson('s1', 'run-parked', PARKED_AT + after);
+  const HOUR = 60 * 60_000;
+
+  it('is null while automation can still push, however long that takes', async () => {
+    expect(needs(HOUR)).toBeNull();
+    acquirePushLock.mockResolvedValue({ ok: false, heldBy: 'other' });
+    await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' }, []);
+    expect(needs(HOUR)).toBeNull();
+  });
+
+  it('names the flake gate and a level that does not push', () => {
+    run.flake_recovered_jobs = '{"status":"blocked","jobs":[]}';
+    expect(needs()).toContain('flake gate');
+    run.flake_recovered_jobs = null;
+    level = 'review';
+    expect(needs()).toContain('manual push');
+    run.status = 'pushing';
+    expect(needs()).toBeNull();
+  });
+
+  it('names a used-up restart limit at once, and a push that keeps failing after a while', async () => {
+    runFinalizePush.mockResolvedValue(refused('no_worktree'));
+    await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' }, []);
+    expect(needs(60_000)).toBeNull();
+    expect(needs(HOUR)).toContain('no_worktree');
+
+    runFinalizePush.mockResolvedValue(refused('push_in_flight'));
+    await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' }, []);
+    expect(needs(HOUR)).toBeNull();
+
+    for (let i = 0; i < 20; i++) {
+      messages.push({ sessionId: 's1', content: '', meta: { kind: PARKED_RESTART_KIND } });
+    }
+    runFinalizePush.mockResolvedValue(refused('base_branch_moved'));
+    await autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run-parked' }, []);
+    expect(needs()).toContain('base');
   });
 });

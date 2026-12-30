@@ -10,7 +10,7 @@ import { execFileSync } from 'child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import './setup.js';
 import type supertest from 'supertest';
@@ -48,6 +48,11 @@ import {
   type UnattendedSetupSweepSeams,
 } from '../unattended-setup.js';
 import { createUser } from '../users-store.js';
+import { abortApprovalsForSession, requestHostApproval } from '../approval-requests.js';
+import {
+  __clearFinalizeRunAbortRegistry,
+  registerFinalizeRunAbort,
+} from '../finalize/run-abort-registry.js';
 import {
   SETUP_AGENT_STOP_REASONS,
   SETUP_KINDS,
@@ -636,6 +641,189 @@ describe('a finalize setup', () => {
     expect(ok.body.session_id).toBe(run.id);
     await endTurn(run, complete('finalize'));
     expect((await records(p)).finalize!.commit).toBe(ok.body.commit_sha);
+  });
+});
+
+describe('a setup whose change is in Finalize', () => {
+  afterEach(() => __clearFinalizeRunAbortRegistry());
+
+  /** A dev server setup with a saved config, accepted, and Finalize on its commit. */
+  async function finalizing(status: string, over: Record<string, unknown> = {}) {
+    const p = await makeProject();
+    const run = await started(p, 'dev_server');
+    await request
+      .post(`/api/projects/${p.id}/dev-server/setup-apply`)
+      .set('x-api-key', createApiKey(owner.id, `spawn:${run.id}`).token)
+      .send({ devServer: DEV_SERVER })
+      .expect(200);
+    commit(run.tree, { 'vite.config.js': 'export default {}' });
+    previewStatus = 'ready';
+    await endTurn(run, complete('dev_server'));
+    expect((await records(p)).dev_server!.status).toBe('finalizing');
+    const runId = finalizeRun(p, run, status, over);
+    const abort = vi.fn();
+    registerFinalizeRunAbort(runId, abort);
+    const cancel = vi.spyOn(deps, 'handleCancel').mockImplementation(() => {});
+    onTestFinished(() => cancel.mockRestore());
+    const runStatus = () => (getStmts().getFinalizeRun.get(runId) as { status: string }).status;
+    const record = async () => (await records(p)).dev_server!;
+    return { p, run, runId, abort, cancel, runStatus, record };
+  }
+
+  const reply = (run: Run, content: string, metadata: object | null = null) => {
+    const id = randomUUID();
+    getDb()
+      .prepare(
+        `INSERT INTO messages (id, session_id, role, content, metadata) VALUES (?, ?, 'assistant', ?, ?)`,
+      )
+      .run(id, run.id, content, metadata && JSON.stringify(metadata));
+    return id;
+  };
+
+  const expectStopped = async (s: Awaited<ReturnType<typeof finalizing>>, over: object) => {
+    expect(await s.record()).toMatchObject({
+      status: 'stopped',
+      finalize: { status: 'failed', runId: s.runId },
+      decisions: [DECISION],
+      ...over,
+    });
+    expect(session(s.run).finalize_automation).toBe('manual');
+    expect(s.p.project.prEnv?.devServer).toBeUndefined();
+  };
+
+  // Where a fix turn can come from: review, checks, a rebase conflict, QA.
+  it.each(['dispatching', 'reviewing', 'running', 'rebasing', 'ready_to_push'])(
+    'ends when a turn asks a person, and cancels the run (%s)',
+    async (status) => {
+      const s = await finalizing(status);
+      await endTurn(s.run, 'Which key?', { asked: ['Which key should CI use?'] });
+      await expectStopped(s, { reason: 'asked_a_question', detail: 'Which key should CI use?' });
+      expect(s.runStatus()).toBe('cancelled');
+      expect(s.abort).toHaveBeenCalledTimes(1);
+      expect(s.cancel).toHaveBeenCalledWith(s.run.id);
+
+      // Seen again by a sweep or a late turn end: nothing changes.
+      const ended = await s.record();
+      reply(s.run, 'Which key?', { awaitingUserInput: true, awaitingUserInputKinds: ['ask'] });
+      await sweep();
+      await endTurn(s.run, 'Hello?', { asked: ['Hello?'] });
+      expect(await s.record()).toEqual(ended);
+      expect(s.abort).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('ends on a question only the sweep sees', async () => {
+    const s = await finalizing('dispatching');
+    reply(s.run, 'Which key?', { awaitingUserInput: true, awaitingUserInputKinds: ['ask'] });
+    await sweep();
+    await expectStopped(s, {
+      reason: 'asked_a_question',
+      detail: 'The session waits for a person: question.',
+    });
+    expect(s.runStatus()).toBe('cancelled');
+  });
+
+  it('ends on a credential card and on a pending approval', async () => {
+    const card = await finalizing('dispatching');
+    const fields = [{ key: 'token', label: 'Token', type: 'password' }];
+    const body = JSON.stringify({ requestId: 'r', service: 'X', purpose: 'CI', fields });
+    reply(card.run, `\`\`\`agenthub:credential-request\n${body}\n\`\`\``);
+    await sweep();
+    await expectStopped(card, { detail: 'The session waits for a person: credential.' });
+
+    const approval = await finalizing('dispatching');
+    const answer = requestHostApproval(
+      {
+        profileId: null,
+        action: 'click',
+        target: 'https://x.example.com',
+        domain: null,
+        details: '',
+      },
+      {
+        sessionId: approval.run.id,
+        agentId: `${approval.p.id}-dev`,
+        ownerUserId: owner.id,
+        projectId: approval.p.id,
+      },
+    );
+    approval.cancel.mockImplementation((id) => void abortApprovalsForSession(id, 'stopped'));
+    // The turn is still open while it waits.
+    await sweep({ isSessionBusy: () => true });
+    await expectStopped(approval, { detail: 'The session waits for a person: approval.' });
+    await answer;
+  });
+
+  it.each([
+    ['disputed', 'review_disputed'],
+    ['disputed', 'qa_disputed'],
+  ])('ends at once when Finalize stops as %s (%s)', async (status, failure_reason) => {
+    const s = await finalizing(status, { failure_reason, ended_at: Date.now() });
+    await sweep();
+    await expectStopped(s, { reason: 'finalize_needs_person', detail: failure_reason });
+    expect(s.runStatus()).toBe('disputed');
+  });
+
+  it('ends when the review keeps blocking on one file', async () => {
+    const s = await finalizing('failed', {
+      failure_reason: 'review_not_converging',
+      ended_at: Date.now(),
+    });
+    getDb().pragma('foreign_keys = OFF');
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_review_rounds (id, run_id, session_id, project_id, round, head_sha, verdict, stuck_files, created_at)
+         VALUES (?, ?, ?, ?, 1, 'h', 'changes_requested', '["a.ts"]', ?)`,
+      )
+      .run(randomUUID(), s.runId, s.run.id, s.p.id, Date.now());
+    getDb().pragma('foreign_keys = ON');
+    await sweep();
+    await expectStopped(s, { reason: 'finalize_needs_person', detail: 'review_not_converging' });
+  });
+
+  it('ends when a passed run is held back for a manual push', async () => {
+    const s = await finalizing('ready_to_push', { ended_at: Date.now() });
+    await sweep({ parkedRunNeedsPerson: () => null });
+    expect((await s.record()).status).toBe('finalizing');
+    await sweep({ parkedRunNeedsPerson: (_id, runId) => (runId === s.runId ? 'flaky' : null) });
+    await expectStopped(s, { reason: 'finalize_needs_person', detail: 'flaky' });
+    expect(s.runStatus()).toBe('cancelled');
+  });
+
+  it('is not ended by being slow, or by a fix turn that asks nothing', async () => {
+    const s = await finalizing('dispatching');
+    later(SETUP_MAX_RUN_MS * 2);
+    await endTurn(s.run, 'Fixed the test.');
+    await sweep({ isSessionBusy: () => true });
+    await sweep();
+    expect(await s.record()).toMatchObject({ status: 'finalizing', reason: null });
+    expect(s.runStatus()).toBe('dispatching');
+    // Setups other tests left open time out here.
+    expect(s.cancel).not.toHaveBeenCalledWith(s.run.id);
+  });
+
+  it('lets a push under way decide', async () => {
+    const s = await finalizing('pushing');
+    await endTurn(s.run, 'Which key?', { asked: ['Which key?'] });
+    expect((await s.record()).status).toBe('finalizing');
+    expect(s.runStatus()).toBe('pushing');
+    getDb().prepare(`UPDATE finalize_runs SET status = 'pushed' WHERE id = ?`).run(s.runId);
+    await endTurn(s.run, 'Which key?', { asked: ['Which key?'] });
+    expect(await s.record()).toMatchObject({ status: 'complete', reason: null });
+    expect(s.p.project.prEnv?.devServer).toBeDefined();
+  });
+
+  it("leaves a person's own session in the project alone", async () => {
+    const s = await finalizing('dispatching');
+    const own = { id: randomUUID(), tree: '' };
+    getStmts().createSession.run(own.id, `${s.p.id}-dev`, 'Mine', 'claude-code', 'auto', 1, 0, 1);
+    const ownRun = finalizeRun(s.p, own, 'dispatching');
+    reply(own, 'Which one?', { awaitingUserInput: true, awaitingUserInputKinds: ['ask'] });
+    await endTurn(own, 'Which one?', { asked: ['Which one?'] });
+    await sweep();
+    expect(getStmts().getFinalizeRun.get(ownRun)).toMatchObject({ status: 'dispatching' });
+    expect((await s.record()).status).toBe('finalizing');
+    expect(s.cancel).not.toHaveBeenCalledWith(own.id);
   });
 });
 

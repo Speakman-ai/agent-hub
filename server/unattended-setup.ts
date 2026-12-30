@@ -13,9 +13,15 @@
  * session stays at Build, so nothing of a stopped run is shipped, and settings it
  * saved on the way are put back.
  *
- * A turn that asks a person something ends the run at once. What the turn end
- * does not see (a run that died, a wait for an approval, a restart of the Hub,
- * the outcome of Finalize) is picked up by `sweepUnattendedSetups`.
+ * A turn that asks a person something ends the run at once, and so does a fix turn
+ * Finalize sends to the same session: nobody answers until the run is complete or
+ * stopped. What the turn end does not see (a run that died, a wait for an approval,
+ * a restart of the Hub, the outcome of Finalize) is picked up by
+ * `sweepUnattendedSetups`.
+ *
+ * A run that stops while its change is in Finalize cancels the Finalize run, and a
+ * pull request that a failed push left open is closed. Once the push itself is under
+ * way every check has passed, so that is left to finish and decides the outcome.
  */
 import { currentDbHandle, withDbHandle, type DbHandle } from './db.js';
 import { isDevServerConfigured } from './dev-server-config.js';
@@ -25,7 +31,9 @@ import { worktreeGitRunner } from './finalize/base-drift.js';
 import { assignedFinalizeAutomationLevel } from './finalize/automation.js';
 import { getServerCiConfig } from './finalize/ci-config-store.js';
 import { parseCiConfig } from './finalize/ci-config.js';
+import { cancelFinalizeRun, closeUnshippedPr } from './finalize/cancel-run.js';
 import { defaultBranchCommit, type QaSetupCommit } from './finalize/qa-setup.js';
+import { abortFinalizeRunInProcess } from './finalize/run-abort-registry.js';
 import { FINALIZE_TERMINAL_STATUSES } from './finalize/terminal-statuses.js';
 import { getSessionCommittableChanges } from './finalize/worktree-changes.js';
 import { collectFinalizeSetupDraft } from './finalize-setup-draft.js';
@@ -133,7 +141,11 @@ function readRow(org: DbHandle, projectId: string, kind: SetupKind): SetupRecord
   );
 }
 
-/** The unattended run a session belongs to, while it has not ended. */
+/**
+ * The unattended run a session belongs to, while it has not ended: the agent is at
+ * work on it, or Finalize is, which sends fix turns to the same session. Every rule
+ * that rests on nobody being there asks this.
+ */
 export function openUnattendedSetup(
   sessionId: string | null,
   org: DbHandle = currentDbHandle(),
@@ -152,11 +164,6 @@ export function openUnattendedSetupSession(projectId: string): string | null {
     .db.prepare(`SELECT session_id FROM setup_records WHERE project_id = ? AND ${OPEN} LIMIT 1`)
     .get(projectId) as { session_id: string } | undefined;
   return row?.session_id ?? null;
-}
-
-/** Whether the session's agent is at work on an unattended setup. */
-export function isUnattendedSetupRunning(sessionId: string): boolean {
-  return openUnattendedSetup(sessionId)?.status === 'running';
 }
 
 /**
@@ -239,11 +246,13 @@ function viewRow(org: DbHandle, project: Project, row: SetupRecordRow): SetupRec
   };
 }
 
-type EndDeps = Pick<UnattendedSetupDeps, 'findProject' | 'saveProjects' | 'broadcast'>;
+/** The optional ones stop what still runs when a setup ends in Finalize. */
+export type SetupEndDeps = Pick<UnattendedSetupDeps, 'findProject' | 'saveProjects' | 'broadcast'> &
+  Partial<Pick<RouteDeps, 'handleCancel' | 'nativePr' | 'config'>>;
 
 /** The latest record of each kind, with what Finalize has decided by now. */
 export function readSetupRecords(
-  deps: EndDeps,
+  deps: SetupEndDeps,
   project: Project,
   org: DbHandle = currentDbHandle(),
 ): SetupRecords {
@@ -257,7 +266,7 @@ export function readSetupRecords(
   return records;
 }
 
-function changed(deps: EndDeps, row: SetupRecordRow, status: string): void {
+function changed(deps: SetupEndDeps, row: SetupRecordRow, status: string): void {
   deps.broadcast({
     type: SETUP_RECORD_EVENT,
     projectId: row.project_id,
@@ -477,7 +486,7 @@ const recordFields = (record: SetupRecordBlock | null): Partial<SetupRecordRow> 
       }
     : {};
 
-function note(deps: EndDeps, org: DbHandle, row: SetupRecordRow, text: string): void {
+function note(deps: SetupEndDeps, org: DbHandle, row: SetupRecordRow, text: string): void {
   try {
     postSessionSystemNote({ stmts: org.stmts, broadcast: deps.broadcast }, row.session_id, text);
   } catch (err) {
@@ -485,9 +494,55 @@ function note(deps: EndDeps, org: DbHandle, row: SetupRecordRow, text: string): 
   }
 }
 
+/** The Finalize run of the setup's commit, once there is one. */
+function setupFinalizeRun(org: DbHandle, row: SetupRecordRow): FinalizeRunRow | null {
+  const latest = org.stmts.getLatestFinalizeRunForSession.get(row.session_id) as
+    | FinalizeRunRow
+    | undefined;
+  return latest && latest.started_at >= row.accepted_at! - MINUTE ? latest : null;
+}
+
+const hasEnded = (run: FinalizeRunRow) => FINALIZE_TERMINAL_STATUSES.includes(run.status);
+
+/** Nothing of a stopped setup may ship: cancel its Finalize run and close what a push left. */
+function stopShipping(
+  deps: SetupEndDeps,
+  org: DbHandle,
+  row: SetupRecordRow,
+  reason: SetupStopReason,
+): void {
+  const run = setupFinalizeRun(org, row);
+  const halt = (sessionId: string) => deps.handleCancel?.(sessionId);
+  try {
+    if (run && !hasEnded(run)) {
+      cancelFinalizeRun({ stmts: org.stmts, broadcast: deps.broadcast }, run, halt);
+    } else {
+      // A failed run can still have an orchestrator about to retry it, and a turn
+      // that waits for an approval is still open.
+      if (run) abortFinalizeRunInProcess(run.id);
+      if (reason === 'asked_a_question') halt(row.session_id);
+    }
+  } catch (err) {
+    console.error(`[setup] cancelling Finalize of ${row.session_id} failed:`, err);
+  }
+  const project = withDbHandle(org, () => deps.findProject(row.project_id));
+  const session = org.stmts.getSession.get(row.session_id) as SessionRow | undefined;
+  const branch = session?.worktree_branch ?? row.branch;
+  if (!project || !branch) return;
+  void closeUnshippedPr(deps, org, { project, sessionId: row.session_id, branch }).catch((err) => {
+    console.error(`[setup] closing the pull request of ${row.session_id} failed:`, err);
+    note(
+      deps,
+      org,
+      row,
+      `The pull request of branch \`${branch}\` could not be closed. Close it by hand: this setup was stopped.`,
+    );
+  });
+}
+
 /** End the run without a setup, and put the project's settings back. */
 function stop(
-  deps: EndDeps,
+  deps: SetupEndDeps,
   org: DbHandle,
   row: SetupRecordRow,
   reason: SetupStopReason,
@@ -509,6 +564,7 @@ function stop(
   // Its commits stay on the session's branch and are not shipped.
   org.stmts.updateSessionFinalizeAutomation.run('manual', row.session_id);
   org.stmts.setSessionDevServerWizardProject?.run(null, row.session_id);
+  if (row.status === 'finalizing') stopShipping(deps, org, row, reason);
   let kept: string[] = [];
   withDbHandle(org, () => {
     const project = deps.findProject(row.project_id);
@@ -676,7 +732,10 @@ export function initUnattendedSetups(deps: UnattendedSetupDeps): void {
   hub = deps;
 }
 
-/** A turn of the session is over and no further one is scheduled. Never rejects. */
+/**
+ * A turn of the session is over and no further one is scheduled. Never rejects. The
+ * end of a fix turn matters only when it asked something: Finalize judges the rest.
+ */
 export async function endUnattendedSetupTurn(
   turn: UnattendedSetupTurn,
   deps: UnattendedSetupDeps | null = hub,
@@ -684,10 +743,13 @@ export async function endUnattendedSetupTurn(
   try {
     const org = currentDbHandle();
     const row = openUnattendedSetup(turn.sessionId, org);
-    if (!deps || row?.status !== 'running') return;
-    if (turn.asked.length > 0) {
-      return stop(deps, org, row, 'asked_a_question', turn.asked.join('\n'));
+    if (!deps || !row) return;
+    const asked = turn.asked.length > 0 ? turn.asked.join('\n') : null;
+    if (row.status === 'finalizing') {
+      if (asked) settleFinalizing(deps, org, row, { asked });
+      return;
     }
+    if (asked) return stop(deps, org, row, 'asked_a_question', asked);
     const body = findSetupRecordBlock(turn.text);
     if (body === null) {
       if (turn.willResume || waitsForReadiness(org, turn.sessionId)) return;
@@ -711,24 +773,66 @@ function waitsForReadiness(org: DbHandle, sessionId: string): boolean {
 
 // --- Finalize and lost runs -------------------------------------------------
 
-/** Follow the Finalize run of the setup's commit. */
-function settleFinalizing(deps: EndDeps, org: DbHandle, row: SetupRecordRow): void {
-  const latest = org.stmts.getLatestFinalizeRunForSession.get(row.session_id) as
-    | FinalizeRunRow
-    | undefined;
+/** What the session waits on a person for, as the reason and detail of a stopped run. */
+function waitForPerson(
+  org: DbHandle,
+  sessionId: string,
+  run: FinalizeRunRow | null,
+): { reason: SetupStopReason; detail: string } | null {
+  const needs = computeSessionNeedsInput(org.stmts, sessionId);
+  if (!needs) return null;
+  if (needs === 'review_disputed' || needs === 'review_not_converging') {
+    return { reason: 'finalize_needs_person', detail: run?.failure_reason ?? needs };
+  }
+  return { reason: 'asked_a_question', detail: `The session waits for a person: ${needs}.` };
+}
+
+/** Follow the Finalize run of the setup's commit, and end it when it waits for a person. */
+function settleFinalizing(
+  deps: SetupEndDeps,
+  org: DbHandle,
+  row: SetupRecordRow,
+  seen: {
+    /** What the turn that just ended asked a person. */
+    asked?: string;
+    parkedRunNeedsPerson?: UnattendedSetupSweepSeams['parkedRunNeedsPerson'];
+  } = {},
+): void {
+  const latest = setupFinalizeRun(org, row);
   const now = Date.now();
-  if (!latest || latest.started_at < row.accepted_at! - MINUTE) {
+  const fields = latest && {
+    finalize_run_id: latest.id,
+    finalize_reason: latest.failure_reason,
+    pr_url: latest.pr_url,
+  };
+  const passed = latest?.status === 'pushed' || latest?.status === 'succeeded';
+  // A push under way has passed every check. Its outcome decides.
+  if (!passed && latest?.status !== 'pushing') {
+    let wait = seen.asked
+      ? { reason: 'asked_a_question' as SetupStopReason, detail: seen.asked }
+      : waitForPerson(org, row.session_id, latest);
+    if (!wait && latest?.status === 'ready_to_push') {
+      const held = seen.parkedRunNeedsPerson?.(row.session_id, latest.id);
+      if (held) wait = { reason: 'finalize_needs_person', detail: held };
+    }
+    if (wait) {
+      stop(deps, org, row, wait.reason, wait.detail, {
+        ...(latest && {
+          ...fields,
+          finalize_reason: hasEnded(latest) ? latest.failure_reason : 'cancelled',
+          finalize_status: 'failed',
+        }),
+      });
+      return;
+    }
+  }
+  if (!latest) {
     if (now - row.accepted_at! > SETUP_FINALIZE_START_MS) {
       stop(deps, org, row, 'finalize_not_started', null, { finalize_status: 'failed' });
     }
     return;
   }
-  const fields = {
-    finalize_run_id: latest.id,
-    finalize_reason: latest.failure_reason,
-    pr_url: latest.pr_url,
-  };
-  if (latest.status === 'pushed' || latest.status === 'succeeded') {
+  if (passed) {
     const done = updateRow(org, row, {
       ...fields,
       finalize_reason: null,
@@ -740,8 +844,7 @@ function settleFinalizing(deps: EndDeps, org: DbHandle, row: SetupRecordRow): vo
     if (done) changed(deps, row, 'complete');
     return;
   }
-  const failed = FINALIZE_TERMINAL_STATUSES.includes(latest.status);
-  if (failed && now - (latest.ended_at ?? latest.started_at) > SETUP_FINALIZE_RETRY_MS) {
+  if (hasEnded(latest) && now - (latest.ended_at ?? latest.started_at) > SETUP_FINALIZE_RETRY_MS) {
     const why = latest.failure_reason ?? latest.status;
     stop(deps, org, row, 'finalize_failed', why, { ...fields, finalize_status: 'failed' });
     return;
@@ -761,6 +864,8 @@ export interface UnattendedSetupSweepSeams {
   /** Background work that ended too late for the turn that waited for it, which starts no turn. */
   hasUnreadResults?: (sessionId: string) => boolean;
   startFinalize?: (sessionId: string) => Promise<void>;
+  /** Why a run that passed stays unpushed until a person acts, or null when it does not. */
+  parkedRunNeedsPerson?: (sessionId: string, runId: string) => string | null;
   now?: () => number;
 }
 
@@ -776,9 +881,9 @@ function sweepRunning(
   if (!session || session.deleted_at) return stop(deps, org, row, 'session_ended', null);
   const busy = seams.isSessionBusy(id);
 
-  const needs = computeSessionNeedsInput(org.stmts, id);
-  if (needs) {
-    stop(deps, org, row, 'asked_a_question', `The session waits for a person: ${needs}.`);
+  const wait = waitForPerson(org, id, null);
+  if (wait) {
+    stop(deps, org, row, wait.reason, wait.detail);
     if (busy) deps.handleCancel?.(id);
     return;
   }
@@ -829,7 +934,7 @@ export async function sweepUnattendedSetups(
         sweepRunning(deps, org, row, seams);
         continue;
       }
-      settleFinalizing(deps, org, row);
+      settleFinalizing(deps, org, row, { parkedRunNeedsPerson: seams.parkedRunNeedsPerson });
       // A start the Hub lost to a restart, or held back while the session was busy.
       const now = openUnattendedSetup(row.session_id, org);
       const unstarted = now?.status === 'finalizing' && now.finalize_status === 'not_started';

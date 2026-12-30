@@ -42,6 +42,7 @@ export const SETUP_HUB_STOP_REASONS = {
   timed_out: 'The setup took too long.',
   finalize_not_started: 'Finalize did not start for the setup change.',
   finalize_failed: 'The setup change did not pass Finalize.',
+  finalize_needs_person: 'Finalize stopped at a decision only a person can make.',
 } as const;
 export type SetupHubStopReason = keyof typeof SETUP_HUB_STOP_REASONS;
 

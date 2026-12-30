@@ -6861,6 +6861,7 @@ components:
             - timed_out
             - finalize_not_started
             - finalize_failed
+            - finalize_needs_person
             - null
           description: Null unless stopped.
         detail:
@@ -75114,6 +75115,7 @@ paths:
                                 - timed_out
                                 - finalize_not_started
                                 - finalize_failed
+                                - finalize_needs_person
                                 - null
                             detail:
                               type: string

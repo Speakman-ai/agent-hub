@@ -12,11 +12,12 @@ import {
   openUnattendedSetupSession,
   readSetupRecords,
   startUnattendedSetup,
+  type SetupEndDeps,
   type StartUnattendedSetupResult,
   type UnattendedSetupDeps,
 } from '../unattended-setup.js';
 import { isAgentCaller, isPersonStart } from '../person-caller.js';
-import type { Project, RouteDeps } from '../types.js';
+import type { Project } from '../types.js';
 import { AUTONOMY_ERROR } from '../../shared/utils/projectAutonomy.js';
 import type { SetupKind } from '../../shared/utils/setupRecord.js';
 import { autonomyWriteRefusal } from './project-autonomy.js';
@@ -82,9 +83,7 @@ export async function startUnattendedFromRoute(
   return { sessionId, agentId, draft, session };
 }
 
-export default function createSetupRecordRoutes(
-  deps: Pick<RouteDeps, 'findProject' | 'saveProjects' | 'broadcast'>,
-): Router {
+export default function createSetupRecordRoutes(deps: SetupEndDeps): Router {
   const router = Router();
   router.get('/api/projects/:projectId/setup-records', (req: Request, res: Response) => {
     const project = deps.findProject(String(req.params.projectId));

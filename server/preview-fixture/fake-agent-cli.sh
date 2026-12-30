@@ -8,7 +8,8 @@
 # A few prompts get a scripted reply with Session forward cards instead, so the
 # server's check of a posted card can be tried by hand: send one of the phrases
 # in the last `case` below. When the Hub refuses a card it continues the turn
-# with an observation naming it, and the first `case` answers that.
+# with an observation naming it, and the first `case` answers that. "ask which key
+# to use" gets a question.
 for a in "$@"; do
   if [ "$a" = "--version" ] || [ "$a" = "-v" ]; then
     echo "0.0.0-preview (stand-in agent CLI)"
@@ -123,6 +124,10 @@ else
     # An unattended CI setup (unattended-setup.ts). The fixture repository is only a README.
     *"# Unattended setup of "*'`finalize-setup`'*)
       text="$(record finalize '\"reason\":\"no_test_command\",\"detail\":\"The repository has a README and no test script.\",\"decisions\":[{\"question\":\"Which CI config is there?\",\"decision\":\"None to keep\",\"why\":\"The repository has only a README.\",\"evidence\":[\"README.md\"],\"alternative\":null}]')"
+      ;;
+    # A question in a setup that is in Finalize (setup-in-finalize.ts).
+    *"ask which key to use"*)
+      text="I need a decision.\\n\\n\`\`\`agenthub:ask\\n{\\\"question\\\":\\\"Which key should CI use?\\\",\\\"header\\\":\\\"Key\\\",\\\"options\\\":[{\\\"label\\\":\\\"The shared key\\\",\\\"description\\\":\\\"Used by every project.\\\"},{\\\"label\\\":\\\"A new key\\\",\\\"description\\\":\\\"Only for this project.\\\"}]}\\n\`\`\`"
       ;;
     # The QA agent asked for acceptance cases (session-case-approval.ts). What it
     # answers depends on words in the card or the message.

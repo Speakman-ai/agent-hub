@@ -851,6 +851,43 @@ export const TRANSIENT_PUSH_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000,
 /** Runs with an automatic push attempt in progress, so two triggers don't race. */
 const autoPushInFlight = new Set<string>();
 
+/** How the last automatic push of a run ended, while the run is still parked. */
+const lastPushOutcome = new Map<string, AutoPushReadyOutcome>();
+
+/** A push that keeps failing for the same kind of reason this long is not merely slow. */
+const PUSH_NEEDS_PERSON_MS = 30 * 60_000;
+/** A refusal that passes once another push is done. */
+const waitsForAnotherPush = (error: string) =>
+  error === PUSH_LOCK_BUSY_ERROR || error === 'push_in_flight';
+
+/**
+ * Why a run that passed Finalize stays parked until a person pushes it, or null
+ * while automation can still push it or is about to.
+ */
+export function parkedRunNeedsPerson(
+  sessionId: string,
+  runId: string,
+  now: number = Date.now(),
+): string | null {
+  if (!routeDeps || autoPushInFlight.has(runId) || !runIsParked(runId)) return null;
+  const run = routeDeps.stmts.getFinalizeRun.get(runId) as FinalizeRunRow;
+  const session = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
+  if (!shouldAutoPushAfterReady(resolveSessionFinalizeAutomation(session))) {
+    return 'the parked run waits for a manual push';
+  }
+  // Neither the ready hook nor the sweep attempts a push of such a run.
+  if (flakeGateBlocksAutoPush(run)) {
+    return `flake gate ${parseFlakeGate(run.flake_recovered_jobs).status} needs a manual push`;
+  }
+  const last = lastPushOutcome.get(runId);
+  if (last?.kind === 'blocked') return last.reason;
+  if (now - (run.ended_at ?? now) < PUSH_NEEDS_PERSON_MS) return null;
+  if (session?.last_turn_error) return 'the last turn ended in an engine error';
+  return last?.kind === 'push_failed' && !last.transient && !waitsForAnotherPush(last.error)
+    ? `the push failed (${last.error})`
+    : null;
+}
+
 /** Runs whose push waited on another run's landing lock, keyed by run id. */
 const lockWaiters = new Map<string, { sessionId: string; projectId: string; baseBranch: string }>();
 let lockListenerInstalled = false;
@@ -890,6 +927,16 @@ export async function autoPushReadyFinalizeRun(
   if (autoPushInFlight.has(args.runId)) {
     return { kind: 'deferred', reason: 'an automatic push of this run is already running' };
   }
+  const outcome = await pushOrRestartParkedRun(args, retryDelaysMs);
+  if (runIsParked(args.runId)) lastPushOutcome.set(args.runId, outcome);
+  else lastPushOutcome.delete(args.runId);
+  return outcome;
+}
+
+async function pushOrRestartParkedRun(
+  args: { sessionId: string; runId: string },
+  retryDelaysMs: readonly number[],
+): Promise<AutoPushReadyOutcome> {
   installLockListener();
   // Held through the restart too: another trigger for the same parked run
   // must not push it again or start a second replacement meanwhile.
@@ -1357,6 +1404,7 @@ let sweepRunning = false;
 
 export function __resetParkedRunStateForTests(): void {
   sweepBackoff.clear();
+  lastPushOutcome.clear();
   lockWaiters.clear();
   autoPushInFlight.clear();
   sweepRunning = false;
@@ -1396,6 +1444,9 @@ export async function sweepParkedFinalizeRuns(
     const rows = deps.stmts.listParkedFinalizeRuns.all() as FinalizeRunRow[];
     const live = new Set(rows.map((r) => r.id));
     for (const runId of sweepBackoff.keys()) if (!live.has(runId)) sweepBackoff.delete(runId);
+    for (const runId of lastPushOutcome.keys()) {
+      if (!live.has(runId)) lastPushOutcome.delete(runId);
+    }
     const results: ParkedSweepResult[] = [];
     for (const row of rows) {
       const sessionId = row.session_id;
