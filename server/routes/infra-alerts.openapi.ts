@@ -125,6 +125,14 @@ const AlertRuleWritable = z.object({
     description:
       'Defaults to true. Disabling stops evaluation while retaining the alert history a delete would cascade away.',
   }),
+  fileCard: z.boolean().optional().openapi({
+    description:
+      'File a signal card when an alert of this rule starts firing. Defaults to false. It only narrows the project setting `signals.sources.infraAlerts.fileCards`: while that is off, no rule files a card.',
+  }),
+  cardSeverity: z.enum(asEnum(INFRA_ALERT_SEVERITIES)).optional().openapi({
+    description:
+      'The lowest `severity` that files a card. Defaults to `info`, which is every severity. A rule whose `severity` is below it files none.',
+  }),
 });
 
 export const AlertRuleCreateSchema = AlertRuleWritable;
@@ -143,6 +151,8 @@ const AlertRule = registerComponent(
     id: z.string(),
     projectId: z.string(),
     enabled: z.boolean(),
+    fileCard: z.boolean(),
+    cardSeverity: z.enum(asEnum(INFRA_ALERT_SEVERITIES)),
     createdAt: z.number().int().openapi({ description: 'Epoch ms.' }),
     updatedAt: z.number().int().openapi({ description: 'Epoch ms.' }),
   }).openapi({
@@ -397,7 +407,7 @@ registerPath({
   tags: ['Projects'],
   summary: 'Resolve, ignore or reopen an infra alert',
   description:
-    'One endpoint for all three moves, because they are one column.\n\n- `resolved` — closed out. A later breach **reopens** it automatically, attributed to `system:recurrence`.\n- `ignored` — muted, and it stays muted through recurrence *and* through recovery. This is the only way to stop a known-bad resource paging on every tick.\n- `open` — reopen a resolved or ignored alert.\n\nThe move is recorded in the alert’s transition history with the acting user as actor, so human and evaluator moves read as one timeline.',
+    'One endpoint for all three moves, because they are one column.\n\n- `resolved` — closed out. A later breach **reopens** it automatically, attributed to `system:recurrence`.\n- `ignored` — muted, and it stays muted through recurrence *and* through recovery. This is the only way to stop a known-bad resource paging on every tick.\n- `open` — reopen a resolved or ignored alert.\n\nResolving also comments on the alert’s open signal card, if it has one; the card stays open.\n\nThe move is recorded in the alert’s transition history with the acting user as actor, so human and evaluator moves read as one timeline.',
   request: {
     params: AlertParams,
     body: { content: { 'application/json': { schema: AlertStatusRequestSchema } } },

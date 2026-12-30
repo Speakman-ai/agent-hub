@@ -11725,6 +11725,16 @@ components:
         enabled:
           type: boolean
           description: Defaults to true. Disabling stops evaluation while retaining the alert history a delete would cascade away.
+        fileCard:
+          type: boolean
+          description: "File a signal card when an alert of this rule starts firing. Defaults to false. It only narrows the project setting `signals.sources.infraAlerts.fileCards`: while that is off, no rule files a card."
+        cardSeverity:
+          type: string
+          enum:
+            - critical
+            - warning
+            - info
+          description: The lowest `severity` that files a card. Defaults to `info`, which is every severity. A rule whose `severity` is below it files none.
       required:
         - name
         - service
@@ -11845,6 +11855,16 @@ components:
         enabled:
           type: boolean
           description: Defaults to true. Disabling stops evaluation while retaining the alert history a delete would cascade away.
+        fileCard:
+          type: boolean
+          description: "File a signal card when an alert of this rule starts firing. Defaults to false. It only narrows the project setting `signals.sources.infraAlerts.fileCards`: while that is off, no rule files a card."
+        cardSeverity:
+          type: string
+          enum:
+            - critical
+            - warning
+            - info
+          description: The lowest `severity` that files a card. Defaults to `info`, which is every severity. A rule whose `severity` is below it files none.
     InfraAlertRule:
       type: object
       properties:
@@ -11954,6 +11974,14 @@ components:
           description: Routing severity. Defaults to `warning`. Not a CloudWatch concept — ours.
         enabled:
           type: boolean
+        fileCard:
+          type: boolean
+        cardSeverity:
+          type: string
+          enum:
+            - critical
+            - warning
+            - info
         id:
           type: string
         projectId:
@@ -11975,6 +12003,8 @@ components:
         - comparisonOperator
         - evaluationPeriods
         - enabled
+        - fileCard
+        - cardSeverity
         - id
         - projectId
         - createdAt
@@ -53901,6 +53931,16 @@ paths:
                 enabled:
                   type: boolean
                   description: Defaults to true. Disabling stops evaluation while retaining the alert history a delete would cascade away.
+                fileCard:
+                  type: boolean
+                  description: "File a signal card when an alert of this rule starts firing. Defaults to false. It only narrows the project setting `signals.sources.infraAlerts.fileCards`: while that is off, no rule files a card."
+                cardSeverity:
+                  type: string
+                  enum:
+                    - critical
+                    - warning
+                    - info
+                  description: The lowest `severity` that files a card. Defaults to `info`, which is every severity. A rule whose `severity` is below it files none.
               required:
                 - name
                 - service
@@ -54091,6 +54131,16 @@ paths:
                 enabled:
                   type: boolean
                   description: Defaults to true. Disabling stops evaluation while retaining the alert history a delete would cascade away.
+                fileCard:
+                  type: boolean
+                  description: "File a signal card when an alert of this rule starts firing. Defaults to false. It only narrows the project setting `signals.sources.infraAlerts.fileCards`: while that is off, no rule files a card."
+                cardSeverity:
+                  type: string
+                  enum:
+                    - critical
+                    - warning
+                    - info
+                  description: The lowest `severity` that files a card. Defaults to `info`, which is every severity. A rule whose `severity` is below it files none.
       responses:
         "200":
           description: Updated rule.
@@ -54341,6 +54391,8 @@ paths:
         - `resolved` — closed out. A later breach **reopens** it automatically, attributed to `system:recurrence`.
         - `ignored` — muted, and it stays muted through recurrence *and* through recovery. This is the only way to stop a known-bad resource paging on every tick.
         - `open` — reopen a resolved or ignored alert.
+
+        Resolving also comments on the alert’s open signal card, if it has one; the card stays open.
 
         The move is recorded in the alert’s transition history with the acting user as actor, so human and evaluator moves read as one timeline.
       parameters:

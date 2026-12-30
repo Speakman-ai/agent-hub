@@ -40,6 +40,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
+import InfraRuleCards from '../components/InfraRuleCards';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import { useApp } from '../context/AppContext';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
@@ -2402,6 +2403,8 @@ function AlertsTab({ projectId, focusAlertId, pack }: any) {
           </View>
         );
       })}
+
+      <InfraRuleCards projectId={projectId} />
 
       <ServiceNotes pack={pack ?? null} showDefaultRules />
     </ScrollView>

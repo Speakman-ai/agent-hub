@@ -60,6 +60,7 @@ import ProjectAutonomySection from './ProjectAutonomySection';
 import ProjectSetupStatus from './ProjectSetupStatus';
 import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
 import ContextFilePanel from './ContextFilePanel';
+import InfraAlertCardsSection from './InfraAlertCardsSection';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
 import FeatureMapSettingsSection from './FeatureMapSettingsSection';
@@ -1253,6 +1254,8 @@ export function ProjectsSection({
         return (
           <>
             <InfraAlertRoutingSection projectId={p.id} showToast={showToast} />
+
+            <InfraAlertCardsSection project={p} />
 
             <ChatTriggersSection projectId={p.id} agents={p.agents} showToast={showToast} />
           </>

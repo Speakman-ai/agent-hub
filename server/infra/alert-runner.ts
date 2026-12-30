@@ -90,6 +90,7 @@ import {
 } from './tag-filter.js';
 import type { BroadcastFn } from '../types.js';
 import { notifyInfraAlertTransition } from './alert-notifications.js';
+import type { InfraAlertChange } from './infra-alert-signal.js';
 
 /**
  * Slots fetched beyond N. See the module header — this reproduces AWS's only
@@ -117,6 +118,11 @@ export interface InfraAlertEvaluationOptions {
    * to persistence only rather than throwing inside the sweep.
    */
   broadcast?: BroadcastFn;
+  /**
+   * Told once for every alert that starts firing or recovers, whatever the
+   * notification routing says and whether or not its delivery works.
+   */
+  onAlertChange?: (change: InfraAlertChange) => void;
   /** Evaluate one project's rules only. Defaults to every project. */
   projectId?: string;
   /** Override {@link EVALUATION_RANGE_PADDING} for this run. */
@@ -672,6 +678,8 @@ function evaluateResource(
   if (record.autoResolved) result.autoResolved += 1;
   if (record.stale) result.stale += 1;
 
+  reportAlertChange(rule, evaluation.state, record, range, opts);
+
   // `record.stateChanged`, not `evaluation.transitioned`, is the notification
   // signal. The two differ in exactly the cases that matter: a stale evaluation
   // has a transition the store refused to apply, and an INSUFFICIENT_DATA
@@ -719,6 +727,36 @@ function evaluateResource(
     result.broadcastErrors += 1;
     console.warn(
       `[infra-alert-runner] broadcast failed for rule ${rule.id}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+/**
+ * An `ignored` alert is muted, and a series without data says nothing about the
+ * problem, so neither is a change. `reopened` counts without a state change: a
+ * person resolved the alert while the metric was still in alarm.
+ */
+function reportAlertChange(
+  rule: InfraAlertRuleRow,
+  state: InfraAlarmState,
+  { alert, stateChanged, reopened, autoResolved }: InfraAlertRecordResult,
+  range: MetricEvaluationRange,
+  { onAlertChange }: InfraAlertEvaluationOptions,
+): void {
+  if (!onAlertChange || !alert) return;
+  const firing = state === 'ALARM' && alert.status === 'open' && (stateChanged || reopened);
+  if (!firing && !autoResolved) return;
+  try {
+    onAlertChange({
+      kind: firing ? 'firing' : 'resolved',
+      rule,
+      alert,
+      datapoints: range.datapoints,
+    });
+  } catch (err) {
+    console.warn(
+      `[infra-alert-runner] reporting alert ${alert.id} failed:`,
       err instanceof Error ? err.message : String(err),
     );
   }

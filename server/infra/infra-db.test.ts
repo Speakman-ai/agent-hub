@@ -256,6 +256,33 @@ describe('initInfraDb — upgrading a pre-existing infra.db', () => {
     expect(row.last_seen).toBe(99);
   });
 
+  it('keeps alert rules of an earlier release without cards, and takes what that release writes', () => {
+    const insertAsEarlierRelease = (id: string) =>
+      getInfraDb()
+        .prepare(
+          `INSERT INTO infra_alert_rules
+             (id, project_id, name, service, namespace, metric_name, stat, period_s, threshold,
+              comparison_operator, evaluation_periods, severity, enabled, created_at, updated_at)
+           VALUES (?, 'proj', 'CPU', 'ec2', 'AWS/EC2', 'CPUUtilization', 'Average', 60, 90,
+                   'GreaterThanThreshold', 1, 'critical', 1, 1, 1)`,
+        )
+        .run(id);
+    initInfraDb(dir);
+    getInfraDb().exec(`ALTER TABLE infra_alert_rules DROP COLUMN file_card;
+                       ALTER TABLE infra_alert_rules DROP COLUMN card_severity;`);
+    insertAsEarlierRelease('before');
+    closeInfraDb();
+    initInfraDb(dir);
+    insertAsEarlierRelease('rolled-back');
+
+    expect(
+      getInfraDb().prepare('SELECT id, file_card, card_severity FROM infra_alert_rules').all(),
+    ).toEqual([
+      { id: 'before', file_card: 0, card_severity: 'info' },
+      { id: 'rolled-back', file_card: 0, card_severity: 'info' },
+    ]);
+  });
+
   it('is idempotent across restarts', () => {
     seedLegacyDb();
     initInfraDb(dir);

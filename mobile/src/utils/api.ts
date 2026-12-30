@@ -5,6 +5,7 @@ import {
   type AcceptanceCaseSource,
   type ReviewedCaseList,
 } from '@shared/utils/acceptanceCaseReview';
+import type { InfraCardRulePatch } from '@shared/utils/infraAlerts';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '../../../shared/utils/productionEnvironment';
 import type {
@@ -766,6 +767,11 @@ export const api = {
     fetchJSON(`/projects/${projectId}/infra/metrics${infraQuery(params)}`),
   listInfraAlertRules: (projectId: any, params: Record<string, any> = {}) =>
     fetchJSON(`/projects/${projectId}/infra/alert-rules${infraQuery(params)}`),
+  updateInfraAlertRule: (projectId: string, ruleId: string, patch: InfraCardRulePatch) =>
+    fetchJSON(`/projects/${projectId}/infra/alert-rules/${encodeURIComponent(ruleId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
   listInfraAlerts: (projectId: any, params: Record<string, any> = {}) =>
     fetchJSON(`/projects/${projectId}/infra/alerts${infraQuery(params)}`),
   getInfraAlert: (projectId: any, alertId: any) =>

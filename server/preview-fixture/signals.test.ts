@@ -44,4 +44,13 @@ it('leaves a project with a signal in every state, once', async () => {
   expect(of('falls back to English').previousCardId).toBeTruthy();
   expect(of('too green')).toMatchObject({ cardState: 'cancelled', heldReason: 'card_cancelled' });
   expect(of('Cache rebuilt')).toMatchObject({ cardId: null, heldReason: 'daily_limit' });
+  const cpu = of('Web server CPU high');
+  expect(cpu).toMatchObject({ source: 'infra_alert', count: 2, cardState: 'open' });
+  expect(cpu).toMatchObject({ sessionId: null, resolvedAt: null });
+  const rules = (await agent.get(`/api/projects/${projectId}/infra/alert-rules`).expect(200)).body
+    .rules as Array<{ name: string; fileCard: boolean }>;
+  expect(rules.map((r) => [r.name, r.fileCard]).sort()).toEqual([
+    ['Web server CPU high', true],
+    ['Web server network quiet', false],
+  ]);
 });

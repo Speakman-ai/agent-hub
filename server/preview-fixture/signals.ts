@@ -22,6 +22,7 @@ import {
   type SignalHeldReason,
   type SignalSource,
 } from '../../shared/utils/signals.js';
+import { seedFixtureInfraAlert } from './infra-alerts.js';
 import type { HubRequest } from './seed.js';
 
 export const SIGNALS_PROJECT_ID = 'night-kiosk';
@@ -226,6 +227,15 @@ export async function seedFixtureSignals(opts: {
   move(await file(CANCELLED, 160), 'Cancelled');
   await file(CANCELLED, 20);
   for (const held of HELD_SESSIONS) await file(held, 60);
+  project.signals = {
+    ...settings,
+    sources: {
+      ...settings.sources,
+      infraAlerts: { ...settings.sources.infraAlerts, autoCreateSessions: false },
+    },
+  };
+  await seedFixtureInfraAlert(projectId, { ...opts.deps, handleChat: async () => {} });
+  project.signals = settings;
   for (const { source, id, reason, detail } of HELD_SESSIONS) {
     const row = currentSignal(projectId, source, id)!;
     updateSignal(row.id, { held_reason: reason, held_detail: detail ?? null });

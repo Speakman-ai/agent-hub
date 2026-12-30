@@ -28,6 +28,7 @@ import { getInfraDb } from './infra-db.js';
 import {
   INFRA_ALERT_SEVERITIES,
   DEFAULT_INFRA_ALERT_SEVERITY,
+  DEFAULT_INFRA_CARD_SEVERITY,
   INFRA_ALERT_STATUSES,
   INFRA_ALERT_TRANSITION_HISTORY_LIMIT,
   INFRA_ALERT_RECURRENCE_ACTOR,
@@ -72,6 +73,8 @@ export interface InfraAlertRuleRow {
   treat_missing_data: InfraTreatMissingData;
   severity: InfraAlertSeverity;
   enabled: number;
+  file_card: number;
+  card_severity: InfraAlertSeverity;
   created_at: number;
   updated_at: number;
 }
@@ -205,6 +208,10 @@ export interface InfraAlertRuleInput {
   treatMissingData?: InfraTreatMissingData | null;
   severity?: InfraAlertSeverity | null;
   enabled?: boolean;
+  /** A firing alert files a signal card, when the project files cards for infra alerts. */
+  fileCard?: boolean;
+  /** The lowest severity that files one. */
+  cardSeverity?: InfraAlertSeverity;
 }
 
 /**
@@ -277,8 +284,9 @@ export function createInfraAlertRule(
          (id, project_id, name, description, service, account_id, region, resource_key,
           tag_filter_json, namespace, metric_name, stat, period_s, threshold,
           comparison_operator, evaluation_periods, datapoints_to_alarm,
-          treat_missing_data, severity, enabled, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          treat_missing_data, severity, enabled, file_card, card_severity,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -301,6 +309,8 @@ export function createInfraAlertRule(
       input.treatMissingData ?? DEFAULT_INFRA_TREAT_MISSING_DATA,
       input.severity ?? DEFAULT_INFRA_ALERT_SEVERITY,
       input.enabled === false ? 0 : 1,
+      input.fileCard ? 1 : 0,
+      input.cardSeverity ?? DEFAULT_INFRA_CARD_SEVERITY,
       nowMs,
       nowMs,
     );
@@ -370,6 +380,7 @@ const RULE_PATCH_COLUMNS: ReadonlyArray<[keyof InfraAlertRuleInput, string]> = [
   ['datapointsToAlarm', 'datapoints_to_alarm'],
   ['treatMissingData', 'treat_missing_data'],
   ['severity', 'severity'],
+  ['cardSeverity', 'card_severity'],
 ];
 
 /**
@@ -411,6 +422,10 @@ export function updateInfraAlertRule(
   if (patch.enabled !== undefined) {
     sets.push('enabled = ?');
     params.push(patch.enabled ? 1 : 0);
+  }
+  if (patch.fileCard !== undefined) {
+    sets.push('file_card = ?');
+    params.push(patch.fileCard ? 1 : 0);
   }
   if (sets.length === 0) return existing;
 
@@ -1168,6 +1183,8 @@ export function serializeInfraAlertRule(row: InfraAlertRuleRow): Record<string, 
     treatMissingData: row.treat_missing_data,
     severity: row.severity,
     enabled: row.enabled === 1,
+    fileCard: row.file_card === 1,
+    cardSeverity: row.card_severity,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

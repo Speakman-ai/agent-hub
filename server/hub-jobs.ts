@@ -71,7 +71,10 @@ export const HUB_JOBS = {
   'reminders-tick': job('safe', 'in-app inbox; phone notifications refuse separately'),
   'reminder-calendar-sync': job('live-only', "writes to people's Google calendars"),
   'infra-inventory-sync': job('live-only', "reads projects' AWS accounts"),
-  'infra-metric-collector': job('live-only', "billed AWS calls in projects' accounts"),
+  'infra-metric-collector': job(
+    'live-only',
+    "billed AWS calls in projects' accounts, files cards from alerts",
+  ),
   'infra-cost-explorer': job('live-only', "billed AWS calls in projects' accounts"),
   'infra-retention-reaper': job('safe', 'database only'),
   'release-notification-outbox-worker': job('live-only', 'sends email and Slack messages'),

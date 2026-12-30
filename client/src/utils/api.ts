@@ -63,6 +63,7 @@ import { normalizeSessionMessagesResponse } from '@shared/utils/sessionMessagesR
 import { isDeadSessionResponse } from '@shared/utils/authErrorCodes';
 import type { ApiErrorBody, AgentWire, MessageWire, ProjectWire, SessionWire } from '@shared/types';
 import type { DeployTriggerEvent } from './deployTriggers';
+import type { InfraCardRulePatch, InfraCardRuleWire } from '@shared/utils/infraAlerts';
 import type { InfraServicePackWire } from '@shared/utils/infraPacks';
 import type { InfraSpendTrendWire } from '@shared/utils/infraSpend';
 import type { BrowserDomainPolicy, BrowserProfileWire } from '@shared/utils/browserProfiles';
@@ -1195,6 +1196,13 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+  listInfraAlertRules: (projectId: string) =>
+    fetchJSON<{ rules: InfraCardRuleWire[] }>(`/projects/${projectId}/infra/alert-rules`),
+  updateInfraAlertRule: (projectId: string, ruleId: string, patch: InfraCardRulePatch) =>
+    fetchJSON<InfraCardRuleWire>(
+      `/projects/${projectId}/infra/alert-rules/${encodeURIComponent(ruleId)}`,
+      { method: 'PUT', body: JSON.stringify(patch) },
+    ),
   resetReleaseNotificationSettings: (projectId: any) =>
     fetchJSON(`/projects/${projectId}/release-notification-settings/reset`, { method: 'POST' }),
   listReleaseDigestRecipients: (projectId: any) =>

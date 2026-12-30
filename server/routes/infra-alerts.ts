@@ -35,6 +35,7 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { requireRole } from '../roles.js';
 import type { RouteDeps } from '../types.js';
 import { isInfraDbInitialized } from '../infra/infra-db.js';
+import { reportInfraAlertMarkedResolved } from '../infra/infra-alert-signal.js';
 import {
   createInfraAlertRule,
   deleteInfraAlertRule,
@@ -255,6 +256,7 @@ export default function createInfraAlertRoutes(deps: RouteDeps): Router {
         res.status(404).json({ error: 'Alert not found' });
         return;
       }
+      if (updated.status === 'resolved') reportInfraAlertMarkedResolved(deps, updated);
       res.json(serializeInfraAlert(updated, listInfraAlertTransitions(updated.id)));
     },
   );

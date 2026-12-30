@@ -50,6 +50,7 @@ import { api } from '../utils/api';
       updatedAt: null,
     }),
     getInfraAlertRouting: vi.fn().mockResolvedValue({ routing: [] }),
+    listInfraAlertRules: vi.fn().mockResolvedValue({ rules: [] }),
     updateInfraAlertRouting: vi.fn().mockResolvedValue({ routing: [] }),
     resetReleaseNotificationSettings: vi.fn().mockResolvedValue({
       projectId: 'p1',

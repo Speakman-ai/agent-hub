@@ -145,6 +145,30 @@ describe('infra alert rules', () => {
     });
   });
 
+  it('files no cards by default, and keeps the card settings of a rule', async () => {
+    const projectId = await freshProject();
+    const created = await createRule(projectId);
+    expect(created).toMatchObject({ fileCard: false, cardSeverity: 'info' });
+    const url = `/api/projects/${projectId}/infra/alert-rules`;
+
+    const saved = await request
+      .put(`${url}/${created.id}`)
+      .send({ fileCard: true, cardSeverity: 'critical' })
+      .expect(200);
+    expect(saved.body).toMatchObject({ fileCard: true, cardSeverity: 'critical' });
+    await request.put(`${url}/${created.id}`).send({ threshold: 3 }).expect(200);
+    expect((await request.get(url).expect(200)).body.rules[0]).toMatchObject({
+      threshold: 3,
+      fileCard: true,
+      cardSeverity: 'critical',
+    });
+    expect(await createRule(projectId, { fileCard: true, cardSeverity: 'warning' })).toMatchObject({
+      fileCard: true,
+      cardSeverity: 'warning',
+    });
+    await request.put(`${url}/${created.id}`).send({ cardSeverity: 'loud' }).expect(400);
+  });
+
   it('rejects an empty patch', async () => {
     const projectId = await freshProject();
     const created = await createRule(projectId);

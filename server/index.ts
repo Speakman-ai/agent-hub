@@ -126,6 +126,7 @@ import {
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
 import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
 import { seedFixtureCaseGate } from './preview-fixture/case-gate.js';
+import { seedFixtureInfraRules } from './preview-fixture/infra-alerts.js';
 import { seedFixtureSignals } from './preview-fixture/signals.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
@@ -793,6 +794,7 @@ import { runInfraInventorySync, INFRA_INVENTORY_SYNC_CRON } from './infra/invent
 import { runInfraMetricCollection, INFRA_COLLECT_CRON } from './infra/metric-collector.js';
 import { runInfraCostExplorerSync, INFRA_COST_EXPLORER_CRON } from './infra/cost-explorer-sync.js';
 import { runInfraAlertEvaluation } from './infra/alert-runner.js';
+import { reportInfraAlertChange } from './infra/infra-alert-signal.js';
 import {
   runInfraRetentionReaper,
   INFRA_RETENTION_REAPER_CRON,
@@ -2961,7 +2963,10 @@ if (process.env.NODE_ENV !== 'test' && !process.env.AGENT_HUB_TEST_MODE) {
     wrapCronTick(async () => {
       const collected = await runInfraMetricCollection({ broadcast });
       flushInfraWriteQueue();
-      runInfraAlertEvaluation({ broadcast });
+      runInfraAlertEvaluation({
+        broadcast,
+        onAlertChange: (change) => void reportInfraAlertChange(routeDeps, change),
+      });
       return collected;
     }, 'infra-metric-collector'),
     defaultTickOptions({
@@ -4956,6 +4961,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           seedFixtureForwardCards(seeded.projectId);
           seedFixtureAcceptanceCases(seeded.projectId);
           await seedFixtureCaseGate({ request, cwd });
+          seedFixtureInfraRules(seeded.projectId);
           await seedFixtureSignals({ request, cwd, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });

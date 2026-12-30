@@ -500,13 +500,14 @@ features:
       The Hub files one card per production problem (a log issue, a bug report or an infra alert) and, when the
       project allows it, starts a session on it. Each source has its own switches for filing cards and starting
       sessions and its own build level. One project user owns the sessions, and two limits apply to the project:
-      cards per day and sessions at once. All of it is off by default. The API is there; the sources and the
-      settings page are not connected yet.
+      cards per day and sessions at once. All of it is off by default. Infra alerts file cards for the alert rules
+      whose switch is on; the settings page is not there yet.
     route: /projects/night-kiosk/board
     steps:
       - 'In project Night Kiosk open Board; the cards named "Log issue: ...", "Bug report: ..." and "Infra alert: ..." were filed by the Hub'
       - 'Open "Log issue: Payment provider timed out" for the card text, and "Bug report: The search finds nothing after midnight" for its comments'
       - 'API: GET /api/projects/night-kiosk/signals (filters `source` and `held=true`, pages with `limit` and `cursor`), and GET /api/projects/night-kiosk/signals/owners for who may own the sessions'
+      - 'For the switch of each infra alert rule open Project settings of Night Kiosk, tab Alerts, "Cards from infrastructure alerts" (/#/project-settings%3Anight-kiosk%3Aalerts); on mobile it is on the Alerts tab of Infrastructure'
       - 'API: PATCH /api/projects/<id> with `signals`: `sources.logIssues`, `sources.bugReports` and `sources.infraAlerts` (each `fileCards`, `autoCreateSessions`, `buildLevel`), `sessionOwnerUserId`, `cardsPerDay`, `maxSessions`, `epicId`'
     proof:
       - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has project Night Kiosk with a signal in every state: "Payment provider timed out" has a session, "The receipt shows the wrong time" waits in To Do, "The search finds nothing after midnight" was seen 4 times and then resolved, "The language falls back to English" came back after its first card was done'
@@ -515,11 +516,19 @@ features:
       - 'Text from logs and reports is in code blocks, and nothing in it shows as a heading or a link'
       - 'Turning on `autoCreateSessions` without `fileCards` answers 400 `signals_sessions_need_cards`, and without an owner 400 `signals_owner_required`'
       - 'An agent (global API key or session header) gets 403 `person_only` for `signals`, and someone below Admin gets 403 `signals_owner_requires_admin` for `sessionOwnerUserId`'
+      - '"Infra alert: Web server CPU high on i-0kiosk1" has the rule, the condition, the value and the recent transitions, one "resolved" comment and one "Seen again" comment'
+      - 'In Night Kiosk "Web server CPU high" has its switch on and "Web server network quiet" has it off; a change stays after a reload'
+      - 'In the main fixture project, which files no cards for infra alerts, the switch is disabled and a line above the rules says why'
       - A preview files no cards and starts no sessions from signals by itself
     paths:
       - server/signals/**
       - server/routes/signal-cards*.ts
       - server/preview-fixture/signals*.ts
+      - server/preview-fixture/infra-alerts.ts
+      - server/infra/infra-alert-signal.ts
+      - client/src/components/InfraAlertCardsSection.tsx
+      - mobile/src/components/InfraRuleCards.tsx
+      - shared/hooks/useInfraRuleCards.ts
       - shared/utils/signals.ts
 
   - id: card-deep-link
@@ -2482,7 +2491,7 @@ features:
   - id: project-settings
     name: Project settings
     aliases: [project configuration, project config]
-    description: Per-project configuration, split into tabs. Session setup (project and session startup commands, default automation, No Guardrails, desktop work-in-place options), Optimization (ReAct budgets, reflector, finding check threshold), Secrets, Members, Alerts (infra alert routing, chat triggers), Feature Map, Rules, Git (git hosting, commit identity, pre-push hook, default branch sync, remote Hub link, test connection) and Other (AWS, Infrastructure and Voting modules, delete project). The tab is part of the route (project-settings:<id>:<section>); the bare route opens Session setup. Commands and ReAct budgets save separately. The all-projects list shows every section under a heading.
+    description: Per-project configuration, split into tabs. Session setup (project and session startup commands, default automation, No Guardrails, desktop work-in-place options), Optimization (ReAct budgets, reflector, finding check threshold), Secrets, Members, Alerts (infra alert routing, cards from infra alerts, chat triggers), Feature Map, Rules, Git (git hosting, commit identity, pre-push hook, default branch sync, remote Hub link, test connection) and Other (AWS, Infrastructure and Voting modules, delete project). The tab is part of the route (project-settings:<id>:<section>); the bare route opens Session setup. Commands and ReAct budgets save separately. The all-projects list shows every section under a heading.
     route: /#/project-settings%3Aagent-hub
     steps:
       - In the sidebar click Project Configuration

@@ -186,6 +186,9 @@ export type InfraAlertSeverity = (typeof INFRA_ALERT_SEVERITIES)[number];
 /** Severity a rule gets when the operator does not choose one. */
 export const DEFAULT_INFRA_ALERT_SEVERITY: InfraAlertSeverity = 'warning';
 
+/** Lowest severity that files a card, for a rule that does not name one: every severity. */
+export const DEFAULT_INFRA_CARD_SEVERITY: InfraAlertSeverity = 'info';
+
 /**
  * Operator-facing lifecycle of a fired alert, identical to a log issue's
  * (`log-issues-store.ts`). Decision INFRA-ALERT: "it should look the same to
@@ -746,6 +749,11 @@ export const INFRA_TABLES_SCHEMA = `
     -- A disabled rule is retained, not deleted: deleting it would cascade away
     -- the alert rows that carry the incident history the operator muted it over.
     enabled             INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    -- Whether a firing alert files a signal card, and the lowest severity that
+    -- does. Narrows the project setting signals.sources.infraAlerts.fileCards.
+    file_card           INTEGER NOT NULL DEFAULT 0 CHECK (file_card IN (0, 1)),
+    card_severity       TEXT NOT NULL DEFAULT 'info'
+      CHECK (card_severity IN ('critical', 'warning', 'info')),
     created_at          INTEGER NOT NULL,
     updated_at          INTEGER NOT NULL
   );

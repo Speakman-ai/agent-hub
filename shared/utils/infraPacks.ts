@@ -205,10 +205,15 @@ export function metricCaveats(metric: InfraPackMetricWire | null | undefined): s
  * How a rule reads in one line, e.g.
  * `Maximum >= 1 for 2 of 2 × 60s`.
  */
-export function summarizeDefaultRule(rule: InfraPackAlertRuleWire): string {
+export function summarizeDefaultRule(
+  rule: Pick<
+    InfraPackAlertRuleWire,
+    'stat' | 'comparisonOperator' | 'threshold' | 'evaluationPeriods' | 'periodS'
+  > & { datapointsToAlarm: number | null },
+): string {
   const op = COMPARISON_SYMBOLS[rule.comparisonOperator] ?? rule.comparisonOperator;
   const periods =
-    rule.datapointsToAlarm === rule.evaluationPeriods
+    rule.datapointsToAlarm === null || rule.datapointsToAlarm === rule.evaluationPeriods
       ? `${rule.evaluationPeriods}`
       : `${rule.datapointsToAlarm} of ${rule.evaluationPeriods}`;
   return `${rule.stat} ${op} ${rule.threshold} for ${periods} × ${rule.periodS}s`;

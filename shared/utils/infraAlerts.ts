@@ -3,6 +3,8 @@
  * reopen is `status: 'open'`. Derive offered actions here.
  */
 
+import { summarizeDefaultRule, type InfraPackAlertRuleWire } from './infraPacks.js';
+
 export type InfraAlarmState = 'OK' | 'ALARM' | 'INSUFFICIENT_DATA';
 export type InfraAlertStatus = 'open' | 'resolved' | 'ignored';
 export type InfraAlertSeverity = 'critical' | 'warning' | 'info';
@@ -70,6 +72,14 @@ export function infraAlarmStateRank(state: string | null | undefined): number {
 
 export function infraSeverityRank(severity: string | null | undefined): number {
   return SEVERITY_RANK[severity as InfraAlertSeverity] ?? SEVERITY_RANK.info;
+}
+
+/** Whether an alert of a rule with this severity files a card. */
+export function reachesCardSeverity(
+  severity: InfraAlertSeverity,
+  cardSeverity: InfraAlertSeverity,
+): boolean {
+  return infraSeverityRank(severity) <= infraSeverityRank(cardSeverity);
 }
 
 /** Human label for a state. The wire values are CloudWatch's, not ours. */
@@ -161,3 +171,56 @@ export function isInfraAlertEventForProject(
 ): boolean {
   return Boolean(event && projectId && event.projectId === projectId);
 }
+
+/** One rule of `GET /api/projects/:projectId/infra/alert-rules`, as far as its cards go. */
+export interface InfraCardRuleWire {
+  id: string;
+  name: string;
+  severity: InfraAlertSeverity;
+  metricName: string;
+  stat: string;
+  comparisonOperator: InfraPackAlertRuleWire['comparisonOperator'];
+  threshold: number;
+  evaluationPeriods: number;
+  datapointsToAlarm: number | null;
+  periodS: number;
+  enabled: boolean;
+  /** A firing alert files a card, when the project files cards for infra alerts. */
+  fileCard: boolean;
+  /** The lowest severity that files one. */
+  cardSeverity: InfraAlertSeverity;
+}
+
+export type InfraCardRulePatch = Partial<Pick<InfraCardRuleWire, 'fileCard' | 'cardSeverity'>>;
+
+export const INFRA_CARD_SEVERITY_OPTIONS: ReadonlyArray<{
+  value: InfraAlertSeverity;
+  label: string;
+}> = [
+  { value: 'info', label: 'Any severity' },
+  { value: 'warning', label: 'Warning and above' },
+  { value: 'critical', label: 'Critical only' },
+];
+
+export const INFRA_RULE_CARDS_COPY = {
+  title: 'Cards from infrastructure alerts',
+  intro:
+    'Choose which rules file a board card when an alert starts firing. An alert that fires again comments on its open card.',
+  sourceOff:
+    'This project files no cards for infra alerts, so these switches have no effect. Turn on filing cards for infra alerts in the production signals settings first.',
+  empty: 'This project has no infrastructure alert rules yet.',
+  switchLabel: (rule: { name: string }) => `File a card for ${rule.name}`,
+  severityLabel: (rule: { name: string }) => `Severity that files a card for ${rule.name}`,
+} as const;
+
+/** Why a rule with its switch on still files nothing, or null when it files. */
+export function infraRuleCardHint(rule: InfraCardRuleWire): string | null {
+  if (!rule.fileCard) return null;
+  if (!rule.enabled) return 'The rule is disabled, so it files no cards.';
+  return reachesCardSeverity(rule.severity, rule.cardSeverity)
+    ? null
+    : `This rule has severity ${rule.severity}, so it files no cards with this choice.`;
+}
+
+export const infraRuleCondition = (rule: InfraCardRuleWire): string =>
+  `${rule.metricName} ${summarizeDefaultRule(rule)}`;
