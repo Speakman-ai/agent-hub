@@ -17,6 +17,8 @@ import { appendCodexShellEnvironmentPolicyArgs } from './codex-exec-sandbox.js';
 import type { EnrichedAgent, Stmts, SlackMessageRow, SlackBotRow } from './types.js';
 import { decryptSecret } from './secret-crypto.js';
 import { isolateCheckoutHome } from './child-env.js';
+import type { SupportedEngine } from './engine-availability.js';
+import { createRunOutput, usageOutputArgs } from './run-output.js';
 
 /**
  * Decrypt a stored secret, falling back to the raw stored value when the
@@ -209,6 +211,15 @@ async function getThreadContext(
   }
 }
 
+/**
+ * Runs one Slack reply. It is recorded in the spend ledger for the project of
+ * the agent that replies; without one it is not recorded.
+ *
+ * Codex stays in plain mode and its replies are recorded as unpriced. Its
+ * tokens come only with `--json`, which leaves out the log that plain mode
+ * writes to stderr, and that log is what gets posted when it fails or answers
+ * nothing.
+ */
 function runAgent(
   systemPrompt: string,
   userMessage: string,
@@ -219,16 +230,22 @@ function runAgent(
   return new Promise((resolve, reject) => {
     let args: string[];
     let bin: string;
+    // Engines without their own arguments below run on Claude Code.
+    let cli: SupportedEngine = 'claude-code';
+    const project = slackAgent && getProjects().find((p) => p.id === slackAgent.projectId);
 
     if (engine === 'cursor-agent') {
       const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
       args = ['-p', combinedPrompt, '--force', ...cursorSandboxArgs(config.cursorSandboxBypass)];
+      if (project) args.push(...usageOutputArgs(engine));
       bin = CURSOR_BIN;
+      cli = engine;
     } else if (engine === 'gemini-cli') {
       // Gemini CLI has no --system-prompt flag; prepend it to the user turn.
       const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userMessage}` : userMessage;
       args = ['-p', combinedPrompt, '--yolo'];
       bin = GEMINI_BIN;
+      cli = engine;
     } else if (engine === 'codex-cli') {
       // Codex exec has no --system-prompt flag either — concatenate. We stay
       // read-only here since Slack one-shots shouldn't mutate the workspace.
@@ -243,8 +260,10 @@ function runAgent(
       }
       args.push(combinedPrompt);
       bin = CODEX_BIN;
+      cli = engine;
     } else {
       args = ['--print', '--permission-mode', claudePermissionModeForSpawn('bypassPermissions')];
+      if (project) args.push(...usageOutputArgs(cli));
       if (systemPrompt) {
         args.push('--system-prompt', systemPrompt);
       }
@@ -256,8 +275,13 @@ function runAgent(
       bin = CLAUDE_BIN;
     }
 
-    let output = '';
-    let errorOutput = '';
+    const output = createRunOutput({
+      engine: cli,
+      model: null,
+      spend: project ? { projectId: project.id, agentId: slackAgent.id } : undefined,
+      reportsUsage: cli !== 'codex-cli',
+    });
+    let timedOut = false;
 
     // Slack messages have no mapped Hub user, so there is no acting user and
     // no org-owner fallback. The per-account engines (Claude/Cursor/Codex)
@@ -273,15 +297,12 @@ function runAgent(
         engine,
       }),
     };
-    if (slackAgent && slackOwnerId) {
-      const proj = getProjects().find((p) => p.id === slackAgent.projectId);
-      if (proj) {
-        mergeSkillCredentialSpawnEnv(spawnEnv, {
-          ownerId: slackOwnerId,
-          agentId: slackAgent.id,
-          project: proj,
-        });
-      }
+    if (project && slackOwnerId) {
+      mergeSkillCredentialSpawnEnv(spawnEnv, {
+        ownerId: slackOwnerId,
+        agentId: slackAgent.id,
+        project,
+      });
     }
     if (engine === 'codex-cli') {
       const promptArg = args.pop();
@@ -299,25 +320,26 @@ function runAgent(
     trackChild(proc);
 
     const timeout = setTimeout(() => {
+      timedOut = true;
       killProcessGroup(proc, 'SIGTERM');
       reject(new Error('Claude timed out after 5 minutes'));
     }, TIMEOUT_MS);
 
-    proc.stdout.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
-    });
-
-    proc.stderr.on('data', (chunk: Buffer) => {
-      errorOutput += chunk.toString();
-    });
+    proc.stdout.on('data', output.onStdout);
+    proc.stderr.on('data', output.onStderr);
 
     proc.on('close', (code: number | null) => {
       clearTimeout(timeout);
-      if (code !== 0 && !output) {
-        reject(new Error(errorOutput || `Claude exited with code ${code}`));
+      output.end();
+      const stdout = output.stdout();
+      const stderr = output.stderr();
+      if (code !== 0 && !stdout) {
+        reject(new Error(stderr || `Claude exited with code ${code}`));
       } else {
-        resolve(output.trim() || errorOutput.trim() || '(empty response)');
+        resolve(stdout.trim() || stderr.trim() || '(empty response)');
       }
+      // After the caller has its answer, so recording cannot delay or fail it.
+      output.record(timedOut || code === 0 || stdout !== '');
     });
 
     proc.on('error', (err: Error) => {

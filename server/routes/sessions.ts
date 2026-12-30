@@ -106,6 +106,9 @@ import {
   toAscendingPage,
 } from '../session-messages-pagination.js';
 import { cursorSandboxArgs } from '../cursor-sandbox-args.js';
+import type { SupportedEngine } from '../engine-availability.js';
+import { extractCodexExecOutput } from '../one-shot-spawn.js';
+import { createRunOutput, usageOutputArgs } from '../run-output.js';
 import type {
   RouteDeps,
   AppConfig,
@@ -381,9 +384,12 @@ export function buildSummarizeUserPrompt(transcript: string): string {
  * on the prompt and exits 1, which is the failure mode this helper fixes.
  * `--force` matches what `server/chat.ts` already passes for cursor-agent
  * resume so behaviour stays consistent across spawn sites.
+ *
+ * With `usage` the CLI is asked to report its usage, and its stdout has to be
+ * read through `createRunOutput`.
  */
 export function buildSummarizeSpawnArgs(
-  { engine, model }: { engine: string; model?: string },
+  { engine, model, usage }: { engine: string; model?: string; usage?: boolean },
   config: AppConfig,
 ): { bin: string; args: string[] } {
   const CLAUDE_BIN = config.claudeBin;
@@ -406,6 +412,7 @@ export function buildSummarizeSpawnArgs(
         '--print',
         '--force',
         ...cursorSandboxArgs(config.cursorSandboxBypass),
+        ...(usage ? usageOutputArgs(engine) : []),
         '--model',
         model || DEFAULT_MODEL,
         userPromptPlaceholder,
@@ -438,13 +445,10 @@ export function buildSummarizeSpawnArgs(
     // arm of the `gemini-cli || codex-cli || grok-cli` branch in
     // `summarizeTranscript`, which is about prompt ASSEMBLY, not output parsing).
     //
-    // Output format is intentionally LEFT AT THE DEFAULT (`plain`), NOT
-    // `streaming-json`. `summarizeTranscript` collects the child's raw stdout
-    // and resolves `output.trim()` directly — it does NOT run the result through
-    // `createStreamParser` / `normalizeGrok`. Requesting streaming-json here
-    // would make the "summary" a blob of raw JSON-RPC events instead of text,
-    // exactly like it would for the Gemini summarize path (also plain `-p`).
+    // Without `usage` the output format stays at the default (`plain`):
+    // nothing then turns streaming-json events back into the summary text.
     const args: string[] = ['-p', userPromptPlaceholder, '--no-auto-update'];
+    if (usage) args.push(...usageOutputArgs(engine));
     if (model) {
       args.push('--model', model);
     }
@@ -454,6 +458,7 @@ export function buildSummarizeSpawnArgs(
     bin: CLAUDE_BIN,
     args: [
       '--print',
+      ...(usage ? usageOutputArgs('claude-code') : []),
       '--model',
       model || DEFAULT_MODEL,
       '--system-prompt',
@@ -463,6 +468,14 @@ export function buildSummarizeSpawnArgs(
   };
 }
 
+/** Engines with their own arguments above. Any other one is summarized by Claude Code. */
+const SUMMARY_ENGINES: readonly string[] = ['cursor-agent', 'gemini-cli', 'codex-cli', 'grok-cli'];
+
+/**
+ * Summarizes a transcript on the given engine. The run is recorded in the spend
+ * ledger for the project in `skillCredentialMerge`; without one (a session
+ * whose agent has no project) it is not recorded.
+ */
 export function summarizeTranscript(
   transcript: string,
   { engine, model, cwd }: { engine: string; model?: string; cwd?: string },
@@ -477,15 +490,13 @@ export function summarizeTranscript(
     // branch rather than force a common shape. The placeholder positional
     // arg from buildSummarizeSpawnArgs is replaced with the real prompt
     // (or the system+user concatenation for engines without --system-prompt).
-    const built = buildSummarizeSpawnArgs({ engine, model }, config);
+    const built = buildSummarizeSpawnArgs(
+      { engine, model, usage: skillCredentialMerge !== undefined },
+      config,
+    );
     const bin = built.bin;
     let args: string[];
-    if (
-      engine === 'cursor-agent' ||
-      engine === 'gemini-cli' ||
-      engine === 'codex-cli' ||
-      engine === 'grok-cli'
-    ) {
+    if (SUMMARY_ENGINES.includes(engine)) {
       // These engines take no inline system prompt; replace the placeholder
       // with the concatenated system + user body.
       const combined = `${systemPrompt}\n\n${userPrompt}`;
@@ -496,8 +507,17 @@ export function summarizeTranscript(
       args = built.args.map((a) => (a === '' ? userPrompt : a));
     }
 
-    let output = '';
-    let errorOutput = '';
+    const cli = SUMMARY_ENGINES.includes(engine) ? (engine as SupportedEngine) : 'claude-code';
+    const modelAt = built.args.indexOf('--model');
+    const output = createRunOutput({
+      engine: cli,
+      model: modelAt === -1 ? null : built.args[modelAt + 1]!,
+      spend: skillCredentialMerge && {
+        projectId: skillCredentialMerge.project.id,
+        agentId: skillCredentialMerge.agentId,
+      },
+    });
+    let timedOut = false;
     const timeout = config.defaultTimeoutMs;
 
     const summaryOwnerId = skillCredentialMerge?.ownerId ?? null;
@@ -535,24 +555,27 @@ export function summarizeTranscript(
     trackChild(proc);
 
     const timer = setTimeout(() => {
+      timedOut = true;
       killProcessGroup(proc, 'SIGTERM');
       reject(new Error(`Summary timed out after ${Math.round(timeout / 60000)} minutes`));
     }, timeout);
 
-    proc.stdout!.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
-    });
-    proc.stderr!.on('data', (chunk: Buffer) => {
-      errorOutput += chunk.toString();
-    });
+    proc.stdout!.on('data', output.onStdout);
+    proc.stderr!.on('data', output.onStderr);
 
     proc.on('close', (code: number | null) => {
       clearTimeout(timer);
-      if (code === 0 || output.trim()) {
-        resolve(output.trim());
+      output.end();
+      const summary = output.stdout().trim();
+      if (code === 0 || summary) {
+        resolve(summary);
       } else {
-        reject(new Error(errorOutput || `Process exited with code ${code}`));
+        reject(new Error(output.stderr() || `Process exited with code ${code}`));
       }
+      // After the caller has its answer, so recording cannot delay or fail it.
+      // Codex prints records also when it failed before the model answered.
+      const reply = cli === 'codex-cli' ? extractCodexExecOutput(summary).text : summary;
+      output.record(timedOut || code === 0 || reply !== '');
     });
 
     proc.on('error', (err: Error) => {

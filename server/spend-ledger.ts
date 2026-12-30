@@ -6,10 +6,11 @@
  * past spend. The ledger is written as the result arrives, carries its own
  * project, epic, session and agent, and has no foreign keys.
  *
- * Runs outside a session (one-shot prompts, Design Studio turns) are recorded
- * by `project-run-spend.ts` when they are made for a project. A model call that
- * belongs to no project is not in the ledger. In place of a session those rows
- * carry an id no session has, so they never join an epic.
+ * Runs outside a session's turns (one-shot prompts, turn summaries, Slack
+ * replies, Design Studio turns) are recorded by `project-run-spend.ts` when they
+ * are made for a project. A model call that belongs to no project is not in the
+ * ledger. In place of a session those rows carry an id no session has, so they
+ * never join an epic.
  *
  * Epic rule: a run belongs to the epic its session was working for when it ran.
  * Moving a worker's card to another epic later leaves past spend where it was

@@ -1,18 +1,19 @@
 /**
  * Records in the spend ledger what a CLI run made for a project outside a
- * session cost: one-shot prompts (`one-shot-spawn.ts`) and Design Studio turns.
+ * session's turns cost: one-shot prompts (`one-shot-spawn.ts`), turn summaries
+ * (`routes/sessions.ts`), Slack replies (`slack.ts`) and Design Studio turns.
  * Session runs create their own recorder (`spend-ledger.ts`).
  *
  * Only a run whose caller names the project is recorded. Calls that belong to
  * no project (a user's own mail, channel digests, voice notes, the check of a
  * folder that is not a project yet) are left out, and no project is guessed
- * from the working directory. A run is not tied to an epic either: no caller
- * knows one.
+ * from the working directory. A run is not tied to an epic either, so per-epic
+ * totals leave out turn summaries.
  *
  * What each CLI reports:
  *   - Claude Code: cost and tokens;
  *   - Grok: tokens, and a cost when the server sent a complete one;
- *   - Codex, Cursor: tokens;
+ *   - Codex, Cursor: tokens (Codex Slack replies are the exception, see `slack.ts`);
  *   - Muse: nothing, so its runs are unpriced;
  *   - Gemini: not asked. The resolvers never pick it for a run, and its JSON
  *     modes change the stderr and exit code of a failed one.

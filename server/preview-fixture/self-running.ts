@@ -10,6 +10,8 @@
  *     production, which waits for the Owner because the project always asks;
  *   - one whose runs today cost as much as its daily model spend cap, and one
  *     whose runs did so yesterday, so its epic is offered today;
+ *   - one with nothing spent, where the message "write a long reply" and the
+ *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
  *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
  *     answered for a day, and an agent that asks to send (`always-ask.ts`).
  *
@@ -208,6 +210,15 @@ const PROJECTS: Array<{
     epics: CAPPED_YESTERDAY_EPICS,
     dailyCap: 5,
     spent: { usd: 5, daysAgo: 1 },
+  },
+  // `fake-agent-cli.sh` knows this id.
+  {
+    id: 'self-running-long-reply',
+    name: 'Self-running (long reply)',
+    color: '#6366F1',
+    icon: '📝',
+    epics: [],
+    dailyCap: 5,
   },
 ];
 

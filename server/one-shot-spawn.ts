@@ -32,11 +32,10 @@
 //     plain-text fallback path.
 //   - With `spend` set, the CLI is asked for its usage and the run gets a row
 //     in the spend ledger. The caller still gets the plain-mode text
-//     (`one-shot-output.ts`), and the row is written after it has it.
+//     (`run-output.ts`), and the row is written after it has it.
 
 import { spawn, type ChildProcess } from 'child_process';
 import { existsSync } from 'fs';
-import { StringDecoder } from 'string_decoder';
 import { trackChild, killProcessGroup } from './process-groups.js';
 import { claudePermissionModeForSpawn, disableNativeSkillToolArgs } from './claude-cli-args.js';
 import { resolveCodexModelSelection } from './codex-model-selection.js';
@@ -49,8 +48,8 @@ import { cursorSandboxArgs } from './cursor-sandbox-args.js';
 import type { SupportedEngine } from './engine-availability.js';
 import { resolveMuseSpawnModel } from './muse-cli.js';
 import { isolateCheckoutHome } from './child-env.js';
-import { createPlainOutput } from './one-shot-output.js';
-import { createRunMeter, recordRunSpend, type RunSpendTarget } from './project-run-spend.js';
+import type { RunSpendTarget } from './project-run-spend.js';
+import { createRunOutput, usageOutputArgs } from './run-output.js';
 
 export interface OneShotSpawnInput {
   engine: SupportedEngine;
@@ -137,8 +136,7 @@ export function buildOneShotSpawnArgs(
 
   if (engine === 'cursor-agent') {
     const args = ['--print', '--force', ...cursorSandboxArgs(cfg.cursorSandboxBypass)];
-    // Not `json`: its text also holds what was said before the last tool call.
-    if (spend) args.push('--output-format', 'stream-json');
+    if (spend) args.push(...usageOutputArgs(engine));
     if (trimmedModel) args.push('--model', trimmedModel);
     // cursor-agent's hidden `--system-prompt` takes a file path, not text.
     args.push(systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt);
@@ -169,7 +167,7 @@ export function buildOneShotSpawnArgs(
     // which DO feed stdout through the parser, request streaming-json.
     const body = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
     const args = ['-p', body, '--no-auto-update', '--always-approve'];
-    if (spend) args.push('--output-format', 'streaming-json');
+    if (spend) args.push(...usageOutputArgs(engine));
     const grokModel = resolveGrokSpawnModel(trimmedModel, cfg);
     if (grokModel) args.push('--model', grokModel);
     return { bin: cfg.grokBin, args };
@@ -226,7 +224,7 @@ export function buildOneShotSpawnArgs(
     '--permission-mode',
     claudePermissionModeForSpawn(claudePermissionMode ?? 'bypassPermissions'),
   );
-  if (spend) args.push('--output-format', 'json');
+  if (spend) args.push(...usageOutputArgs('claude-code'));
   if (trimmedModel) args.push('--model', trimmedModel);
   if (systemPrompt) args.push('--system-prompt', systemPrompt);
   // Variadic like --disallowed-tools; the next flag ends it. `--tools` only
@@ -352,26 +350,8 @@ export async function runOneShotPrompt(
       );
     }
 
-    let stdout = '';
-    let stderr = '';
     let timedOut = false;
-
-    const { spend } = input;
-    const plain = spend ? createPlainOutput(input.engine) : null;
-    const meter =
-      spend && (plain || input.engine === 'codex-cli') ? createRunMeter(input.engine) : null;
-    const decoder = new StringDecoder('utf8');
-    let partialLine = '';
-    /** Replaces stdout with what plain mode would have printed. */
-    const readStructured = (text: string) => {
-      meter?.feed(text);
-      if (!plain) return;
-      const lines = (partialLine + text).split('\n');
-      partialLine = lines.pop() ?? '';
-      for (const line of lines) plain.line(line);
-      stdout = plain.stdout();
-    };
-    const plainStderr = () => (plain?.stderr() ?? '') + stderr;
+    const output = createRunOutput(input);
 
     const env: NodeJS.ProcessEnv = { ...(input.env ?? process.env) };
     isolateCheckoutHome(env, input.cwd);
@@ -383,12 +363,6 @@ export async function runOneShotPrompt(
     });
     trackChild(proc);
 
-    const recordSpend = (answered: boolean) => {
-      if (!spend) return;
-      const usage = meter?.end() ?? { events: [], worked: false };
-      recordRunSpend(spend, { engine: input.engine, model: input.model }, usage, answered);
-    };
-
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessGroup(proc, 'SIGTERM');
@@ -396,8 +370,8 @@ export async function runOneShotPrompt(
       if (input.detailed) {
         reject(
           Object.assign(new Error(`Timed out after ${minutes} minutes`), {
-            stdout,
-            stderr: plainStderr(),
+            stdout: output.stdout(),
+            stderr: output.stderr(),
             engine: input.engine,
           }),
         );
@@ -406,25 +380,17 @@ export async function runOneShotPrompt(
       }
     }, input.timeoutMs);
 
-    proc.stdout!.on('data', (chunk: Buffer) => {
-      if (!plain) stdout += chunk.toString();
-      if (spend) readStructured(decoder.write(chunk));
-    });
-    proc.stderr!.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
+    proc.stdout!.on('data', output.onStdout);
+    proc.stderr!.on('data', output.onStderr);
 
     proc.on('close', (code: number | null) => {
       clearTimeout(timer);
       if (timedOut) {
-        recordSpend(true); // already rejected
+        output.record(true); // already rejected
         return;
       }
-      if (spend) {
-        const tail = decoder.end();
-        if (partialLine || tail) readStructured(`${tail}\n`);
-      }
-      const out = normalizeOneShotOutput(input.engine, stdout, plainStderr());
+      output.end();
+      const out = normalizeOneShotOutput(input.engine, output.stdout(), output.stderr());
       if (input.detailed) {
         resolve({ stdout: out.stdout, stderr: out.stderr, code, timedOut: false });
       } else if (code !== 0 && !out.stdout) {
@@ -435,7 +401,7 @@ export async function runOneShotPrompt(
         resolve(out.stdout || out.stderr || '(empty response)');
       }
       // After the caller has its answer, so recording cannot delay or fail it.
-      recordSpend(code === 0 || out.stdout !== '');
+      output.record(code === 0 || out.stdout !== '');
     });
 
     proc.on('error', (err: Error) => {

@@ -63,6 +63,34 @@ case "$prompt" in
   *"Free again after the spend cap"*) cost=',"total_cost_usd":0.01' ;;
 esac
 
+# The project "Self-running (long reply)" has a $5 cap too. There a long reply and
+# its summary have a price, and every other run is free. Not all runs start in the
+# project's folder, but the others name the message.
+long_reply=""
+case "$(pwd):$prompt" in
+  *self-running-long-reply*:* | *"write a long reply"*)
+    long_reply="other"
+    cost=',"total_cost_usd":0'
+    ;;
+esac
+if [ -n "$long_reply" ]; then
+  case "$prompt" in
+    "Summarize this conversation:"*)
+      long_reply="summary"
+      cost=',"total_cost_usd":3.5'
+      ;;
+    *"write a long reply"*)
+      # Only a chat turn streams; the title of the session is asked for in `json`.
+      case " $* " in
+        *" --output-format stream-json "*)
+          long_reply="turn"
+          cost=',"total_cost_usd":1'
+          ;;
+      esac
+      ;;
+  esac
+fi
+
 text="This is the preview stand-in agent. It streams a canned reply so chat works without an AI account. Real replies need a real CLI and account."
 if [ -n "$refused" ]; then
   case "$refused" in
@@ -96,6 +124,13 @@ else
     *"always forward badly"*) text="Forwarding it.$(forward "$nobody" "Still wrong")" ;;
   esac
 fi
+
+case "$long_reply" in
+  summary) text="The user asked for a long reply and got one." ;;
+  turn)
+    text="This is the long reply you asked for. The preview stand-in agent wrote it, so it says nothing about a real project. It goes on for a while because the Hub summarizes a chat turn only when its reply has more than three hundred characters. The summary is a second run of the agent, started after this reply is complete, and what it costs counts toward the daily model spend cap of the project."
+    ;;
+esac
 
 set -f
 reply=""

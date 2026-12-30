@@ -16,6 +16,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import path from 'path';
 import type { ActiveChatProcess } from './active-chat-process.js';
+import config from './config.js';
 import { getDb, getStmts } from './db.js';
 import { getLinkTransfer, projectHasPreparingTurn } from './project-link-transfer.js';
 import { linkLocalProject } from './remote-project-link.js';
@@ -340,6 +341,39 @@ describe('model spend', () => {
     expect(spendOf(priced.sessionId)).toEqual([{ ...booked, cost_usd: 0.42 }]);
     const silent = await runTurn([textLine('Done')]);
     expect(spendOf(silent.sessionId)).toEqual([{ ...booked, cost_usd: null }]);
+  });
+
+  it('books the summary of a long reply once, beside the turn and not to its session', async () => {
+    const rows = () =>
+      getDb()
+        .prepare(
+          `SELECT session_id, epic_id, cost_usd FROM model_spend_turns
+            WHERE project_id = ? AND engine = 'claude-code' ORDER BY rowid`,
+        )
+        .all(`${testPrefix}-project`) as Array<Record<string, unknown>>;
+    const before = rows().length;
+    const result = (text: string, cost: number) =>
+      JSON.stringify({ type: 'result', subtype: 'success', result: text, total_cost_usd: cost });
+    const summary = makeFakeCli([result('The short version.', 0.07)]);
+    const claudeBin = config.claudeBin;
+    config.claudeBin = summary.bin;
+    try {
+      const reply = 'A long reply. '.repeat(40);
+      const { sessionId, spawns } = await runTurn([textLine(reply), result(reply, 0.42)]);
+      await waitFor(() => rows().length >= before + 2);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(spawns).toBe(1);
+      expect(spawnCount(summary.argFile)).toBe(1);
+      expect(rows().slice(before)).toEqual(
+        expect.arrayContaining([
+          { session_id: sessionId, epic_id: null, cost_usd: 0.42 },
+          { session_id: expect.stringMatching(/^run:/), epic_id: null, cost_usd: 0.07 },
+        ]),
+      );
+      expect(rows()).toHaveLength(before + 2);
+    } finally {
+      config.claudeBin = claudeBin;
+    }
   });
 });
 
