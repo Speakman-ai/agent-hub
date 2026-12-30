@@ -1,6 +1,6 @@
 /**
- * Rule on a worker's disputed Finalize review. The epic manager calls this
- * from its own session; the session owner may call it too.
+ * Rule on a session's disputed Finalize review. The session owner rules with
+ * the buttons on the notice; an epic manager calls this from its own session.
  */
 import { Router, Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
@@ -113,8 +113,7 @@ export default function createFinalizeDisputeRulingRoutes(deps: RouteDeps): Rout
           db: getDb(),
           broadcast: deps.broadcast,
           findProjectForSession: (session) => deps.findAgent(session.agent_id)?.project ?? null,
-          dispatchChat: (msg) =>
-            deps.handleChat(null, msg as unknown as Parameters<RouteDeps['handleChat']>[1]),
+          dispatchChat: (msg) => deps.handleChat(null, msg),
           // A desktop-run session's run goes back to its machine.
           startFinalize: async (args) =>
             desktopRunnerTarget(args.session)
@@ -127,6 +126,7 @@ export default function createFinalizeDisputeRulingRoutes(deps: RouteDeps): Rout
           ruling: parsed.data.ruling,
           note: parsed.data.note,
           callerSessionId: header,
+          userId: header ? null : ((req as AuthenticatedRequest).authUserId ?? null),
         },
       );
       return res.status(result.status).json(result.body);

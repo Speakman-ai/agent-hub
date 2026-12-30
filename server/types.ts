@@ -3226,6 +3226,7 @@ export interface Stmts {
   recordFinalizeReviewRoundChoice: Stmt;
   completeFinalizeReviewRoundChoice: Stmt;
   listShippedReviewRoundsForSession: Stmt;
+  getFinalizeDisputeRulingForRun: Stmt;
   getLatestFinalizeReviewRoundForRun: Stmt;
   listFinalizeReviewRoundsForRun: Stmt;
   listFinalizeReviewRoundsForProject: Stmt;

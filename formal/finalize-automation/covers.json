@@ -15,6 +15,7 @@
     "server/finalize/finalize-reaper.ts",
     "server/finalize/infra-retry.ts",
     "server/finalize/review-dispute.ts",
+    "server/finalize/dispute-hold.ts",
     "server/finalize/card-lifecycle.ts",
     "server/finalize/orchestrator.ts",
     "server/finalize/qa-phase.ts",

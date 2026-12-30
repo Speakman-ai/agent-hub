@@ -63,39 +63,83 @@ export function parseFinalizeTimelineMetadata(metadataString: any) {
 }
 
 export type StuckReviewChoice = 'ship' | 'keep_fixing';
+/** Whose side a person takes on a disputed finding. */
+export type DisputeChoice = 'agent' | 'reviewer';
 
-/** The choice a `finalize_review_not_converging` notice asks a person for, or null. */
-export function parseStuckReviewDecision(metadataString: any): {
-  sessionId: string;
-  runId: string;
-  files: string[];
-  choice: StuckReviewChoice | null;
-} | null {
-  const parsed = parseFinalizeTimelineMetadata(metadataString);
-  const decision = parsed?.decision;
-  if (parsed?.kind !== 'finalize_review_not_converging' || !decision) return null;
-  if (typeof parsed.runId !== 'string' || typeof decision.sessionId !== 'string') return null;
-  const { choice } = decision;
-  return {
-    sessionId: decision.sessionId,
-    runId: parsed.runId,
-    files: Array.isArray(decision.files)
-      ? decision.files.filter((f: unknown) => typeof f === 'string')
-      : [],
-    choice: choice === 'ship' || choice === 'keep_fixing' ? choice : null,
-  };
+interface DecisionOption<C extends string> {
+  choice: C;
+  label: string;
+  /** Shown in place of the buttons once this was chosen. */
+  doneText: string;
 }
 
+interface DecisionOf<K extends string, C extends string> {
+  kind: K;
+  sessionId: string;
+  runId: string;
+  options: Array<DecisionOption<C>>;
+  /** Set once someone decided. */
+  choice: C | null;
+}
+
+/** A Finalize notice that waits for a person to choose how to go on. */
+export type ReviewDecision =
+  | DecisionOf<'stuck-review', StuckReviewChoice>
+  | DecisionOf<'review-dispute', DisputeChoice>;
+
 export const STUCK_REVIEW_TITLE = 'Review keeps failing: needs your decision';
-export const STUCK_REVIEW_CHOICES: Array<{ choice: StuckReviewChoice; label: string }> = [
-  { choice: 'ship', label: 'Ship with follow-up cards' },
-  { choice: 'keep_fixing', label: 'Keep fixing' },
+
+const STUCK_REVIEW_OPTIONS: Array<DecisionOption<StuckReviewChoice>> = [
+  {
+    choice: 'ship',
+    label: 'Ship with follow-up cards',
+    doneText: 'You chose to ship with follow-up cards. Finalize is running again.',
+  },
+  {
+    choice: 'keep_fixing',
+    label: 'Keep fixing',
+    doneText: 'You chose to keep fixing. The agent has the open findings.',
+  },
 ];
 
-export function stuckReviewChosenText(choice: StuckReviewChoice): string {
-  return choice === 'ship'
-    ? 'You chose to ship with follow-up cards. Finalize is running again.'
-    : 'You chose to keep fixing. The agent has the open findings.';
+// Neutral wording: an epic manager can decide a dispute too.
+const DISPUTE_OPTIONS: Array<DecisionOption<DisputeChoice>> = [
+  {
+    choice: 'agent',
+    label: 'Drop and continue',
+    doneText: 'Decided: dropped. Finalize is running again.',
+  },
+  {
+    choice: 'reviewer',
+    label: 'Make the change',
+    doneText: 'Decided: the agent was asked to make the change.',
+  },
+];
+
+function knownChoice<C extends string>(options: Array<DecisionOption<C>>, value: unknown) {
+  return options.find((o) => o.choice === value)?.choice ?? null;
+}
+
+/** The decision a review notice asks for, or null when it asks for none. */
+export function parseReviewDecision(metadataString: any): ReviewDecision | null {
+  const parsed = parseFinalizeTimelineMetadata(metadataString);
+  const decision = parsed?.decision;
+  if (typeof parsed?.runId !== 'string' || typeof decision?.sessionId !== 'string') return null;
+  const at = { sessionId: decision.sessionId as string, runId: parsed.runId as string };
+  if (parsed.kind === 'finalize_review_not_converging') {
+    const options = STUCK_REVIEW_OPTIONS;
+    return { ...at, kind: 'stuck-review', options, choice: knownChoice(options, decision.choice) };
+  }
+  if (parsed.kind === 'finalize_review_disputed') {
+    const options = DISPUTE_OPTIONS;
+    return {
+      ...at,
+      kind: 'review-dispute',
+      options,
+      choice: knownChoice(options, decision.choice),
+    };
+  }
+  return null;
 }
 
 export function isFinalizeStepOutputMessage(metadataString: any) {

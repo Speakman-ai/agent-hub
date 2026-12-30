@@ -194,6 +194,13 @@ Behaviors and fixes are constants in the one spec (`PinMergeHead`, `MergeMutex`,
   fix turn, but never ends the run: it parks with an outcome that holds automation back (`qaHeld`). A round in which no test account
   could sign in parks the same way and gets no fix turn. `server/finalize-automation-gates-conformance.test.ts` drives
   the real gates over every stored outcome.
+- **Fix-round commits inside a run.** A run's head `h` never changes in the model, while the real
+  rebase and fix rounds move HEAD past the run's `head_sha`. The reuse in `resolveFinalizeAttempt`
+  looks up `head_sha`, so alone it does not keep `AutoStart` away from the head a dispute stopped
+  on: a chat turn that changed nothing restarted the run. `dispute-hold.ts` closes that gap by
+  comparing HEAD with the commit the review or QA stopped on, which is what `h` means for a
+  disputed run here. Covered by `server/finalize/automation-runner-disputed.test.ts`. A ruling also
+  releases the run; the model has only the person's click for that.
 - **Liveness.** Nothing here says a parked run eventually pushes or an open PR eventually merges.
   The parked-run sweep, the restart limit and the parked notice are liveness aids and are covered
   by `server/finalize/automation-runner-parked-run.test.ts`.

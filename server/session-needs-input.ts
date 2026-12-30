@@ -166,13 +166,16 @@ export function computeSessionNeedsInput(stmts: Stmts, sessionId: string): Needs
     }
 
     const run = stmts.getLatestFinalizeRunForSession.get(sessionId) as
-      | { status?: string; failure_reason?: string | null }
+      | { id?: string; status?: string; failure_reason?: string | null }
       | undefined;
     // A running epic's manager rules on its workers' disputes first and asks
-    // the person in its own chat when it cannot. It has no ruling for QA.
+    // the person in its own chat when it cannot. It has no ruling for QA. Once
+    // ruled, the run waits for the agent, not for a person.
     if (
       run?.status === 'disputed' &&
-      (run.failure_reason === 'qa_disputed' || !runningEpicManagerForWorker(stmts, sessionId))
+      (run.failure_reason === 'qa_disputed' ||
+        (!runningEpicManagerForWorker(stmts, sessionId) &&
+          !stmts.getFinalizeDisputeRulingForRun?.get(run.id)))
     ) {
       return 'review_disputed';
     }

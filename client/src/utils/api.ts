@@ -3135,6 +3135,12 @@ export const api = {
     fetchJSON(
       `/sessions/${encodeURIComponent(sessionId)}/finalize/landing-waits/${encodeURIComponent(messageId)}`,
     ),
+  /** Decide a Finalize run that stopped on a disputed finding: `agent` drops it, `reviewer` has it fixed. */
+  ruleOnDispute: (sessionId: string, runId: string, ruling: 'agent' | 'reviewer') =>
+    fetchJSON(`/sessions/${sessionId}/finalize/dispute-ruling`, {
+      method: 'POST',
+      body: JSON.stringify({ runId, ruling }),
+    }),
   /** Answer a Finalize run that stopped because review kept blocking on the same file. */
   chooseStuckReview: (sessionId: string, runId: string, choice: 'ship' | 'keep_fixing') =>
     fetchJSON(`/sessions/${sessionId}/finalize/convergence-choice`, {

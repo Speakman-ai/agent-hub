@@ -296,8 +296,8 @@ export function buildDisputedNotice(upheld: readonly UpheldDispute[]): string {
   return (
     `Finalize stopped: ${byPerson ? 'the reviewer upheld a finding that was disputed' : 'the agent and the reviewer disagree'} on ${upheld.length === 1 ? 'a finding' : `${upheld.length} findings`}, so a human needs to decide.\n\n` +
     `${items.join('\n')}\n\n` +
-    (byPerson
-      ? 'If the dispute is right, push anyway. If the reviewer is right, tell the agent to make the change and run Finalize again.'
-      : 'If the agent is right, push anyway. If the reviewer is right, tell the agent to make the change and run Finalize again.')
+    'Drop and continue: Finalize runs again and the reviewer does not raise this again. Choose it too when the reviewer has withdrawn the finding in the chat.\n' +
+    'Make the change: the agent gets the disputed findings to fix.\n\n' +
+    'Nothing continues on its own until you choose, start Finalize yourself, or a new commit is made.'
   );
 }

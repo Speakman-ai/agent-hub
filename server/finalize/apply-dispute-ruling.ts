@@ -7,6 +7,7 @@ import { randomUUID } from 'crypto';
 import type { Database } from 'better-sqlite3';
 import type {
   BroadcastFn,
+  ChatMessage,
   FinalizeRunRow,
   KanbanCardRow,
   MessageRow,
@@ -14,6 +15,7 @@ import type {
   SessionRow,
   Stmts,
 } from '../types.js';
+import { kickoffSeededTurn } from '../seeded-session-kickoff.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 import {
   buildAgentRulingNotice,
@@ -22,7 +24,9 @@ import {
   markDisputeRulingCompleted,
   recordDisputeRuling,
   type DisputeRulingSide,
+  type RulingBy,
 } from './dispute-ruling.js';
+import { markNoticeDecided } from './notice-decision.js';
 import type { StartFinalizeRunBackgroundResult } from './trigger-run.js';
 
 export interface ApplyDisputeRulingDeps {
@@ -30,8 +34,8 @@ export interface ApplyDisputeRulingDeps {
   db: Database;
   broadcast: BroadcastFn;
   findProjectForSession: (session: SessionRow) => Project | null;
-  /** Send a turn to the worker. */
-  dispatchChat: (msg: Record<string, unknown>) => Promise<void> | void;
+  /** Settles when the turn ends; acceptance comes through `_onUserMessagePersisted`. */
+  dispatchChat: (msg: ChatMessage) => Promise<void>;
   /** Start a fresh Finalize attempt for the worker. */
   startFinalize: (args: {
     project: Project;
@@ -48,6 +52,8 @@ export interface ApplyDisputeRulingArgs {
   note: string;
   /** The session making the call (`X-Agent-Hub-Session-Id`), or null for a person. */
   callerSessionId: string | null;
+  /** The person ruling; null for an epic manager or an identity-less key. */
+  userId?: string | null;
 }
 
 export type ApplyDisputeRulingResult =
@@ -164,7 +170,16 @@ export async function applyDisputeRuling(
   }
   continuing.add(args.runId);
   try {
-    return await runContinuation(deps, args, session, findings, card, project);
+    const result = await runContinuation(deps, args, session, findings, card, project);
+    if (result.status === 200) {
+      markNoticeDecided(deps, {
+        sessionId: args.sessionId,
+        runId: args.runId,
+        kind: 'finalize_review_disputed',
+        choice: args.ruling,
+      });
+    }
+    return result;
   } finally {
     continuing.delete(args.runId);
   }
@@ -180,21 +195,43 @@ async function runContinuation(
   card: KanbanCardRow | undefined,
   project: Project | null,
 ): Promise<ApplyDisputeRulingResult> {
+  const by: RulingBy = args.callerSessionId ? 'manager' : 'person';
   if (args.ruling === 'reviewer') {
     try {
-      await deps.dispatchChat({
-        type: 'chat',
+      // Waits until the session took the message, not until the turn ends.
+      await kickoffSeededTurn({
+        handleChat: (_ws, msg) =>
+          deps.dispatchChat({
+            ...msg,
+            ...(by === 'manager'
+              ? {
+                  _epicManagerRuling: true,
+                  _desktopTurnSource: {
+                    kind: 'epic-manager',
+                    actingForUserId: card?.epic_id
+                      ? epicAutomationStartedBy(deps.stmts, {
+                          epicId: card.epic_id,
+                          phaseId: card.phase_id,
+                        })
+                      : null,
+                    ref: card?.epic_id ?? null,
+                  },
+                }
+              : {
+                  _desktopTurnSource: {
+                    kind: 'finalize-automation',
+                    actingForUserId: args.userId ?? session.owner_user_id ?? null,
+                    ref: args.runId,
+                  },
+                }),
+          }),
         agentId: session.agent_id,
         sessionId: session.id,
-        content: buildReviewerRulingMessage(findings, args.note),
-        _epicManagerRuling: true,
-        _desktopTurnSource: {
-          kind: 'epic-manager',
-          actingForUserId: card?.epic_id
-            ? epicAutomationStartedBy(deps.stmts, { epicId: card.epic_id, phaseId: card.phase_id })
-            : null,
-          ref: card?.epic_id ?? null,
-        },
+        content: buildReviewerRulingMessage(findings, args.note, by),
+        onBackgroundError: (err) =>
+          console.warn(
+            `[finalize] ruling turn failed session=${session.id}: ${(err as Error).message}`,
+          ),
       });
     } catch (err) {
       return fail(
@@ -216,7 +253,7 @@ async function runContinuation(
       project: project as Project,
       card: card as KanbanCardRow,
       session,
-      triggeredByUserId: session.owner_user_id ?? 'automation',
+      triggeredByUserId: args.userId ?? session.owner_user_id ?? 'automation',
     });
   } catch (err) {
     started = { ok: false, error: 'finalize_start_failed', message: (err as Error).message };
@@ -230,7 +267,7 @@ async function runContinuation(
   }
   markDisputeRulingCompleted(deps.db, args.runId);
   try {
-    postNotice(deps, session.id, buildAgentRulingNotice(findings, args.note), {
+    postNotice(deps, session.id, buildAgentRulingNotice(findings, args.note, by), {
       runId: args.runId,
       ruling: 'agent',
     });

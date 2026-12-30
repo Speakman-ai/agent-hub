@@ -2,6 +2,7 @@
  * Fire-and-forget Finalize automation — auto-start on session end and
  * auto-push when a run reaches ready_to_push.
  */
+import { disputedRunHoldingAutomation } from './dispute-hold.js';
 import { pendingStuckReview } from './stuck-review.js';
 import { isLocalLinkedSession } from '../desktop-runner/local-linked-session.js';
 import { isLocalBundledServer } from '../local-mode.js';
@@ -559,6 +560,43 @@ function stuckReviewBlocksAutomation(sessionId: string): boolean {
   return true;
 }
 
+/** The commit the session's branch is on, in its Hub worktree or on its owner's machine. */
+async function readSessionHead(session: SessionRow): Promise<string | null> {
+  if (!routeDeps) return null;
+  if (isDesktopRunSession(session)) {
+    const project = routeDeps.findAgent(session.agent_id)?.project;
+    if (!project) return null;
+    const { readDesktopSessionHead } = await import('../desktop-runner/finalize-handoff.js');
+    return readDesktopSessionHead(routeDeps, { project, session });
+  }
+  if (!session.worktree_path) return null;
+  const io = await sessionWorktreeIoFor(session.id, session.worktree_path);
+  const head = await io.git(['rev-parse', 'HEAD'], { timeoutMs: 30_000 });
+  return head.exitCode === 0 ? head.stdout.trim() || null : null;
+}
+
+/** True (and logs why) while the session's last run waits for a decision on a dispute. */
+async function disputeBlocksAutomation(sessionId: string): Promise<boolean> {
+  if (!routeDeps) return true;
+  const { stmts } = routeDeps;
+  const waiting = await disputedRunHoldingAutomation(stmts, sessionId, {
+    hasRuling: async (runId) => {
+      // Lazy: opening the database is a side effect of importing it.
+      const [rulings, db] = await Promise.all([import('./dispute-ruling.js'), import('../db.js')]);
+      return rulings.getDisputeRulingForRun(db.getDb(), runId) !== null;
+    },
+    readHead: async () => {
+      const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+      return session ? readSessionHead(session) : null;
+    },
+  });
+  if (!waiting) return false;
+  console.log(
+    `[finalize-automation] Skipping auto-start session=${sessionId}: run ${waiting.id} is disputed, with no ruling and no new commit.`,
+  );
+  return true;
+}
+
 function sessionPostFinalizePushBlocksAutomation(
   sessionId: string,
   action: 'auto-start' | 'auto-push',
@@ -632,6 +670,7 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   // back. This is the turn-end retry of a push the first attempt deferred.
   if (retryParkedPushAtTurnEnd(sessionId)) return;
   if (stuckReviewBlocksAutomation(sessionId)) return;
+  if (await disputeBlocksAutomation(sessionId)) return;
   if (sessionPendingChatBlocksAutomation(sessionId)) return;
   const row = routeDeps.stmts.getSession.get(sessionId) as SessionRow | undefined;
   // A desktop-run session's code is on its owner's machine: Finalize starts
@@ -725,28 +764,12 @@ async function maybeAutoStartDesktopFinalize(session: SessionRow): Promise<void>
   if (!shouldAutoStartFinalize(resolveSessionFinalizeAutomation(session))) return;
   if (desktopHandoffInFlight(session.id)) return;
   // Lazy: the hand-off pulls in the database and the worktree code.
-  const [{ startDesktopFinalizeForAutomation }, disputes, db] = await Promise.all([
-    import('../desktop-runner/finalize-handoff.js'),
-    import('./dispute-ruling.js'),
-    import('../db.js'),
-  ]);
+  const { startDesktopFinalizeForAutomation } =
+    await import('../desktop-runner/finalize-handoff.js');
   const latest = deps.stmts.getLatestFinalizeRunForSession.get(session.id) as
     | FinalizeRunRow
     | undefined;
   if (latest?.status === 'pushed') return;
-  // A disputed review waits for the epic manager's ruling, which restarts it. A
-  // disputed QA result takes no ruling, so the commit that answers it restarts
-  // Finalize as after any failed run.
-  if (
-    latest?.status === 'disputed' &&
-    latest.failure_reason !== 'qa_disputed' &&
-    !disputes.getDisputeRulingForRun(db.getDb(), latest.id)
-  ) {
-    console.log(
-      `[finalize-automation] Skipping auto-start session=${session.id}: run ${latest.id} is disputed and has no ruling yet.`,
-    );
-    return;
-  }
   const lookup = deps.findAgent(session.agent_id);
   if (!lookup) return;
   const { card } = ensureKanbanCardForSession(

@@ -24,6 +24,7 @@ import type { BroadcastFn, SessionRow } from '../types.js';
 import { seedFixtureCleanMerge } from './clean-merge.js';
 import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.js';
 import { seedFixtureRebaseConflict } from './rebase-conflict.js';
+import { seedFixtureDisputedRuns } from './disputed-review.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
 import { fixtureAgentId, type HubRequest } from './seed.js';
 
@@ -241,4 +242,5 @@ export async function seedFixtureLandingRuns(opts: {
   await seedFixtureRebaseConflict({ request, projectId });
   await seedFixtureRefusedReview(projectId);
   await seedFixtureCleanMerge({ request, projectId });
+  await seedFixtureDisputedRuns({ request, projectId });
 }

@@ -27,6 +27,7 @@ import {
   releaseDesktopHandoff,
 } from './session-runner.js';
 import {
+  readDesktopSessionHead,
   restartDesktopFinalizeForRuling,
   runDesktopFinalizeHandoff,
   desktopAutomationRefusal,
@@ -739,7 +740,34 @@ describe('Finalize hands off at once, whatever the app reports', () => {
       triggerSource: 'agent_block',
       triggeredByUserId: USER,
       mode: 'full',
+      // The disputed run may have ended on this same commit.
+      supersedeParked: true,
     });
+  });
+
+  it('reads the commit the machine is on, and null when it cannot say', async () => {
+    const id = createDesktopSession();
+    const requestFinalizeGit = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        state: { branch: 'b', headSha: 'f'.repeat(40), dirtyFiles: [] },
+      })
+      .mockResolvedValueOnce({ ok: false, code: 'offline', message: 'gone' });
+    registry.requestFinalizeGit = requestFinalizeGit as never;
+    const read = () =>
+      readDesktopSessionHead(
+        { stmts },
+        { project: fx.project, session: session(id) },
+        { registry, ownerOf: () => USER },
+      );
+    expect(await read()).toBe('f'.repeat(40));
+    expect(requestFinalizeGit.mock.calls[0].slice(0, 3)).toMatchObject([
+      USER,
+      MACHINE,
+      { sessionId: id, op: 'status' },
+    ]);
+    expect(await read()).toBeNull();
   });
 
   it('refuses a ruling restart while the machine is offline', () => {

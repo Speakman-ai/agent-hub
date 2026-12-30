@@ -4666,6 +4666,7 @@ function stopForDisputedReview(
           payload: {
             runId,
             reason: REVIEW_DISPUTED_REASON,
+            decision: { sessionId },
             disputes: upheld.map((u) => ({
               file_path: u.dispute.file_path,
               line_start: u.dispute.line_start,

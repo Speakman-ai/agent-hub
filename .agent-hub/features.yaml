@@ -132,6 +132,7 @@ features:
       - Under each reviewer finding in "Reviewer notes", replies and disputes left from the Code mode editor show with author, time, kind and outcome (waiting for the next review pass, withdrawn, upheld); earlier findings with replies are listed after the current ones
       - When the review passed over a late finding that is still open, the "Finalize summary" block shows "Open review findings" with a link to the follow-up card, which sits in To Do blocked by the session's card
       - When the review of a card in an epic left missing work to another open card, the "Finalize summary" block shows "Left to other cards" with each part and a link to the card that owns it; the sample is in the session "Keep card order after a drag"
+      - When the reviewer upholds a finding the agent disputed, the run stops with a "Review disputed" notice that shows both sides and has the buttons "Drop and continue" and "Make the change". A question asked in the session does not start Finalize again; a button, the Finalize button or a new commit does. A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has this state in the session "List the board shortcuts in the docs"
       - When review keeps blocking on the same file after a round that listed everything left there, the run stops with a "Review keeps failing" notice that lists the open findings and has the buttons "Ship with follow-up cards" and "Keep fixing"; nothing restarts Finalize until one is pressed or Finalize is started by hand
       - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
       - When a local session's review cannot start the reviewer's engine on its machine, the Finalize strip shows "Review with another engine" with the engines that can start there; picking one restarts Finalize's review with it
@@ -155,7 +156,7 @@ features:
     paths:
       - client/src/components/finalize/**
       - mobile/src/components/FinalizeReviewEngine.tsx
-      - mobile/src/components/StuckReviewActions.tsx
+      - mobile/src/components/ReviewDecisionActions.tsx
       - mobile/src/components/FinalizeChecksCard.tsx
       - mobile/src/components/FinalizeQa*.tsx
       - mobile/src/components/FinalizeTimelineBlocks.tsx

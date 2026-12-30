@@ -5,7 +5,7 @@ import { getOrCreateBoard } from '../routes/board.js';
 import { applyDisputeRuling, type ApplyDisputeRulingDeps } from './apply-dispute-ruling.js';
 import { listSettledDisputes, renderSettledDisputesForReviewer } from './dispute-ruling.js';
 import { computeSessionNeedsInput } from '../session-needs-input.js';
-import type { Project } from '../types.js';
+import type { ChatMessage, MessageRow, Project } from '../types.js';
 
 interface World {
   managerId: string;
@@ -78,6 +78,7 @@ function world(opts: { autonomous?: boolean } = {}): World {
     JSON.stringify({
       kind: 'finalize_review_disputed',
       runId,
+      decision: { sessionId: workerId },
       disputes: [
         {
           file_path: 'server/pay.ts',
@@ -96,7 +97,11 @@ function world(opts: { autonomous?: boolean } = {}): World {
 }
 
 function deps(overrides: Partial<ApplyDisputeRulingDeps> = {}) {
-  const dispatchChat = vi.fn();
+  // The real one settles when the turn ends, long after it accepted the message.
+  const dispatchChat = vi.fn((msg: ChatMessage): Promise<void> => {
+    msg._onUserMessagePersisted?.(true);
+    return new Promise(() => {});
+  });
   const startFinalize = vi
     .fn()
     .mockResolvedValue({ ok: true, runId: 'run-next', status: 'queued' });
@@ -262,6 +267,57 @@ describe('applyDisputeRuling', () => {
     });
     expect(res).toMatchObject({ status: 409, body: { error: 'qa_dispute' } });
     expect(startFinalize).not.toHaveBeenCalled();
+  });
+});
+
+describe('a person rules', () => {
+  const decided = (sessionId: string) =>
+    (getStmts().getMessages.all(sessionId) as MessageRow[])
+      .map((m) => JSON.parse(m.metadata ?? '{}') as { kind?: string; decision?: object })
+      .find((m) => m.kind === 'finalize_review_disputed')?.decision;
+
+  it('having the finding fixed gives the agent a turn in their name and clears needs-input', async () => {
+    const w = world({ autonomous: false });
+    const { d, dispatchChat, startFinalize } = deps();
+    const args = { sessionId: w.workerId, runId: w.runId, note: '', callerSessionId: null };
+    const res = await applyDisputeRuling(d, { ...args, ruling: 'reviewer', userId: 'owner-1' });
+    expect(res).toMatchObject({ status: 200, body: { action: 'worker_turn' } });
+    const msg = dispatchChat.mock.calls[0][0];
+    expect(msg).not.toHaveProperty('_epicManagerRuling');
+    expect(msg.content).toContain('server/pay.ts:12-14');
+    expect(msg.content).not.toContain('pic manager');
+    expect(msg).toMatchObject({
+      _desktopTurnSource: { kind: 'finalize-automation', actingForUserId: 'owner-1' },
+    });
+    expect(startFinalize).not.toHaveBeenCalled();
+    expect(decided(w.workerId)).toMatchObject({ choice: 'reviewer' });
+    expect(computeSessionNeedsInput(getStmts(), w.workerId)).toBeNull();
+  });
+
+  it('dropping the finding runs Finalize again and settles it for the reviewer', async () => {
+    const w = world({ autonomous: false });
+    const { d, startFinalize } = deps();
+    const args = { sessionId: w.workerId, runId: w.runId, note: '', callerSessionId: null };
+    expect((await applyDisputeRuling(d, { ...args, ruling: 'agent' })).status).toBe(200);
+    expect(startFinalize).toHaveBeenCalledTimes(1);
+    expect(listSettledDisputes(getDb(), w.workerId)).toHaveLength(1);
+    expect(decided(w.workerId)).toMatchObject({ choice: 'agent' });
+    const notes = (getStmts().getMessages.all(w.workerId) as MessageRow[]).map((m) => m.content);
+    expect(notes.some((n) => n?.startsWith('A person dropped the disputed finding'))).toBe(true);
+  });
+
+  it('keeps the buttons when the session refuses the turn', async () => {
+    const w = world({ autonomous: false });
+    const { d } = deps({ dispatchChat: async (m) => m._onUserMessagePersisted?.(false) });
+    const res = await applyDisputeRuling(d, {
+      sessionId: w.workerId,
+      runId: w.runId,
+      ruling: 'reviewer',
+      note: '',
+      callerSessionId: null,
+    });
+    expect(res).toMatchObject({ status: 500, body: { error: 'dispatch_failed' } });
+    expect(decided(w.workerId)).not.toHaveProperty('choice');
   });
 });
 

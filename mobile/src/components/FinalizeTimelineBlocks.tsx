@@ -17,7 +17,7 @@ import { View, Text, TouchableOpacity, StyleSheet, Linking, Platform } from 'rea
 import AppIcon from './AppIcon';
 import FinalizeChecksCard from './FinalizeChecksCard';
 import { isQaSetupSkip } from '@shared/utils/qaNextStep';
-import StuckReviewActions from './StuckReviewActions';
+import ReviewDecisionActions from './ReviewDecisionActions';
 import FinalizeQaSetupLink from './FinalizeQaSetupLink';
 import FinalizeQaRound from './FinalizeQaRound';
 import { useQaRunVideos } from './QaRunVideo';
@@ -49,7 +49,7 @@ import {
   parseFinalizeRunStartedMetadata,
   parseFinalizeRunSummaryMetadata,
   parseFinalizeTerminalMetadata,
-  parseStuckReviewDecision,
+  parseReviewDecision,
   STUCK_REVIEW_TITLE,
   finalizeRanOnLabel,
 } from '@shared/utils/finalizeTimeline';
@@ -571,7 +571,7 @@ function FinalizeQaNoteBlock({ message }: any) {
 
 export function FinalizeReviewNoticeBlock({ message }: any) {
   const content = typeof message?.content === 'string' ? message.content : '';
-  const decision = parseStuckReviewDecision(message?.metadata);
+  const decision = parseReviewDecision(message?.metadata);
   return (
     <Card tone="amber" testID="finalize-review-notice-block" createdAt={message?.created_at}>
       <HeaderRow
@@ -592,13 +592,7 @@ export function FinalizeReviewNoticeBlock({ message }: any) {
           {content}
         </Text>
       ) : null}
-      {decision ? (
-        <StuckReviewActions
-          sessionId={decision.sessionId}
-          runId={decision.runId}
-          choice={decision.choice}
-        />
-      ) : null}
+      {decision ? <ReviewDecisionActions decision={decision} /> : null}
     </Card>
   );
 }

@@ -9537,6 +9537,9 @@ function initDb(dataDir: string): void {
       `SELECT * FROM finalize_review_rounds
         WHERE session_id = ? AND person_choice = 'ship' ORDER BY created_at ASC`,
     ),
+    getFinalizeDisputeRulingForRun: db.prepare(
+      `SELECT ruling FROM finalize_dispute_rulings WHERE run_id = ?`,
+    ),
     getLatestFinalizeReviewRoundForRun: db.prepare(
       `SELECT * FROM finalize_review_rounds WHERE run_id = ? ORDER BY round DESC LIMIT 1`,
     ),

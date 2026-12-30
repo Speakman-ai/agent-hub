@@ -28,8 +28,9 @@ vi.mock('./AppIcon', () => ({ default: nativeHost('AppIcon') }));
 vi.mock('./SessionArtifactViewerModal', () => ({ default: nativeHost('ArtifactViewer') }));
 
 const chooseStuckReview = vi.fn();
+const ruleOnDispute = vi.fn();
 const getLandingWaitRuns = vi.fn();
-vi.mock('../utils/api', () => ({ api: { chooseStuckReview, getLandingWaitRuns } }));
+vi.mock('../utils/api', () => ({ api: { chooseStuckReview, ruleOnDispute, getLandingWaitRuns } }));
 
 const { renderTimelineSystemMessage } = await import('./FinalizeTimelineBlocks');
 const { FINALIZE_TIMELINE_KINDS } = await import('@shared/utils/finalizeTimeline');
@@ -271,6 +272,25 @@ describe('renderTimelineSystemMessage', () => {
     expect(chooseStuckReview).toHaveBeenCalledWith('s1', 'r1', 'ship');
     expect(allText(r)).toContain('You chose to ship with follow-up cards.');
     expect(byTestId(r, 'stuck-review-ship')).toHaveLength(0);
+  });
+
+  it('offers the two ways on from a disputed review and sends the choice', async () => {
+    ruleOnDispute.mockResolvedValue({ ok: true });
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_review_disputed',
+          runId: 'r1',
+          decision: { sessionId: 's1' },
+        }),
+      ),
+    );
+    expect(byTestId(r, 'review-dispute-reviewer')).toHaveLength(1);
+    const [drop] = byTestId(r, 'review-dispute-agent');
+    await act(async () => drop.props.onPress());
+    expect(ruleOnDispute).toHaveBeenCalledWith('s1', 'r1', 'agent');
+    expect(allText(r)).toContain('Decided: dropped.');
+    expect(byTestId(r, 'review-dispute-reviewer')).toHaveLength(0);
   });
 
   it('frames review notices and fix dispatches', () => {

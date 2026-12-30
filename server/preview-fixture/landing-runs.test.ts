@@ -1,8 +1,17 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type supertest from 'supertest';
 import { TRANSFER_CONTENT_TYPE } from '../project-transfer.js';
 import { __resetLandingTurnsForTests } from '../finalize/landing-turn.js';
 import { getRequest } from '../test/helpers.js';
-import { getDb } from '../db.js';
+import { getDb, getStmts } from '../db.js';
+import { disputedRunHoldingAutomation } from '../finalize/dispute-hold.js';
+import { readDisputedFindings } from '../finalize/dispute-ruling.js';
+import { computeSessionNeedsInput } from '../session-needs-input.js';
+import { seedFixtureDisputedReview } from './disputed-review.js';
+import { DISPUTED_REVIEW_SESSION_NAME } from './fixture.js';
 import { seedFixtureLandingRuns } from './landing-runs.js';
 import { fixtureAgentId, seedPreviewFixture, type HubRequest } from './seed.js';
 
@@ -19,6 +28,43 @@ beforeAll(async () => {
   api = await getRequest();
 }, 60_000);
 afterAll(() => __resetLandingTurnsForTests());
+
+describe('the sample disputed review', () => {
+  it('waits for a decision, with the notice that offers it', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'disputed-fixture-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.com');
+    git('config', 'user.name', 'T');
+    git('commit', '-q', '--allow-empty', '-m', 'init');
+    const projectId = `preview-disputed-${Date.now()}`;
+    try {
+      await seedPreviewFixture({ request, cwd: '/tmp', projectId });
+      const { id } = getDb()
+        .prepare('SELECT id FROM sessions WHERE agent_id = ? AND name = ?')
+        .get(fixtureAgentId(projectId, 'dev'), DISPUTED_REVIEW_SESSION_NAME) as { id: string };
+      const inWorktree: HubRequest = async () => {
+        getStmts().updateSessionWorktreePath.run(root, 'main', id);
+        return { status: 200, body: {} };
+      };
+      expect(await seedFixtureDisputedReview({ request: inWorktree, projectId })).toBe(true);
+      expect(await seedFixtureDisputedReview({ request: inWorktree, projectId })).toBe(false);
+      expect(computeSessionNeedsInput(getStmts(), id)).toBe('review_disputed');
+      const run = getStmts().getLatestFinalizeRunForSession.get(id) as { id: string };
+      expect(readDisputedFindings(getDb(), id, run.id)).toHaveLength(1);
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
+      const holds = (readHead: string) =>
+        disputedRunHoldingAutomation(getStmts(), id, {
+          hasRuling: async () => false,
+          readHead: async () => readHead,
+        });
+      expect(await holds(head)).toMatchObject({ id: run.id });
+      expect(await holds('0'.repeat(40))).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
 
 describe('the sample landing line', () => {
   it('waits to land straight from QA, with one entry that names the sessions ahead', async () => {

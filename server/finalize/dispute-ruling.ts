@@ -1,9 +1,10 @@
 /**
- * Epic manager rulings on disputed Finalize reviews.
+ * Rulings on disputed Finalize reviews, by a person or an epic manager.
  *
  * A worker's Finalize run stops as `disputed` when the reviewer upholds a
- * finding the worker disputed (`review-dispute.ts`). Outside an epic a human
- * decides. Inside a running epic the manager is woken first and can rule:
+ * finding the worker disputed (`review-dispute.ts`). Outside an epic a person
+ * decides, with the buttons on the notice. Inside a running epic the manager is
+ * woken first and can rule. Either way:
  *
  *   - `reviewer`: the finding stands. The worker gets a turn telling it to make
  *     the change; its next commit re-enters Finalize as usual.
@@ -226,8 +227,7 @@ export function renderSettledDisputesForReviewer(settled: readonly SettledDisput
   });
   return `## Settled disputes
 
-The epic manager already ruled that the implementer is right on the findings
-below. They are closed: do not raise them again, in these words or others,
+It was already decided that the findings below are dropped. They are closed: do not raise them again, in these words or others,
 and do not cite them as blocking. Review the rest of the change as usual.
 
 ${blocks.join('\n\n')}
@@ -245,12 +245,25 @@ export function summarizeDisputesForManager(findings: readonly DisputedFinding[]
   );
 }
 
-/** The turn sent to the worker when the manager sides with the reviewer. */
+export type RulingBy = 'manager' | 'person';
+
+/** The turn sent to the session agent when the ruling sides with the reviewer. */
 export function buildReviewerRulingMessage(
   findings: readonly DisputedFinding[],
   note: string,
+  by: RulingBy = 'manager',
 ): string {
   const items = findings.map((f) => `- \`${location(f)}\`: ${flat(f.finding, 1_000)}`);
+  if (by === 'person') {
+    return [
+      'Finalize stopped because these findings were disputed and the reviewer upheld them. I want them fixed:',
+      '',
+      ...items,
+      ...(note.trim() ? ['', quote(note)] : []),
+      '',
+      'Make the changes, commit them, and end your turn. Do not dispute these findings again.',
+    ].join('\n');
+  }
   return [
     '## Epic manager ruling: the reviewer is right',
     '',
@@ -267,11 +280,15 @@ export function buildReviewerRulingMessage(
   ].join('\n');
 }
 
-/** Timeline note on the worker when the manager sides with it. */
-export function buildAgentRulingNotice(findings: readonly DisputedFinding[], note: string): string {
+/** Timeline note on the session when the ruling drops the findings. */
+export function buildAgentRulingNotice(
+  findings: readonly DisputedFinding[],
+  note: string,
+  by: RulingBy = 'manager',
+): string {
   const items = findings.map((f) => `- \`${location(f)}\``);
   return [
-    `The epic manager ruled for the agent on ${findings.length === 1 ? 'the disputed finding' : `${findings.length} disputed findings`}, so Finalize is running again and the reviewer will treat ${findings.length === 1 ? 'it' : 'them'} as settled.`,
+    `${by === 'person' ? 'A person dropped' : 'The epic manager ruled for the agent on'} ${findings.length === 1 ? 'the disputed finding' : `${findings.length} disputed findings`}, so Finalize is running again and the reviewer will treat ${findings.length === 1 ? 'it' : 'them'} as settled.`,
     '',
     ...items,
     ...(note.trim() ? ['', quote(note)] : []),

@@ -56,6 +56,45 @@ export const CLEAN_MERGE_REFUSED_SESSION_NAME = 'Sort the epic list by last chan
 export const CASES_TO_APPROVE_SESSION_NAME = 'Warn before deleting a column';
 export const CASES_AUTO_APPROVED_SESSION_NAME = 'Remember the last opened project';
 
+/** The first session of disputed-review.ts, whose review waits for a decision. */
+export const DISPUTED_REVIEW_SESSION_NAME = 'List the board shortcuts in the docs';
+
+export interface DisputedSample {
+  name: string;
+  request: string;
+  /** Who upheld the disputed finding. */
+  by: 'review' | 'qa';
+}
+
+/** Sessions of disputed-review.ts. A dispute is decided once, so each way on has its own. */
+export const DISPUTED_SAMPLES: readonly DisputedSample[] = [
+  {
+    name: DISPUTED_REVIEW_SESSION_NAME,
+    request: 'List the board shortcuts we have in the docs.',
+    by: 'review',
+  },
+  {
+    name: 'Document the board shortcuts for new members',
+    request: 'New members should find the board shortcuts in the docs.',
+    by: 'review',
+  },
+  {
+    name: 'Add a shortcuts page to the docs',
+    request: 'Add a page with the board shortcuts to the docs.',
+    by: 'review',
+  },
+  {
+    name: 'Write down the keyboard shortcuts of the board',
+    request: 'Write down which keyboard shortcuts the board has.',
+    by: 'review',
+  },
+  {
+    name: 'Explain the board shortcuts in the docs',
+    request: 'Explain the board shortcuts in the docs.',
+    by: 'qa',
+  },
+];
+
 /** The session whose Finalize run the Hub's refusal of the reviewer key ended. */
 export const REFUSED_REVIEW_SESSION_NAME = 'Leave archived cards out of the export';
 
@@ -575,6 +614,22 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
         },
       ],
     },
+    // Their commits and disputed Finalize runs are written by disputed-review.ts, by session name.
+    ...DISPUTED_SAMPLES.map(
+      (sample, i): FixtureSession => ({
+        key: `disputed-${i + 1}`,
+        agent: 'dev',
+        name: sample.name,
+        messages: [
+          { role: 'user', content: sample.request, minutesAgo: 35 + i },
+          {
+            role: 'assistant',
+            content: 'Done and committed. `docs/board-shortcuts.md` lists both of them.',
+            minutesAgo: 30 + i,
+          },
+        ],
+      }),
+    ),
     // Its ended Finalize run is written by refused-review.ts, by session name.
     {
       key: 'refused-review',

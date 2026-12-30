@@ -1,34 +1,33 @@
 import React, { useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import {
-  STUCK_REVIEW_CHOICES,
-  stuckReviewChosenText,
-  type StuckReviewChoice,
-} from '@shared/utils/finalizeTimeline';
+import type { ReviewDecision } from '@shared/utils/finalizeTimeline';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 
-/** Ship with follow-up cards, or keep fixing: the two ways on from a stuck review. */
-export default function StuckReviewActions({
-  sessionId,
-  runId,
-  choice,
-}: {
-  sessionId: string;
-  runId: string;
-  choice: StuckReviewChoice | null;
-}) {
-  const [chosen, setChosen] = useState<StuckReviewChoice | null>(null);
+/** The ways on from a review that waits for a person, as buttons. */
+export default function ReviewDecisionActions({ decision }: { decision: ReviewDecision }) {
+  const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const done = choice ?? chosen;
-  if (done) return <Text style={styles.text}>{stuckReviewChosenText(done)}</Text>;
-  const choose = async (next: StuckReviewChoice) => {
+  const { kind, sessionId, runId } = decision;
+  const options =
+    decision.kind === 'stuck-review'
+      ? decision.options.map((o) => ({
+          ...o,
+          send: () => api.chooseStuckReview(sessionId, runId, o.choice),
+        }))
+      : decision.options.map((o) => ({
+          ...o,
+          send: () => api.ruleOnDispute(sessionId, runId, o.choice),
+        }));
+  const done = options.find((o) => o.choice === (decision.choice ?? chosen));
+  if (done) return <Text style={styles.text}>{done.doneText}</Text>;
+  const choose = async (option: (typeof options)[number]) => {
     setBusy(true);
     setError(null);
     try {
-      await api.chooseStuckReview(sessionId, runId, next);
-      setChosen(next);
+      await option.send();
+      setChosen(option.choice);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'That did not work. Try again.');
     } finally {
@@ -38,14 +37,14 @@ export default function StuckReviewActions({
   return (
     <View style={styles.wrap}>
       <View style={styles.row}>
-        {STUCK_REVIEW_CHOICES.map((c) => (
+        {options.map((c) => (
           <TouchableOpacity
             key={c.choice}
             disabled={busy}
-            onPress={() => void choose(c.choice)}
+            onPress={() => void choose(c)}
             style={[styles.button, busy && styles.busy]}
             accessibilityRole="button"
-            testID={`stuck-review-${c.choice}`}
+            testID={`${kind}-${c.choice}`}
           >
             <Text style={styles.label}>{c.label}</Text>
           </TouchableOpacity>

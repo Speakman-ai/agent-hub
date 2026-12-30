@@ -33,6 +33,27 @@ describe('FinalizeReviewNoticeBlock', () => {
     expect(screen.getByText('Keep fixing')).toBeTruthy();
   });
 
+  it('lets a person drop a disputed finding or have it fixed', async () => {
+    const rule = vi.spyOn(api, 'ruleOnDispute').mockResolvedValue({ ok: true });
+    const disputed = {
+      content: 'Finalize stopped',
+      metadata: JSON.stringify({
+        kind: 'finalize_review_disputed',
+        runId: 'r1',
+        decision: { sessionId: 's1' },
+      }),
+    };
+    const { unmount } = render(<FinalizeReviewNoticeBlock message={disputed} />);
+    expect(screen.getByText('Review disputed: needs your decision')).toBeTruthy();
+    fireEvent.click(screen.getByText('Drop and continue'));
+    await waitFor(() => expect(screen.getByText(/Decided: dropped/)).toBeTruthy());
+    expect(rule).toHaveBeenCalledWith('s1', 'r1', 'agent');
+    unmount();
+    render(<FinalizeReviewNoticeBlock message={disputed} />);
+    fireEvent.click(screen.getByText('Make the change'));
+    await waitFor(() => expect(rule).toHaveBeenLastCalledWith('s1', 'r1', 'reviewer'));
+  });
+
   it('shows no buttons on a decided notice or one without a decision', () => {
     const { unmount } = render(
       <FinalizeReviewNoticeBlock message={notice({ choice: 'keep_fixing' })} />,

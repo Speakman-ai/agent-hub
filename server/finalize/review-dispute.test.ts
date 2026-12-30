@@ -136,7 +136,8 @@ describe('rendering', () => {
     ]);
     expect(notice).toContain('Agent: agent side');
     expect(notice).toContain('Reviewer: **[6/10]** reviewer side');
-    expect(notice).toContain('push anyway');
+    expect(notice).toContain('Drop and continue');
+    expect(notice).toContain('Make the change');
   });
 });
 

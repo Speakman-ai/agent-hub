@@ -67,7 +67,7 @@ import {
 
 export interface DesktopHandoffOptions {
   registry?: Pick<DesktopRunnerRegistry, 'getRunner' | 'supports' | 'requestPush' | 'on' | 'off'> &
-    Partial<Pick<DesktopRunnerRegistry, 'requestReviewDiff'>>;
+    Partial<Pick<DesktopRunnerRegistry, 'requestReviewDiff' | 'requestFinalizeGit'>>;
   ownerOf?: (sessionId: string) => string | null;
   startFinalize?: typeof startFinalizeRunBackground;
   /** Where the pushed branch must be: the hosted repo, or GitHub. */
@@ -205,6 +205,31 @@ async function nothingToShip(
   );
 }
 
+/** The commit checked out in the session's folder on its machine; null when it cannot say. */
+export async function readDesktopSessionHead(
+  deps: Pick<RouteDeps, 'stmts'>,
+  { project, session }: { project: Project; session: SessionRow },
+  opts: Pick<DesktopHandoffOptions, 'registry' | 'ownerOf'> = {},
+): Promise<string | null> {
+  const registry = opts.registry ?? desktopRunnerRegistry;
+  const target = desktopRunnerTarget(session);
+  const owner = (opts.ownerOf ?? getSessionOwner)(session.id);
+  if (!target || !owner || !registry.requestFinalizeGit) return null;
+  const outcome = await registry.requestFinalizeGit(
+    owner,
+    target.machineId,
+    {
+      sessionId: session.id,
+      remoteProjectId: project.id,
+      op: 'status',
+      // The frame needs a base; reading the status does not use it.
+      baseBranch: resolveSessionPrBaseBranch(deps.stmts, session) ?? 'main',
+    },
+    30_000,
+  );
+  return outcome.ok ? outcome.state.headSha || null : null;
+}
+
 /**
  * Run the hand-off in the background. The caller holds the
  * `claimDesktopHandoff` claim; it is released when the hand-off settles. While
@@ -225,6 +250,8 @@ function launchHandoff(
     /** Set for automation: why it may no longer act, checked right before the push. */
     automationGate?: () => string | null;
     reviewerEngine?: string | null;
+    /** Open a new run even when one already finished on this commit. */
+    freshRun?: boolean;
   },
   opts: DesktopHandoffOptions,
 ): Promise<void> {
@@ -272,6 +299,7 @@ function launchHandoff(
         triggerSource: args.triggerSource,
         ...(args.automationGate ? { automationGate: args.automationGate } : {}),
         ...(args.reviewerEngine ? { reviewerEngine: args.reviewerEngine } : {}),
+        ...(args.freshRun ? { freshRun: true } : {}),
       },
     );
   };
@@ -443,7 +471,16 @@ export function restartDesktopFinalizeForRuling(
   }
   void launchHandoff(
     deps,
-    { ...args, owner, target, pushTarget, mode: 'full', triggerSource: 'agent_block' },
+    {
+      ...args,
+      owner,
+      target,
+      pushTarget,
+      mode: 'full',
+      triggerSource: 'agent_block',
+      // The decision is about a run that ended, often on this same commit.
+      freshRun: true,
+    },
     opts,
   );
   return { ok: true, runId: '', status: 'handing_off' };
@@ -623,6 +660,8 @@ export async function runDesktopFinalizeHandoff(
     automationGate?: () => string | null;
     /** Review with another engine: the Hub run reviews with this engine. */
     reviewerEngine?: string | null;
+    /** Open a new run even when one already finished on this commit. */
+    freshRun?: boolean;
     /**
      * The owner moved the session to the Hub: no Finalize starts, and a
      * branch with no commits past its base is fine.
@@ -786,6 +825,7 @@ export async function runDesktopFinalizeHandoff(
       allowPushedHead: true,
       ...(opts.mode ? { mode: opts.mode } : {}),
       ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
+      ...(opts.freshRun ? { supersedeParked: true } : {}),
     });
     if (!started.ok && !(started.error === 'ready_to_push' && started.runId)) {
       postNote(

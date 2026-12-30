@@ -19,13 +19,13 @@ import type {
   ChatMessage,
   FinalizeReviewFindingRow,
   KanbanCardRow,
-  MessageRow,
   Project,
   SessionRow,
   Stmts,
 } from '../types.js';
 import type { FileLateFindingFollowUpsArgs } from './late-finding-follow-up.js';
 import { kickoffSeededTurn, SeededTurnNotAcceptedError } from '../seeded-session-kickoff.js';
+import { markNoticeDecided } from './notice-decision.js';
 import { blockingFindings, formatSpot, type StuckReview } from './review-convergence.js';
 import type { FinalizeFollowUpCard } from './run-summary-data.js';
 import { stoppedStuckReview, type StoppedReview } from './stuck-review.js';
@@ -174,7 +174,7 @@ export async function applyConvergenceChoice(
         : await keepFixing(deps, args, stopped, session, findings);
     if (result.status === 200) {
       stmts.completeFinalizeReviewRoundChoice.run(deps.now?.() ?? Date.now(), round.id);
-      markNoticeChosen(deps, args);
+      markNoticeDecided(deps, { ...args, kind: 'finalize_review_not_converging' });
     }
     return result;
   } finally {
@@ -291,32 +291,4 @@ async function keepFixing(
     status: 200,
     body: { ok: true, choice: 'keep_fixing', finalize_run_id: null, follow_up_cards: [] },
   };
-}
-
-/** Put the choice on the notice, so its buttons go away in every client. Best-effort. */
-function markNoticeChosen(
-  { stmts, broadcast }: ApplyConvergenceChoiceDeps,
-  { sessionId, runId, choice }: ApplyConvergenceChoiceArgs,
-): void {
-  try {
-    for (const row of stmts.getMessages.all(sessionId) as MessageRow[]) {
-      if (row.role !== 'system' || !row.metadata?.includes(runId)) continue;
-      const meta = JSON.parse(row.metadata) as {
-        kind?: string;
-        runId?: string;
-        decision?: StuckReviewDecision;
-      };
-      if (meta.kind !== 'finalize_review_not_converging' || meta.runId !== runId) continue;
-      if (!meta.decision) continue;
-      stmts.updateMessageContentAndMetadata.run(
-        row.content,
-        JSON.stringify({ ...meta, decision: { ...meta.decision, choice } }),
-        row.id,
-      );
-      const message = stmts.getMessageById.get(row.id) as MessageRow | undefined;
-      if (message) broadcast({ type: 'message', sessionId, message });
-    }
-  } catch (err) {
-    console.warn(`[finalize] could not mark run ${runId} as decided: ${errText(err)}`);
-  }
 }
