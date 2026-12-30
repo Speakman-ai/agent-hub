@@ -2784,3 +2784,21 @@ features:
       - server/slack-inbox-*.ts
       - server/slack-user-client.ts
       - server/default-skills/slack/**
+
+  - id: api-docs
+    name: API docs page
+    aliases: [swagger, swagger ui, openapi, api reference, openapi.yaml]
+    description: Browsable reference of every documented REST route, rendered from docs/api/openapi.yaml. No sign-in and no link in the app; operations marked x-internal are left out. The wiki's "API Docs" category is something else.
+    route: /api/docs/
+    steps:
+      - Open /api/docs/ on the Hub's address
+      - Expand a tag, then a route, to see its parameters and responses
+      - Open /api/docs/openapi.yaml for the raw spec
+    proof:
+      - The page is titled "Agent Hub REST API" and lists routes grouped by tag
+      - /api/docs/openapi.yaml answers 200 with the spec
+      - It never shows "API docs not bundled"
+    paths:
+      - server/routes/api-docs.ts
+      - server/openapi-filter.ts
+      - docs/api/openapi.yaml

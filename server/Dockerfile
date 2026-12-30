@@ -95,6 +95,8 @@ COPY --chown=node:node --from=build /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/server ./server
 COPY --chown=node:node --from=build /app/shared ./shared
 COPY --chown=node:node --from=build /app/package.json ./
+# Served by /api/docs.
+COPY --chown=node:node docs/api/openapi.yaml ./docs/api/openapi.yaml
 COPY --chown=node:node --from=client-build /app/client/dist ./client/dist
 COPY --chown=node:node .gitignore ./
 
@@ -348,6 +350,8 @@ COPY --chown=node:node --from=build /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/server ./server
 COPY --chown=node:node --from=build /app/shared ./shared
 COPY --chown=node:node --from=build /app/package.json ./
+# Served by /api/docs.
+COPY --chown=node:node docs/api/openapi.yaml ./docs/api/openapi.yaml
 
 # Copy client dist for serving the web UI
 COPY --chown=node:node --from=client-build /app/client/dist ./client/dist

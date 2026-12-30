@@ -111,11 +111,13 @@
       "!shared/node_modules/**",
       "!shared/**/*.test.ts",
       "client/dist/**/*",
+      "docs/api/openapi.yaml",
       "package.json"
     ],
     "asarUnpack": [
       "server/**/*",
       "shared/**/*",
+      "docs/api/openapi.yaml",
       "node_modules/better-sqlite3/**/*",
       "node_modules/bindings/**/*",
       "node_modules/file-uri-to-path/**/*",

@@ -1,7 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import supertest from 'supertest';
-import { createApiDocsRoutes } from './api-docs.js';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import os from 'os';
+import path from 'path';
+import { createApiDocsRoutes, DEFAULT_OPENAPI_YAML_PATH } from './api-docs.js';
 
 function expectRequiredRequestBody(specText: string, path: string, method: string) {
   const pathIndex = specText.indexOf(`  ${path}:`);
@@ -64,8 +67,55 @@ describe('createApiDocsRoutes', () => {
   });
 });
 
+describe('createApiDocsRoutes internal operations', () => {
+  async function serve(spec: string, status = 200): Promise<string> {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'api-docs-'));
+    try {
+      const file = path.join(dir, 'openapi.yaml');
+      writeFileSync(file, spec);
+      const app = express();
+      app.use(createApiDocsRoutes(file));
+      const res = await supertest(app).get('/api/docs/openapi.yaml');
+      expect(res.status).toBe(status);
+      return res.text;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    ['x-internal', '      x-internal: true'],
+    ['the internal tag', '      tags:\n        - Internal'],
+    ['a flow-style tag', '      tags: [Internal]'],
+    ['a tag with a trailing comment', '      tags:\n        - Internal # private'],
+    ['an escaped key', '      "x\\u002dinternal": true'],
+  ])('leaves out operations marked with %s', async (_name, marker) => {
+    const text = await serve(
+      `openapi: 3.0.3\npaths:\n  /api/open:\n    get:\n      summary: Open\n  /api/hidden:\n    get:\n      summary: Hidden\n${marker}\n`,
+    );
+    expect(text).toContain('/api/open');
+    expect(text).not.toContain('/api/hidden');
+  });
+
+  it('refuses to serve a spec it cannot parse', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const text = await serve('paths:\n  /api/hidden: [unclosed\n', 500);
+      expect(text).not.toContain('/api/hidden');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('serves the committed spec unchanged while nothing in it is marked', async () => {
+    const committed = readFileSync(DEFAULT_OPENAPI_YAML_PATH, 'utf-8');
+    if (committed.includes('x-internal')) return;
+    expect(await serve(committed)).toBe(committed);
+  });
+});
+
 describe('createApiDocsRoutes fallback (spec not bundled)', () => {
-  // Pass a nonexistent path to exercise the Electron / missing-spec branches.
+  // Pass a nonexistent path to exercise the missing-spec branches.
   const app = express();
   app.use(createApiDocsRoutes('/nonexistent/path/openapi.yaml'));
   const request = supertest(app);
