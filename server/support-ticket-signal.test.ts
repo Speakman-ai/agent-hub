@@ -45,10 +45,16 @@ vi.mock('./signals/signal-sessions.js', async (original) => {
 
 import { getDb, getStmts } from './db.js';
 import { assignKanbanCard } from './kanban-assign.js';
+import {
+  createDeployment,
+  ensureDeploymentReleaseItem,
+  updateDeploymentStatus,
+} from './deploy/deployment-store.js';
 import { createMembership } from './memberships-store.js';
 import { getActiveOrgId } from './orgs.js';
 import { assertEngineCredsOrThrow } from './per-user-cli-spawn.js';
 import { findProject } from './project-model.js';
+import { enqueueReleaseNotificationsForDeployment } from './release-notification-outbox.js';
 import createBugReportRoutes, { _resetRateLimit } from './routes/bug-reports.js';
 import { startWaitingSignalSessions } from './signals/signal-sessions.js';
 import type { SignalCardDeps } from './signals/signal-cards.js';
@@ -57,6 +63,7 @@ import {
   type InvestigationRunner,
 } from './support-ticket-investigation.js';
 import {
+  cardsEverLinkedToTicket,
   createSupportTicket,
   getSupportTicket,
   setSupportTicketWontDoReason,
@@ -633,6 +640,129 @@ describe('a person', () => {
     await close();
     expect(comments(cards()[0]!.id)).toHaveLength(1);
     expect(comments(cards()[0]!.id)[0]).toContain(text);
+  });
+});
+
+describe('the release of a card', () => {
+  const REPEAT = { ...DEFECT, duplicate_of: 'T1' };
+
+  async function shared() {
+    const s = await setup();
+    const report = (subject: string, reporterEmail: string) =>
+      createSupportTicket({
+        projectId: s.projectId,
+        type: 'bug',
+        subject,
+        body: `${subject}, every time.`,
+        reporterEmail,
+      }).id;
+    const original = report('Export broken', 'a@example.com');
+    await s.investigate(original);
+    const duplicate = report('Empty export', 'b@example.com');
+    await s.investigate(duplicate, REPEAT);
+    const first = s.cards()[0]!.id;
+    expect(getSupportTicket(duplicate)!.converted_card_id).toBe(first);
+
+    /** Who is told when one production deployment ships these cards. */
+    const release = async (...cardIds: string[]) => {
+      const { id } = createDeployment({
+        projectId: s.projectId,
+        environment: 'production',
+        ref: 'abc',
+      });
+      for (const cardId of cardIds) ensureDeploymentReleaseItem({ deploymentId: id, cardId });
+      await enqueueReleaseNotificationsForDeployment(updateDeploymentStatus(id, 'success')!);
+      return (
+        getDb()
+          .prepare(
+            `SELECT recipient_email AS email FROM release_notification_outbox
+              WHERE deployment_id = ? AND notification_type = 'ticket_release' ORDER BY email`,
+          )
+          .all(id) as Array<{ email: string }>
+      ).map((row) => row.email);
+    };
+    const newCard = async () => {
+      const board = (await request.get(`${s.base}/board`).expect(200)).body;
+      const todo = board.columns.find((c: { name: string }) => c.name === 'To Do');
+      const res = await request
+        .post(`${s.base}/board/cards`)
+        .send({ title: 'Another card', columnId: todo.id })
+        .expect(200);
+      return res.body.id as string;
+    };
+    const linkCard = (id: string, cardId: string) =>
+      request.post(`${s.base}/support-tickets/${id}/link-card`).send({ cardId });
+    return { ...s, original, duplicate, first, release, newCard, linkCard };
+  }
+
+  it.each(['original', 'duplicate'] as const)(
+    'reaches the reporter of the %s ticket after it was converted again',
+    async (which) => {
+      const s = await shared();
+      const id = s[which];
+      const email = which === 'original' ? 'a@example.com' : 'b@example.com';
+      await s.move(s.first, 'Done');
+      updateSupportTicketStatus(id, 'new');
+      const second = (await s.convert(id).expect(201)).body.card.id as string;
+
+      expect(await s.release(s.first)).toEqual(['a@example.com', 'b@example.com']);
+      expect(await s.release(second)).toEqual([email]);
+      // One deployment that ships both cards writes to each reporter once.
+      expect(await s.release(s.first, second)).toEqual(['a@example.com', 'b@example.com']);
+      // The card a session works from names the same ticket as before.
+      expect(getStmts().getKanbanCard.get(s.first)).toMatchObject({
+        support_ticket_id: s.original,
+      });
+
+      await request.delete(`${s.base}/support-tickets/${id}`).expect(200);
+      expect(await s.release(s.first)).toEqual(
+        ['a@example.com', 'b@example.com'].filter((other) => other !== email),
+      );
+    },
+  );
+
+  it.each(['original', 'duplicate'] as const)(
+    'does not reach the reporter of the %s ticket a person moved to another card',
+    async (which) => {
+      const s = await shared();
+      const id = s[which];
+      const [moved, stays] =
+        which === 'original'
+          ? ['a@example.com', 'b@example.com']
+          : ['b@example.com', 'a@example.com'];
+      updateSupportTicketStatus(id, 'new');
+      const other = await s.newCard();
+      await s.linkCard(id, other).expect(200);
+
+      expect(await s.release(s.first)).toEqual([stays]);
+      expect(await s.release(other)).toEqual([moved]);
+      // The card may embed files of the ticket, so it still counts when those are deleted.
+      expect(new Set(cardsEverLinkedToTicket(id).map((c) => c.id))).toEqual(
+        new Set([s.first, other]),
+      );
+      expect(getStmts().getKanbanCard.get(s.first)).toMatchObject({
+        support_ticket_id: which === 'original' ? null : s.original,
+      });
+      expect(s.comments(s.first).filter((c) => c.includes(`(card \`${other}\`)`))).toHaveLength(1);
+
+      // Linking it back by hand counts again, and the other card loses it.
+      if (which === 'original') {
+        updateSupportTicketStatus(id, 'new');
+        await s.linkCard(id, s.first).expect(200);
+        expect(await s.release(s.first)).toEqual([stays, moved].sort());
+        expect(await s.release(other)).toEqual([]);
+      }
+    },
+  );
+
+  it('still reaches the reporter when a person links the ticket to another card after it is done', async () => {
+    const s = await shared();
+    await s.move(s.first, 'Done');
+    updateSupportTicketStatus(s.duplicate, 'new');
+    const other = await s.newCard();
+    await s.linkCard(s.duplicate, other).expect(200);
+    expect(await s.release(s.first)).toEqual(['a@example.com', 'b@example.com']);
+    expect(await s.release(other)).toEqual(['b@example.com']);
   });
 });
 

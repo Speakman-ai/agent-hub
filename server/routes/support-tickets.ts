@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import express, { Router, Request, Response } from 'express';
 import rateLimit, { type RateLimitInfo } from 'express-rate-limit';
-import type { RouteDeps, KanbanCardRow, SessionRow } from '../types.js';
+import type { RouteDeps, KanbanCardRow, KanbanColumnRow, SessionRow } from '../types.js';
 import {
   getSupportTicket,
   listSupportTickets,
@@ -10,7 +10,9 @@ import {
   updateSupportTicketSeverity,
   setSupportTicketWontDoReason,
   recordSupportTicketInvestigation,
+  cardsEverLinkedToTicket,
   deleteSupportTicket,
+  unlinkSupportTicketFromCard,
   markSupportTicketRead,
   markSupportTicketUnread,
   markAllSupportTicketsRead,
@@ -23,6 +25,7 @@ import {
   SUPPORT_TICKET_SEVERITIES,
   SUPPORT_TICKET_APPROVAL_STATUSES,
 } from '../support-tickets-store.js';
+import { isColumnDone } from '../kanban-blockers.js';
 import { requireRole } from '../roles.js';
 import type {
   SupportTicketStatus,
@@ -43,6 +46,7 @@ import {
   linkTicketReplayToCard,
   linkTicketToCard,
   markTicketConverted,
+  ticketMovedComment,
 } from '../support-ticket-convert.js';
 import { cardOfTicket, earlierCardOfTicket, reportTicketClosed } from '../support-ticket-signal.js';
 import {
@@ -124,17 +128,14 @@ function serializeForBroadcast(ticket: SupportTicketRow): SupportTicketResponse 
  * bakes the refs into the card description and link-card into a card comment,
  * so a file referenced there must NOT be deleted when the ticket's own copy is
  * replaced, removed, or the ticket deleted. Every file has a unique uuid name and
- * is only ever referenced by its own ticket + its cards: the current one, and
- * earlier ones, which still name the ticket.
+ * is only ever referenced by its own ticket + its cards: the current one and
+ * every earlier one. Read those before deleting the ticket.
  */
 function uploadReferencedByTicketCards(
   stmts: RouteDeps['stmts'],
-  ticket: SupportTicketRow,
+  cards: KanbanCardRow[],
   ref: string,
 ): boolean {
-  const cards = getDb()
-    .prepare('SELECT id, description FROM kanban_cards WHERE id = ? OR support_ticket_id = ?')
-    .all(ticket.converted_card_id, ticket.id) as Array<Pick<KanbanCardRow, 'id' | 'description'>>;
   return cards.some((card) => {
     if (typeof card.description === 'string' && card.description.includes(ref)) return true;
     const comments = stmts.getKanbanCardComments.all(card.id) as Array<{ content?: unknown }>;
@@ -679,7 +680,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
           if (
             previousRef &&
             previousRef !== screenshotRef &&
-            !uploadReferencedByTicketCards(stmts, ticket, previousRef)
+            !uploadReferencedByTicketCards(stmts, cardsEverLinkedToTicket(ticket.id), previousRef)
           ) {
             await deleteSupportTicketScreenshot(uploadStore, previousRef);
           }
@@ -868,7 +869,7 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
    * `converted` ticket whose card is done or cancelled. Once such a ticket was
    * reopened or closed, converting it asks for new work: a new card that names the
    * earlier one, a comment on the earlier one, and the ticket points at the new card.
-   * The earlier card keeps naming the ticket, so its release still reaches the
+   * The earlier card stays linked to the ticket, so its release still reaches the
    * reporter. It is a 409 when the ticket is `converted` and its card was deleted.
    *
    * Card-creation + status flip run in a single synchronous SQLite transaction
@@ -1047,6 +1048,9 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
    * target card must live on this project's board (404 otherwise) and must not
    * already be linked to a *different* ticket (409) so an existing card's
    * provenance is never silently clobbered.
+   *
+   * A reopened ticket that was linked to other cards leaves those that are not
+   * done, each with a comment naming the new card. A done one keeps it.
    */
   router.post(
     '/api/projects/:projectId/support-tickets/:id/link-card',
@@ -1159,6 +1163,26 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
         return newId;
       };
 
+      // The person says the ticket belongs to this card. A done card keeps the
+      // ticket: its change merged, and its release is news for the reporter.
+      const moveTicketOffUnfinishedCards = (ticketId: string, to: KanbanCardRow): void => {
+        for (const earlier of cardsEverLinkedToTicket(ticketId)) {
+          if (earlier.id === to.id) continue;
+          const column = stmts.getKanbanColumn.get(earlier.column_id) as
+            | KanbanColumnRow
+            | undefined;
+          if (isColumnDone(column?.name)) continue;
+          if (!unlinkSupportTicketFromCard(ticketId, earlier.id)) continue;
+          moveTicketReplayToCard(ticketId, earlier.id, to.id);
+          stmts.createKanbanCardComment.run(
+            uuidv4(),
+            earlier.id,
+            'support-ticket',
+            ticketMovedComment(ticketId, { ...to, shortId: to.short_id }),
+          );
+        }
+      };
+
       const link = getDb().transaction(
         ():
           | { kind: 'ok'; card: KanbanCardRow }
@@ -1216,7 +1240,9 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
             }
           }
           markTicketConverted(fresh, cardId);
-          return { kind: 'ok', card: stmts.getKanbanCard.get(cardId) as KanbanCardRow };
+          const card = stmts.getKanbanCard.get(cardId) as KanbanCardRow;
+          moveTicketOffUnfinishedCards(fresh.id, card);
+          return { kind: 'ok', card };
         },
       );
 
@@ -1488,7 +1514,11 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
 
       // A converted card's description may link the file; keep the bytes then.
       await removeSupportTicketAttachment(uploadStore, attachment, {
-        keepBytes: uploadReferencedByTicketCards(stmts, ticket, attachment.ref),
+        keepBytes: uploadReferencedByTicketCards(
+          stmts,
+          cardsEverLinkedToTicket(ticket.id),
+          attachment.ref,
+        ),
       });
       const fresh = getSupportTicket(ticket.id) ?? ticket;
       broadcastTicket('support_ticket_updated', project.id, { ticket: fresh });
@@ -1507,17 +1537,18 @@ export default function createSupportTicketRoutes(deps: RouteDeps): Router {
         return res.status(404).json({ error: 'Support ticket not found' });
       }
 
-      // Read before the delete: the attachment rows cascade with the ticket.
+      // Read before the delete: the attachment and card link rows cascade with the ticket.
+      const cards = cardsEverLinkedToTicket(ticket.id);
       const attachments = listSupportTicketAttachments(ticket.id);
       deleteSupportTicket(ticket.id);
       await deleteSupportTicketAttachmentFiles(uploadStore, attachments, (ref) =>
-        uploadReferencedByTicketCards(stmts, ticket, ref),
+        uploadReferencedByTicketCards(stmts, cards, ref),
       );
       // The row is gone — its screenshot file would otherwise stay orphaned and
       // publicly fetchable. Delete it unless a converted card still embeds it.
       if (
         ticket.screenshot_ref &&
-        !uploadReferencedByTicketCards(stmts, ticket, ticket.screenshot_ref)
+        !uploadReferencedByTicketCards(stmts, cards, ticket.screenshot_ref)
       ) {
         await deleteSupportTicketScreenshot(uploadStore, ticket.screenshot_ref);
       }

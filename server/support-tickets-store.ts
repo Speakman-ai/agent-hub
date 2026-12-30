@@ -15,6 +15,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getStmts, getDb } from './db.js';
 import { findProject } from './project-model.js';
 import type {
+  KanbanCardRow,
   SupportTicketRow,
   SupportTicketReleaseState,
   SupportTicketType,
@@ -452,13 +453,61 @@ export function setSupportTicketScreenshotRef(
 
 /**
  * Promote a ticket to a kanban card: records the card id and flips status to
- * 'converted'. Returns null if the ticket doesn't exist.
+ * 'converted'. Cards it was linked to before stay on record
+ * (`support_ticket_card_links`). Returns null if the ticket doesn't exist.
  */
 export function convertSupportTicketToCard(id: string, cardId: string): SupportTicketRow | null {
   if (!cardId) throw new Error('cardId is required');
   if (!getSupportTicket(id)) return null;
-  getStmts().convertSupportTicketToCard.run(cardId, id);
+  getDb().transaction(() => {
+    getStmts().convertSupportTicketToCard.run(cardId, id);
+    getDb()
+      .prepare(
+        `INSERT INTO support_ticket_card_links (support_ticket_id, card_id, linked_at)
+         VALUES (?, ?, datetime('now'))
+         ON CONFLICT(support_ticket_id, card_id) DO UPDATE SET unlinked_at = NULL`,
+      )
+      .run(id, cardId);
+  })();
   return getSupportTicket(id);
+}
+
+/** Every card that names the ticket or was ever linked to it, also one it was moved away from. */
+export function cardsEverLinkedToTicket(ticketId: string): KanbanCardRow[] {
+  return getDb()
+    .prepare(
+      `SELECT * FROM kanban_cards
+        WHERE support_ticket_id = ?
+           OR id IN (SELECT card_id FROM support_ticket_card_links WHERE support_ticket_id = ?)
+           OR id = (SELECT converted_card_id FROM support_tickets WHERE id = ?)`,
+    )
+    .all(ticketId, ticketId, ticketId) as KanbanCardRow[];
+}
+
+function clearTicketOfCards(ticketId: string, cardId: string | null): void {
+  getDb()
+    .prepare(
+      `UPDATE kanban_cards
+          SET support_ticket_id = NULL,
+              customer_report_id = NULLIF(customer_report_id, support_ticket_id),
+              updated_at = datetime('now')
+        WHERE support_ticket_id = ? AND (? IS NULL OR id = ?)`,
+    )
+    .run(ticketId, cardId, cardId);
+}
+
+/** A person moved the ticket off the card. False when it was not linked to it. */
+export function unlinkSupportTicketFromCard(ticketId: string, cardId: string): boolean {
+  return getDb().transaction(() => {
+    const { changes } = getDb()
+      .prepare(
+        `UPDATE support_ticket_card_links SET unlinked_at = datetime('now')
+          WHERE support_ticket_id = ? AND card_id = ? AND unlinked_at IS NULL`,
+      )
+      .run(ticketId, cardId);
+    if (changes > 0) clearTicketOfCards(ticketId, cardId);
+    return changes > 0;
+  })();
 }
 
 /**
@@ -564,6 +613,7 @@ function rowsByIds(ids: string[]): SupportTicketRow[] {
     .all(...ids) as SupportTicketRow[];
 }
 
+/** The tickets linked to the cards, also those that were since converted to another card. */
 export function supportTicketIdsForCards(projectId: string, cardIds: string[]): string[] {
   if (!cardIds.length) return [];
   const placeholders = cardIds.map(() => '?').join(',');
@@ -579,6 +629,10 @@ export function supportTicketIdsForCards(projectId: string, cardIds: string[]): 
           AND (
             st.id = COALESCE(c.support_ticket_id, c.customer_report_id)
             OR st.converted_card_id = c.id
+            OR EXISTS (
+              SELECT 1 FROM support_ticket_card_links l
+               WHERE l.support_ticket_id = st.id AND l.card_id = c.id AND l.unlinked_at IS NULL
+            )
           )
         WHERE c.id IN (${placeholders})`,
     )
@@ -586,7 +640,7 @@ export function supportTicketIdsForCards(projectId: string, cardIds: string[]): 
   return rows.map((row) => row.id);
 }
 
-/** The tickets converted to or linked to a card, oldest first. */
+/** The tickets of a card, as `supportTicketIdsForCards`, oldest first. */
 export function ticketsOfCard(projectId: string, cardId: string): SupportTicketRow[] {
   return rowsByIds(supportTicketIdsForCards(projectId, [cardId]));
 }
@@ -716,8 +770,13 @@ export function countUnreadSupportTickets(projectId: string): number {
   return row?.n ?? 0;
 }
 
-/** Delete a ticket. Returns true if a row was removed. */
+/**
+ * Delete a ticket. Returns true if a row was removed. Its cards stop naming it:
+ * recording a release refuses a card whose ticket does not exist.
+ */
 export function deleteSupportTicket(id: string): boolean {
-  const result = getStmts().deleteSupportTicket.run(id);
-  return result.changes > 0;
+  return getDb().transaction(() => {
+    clearTicketOfCards(id, null);
+    return getStmts().deleteSupportTicket.run(id).changes > 0;
+  })();
 }

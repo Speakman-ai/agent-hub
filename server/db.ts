@@ -1203,6 +1203,23 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     CREATE INDEX IF NOT EXISTS idx_support_ticket_attachments_ticket
       ON support_ticket_attachments(support_ticket_id);
 
+    -- Every card a ticket was ever linked to. support_tickets.converted_card_id
+    -- is only the current one. unlinked_at is set when a person moved the ticket
+    -- away from a card that was not done: its release is not news for the
+    -- reporter, but the card may still embed the files of the ticket. A NULL
+    -- linked_at means the link is older than this table. No foreign key on the
+    -- card, like converted_card_id: readers join kanban_cards.
+    CREATE TABLE IF NOT EXISTS support_ticket_card_links (
+      support_ticket_id TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      linked_at TEXT,
+      unlinked_at TEXT,
+      PRIMARY KEY (support_ticket_id, card_id),
+      FOREIGN KEY (support_ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_support_ticket_card_links_card
+      ON support_ticket_card_links(card_id);
+
     -- Wiki pages: per-project knowledge base with full-text search
     CREATE TABLE IF NOT EXISTS wiki_pages (
       id TEXT PRIMARY KEY,
@@ -3411,11 +3428,32 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
               LIMIT 1
            ))
      WHERE (support_ticket_id IS NULL OR customer_report_id IS NULL)
+       -- A card with recorded links names no ticket on purpose.
+       AND NOT EXISTS (
+             SELECT 1 FROM support_ticket_card_links l WHERE l.card_id = kanban_cards.id
+           )
        AND EXISTS (
              SELECT 1
                FROM support_tickets st
               WHERE st.converted_card_id = kanban_cards.id
            )
+  `);
+  // On every start, because a release without the table may have run in between.
+  // The card a ticket points at now is linked, whatever was recorded before.
+  db.exec(`
+    INSERT INTO support_ticket_card_links (support_ticket_id, card_id)
+      SELECT st.id, c.id
+        FROM support_tickets st
+        JOIN kanban_cards c ON c.id = st.converted_card_id
+       WHERE true
+      ON CONFLICT(support_ticket_id, card_id) DO UPDATE SET unlinked_at = NULL
+       WHERE unlinked_at IS NOT NULL;
+    INSERT INTO support_ticket_card_links (support_ticket_id, card_id)
+      SELECT st.id, c.id
+        FROM kanban_cards c
+        JOIN support_tickets st ON st.id = COALESCE(c.support_ticket_id, c.customer_report_id)
+       WHERE true
+      ON CONFLICT(support_ticket_id, card_id) DO NOTHING;
   `);
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_kanban_cards_support_ticket ON kanban_cards(support_ticket_id)',

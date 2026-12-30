@@ -121,6 +121,10 @@ export function markTicketConverted(
 export const convertedAgainComment = (ticketId: string, card: Omit<EarlierCard, 'state'>): string =>
   `Support ticket \`${ticketId}\` was converted again. New card: ${nameCard(card)}.`;
 
+/** For a card whose ticket a person linked to another one. */
+export const ticketMovedComment = (ticketId: string, card: Omit<EarlierCard, 'state'>): string =>
+  `Support ticket \`${ticketId}\` was moved to another card: ${nameCard(card)}.`;
+
 /**
  * Link both sides. A card names one ticket, so one that already names another
  * keeps it, and only the ticket points at the card. A card the Hub filed from a

@@ -801,7 +801,7 @@ registerPath({
   tags: ['Support'],
   summary: 'Link a support ticket to an existing kanban card or session',
   description:
-    'Ties the ticket to an existing card (or to a session, via its card) instead of creating a new one: stamps the ticket back-link on the card, records a comment preserving the ticket context + screenshot, appends links to the ticket attachments to the card description (existing text is kept; files it already links are skipped), then flags the source ticket `converted` (retained, not deleted) and marks it read. The target card must be on this project board and not already linked to a different ticket. Re-linking an already-converted ticket 409s.',
+    'Ties the ticket to an existing card (or to a session, via its card) instead of creating a new one: stamps the ticket back-link on the card, records a comment preserving the ticket context + screenshot, appends links to the ticket attachments to the card description (existing text is kept; files it already links are skipped), then flags the source ticket `converted` (retained, not deleted) and marks it read. The target card must be on this project board and not already linked to a different ticket. Re-linking an already-converted ticket 409s. A reopened ticket that was linked to other cards leaves those that are not done, each with a comment naming the new card, and their release no longer notifies the reporter. A done card stays linked.',
   request: {
     params: ticketParams,
     body: { required: true, content: jsonContent(LinkSupportTicketToCardRequestSchema) },
