@@ -532,6 +532,7 @@ features:
       - 'Cards filed from a signal have a "Log issue", "Bug report" or "Infra alert" badge on the board, on web and mobile'
       - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has project Night Kiosk with a signal in every state: "Payment provider timed out" has a session, "The receipt shows the wrong time" waits in To Do, "The search finds nothing after midnight" was seen 4 times and then resolved, "The language falls back to English" came back after its first card was done'
       - 'The list there also has one signal per `heldReason`: `daily_limit` (no card), `card_cancelled`, `session_limit`, `missing_owner`, `project_paused`, `automatic_work` and `start_failed`'
+      - 'Totals that are not new, in Night Kiosk: "CardReaderError" was reported twice with 37 errors, "OrderError" with 37 and then with the older totals 12 and 36, "ScannerError" twice with 1 error, and "CouponError" with 37 on a card in Done and twice with 38 on its second card. Each card and its "Seen again" comments show the number of errors on the Logs page (the CouponError card in Done shows 37)'
       - 'A card says what happened, when and how often, and the environment, release, steps and seed data when they are known; its last line names the source'
       - 'Text from logs and reports is in code blocks, and nothing in it shows as a heading or a link'
       - 'Turning on `autoCreateSessions` without `fileCards` answers 400 `signals_sessions_need_cards`, and without an owner 400 `signals_owner_required`'

@@ -6,7 +6,8 @@
  * Filed through `fileSignalCard`, its log issues from errors in the project's logs.
  * One of those issues spikes, and its card has no session. Two were dealt with
  * before most of their errors came: one was ignored before it had a card, the
- * other was resolved in the release that still has the error.
+ * other was resolved in the release that still has the error. Four more were
+ * reported again with a total that is not new.
  *
  * Its sessions are created without starting an agent, and a second Hub starts
  * none by itself, so the held ones stay held.
@@ -15,7 +16,7 @@ import { getStmts } from '../db.js';
 import type { AssignCardDeps } from '../kanban-assign.js';
 import { publishLogIssueActivity } from '../logs/log-issue-activity.js';
 import { resolveLogIssueSignals, startLogIssueSignals } from '../logs/log-issue-signal.js';
-import { setIssueStatus } from '../logs/log-issues-store.js';
+import { markIssueSignal, setIssueStatus } from '../logs/log-issues-store.js';
 import { normalizeAhBatch } from '../logs/log-ingest.js';
 import { buildRedactionConfig } from '../logs/log-redaction.js';
 import { createLogSource } from '../logs/log-sources-store.js';
@@ -29,6 +30,7 @@ import {
 } from '../signals/signal-cards.js';
 import { currentSignal, updateSignal } from '../signals/signal-store.js';
 import {
+  SIGNAL_LIMITS,
   SIGNAL_LOCAL_OWNER_ID,
   signalSettings,
   type SignalHeldReason,
@@ -109,6 +111,34 @@ const SPIKING: SeedErrors = {
   message: 'Inventory sync failed',
   frame: 'sync (src/inventory.ts:20)',
   release: '2.14.1',
+};
+/** Reported twice with 37 errors, as when a filing is tried again. */
+const SAME_TOTAL: SeedErrors = {
+  type: 'CardReaderError',
+  message: 'Card reader did not answer',
+  frame: 'read (src/card-reader.ts:63)',
+  release: '2.14.0',
+};
+/** Reported with 37 errors, then late with the older totals 12 and 36. */
+const OLDER_TOTALS: SeedErrors = {
+  type: 'OrderError',
+  message: 'Order was not accepted by the kitchen',
+  frame: 'submit (src/orders.ts:140)',
+  release: '2.14.0',
+};
+/** 37 errors on a card that is done, one more in the next release on a second card. */
+const NEW_TOTAL_AFTER_DONE: SeedErrors = {
+  type: 'CouponError',
+  message: 'Coupon could not be checked',
+  frame: 'check (src/coupons.ts:26)',
+  release: '2.14.0',
+};
+/** One error, reported twice. */
+const SEEN_ONCE: SeedErrors = {
+  type: 'ScannerError',
+  message: 'Barcode scanner was disconnected',
+  frame: 'scan (src/scanner.ts:18)',
+  release: '2.14.0',
 };
 
 const WAITING = signal(
@@ -217,6 +247,8 @@ export async function seedFixtureSignals(opts: {
     },
     sessionOwnerUserId: typeof userId === 'string' ? userId : SIGNAL_LOCAL_OWNER_ID,
     maxSessions: 1,
+    // Everything here may be filed on one day. Back to the default at the end.
+    cardsPerDay: SIGNAL_LIMITS.cardsPerDay.max,
   };
   project.signals = settings;
   saveProjects();
@@ -277,6 +309,14 @@ export async function seedFixtureSignals(opts: {
     await signals.settled();
     return issues[0]!.issueId;
   };
+  /** Tries the issue again without a new error, as after a filing that failed half way. */
+  const reportAgain = async (issueId: string, minutesAgo: number) => {
+    markIssueSignal(issueId, { pending: true });
+    const signals = startLogIssueSignals(signalDepsAt(Date.now() - minutesAgo * MINUTE));
+    publishLogIssueActivity([{ projectId, issueId, signal: null }]);
+    signals.stop();
+    await signals.settled();
+  };
 
   project.signals = signalSettings(null);
   let ignoredIssue = '';
@@ -300,6 +340,27 @@ export async function seedFixtureSignals(opts: {
   const resolved = setIssueStatus(projectId, resolvedIssue, 'resolved', null, resolvedAt);
   resolveLogIssueSignals(signalDepsAt(resolvedAt), [resolved!]);
   await logErrors(RESOLVED, 25, 15);
+
+  await reportAgain(await logErrors(SAME_TOTAL, 37, 240), 120);
+  await reportAgain(await logErrors(SEEN_ONCE, 1, 240), 120);
+  const olderTotals = signal(
+    'log_issue',
+    await logErrors(OLDER_TOTALS, 37, 240),
+    OLDER_TOTALS.message,
+    `${OLDER_TOTALS.type}: ${OLDER_TOTALS.message}`,
+  );
+  for (const [count, minutesAgo] of [
+    [12, 170],
+    [36, 100],
+  ] as const) {
+    const evidence = { ...olderTotals.evidence, count };
+    await file({ ...olderTotals, evidence }, minutesAgo);
+  }
+  const doneIssue = await logErrors(NEW_TOTAL_AFTER_DONE, 37, 240);
+  move(currentSignal(projectId, 'log_issue', doneIssue)!.card_id!, 'Done');
+  setIssueStatus(projectId, doneIssue, 'resolved', null, Date.now() - 200 * MINUTE);
+  await logErrors({ ...NEW_TOTAL_AFTER_DONE, release: '2.15.0' }, 1, 180);
+  await reportAgain(doneIssue, 100);
   project.signals = settings;
 
   await logErrors(PAYMENT, 37, 200);
@@ -336,7 +397,7 @@ export async function seedFixtureSignals(opts: {
   project.signals = { ...settings, cardsPerDay: 1 };
   // At the time of the last card, so that it counts on the same UTC day.
   await logErrors(CACHE, 12, 30);
-  project.signals = settings;
+  project.signals = { ...settings, cardsPerDay: SIGNAL_LIMITS.cardsPerDay.default };
   saveProjects();
   return true;
 }

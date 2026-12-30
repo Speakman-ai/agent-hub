@@ -21,7 +21,10 @@ export interface SignalEvidence {
   whatHappened: string;
   firstSeen?: SignalTime | null;
   lastSeen?: SignalTime | null;
-  /** Occurrences in total, as the source counts them. Leave out to count one per call. */
+  /**
+   * Occurrences in total, as the source counts them. The card shows the highest
+   * total reported. Leave out to count one per call.
+   */
   count?: number | null;
   environment?: string | null;
   release?: string | null;
@@ -131,11 +134,13 @@ export function signalCardTitle(source: SignalSource, title: string, sourceId: s
   return `${label}${rest}`.slice(0, MAX.title).trimEnd();
 }
 
+const times = (count: number): string => `${count} ${count === 1 ? 'time' : 'times'}`;
+
 function whenSection(seen: { firstSeen: number; lastSeen: number; count: number }): string {
   return [
     `- First seen: ${utc(seen.firstSeen)}`,
     `- Last seen: ${utc(seen.lastSeen)}`,
-    `- Seen ${seen.count} ${seen.count === 1 ? 'time' : 'times'}`,
+    `- Seen ${times(seen.count)}`,
   ].join('\n');
 }
 
@@ -228,7 +233,7 @@ export function recurrenceComment(
   const samples = list(evidence.samples, MAX.commentSamples, MAX.sample);
   const evidenceText = [quoted(evidence.whatHappened, MAX.commentWhat), ...samples.map(fence)];
   return [
-    `Seen again: ${count} times in total, last at ${utc(lastSeen)}.`,
+    `Seen again: ${times(count)} in total, last at ${utc(lastSeen)}.`,
     whereLines(evidence).join('\n'),
     EVIDENCE_NOTE,
     ...evidenceText,

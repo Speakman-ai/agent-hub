@@ -64,7 +64,7 @@ it('leaves a project with a signal in every state, once', async () => {
       signalCard: LogIssueSignalCard | null;
     }>;
   };
-  expect(issues).toHaveLength(7);
+  expect(issues).toHaveLength(11);
   const cardOf = (title: string) => issues.find((i) => i.title.includes(title))!.signalCard!;
   expect(cardOf('Payment provider')).toMatchObject({ sessionId: of('Payment provider').sessionId });
   const spiking = cardOf('Inventory sync');
@@ -83,6 +83,37 @@ it('leaves a project with a signal in every state, once', async () => {
   expect(getStmts().getKanbanCardComments.all(printer.cardId)).toEqual([
     expect.objectContaining({ content: expect.stringContaining('Log issue resolved at') }),
   ]);
+
+  const seenAgain = (cardId: string | null) =>
+    (getStmts().getKanbanCardComments.all(cardId) as Array<{ content: string }>).flatMap(
+      (c) => /^Seen again: (.*) in total/.exec(c.content)?.[1] ?? [],
+    );
+  const text = (cardId: string | null) =>
+    (getStmts().getKanbanCard.get(cardId) as { description: string }).description;
+  for (const [title, count, times, again] of [
+    ['Card reader did not answer', 37, '37 times', 1],
+    ['not accepted by the kitchen', 37, '37 times', 2],
+    ['Coupon could not', 38, '38 times', 1],
+    ['Barcode scanner', 1, '1 time', 1],
+  ] as const) {
+    const { cardId, count: counted, cardState, heldReason } = of(title);
+    expect({ title, counted, cardState, heldReason }).toEqual({
+      ...{ title, counted: count, cardState: 'open', heldReason: null },
+    });
+    expect(issues.find((i) => i.title.includes(title))!.eventCount).toBe(count);
+    expect(text(cardId)).toContain(`- Seen ${times}\n`);
+    expect(seenAgain(cardId)).toEqual(Array(again).fill(times));
+  }
+  const firstCoupon = of('Coupon could not').previousCardId;
+  expect(text(firstCoupon)).toContain('- Seen 37 times\n');
+  const { cards, columns } = (await agent.get(`/api/projects/${projectId}/board`).expect(200))
+    .body as {
+    cards: Array<{ id: string; column_id: string }>;
+    columns: Array<{ id: string; name: string }>;
+  };
+  expect(cards.find((c) => c.id === firstCoupon)!.column_id).toBe(
+    columns.find((c) => c.name === 'Done')!.id,
+  );
 
   const tickets = (
     await agent.get(`/api/projects/${projectId}/support-tickets?status=new,converted`).expect(200)

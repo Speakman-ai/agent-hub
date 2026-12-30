@@ -173,6 +173,20 @@ function announceCard(deps: SignalCardDeps, row: SignalView | null): void {
   });
 }
 
+/**
+ * How often the signal was seen, with this occurrence. A source's total replaces
+ * a smaller stored count and is never added to it, so a repeated or older total
+ * changes nothing. Without a total the call itself is one occurrence, and so it
+ * is with one that cannot be right: below 1, or not a number. Fractions are cut.
+ *
+ * In a source that does both, a call without a total counts on top of the last
+ * total, and the next total takes it in instead of adding to it.
+ */
+function countAfter(stored: number, reported: number | null | undefined): number {
+  const total = Math.floor(reported ?? 0);
+  return Number.isSafeInteger(total) && total >= 1 ? Math.max(stored, total) : stored + 1;
+}
+
 /** Runs in a write transaction, so a second occurrence at the same time sees the first one's card. */
 function recordOccurrence(
   stmts: Stmts,
@@ -185,9 +199,8 @@ function recordOccurrence(
   const row = currentSignal(projectId, source, sourceId);
   const state = row && cardStateOf(row);
   const seenNow = signalTimeMs(evidence.lastSeen) ?? now;
-  const reported = Number.isFinite(evidence.count) ? Math.floor(evidence.count!) : 0;
   const seen = {
-    count: Math.max((row?.count ?? 0) + 1, reported),
+    count: countAfter(row?.count ?? 0, evidence.count),
     first_seen_at: Math.min(
       signalTimeMs(evidence.firstSeen) ?? seenNow,
       row?.first_seen_at ?? Infinity,

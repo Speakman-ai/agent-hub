@@ -9,6 +9,10 @@ vi.mock('../per-user-cli-spawn.js', async (original) => ({
 }));
 
 import { getStmts } from '../db.js';
+import { publishLogIssueActivity } from '../logs/log-issue-activity.js';
+import { startLogIssueSignals } from '../logs/log-issue-signal.js';
+import { createLogSource } from '../logs/log-sources-store.js';
+import { flushLogWriteQueue } from '../logs/log-write-queue.js';
 import { assignKanbanCard } from '../kanban-assign.js';
 import { getSessionOwner } from '../session-ownership.js';
 import { createMembership, deleteMembership } from '../memberships-store.js';
@@ -284,6 +288,100 @@ describe('fileSignalCard', () => {
     await file();
     deleteProjectScopedRows(getStmts(), project);
     expect(getSignalCard({ projectId, source: 'log_issue', sourceId: 'a' })).toBeNull();
+  });
+});
+
+describe('the count of a signal', () => {
+  it.each<[string, Array<number | null | undefined>, number]>([
+    ['the same total again', [37, 37, 37], 37],
+    ['a growing total', [1, 5, 37], 37],
+    ['an older total after a newer one', [37, 12, 36], 37],
+    ['no total', [undefined, null, undefined], 3],
+    ['a fraction', [37, 37.9, 38.2], 38],
+    ['totals that cannot be right', [0, -4, NaN, Infinity, 0.5, 1e300], 6],
+    ['an invalid total after a valid one', [37, 0], 38],
+    ['calls without a total before one that includes them', [undefined, undefined, 2], 2],
+    ['a call without a total between two totals', [37, undefined, 38], 38],
+  ])('with %s', async (_, reported, expected) => {
+    const { file, signals } = await setup();
+    let cardId: string | null = null;
+    for (const count of reported) {
+      cardId = (await file('a', { count })).cardId;
+      now += 2 * HOUR;
+    }
+    expect((await signals()).signals[0]!.count).toBe(expected);
+    expect(comments(cardId).at(-1)!.content).toContain(`Seen again: ${expected} times in total`);
+  });
+
+  it('is written in the singular for one occurrence reported twice', async () => {
+    const { file } = await setup();
+    await file('a', { count: 1 });
+    const { cardId } = await file('a', { count: 1 });
+    expect(card(cardId).description).toContain('- Seen 1 time\n');
+    expect(comments(cardId)[0]!.content).toContain('Seen again: 1 time in total');
+  });
+
+  it('follows the same rule while no card is filed, and on the card filed later', async () => {
+    const { file, signals } = await setup(CARDS_ONLY, { cardsPerDay: 1 });
+    await file('other');
+    for (const count of [37, 37, 12]) {
+      expect(await file('a', { count })).toMatchObject({ outcome: 'held' });
+    }
+    expect((await signals('?held=true')).signals[0]).toMatchObject({ sourceId: 'a', count: 37 });
+    now += 24 * HOUR;
+    const { outcome, cardId } = await file('a', { count: 37 });
+    expect(outcome).toBe('filed');
+    expect(card(cardId).description).toContain('- Seen 37 times');
+  });
+
+  it('goes on from the earlier card when the problem comes back', async () => {
+    const { file, move, signals } = await setup();
+    await move((await file('a', { count: 37 })).cardId!, 'Done');
+    const { outcome, cardId } = await file('a', { count: 38 });
+    expect(outcome).toBe('refiled');
+    expect(card(cardId).description).toContain('- Seen 38 times');
+    await file('a', { count: 38 });
+    expect(comments(cardId)[0]!.content).toContain('Seen again: 38 times in total');
+    expect((await signals()).signals[0]!.count).toBe(38);
+  });
+
+  it("is a log issue's own event count, also when the issue is handed over twice", async () => {
+    const { projectId, signals } = await setup();
+    const { token } = createLogSource(
+      { projectId, name: 'api', serviceName: 'checkout', environment: 'production' },
+      Date.now(),
+    );
+    const listener = startLogIssueSignals(deps);
+    try {
+      const records = Array.from({ length: 3 }, () => ({
+        timeUnixMillis: Date.now(),
+        severityText: 'ERROR',
+        body: 'Payment failed',
+      }));
+      await request
+        .post('/api/logs/ingest')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ records })
+        .expect(200);
+      flushLogWriteQueue();
+      await listener.settled();
+      const issue = async () =>
+        (await request.get(`/api/projects/${projectId}/logs/issues`).expect(200)).body
+          .issues[0] as { id: string; eventCount: number };
+      const { id: issueId, eventCount } = await issue();
+      expect(eventCount).toBe(3);
+
+      publishLogIssueActivity([{ projectId, issueId, signal: 'returned' }]);
+      await listener.settled();
+      const signal = (await signals()).signals[0]!;
+      expect(signal).toMatchObject({ sourceId: issueId, count: 3 });
+      expect(card(signal.cardId).description).toContain('- Seen 3 times');
+      expect(comments(signal.cardId).map((c) => c.content)).toEqual([
+        expect.stringContaining('Seen again: 3 times in total'),
+      ]);
+    } finally {
+      listener.stop();
+    }
   });
 });
 
