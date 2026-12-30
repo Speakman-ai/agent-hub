@@ -58,13 +58,14 @@ it('leaves a project with a signal in every state, once', async () => {
   const { issues } = (await agent.get(`/api/projects/${projectId}/logs/issues`).expect(200))
     .body as {
     issues: Array<{
+      id: string;
       title: string;
       status: string;
       eventCount: number;
       signalCard: LogIssueSignalCard | null;
     }>;
   };
-  expect(issues).toHaveLength(11);
+  expect(issues).toHaveLength(14);
   const cardOf = (title: string) => issues.find((i) => i.title.includes(title))!.signalCard!;
   expect(cardOf('Payment provider')).toMatchObject({ sessionId: of('Payment provider').sessionId });
   const spiking = cardOf('Inventory sync');
@@ -114,6 +115,24 @@ it('leaves a project with a signal in every state, once', async () => {
   expect(cards.find((c) => c.id === firstCoupon)!.column_id).toBe(
     columns.find((c) => c.name === 'Done')!.id,
   );
+
+  for (const [title, ...builds] of [
+    ['Cash drawer', '2.14.0 3f9c1d2', 'null 3f9c1d2'],
+    ['Loyalty points', '2.14.0 8b27e4f', '2.15.0 8b27e4f'],
+    ['Ticket layout', 'null d41a7c6', 'null d41a7c6'],
+  ] as const) {
+    const { id, eventCount, signalCard } = issues.find((i) => i.title.includes(title))!;
+    expect({ title, eventCount, state: signalCard?.cardState }).toEqual({
+      ...{ title, eventCount: 28, state: 'done' },
+    });
+    expect(signals.filter((s) => s.title.includes(title))).toHaveLength(1);
+    expect(of(title).previousCardId).toBeNull();
+    expect(getStmts().getKanbanCardComments.all(signalCard!.cardId)).toEqual([]);
+    const { releases } = (
+      await agent.get(`/api/projects/${projectId}/logs/issues/${id}`).expect(200)
+    ).body as { releases: Array<{ release: string | null; commitSha: string }> };
+    expect(releases.map((r) => `${r.release} ${r.commitSha.slice(0, 7)}`).sort()).toEqual(builds);
+  }
 
   const tickets = (
     await agent.get(`/api/projects/${projectId}/support-tickets?status=new,converted`).expect(200)

@@ -23,6 +23,8 @@ import { createUser } from '../users-store.js';
 import { signalSettings, type SignalSettings } from '../../shared/utils/signals.js';
 import type { LogIssueSignalCard } from '../../shared/utils/logIssueSignal.js';
 import { startLogIssueSignals } from './log-issue-signal.js';
+import { subscribeLogIssueActivity } from './log-issue-activity.js';
+import { getIssue } from './log-issues-store.js';
 import { createLogSource } from './log-sources-store.js';
 import { flushLogWriteQueue, resetLogWriteQueueForTests } from './log-write-queue.js';
 
@@ -376,6 +378,44 @@ describe('an issue someone dealt with', () => {
     const card = getStmts().getKanbanCard.get(signalCard!.cardId) as KanbanCardRow;
     expect(card.description).toContain('It came back after the issue was resolved.');
     expect(card.description).toContain('- Release: `1.2.0`');
+  });
+
+  it('knows a build it was resolved in by its commit when the release is missing', async () => {
+    const { projectId, errors, issue, cards, move, act, usualRate } = await setup({
+      ...CARDS,
+      autoCreateSessions: true,
+    });
+    const build = (release: string | null, commit: string) => ({
+      resource: { ...(release && { 'service.version': release }), 'git.commit.sha': commit },
+    });
+    await errors(1, build('1.0.0', 'abc'));
+    pass(HOUR);
+    await usualRate();
+    const first = (await issue()).signalCard!.cardId!;
+    await move(first, 'Done');
+    await act('resolve');
+    pass(HOUR);
+    const news: unknown[] = [];
+    const unsubscribe = subscribeLogIssueActivity((batch) =>
+      news.push(...batch.map((a) => a.signal).filter(Boolean)),
+    );
+    file.mockClear();
+    chat.mockClear();
+
+    await errors(1, build(null, 'abc'));
+    await errors(50, build(null, 'abc'));
+    expect(getIssue(projectId, (await issue()).id)!.resolved_in).not.toBeNull();
+    expect(news).toEqual([]);
+    expect(file).not.toHaveBeenCalled();
+    expect((await cards()).cards).toHaveLength(1);
+    expect(chat).not.toHaveBeenCalled();
+
+    await errors(1, build('1.1.0', 'def'));
+    unsubscribe();
+    expect(news).toEqual(['returned']);
+    expect((await cards()).cards).toHaveLength(2);
+    expect((await issue()).signalCard!.cardId).not.toBe(first);
+    expect(chat).toHaveBeenCalledTimes(1);
   });
 
   it('counts an error without a release as a return, unless it is from before', async () => {

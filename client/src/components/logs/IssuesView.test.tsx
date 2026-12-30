@@ -173,12 +173,13 @@ describe('IssuesView', () => {
         nextCursor: end < stored.length ? end : null,
       };
     });
+    // By text, not role: role queries over this many rows are slow enough to time out.
     render(<IssuesView projectId="p1" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    fireEvent.click(await screen.findByText('Load more', { selector: 'button' }));
     await screen.findByText('Problem 100');
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    fireEvent.click(screen.getByText('Load more', { selector: 'button' }));
     fireEvent.click(await screen.findByText('Problem 120'));
-    expect(screen.getByRole('button', { name: 'Open fix' })).toBeInTheDocument();
+    expect(screen.getByText('Open fix', { selector: 'button' })).toBeInTheDocument();
 
     stored = [
       ...Array.from({ length: 200 }, (_, i) => row(i + 1000, 'To Do', 'open')),
@@ -190,8 +191,8 @@ describe('IssuesView', () => {
         window.dispatchEvent(new CustomEvent('kanban_update', { detail: { projectId } }));
       }
     });
-    expect(await screen.findByRole('link', { name: 'Card #120 · Done' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Fix' })).toBeInTheDocument();
+    expect(await screen.findByText('Card #120 · Done', { selector: 'a' })).toBeInTheDocument();
+    expect(screen.getByText('Fix', { selector: 'button' })).toBeInTheDocument();
     expect(screen.queryByText('Problem 1000')).not.toBeInTheDocument();
     expect(list).toHaveBeenCalledTimes(2);
   });

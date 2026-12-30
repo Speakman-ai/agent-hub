@@ -108,6 +108,27 @@ function resolvedInOf(db: Database.Database, issue: LogIssueRow): ResolvedIn | n
   return { at: issue.status_updated_at ?? 0, builds };
 }
 
+/** Git's own default length of a short SHA. */
+const MIN_SHORT_SHA = 7;
+/** A git SHA, full or short; not a stand-in (`unknown`, all zeros) or a pull request number. */
+const SHA_RE = /^(?!0+$|\d{1,6}$)[0-9a-f]+$/;
+
+/**
+ * Whether a resolved build and the build an error names are the same. When both
+ * name a commit it decides, also against a release that is missing or differs:
+ * a release can be mislabelled. Without two commits an equal release decides.
+ */
+function isSameBuild(resolved: IssueBuild, seen: IssueBuild): boolean {
+  const sameRelease = resolved.release === seen.release;
+  if (!resolved.commit || !seen.commit) return sameRelease && seen.release !== '';
+  const [short, long] = [resolved.commit.toLowerCase(), seen.commit.toLowerCase()].sort(
+    (a, b) => a.length - b.length,
+  ) as [string, string];
+  // Different builds can share a stand-in, so only a SHA outweighs the release.
+  if (!SHA_RE.test(short) || !SHA_RE.test(long)) return sameRelease && short === long;
+  return short === long || (short.length >= MIN_SHORT_SHA && long.startsWith(short));
+}
+
 /**
  * Whether an error says the resolved problem is back, rather than coming from a
  * build that still had it. An error from before the resolve never does. One that
@@ -118,10 +139,7 @@ function isRegression(resolved: ResolvedIn, grouping: IssueGrouping, timeMs: num
   const release = grouping.release ?? '';
   const commit = grouping.commitSha ?? '';
   if (!release && !commit) return true;
-  const sameBuild = resolved.builds.some(
-    (b) => b.release === release && (!b.commit || !commit || b.commit === commit),
-  );
-  if (sameBuild) return false;
+  if (resolved.builds.some((b) => isSameBuild(b, { release, commit }))) return false;
   if (!isValidVersion(release)) return true;
   return !resolved.builds.some(
     (b) => isValidVersion(b.release) && compareVersions(b.release, release) > 0,

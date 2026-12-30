@@ -155,6 +155,99 @@ describe('release / commit facets', () => {
   });
 });
 
+describe('whether an error of a resolved issue is its return', () => {
+  const FULL = 'ABCDEF1234567890abcdef1234567890abcdef12';
+  const both = { release: '1.0.0', commit: 'abc' };
+  const releaseOnly = { release: '1.0.0' };
+  const commitOnly = { commit: 'abc' };
+  type Build = { release?: string; commit?: string };
+
+  it.each<[string, Build, Build, 'same' | 'returned']>([
+    // Release and commit.
+    ['both, the same', both, both, 'same'],
+    ['both, against a build without a commit', releaseOnly, both, 'same'],
+    ['both, against a build without a release', commitOnly, both, 'same'],
+    ['the same release from another commit', both, { release: '1.0.0', commit: 'def' }, 'returned'],
+    ['a known commit labelled newer', both, { release: '2.0.0', commit: 'abc' }, 'same'],
+    ['a known commit labelled with no version', both, { release: 'web', commit: 'abc' }, 'same'],
+    ['a later version, unknown commit', both, { release: '1.1.0', commit: 'def' }, 'returned'],
+    ['an older version, unknown commit', both, { release: '0.9.0', commit: 'def' }, 'same'],
+    ['a later version than a commit', commitOnly, { release: '1.1.0', commit: 'def' }, 'returned'],
+    // Release only.
+    ['a known release', both, releaseOnly, 'same'],
+    ['a known release, never with a commit', releaseOnly, releaseOnly, 'same'],
+    ['a release against a commit', commitOnly, releaseOnly, 'returned'],
+    ['a later release', both, { release: '1.1.0' }, 'returned'],
+    ['an older release', both, { release: '0.9.0' }, 'same'],
+    ['an unknown release that is no version', both, { release: 'web' }, 'returned'],
+    // Commit only.
+    ['a known commit', both, commitOnly, 'same'],
+    ['a known commit, never with a release', commitOnly, commitOnly, 'same'],
+    ['an unknown commit', both, { commit: 'def' }, 'returned'],
+    ['an unknown commit, never with a release', commitOnly, { commit: 'def' }, 'returned'],
+    ['a commit against a release', releaseOnly, commitOnly, 'returned'],
+    // Neither.
+    ['no build', both, {}, 'returned'],
+    ['no build, resolved without one', {}, {}, 'returned'],
+    ['a build, resolved without one', {}, both, 'returned'],
+    // How a commit is written.
+    ['a short SHA of a full one', { commit: FULL }, { commit: 'abcdef1' }, 'same'],
+    ['a full SHA of a short one', { commit: 'abcdef1' }, { commit: FULL }, 'same'],
+    ['another case', { commit: FULL }, { commit: FULL.toLowerCase() }, 'same'],
+    ['a prefix too short to tell', { commit: FULL }, { commit: 'abcdef' }, 'returned'],
+    ['another short SHA', { commit: FULL }, { commit: 'abcdef2' }, 'returned'],
+    // A stand-in for a commit names no build.
+    [
+      'a stand-in with a later release',
+      { release: '1.0.0', commit: 'unknown' },
+      { release: '1.1.0', commit: 'unknown' },
+      'returned',
+    ],
+    [
+      'an all-zero SHA with a later release',
+      { release: '1.0.0', commit: '0000000' },
+      { release: '1.1.0', commit: '0000000' },
+      'returned',
+    ],
+    [
+      'a pull request number with a later release',
+      { release: '1.0.0', commit: '2207' },
+      { release: '1.1.0', commit: '2207' },
+      'returned',
+    ],
+    [
+      'a stand-in with the same release',
+      { release: '1.0.0', commit: 'unknown' },
+      { release: '1.0.0', commit: 'unknown' },
+      'same',
+    ],
+  ])('%s: resolved in %j, seen in %j: %s', (_name, resolved, seen, expected) => {
+    const seenIn = ({ release, commit }: Build, timeMs: number) =>
+      insertLogRecords(
+        [
+          errRecord('p1', 'x failed', timeMs, {
+            resource: {
+              ...(release && { 'service.version': release }),
+              ...(commit && { 'git.commit.sha': commit }),
+            },
+          }),
+        ],
+        timeMs,
+      );
+    seenIn(resolved, NOW);
+    const { id } = listIssues({ projectId: 'p1' }).issues[0]!;
+    setIssueStatus('p1', id, 'resolved', 'user-a', NOW + 1000);
+    seenIn(seen, NOW + 2000);
+    const issue = getIssue('p1', id)!;
+    expect(issue.event_count).toBe(2);
+    expect({ returned: issue.signal_pending, resolvedKept: issue.resolved_in !== null }).toEqual(
+      expected === 'returned'
+        ? { returned: 1, resolvedKept: false }
+        : { returned: 0, resolvedKept: true },
+    );
+  });
+});
+
 describe('recurrence and lifecycle', () => {
   it('reopens a resolved issue when it recurs, attributed to the system', () => {
     insertLogRecords([errRecord('p1', 'x failed', 100)], NOW);

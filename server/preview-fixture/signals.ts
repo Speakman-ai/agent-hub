@@ -7,7 +7,8 @@
  * One of those issues spikes, and its card has no session. Two were dealt with
  * before most of their errors came: one was ignored before it had a card, the
  * other was resolved in the release that still has the error. Four more were
- * reported again with a total that is not new.
+ * reported again with a total that is not new. Three were resolved with their
+ * card done, and then had more errors that name the same commit in another way.
  *
  * Its sessions are created without starting an agent, and a second Hub starts
  * none by itself, so the held ones stay held.
@@ -66,7 +67,8 @@ interface SeedErrors {
   type: string;
   message: string;
   frame: string;
-  release: string;
+  release?: string;
+  commit?: string;
 }
 
 const PAYMENT: SeedErrors = {
@@ -143,6 +145,38 @@ const SEEN_ONCE: SeedErrors = {
   frame: 'scan (src/scanner.ts:18)',
   release: '2.14.0',
 };
+/** Resolved with their card in Done; `later` is how the same commit is named afterwards. */
+const SAME_COMMIT: Array<{ first: SeedErrors; later: Pick<SeedErrors, 'release' | 'commit'> }> = [
+  {
+    first: {
+      type: 'DrawerError',
+      message: 'Cash drawer did not open',
+      frame: 'open (src/drawer.ts:33)',
+      release: '2.14.0',
+      commit: '3f9c1d27ab5e84606d1f0c92b7e3a8d54c6f1b20',
+    },
+    later: { commit: '3f9c1d27ab5e84606d1f0c92b7e3a8d54c6f1b20' },
+  },
+  {
+    first: {
+      type: 'LoyaltyError',
+      message: 'Loyalty points were not added',
+      frame: 'add (src/loyalty.ts:71)',
+      release: '2.14.0',
+      commit: '8b27e4f0c19d3a6575e0b4d8f2c6a91e3d7f5084',
+    },
+    later: { release: '2.15.0', commit: '8b27e4f0c19d3a6575e0b4d8f2c6a91e3d7f5084' },
+  },
+  {
+    first: {
+      type: 'LayoutError',
+      message: 'Ticket layout could not be loaded',
+      frame: 'load (src/layout.ts:15)',
+      commit: 'd41a7c6e905b2f38c7d6e1a4b0f95328ec7a6d13',
+    },
+    later: { commit: 'd41a7c6' },
+  },
+];
 
 const WAITING = signal(
   'bug_report',
@@ -297,7 +331,10 @@ export async function seedFixtureSignals(opts: {
             'exception.type': errors.type,
             'exception.stacktrace': `${errors.type}: ${errors.message}\n    at ${errors.frame}`,
           },
-          resource: { 'service.version': errors.release },
+          resource: {
+            ...(errors.release && { 'service.version': errors.release }),
+            ...(errors.commit && { 'git.commit.sha': errors.commit }),
+          },
         })),
       },
       {
@@ -364,6 +401,15 @@ export async function seedFixtureSignals(opts: {
   setIssueStatus(projectId, doneIssue, 'resolved', null, Date.now() - 200 * MINUTE);
   await logErrors({ ...NEW_TOTAL_AFTER_DONE, release: '2.15.0' }, 1, 180);
   await reportAgain(doneIssue, 100);
+
+  for (const { first, later } of SAME_COMMIT) {
+    let issueId = '';
+    for (const hours of [5, 4, 3]) issueId = await logErrors(first, 1, hours * 60);
+    move(currentSignal(projectId, 'log_issue', issueId)!.card_id!, 'Done');
+    setIssueStatus(projectId, issueId, 'resolved', null, Date.now() - 170 * MINUTE);
+    const { type, message, frame } = first;
+    await logErrors({ type, message, frame, ...later }, 25, 15);
+  }
   project.signals = settings;
 
   await logErrors(PAYMENT, 37, 200);

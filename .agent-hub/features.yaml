@@ -2813,6 +2813,7 @@ features:
       - '"Price cache could not be rebuilt" has no card and says that the daily card limit is reached'
       - '"Analytics beacon was blocked" is ignored and has no card, although 25 of its 28 errors came after that'
       - '"Receipt printer is offline" was resolved in 2.14.0 and 25 more errors came from 2.14.0: it still has one card, whose only signal comment is the resolved one'
+      - '"Cash drawer did not open", "Loyalty points were not added" and "Ticket layout could not be loaded" were resolved with their card in Done, and 25 more errors came from the same commit: without a release, labelled 2.15.0, and with a short SHA. Each still has that one card, without comments'
       - Resolving an issue adds a "Log issue resolved" comment to its card, which stays open
     paths:
       - client/src/components/logs/**
