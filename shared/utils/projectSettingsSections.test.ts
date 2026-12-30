@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseProjectSettingsView, projectSettingsView } from './projectSettingsSections.js';
+import {
+  parseProjectSettingsView,
+  projectSettingsSectionsFor,
+  projectSettingsView,
+} from './projectSettingsSections.js';
 import { projectDestinationGroups, webDestinationActive } from './projectDestinations.js';
 
 describe('project settings section routes', () => {
@@ -27,6 +31,13 @@ describe('project settings section routes', () => {
     expect(projectSettingsView('p1')).toBe('project-settings:p1');
     expect(projectSettingsView('p1', 'session-setup')).toBe('project-settings:p1');
     expect(projectSettingsView('p1', 'rules')).toBe('project-settings:p1:rules');
+  });
+
+  it('has an Autonomy section only on a project created with the option', () => {
+    const keys = (project: any) => projectSettingsSectionsFor(project).map((s) => s.key);
+    expect(keys({ autonomy: { enabled: false } })).toContain('autonomy');
+    expect(keys({})).not.toContain('autonomy');
+    expect(keys(null)).not.toContain('autonomy');
   });
 
   it('keeps the sidebar entry active on every section, for that project only', () => {

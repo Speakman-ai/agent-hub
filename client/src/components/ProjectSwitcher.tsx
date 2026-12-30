@@ -54,6 +54,8 @@ export interface SwitcherProjectRow {
   color?: string | null;
   icon?: string | null;
   remoteLink?: { hubId?: string | null; hubUrl?: string | null; gateway?: boolean | null } | null;
+  /** Only on a project created with the self-running option. */
+  autonomy?: unknown;
 }
 
 const MARKER_TEXT: Record<HubProjectMarker, string> = {

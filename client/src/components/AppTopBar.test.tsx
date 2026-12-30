@@ -1,6 +1,13 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AppTopBar from './AppTopBar';
+
+const api = vi.hoisted(() => ({
+  getProjectAutonomy: vi.fn(),
+  pauseProject: vi.fn(),
+  resumeProject: vi.fn(),
+}));
+vi.mock('../utils/api', () => ({ api }));
 
 // The real switcher loads group labels from the API; only its slot matters here.
 vi.mock('./ProjectSwitcher', () => ({
@@ -172,5 +179,99 @@ describe('AppTopBar', () => {
   it('renders no actions slot without actions', () => {
     renderBar();
     expect(screen.queryByTestId('topbar-actions')).not.toBeInTheDocument();
+  });
+});
+
+describe('AppTopBar on a self-running project', () => {
+  const selfRunning = { ...project, autonomy: { enabled: true } };
+  let state: any;
+  const bar = (projects: any[], extra = {}) => (
+    <AppTopBar
+      projects={projects}
+      activeProjectId="p1"
+      onSelectProject={vi.fn()}
+      sessions={[]}
+      activeSessionId={null}
+      onSelectSession={vi.fn()}
+      view="chat"
+      onViewChange={vi.fn()}
+      onOpenSettings={vi.fn()}
+      {...extra}
+    />
+  );
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state = {
+      autonomy: { enabled: true, level: 'supervised', paused: false, pausedReason: null },
+      ...{ canChange: true, stop: null, limits: [], ownerName: null },
+    };
+    api.getProjectAutonomy.mockImplementation(async () => structuredClone(state));
+    api.pauseProject.mockImplementation(async () => {
+      state.autonomy.paused = true;
+      state.stop = { reason: 'project_paused', detail: null };
+    });
+  });
+  const paused = (pausedReason: string) => {
+    state.autonomy = { ...state.autonomy, paused: true, pausedReason };
+    state.stop = { reason: 'project_paused', detail: null };
+  };
+
+  it('shows and loads nothing for a project created without the option', async () => {
+    render(bar([project]));
+    await act(async () => {});
+    expect(screen.queryByTestId('topbar-autonomy-pause')).toBeNull();
+    expect(screen.queryByTestId('topbar-autonomy-status')).toBeNull();
+    expect(api.getProjectAutonomy).not.toHaveBeenCalled();
+  });
+
+  it('shows nothing while the option is off', async () => {
+    state.autonomy.enabled = false;
+    render(bar([selfRunning]));
+    await act(async () => {});
+    expect(api.getProjectAutonomy).toHaveBeenCalledWith('p1');
+    expect(screen.queryByTestId('topbar-autonomy-pause')).toBeNull();
+  });
+
+  it('pauses, and then offers Resume', async () => {
+    render(bar([selfRunning]));
+    fireEvent.click(await screen.findByTestId('topbar-autonomy-pause'));
+    expect(await screen.findByTestId('topbar-autonomy-status')).toHaveTextContent(
+      'Paused by a person.',
+    );
+    expect(screen.queryByTestId('topbar-autonomy-pause')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('topbar-autonomy-resume')).toBeEnabled());
+  });
+
+  it('shows a pause made on another client once the project list is refreshed', async () => {
+    const { rerender } = render(bar([selfRunning]));
+    await screen.findByTestId('topbar-autonomy-pause');
+    paused('On holiday');
+    rerender(bar([{ ...selfRunning }]));
+    expect(await screen.findByTestId('topbar-autonomy-status')).toHaveTextContent('On holiday');
+  });
+
+  it('points at the cap instead of offering Resume when a cap stopped it', async () => {
+    state.stop = { reason: 'model_spend_cap', detail: null };
+    state.limits = [
+      {
+        ...{ limit: 'model_spend', window: 'day', capUsd: 5, spentUsd: 5.1, reached: true },
+        ...{ estimatedUsd: 0, estimatedRuns: 0, resetsAt: '2026-12-31T00:00:00.000Z' },
+      },
+    ];
+    const onOpenAutonomySettings = vi.fn();
+    render(bar([selfRunning], { onOpenAutonomySettings }));
+    expect(await screen.findByTestId('topbar-autonomy-status')).toHaveTextContent(
+      'daily model spend cap: $5.10 of $5.00 used',
+    );
+    expect(screen.queryByTestId('topbar-autonomy-resume')).toBeNull();
+    fireEvent.click(screen.getByTestId('topbar-autonomy-caps'));
+    expect(onOpenAutonomySettings).toHaveBeenCalled();
+  });
+
+  it('gives a User the state without a working button', async () => {
+    state.canChange = false;
+    paused('On holiday');
+    render(bar([selfRunning]));
+    expect(await screen.findByTestId('topbar-autonomy-resume')).toBeDisabled();
   });
 });

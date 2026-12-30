@@ -1,3 +1,4 @@
+import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type {
   RunningEnvironmentKind,
@@ -958,6 +959,19 @@ export const api = {
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/background-agents/${encodeURIComponent(agentId)}/last-run`,
     ),
+  getProjectAutonomy: (projectId: string) =>
+    fetchJSON<AutonomyStateWire>(`/projects/${encodeURIComponent(projectId)}/autonomy`),
+  getProjectAlwaysAsk: (projectId: string) =>
+    fetchJSON<{ alwaysAsk: AlwaysAskKindWire[] }>(
+      `/projects/${encodeURIComponent(projectId)}/autonomy/always-ask`,
+    ),
+  pauseProject: (projectId: string, reason?: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/pause`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  resumeProject: (projectId: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/resume`, { method: 'POST' }),
   updateProject: (projectId: string, data: Record<string, unknown>) =>
     saveProjectSettings(projectId, data, (path, body) =>
       fetchJSON<ProjectWire>(path, { method: 'PATCH', body: JSON.stringify(body) }),

@@ -116,7 +116,10 @@ import {
   type ProjectDestination,
   type ProjectView,
 } from '@shared/utils/projectDestinations';
-import { parseProjectSettingsView } from '@shared/utils/projectSettingsSections';
+import {
+  parseProjectSettingsView,
+  projectSettingsView,
+} from '@shared/utils/projectSettingsSections';
 import TopBar from './components/TopBar';
 import ChatMessage from './components/ChatMessage';
 import ThinkingIndicator from './components/ThinkingIndicator';
@@ -8616,6 +8619,10 @@ function HubApp({
         setSidebarOpen(false);
       }}
       hubActive={hubOnScreen}
+      onOpenAutonomySettings={() => {
+        if (topBarProjectId) setCurrentView(projectSettingsView(topBarProjectId, 'autonomy'));
+      }}
+      onProjectsChange={refreshAgents}
     />
   );
 

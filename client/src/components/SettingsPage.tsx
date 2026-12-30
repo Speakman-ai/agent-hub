@@ -56,6 +56,7 @@ import PrePushHookSection from './PrePushHookSection';
 import FindingCheckThresholdSection from './FindingCheckThresholdSection';
 import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomationSection';
 import ProjectMembersSection from './ProjectMembersSection';
+import ProjectAutonomySection from './ProjectAutonomySection';
 import ContextFilePanel from './ContextFilePanel';
 import InfraAlertRoutingSection from './InfraAlertRoutingSection';
 import ChatTriggersSection from './ChatTriggersSection';
@@ -65,6 +66,7 @@ import { proposeAgentIdFor } from '@shared/utils/projectRules';
 import {
   DEFAULT_PROJECT_SETTINGS_SECTION,
   PROJECT_SETTINGS_SECTIONS,
+  projectSettingsSectionsFor,
   isProjectSettingsSection,
   type ProjectSettingsSection,
 } from '@shared/utils/projectSettingsSections';
@@ -941,6 +943,7 @@ function ProjectReactBudgetsEditor({ project, showToast, onProjectsChange }: any
 
 const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   'session-setup': 'Commands, startup steps and defaults for new sessions in this project.',
+  autonomy: 'What agents may do in this project without a person, and what stops them.',
   optimization: 'Budgets and learning loops that tune how agents work in this project.',
   secrets: "Environment secrets injected into this project's sessions.",
   members: 'Who can see and open this project. Only Owners can change members.',
@@ -1198,6 +1201,14 @@ export function ProjectsSection({
             />
           </>
         );
+      case 'autonomy':
+        return (
+          <ProjectAutonomySection
+            project={p}
+            revision={projects}
+            onProjectsChange={onProjectsChange}
+          />
+        );
       case 'optimization':
         return (
           <>
@@ -1445,21 +1456,24 @@ export function ProjectsSection({
 
   const projectSettingsBody = (p: any) => {
     if (singleProjectMode) {
+      const shown = projectSettingsSectionsFor(p).some((s) => s.key === activeSection)
+        ? activeSection
+        : DEFAULT_PROJECT_SETTINGS_SECTION;
       return (
         <div className="space-y-4">
           <nav
             aria-label="Project settings sections"
             className="flex flex-wrap gap-1 border-b border-gray-700/60 pb-3"
           >
-            {PROJECT_SETTINGS_SECTIONS.map(({ key, label }) => (
+            {projectSettingsSectionsFor(p).map(({ key, label }) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => selectSection(key)}
-                aria-current={activeSection === key ? 'page' : undefined}
+                aria-current={shown === key ? 'page' : undefined}
                 data-testid={`project-settings-tab-${key}`}
                 className={`text-xs px-2.5 py-1 rounded-lg transition-colors ${
-                  activeSection === key
+                  shown === key
                     ? 'bg-gray-700 text-white'
                     : 'text-gray-400 hover:text-gray-200 hover:bg-gray-700/50'
                 }`}
@@ -1468,16 +1482,16 @@ export function ProjectsSection({
               </button>
             ))}
           </nav>
-          <div className="space-y-4" data-testid={`project-settings-section-${activeSection}`}>
-            <p className="text-xs text-gray-500">{SECTION_HINTS[activeSection]}</p>
-            {sectionContent(p, activeSection)}
+          <div className="space-y-4" data-testid={`project-settings-section-${shown}`}>
+            <p className="text-xs text-gray-500">{SECTION_HINTS[shown]}</p>
+            {sectionContent(p, shown)}
           </div>
         </div>
       );
     }
     return (
       <div className="pl-8 pt-3 space-y-6">
-        {PROJECT_SETTINGS_SECTIONS.map(({ key }) => (
+        {projectSettingsSectionsFor(p).map(({ key }) => (
           <section key={key} className="space-y-4">
             <h5 className="text-xs font-semibold uppercase tracking-wide text-gray-400">
               {sectionMeta(key).label}

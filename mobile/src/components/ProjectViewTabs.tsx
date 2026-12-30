@@ -6,6 +6,7 @@ import { SidebarContext } from '../context/SidebarContext';
 import { colors } from '../theme/colors';
 import { activateProjectChat } from '../utils/projectViewNav';
 import AppIcon from './AppIcon';
+import ProjectAutonomyBar from './ProjectAutonomyBar';
 import { repositoryTabs } from '@shared/utils/projectDestinations';
 
 /** Params SessionChanges needs to show one session's changes. */
@@ -62,7 +63,7 @@ export default function ProjectViewTabs({
 }) {
   const app = useApp();
   const { openSidebar } = useContext(SidebarContext);
-  const { projects, activeAgent, sessions, activeSessionId } = app;
+  const { projects, activeAgent, sessions, activeSessionId, refreshProjects } = app;
   const project =
     (projects || []).find((p: any) => p.id === (projectId ?? activeAgent?.projectId)) ?? null;
   if (!project) return null;
@@ -82,41 +83,53 @@ export default function ProjectViewTabs({
     navigation.navigate(target.screen, target.params);
   };
   return (
-    <View style={styles.bar} testID="project-view-tabs">
-      {menu && (
+    <>
+      <View style={styles.bar} testID="project-view-tabs">
+        {menu && (
+          <TouchableOpacity
+            testID="project-view-menu"
+            accessibilityRole="button"
+            accessibilityLabel="Open the sidebar"
+            style={styles.menu}
+            onPress={openSidebar}
+          >
+            <AppIcon name="menu" size={20} color={colors.gray400} />
+          </TouchableOpacity>
+        )}
         <TouchableOpacity
-          testID="project-view-menu"
-          accessibilityRole="button"
-          accessibilityLabel="Open the sidebar"
-          style={styles.menu}
-          onPress={openSidebar}
-        >
-          <AppIcon name="menu" size={20} color={colors.gray400} />
-        </TouchableOpacity>
-      )}
-      <TouchableOpacity
-        testID="project-view-tab-hub"
-        accessibilityRole="tab"
-        accessibilityState={{ selected: false }}
-        style={styles.tab}
-        onPress={() => navigation.navigate('Hub')}
-      >
-        <Text style={styles.tabText}>Hub</Text>
-      </TouchableOpacity>
-      {PROJECT_VIEWS.map(({ id, label }) => (
-        <TouchableOpacity
-          key={id}
-          testID={`project-view-tab-${id}`}
+          testID="project-view-tab-hub"
           accessibilityRole="tab"
-          accessibilityState={{ selected: active === id, disabled: id === 'repo' && !hasRepo }}
-          disabled={id === 'repo' && !hasRepo}
-          style={[styles.tab, active === id && styles.tabActive]}
-          onPress={() => open(id)}
+          accessibilityState={{ selected: false }}
+          style={styles.tab}
+          onPress={() => navigation.navigate('Hub')}
         >
-          <Text style={[styles.tabText, active === id && styles.tabTextActive]}>{label}</Text>
+          <Text style={styles.tabText}>Hub</Text>
         </TouchableOpacity>
-      ))}
-    </View>
+        {PROJECT_VIEWS.map(({ id, label }) => (
+          <TouchableOpacity
+            key={id}
+            testID={`project-view-tab-${id}`}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active === id, disabled: id === 'repo' && !hasRepo }}
+            disabled={id === 'repo' && !hasRepo}
+            style={[styles.tab, active === id && styles.tabActive]}
+            onPress={() => open(id)}
+          >
+            <Text style={[styles.tabText, active === id && styles.tabTextActive]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {project.autonomy ? (
+        <ProjectAutonomyBar
+          project={project}
+          revision={projects}
+          onProjectsChange={refreshProjects}
+          onOpenSettings={() =>
+            navigation.navigate('ProjectSettings', { projectId: project.id, project })
+          }
+        />
+      ) : null}
+    </>
   );
 }
 

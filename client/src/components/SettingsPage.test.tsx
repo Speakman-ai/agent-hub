@@ -1531,6 +1531,30 @@ describe('ProjectsSection: project settings sections', () => {
     expect(view.getByTestId('project-settings-section-git')).toBeTruthy();
   });
 
+  it('has no Autonomy section on a project created without the option, also from a link', () => {
+    const linked = render(
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="autonomy"
+        onSectionChange={vi.fn()}
+      />,
+    );
+    expect(linked.queryByTestId('project-settings-tab-autonomy')).toBeNull();
+    expect(linked.getByTestId('project-settings-section-session-setup')).toBeTruthy();
+    expect(linked.queryByText(/self.?running|autonomy/i)).toBeNull();
+  });
+
+  it('has it on a project created with the option', () => {
+    const view = render(
+      <ProjectsSection
+        projects={[{ ...projects[0], autonomy: { enabled: false } }]}
+        projectId="p1"
+      />,
+    );
+    expect(view.getByTestId('project-settings-tab-autonomy')).toBeTruthy();
+  });
+
   it('saves commands without touching ReAct budgets', async () => {
     const updateSpy = vi.spyOn(api, 'updateProject').mockResolvedValue({} as any);
     const view = render(<ProjectsSection projects={projects} projectId="p1" />);

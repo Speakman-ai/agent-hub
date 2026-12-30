@@ -38727,7 +38727,7 @@ paths:
           in: path
       responses:
         "200":
-          description: The option, and the current spend against each cap.
+          description: The option, the current spend against each cap, and what stops automatic work.
           content:
             application/json:
               schema:
@@ -38737,6 +38737,28 @@ paths:
                     type: string
                   autonomy:
                     $ref: "#/components/schemas/ProjectAutonomy"
+                  ownerName:
+                    type: string
+                    nullable: true
+                    description: Name of the person automatic work runs as. Null when none is stored or the account is gone.
+                  canChange:
+                    type: boolean
+                    description: "Whether this caller may change the option: an Admin or Owner, as a person."
+                  stop:
+                    type: object
+                    nullable: true
+                    properties:
+                      reason:
+                        type: string
+                        description: "`project_paused` when a person paused it, else the limit that stops it, such as `model_spend_cap`."
+                      detail:
+                        type: string
+                        nullable: true
+                        description: The limit in full sentences. Null for a pause.
+                    required:
+                      - reason
+                      - detail
+                    description: What keeps all automatic work from starting now. Null while work may start or the option is off.
                   limits:
                     type: array
                     items:
@@ -38784,6 +38806,9 @@ paths:
                 required:
                   - projectId
                   - autonomy
+                  - ownerName
+                  - canChange
+                  - stop
                   - limits
         "404":
           description: Unknown project, one the caller cannot open, or one created without the self-running option.

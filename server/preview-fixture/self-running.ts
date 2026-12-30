@@ -1,5 +1,5 @@
 /**
- * Projects created with the self-running option, which no page offers yet:
+ * Projects created with the self-running option, which New Project does not offer yet:
  *
  *   - one paused for good, and one where the option is off and a pause was kept;
  *   - a supervised one, with two epics an agent asked to start, which wait for the
@@ -12,6 +12,8 @@
  *     whose runs did so yesterday, so its epic is offered today;
  *   - one with nothing spent, where the message "write a long reply" and the
  *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
+ *   - a supervised one with no cap and a run whose cost nobody reported, for
+ *     changing its Autonomy settings;
  *   - one each for a deploy a schedule or a merge asked for, a deploy nobody
  *     answered for a day, and an agent that asks to send (`always-ask.ts`).
  *
@@ -112,10 +114,10 @@ const PROJECTS: Array<{
   reason?: string;
   epics: SeedEpic[];
   off?: boolean;
-  /** USD per UTC day. */
-  dailyCap?: number;
-  /** What its earlier runs cost, and how many UTC days ago that was. */
-  spent?: { usd: number; daysAgo: number };
+  /** USD per UTC day, 100 unless given. Null: no cap. */
+  dailyCap?: number | null;
+  /** What its earlier run cost, null when it reported nothing, and how many UTC days ago that was. */
+  spent?: { usd: number | null; daysAgo: number };
   /** A production deploy no person started, which waits for one. */
   deploy?: SeedDeploy;
   /** An agent asked to send something the Owner once always allowed. */
@@ -220,6 +222,18 @@ const PROJECTS: Array<{
     epics: [],
     dailyCap: 5,
   },
+  {
+    id: 'self-running-settings',
+    name: 'Self-running (settings)',
+    color: '#6366F1',
+    icon: '🎚️',
+    level: 'supervised',
+    // The Admin may change its settings, the User only reads them.
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    dailyCap: null,
+    spent: { usd: null, daysAgo: 0 },
+  },
 ];
 
 /** Created without the option: its scheduled deploy asks nobody. */
@@ -309,7 +323,7 @@ export async function seedSelfRunningProjects(opts: {
         commands: { install: 'true' },
         autonomy: {
           level: level ?? 'self_running',
-          modelSpend: { dailyUsd: seed.dailyCap ?? 100 },
+          modelSpend: { dailyUsd: seed.dailyCap === undefined ? 100 : seed.dailyCap },
         },
       });
       if (seed.spent) {

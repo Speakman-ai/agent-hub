@@ -14,6 +14,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('./HubIcon', () => ({ default: 'HubIcon' }));
 vi.mock('./AppIcon', () => ({ default: 'AppIcon' }));
+vi.mock('./ProjectAutonomyBar', () => ({ default: 'ProjectAutonomyBar' }));
 vi.mock('../theme/colors', () => ({ colors: new Proxy({}, { get: () => '#000' }) }));
 
 const project = { id: 'p1', name: 'Alpha', gitHost: 'agenthub' };
@@ -100,6 +101,13 @@ describe('ProjectViewTabs', () => {
       true,
       false,
     ]);
+  });
+
+  it('has a pause bar only on a project created with the self-running option', () => {
+    const bars = (state: any) =>
+      mount(state).tree.root.findAll((n: any) => n.type === 'ProjectAutonomyBar');
+    expect(bars({})).toHaveLength(0);
+    expect(bars({ projects: [{ ...project, autonomy: { enabled: true } }] })).toHaveLength(1);
   });
 
   it('acts on the selected session', () => {

@@ -536,6 +536,17 @@ export const api = {
     fetchJSON('/projects/provision/suggest', { method: 'POST', body: JSON.stringify(data) }),
   provisionProject: (data: any) =>
     fetchJSON('/projects/provision', { method: 'POST', body: JSON.stringify(data) }),
+  getProjectAutonomy: (projectId: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy`),
+  getProjectAlwaysAsk: (projectId: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/always-ask`),
+  pauseProject: (projectId: string, reason?: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/pause`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  resumeProject: (projectId: string) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/autonomy/resume`, { method: 'POST' }),
   updateProject: (projectId: string, data: Record<string, unknown>) =>
     saveProjectSettings(projectId, data, (path, body) =>
       fetchJSON(path, { method: 'PATCH', body: JSON.stringify(body) }),

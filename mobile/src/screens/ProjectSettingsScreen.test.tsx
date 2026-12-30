@@ -51,6 +51,9 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: host('main') })
 vi.mock('../utils/api', () => ({ api: apiMocks }));
 vi.mock('../components/ProjectScreenHeader', () => ({ default: () => null }));
 vi.mock('../components/settings/ProjectDefaultAutomationSection', () => ({ default: () => null }));
+vi.mock('../components/settings/ProjectAutonomySection', () => ({
+  default: () => <div data-testid="autonomy" />,
+}));
 vi.mock('../components/settings/ProjectEmailLogoSection', () => ({ default: () => null }));
 
 const appState: any = { projects: [], refreshProjects: vi.fn(() => Promise.resolve()) };
@@ -99,6 +102,33 @@ describe('ProjectSettingsScreen — feature request approval toggle', () => {
 
     expect(apiMocks.updateProject).toHaveBeenCalledWith('p1', { voting: { enabled: true } });
     flushSync(() => root.unmount());
+  });
+});
+
+describe('ProjectSettingsScreen, Autonomy', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('is there only for a project created with the self-running option', async () => {
+    for (const [autonomy, count] of [
+      [undefined, 0],
+      [{ enabled: false }, 1],
+    ] as const) {
+      const project = { id: 'p1', name: 'Acme', autonomy };
+      const { container, root } = mount();
+      flushSync(() =>
+        root.render(
+          <ProjectSettingsScreen
+            route={{ params: { projectId: 'p1', project } }}
+            navigation={{}}
+          />,
+        ),
+      );
+      await flush();
+      expect(container.querySelectorAll('[data-testid="autonomy"]')).toHaveLength(count);
+      flushSync(() => root.unmount());
+    }
   });
 });
 

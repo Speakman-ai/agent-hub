@@ -1,8 +1,15 @@
 import '../test/setup.js';
+import express from 'express';
 import type supertest from 'supertest';
+import supertestRequest from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import path from 'path';
 import { getRequest, createProject } from '../test/helpers.js';
+import { autonomy } from '../test/autonomy.js';
+import type { AuthenticatedRequest } from '../auth.js';
+import { getDb } from '../db.js';
+import { createSpendRecorder } from '../spend-ledger.js';
+import createProjectAutonomyRoutes from './project-autonomy.js';
 import config from '../config.js';
 import { createUser } from '../users-store.js';
 import { createMembership } from '../memberships-store.js';
@@ -165,6 +172,102 @@ describe('the model spend cap', () => {
   });
 });
 
+describe('what a page shows of it', () => {
+  const read = async (id: string) =>
+    (await request.get(`/api/projects/${id}/autonomy`).expect(200)).body;
+
+  it('says what stops automatic work: a pause, then the cap that is reached with its figure', async () => {
+    const id = await selfRunning();
+    expect(await read(id)).toMatchObject({ stop: null, ownerName: null });
+
+    createSpendRecorder(getDb(), {
+      turnId: `${id}-t`,
+      projectId: id,
+      sessionId: `${id}-s`,
+      agentId: 'a',
+      engine: 'claude-code',
+      model: null,
+    }).onEvent({
+      type: 'result',
+      text: '',
+      durationMs: null,
+      costUsd: 6,
+      numTurns: 1,
+      isError: false,
+    });
+    await request.post(`/api/projects/${id}/autonomy/pause`).expect(200);
+    const paused = await read(id);
+    expect(paused.stop).toEqual({ reason: 'project_paused', detail: null });
+    expect(paused.limits[0]).toMatchObject({
+      window: 'day',
+      capUsd: 5,
+      spentUsd: 6,
+      reached: true,
+    });
+
+    await request.post(`/api/projects/${id}/autonomy/resume`).expect(200);
+    const capped = await read(id);
+    expect(capped.stop.reason).toBe('model_spend_cap');
+    expect(capped.stop.detail).toContain('daily model spend cap: $6.00 of $5.00 is used');
+
+    await request
+      .patch(`/api/projects/${id}`)
+      .send({ autonomy: { enabled: false } })
+      .expect(200);
+    expect((await read(id)).stop).toBeNull();
+  });
+
+  it('explains work held because its owner is gone', async () => {
+    const id = await selfRunning();
+    findProject(id)!.autonomy!.ownerUserId = 'deleted-user';
+    expect(await read(id)).toMatchObject({
+      ownerName: null,
+      stop: { reason: 'autonomy_owner_missing', detail: expect.stringContaining('no account') },
+    });
+  });
+
+  it('keeps the caps and the list while it is turned off and on', async () => {
+    const id = await selfRunning();
+    const patch = (autonomy: unknown) =>
+      request.patch(`/api/projects/${id}`).send({ autonomy }).expect(200);
+    await patch({ alwaysAsk: ['purchase'] });
+    const before = await stored(id);
+    await patch({ enabled: false });
+    await patch({ enabled: true });
+    expect(await stored(id)).toEqual(before);
+  });
+});
+
+/** The routes with a recorded broadcast. */
+describe('open clients', () => {
+  it('hear of a pause and a resume, by project', async () => {
+    const broadcast = vi.fn();
+    const project = { id: 'heard', autonomy: autonomy({ ownerUserId: null }) };
+    const app = express();
+    app.use(express.json(), (req, _res, next) => {
+      (req as AuthenticatedRequest).authLocalOrgBypass = true;
+      next();
+    });
+    app.use(
+      createProjectAutonomyRoutes({
+        findProject: () => project as never,
+        saveProjects: vi.fn(),
+        broadcast,
+        runAutonomousLoop: vi.fn().mockResolvedValue(undefined),
+      }),
+    );
+    for (const action of ['pause', 'resume']) {
+      await supertestRequest(app).post(`/api/projects/heard/autonomy/${action}`).expect(200);
+    }
+    const event = {
+      type: 'projects_updated',
+      reason: 'project-autonomy-updated',
+      projectId: 'heard',
+    };
+    expect(broadcast.mock.calls).toEqual([[event], [event]]);
+  });
+});
+
 describe('a project created without the option', () => {
   it('can never get it', async () => {
     const id = (await createProject()).id as string;
@@ -299,6 +402,19 @@ describe('who may change it', () => {
     for (const attempt of attempts(keys.Admin)) expect((await attempt).status).toBe(200);
   });
 
+  it('tells a User that it is read-only and an Admin that it is not', async () => {
+    for (const [role, canChange] of [
+      ['User', false],
+      ['Admin', true],
+    ] as const) {
+      const res = await request
+        .get(`/api/projects/${id}/autonomy`)
+        .set('x-api-key', keys[role])
+        .expect(200);
+      expect(res.body.canChange).toBe(canChange);
+    }
+  });
+
   it('records the creator as the person the work runs as', async () => {
     const res = await request
       .post('/api/projects')
@@ -306,5 +422,10 @@ describe('who may change it', () => {
       .send({ id: `owned-${Date.now()}`, autonomy: {} })
       .expect(201);
     expect(res.body.autonomy).toMatchObject({ level: 'supervised', ownerUserId: adminId });
+    const page = await request
+      .get(`/api/projects/${res.body.id}/autonomy`)
+      .set('x-api-key', keys.Admin)
+      .expect(200);
+    expect(page.body.ownerName).toMatch(/^autonomy-Admin-/);
   });
 });

@@ -33,4 +33,14 @@ export function automaticWorkOwnerRefusal(project: Project): string | null {
   return canView ? null : AUTONOMY_OWNER_NO_ACCESS;
 }
 
-registerAutomaticWorkCheck('autonomy_owner', automaticWorkOwnerRefusal);
+const EXPLANATIONS: Record<string, string> = {
+  [AUTONOMY_OWNER_MISSING]: 'Automatic work has no account to run as on this Hub.',
+  [AUTONOMY_OWNER_NO_ACCESS]:
+    'The person automatic work runs as can no longer open this project. Give them access again to continue.',
+};
+
+registerAutomaticWorkCheck(
+  'autonomy_owner',
+  automaticWorkOwnerRefusal,
+  (_project, reason) => EXPLANATIONS[reason] ?? null,
+);

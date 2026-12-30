@@ -131,6 +131,7 @@ import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import {
   autonomyLooseningRefusal,
   autonomyPersonRefusal,
+  autonomyUpdatedEvent,
   autonomyWriteRefusal,
   spendCapRefusal,
 } from './project-autonomy.js';
@@ -3536,6 +3537,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
     if (pendingCases.length > 0) reviewHeldSessionsOfProject(project.id);
     if (icon.data !== undefined)
       broadcast({ type: 'projects_updated', reason: 'project-icon-updated' });
+    if (pendingAutonomy) broadcast(autonomyUpdatedEvent(project.id));
     // Re-register the wiki background agent so schedule/enable changes take
     // effect immediately without waiting for the next full scheduler sweep.
     // Only when this PATCH actually touched backgroundAgents — avoids

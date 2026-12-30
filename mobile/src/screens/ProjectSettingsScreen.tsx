@@ -16,6 +16,7 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import ProjectDefaultAutomationSection from '../components/settings/ProjectDefaultAutomationSection';
+import ProjectAutonomySection from '../components/settings/ProjectAutonomySection';
 import ProjectEmailLogoSection from '../components/settings/ProjectEmailLogoSection';
 import PrePushHookSection from '../components/settings/PrePushHookSection';
 import ReflectorSection from '../components/settings/ReflectorSection';
@@ -134,6 +135,14 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
 
         <Text style={styles.label}>GitHub repository</Text>
         <Text style={styles.readOnly}>{githubRepo ? githubRepo : 'No repo linked'}</Text>
+
+        {project.autonomy ? (
+          <ProjectAutonomySection
+            project={project}
+            revision={projects}
+            onProjectsChange={refreshProjects}
+          />
+        ) : null}
 
         <View style={styles.toggleRow}>
           <View style={styles.toggleTextCol}>

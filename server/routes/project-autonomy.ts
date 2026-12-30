@@ -20,6 +20,7 @@ import { getEpicManager } from '../epic-manager.js';
 import { describeAlwaysAsk } from '../always-ask-kinds.js';
 import { GATEWAY_CALLER_HEADER, isAgentCaller, isPersonStart } from '../person-caller.js';
 import {
+  automaticWorkStop,
   AutonomyPauseSchema,
   patchMayLoosen,
   pausedAutonomy,
@@ -27,6 +28,7 @@ import {
   type AutonomyPatchSchema,
 } from '../project-autonomy.js';
 import { modelSpendLimits } from '../project-spend-limit.js';
+import { getUserById } from '../users-store.js';
 import {
   AUTONOMY_ERROR,
   hasModelSpendCap,
@@ -44,6 +46,13 @@ const refusal = (
   code: string,
   message: string,
 ): AutonomyRefusal => ({ status, body: { error: message, code } });
+
+/** Names the project, so a desktop app linked to this Hub hears of it too. */
+export const autonomyUpdatedEvent = (projectId: string) => ({
+  type: 'projects_updated',
+  reason: 'project-autonomy-updated',
+  projectId,
+});
 
 /** The option hands agents work to start on their own, so an agent may not take it. */
 export function autonomyPersonRefusal(req: Request): AutonomyRefusal | null {
@@ -149,8 +158,36 @@ registerPath({
   request: { params: Params },
   responses: {
     200: {
-      description: 'The option, and the current spend against each cap.',
-      content: jsonContent(AutonomyResponse.extend({ limits: z.array(LimitSchema) })),
+      description: 'The option, the current spend against each cap, and what stops automatic work.',
+      content: jsonContent(
+        AutonomyResponse.extend({
+          ownerName: z.string().nullable().openapi({
+            description:
+              'Name of the person automatic work runs as. Null when none is stored or the account is gone.',
+          }),
+          canChange: z.boolean().openapi({
+            description:
+              'Whether this caller may change the option: an Admin or Owner, as a person.',
+          }),
+          stop: z
+            .object({
+              reason: z.string().openapi({
+                description:
+                  '`project_paused` when a person paused it, else the limit that stops it, such as `model_spend_cap`.',
+              }),
+              detail: z
+                .string()
+                .nullable()
+                .openapi({ description: 'The limit in full sentences. Null for a pause.' }),
+            })
+            .nullable()
+            .openapi({
+              description:
+                'What keeps all automatic work from starting now. Null while work may start or the option is off.',
+            }),
+          limits: z.array(LimitSchema),
+        }),
+      ),
     },
     404: {
       description:
@@ -275,7 +312,7 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       project.autonomy = previous;
       throw err;
     }
-    deps.broadcast({ type: 'projects_updated', reason: 'project-autonomy-updated' });
+    deps.broadcast(autonomyUpdatedEvent(project.id));
     res.json({ projectId: project.id, autonomy: next });
   }
 
@@ -288,6 +325,9 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
     res.json({
       projectId: project.id,
       autonomy: project.autonomy,
+      ownerName: getUserById(project.autonomy.ownerUserId ?? '')?.username ?? null,
+      canChange: autonomyWriteRefusal(req, project) === null,
+      stop: automaticWorkStop(project),
       limits: modelSpendLimits(project),
     });
   });

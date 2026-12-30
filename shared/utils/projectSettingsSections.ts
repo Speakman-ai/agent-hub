@@ -5,6 +5,7 @@
  */
 export const PROJECT_SETTINGS_SECTIONS = [
   { key: 'session-setup', label: 'Session setup' },
+  { key: 'autonomy', label: 'Autonomy' },
   { key: 'optimization', label: 'Optimization' },
   { key: 'secrets', label: 'Secrets' },
   { key: 'members', label: 'Members' },
@@ -18,6 +19,14 @@ export const PROJECT_SETTINGS_SECTIONS = [
 export type ProjectSettingsSection = (typeof PROJECT_SETTINGS_SECTIONS)[number]['key'];
 
 export const DEFAULT_PROJECT_SETTINGS_SECTION: ProjectSettingsSection = 'session-setup';
+
+/**
+ * The sections this project has. Autonomy exists only on a project created with
+ * the self-running option; on any other nothing may hint at it.
+ */
+export function projectSettingsSectionsFor(project: { autonomy?: unknown } | null | undefined) {
+  return PROJECT_SETTINGS_SECTIONS.filter((s) => s.key !== 'autonomy' || !!project?.autonomy);
+}
 
 const VIEW_HEAD = 'project-settings:';
 

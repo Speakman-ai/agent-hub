@@ -97,6 +97,25 @@ function refusalOf(
   return null;
 }
 
+/** What a person is shown while no automatic work can start on the project. */
+export interface AutomaticWorkStop {
+  /** The name {@link automaticWorkRefusal} gives. */
+  reason: string;
+  /** In full sentences, when the check that gave it can explain it. */
+  detail: string | null;
+}
+
+/**
+ * What holds all of the project's automatic work now, for a page to show. Null
+ * while work may start or the option is off. A limit on one epic is not here.
+ * Unlike {@link automaticWorkRefusal} it logs nothing.
+ */
+export function automaticWorkStop(project: Project): AutomaticWorkStop | null {
+  if (!project.autonomy?.enabled) return null;
+  const reason = refusalOf(project, 'status', {});
+  return reason ? { reason, detail: automaticWorkRefusalDetail(project, reason) } : null;
+}
+
 /** Last reason logged per project, kind and subject. */
 const logged = new Map<string, string>();
 
