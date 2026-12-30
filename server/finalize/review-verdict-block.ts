@@ -85,6 +85,26 @@ export interface ReviewThreadInput {
   line_end: number | null;
   body: string;
   category?: ReviewFindingCategory;
+  /** Another card the reviewer says owns the missing work. Unchecked. */
+  deferred_to?: DeferredTo;
+}
+
+export interface DeferredTo {
+  /** Card id. */
+  card: string;
+  /** Text of that card that covers the work, quoted. */
+  criterion: string;
+}
+
+/** A named card keeps its claim even without a quote, so the check can say why it fails. */
+function normalizeDeferredTo(v: unknown): DeferredTo | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const { card, criterion } = v as Record<string, unknown>;
+  if (typeof card !== 'string' || !card.trim()) return undefined;
+  return {
+    card: card.trim().slice(0, 100),
+    criterion: typeof criterion === 'string' ? criterion.trim().slice(0, 4_000) : '',
+  };
 }
 
 export interface ReviewVerdictTask {
@@ -354,12 +374,14 @@ export function sanitiseThreadInputs(rawThreads: unknown[]): ReviewThreadInput[]
     const bodyRaw = typeof t.body === 'string' ? t.body : '';
     if (!bodyRaw.trim()) continue;
     const category = normalizeReviewFindingCategory(t.category);
+    const deferredTo = normalizeDeferredTo(t.deferred_to);
     out.push({
       file_path: filePath,
       line_start: coerceLine(t.line_start),
       line_end: coerceLine(t.line_end),
       body: truncateBody(bodyRaw),
       ...(category ? { category } : {}),
+      ...(deferredTo ? { deferred_to: deferredTo } : {}),
     });
   }
   return out;

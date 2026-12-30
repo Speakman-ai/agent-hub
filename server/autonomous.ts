@@ -2224,6 +2224,18 @@ function startWorkerForCard(
     return refuse('ineligible', err instanceof Error ? err.message : String(err));
   }
   manager?.noteWorkerStarted(card.id, epic.id);
+  const managerPrompt = args.prompt?.trim() || null;
+  if (managerPrompt) {
+    try {
+      d.stmts.setEpicWorkerBrief?.run(card.id, managerPrompt, Date.now());
+    } catch (err: unknown) {
+      // The worker still gets the brief; only the reviewer goes without it.
+      console.warn(
+        `[Autonomous] Could not keep the brief for card ${card.id}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
 
   d.broadcast({
     type: 'autonomous_assigned',
@@ -2243,7 +2255,7 @@ function startWorkerForCard(
     sessionId,
     spikeAssign,
     linkedSpecItem,
-    managerPrompt: args.prompt?.trim() || null,
+    managerPrompt,
     startedBy: byPerson ? 'person' : manager ? 'manager' : 'dispatch',
     startedByUserId: byPerson ? ownerUserId : null,
     onMachine: !!workerMachine,

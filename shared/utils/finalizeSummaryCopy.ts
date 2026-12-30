@@ -53,6 +53,10 @@ export function followUpsEmptyStateMessage(summarySource: string | null | undefi
   return summarySource === 'llm' ? NO_FOLLOW_UPS_MESSAGE : FOLLOW_UPS_UNAVAILABLE_MESSAGE;
 }
 
+/** Intro above missing work the review left to other cards of the epic. */
+export const DEFERRED_PARTS_MESSAGE =
+  'The reviewer found these missing here, and another open card in the epic owns each one:';
+
 /** Intro above the cards Finalize filed for review findings it did not block on. */
 export const FOLLOW_UP_CARDS_MESSAGE =
   'The reviewer raised these too late to block this run, and they are still open. ' +

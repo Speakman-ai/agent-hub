@@ -16,7 +16,7 @@
 
 import { createHash, randomUUID } from 'crypto';
 import type { FinalizeReviewFindingRow, FinalizeReviewRoundRow, Stmts } from '../types.js';
-import { waivedFindingText } from './late-finding-note.js';
+import { findingTextWithoutNotes } from './late-finding-note.js';
 import { reviewFindingClusterKey } from './review-cluster-tracker.js';
 import { findingSeverity } from './review-dispute.js';
 import {
@@ -38,6 +38,7 @@ export type ReviewHistoryWriteStmts = Pick<Stmts, ReviewHistoryStmtKey> &
       | 'setFinalizeReviewRoundHeadSha'
       | 'setFinalizeReviewRoundDiffOnly'
       | 'setFinalizeReviewRoundSweepFiles'
+      | 'setFinalizeReviewFindingDeferredCard'
     >
   >;
 
@@ -51,6 +52,8 @@ export interface ReviewHistoryFindingInput {
   category?: string;
   /** `reviewer_threads.id` written in the same pass. */
   thread_id?: string | null;
+  /** The open epic card that owns the missing work, once checked. */
+  deferred_card_id?: string | null;
 }
 
 export interface RecordReviewRoundInput {
@@ -97,7 +100,7 @@ type Spot = {
 export const STILL_RAISED_BODY_SIMILARITY = 0.5;
 
 function bodyTokens(body: string): Set<string> {
-  const own = waivedFindingText(body ?? '') ?? body ?? '';
+  const own = findingTextWithoutNotes(body ?? '');
   const text = own.replace(/\*\*\[\d+\s*\/\s*10\]\*\*/g, ' ').toLowerCase();
   return new Set(text.match(/[a-z0-9_]{3,}/g) ?? []);
 }
@@ -169,8 +172,9 @@ export function recordReviewRound(
   for (const f of input.findings) {
     const category = categorizeReviewFinding(f);
     const clusterKey = reviewFindingClusterKey(f);
+    const findingId = newId();
     stmts.insertFinalizeReviewFinding.run(
-      newId(),
+      findingId,
       roundId,
       input.runId,
       input.projectId,
@@ -186,6 +190,9 @@ export function recordReviewRound(
       now,
       f.thread_id ?? null,
     );
+    if (f.deferred_card_id) {
+      stmts.setFinalizeReviewFindingDeferredCard?.run(f.deferred_card_id, findingId);
+    }
     stored.push({
       file_path: f.file_path,
       line_start: f.line_start,

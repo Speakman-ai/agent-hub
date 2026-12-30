@@ -65,6 +65,7 @@ import { parseTurnChangeSummaryMetadata } from '@shared/utils/turnChangeSummary'
 import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
 import { describeFinalizeFailureReason } from '@shared/utils/finalizeFailureReason';
 import {
+  DEFERRED_PARTS_MESSAGE,
   FOLLOW_UP_CARDS_MESSAGE,
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
@@ -719,13 +720,19 @@ function ManualTestingList({ steps, testID }: any) {
   ));
 }
 
-function FollowUpCardLink({ card }: { card: { id: string; projectId: string; title: string } }) {
+function FollowUpCardLink({
+  card,
+  testID = 'finalize-summary-follow-up-card',
+}: {
+  card: { id: string; projectId: string; title: string };
+  testID?: string;
+}) {
   const navigation = useNavigation<any>();
   return (
     <Text
       style={[styles.body, { color: colors.amber400 }]}
       accessibilityRole="link"
-      testID="finalize-summary-follow-up-card"
+      testID={testID}
       onPress={() => navigation.navigate('Kanban', { projectId: card.projectId, cardId: card.id })}
     >
       {card.title}
@@ -826,6 +833,29 @@ export function FinalizeRunSummaryBlock({ message, projectId = null }: any) {
           <Text style={styles.body}>{FOLLOW_UP_CARDS_MESSAGE}</Text>
           {meta.followUpCards.map((card) => (
             <FollowUpCardLink key={card.id} card={card} />
+          ))}
+        </Section>
+      ) : null}
+
+      {meta.deferredParts.length ? (
+        <Section
+          icon="arrow-forward-outline"
+          title="Left to other cards"
+          testID="finalize-summary-deferred-parts"
+        >
+          <Text style={styles.body}>{DEFERRED_PARTS_MESSAGE}</Text>
+          {meta.deferredParts.map((part, i) => (
+            <View key={`${part.cardId}-${i}`}>
+              <FollowUpCardLink
+                card={{ id: part.cardId, projectId: part.projectId, title: part.cardTitle }}
+                testID="finalize-summary-deferred-card"
+              />
+              {part.body ? (
+                <Text style={styles.body} selectable>
+                  {part.body}
+                </Text>
+              ) : null}
+            </View>
           ))}
         </Section>
       ) : null}

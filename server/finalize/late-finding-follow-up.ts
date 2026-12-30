@@ -25,7 +25,11 @@ import type {
 import { getOrCreateBoard, linkCardToEpic } from '../routes/board.js';
 import { isColumnDone } from '../kanban-blockers.js';
 import { parseSourceMeta, serializeSourceMeta } from '../source-provenance.js';
-import { ACCEPTED_FINDING_NOTE_MARKER, waivedFindingText } from './late-finding-note.js';
+import {
+  ACCEPTED_FINDING_NOTE_MARKER,
+  isDeferredFinding,
+  waivedFindingText,
+} from './late-finding-note.js';
 import { blockingFindings } from './review-convergence.js';
 import {
   findingBodySimilarity,
@@ -70,7 +74,7 @@ type Finding = FinalizeReviewFindingRow;
 type LocatedFinding = Finding & { head_sha: string | null };
 
 /** The run and the runs it retried, oldest first: a retry restarts at round 1. */
-export function runChain(stmts: Stmts, runId: string): string[] {
+export function runChain(stmts: Pick<Stmts, 'getFinalizeRun'>, runId: string): string[] {
   const chain: string[] = [];
   let next: string | null = runId;
   while (next && !chain.includes(next) && chain.length < MAX_RUN_CHAIN) {
@@ -124,7 +128,8 @@ export async function selectOpenLateFindings(args: {
   const finalRound = args.rounds[args.rounds.length - 1]?.id;
   const open: LocatedFinding[] = [];
   for (const finding of args.findings) {
-    if (waivedFindingText(finding.body) === null) continue;
+    // A deferred finding already has its card.
+    if (waivedFindingText(finding.body) === null || isDeferredFinding(finding.body)) continue;
     if (open.some((f) => isDuplicate(f, finding))) continue;
     const stillRaised = args.findings.some(
       (f) => f.round_id === finalRound && soundsAlike(finding, f),

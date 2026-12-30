@@ -81,6 +81,22 @@ describe('FinalizeRunSummaryBlock', () => {
     expect(link).toHaveAttribute('href', '/projects/p1/board?card=card-9');
   });
 
+  it('links the cards that own the parts the review deferred', () => {
+    render(
+      <FinalizeRunSummaryBlock
+        message={summaryMessage({
+          deferredParts: [
+            { cardId: 'card-7', projectId: 'p1', cardTitle: 'Session gate', body: 'No gate yet.' },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByTestId('finalize-summary-deferred-parts')).toHaveTextContent('No gate yet.');
+    const link = screen.getByTestId('finalize-summary-deferred-card');
+    expect(link).toHaveTextContent('Session gate');
+    expect(link).toHaveAttribute('href', '/projects/p1/board?card=card-7');
+  });
+
   it('shows no open-findings section when nothing was filed', () => {
     render(<FinalizeRunSummaryBlock message={summaryMessage()} />);
     expect(screen.queryByTestId('finalize-summary-follow-up-cards')).toBeNull();

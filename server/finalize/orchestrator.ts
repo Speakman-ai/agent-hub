@@ -91,6 +91,9 @@ import type { CiConfig, CiConfigParseResult } from './ci-config.js';
 import { resolveCiConfig, type CiConfigSource } from './ci-config-source.js';
 import { getServerCiConfig } from './ci-config-store.js';
 import { runReviewerDispatch } from './reviewer-dispatch.js';
+import { listDeferredParts } from './deferred-parts.js';
+import type { EpicScopeStmts } from './epic-scope.js';
+import { isDeferredFinding } from './late-finding-note.js';
 import type {
   ReviewerDispatchOutcome,
   ReviewerLocalDiffInputs,
@@ -577,7 +580,9 @@ export interface OrchestratorDeps {
         | 'markLessonCreditApplied'
         | 'isLessonCreditPending'
       >
-    >;
+    > &
+    // The epic around a card, for its review (see epic-scope.ts).
+    Partial<EpicScopeStmts>;
   broadcast: BroadcastFn;
   /**
    * Store for per-step CI output blobs (S3 or local dir). Forwarded into the
@@ -2413,12 +2418,15 @@ export async function runFinalize(
             }>;
             reviewClusterHistory.push({
               round: loopCount,
-              findings: rows.map((r) => ({
-                file_path: r.file_path ?? '',
-                line_start: r.line_start ?? null,
-                line_end: r.line_end ?? null,
-                body: r.body ?? '',
-              })),
+              // Work another card owns is not this session's to fix.
+              findings: rows
+                .filter((r) => !isDeferredFinding(r.body ?? ''))
+                .map((r) => ({
+                  file_path: r.file_path ?? '',
+                  line_start: r.line_start ?? null,
+                  line_end: r.line_end ?? null,
+                  body: r.body ?? '',
+                })),
             });
           } catch (err) {
             log(
@@ -3385,6 +3393,10 @@ export async function runFinalize(
                 headSha: gateOutcome.validatedHeadSha,
                 card: opts.card,
                 followUpCards,
+                deferredParts: listDeferredParts(deps.stmts, {
+                  reviewRunId: reviewRunIdFor(deps, sessionId, mode, runId),
+                  projectId: opts.project.id,
+                }),
                 qaOutcome: summaryQa,
                 config: { openaiApiKey: deps.config.openaiApiKey ?? null },
               },

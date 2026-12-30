@@ -9,7 +9,8 @@
  *   - sits on lines the session did not touch since the previous round
  *     (commits a rebase brought in from the base branch do not count),
  *   - repeats no unresolved blocker of an earlier round (a finding that never
- *     blocked, or that a later round approved over, is not one), and
+ *     blocked, or that a later round approved over, is not one; a finding
+ *     deferred to another card is, since that card may have closed), and
  *   - scores below {@link LATE_FINDING_BLOCKING_SEVERITY},
  *
  * is "late" (unless the round was a sweep of its file, see
@@ -18,7 +19,7 @@
  * `late-finding-follow-up.ts` files it as a card. Pure module apart from the
  * git read.
  */
-import { lateFindingNote, waivedFindingText } from './late-finding-note.js';
+import { isDeferredFinding, lateFindingNote, waivedFindingText } from './late-finding-note.js';
 import { laterFindingStillRaises } from './review-history.js';
 import { findingSeverity } from './review-dispute.js';
 
@@ -261,7 +262,9 @@ export function isLateFinding(
   const score = findingSeverity(f.body);
   if (score === null || score >= LATE_FINDING_BLOCKING_SEVERITY) return false;
   if (touchesChangedLines(f, changed)) return false;
-  return !priorFindings.some((p) => blocksItsRound(p) && laterFindingStillRaises(p, f));
+  return !priorFindings.some(
+    (p) => (blocksItsRound(p) || isDeferredFinding(p.body)) && laterFindingStillRaises(p, f),
+  );
 }
 
 /** A JSON list of paths kept on a round row. */

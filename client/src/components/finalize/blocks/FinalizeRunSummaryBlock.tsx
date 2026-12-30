@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   PlayCircle,
 } from 'lucide-react';
 import {
+  DEFERRED_PARTS_MESSAGE,
   FOLLOW_UP_CARDS_MESSAGE,
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
@@ -243,6 +245,32 @@ export default function FinalizeRunSummaryBlock({
                     >
                       {card.title}
                     </a>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
+
+          {meta.deferredParts.length ? (
+            <Section
+              testId="finalize-summary-deferred-parts"
+              icon={ArrowRight}
+              title="Left to other cards"
+            >
+              <p className="mb-1">{DEFERRED_PARTS_MESSAGE}</p>
+              <ul className="space-y-1">
+                {meta.deferredParts.map((part, i) => (
+                  <li key={`${part.cardId}-${i}`} className="break-words">
+                    <a
+                      href={boardCardPath(part.projectId, part.cardId) ?? undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid="finalize-summary-deferred-card"
+                      className="text-sky-300 underline decoration-dotted hover:text-sky-200"
+                    >
+                      {part.cardTitle}
+                    </a>
+                    {part.body ? `: ${part.body}` : null}
                   </li>
                 ))}
               </ul>

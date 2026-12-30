@@ -332,6 +332,14 @@ export function parseFinalizeRunSummaryMetadata(metadataString: any) {
         projectId: c.projectId as string,
         title: typeof c.title === 'string' && c.title ? c.title : 'Review follow-up',
       })),
+    deferredParts: ((Array.isArray(parsed.deferredParts) ? parsed.deferredParts : []) as any[])
+      .filter((p: any) => p && typeof p.cardId === 'string' && typeof p.projectId === 'string')
+      .map((p: any) => ({
+        cardId: p.cardId as string,
+        projectId: p.projectId as string,
+        cardTitle: typeof p.cardTitle === 'string' && p.cardTitle ? p.cardTitle : 'Open card',
+        body: typeof p.body === 'string' ? p.body : '',
+      })),
   };
 }
 

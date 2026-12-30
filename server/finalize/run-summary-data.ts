@@ -14,6 +14,7 @@
 
 import { boardCardPath } from '../../shared/utils/testSelectionDisplay.js';
 import {
+  DEFERRED_PARTS_MESSAGE,
   FOLLOW_UP_CARDS_MESSAGE,
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
@@ -29,6 +30,8 @@ import { parseFinalizeTimelineMetadata } from './timeline-message.js';
 export const MAX_FINDINGS_PER_ROUND = 25;
 /** Cap on a single finding body in the persisted payload. */
 export const MAX_FINDING_BODY_LEN = 800;
+/** Cap on a deferred part's text: the card it links to holds the detail. */
+export const MAX_DEFERRED_BODY_LEN = 300;
 /** Cap on commit subjects kept in the persisted payload. */
 export const MAX_COMMIT_SUBJECTS = 40;
 
@@ -53,6 +56,15 @@ export interface FinalizeFollowUpCard {
   projectId: string;
   title: string;
   findingCount: number;
+}
+
+/** Missing work the review left to another open card of the epic. */
+export interface DeferredPart {
+  cardId: string;
+  projectId: string;
+  cardTitle: string;
+  filePath: string;
+  body: string;
 }
 
 export interface DiffStatTotals {
@@ -200,6 +212,8 @@ export interface FinalizeRunSummaryPayload {
   followUps: string[];
   /** Cards filed for review findings that were waived as late and are still open. */
   followUpCards: FinalizeFollowUpCard[];
+  /** Work the review left to other cards of the epic. */
+  deferredParts: DeferredPart[];
 }
 
 export interface BuildRunSummaryPayloadArgs {
@@ -216,6 +230,7 @@ export interface BuildRunSummaryPayloadArgs {
     followUps?: string[];
   } | null;
   followUpCards?: readonly FinalizeFollowUpCard[];
+  deferredParts?: readonly DeferredPart[];
   qaOutcome?: FinalizeQaOutcome | null;
 }
 
@@ -251,7 +266,15 @@ export function buildFinalizeRunSummaryPayload(
     manualTesting: args.narrative?.manualTesting ?? [],
     followUps: args.narrative?.followUps ?? [],
     followUpCards: [...(args.followUpCards ?? [])],
+    deferredParts: (args.deferredParts ?? []).map((p) => ({
+      ...p,
+      body: clip(p.body.replace(/\s+/g, ' '), MAX_DEFERRED_BODY_LEN),
+    })),
   };
+}
+
+function boardCardLink(projectId: string, cardId: string, title: string): string {
+  return `[${title.replace(/([\\[\]])/g, '\\$1')}](${boardCardPath(projectId, cardId)})`;
 }
 
 /**
@@ -281,11 +304,16 @@ export function renderFinalizeRunSummaryMarkdown(payload: FinalizeRunSummaryPayl
     out.push('### Open review findings');
     out.push(FOLLOW_UP_CARDS_MESSAGE);
     out.push(
-      payload.followUpCards
-        .map((c) => {
-          const title = c.title.replace(/([\\[\]])/g, '\\$1');
-          return `- [${title}](${boardCardPath(c.projectId, c.id)})`;
-        })
+      payload.followUpCards.map((c) => `- ${boardCardLink(c.projectId, c.id, c.title)}`).join('\n'),
+    );
+  }
+
+  if (payload.deferredParts.length) {
+    out.push('### Left to other cards');
+    out.push(DEFERRED_PARTS_MESSAGE);
+    out.push(
+      payload.deferredParts
+        .map((p) => `- ${boardCardLink(p.projectId, p.cardId, p.cardTitle)}: ${p.body}`)
         .join('\n'),
     );
   }

@@ -169,6 +169,7 @@ interface MockStmts {
   updateKanbanCard: { run: Mock };
   moveKanbanCard: { run: Mock };
   markCardDispatchedByAutonomous: { run: Mock };
+  setEpicWorkerBrief: { run: Mock };
   createKanbanCardComment: { run: Mock };
   // Blocker enrichment (loadBoardBlockers → getBlockersForBoard; default
   // empty so existing tests don't have to know about this edge).
@@ -213,6 +214,7 @@ function makeStmts(overrides: Partial<MockStmts> = {}): MockStmts {
     updateKanbanCard: { run: vi.fn() },
     moveKanbanCard: { run: vi.fn() },
     markCardDispatchedByAutonomous: { run: vi.fn() },
+    setEpicWorkerBrief: { run: vi.fn() },
     createKanbanCardComment: { run: vi.fn() },
     getBlockersForBoard: { all: vi.fn(() => []) },
     getBlockersForCard: { all: vi.fn(() => []) },
@@ -772,6 +774,12 @@ describe('spawnEpicWorkerForCard', () => {
     expect(content).toContain('# Task: Payment form');
     expect(content).toContain('Card text');
     expect(content).toContain('## Brief from the epic manager');
+    // Kept for the Finalize reviewer.
+    expect(stmts.setEpicWorkerBrief.run).toHaveBeenCalledWith(
+      'c1',
+      'Manager brief: build the payment form.',
+      expect.any(Number),
+    );
     expect(mockMarkFinalizeAutomationFn).toHaveBeenCalledWith(
       expect.anything(),
       result.sessionId,

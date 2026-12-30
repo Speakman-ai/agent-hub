@@ -1445,7 +1445,8 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       body TEXT NOT NULL,
       still_raised INTEGER,
       created_at INTEGER NOT NULL,
-      thread_id TEXT
+      thread_id TEXT,
+      deferred_card_id TEXT
     );
     CREATE INDEX IF NOT EXISTS finalize_review_findings_run
       ON finalize_review_findings(run_id, round);
@@ -3540,6 +3541,15 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     );
     CREATE INDEX IF NOT EXISTS idx_epic_manager_offers_epic ON epic_manager_offers(epic_id);
   `);
+  // The latest brief an epic manager wrote for a card's worker, so the Finalize
+  // reviewer judges the change by the same scope the worker was given.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS epic_worker_briefs (
+      card_id TEXT PRIMARY KEY REFERENCES kanban_cards(id) ON DELETE CASCADE,
+      brief TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
   // Who started an epic: the person whose start approved its plan, the agent
   // that started it, or both. Written only on projects created with the
   // self-running option (epic-plan-approval.ts).
@@ -4599,6 +4609,9 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     );
     if (cols.length > 0 && !cols.includes('thread_id')) {
       db.exec('ALTER TABLE finalize_review_findings ADD COLUMN thread_id TEXT');
+    }
+    if (cols.length > 0 && !cols.includes('deferred_card_id')) {
+      db.exec('ALTER TABLE finalize_review_findings ADD COLUMN deferred_card_id TEXT');
     }
     // The commit a review pass read; its findings' lines are as of that commit.
     const roundCols = (db.pragma('table_info(finalize_review_rounds)') as { name: string }[]).map(
@@ -9528,6 +9541,14 @@ function initDb(dataDir: string): void {
          category, severity, cluster_key, fingerprint, body, still_raised, created_at, thread_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
     ),
+    setFinalizeReviewFindingDeferredCard: db.prepare(
+      'UPDATE finalize_review_findings SET deferred_card_id = ? WHERE id = ?',
+    ),
+    setEpicWorkerBrief: db.prepare(
+      `INSERT INTO epic_worker_briefs (card_id, brief, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(card_id) DO UPDATE SET brief = excluded.brief, created_at = excluded.created_at`,
+    ),
+    getEpicWorkerBrief: db.prepare('SELECT brief FROM epic_worker_briefs WHERE card_id = ?'),
     listFinalizeReviewFindingsForRound: db.prepare(
       `SELECT * FROM finalize_review_findings WHERE run_id = ? AND round = ? ORDER BY file_path ASC, line_start ASC NULLS FIRST, created_at ASC`,
     ),

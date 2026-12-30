@@ -116,6 +116,23 @@ describe('renderTimelineSystemMessage', () => {
     expect(navigate).toHaveBeenCalledWith('Kanban', { projectId: 'p1', cardId: 'card-9' });
   });
 
+  it('opens the card that owns a part the review deferred', () => {
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_run_summary',
+          deferredParts: [
+            { cardId: 'card-7', projectId: 'p1', cardTitle: 'Session gate', body: 'No gate yet.' },
+          ],
+        }),
+      ),
+    );
+    expect(allText(r)).toContain('No gate yet.');
+    const [link] = byTestId(r, 'finalize-summary-deferred-card');
+    act(() => link.props.onPress());
+    expect(navigate).toHaveBeenCalledWith('Kanban', { projectId: 'p1', cardId: 'card-7' });
+  });
+
   it('groups review-round findings by file with a verdict pill', () => {
     const msg = systemMessage({
       kind: 'finalize_review_round',

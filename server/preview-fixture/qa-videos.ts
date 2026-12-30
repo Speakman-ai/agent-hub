@@ -34,10 +34,13 @@ import { saveSessionArtifact } from '../artifacts/save-session-artifact.js';
 import config from '../config.js';
 import { qaScreenSizeOf } from '../../shared/utils/qaScreenSize.js';
 import { currentDbHandle, type DbHandle } from '../db.js';
+import { listDeferredParts } from '../finalize/deferred-parts.js';
 import { recordQaFix } from '../finalize/metrics.js';
 import { describeQaFix } from '../finalize/qa-fix-files.js';
 import { markQaMiss } from '../finalize/qa-history.js';
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
+import { runReviewerDispatch } from '../finalize/reviewer-dispatch.js';
+import { collectFinalizeReviewRounds } from '../finalize/run-summary-data.js';
 import {
   insertVideo,
   insertVideoPart,
@@ -52,7 +55,7 @@ import {
   recordQaResult,
   startQaRun,
 } from '../qa-status.js';
-import type { SessionRow } from '../types.js';
+import type { KanbanCardRow, MessageRow, Project, SessionRow } from '../types.js';
 import {
   finishFixtureRound,
   insertFixtureChecks,
@@ -61,6 +64,7 @@ import {
   insertFixtureRun,
   keepFixtureRound,
   MINUTE,
+  sqlTime,
   type FixtureRun,
 } from './qa-rows.js';
 import { seedFixtureOldQaData } from './old-qa-data.js';
@@ -261,6 +265,11 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
     });
     const broken = { ...run, headSha: BROKEN_SHA };
     insertFixtureChecks(broken, 1, endedAt - 13 * MINUTE);
+    await reviewWithDeferral(org, broken, endedAt - 13 * MINUTE);
+    const reviewRounds = collectFinalizeReviewRounds(
+      s.getMessages.all(ordering.id) as MessageRow[],
+      run.id,
+    );
     const failedEnv = environment(broken, 1, endedAt - 10 * MINUTE);
     const first = await test(plan, broken, failedEnv, endedAt - 11 * MINUTE, ['pass', 'fail']);
     const second = await test(
@@ -304,6 +313,9 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
         round: 2,
         headSha: HEAD_SHA,
         qa: summarizeFinalizeQa(outcome),
+        reviewRounds,
+        finalVerdict: reviewRounds.at(-1)?.verdict ?? null,
+        deferredParts: listDeferredParts(s, { reviewRunId: run.id, projectId }),
       }),
       ...([null, null, null] as const),
       new Date(endedAt).toISOString().replace('T', ' ').slice(0, 19),
@@ -512,9 +524,70 @@ function removeInterrupted({ db }: DbHandle, projectId: string): void {
       ['finalize_qa_rounds', 'run_id'],
       ['finalize_qa_misses', 'family_run_id'],
       ['finalize_qa_environments', 'run_id'],
+      ['reviewer_threads', 'run_id'],
+      ['finalize_review_findings', 'run_id'],
+      ['finalize_review_rounds', 'run_id'],
       ['finalize_runs', 'id'],
     ]) {
       db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(id);
     }
   }
+}
+
+/**
+ * The run's review: approved, with one finding left to an open card of the
+ * epic. The run's own review step checks and records it; only the reviewer's
+ * answer is made up. Does nothing for a session with no such card.
+ */
+async function reviewWithDeferral(
+  { db, stmts: s }: DbHandle,
+  run: FixtureRun,
+  at: number,
+): Promise<void> {
+  const cards = db
+    .prepare(
+      `SELECT own.id AS ownId, c.id, c.description FROM kanban_cards c
+         JOIN kanban_cards own ON own.epic_id = c.epic_id AND own.id != c.id
+         JOIN kanban_columns col ON col.id = c.column_id
+        WHERE own.session_id = ? AND col.name = 'To Do' ORDER BY c.title LIMIT 1`,
+    )
+    .get(run.sessionId) as { ownId: string; id: string; description: string } | undefined;
+  if (!cards) return;
+  s.updateFinalizeRunLoopRound.run(1, run.id);
+  await runReviewerDispatch(
+    {
+      stmts: s,
+      broadcast: () => {},
+      transactional: (fn) => db.transaction(fn)(),
+      runReviewer: async () => ({
+        verdict: 'changes_requested',
+        threads: [
+          {
+            file_path: 'client/src/components/SessionStrip.tsx',
+            line_start: null,
+            line_end: null,
+            body: '**[7/10]** The session strip does not show a verify status yet.',
+            deferred_to: { card: cards.id, criterion: cards.description },
+          },
+        ],
+      }),
+    },
+    {
+      runId: run.id,
+      sessionId: run.sessionId,
+      worktreePath: '/nonexistent',
+      inputs: { baseSha: '', headSha: run.headSha, changedFiles: [], unifiedDiff: '' },
+      card: s.getKanbanCard.get(cards.ownId) as KanbanCardRow,
+      project: { id: run.projectId } as Project,
+    },
+  );
+  // The review step reopened the ended run and stamped its message with now.
+  db.prepare("UPDATE finalize_runs SET status = 'cancelled', phase = 'qa' WHERE id = ?").run(
+    run.id,
+  );
+  db.prepare(
+    `UPDATE messages SET created_at = ?
+      WHERE json_extract(metadata, '$.runId') = ?
+        AND json_extract(metadata, '$.kind') = 'finalize_review_round'`,
+  ).run(sqlTime(at), run.id);
 }

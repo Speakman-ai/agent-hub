@@ -2071,6 +2071,8 @@ export interface FinalizeReviewFindingRow {
   created_at: number;
   /** `reviewer_threads.id` the finding was recorded with; null on rows written before it was kept. */
   thread_id?: string | null;
+  /** The open epic card this missing work was left to (`epic-scope.ts`). */
+  deferred_card_id?: string | null;
 }
 
 /** Nullable outcome fields are populated only on new terminal metric rows. */
@@ -3214,6 +3216,9 @@ export interface Stmts {
   listFinalizeReviewFindingsForRun: Stmt;
   listFinalizeReviewFindingsForProjectFile: Stmt;
   setFinalizeReviewFindingStillRaised: Stmt;
+  setFinalizeReviewFindingDeferredCard: Stmt;
+  setEpicWorkerBrief: Stmt;
+  getEpicWorkerBrief: Stmt;
 
   // finalize_metrics — metric events plus one mutable terminal outcome per run.
   // See `server/finalize/metrics-schema.ts` for the table shape and

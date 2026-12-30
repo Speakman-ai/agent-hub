@@ -82,8 +82,19 @@ import {
   coerceEnvironmentOnlyReviewVerdict,
   normalizeReviewFindingCategory,
   REVIEW_FINDING_CATEGORIES,
+  type DeferredTo,
   type ReviewFindingCategory,
 } from './review-verdict-block.js';
+import { extractCriteriaBlocks } from './acceptance-criteria.js';
+import {
+  EPIC_SCOPE_BYTE_BUDGET,
+  DEFERRED_TO_OUTPUT_CONTRACT,
+  loadEpicReviewScope,
+  renderEpicScopeForReviewer,
+  settleDeferredFindings,
+  type EpicReviewScope,
+  type EpicScopeStmts,
+} from './epic-scope.js';
 import { recordReviewRound, type ReviewHistoryWriteStmts } from './review-history.js';
 import {
   collectInterRoundChangedLines,
@@ -103,6 +114,8 @@ import { isReviewerInfraStallError, reviewerStallCauseLabel } from './reviewer-i
 import { isReviewerModelUnavailableError } from './reviewer-provider-error.js';
 import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
 import { isReviewerHubAccessError } from './reviewer-hub-access.js';
+
+export { extractCriteriaBlocks };
 
 const execFileAsync = promisify(execFile);
 
@@ -142,15 +155,17 @@ export const REVIEWER_CARD_SPEC_BYTE_BUDGET = 6_000;
  * Bytes reserved inside {@link SAFE_ARG_STRLEN_BYTES} for everything in the
  * prompt that is not the patch body: headers, the severity rubric, the
  * output-format contract, and the partial-input notice (~3 KB measured), plus
- * the changed-file list (bounded by {@link REVIEWER_FILE_LIST_BYTE_BUDGET})
- * and the card spec (bounded by {@link REVIEWER_CARD_SPEC_BYTE_BUDGET}).
+ * the changed-file list (bounded by {@link REVIEWER_FILE_LIST_BYTE_BUDGET}),
+ * the card spec (bounded by {@link REVIEWER_CARD_SPEC_BYTE_BUDGET}), and the
+ * epic section (bounded by {@link EPIC_SCOPE_BYTE_BUDGET}).
  * The remainder is slack for the diff's truncation marker and prompt growth.
  *
  * Every component of the prompt must be bounded in BYTES for this reserve to
  * mean anything — a count-only cap on a variable-length section is not a size
  * cap. The worst-case assertions live in reviewer-dispatch.test.ts.
  */
-const REVIEWER_PROMPT_RESERVE_BYTES = 20_000 + REVIEWER_CARD_SPEC_BYTE_BUDGET;
+const REVIEWER_PROMPT_RESERVE_BYTES =
+  20_000 + REVIEWER_CARD_SPEC_BYTE_BUDGET + EPIC_SCOPE_BYTE_BUDGET;
 
 /** Changed-file names listed before the tail is summarised as a count. */
 export const REVIEWER_FILE_LIST_CAP = 200;
@@ -237,6 +252,10 @@ export interface ReviewerThreadInput {
   body: string;
   /** Optional reviewer-supplied tag; feeds the review history only. */
   category?: ReviewFindingCategory;
+  /** The reviewer's claim that another card owns the missing work; see `epic-scope.ts`. */
+  deferred_to?: DeferredTo;
+  /** Set by the server once that claim was checked and holds. */
+  deferred_card_id?: string;
 }
 
 /**
@@ -302,6 +321,8 @@ export interface ReviewerLocalDiffInputs {
   sweep?: ReviewSweepFile[];
   /** What a person already agreed to ship as follow-up work. */
   accepted?: AcceptedReview;
+  /** The manager's brief and the other cards of the card's epic. */
+  epicScope?: EpicReviewScope;
   /**
    * Dynamic test selection state (`testSelection.mode: dynamic` only). When
    * set, the prompt lists the tests the session ran and the job inventory and
@@ -406,7 +427,8 @@ export interface ReviewerDispatchDeps {
         | 'listFinalizeReviewFindingsForRun'
         | 'listShippedReviewRoundsForSession'
       >
-    >;
+    > &
+    Partial<EpicScopeStmts>;
   broadcast: BroadcastFn;
   /** The reviewer driver. See {@link RunReviewerOnLocalDiff}. */
   runReviewer: RunReviewerOnLocalDiff;
@@ -603,6 +625,10 @@ export async function runReviewerDispatch(
   if (accepted) {
     inputs = { ...inputs, accepted };
   }
+  const epicScope = loadEpicReviewScope(stmts, opts.card.id);
+  if (epicScope) {
+    inputs = { ...inputs, epicScope };
+  }
   if (opts.testSelection) {
     inputs = { ...inputs, testSelection: opts.testSelection };
   }
@@ -699,6 +725,15 @@ export async function runReviewerDispatch(
     ...result,
     verdict: coerceEnvironmentOnlyReviewVerdict(result.verdict, sanitised),
   };
+  // Read again: a card can close while the reviewer works.
+  const deferred = settleDeferredFindings({
+    verdict: result.verdict,
+    threads: sanitised,
+    scope: loadEpicReviewScope(stmts, opts.card.id),
+    projectId: opts.project.id,
+  });
+  sanitised = deferred.threads;
+  result = { ...result, verdict: deferred.verdict };
   const kept = waiveAcceptedFindings({ verdict: result.verdict, threads: sanitised, accepted });
   sanitised = kept.threads;
   result = { ...result, verdict: kept.verdict };
@@ -821,10 +856,11 @@ async function scopeToInterRoundDiff(
     const rounds = listFinalizeReviewRoundsForRun.all(opts.runId) as FinalizeReviewRoundRow[];
     prior = rounds[rounds.length - 1];
     if (!prior?.head_sha || !headSha) return null;
-    priorFindings = unsettledFindings(
-      listFinalizeReviewFindingsForRun.all(opts.runId) as FinalizeReviewFindingRow[],
-      rounds,
-    );
+    const recorded = listFinalizeReviewFindingsForRun.all(opts.runId) as FinalizeReviewFindingRow[];
+    // An approval settles what it passed over, but a deferral only held while
+    // its card was open, so it stays an earlier raise of the same gap.
+    const open = unsettledFindings(recorded, rounds);
+    priorFindings = [...open, ...recorded.filter((f) => f.deferred_card_id && !open.includes(f))];
   } catch {
     return null;
   }
@@ -934,6 +970,9 @@ function pickReviewHistoryStmts(
       : {}),
     ...(stmts.setFinalizeReviewRoundSweepFiles
       ? { setFinalizeReviewRoundSweepFiles: stmts.setFinalizeReviewRoundSweepFiles }
+      : {}),
+    ...(stmts.setFinalizeReviewFindingDeferredCard
+      ? { setFinalizeReviewFindingDeferredCard: stmts.setFinalizeReviewFindingDeferredCard }
       : {}),
   };
 }
@@ -1461,68 +1500,6 @@ export function hasExplicitAcceptanceCriteria(description: string | null | undef
   return /acceptance\s+criteri(?:a|on)/i.test(description);
 }
 
-/** A single acceptance-criterion line lifted out of a card description. */
-const CRITERION_LINE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\]/;
-
-/** A markdown heading, which ends the criterion block it follows. */
-const SECTION_HEADING_LINE = /^ {0,3}#{1,6}[ \t]/;
-
-/** One acceptance criterion: its checkbox line plus everything under it. */
-export interface CriterionBlock {
-  /** Checkbox line and its continuation, trailing blank lines removed. */
-  text: string;
-  /** Character offset of the checkbox line in the description. */
-  start: number;
-}
-
-/**
- * The acceptance criteria in a description as whole blocks, in document order.
- *
- * A criterion is rarely one line. Indented continuations, nested bullets,
- * examples and explanatory paragraphs under a checkbox are part of what the
- * change must satisfy, so keeping only the checkbox line quietly discards half
- * the requirement — and, worse, lets the caller report that every criterion was
- * shown in full. A block therefore runs from its checkbox to the next checkbox
- * or the next markdown heading, whichever comes first.
- *
- * Trailing prose after the last criterion with no heading to separate it is
- * absorbed into that last block. That over-captures, which is the safe
- * direction: over-captured text either fits (costing budget) or is counted as
- * withheld and blocks the review. Under-capturing loses requirements silently.
- *
- * Exported for tests.
- */
-export function extractCriteriaBlocks(description: string): CriterionBlock[] {
-  const lines = description.split('\n');
-  const lineStarts: number[] = [];
-  let offset = 0;
-  for (const line of lines) {
-    lineStarts.push(offset);
-    offset += line.length + 1;
-  }
-
-  const blocks: CriterionBlock[] = [];
-  let openAt: number | null = null;
-  const close = (endLine: number): void => {
-    if (openAt === null) return;
-    const text = lines.slice(openAt, endLine).join('\n').replace(/\s+$/, '');
-    blocks.push({ text, start: lineStarts[openAt]! });
-    openAt = null;
-  };
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (CRITERION_LINE.test(line)) {
-      close(i);
-      openAt = i;
-    } else if (openAt !== null && SECTION_HEADING_LINE.test(line)) {
-      close(i);
-    }
-  }
-  close(lines.length);
-  return blocks;
-}
-
 /** Outcome of fitting a description into the spec byte budget. */
 export interface CardSpecRender {
   /** The text to embed. */
@@ -2006,6 +1983,7 @@ function sanitiseThreads(threads: ReviewerThreadInput[]): ReviewerThreadInput[] 
       line_end: coerceLine(t.line_end),
       body: truncateBody(body),
       ...(category ? { category } : {}),
+      ...(t.deferred_to ? { deferred_to: t.deferred_to } : {}),
     });
   }
   return out;
@@ -2176,6 +2154,10 @@ the card never stated.**`;
   const selectionSection = inputs.testSelection
     ? `${renderReviewerSelectionSection(inputs.testSelection)}\n\n`
     : '';
+  const epicSection = inputs.epicScope ? `${renderEpicScopeForReviewer(inputs.epicScope)}\n\n` : '';
+  const deferralContract = inputs.epicScope?.cards.some((c) => c.open)
+    ? `\n${DEFERRED_TO_OUTPUT_CONTRACT}`
+    : '';
   const selectionContract = inputs.testSelection ? `\n\n${REVIEWER_SELECTION_OUTPUT_CONTRACT}` : '';
 
   const intro = workingTree
@@ -2219,7 +2201,7 @@ metadata is expected. Do **not** refuse the review or ask for a PR URL.
 ${cardSpec}
 ${specTruncationDirective}
 
-## Diff inputs
+${epicSection}## Diff inputs
 
 ${baseLine}
 - **Changed files** (${inputs.changedFiles.length}):
@@ -2337,7 +2319,7 @@ after it:
 - \`line_start\` / \`line_end\` may be \`null\` for a file-level comment.
 - Prefix every \`body\` with \`**[N/10]**\` (the severity score) so the
   side-panel UI can sort and filter.
-- Optional \`category\`: ${REVIEW_FINDING_CATEGORIES.join(' | ')}.${selectionContract}
+- Optional \`category\`: ${REVIEW_FINDING_CATEGORIES.join(' | ')}.${deferralContract}${selectionContract}
 
 The host parses the verdict block, persists each thread to
 \`reviewer_threads\`, and uses the verdict to gate the next phase.`;

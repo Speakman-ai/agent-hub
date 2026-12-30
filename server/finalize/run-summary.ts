@@ -21,7 +21,7 @@ import {
   collectFinalizeReviewRounds,
   renderFinalizeRunSummaryMarkdown,
 } from './run-summary-data.js';
-import type { FinalizeFollowUpCard } from './run-summary-data.js';
+import type { DeferredPart, FinalizeFollowUpCard } from './run-summary-data.js';
 import { generateFinalizeRunSummary } from './run-summary-llm.js';
 import { writeFinalizeRunSummaryTimeline } from './timeline-message.js';
 import type { TimelineMessageDeps } from './timeline-message.js';
@@ -60,6 +60,8 @@ export interface EmitFinalizeRunSummaryArgs {
   card?: { title?: string | null; description?: string | null } | null;
   /** Cards filed for findings the review waived and nobody fixed. */
   followUpCards?: readonly FinalizeFollowUpCard[];
+  /** Work the review left to other cards of the epic. */
+  deferredParts?: readonly DeferredPart[];
   /** The QA result the run ends with; null when it had no QA stage. */
   qaOutcome?: FinalizeQaOutcome | null;
   config?: FinalizeRunSummaryConfig | null;
@@ -131,6 +133,7 @@ export async function emitFinalizeRunSummary(
       reviewRounds,
       narrative,
       followUpCards: args.followUpCards,
+      deferredParts: args.deferredParts,
       qaOutcome: args.qaOutcome,
     });
 

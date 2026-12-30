@@ -2419,6 +2419,19 @@ describe('buildLocalDiffReviewerPrompt — stays under the engine argv cap', () 
         omittedFileCount: trimmed.omittedFileCount,
         omittedFiles: trimmed.omittedFiles,
         severedPatch: trimmed.severedPatch,
+        epicScope: {
+          epicName: 'e'.repeat(1_000),
+          brief: 'b'.repeat(50_000),
+          cards: Array.from({ length: 300 }, (_, i) => ({
+            id: `card-${i}`,
+            shortId: i,
+            title: 't'.repeat(500),
+            description: `- [ ] ${'d'.repeat(1_500)}`,
+            status: 'To Do',
+            open: true,
+            namedFollowUp: false,
+          })),
+        },
       },
       // A description is free text with no schema bound, so the worst case has
       // to include one that blows its budget — otherwise this only proves the
