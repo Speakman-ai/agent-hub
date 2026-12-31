@@ -11,7 +11,7 @@ import {
 import { APPROVAL_TIMEOUT_MS } from '../approval-requests.js';
 import { getApprovalRequest, settleApprovalRequest } from '../approvals-store.js';
 import { getStmts } from '../db.js';
-import { getActiveOrgId, getOrgsDb } from '../orgs.js';
+import { getActiveOrgId, getOrgsDb, setActiveOrgId } from '../orgs.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { checkDomain, initDomainChangeApproval } from '../preview/production-domains.js';
 import { latestRequest, listDomains } from '../preview/production-domains-store.js';
@@ -20,6 +20,14 @@ import { fakeDns, setUpEdgeHub } from '../test/production-edge.js';
 import type { Project } from '../types.js';
 import createProductionDomainRoutes from './production-domain.js';
 import createProductionEdgeRoutes from './production-edge.js';
+
+const duringCheck = vi.hoisted(() => ({ run: null as (() => void) | null }));
+vi.mock('../preview/production-domains.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../preview/production-domains.js')>();
+  const checkDomain: typeof real.checkDomain = async (...args) =>
+    duringCheck.run ? duringCheck.run() : real.checkDomain(...args);
+  return { ...real, checkDomain };
+});
 
 const URL = '/api/projects/shop/production/domain';
 let projects: Project[];
@@ -390,4 +398,24 @@ it('without an edge it says so, and adds nothing', async () => {
   );
   const edge = express().use(createProductionEdgeRoutes());
   await request(edge).get('/api/production-edge/config').expect(404);
+});
+
+it('a check answers for its own organization when another becomes active meanwhile', async () => {
+  const home = getActiveOrgId();
+  setActiveOrgId('another-org');
+  await put('secret.example.net').expect(200);
+  setActiveOrgId(home);
+  await put('shop.example.com').expect(200);
+  duringCheck.run = () => setActiveOrgId('another-org');
+  try {
+    const res = await request(app()).post(`${URL}/check`).expect(200);
+    expect(getActiveOrgId()).toBe('another-org');
+    expect(res.body.domains.map((d: { hostname: string }) => d.hostname)).toEqual([
+      'shop.example.com',
+    ]);
+    expect(JSON.stringify(res.body)).not.toContain('secret.example.net');
+  } finally {
+    duringCheck.run = null;
+    setActiveOrgId(home);
+  }
 });

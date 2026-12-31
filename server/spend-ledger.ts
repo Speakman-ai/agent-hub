@@ -529,12 +529,13 @@ export async function backfillSpendLedger(
   projectIdOfAgent: (agentId: string) => string | null,
 ): Promise<void> {
   if (db.prepare('SELECT 1 FROM model_spend_backfill').get()) return;
-  const sessions = db.prepare('SELECT id, agent_id FROM sessions').all() as Array<{
-    id: string;
-    agent_id: string;
-  }>;
+  // Asked for all of them before the first wait: the agents are those of the active
+  // organization, and `db` belongs to the one that is active now.
+  const sessions = (
+    db.prepare('SELECT id, agent_id FROM sessions').all() as Array<{ id: string; agent_id: string }>
+  ).map(({ id, agent_id }) => ({ id, projectId: projectIdOfAgent(agent_id) }));
   for (const session of sessions) {
-    const projectId = projectIdOfAgent(session.agent_id);
+    const { projectId } = session;
     if (!projectId) continue;
     try {
       backfillSessionSpend(db, { sessionId: session.id, projectId });

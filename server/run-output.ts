@@ -6,6 +6,7 @@
  * (`project-run-spend.ts`).
  */
 import { StringDecoder } from 'string_decoder';
+import { getDb } from './db.js';
 import type { SupportedEngine } from './engine-availability.js';
 import { createPlainOutput } from './one-shot-output.js';
 import { dropStderrNoise } from './process-error-message.js';
@@ -50,6 +51,7 @@ export function createRunOutput(run: {
   const metered = spend !== undefined && run.reportsUsage !== false;
   const plain = metered ? createPlainOutput(engine) : null;
   const meter = metered && (plain || engine === 'codex-cli') ? createRunMeter(engine) : null;
+  const spendDb = spend && getDb();
   const decoder = new StringDecoder('utf8');
   let partialLine = '';
   let stdout = '';
@@ -79,9 +81,9 @@ export function createRunOutput(run: {
     stdout: () => plain?.stdout() ?? stdout,
     stderr: () => dropStderrNoise((plain?.stderr() ?? '') + stderr),
     record(answered) {
-      if (!spend) return;
+      if (!spend || !spendDb) return;
       const usage = meter?.end() ?? { events: [], worked: false };
-      recordRunSpend(spend, { engine, model }, usage, answered);
+      recordRunSpend(spendDb, spend, { engine, model }, usage, answered);
     },
   };
 }

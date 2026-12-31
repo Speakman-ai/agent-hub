@@ -565,6 +565,8 @@ async function runAdvisorTurn(
   const config = d.getConfig();
   const sessionId = session.id;
   const assistantMsgId = uuidv4();
+  // Now, while the project below is of the active organization.
+  const spendDb = getDb();
 
   const primaryFound = findAgent(primary.id);
   const sessionProject = primaryFound?.project;
@@ -774,7 +776,7 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
 
       const parser = createStreamParser(engine);
       const spend = sessionProject
-        ? createSpendRecorder(getDb(), {
+        ? createSpendRecorder(spendDb, {
             turnId: assistantMsgId,
             projectId: sessionProject.id,
             sessionId,

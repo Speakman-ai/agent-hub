@@ -1228,6 +1228,7 @@ features:
       - 'On "Self-running (paused)" the call returns 409 project_paused, and on the ordinary project Harbor Ledger 409 autonomy_only_at_creation, where setup-records returns 404'
       - 'With an X-Agent-Hub-Session-Id header (an agent) it returns 403 autonomy_requires_person'
       - 'In "Self-running (setup in Finalize, to ask in)" the message "ask which key to use" in the setup session ends the setup with asked_a_question and cancels its Finalize run; "hello" in "Self-running (setup in Finalize, to leave there)" changes nothing. The projects "asked for a token" and "disputed review" beside them are stopped by the Hub within a minute of its start, with asked_a_question and finalize_needs_person'
+      - '"Self-running (setup asked during a switch)" asked its question while another organization was active. Its dev server setup is stopped with asked_a_question, no dev server is saved any more, and its session ends with "Unattended setup stopped"'
     paths:
       - shared/utils/setupRecord.ts
       - server/unattended-setup*.ts

@@ -57,6 +57,7 @@ import { withDeploymentHealth } from '../deploy/deploy-health-store.js';
 import { healthToDocument } from '../deploy/deploy-health.js';
 import { failedItsHealthCheck } from '../../shared/utils/deployHealth.js';
 import { buildDeployOrchestratorDeps } from '../deploy/deploy-trigger-hook.js';
+import { inOrgFindProject, stayInOrg } from '../org-work.js';
 import {
   getDeployment,
   getDeploymentEnvironment,
@@ -895,10 +896,19 @@ export default function createDeploymentRoutes(
   const orchestratorDeps: DeployOrchestratorDeps = buildDeployOrchestratorDeps({
     broadcast: deps.broadcast,
     config: deps.config,
-    findProject: deps.findProject,
+    findProject: inOrgFindProject(deps.findProject),
     prepareCheckout,
     releaseDigestRunner: opts.releaseDigestRunner,
     overrides: opts.orchestratorDeps,
+  });
+
+  // A deploy waits for its checkout before it asks whether a person has to allow it. On a
+  // self-running project that answer, and the deployment, stay those of the organization
+  // the request came to.
+  router.use('/api/projects/:projectId/deployments', (req, _res, next) => {
+    if (req.method === 'POST' && deps.findProject(req.params.projectId as string)?.autonomy) {
+      stayInOrg(next);
+    } else next();
   });
 
   router.post(

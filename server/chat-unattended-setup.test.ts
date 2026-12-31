@@ -12,7 +12,7 @@ import path from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
-import { getDb, getStmts } from './db.js';
+import { getDb, getStmts, initDb } from './db.js';
 import {
   createLaunchRun,
   deleteLaunchRun,
@@ -20,6 +20,8 @@ import {
   patchLaunchStep,
 } from './launch-run-store.js';
 import type { PlanStepData } from './launch-run-plan.js';
+import { initOrgsDb } from './orgs.js';
+import { resolveSessionCliSpawnEnv } from './per-user-cli-spawn.js';
 import { getOrCreateBoard } from './routes/board.js';
 import { autonomy } from './test/autonomy.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
@@ -98,6 +100,9 @@ async function turn(
     finalizing?: boolean;
     besideSetup?: boolean;
     launch?: boolean;
+    /** Runs while the turn prepares. */
+    during?: () => void;
+    project?: Project;
   },
 ) {
   const sessionId = `${prefix}-${randomUUID().slice(0, 8)}`;
@@ -141,7 +146,8 @@ async function turn(
   const { handleChat } = createChatHandler({
     broadcast: () => {},
     createCursorChat: undefined,
-    findAgent: (id: string) => (id === agentId ? { project, agent } : null),
+    findAgent: (id: string) =>
+      id === agentId ? { project: opts.project ?? project, agent } : null,
     getEnrichedAgent: () =>
       ({ ...agent, projectId, cwd: root, ahw: root, workspace: root }) as EnrichedAgent,
     activeProcesses,
@@ -153,7 +159,10 @@ async function turn(
     getGrokBin: () => bin,
     uploadsDir: root,
     resolveSlashSkill: vi.fn(),
-    ensureWorktree: vi.fn(async () => root),
+    ensureWorktree: vi.fn(async () => {
+      opts.during?.();
+      return root;
+    }),
     drainQueue: vi.fn(),
     autoCommitAndPR,
     tryAutonomousDispatch: vi.fn(),
@@ -182,7 +191,7 @@ async function turn(
     record: row(sessionId),
     atFinalizeStart,
     spawns: readFileSync(spawns, 'utf8').trim().split('\n').length,
-    reply: messages.find((m) => m.role === 'assistant')!.content,
+    reply: messages.find((m) => m.role === 'assistant')?.content ?? '',
   };
 }
 
@@ -296,6 +305,57 @@ describe('the end of a turn of an unattended setup', () => {
     const { record, reply } = await turn(`Tell me:\n${ASK}`, { unattended: false });
     expect(record).toBeUndefined();
     expect(reply).toContain('Tell me:');
+  });
+});
+
+describe('a turn during which another organization becomes active', () => {
+  const selfRunning = () => ({ ...project, autonomy: autonomy({ ownerUserId: null }) });
+  /** `during` makes another organization active, until `run` is over. */
+  async function switched(run: (during: () => void) => Promise<void>): Promise<void> {
+    initOrgsDb();
+    const home = path.dirname(getDb().name);
+    try {
+      await run(() => initDb(mkdtempSync(path.join(root, 'org-'))));
+    } finally {
+      initDb(home);
+    }
+  }
+
+  it('still ends its setup, with the limited key, and is booked where it began', async () => {
+    let id = '';
+    vi.mocked(resolveSessionCliSpawnEnv).mockClear();
+    await switched(async (during) => {
+      const { record } = await turn(`Before I go on:\n${ASK}`, {
+        ...{ unattended: true, project: selfRunning() },
+        during: () => {
+          id = (
+            getDb()
+              .prepare(`SELECT session_id AS id FROM setup_records WHERE project_id = ?`)
+              .get(projectId) as { id: string }
+          ).id;
+          during();
+        },
+      });
+      // Nothing of it in the organization that is active now.
+      expect(record).toBeUndefined();
+      expect(getDb().prepare('SELECT 1 FROM model_spend_turns').all()).toEqual([]);
+    });
+    expect(row(id)).toMatchObject({ status: 'stopped', reason: 'asked_a_question' });
+    expect(
+      getDb().prepare('SELECT 1 FROM model_spend_turns WHERE session_id = ?').all(id),
+    ).toHaveLength(1);
+    expect(resolveSessionCliSpawnEnv).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: id, userScopedApiKey: true }),
+    );
+  });
+
+  it('still ends the planning of its launch', async () => {
+    await switched(async (during) => {
+      await turn(`Before I go on:\n${ASK}`, {
+        ...{ unattended: false, launch: true, project: selfRunning(), during },
+      });
+    });
+    expect(planEnd().ended!.asked).toContain('Turn QA on?');
   });
 });
 

@@ -6,6 +6,11 @@
 // merge conflicts. Rule ids live in a local plugin so a later
 // `no-restricted-syntax` block elsewhere cannot silently replace them.
 
+import { readFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createOrgLookupListener } from './org-lookup.js';
+
 export const ZERO_DELAY_TIMER_MESSAGE =
   'Zero-delay setTimeout in a component defers work past the current render to hide a state or ordering bug, and the race returns under load. ' +
   'Find why the code is not ready yet and fix that: derive the value during render, move the work into the effect or event handler that owns the state, ' +
@@ -41,12 +46,18 @@ export const RAW_DOCKER_EXEC_MESSAGE =
   'Use execDocker() from server/docker-cli.ts (or runDockerCommand() from server/preview/docker-run.ts): their failures hold the exit code and what Docker printed. ' +
   'Give a container secret variables by name (-e NAME) with the values in the env of the call.';
 
+export const ORG_LOOKUP_MESSAGE =
+  '{{name}}() answers for the organization that is active now, and another request can have switched it since this work began, so this can read or write the database of another organization. ' +
+  'Decide the organization before the first await and keep it: call this first and pass the handle on, or run the work in stayInOrg() (runInOrg() for queued work) from server/org-work.ts and server/org-context.ts. ' +
+  'withDbHandle() holds it only up to the next await. This file has {{found}} such calls and {{allowed}} allowed in scripts/org-lookup-baseline.json, which is for code that was there before the rule. Do not raise it.';
+
 const PLUGIN_NAME = 'agent-guardrails';
 const ZERO_DELAY_RULE = `${PLUGIN_NAME}/no-zero-delay-timer`;
 const RESTRICTED_DISABLE_RULE = `${PLUGIN_NAME}/no-guardrail-disable`;
 const REAL_CLI_RULE = `${PLUGIN_NAME}/no-real-cli-in-tests`;
 const CLI_PATH_RULE = `${PLUGIN_NAME}/no-hardcoded-cli-path`;
 const RAW_DOCKER_RULE = `${PLUGIN_NAME}/no-raw-docker-exec`;
+const ORG_LOOKUP_RULE = `${PLUGIN_NAME}/no-org-lookup-after-await`;
 export const GUARDED_RULES = [
   ZERO_DELAY_RULE,
   'no-restricted-imports',
@@ -54,6 +65,7 @@ export const GUARDED_RULES = [
   REAL_CLI_RULE,
   CLI_PATH_RULE,
   RAW_DOCKER_RULE,
+  ORG_LOOKUP_RULE,
 ];
 
 function isTimerCallee(callee) {
@@ -302,6 +314,44 @@ const noRawDockerExec = {
   },
 };
 
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Per file, how many such lookups it may have. A file that is not listed may have none. */
+export const orgLookupBaseline = () =>
+  JSON.parse(readFileSync(path.join(root, 'scripts', 'org-lookup-baseline.json'), 'utf8')).files;
+
+const noOrgLookupAfterAwait = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow looking up the active organization or its database after an await. See org-lookup.js for what it cannot see',
+    },
+    schema: [
+      {
+        type: 'object',
+        properties: { ignoreBaseline: { type: 'boolean' } },
+        additionalProperties: false,
+      },
+    ],
+    messages: { late: ORG_LOOKUP_MESSAGE },
+  },
+  create(context) {
+    const file = path.relative(root, context.filename).split(path.sep).join('/');
+    return createOrgLookupListener(context.sourceCode, (late) => {
+      if (late.length === 0) return;
+      const allowed = context.options[0]?.ignoreBaseline
+        ? 0
+        : (orgLookupBaseline()[file]?.allowed ?? 0);
+      if (late.length <= allowed) return;
+      for (const { node, name } of late) {
+        const data = { name, allowed, found: late.length };
+        context.report({ node, messageId: 'late', data });
+      }
+    });
+  },
+};
+
 // `eslint-disable[-line|-next-line] a, b -- why` or `eslint a: off`.
 const DIRECTIVE_RE = /^\s*(eslint-disable(?:-next-line|-line)?|eslint)(?:\s+([\s\S]*))?$/;
 
@@ -359,6 +409,7 @@ export const agentGuardrailsPlugin = {
     'no-real-cli-in-tests': noRealCliInTests,
     'no-hardcoded-cli-path': noHardcodedCliPath,
     'no-raw-docker-exec': noRawDockerExec,
+    'no-org-lookup-after-await': noOrgLookupAfterAwait,
   },
 };
 
@@ -418,6 +469,13 @@ export const agentGuardrails = [
     ignores: [...SERVER_TEST_FILES, 'server/docker-cli.ts'],
     plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
     rules: { [RAW_DOCKER_RULE]: 'error' },
+  },
+  {
+    files: ['server/**/*.ts'],
+    // Seeds of a disposable Hub, which has one organization.
+    ignores: [...SERVER_TEST_FILES, 'server/preview-fixture/**'],
+    plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
+    rules: { [ORG_LOOKUP_RULE]: 'error' },
   },
   {
     files: GUARDRAIL_FILES,

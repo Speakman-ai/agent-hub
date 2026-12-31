@@ -6,21 +6,26 @@
  *               makes the stand-in agent end with a question (`fake-agent-cli.sh`).
  *   quiet       The same, to send anything else in: it stays in Finalize.
  *   credential  Its last reply is a credential card nobody filled in.
+ *   switched    The same as `asks`, whose turn already ended with a question, while the Hub
+ *               had another organization active. It is stopped, with its settings put back.
  *   disputed    A CI setup whose review upheld a finding the agent disputed.
  *
- * The Hub's own check ends the last two within a minute. No orchestrator drives the
- * runs, so the first two stay as they are until somebody acts.
+ * The Hub's own check ends `credential` and `disputed` within a minute. No orchestrator
+ * drives the runs, so `asks` and `quiet` stay as they are until somebody acts.
  */
 import { randomUUID } from 'node:crypto';
 import { getDb, getStmts } from '../db.js';
 import { ensureKanbanCardForSession } from '../finalize/ensure-kanban-card.js';
 import { REVIEW_DISPUTED_REASON } from '../finalize/review-dispute.js';
+import { currentOrg } from '../org-work.js';
 import { findProject, saveProjects } from '../project-model.js';
 import type { SessionRow } from '../types.js';
 import { trackSetupWrites } from '../unattended-setup.js';
+import { endUnattendedTurn } from '../unattended-turn.js';
 
-export type SeedSetupInFinalize = 'asks' | 'quiet' | 'credential' | 'disputed';
+export type SeedSetupInFinalize = 'asks' | 'quiet' | 'credential' | 'switched' | 'disputed';
 
+const QUESTION = 'Which port should the preview use?';
 const HEAD = 'c4d5'.repeat(10);
 const CREDENTIAL_CARD = `The checks need a token.
 
@@ -39,6 +44,8 @@ export async function seedSetupInFinalize(opts: {
   projectId: string;
   agentId: string;
   kind: SeedSetupInFinalize;
+  /** Runs `work` while another organization is active. */
+  elsewhere: (work: () => Promise<void>) => Promise<void>;
 }): Promise<void> {
   const { projectId, agentId, kind } = opts;
   const db = getDb();
@@ -67,6 +74,7 @@ export async function seedSetupInFinalize(opts: {
   say('user', 'Set this project up. Nobody will answer.', 5);
   say('assistant', 'The setup is done and committed.', 4);
   if (kind === 'credential') say('assistant', CREDENTIAL_CARD, 1);
+  if (kind === 'switched') say('assistant', QUESTION, 1);
 
   const { card } = ensureKanbanCardForSession(
     { stmts, broadcast: () => {}, findAgent: () => null },
@@ -119,4 +127,10 @@ export async function seedSetupInFinalize(opts: {
       saveProjects();
     });
   })();
+
+  if (kind === 'switched') {
+    const org = currentOrg();
+    const turn = { sessionId, text: QUESTION, asked: [QUESTION], willResume: false };
+    await opts.elsewhere(() => endUnattendedTurn(turn, org));
+  }
 }

@@ -187,8 +187,8 @@ export default function createProductionDomainRoutes(deps: Pick<RouteDeps, 'find
     const { authLocalOrgBypass, authRole } = req as AuthenticatedRequest;
     return isPersonStart(req) && (!!authLocalOrgBypass || hasAtLeastRole(authRole, 'Admin'));
   };
-  const body = (req: Request, project: Project) =>
-    readProductionDomain(project, edgeProblem(), canChange(req));
+  const body = (req: Request, project: Project, orgId = getActiveOrgId()) =>
+    readProductionDomain(project, edgeProblem(), canChange(req), orgId);
 
   /** Who asks, for the person who has to judge it. */
   function callerName(req: Request, project: Project): string {
@@ -246,12 +246,14 @@ export default function createProductionDomainRoutes(deps: Pick<RouteDeps, 'find
       });
       return;
     }
+    // The checks wait for DNS, and another organization can be active when they are done.
+    const orgId = getActiveOrgId();
     try {
-      const due = listDomains({ orgId: getActiveOrgId(), projectId: project.id }).filter(
+      const due = listDomains({ orgId, projectId: project.id }).filter(
         (d) => !domainHasEnded(d.state) && Date.now() - (d.checkedAt ?? 0) >= CHECK_AGAIN_AFTER_MS,
       );
       await Promise.all(due.map((d) => checkDomain(d.id)));
-      res.json(body(req, project));
+      res.json(body(req, project, orgId));
     } catch (e) {
       console.error(`[production-domains] check for ${project.id} failed:`, e);
       res.status(500).json({ error: 'The domain could not be checked. Try again.' });

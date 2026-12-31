@@ -4,7 +4,7 @@
  * of another one, where a project can have the same id.
  */
 import { currentDbHandle } from './db.js';
-import { outsideOrg, runInOrg, type OrgContext } from './org-context.js';
+import { outsideOrg, pinnedOrg, runInOrg, type OrgContext } from './org-context.js';
 import { getActiveOrgId, orgDataDir } from './orgs.js';
 import { findProjectIn } from './project-model.js';
 import type { BroadcastFn, Project } from './types.js';
@@ -21,6 +21,17 @@ export const stayInOrg = <T>(fn: () => T): T => runInOrg(currentOrg(), fn);
 /** A project of the organization the work belongs to. */
 export const findOrgProject = (id: string): Project | null =>
   findProjectIn(orgDataDir(getActiveOrgId()), id);
+
+/**
+ * `findProject` for work that may be pinned: the loaded project while its organization is
+ * the active one, and the stored one of its own organization after a switch.
+ */
+export const inOrgFindProject =
+  <T extends Project | null | undefined>(findProject: (id: string) => T) =>
+  (id: string): T | Project | null =>
+    !pinnedOrg() || outsideOrg(getActiveOrgId) === getActiveOrgId()
+      ? findProject(id)
+      : findOrgProject(id);
 
 /** Tells open pages only while they show the organization the work belongs to. */
 export const orgBroadcast =

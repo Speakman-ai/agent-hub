@@ -330,11 +330,29 @@ describe('a one-shot prompt for a project', () => {
     ]);
   });
 
+  it('is recorded in the organization it started in', async () => {
+    const own = dbModule.getDb();
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'one-shot-org-'));
+    cli({ stdout: CLAUDE_OK });
+    const ended = run('claude-code', 'm');
+    dbModule.initDb(elsewhere);
+    try {
+      await ended;
+      expect(projectSpend(dbModule.getDb(), projectId).totals.priced.turns).toBe(0);
+    } finally {
+      dbModule.initDb(path.dirname(own.name));
+    }
+    expect(projectSpend(own, projectId).totals.priced.turns).toBe(1);
+  });
+
   it('answers as usual when the ledger cannot be written', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const db = vi.spyOn(dbModule, 'getDb').mockImplementation(() => {
+    const locked = () => {
       throw new Error('database is locked');
-    });
+    };
+    const db = vi
+      .spyOn(dbModule, 'getDb')
+      .mockReturnValue({ prepare: locked, transaction: locked } as never);
     try {
       cli({ stdout: CLAUDE_OK });
       expect((await run('claude-code', 'm')).stdout).toBe('Second block é.');

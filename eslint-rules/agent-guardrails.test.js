@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ESLint } from 'eslint';
+import tseslint from 'typescript-eslint';
 import { readFileSync, mkdtempSync, mkdirSync, copyFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
@@ -13,6 +14,9 @@ import {
   REAL_CLI_IN_TEST_MESSAGE,
   HARDCODED_CLI_PATH_MESSAGE,
   RAW_DOCKER_EXEC_MESSAGE,
+  ORG_LOOKUP_MESSAGE,
+  agentGuardrailsPlugin,
+  orgLookupBaseline,
 } from './agent-guardrails.js';
 import {
   createStrictGuardrailLinter,
@@ -190,6 +194,82 @@ describe('agent guardrails', () => {
       [5, rule, RAW_DOCKER_EXEC_MESSAGE],
     ]);
     expect(await lint(repoLinter, 'raw-docker-exec.ts', 'server/docker-cli.ts')).toEqual([]);
+  });
+
+  describe('no-org-lookup-after-await', () => {
+    const rule = 'agent-guardrails/no-org-lookup-after-await';
+    const file = 'org-lookup-after-await.ts';
+    const lines = async (linter, at) =>
+      (await lint(linter, file, at)).filter((m) => m[1] === rule).map((m) => m[0]);
+
+    it('reports each lookup that another organization can answer', async () => {
+      const found = await lint(repoLinter, file, 'server/preview/example.ts');
+      const message = (name) =>
+        ORG_LOOKUP_MESSAGE.replace('{{name}}', name)
+          .replace('{{found}}', '14')
+          .replace('{{allowed}}', '0');
+      expect(found).toEqual([
+        [12, rule, message('getDb')],
+        [13, rule, message('getStmts')],
+        [14, rule, message('currentDbHandle')],
+        [15, rule, message('getActiveOrgId')],
+        [20, rule, message('getDb')],
+        [25, rule, message('getDb')],
+        [28, rule, message('getDb')],
+        [34, rule, message('getDb')],
+        [38, rule, message('getDb')],
+        [39, rule, message('getActiveOrgId')],
+        [44, rule, message('getDb')],
+        [50, rule, message('getDb')],
+        [61, rule, message('getDb')],
+        [69, rule, message('getDb')],
+      ]);
+      expect(await lines(createStrictGuardrailLinter(root), 'server/preview/example.ts')).toEqual(
+        found.map((m) => m[0]),
+      );
+    });
+
+    it('leaves tests, fixture seeds and other packages alone', async () => {
+      for (const at of ['server/a.test.ts', 'server/preview-fixture/a.ts', 'shared/utils/a.ts']) {
+        expect(await lines(repoLinter, at)).toEqual([]);
+      }
+    });
+
+    it('allows a file its number in the baseline, and reports all of them above it', async () => {
+      const [listed, { allowed }] = Object.entries(orgLookupBaseline())[0];
+      const one = (n) => `await wait(); getDb(); //${n}\n`;
+      const lintLookups = async (n) => {
+        const calls = Array.from({ length: n }, (_, i) => one(i)).join('');
+        const code = `import { getDb } from './db.js';\nexport async function f(wait) {\n${calls}}\n`;
+        const [result] = await repoLinter.lintText(code, { filePath: path.join(root, listed) });
+        return result.messages.filter((m) => m.ruleId === rule).length;
+      };
+      expect(await lintLookups(allowed)).toBe(0);
+      expect(await lintLookups(allowed + 1)).toBe(allowed + 1);
+    });
+
+    it('has no room in the baseline: lower a number after fixing a lookup', async () => {
+      const linter = new ESLint({
+        cwd: root,
+        allowInlineConfig: false,
+        overrideConfigFile: true,
+        overrideConfig: {
+          files: ['server/**/*.ts'],
+          languageOptions: { parser: tseslint.parser },
+          plugins: { 'agent-guardrails': agentGuardrailsPlugin },
+          rules: { [rule]: ['error', { ignoreBaseline: true }] },
+        },
+      });
+      const baseline = orgLookupBaseline();
+      const results = await linter.lintFiles(Object.keys(baseline));
+      const found = results.map((r) => [
+        path.relative(root, r.filePath).split(path.sep).join('/'),
+        r.messages.length,
+      ]);
+      expect(Object.fromEntries(found)).toEqual(
+        Object.fromEntries(Object.entries(baseline).map(([name, { allowed }]) => [name, allowed])),
+      );
+    }, 60_000);
   });
 
   it('applies the new server rules in the strict pass too', async () => {

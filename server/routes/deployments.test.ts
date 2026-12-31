@@ -5,8 +5,9 @@ import { existsSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { EventEmitter, Readable } from 'stream';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../db.js';
+import { initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import { autonomy } from '../test/autonomy.js';
 import { replacePreviewSecrets } from '../preview/preview-secrets-store.js';
 import { wipeTables } from '../test/destructive-db.js';
@@ -573,6 +574,9 @@ describe('deployment routes', () => {
   });
 
   it('does not let an agent roll back without a person, however it asks', async () => {
+    setOrgsDbPathForTests(path.join(makeCheckoutDir('deploy-route-orgs-'), 'orgs.db'));
+    initOrgsDb();
+    onTestFinished(() => setOrgsDbPathForTests(null));
     const { app, backend } = makeApp({
       config: healthConfig(),
       project: { autonomy: autonomy() },
@@ -587,14 +591,13 @@ describe('deployment routes', () => {
       ref: 'good-sha',
     });
     updateDeploymentStatus(good.id, 'success');
-    // This app has no approvals database, so asking the person fails here. Nothing runs either way.
     await request(app)
       .post(`/api/projects/${PROJECT_ID}/deployments/${good.id}/rollback`)
       .set('x-agent-hub-session-id', 'agent-session')
       .send({ autoRollbackOf: good.id, trigger: 'auto_rollback' })
-      .expect(500);
+      .expect(202);
     const [asked] = listDeploymentsForEnvironment(PROJECT_ID, 'production', { limit: 1 });
-    expect(asked).toMatchObject({ trigger: 'rollback', status: 'cancelled' });
+    expect(asked).toMatchObject({ trigger: 'rollback', status: 'awaiting_approval' });
     expect(backend.acquireCalls).toEqual([]);
   });
 

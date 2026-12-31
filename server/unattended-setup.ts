@@ -23,6 +23,7 @@
  * pull request that a failed push left open is closed. Once the push itself is under
  * way every check has passed, so that is left to finish and decides the outcome.
  */
+import path from 'path';
 import { currentDbHandle, withDbHandle, type DbHandle } from './db.js';
 import { isDevServerConfigured } from './dev-server-config.js';
 import { collectDevServerSetupDraft } from './dev-server-setup-draft.js';
@@ -42,6 +43,7 @@ import { isLocalBundledServer } from './local-mode.js';
 import { getMembershipRole } from './memberships-store.js';
 import { isAgentHubHosted } from './native-pr/host.js';
 import { outsideOrg } from './org-context.js';
+import { stayInOrg } from './org-work.js';
 import { getActiveOrgId } from './orgs.js';
 import type { PreviewRuntimeActiveLookup } from './preview/preview-runtime-lookup.js';
 import {
@@ -49,6 +51,7 @@ import {
   automaticWorkRefusal,
   automaticWorkRefusalDetail,
 } from './project-autonomy.js';
+import { changeProjectIn, findProjectIn } from './project-model.js';
 import { STARTER_CI_PLACEHOLDER } from './provisioning/stack-defaults.js';
 import { collectQaSetupDraft, type QaSetupDraft } from './qa-setup-draft.js';
 import { endQaSetupOffer } from './qa-setup-offer-store.js';
@@ -138,6 +141,16 @@ const PREFIXES = {
   qa: '[QA Setup]',
   replay: '[RUM Setup]',
 } as const;
+
+/**
+ * Projects are loaded for the active organization only, where another one can have the same
+ * id. These are of the organization the run is in, also while it is not the active one.
+ */
+const dataDirOf = (org: DbHandle): string => path.dirname(org.db.name);
+const projectOf = (org: DbHandle, id: string): Project | null => findProjectIn(dataDirOf(org), id);
+
+/** Not to be asked inside `withDbHandle`, which makes `org` the active one for its callback. */
+const isActive = (org: DbHandle): boolean => outsideOrg(currentDbHandle).db === org.db;
 
 // --- Rows -------------------------------------------------------------------
 
@@ -384,14 +397,14 @@ export async function startUnattendedSetup(
       existing: project.prEnv?.devServer ?? null,
     });
   } else {
-    const qaDraft = await collectQaSetupDraft(org, project);
+    const qaDraft = await stayInOrg(() => collectQaSetupDraft(org, project));
     const missing = withDbHandle(org, () => qaPrerequisiteMissing(project, qaDraft));
     if (missing) return missing;
     draft = qaDraft;
   }
 
   // The project and the agent above are of the organization that was active then.
-  if (outsideOrg(currentDbHandle).db !== org.db) {
+  if (!isActive(org)) {
     return refused('organization_changed', 'Another organization became active. Try again.');
   }
   // Nothing waits from here on. Everything above may have changed meanwhile.
@@ -406,7 +419,8 @@ export async function startUnattendedSetup(
       return { recording: recordingValues(project, id, recordings), scan: draft };
     });
   };
-  const { sessionId, session } = startSetupSession(deps, {
+  const inOrg = { ...deps, stmts: org.stmts };
+  const { sessionId, session } = startSetupSession(inOrg, {
     project,
     agent,
     prefix: PREFIXES[kind],
@@ -424,7 +438,6 @@ export async function startUnattendedSetup(
           .run(project.id, kind, id, agent.id, Date.now());
       },
       failed: (id) => {
-        if (currentDbHandle().db !== org.db) return;
         const row = openUnattendedSetup(id, org);
         if (row?.status === 'running') {
           stop(deps, org, row, 'session_failed', 'The first turn could not be started.');
@@ -552,7 +565,7 @@ function stopShipping(
   } catch (err) {
     console.error(`[setup] cancelling Finalize of ${row.session_id} failed:`, err);
   }
-  const project = withDbHandle(org, () => deps.findProject(row.project_id));
+  const project = projectOf(org, row.project_id);
   const session = org.stmts.getSession.get(row.session_id) as SessionRow | undefined;
   const branch = session?.worktree_branch ?? row.branch;
   if (!project || !branch) return;
@@ -594,9 +607,10 @@ function stop(
   if (row.status === 'finalizing') stopShipping(deps, org, row, reason);
   let kept: string[] = [];
   withDbHandle(org, () => {
-    const project = deps.findProject(row.project_id);
-    if (project && undo) {
-      kept = undoSetupChanges(project, JSON.parse(undo) as SetupUndo, deps.saveProjects);
+    if (undo) {
+      changeProjectIn(dataDirOf(org), row.project_id, (project, save) => {
+        kept = undoSetupChanges(project, JSON.parse(undo) as SetupUndo, save);
+      });
     }
     if (readQaSetupRow(row.project_id)?.session_id === row.session_id) {
       clearQaSetup(deps, row.project_id);
@@ -686,8 +700,11 @@ async function accept(
   row: SetupRecordRow,
   record: SetupRecordBlock,
 ): Promise<void> {
+  // Finalize runs for the active organization only. The sweep ends the run once this one is
+  // active again.
+  if (!isActive(org)) return;
   const fields = recordFields(record);
-  const project = withDbHandle(org, () => deps.findProject(row.project_id));
+  const project = projectOf(org, row.project_id);
   const session = org.stmts.getSession.get(row.session_id) as SessionRow | undefined;
   if (!project || !session) return stop(deps, org, row, 'session_ended', null, fields);
 
@@ -702,8 +719,7 @@ async function accept(
   } catch (err) {
     result = (err as Error).message;
   }
-  // Projects are loaded for the active org only. The sweep ends the run once it is active again.
-  if (currentDbHandle().db !== org.db) return;
+  if (!isActive(org)) return;
   const now = openUnattendedSetup(row.session_id, org);
   if (now?.status !== 'running') return;
   if (typeof result === 'string') return stop(deps, org, now, 'not_verified', result, fields);
@@ -770,13 +786,14 @@ export function initUnattendedSetups(deps: UnattendedSetupDeps): void {
 /**
  * A turn of the session is over and no further one is scheduled. Never rejects. The
  * end of a fix turn matters only when it asked something: Finalize judges the rest.
+ * `org` is the organization the turn began in.
  */
 export async function endUnattendedSetupTurn(
   turn: UnattendedSetupTurn,
+  org: DbHandle,
   deps: UnattendedSetupDeps | null = hub,
 ): Promise<void> {
   try {
-    const org = currentDbHandle();
     const row = openUnattendedSetup(turn.sessionId, org);
     if (!deps || !row) return;
     const asked = turn.asked.length > 0 ? turn.asked.join('\n') : null;
@@ -964,6 +981,8 @@ export async function sweepUnattendedSetups(
     .prepare(`SELECT * FROM setup_records WHERE ${OPEN}`)
     .all() as SetupRecordRow[];
   for (const row of rows) {
+    // Starting Finalize waits. The rest is looked at once this organization is active again.
+    if (!isActive(org)) return;
     try {
       if (row.status === 'running') {
         sweepRunning(deps, org, row, seams);

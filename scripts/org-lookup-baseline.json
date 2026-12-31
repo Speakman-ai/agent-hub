@@ -1,0 +1,67 @@
+{
+  "_comment": "How many calls of getDb, getStmts, currentDbHandle and getActiveOrgId after an await each file may have. The ESLint rule agent-guardrails/no-org-lookup-after-await fails a file that has more; a file that is not listed may have none. These were there before the rule. After fixing one, lower its number here (eslint-rules/agent-guardrails.test.js fails otherwise). Never raise one.",
+  "files": {
+    "server/chat.ts": {
+      "allowed": 3
+    },
+    "server/deploy/deploy-health-watch.ts": {
+      "allowed": 2,
+      "note": "Its caller runs it in runInOrg(), which this rule cannot see."
+    },
+    "server/desktop-runner/finalize-handoff.ts": {
+      "allowed": 1
+    },
+    "server/desktop-runner/session-move.ts": {
+      "allowed": 1
+    },
+    "server/finalize/orchestrator.ts": {
+      "allowed": 1
+    },
+    "server/finalize/push-run.ts": {
+      "allowed": 1
+    },
+    "server/git-host/auth.ts": {
+      "allowed": 1
+    },
+    "server/hub-chat-digests.ts": {
+      "allowed": 1
+    },
+    "server/learning-triggers.ts": {
+      "allowed": 3,
+      "note": "Its caller runs it in stayInOrg(), which this rule cannot see."
+    },
+    "server/release-notification-outbox.ts": {
+      "allowed": 4
+    },
+    "server/routes/auth.ts": {
+      "allowed": 2
+    },
+    "server/routes/ci-runs.ts": {
+      "allowed": 1
+    },
+    "server/routes/deployments.ts": {
+      "allowed": 1
+    },
+    "server/routes/finalize.ts": {
+      "allowed": 1
+    },
+    "server/routes/qa-setup-wizard.ts": {
+      "allowed": 1
+    },
+    "server/routes/session-handoffs.ts": {
+      "allowed": 1
+    },
+    "server/security-audit/run.ts": {
+      "allowed": 1
+    },
+    "server/signals/signal-cards.ts": {
+      "allowed": 1
+    },
+    "server/support-ticket-attachments.ts": {
+      "allowed": 1
+    },
+    "server/wiki-files.ts": {
+      "allowed": 1
+    }
+  }
+}

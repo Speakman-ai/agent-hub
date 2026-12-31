@@ -339,7 +339,7 @@ class World {
         }
       }
     }
-    await endUnattendedTurn({ sessionId, text: 'Planned.', asked: [], willResume: false });
+    await endUnattendedTurn({ sessionId, text: 'Planned.', asked: [], willResume: false }, null);
   }
 
   /** The tickets of these phases are merged, all when none are named. */
@@ -709,7 +709,7 @@ describe('a plan that cannot be used', () => {
     const asks = async (s: string) => {
       expect(isUnattendedSession(s)).toBe(true);
       const turn = { sessionId: s, text: '', asked: ['Which colour?'], willResume: false };
-      await endUnattendedTurn(turn);
+      await endUnattendedTurn(turn, null);
     };
     w.planner = [asks];
     await w.tick();
@@ -885,7 +885,7 @@ describe('waiting', () => {
           .set({ 'x-agent-hub-session-id': s })
           .send({ name: 'E' });
         expect(res.body.code).toBe('project_paused');
-        await endUnattendedTurn({ sessionId: s, text: '', asked: [], willResume: false });
+        await endUnattendedTurn({ sessionId: s, text: '', asked: [], willResume: false }, null);
       },
       (s) => w.plan(s),
     ];

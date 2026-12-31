@@ -13,6 +13,7 @@
 import { getDb } from '../db.js';
 import { defaultBranchCommit } from '../finalize/qa-setup.js';
 import { launchHoldsMergeDeploys } from '../launch-run-store.js';
+import { stayInOrg } from '../org-work.js';
 import { PRODUCTION_ENVIRONMENT } from '../preview/production-environment.js';
 import type { DeploymentEnvironmentTriggerRow, Project } from '../types.js';
 import {
@@ -83,8 +84,10 @@ export async function ensureMergeTrigger(project: Project): Promise<void> {
   if (!project.autonomy) return;
   try {
     if (launchHoldsMergeDeploys(project.id)) return;
-    const branch = (await defaultBranchCommit(project))?.branch;
-    if (branch) ensureMergeTriggerFor(project, branch);
+    await stayInOrg(async () => {
+      const branch = (await defaultBranchCommit(project))?.branch;
+      if (branch) ensureMergeTriggerFor(project, branch);
+    });
   } catch (err) {
     console.error(`[deploy-trigger] no merge trigger for ${project.id} yet:`, err);
   }

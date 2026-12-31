@@ -5,6 +5,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { PassThrough } from 'stream';
 import {
   activeMultiAgentRounds,
@@ -12,7 +15,7 @@ import {
   handleMultiAgentChat,
   initSessionMultiAgent,
 } from './session-multi-agent.js';
-import { getDb } from './db.js';
+import { getDb, initDb } from './db.js';
 import {
   CURSOR_SPEND_ROW,
   SPEND_ROW_COLUMNS,
@@ -206,6 +209,29 @@ describe('advisor turns and session mode', () => {
         .prepare(`SELECT ${SPEND_ROW_COLUMNS} FROM model_spend_turns WHERE session_id = ?`)
         .all(t.sessionId),
     ).toEqual([CURSOR_SPEND_ROW]);
+  });
+
+  it('books it in the organization the round began in', async () => {
+    engine.name = 'cursor-agent';
+    found.primary = {
+      project: { id: 'p1', name: 'P', cwd: '/tmp/project', agents: [] },
+      agent: {},
+    };
+    const own = getDb();
+    prep.hook = () => initDb(mkdtempSync(path.join(tmpdir(), 'advisor-org-')));
+    const booked = (id: string) =>
+      getDb().prepare('SELECT 1 FROM model_spend_turns WHERE session_id = ?').all(id).length;
+    const t = setup('chat');
+    try {
+      await waitFor(() => advisorSpawns.length === 1);
+      advisorSpawns[0]!.proc.stdout.write(`${cursorResultLine('looks fine')}\n`);
+      advisorSpawns[0]!.proc.finish(0, '');
+      await t.round;
+      expect(booked(t.sessionId)).toBe(0);
+    } finally {
+      initDb(path.dirname(own.name));
+    }
+    expect(booked(t.sessionId)).toBe(1);
   });
 
   it('does not launch an advisor when a mode switch lands while it prepares', async () => {

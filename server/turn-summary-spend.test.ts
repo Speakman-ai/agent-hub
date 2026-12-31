@@ -211,7 +211,7 @@ describe('a turn summary for a project', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     cli(CLAUDE_OK);
     const pending = summarize('claude-code', 'm');
-    const db = vi.spyOn(dbModule, 'getDb').mockImplementation(() => {
+    const db = vi.spyOn(dbModule.getDb(), 'prepare').mockImplementation(() => {
       throw new Error('database is locked');
     });
     try {

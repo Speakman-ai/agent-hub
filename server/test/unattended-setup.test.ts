@@ -258,7 +258,11 @@ const complete = (kind: SetupKind, over: object = {}) =>
   });
 
 const endTurn = (run: Run, text: string, over: { asked?: string[]; willResume?: boolean } = {}) =>
-  endUnattendedSetupTurn({ sessionId: run.id, text, asked: [], willResume: false, ...over }, deps);
+  endUnattendedSetupTurn(
+    { sessionId: run.id, text, asked: [], willResume: false, ...over },
+    currentDbHandle(),
+    deps,
+  );
 
 const session = (run: Run) => getStmts().getSession.get(run.id) as SessionRow;
 

@@ -57,6 +57,7 @@ import { createMembership } from '../memberships-store.js';
 import * as notificationsStore from '../notifications-store.js';
 import { markMessageFromPerson } from '../message-person.js';
 import { listNotifications } from '../notifications-store.js';
+import { currentOrg } from '../org-work.js';
 import { getActiveOrgId } from '../orgs.js';
 import { findProject } from '../project-model.js';
 import { activeServerProfileKey } from '../server-profile-scope.js';
@@ -788,7 +789,7 @@ describe('the approval tool', () => {
         void runApprovalAction(
           { op: 'request', action: 'purchase', target: 'a domain' },
           { sessionId: s.id, ownerUserId: owner, agentId: s.agentId, projectId: p.id },
-          { orgId: 'org-of-the-turn' },
+          { org: { ...currentOrg(), orgId: 'org-of-the-turn' } },
           p,
         );
         expect(pendingFor(p)).toEqual([expect.objectContaining({ orgId: 'org-of-the-turn' })]);

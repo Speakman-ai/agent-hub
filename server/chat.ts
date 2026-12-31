@@ -105,7 +105,7 @@ import { readFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { resolveSessionFinalizeAutomation } from './finalize/automation.js';
-import { getDb, stmts as _stmts } from './db.js';
+import { currentDbHandle, getDb, stmts as _stmts } from './db.js';
 import {
   recordContextTurn,
   recordRuleRequested,
@@ -466,6 +466,8 @@ import {
 import { allAgents, findProject, getProjects } from './project-model.js';
 import { appendSessionRefContext } from './session-chat-refs.js';
 import { getActiveOrgId } from './orgs.js';
+import { runInOrg } from './org-context.js';
+import { currentOrg } from './org-work.js';
 import { isLocalBundledServer } from './auth.js';
 import {
   setSessionOwner,
@@ -3571,8 +3573,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         return;
       }
       const { project, agent } = found;
-      // The Hub may switch organization while this turn runs.
-      const approvalOrgId = project.autonomy ? getActiveOrgId() : null;
+      // The Hub may switch organization while this turn runs. What it spends, and the setup,
+      // launch or approval of a self-running project it is about, belong to this one.
+      const turnHandle = currentDbHandle();
+      const turnOrg = project.autonomy ? currentOrg() : null;
+      const inTurnOrg = <T>(fn: () => T): T => (turnOrg ? runInOrg(turnOrg, fn) : fn());
       if (isLocalBundledServer()) {
         // A Local session moving to the Hub, or whose move is unconfirmed,
         // takes no turn: its worktree and transcript are what the Hub gets.
@@ -4273,7 +4278,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       // What an agent may do about epics depends on who sent the last message.
       if (msg._sentByPerson && userMsgId && !isAutoContinuation) {
-        markMessageFromPerson(project as Project, userMsgId);
+        const messageId = userMsgId;
+        inTurnOrg(() => markMessageFromPerson(project as Project, messageId));
         // The prompt of a session someone started from a card or a forward was
         // written by an agent: it arrives without a socket, or waits in the queue
         // of a session that has not answered yet.
@@ -4837,7 +4843,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               // The worktree is created later in this turn, so judge by the row's
               // isolation flag rather than `worktree_path`.
               spikeCodeAllowed: scopingSpikeSession,
-              unattended: launchPlannedIn(sessionId) !== null,
+              unattended: inTurnOrg(() => launchPlannedIn(sessionId)) !== null,
             });
         const failureNote = epicStartFailure
           ? `\n\n**The epic did not start:** ${epicStartFailure} Planning is still on. Tell the person why and what to fix.`
@@ -5196,7 +5202,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             onSessionEvent: (messageId, event) => {
               let recorder = machineSpend.get(messageId);
               if (!recorder) {
-                recorder = createSpendRecorder(getDb(), {
+                recorder = createSpendRecorder(turnHandle.db, {
                   turnId: messageId,
                   projectId: (project as Project).id,
                   sessionId,
@@ -5639,7 +5645,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           userScopedApiKey:
             isHubModeActive(session!) ||
             Boolean(session!.dev_server_wizard_project_id) ||
-            openUnattendedSetup(sessionId) !== null,
+            openUnattendedSetup(sessionId, turnHandle) !== null,
         });
       } catch (err) {
         if (err instanceof EngineAuthRequiredError) {
@@ -7047,7 +7053,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // A tool called past a card the person can press, once that is known.
       let toolPastOpenCard: string | null = null;
       let cliExited = false;
-      const spend = createSpendRecorder(getDb(), {
+      const spend = createSpendRecorder(turnHandle.db, {
         turnId: assistantMsgId,
         projectId: (project as Project).id,
         sessionId,
@@ -8092,7 +8098,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // Nobody answers an unattended setup or the planning of a launch, so a turn that
         // asks for a person ends it. Finalize sends its fix turns to the same session, so
         // they count too.
-        const unattendedRun = isUnattendedSession(sessionId);
+        const unattendedRun = inTurnOrg(() => isUnattendedSession(sessionId));
         const askedOfPerson = unattendedRun
           ? [
               ...questionsThisTurn,
@@ -8447,7 +8453,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                       projectId: project?.id ?? null,
                       sessionName: session!.name ?? null,
                     },
-                    { broadcast, isCancelled: approvalStopped, orgId: approvalOrgId },
+                    { broadcast, isCancelled: approvalStopped, org: turnOrg },
                     project,
                   );
                 const ap = isCloudRunLocalSession(sessionId)
@@ -9904,12 +9910,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // The agent already asked its question; retrying or failing over
           // would run a turn without the answer. Keep the work, wait for input.
           if (unattendedRun) {
-            await endUnattendedTurn({
-              sessionId,
-              text: rawFinalContent,
-              asked: askedOfPerson,
-              willResume: false,
-            });
+            await endUnattendedTurn(
+              {
+                sessionId,
+                text: rawFinalContent,
+                asked: askedOfPerson,
+                willResume: false,
+              },
+              turnOrg,
+            );
           }
           await runWorktreeAutoCommitAndDrainTail(false);
           return;
@@ -10109,14 +10118,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         if (unattendedRun) {
           // Before the tail below, which starts Finalize at the level this sets.
-          await endUnattendedTurn({
-            sessionId,
-            text: rawFinalContent,
-            asked: askedOfPerson,
-            willResume:
-              (listWatchedBackgroundShells?.(sessionId) ?? []).length > 0 ||
-              endedDuringTurn.length > 0,
-          });
+          await endUnattendedTurn(
+            {
+              sessionId,
+              text: rawFinalContent,
+              asked: askedOfPerson,
+              willResume:
+                (listWatchedBackgroundShells?.(sessionId) ?? []).length > 0 ||
+                endedDuringTurn.length > 0,
+            },
+            turnOrg,
+          );
         }
 
         // Isolated (git worktree) + Claude: give the filesystem a moment to settle

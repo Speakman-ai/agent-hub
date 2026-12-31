@@ -209,9 +209,9 @@ async function epicSession(ctx: StepContext): Promise<string> {
 async function startEpic(ctx: StepContext): Promise<Outcome> {
   const { deps, project, run, ownerUserId, now } = ctx;
   const epicId = run.epic_id!;
+  const stmts = getStmts();
   const sessionId = await epicSession(ctx);
   assertLaunchIsHere(ctx);
-  const stmts = getStmts();
   const result = await startOutside(() =>
     deps.startEpic(
       {

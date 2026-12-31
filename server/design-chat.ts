@@ -29,6 +29,7 @@ import {
 import { DESIGN_SKILL_PRINCIPAL_AGENT_ID } from './design-skill-principal.js';
 import { getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { appendDesignMessage, listDesignMessages, listDesignFiles } from './designs-store.js';
+import { getDb } from './db.js';
 import { createRunMeter, recordRunSpend } from './project-run-spend.js';
 import { createStreamParser } from './stream-parser.js';
 import { pickProcessErrorMessage, stripStderrNoise } from './process-error-message.js';
@@ -203,6 +204,8 @@ export async function handleDesignChat(
   const { designId, content } = msg;
   const d = getDeps();
   const { broadcast, stmts } = d;
+  // The linked projects are of the organization that is active now.
+  const spendDb = getDb();
 
   const design = d.getDesign(designId);
   if (!design) {
@@ -518,6 +521,7 @@ export async function handleDesignChat(
         proc.on('close', (code: number | null) => {
           if (!linkedProject || !meter) return;
           recordRunSpend(
+            spendDb,
             { projectId: linkedProject.id, agentId: DESIGN_SKILL_PRINCIPAL_AGENT_ID },
             { engine, model, ledgerSessionId: `design:${designId}` },
             meter.end(),

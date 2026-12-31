@@ -39,9 +39,9 @@
  *     setup run that stopped, and one whose CI config was deleted after its setup
  *     completed (`setup-status.ts`). The first also has recordings of its app, and so
  *     has the ordinary project Harbor Ledger (`recordings.ts`);
- *   - four with an unattended setup whose change is in Finalize: two that stay there,
+ *   - five with an unattended setup whose change is in Finalize: two that stay there,
  *     one that waits for a credential and one with a disputed review, which the Hub
- *     stops (`setup-in-finalize.ts`);
+ *     stops, and one that asked while another organization was active (`setup-in-finalize.ts`);
  *   - one with deploys whose app was checked: verified, rolled back and unhealthy
  *     (`deploy-health.ts`);
  *   - five of the ones above with a production app, one in each state, four of them
@@ -264,6 +264,17 @@ const PROJECTS: Array<{
     level: 'supervised',
     epics: [],
     asksToSend: 'after-switch',
+  },
+  // Here for the same reason.
+  {
+    id: 'self-running-finalizing-switched',
+    name: 'Self-running (setup asked during a switch)',
+    color: '#14B8A6',
+    icon: '🔀',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    setupInFinalize: 'switched',
   },
   {
     id: 'self-running-paused',
@@ -999,6 +1010,10 @@ export async function seedSelfRunningProjects(opts: {
       }
       if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
+      // It goes on in the background, and a switch before its end would lose what it saves.
+      if (seed.setupInFinalize === 'switched') {
+        await until(() => findProject(id)!.agents.some((a) => a.role === 'reviewer'), 60_000);
+      }
     }
     if (seed.setup) {
       await send('POST', `${base}/qa/agent`);
@@ -1008,6 +1023,7 @@ export async function seedSelfRunningProjects(opts: {
     if (seed.setupInFinalize) {
       await seedSetupInFinalize({
         ...{ projectId: id, agentId, kind: seed.setupInFinalize },
+        elsewhere: (work) => inOtherOrganization(send, work),
         createSession: (sessionName) =>
           send('POST', `/api/agents/${agentId}/sessions`, { name: sessionName }),
       });

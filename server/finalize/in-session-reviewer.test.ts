@@ -25,7 +25,7 @@ import { EventEmitter } from 'events';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { getDb } from '../db.js';
+import { getDb, initDb } from '../db.js';
 import {
   CURSOR_SPEND_ROW,
   SPEND_ROW_COLUMNS,
@@ -743,6 +743,34 @@ describe('runReviewerTurn — happy path (approved)', () => {
         )
         .all(fakeSession.id),
     ).toEqual([CURSOR_SPEND_ROW]);
+  });
+
+  it('books a review in the organization it began in', async () => {
+    const own = getDb();
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'review-org-'));
+    const reply =
+      'Looks fine.\n\n<agenthub:review-verdict>\n{"verdict":"approved","threads":[]}\n</agenthub:review-verdict>';
+    const { spawnFn } = makeSpawnFake(reply);
+    const { deps } = makeDeps(spawnFn, {
+      buildEnrichedPrompt: vi.fn(async () => {
+        initDb(elsewhere);
+        return '';
+      }),
+    });
+    const booked = () =>
+      getDb().prepare('SELECT 1 FROM model_spend_turns WHERE session_id = ?').all(fakeSession.id)
+        .length;
+    const before = booked();
+    try {
+      await runReviewerTurn(deps, {
+        ...{ runId: 'run-org', worktreePath: '/tmp/wt', card: fakeCard, project: fakeProject },
+        ...{ inputs: fakeInputs, sessionId: 'sess-1' },
+      });
+      expect(booked()).toBe(0);
+    } finally {
+      initDb(path.dirname(own.name));
+    }
+    expect(booked()).toBe(before + 1);
   });
 
   it('spawns grok-cli when the reviewer agent is configured for grok', async () => {

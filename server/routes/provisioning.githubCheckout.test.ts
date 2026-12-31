@@ -28,12 +28,15 @@ vi.mock('../provisioning/hosted-git-bootstrap.js', () => ({
   buildStarterCiYaml: () => '',
 }));
 vi.mock('../provisioning/initial-build.js', () => ({ kickoffInitialBuild }));
+const wireProduction = vi.fn();
+vi.mock('../preview/production-wiring.js', () => ({ wireProduction }));
 
 const {
   default: createProvisioningRoutes,
   setProvisioningExecutorFactory,
   resetProvisioningExecutorFactory,
 } = await import('./provisioning.js');
+const { getActiveOrgId, initOrgsDb, setActiveOrgId } = await import('../orgs.js');
 const { _resetJobsForTests } = await import('../provisioning/orchestrator.js');
 
 function fakeSucceedingExecutor() {
@@ -73,6 +76,7 @@ function buildApp() {
 
 describe('POST /api/projects/provision — post-scaffold checkout adoption', () => {
   beforeEach(() => {
+    initOrgsDb();
     _resetJobsForTests();
     bootstrapHostedGit.mockClear();
     persistScaffoldCheckout.mockClear();
@@ -129,5 +133,24 @@ describe('POST /api/projects/provision — post-scaffold checkout adoption', () 
 
     expect(persistScaffoldCheckout).not.toHaveBeenCalled();
     expect(bootstrapHostedGit).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires production in the organization the project was created in', async () => {
+    const home = getActiveOrgId();
+    let wiredIn: string | null = null;
+    bootstrapHostedGit.mockImplementationOnce(async () => setActiveOrgId('another-org'));
+    wireProduction.mockImplementationOnce(async () => void (wiredIn = getActiveOrgId()));
+    try {
+      const { app } = buildApp();
+      const res = await request(app)
+        .post('/api/projects/provision')
+        .send({ description: 'a widget tracker', name: 'widget3' });
+      expect(res.status).toBe(201);
+      await vi.waitFor(() => expect(kickoffInitialBuild).toHaveBeenCalled(), { timeout: 5000 });
+      expect(getActiveOrgId()).toBe('another-org');
+    } finally {
+      setActiveOrgId(home);
+    }
+    expect(wiredIn).toBe(home);
   });
 });

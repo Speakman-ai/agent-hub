@@ -5,7 +5,7 @@
  * loadConfig, triggerDeployment) so these tests never touch the DB, spawn git,
  * or run a real runner — the trigger-hook logic is what's under test.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync } from 'fs';
 import { mkdtemp } from 'fs/promises';
 import os from 'os';
@@ -16,6 +16,7 @@ import type {
   DeploymentRow,
   Project,
 } from '../types.js';
+import { initOrgsDb } from '../orgs.js';
 import { PAUSED, autonomy, withEverythingRefused } from '../test/autonomy.js';
 import type { DeployConfig } from './deploy-config.js';
 import { DeployConfigError } from './deploy-config.js';
@@ -343,6 +344,9 @@ describe('buildDeployOrchestratorDeps', () => {
 });
 
 describe('the automatic work gate', () => {
+  // A self-running project keeps to its organization, which is looked up here.
+  beforeAll(() => initOrgsDb());
+
   const run = async (project: Project, over: Partial<DeployTriggerHookDeps> = {}) => {
     const { created, prepareCheckout } = makeCheckoutTracker();
     const triggerDeployment = mockTrigger('dep-1');

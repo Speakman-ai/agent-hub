@@ -18,7 +18,7 @@ import { getDb, getStmts } from '../db.js';
 import { getEpicManager } from '../epic-manager.js';
 import { createMembership } from '../memberships-store.js';
 import { lastMessageFromPerson, markMessageFromPerson } from '../message-person.js';
-import { getActiveOrgId } from '../orgs.js';
+import { getActiveOrgId, setActiveOrgId } from '../orgs.js';
 import { findProject } from '../project-model.js';
 import { createUser } from '../users-store.js';
 import type { ChatMessage, SessionRow } from '../types.js';
@@ -224,6 +224,28 @@ describe('supervised', () => {
       agent: { id: p.agentId, name: 'Builder' },
       person: { id: owner },
     });
+  });
+
+  it('asks in the organization of the epic when another becomes active while it starts', async () => {
+    const p = await project('supervised');
+    const sessionId = backgroundSession(p);
+    await planned(p, sessionId);
+    // A person's chat may start it, and the plan still needs its approval.
+    say(p, sessionId, true);
+    const home = getActiveOrgId();
+    vi.spyOn(getEpicManager()!, 'kickoff').mockImplementation(() => {
+      setActiveOrgId('another-org');
+      return null;
+    });
+    try {
+      await start(sessionId).expect(200);
+      expect(getActiveOrgId()).toBe('another-org');
+    } finally {
+      setActiveOrgId(home);
+    }
+    expect(listApprovalRequestsForUser(owner, { sessionId })).toEqual([
+      expect.objectContaining({ status: 'pending', orgId: home }),
+    ]);
   });
 
   it('leaves the epic in planning when they deny it, and may ask again', async () => {

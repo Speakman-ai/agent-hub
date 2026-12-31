@@ -25,7 +25,8 @@ import {
 import type { ApprovalRequest } from './approvals-store.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import { lastMessageFromPerson } from './message-person.js';
-import { getActiveOrgId } from './orgs.js';
+import { runInOrg, type OrgContext } from './org-context.js';
+import { currentOrg } from './org-work.js';
 import { automaticWorkRefusal } from './project-autonomy.js';
 import { heldForNewOwner } from './project-autonomy-owner.js';
 import { getSessionOwner } from './session-ownership.js';
@@ -34,15 +35,34 @@ import type { ChatMessage, Project, SessionRow } from './types.js';
 /** `waiting.type` of a session whose agent asked and ended its turn. */
 export const WAITING_SESSION = 'session';
 
+export interface ApprovalActionDeps extends Omit<ApprovalDeps, 'orgId' | 'askKind'> {
+  /**
+   * The organization the turn began in, for a self-running project. Without it the
+   * active one counts, which can be another by the time an agent asks.
+   */
+  org?: OrgContext | null;
+}
+
 export async function runApprovalAction(
   input: ApprovalReActInput,
   ctx: ApprovalContext,
-  deps: ApprovalDeps,
+  { org: turnOrg, ...deps }: ApprovalActionDeps,
   project: Project | null | undefined,
 ): Promise<ApprovalStepOutcome> {
   if (!project?.autonomy) return runApprovalReActStep(input, ctx, deps);
-  const orgId = deps.orgId ?? getActiveOrgId();
-  if (!project.autonomy.enabled) return runApprovalReActStep(input, ctx, { ...deps, orgId });
+  const org = turnOrg ?? currentOrg();
+  // Who sent the last message and which saved rules apply are read there too.
+  return runInOrg(org, () => approvalInOrg(input, ctx, deps, project, org.orgId));
+}
+
+async function approvalInOrg(
+  input: ApprovalReActInput,
+  ctx: ApprovalContext,
+  deps: ApprovalDeps,
+  project: Project,
+  orgId: string,
+): Promise<ApprovalStepOutcome> {
+  if (!project.autonomy!.enabled) return runApprovalReActStep(input, ctx, { ...deps, orgId });
   const parsed = parseApprovalInput(input);
   if ('error' in parsed) return parsed.error;
   const askKind = askedKindOfAction(project, parsed.action);

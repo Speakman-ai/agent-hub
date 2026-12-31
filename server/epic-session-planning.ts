@@ -17,6 +17,8 @@ import { desktopRunManagerRefusal } from './desktop-runner/turn-access.js';
 import { getSessionOwner } from './session-ownership.js';
 import { automaticWorkOwner } from './project-autonomy.js';
 import { getDb } from './db.js';
+import { outsideOrg, runInOrg } from './org-context.js';
+import { currentOrg } from './org-work.js';
 import { getEpicManager } from './epic-manager.js';
 import {
   agentEpicDecision,
@@ -186,6 +188,7 @@ export async function setEpicSessionPlanning(
   const startedByAgent = byAgent
     ? { agentId, sessionId: input.agentSessionId ?? session.id }
     : (input.allowedAgent ?? null);
+  const org = currentOrg();
   const requestApproval = () =>
     requestEpicStartApproval(
       { stmts, broadcast },
@@ -196,15 +199,17 @@ export async function setEpicSessionPlanning(
         agent: startedByAgent!,
         fallbackOwnerUserId: ownerUserId,
         start: (approverUserId) =>
-          setEpicSessionPlanning(deps, {
-            projectId,
-            epicId,
-            sessionId,
-            planning: false,
-            ownerUserId: approverUserId,
-            startedByPerson: true,
-            allowedAgent: startedByAgent,
-          }),
+          outsideOrg(() =>
+            setEpicSessionPlanning(deps, {
+              projectId,
+              epicId,
+              sessionId,
+              planning: false,
+              ownerUserId: approverUserId,
+              startedByPerson: true,
+              allowedAgent: startedByAgent,
+            }),
+          ),
       },
     );
   if (byAgent) {
@@ -280,7 +285,8 @@ export async function setEpicSessionPlanning(
   const enriched = enrichSessionForClient(updated, stmts);
   // Every open client flips its Planning toggle, whichever surface started it.
   broadcast({ type: 'session-updated', session: enriched });
-  if (askForApproval) requestApproval();
+  // Starting the phase waited, and the request belongs to the organization of the epic.
+  if (askForApproval) runInOrg(org, requestApproval);
   return {
     ok: true,
     session: enriched,

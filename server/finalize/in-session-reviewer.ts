@@ -394,6 +394,8 @@ export async function runReviewerTurn(
     onDemand?: OnDemandReviewerOptions;
   },
 ): Promise<ReviewerRunResult> {
+  // What the review spends belongs to the organization it starts in.
+  const spendDb = getDb();
   const { runId, worktreePath, card, project, inputs } = args;
   const log = deps.log ?? ((m) => console.warn(m));
   const newId = deps.newId ?? (() => uuidv4());
@@ -844,7 +846,7 @@ export async function runReviewerTurn(
       attemptOutput = false;
       if (desktopReview) {
         machineTurn.stats = null;
-        const spend = createSpendRecorder(getDb(), spendRun());
+        const spend = createSpendRecorder(spendDb, spendRun());
         let reply: string;
         try {
           reply = await runOnMachine(desktopReview, prompt, spend);
@@ -921,7 +923,7 @@ export async function runReviewerTurn(
           config,
           ownerUserId: roomOwnerId,
           dataDir: config.dataDir,
-          spend: createSpendRecorder(getDb(), spendRun()),
+          spend: createSpendRecorder(spendDb, spendRun()),
         });
       } finally {
         hubReadKey?.revoke();

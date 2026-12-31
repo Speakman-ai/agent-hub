@@ -41,6 +41,8 @@ import {
   type ProductionAppSize,
 } from '../preview/production-app-size.js';
 import { wireProduction } from '../preview/production-wiring.js';
+import { runInOrg } from '../org-context.js';
+import { currentOrg } from '../org-work.js';
 import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
 import { createLaunchRun, launchProjectSettings } from '../launch-run-store.js';
 import { seedGoalsOnScaffold } from '../project-goals-file.js';
@@ -595,6 +597,8 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
     // the new project into Hub hosting (the recommended default).
     const hostOnAgentHub = (payload as { hostOnAgentHub?: unknown }).hostOnAgentHub !== false;
     let completed = false;
+    // The scaffold takes a while, and another organization can be active when it is done.
+    const org = currentOrg();
     subscribeToJob(jobId, (ev) => {
       if (completed || ev.type !== 'done') return;
       // `partial` means the LOCAL scaffold succeeded and only an optional
@@ -626,7 +630,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
             broadcast,
           });
         }
-        await wireProduction(project);
+        await runInOrg(org, () => wireProduction(project));
         // The description is the BASELINE: dispatch the first build
         // session, or go on with the launch of a self-running project, so the user lands on a project that's being built,
         // not just an empty scaffold. Hosting (when enabled) is set up

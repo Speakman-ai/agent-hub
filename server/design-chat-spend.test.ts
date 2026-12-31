@@ -2,10 +2,12 @@
 import { randomUUID } from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
+import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
+import path from 'path';
 import { PassThrough } from 'stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb } from './db.js';
+import { getDb, initDb } from './db.js';
 import { handleDesignCancel, handleDesignChat, initDesignChat } from './design-chat.js';
 import type { AppConfig, DesignWithProjects, Stmts } from './types.js';
 
@@ -125,6 +127,18 @@ describe('design turns', () => {
     ]);
     const replies = broadcast.mock.calls.map(([e]) => e.message?.content).filter(Boolean);
     expect(replies).toEqual(['make it blue', 'Blue.']);
+  });
+
+  it('records it in the organization it started in', async () => {
+    const own = getDb();
+    const during = () => initDb(mkdtempSync(path.join(tmpdir(), 'design-org-')));
+    await turn('claude-code', [said, priced], { during });
+    try {
+      expect(rows()).toEqual([]);
+    } finally {
+      initDb(path.dirname(own.name));
+    }
+    expect(rows()).toHaveLength(1);
   });
 
   it('records nothing for a design linked to no project', async () => {

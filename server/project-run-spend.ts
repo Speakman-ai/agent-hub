@@ -18,9 +18,9 @@
  *   - Gemini: not asked. The resolvers never pick it for a run, and its JSON
  *     modes change the stderr and exit code of a failed one.
  */
+import type Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { HUB_ASSISTANT_AGENT_ID } from '../shared/utils/hub.js';
-import { getDb } from './db.js';
 import { claudeResult, parseRecord } from './one-shot-output.js';
 import { createSpendRecorder } from './spend-ledger.js';
 import { createStreamParser } from './stream-parser.js';
@@ -121,9 +121,11 @@ export function createRunMeter(engine: string): RunMeter {
 /**
  * Writes the row of one finished run. A run that failed before the model did
  * anything, such as a missing login, has cost nothing and gets no row. Never
- * throws. `ledgerSessionId` groups runs that continue one CLI thread.
+ * throws. `ledgerSessionId` groups runs that continue one CLI thread. Take `db` when the
+ * run starts: another organization can be active by its end.
  */
 export function recordRunSpend(
+  db: Database.Database,
   target: RunSpendTarget,
   run: { engine: string; model: string | null; ledgerSessionId?: string },
   usage: RunUsage,
@@ -133,7 +135,7 @@ export function recordRunSpend(
     const ran = answered || usage.worked;
     if (!ran && !usage.events.some(reportsUsage)) return;
     const turnId = `run:${randomUUID()}`;
-    const recorder = createSpendRecorder(getDb(), {
+    const recorder = createSpendRecorder(db, {
       turnId,
       projectId: target.projectId,
       // Not a session's id: a session's first epic must not claim this run.

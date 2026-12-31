@@ -51,6 +51,8 @@ import {
 } from './deployment-trigger-store.js';
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { secondaryHubReason } from '../second-hub.js';
+import { pinnedOrg } from '../org-context.js';
+import { inOrgFindProject, stayInOrg } from '../org-work.js';
 import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
 import {
   requestProductionDeploy,
@@ -183,6 +185,14 @@ export function maybeRunDeployTriggers(
 ): Promise<void> {
   // A merge in a second Hub must not ship anything.
   if (secondaryHubReason()) return Promise.resolve();
+  // It waits for its turn and for git. What it deploys, and the limits that hold it, stay
+  // those of the organization it was merged in.
+  if (project.autonomy && !pinnedOrg()) {
+    const findProject = inOrgFindProject(deps.findProject);
+    return stayInOrg(() =>
+      maybeRunDeployTriggers(project, event, updatedRefs, { ...deps, findProject }),
+    );
+  }
   const findMatching = deps.findMatchingTriggers ?? defaultFindMatchingTriggers;
 
   // Cheap indexed pre-check: map each matched environment to the branch that
