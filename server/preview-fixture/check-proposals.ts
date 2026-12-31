@@ -26,6 +26,7 @@ import { LEARNING_RUNS_PER_DAY, runLearningTriggers } from '../learning-triggers
 import type { CheckDraft } from '../reflector.js';
 import { saveProjects } from '../project-model.js';
 import { insertLink } from '../signals/escaped-defect-store.js';
+import { writeToolError } from '../tool-errors.js';
 import type { RouteDeps } from '../types.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { insertFixtureRun } from './qa-rows.js';
@@ -60,6 +61,15 @@ const CARDS = [
 
 /** What the model would answer, by a word of the root cause. The first match counts. */
 const ANSWERS: Array<[about: string, draft: CheckDraft]> = [
+  [
+    'the tool kiln-db fails',
+    {
+      checkKind: 'test',
+      title: 'The setup script starts the kiln database',
+      mistake: 'Sessions run the database tests before the kiln database is up, and are refused.',
+      check: 'A test that runs the setup script and fails when the kiln database does not answer.',
+    },
+  ],
   [
     'QA cases of the feature Course booking',
     {
@@ -228,6 +238,18 @@ export async function seedFixtureCheckProposals(opts: {
   say(free.sessionId, 9, 'The page looks good. Never use moment here, use date-fns.');
   say(reminder.sessionId, 8, 'Please never use moment, use date-fns.');
   say(voucher.sessionId, 7, 'Always store prices in cents. Make this a rule.');
+
+  for (const [i, { sessionId, at }] of [seats, free, reminder].entries()) {
+    const time = new Date(at).toISOString();
+    const summary = `Connection refused by the kiln database on port 5433${i === 2 ? ' again' : ''}`;
+    writeToolError(`TOOL_ERROR | ${time} | kiln-db | npm run test:db | exit 1 | ${summary}`, {
+      ...{ projectId, sessionId, agentId, reportedBy: 'agent' },
+    });
+    // The Hub's own warning, which must not become a proposal.
+    writeToolError(`TOOL_ERROR | ${time} | spawn-prompt | argv-cap-trim | warn | Prompt cut`, {
+      ...{ projectId, sessionId, agentId },
+    });
+  }
 
   insertLink(db, {
     ...{ id: randomUUID(), project_id: projectId, defect_kind: 'signal_card' },

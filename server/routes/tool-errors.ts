@@ -56,7 +56,10 @@ export default function createToolErrorRoutes(): Router {
     if (agentId && !project.agents?.some((agent) => agent.id === agentId)) {
       return res.status(400).json({ error: 'Agent does not belong to this project' });
     }
-    const id = writeToolError(body.data.line, { id: body.data.id, projectId, sessionId, agentId });
+    const id = writeToolError(body.data.line, {
+      ...{ id: body.data.id, projectId, sessionId, agentId },
+      reportedBy: 'agent',
+    });
     if (!id) return res.status(503).json({ error: 'Tool error persistence unavailable' });
     return res.json({ id });
   });

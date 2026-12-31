@@ -9,6 +9,7 @@ export const CHECK_PROPOSAL_TRIGGERS = [
   'review_category',
   'chat_correction',
   'escaped_defect',
+  'tool_error',
 ] as const;
 export type CheckProposalTrigger = (typeof CHECK_PROPOSAL_TRIGGERS)[number];
 
@@ -80,6 +81,7 @@ export const CHECK_PROPOSAL_TRIGGER_LABELS: Record<CheckProposalTrigger, string>
   review_category: 'Review raised the same kind of finding on several cards',
   chat_correction: 'A person gave the same correction again, or asked for a rule',
   escaped_defect: 'A defect reached production',
+  tool_error: 'Agents reported the same tool error in several sessions',
 };
 
 export const PROPOSED_CHECK_KIND_LABELS: Record<ProposedCheckKind, string> = {

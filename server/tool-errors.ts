@@ -6,6 +6,7 @@ export interface ToolErrorContext {
   projectId?: string | null;
   sessionId?: string | null;
   agentId?: string | null;
+  reportedBy?: ToolErrorRow['reported_by'];
 }
 
 type ToolErrorSink = (row: ToolErrorRow) => void;
@@ -65,6 +66,7 @@ export function parseToolError(line: string, context: ToolErrorContext = {}): To
     ),
     metadata: JSON.stringify(meta),
     raw_line: line,
+    reported_by: context.reportedBy ?? 'hub',
   };
 }
 

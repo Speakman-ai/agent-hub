@@ -56,21 +56,32 @@ export const CORRECTION_CHECKS_SCHEMA = `
 `;
 
 /**
- * A table from before proposals is rebuilt, because SQLite cannot change a CHECK
- * or NOT NULL in place. The previous release still works on the result: it names
- * its columns when it writes, and `session_id` stays unique for its upsert.
+ * A table from before proposals, or whose CHECK does not know every trigger, is
+ * rebuilt, because SQLite cannot change a CHECK or NOT NULL in place. The previous
+ * release still works on the result: it names its columns when it writes, and
+ * `session_id` stays unique for its upsert.
  */
 export function migrateCorrectionChecks(db: Database.Database): void {
   const columns = (db.pragma('table_info(correction_checks)') as Array<{ name: string }>).map(
     (c) => c.name,
   );
-  if (columns.length === 0 || columns.includes('trigger_kind')) return;
-  const kept =
-    'id, project_id, source_type, source_id, finding_key, session_id, rule_name, status, created_by, created_at, shipped_at';
+  if (columns.length === 0) return;
+  const sql = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'correction_checks'")
+    .pluck()
+    .get() as string;
+  if (CHECK_PROPOSAL_TRIGGERS.every((trigger) => sql.includes(`'${trigger}'`))) return;
   db.transaction(() => {
     db.exec(`
       DROP TABLE IF EXISTS correction_checks_new;
       ${correctionChecksTable('correction_checks_new')}
+    `);
+    const known = db.pragma('table_info(correction_checks_new)') as Array<{ name: string }>;
+    const kept = known
+      .map((c) => c.name)
+      .filter((name) => columns.includes(name))
+      .join(', ');
+    db.exec(`
       INSERT INTO correction_checks_new (${kept}) SELECT ${kept} FROM correction_checks;
       DROP TABLE correction_checks;
       ALTER TABLE correction_checks_new RENAME TO correction_checks;

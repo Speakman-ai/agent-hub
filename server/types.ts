@@ -41,6 +41,8 @@ export interface ToolErrorRow {
   tags: string;
   metadata: string;
   raw_line: string;
+  /** `agent`: sent in by a session. `hub`: a warning of the server's own code. */
+  reported_by: 'agent' | 'hub';
 }
 
 /** A hub channel: one named hub-assistant thread backed by a hub session. */

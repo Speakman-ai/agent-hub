@@ -102,8 +102,8 @@ features:
     description: >-
       When the same mistake keeps coming back, the Hub proposes a check for it (lint rule, type, test or QA case) with the
       evidence, and files a card on hold to build it. It looks at QA failures of one feature in two runs, a category of review
-      finding in one area on three cards, a correction in chat that a person gave twice or asked to be a rule, and escaped
-      defects. Nothing is applied until a person approves. On for projects with "Reflect on failed sessions" on.
+      finding in one area on three cards, a correction in chat that a person gave twice or asked to be a rule, escaped
+      defects, and a tool error that agents reported in three sessions. Nothing is applied until a person approves. On for projects with "Reflect on failed sessions" on.
     route: /#/skills%3Apottery-studio
     steps:
       - 'On web open project Pottery Studio and click Skills in the sidebar. On mobile: Skills in the drawer'
@@ -111,7 +111,7 @@ features:
       - 'On the board of the project open a waiting card, "Proposed check: ...", or an approved one, "Add a check: ..."'
       - 'API: GET /api/projects/pottery-studio/check-proposals (`status=all` for decided ones), POST .../check-proposals/<id>/approve or /dismiss, and GET /api/projects/pottery-studio/stats/check-proposals (`since`, `until`) for the counts'
     proof:
-      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has four waiting: "Booking the last seat from two windows", "Booking modules need a test file", "No moment imports" and "A voucher is redeemed once"; "Prices are a Cents type" is approved and "Voucher queries take parameters" dismissed'
+      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has five waiting: "Booking the last seat from two windows", "Booking modules need a test file", "No moment imports" "A voucher is redeemed once" and "The setup script starts the kiln database"; "Prices are a Cents type" is approved and "Voucher queries take parameters" dismissed'
       - A waiting card does not say what the check is, and a member who may not read the source sessions sees no text of it on the Skills page either
       - After Approve the proposal leaves the list, its card says what to build and loses the label `hold`; before that, assigning the card answers 409 `check_needs_approval`
       - After Dismiss the card is in the Cancelled column

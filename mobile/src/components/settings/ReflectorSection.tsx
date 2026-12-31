@@ -45,9 +45,9 @@ export default function ReflectorSection({ project, saving, saveField }: Props) 
             When Finalize fix rounds make no progress or a review finding keeps coming back, a
             separate run reads the session and may propose one skill lesson. It waits under Pending
             lessons on the Skills screen until a person approves it. When QA failures, review
-            findings, your corrections in chat or escaped defects repeat, it proposes a check
-            instead, under Proposed checks. For that it keeps the sentences in which you correct an
-            agent for 30 days. Turning this off deletes them. Off by default.
+            findings, your corrections in chat, escaped defects or tool errors repeat, it proposes a
+            check instead, under Proposed checks. For that it keeps the sentences in which you
+            correct an agent for 30 days. Turning this off deletes them. Off by default.
           </Text>
         </View>
         <Switch

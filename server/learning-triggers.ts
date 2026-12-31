@@ -12,6 +12,7 @@
  *   chat_correction  the words of the rule (chat-rules.ts)    said twice, or a rule is asked for
  *   escaped_defect   feature of the cause, else its folder    one link that is at least
  *                    or card                                  high confidence or confirmed
+ *   tool_error       tool and the words of the summary       agents reported it in 3 sessions
  *
  * After a dismissal the root cause is left alone for 90 days. After that, and
  * after a check for it shipped, only what happened since counts.
@@ -71,6 +72,7 @@ export const LEARNING_WINDOW_MS = CHAT_RULE_RETENTION_MS;
 export const QA_FAILURE_RUNS = 2;
 export const REVIEW_CATEGORY_CARDS = 3;
 export const CHAT_CORRECTIONS = 2;
+export const TOOL_ERROR_SESSIONS = 3;
 /** How long a dismissed root cause is not proposed again. */
 export const DISMISSED_QUIET_MS = 90 * DAY_MS;
 /**
@@ -304,6 +306,69 @@ function escapedDefects(projectId: string, since: number): Candidate[] {
   return found.all();
 }
 
+/** The words of an error summary, without what differs from one session to the next. */
+function errorWords(summary: string): string {
+  return normalizeRule(
+    summary
+      .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/gi, ' ')
+      // Only the last part of a path: the folders before it name the session.
+      .replace(/(?:[\w.@~-]*\/)+([\w.@-]*)/g, ' $1 ')
+      .replace(/\bsession-[0-9a-f]+\b/gi, ' ')
+      .replace(/\b(?=[a-f]*\d)[0-9a-f]{7,}\b|\b\d{5,}\b/gi, ' '),
+  );
+}
+
+/** Whether two root causes are one, although their words differ. */
+function isSameCause(trigger: CheckProposalTrigger, a: string, b: string): boolean {
+  if (a === b) return true;
+  if (trigger === 'chat_correction') return isSameRule(a, b);
+  if (trigger !== 'tool_error') return false;
+  // A tool name has no "|", which separates the fields of the logged line.
+  const [toolA, wordsA = ''] = a.split('|');
+  const [toolB, wordsB = ''] = b.split('|');
+  return toolA === toolB && isSameRule(wordsA, wordsB);
+}
+
+/** Only what agents reported: a warning of the Hub's own code is not a mistake in the project. */
+function toolErrors(projectId: string, since: number): Candidate[] {
+  // One occurrence per session, however often it retried.
+  const found = new Candidates('tool_error', (e) => e.length >= TOOL_ERROR_SESSIONS);
+  const errors = getDb()
+    .prepare(
+      `SELECT t.tool, t.action, t.exit, t.summary, t.observed_at, t.session_id,
+              (SELECT k.id FROM kanban_cards k WHERE k.session_id = t.session_id LIMIT 1) AS card_id
+         FROM tool_errors t JOIN sessions s ON s.id = t.session_id
+        WHERE t.project_id = ? AND t.observed_at >= ? AND t.reported_by = 'agent'
+          AND t.resolution NOT IN ('duplicate', 'preexisting') AND s.deleted_at IS NULL
+        ORDER BY t.observed_at, t.rowid`,
+    )
+    .all(projectId, since) as Array<{
+    tool: string;
+    action: string;
+    exit: string;
+    summary: string;
+    observed_at: number;
+    session_id: string;
+    card_id: string | null;
+  }>;
+  const causes = proposalRows(projectId, { trigger: 'tool_error' }).map((p) => p.source_id);
+  for (const e of errors) {
+    const summary = tidy(e.summary);
+    const words = errorWords(summary);
+    if (!words) continue;
+    const own = `${tidy(e.tool).toLowerCase()}|${words}`;
+    let cause = causes.find((c) => isSameCause('tool_error', c, own));
+    if (cause === undefined) causes.push((cause = own));
+    found.add(cause, `the tool ${tidy(e.tool)} fails: ${summary}`, {
+      ref: `tool:${e.session_id}`,
+      at: e.observed_at,
+      text: tidy(`${e.tool}, ${e.action}: ${e.summary} (${e.exit})`),
+      ...{ cardId: e.card_id, runId: null, sessionId: e.session_id },
+    });
+  }
+  return found.all();
+}
+
 // ── What to do about it ───────────────────────────────────────────────────
 
 /**
@@ -354,9 +419,7 @@ function mayTry(candidate: Candidate, projectId: string, now: number): boolean {
     )
     .all(projectId, candidate.trigger) as Array<Attempt & { root_cause: string }>;
   const last = attempts.find((a) =>
-    candidate.trigger === 'chat_correction'
-      ? isSameRule(a.root_cause, candidate.rootCause)
-      : a.root_cause === candidate.rootCause,
+    isSameCause(candidate.trigger, a.root_cause, candidate.rootCause),
   );
   if (!last) return true;
   if (now - last.created_at < RETRY_AFTER_MS) return false;
@@ -424,6 +487,7 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
     ...chatCorrections(projectId, since),
     ...qaFailures(projectId, since, map),
     ...reviewFindings(projectId, since, map),
+    ...toolErrors(projectId, since),
   ].filter((candidate) => {
     const last = proposals.find(
       (p) => p.trigger_kind === candidate.trigger && p.source_id === candidate.rootCause,

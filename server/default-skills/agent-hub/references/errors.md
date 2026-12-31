@@ -180,6 +180,12 @@ gets triaged instead of repeatedly re-logged. Use `scripts/board.sh create`
 to open the card, and record the card id in the v2 tail of future
 occurrences via `--card <id>` so Session Health can group them.
 
+In projects with "Reflect on failed sessions" on, the Hub proposes a check once
+agents reported the same error of a tool in three sessions. It compares `--tool`
+and the words of `--summary`, so name the tool the same way each time and state
+the cause plainly. Mark a repeat with `--resolution duplicate`, and a failure
+that is not yours with `preexisting`; neither counts.
+
 ### Migration — v1 → v2
 
 - **The writer still emits v1 by default.** Passing no v2 flags produces an

@@ -37,5 +37,6 @@ it('leaves a proposal of each trigger, one approved and one dismissed, once', as
     ['qa_failure', 'proposed', 2],
     ['review_category', 'dismissed', 3],
     ['review_category', 'proposed', 3],
+    ['tool_error', 'proposed', 3],
   ]);
 });

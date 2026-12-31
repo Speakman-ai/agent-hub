@@ -27,6 +27,7 @@ import { getLink, insertLink } from './signals/escaped-defect-store.js';
 import { createAgent, createProject, getRequest } from './test/helpers.js';
 import type { KanbanCardRow, KanbanEpicRow, Project, RouteDeps, SessionRow } from './types.js';
 import type { CheckProposal, CheckProposalStats } from '../shared/utils/checkProposals.js';
+import { writeToolError } from './tool-errors.js';
 import { signalSettings } from '../shared/utils/signals.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -158,6 +159,18 @@ async function setup(reflector: Project['reflector'] = { enabled: true, dailyCap
   };
   const say = (sessionId: string, content: string, at = now) =>
     noteChatRule(project, { id: randomUUID(), sessionId, content }, at);
+  const toolError = (
+    sessionId: string | null,
+    summary = 'Connection refused by the test database',
+    opts: { tool?: string; at?: number; resolution?: string; reportedBy?: 'agent' | 'hub' } = {},
+  ) => {
+    const { tool = 'Bash', at = now, resolution = 'unresolved', reportedBy = 'agent' } = opts;
+    const line = ['TOOL_ERROR', new Date(at).toISOString(), tool, 'npm test', 'exit 1', summary];
+    const tail = JSON.stringify({ v: 2, resolution });
+    expect(
+      writeToolError([...line, tail].join(' | '), { projectId: id, sessionId, reportedBy }),
+    ).toBeTruthy();
+  };
   const proposals = async (status = 'all') =>
     (await request.get(`${base}/check-proposals?status=${status}`).expect(200)).body
       .proposals as CheckProposal[];
@@ -170,6 +183,7 @@ async function setup(reflector: Project['reflector'] = { enabled: true, dailyCap
     );
   return {
     ...{ id, base, agentId, project, column, board, change, addRun, qaFail, review, defect, say },
+    toolError,
     ...{ proposals, decide, card, comments },
   };
 }
@@ -612,6 +626,85 @@ describe('escaped defects', () => {
   });
 });
 
+describe('tool errors', () => {
+  it('proposes once agents reported the same one in three sessions', async () => {
+    const p = await setup();
+    const [a, b, c] = [await p.change(), await p.change(), await p.change()];
+    for (const { cardId, sessionId } of [a, b, c]) {
+      getDb().prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(sessionId, cardId);
+    }
+    p.toolError(
+      a.sessionId,
+      `Connection refused by the test database in /w/session-${a.sessionId}/db`,
+    );
+    p.toolError(a.sessionId);
+    p.toolError(
+      b.sessionId,
+      `Connection refused by the test database in /w/session-${b.sessionId}/db`,
+    );
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+    now += 60_000;
+    p.toolError(c.sessionId, 'connection refused by the test database', { tool: 'bash' });
+    await triggers.sweep();
+    const [proposal, ...others] = await p.proposals();
+    expect(others).toEqual([]);
+    expect(proposal).toMatchObject({ trigger: 'tool_error', status: 'proposed' });
+    expect(proposal!.evidence.map((e) => [e.cardId, e.sessionId])).toEqual(
+      [a, b, c].map((x) => [x.cardId, x.sessionId]),
+    );
+    expect(reflect.mock.calls[0]![0].label).toBe(
+      'the tool bash fails: connection refused by the test database',
+    );
+
+    p.toolError((await p.change()).sessionId);
+    await triggers.sweep();
+    expect((await p.proposals()).map((x) => x.evidence.length)).toEqual([4]);
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts no Hub warnings, settled, old or unrelated errors, and none without a live session', async () => {
+    const p = await setup();
+    const session = async () => (await p.change()).sessionId;
+    p.toolError(await session());
+    p.toolError(await session());
+    p.toolError(await session(), undefined, { reportedBy: 'hub' });
+    p.toolError(await session(), undefined, { resolution: 'duplicate' });
+    p.toolError(await session(), undefined, { resolution: 'preexisting' });
+    p.toolError(await session(), undefined, { at: now - LEARNING_WINDOW_MS - 1000 });
+    p.toolError(await session(), undefined, { tool: 'gh' });
+    p.toolError(await session(), 'No space left on device');
+    p.toolError(null);
+    const gone = await session();
+    p.toolError(gone);
+    getDb().prepare("UPDATE sessions SET deleted_at = datetime('now') WHERE id = ?").run(gone);
+    await triggers.sweep();
+    expect(reflect).not.toHaveBeenCalled();
+  });
+
+  it('does not ask again in other words when the model found nothing, and keeps no secrets', async () => {
+    const p = await setup();
+    reflect.mockResolvedValue({ outcome: 'nothing', modelRan: true });
+    const secret = `ghp_${'a1B2'.repeat(9)}`;
+    for (let i = 0; i < 3; i++) {
+      p.toolError((await p.change()).sessionId, `Push of the release branch refused for ${secret}`);
+    }
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(reflect.mock.calls)).not.toContain(secret);
+    expect(copies(p, secret)).toEqual([]);
+    getDb()
+      .prepare(
+        'DELETE FROM tool_errors WHERE rowid = (SELECT MIN(rowid) FROM tool_errors WHERE project_id = ?)',
+      )
+      .run(p.id);
+    p.toolError((await p.change()).sessionId, 'Push of release branch refused', { at: now });
+    now += 60 * 60 * 1000;
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('one proposal per root cause', () => {
   it('adds what happens later to it, with one comment, and asks the model no more', async () => {
     const p = await withProposal();
@@ -935,7 +1028,7 @@ describe('correction checks and counts', () => {
       byTrigger: {
         qa_failure: { ...none, made: 1, dismissed: 1 },
         chat_correction: { ...none, made: 1, approved: 1 },
-        ...{ review_category: none, escaped_defect: none },
+        ...{ review_category: none, escaped_defect: none, tool_error: none },
       },
     });
     const day = (at: number) => new Date(at).toISOString();

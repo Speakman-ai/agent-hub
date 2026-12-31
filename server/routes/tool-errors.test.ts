@@ -45,7 +45,9 @@ describe('tool error ingestion', () => {
           .expect(200, { id: body.id });
       }
       expect(rows()).toEqual([
-        expect.objectContaining({ project_id: 'p', session_id: 's', agent_id: 'dev' }),
+        expect.objectContaining({
+          ...{ project_id: 'p', session_id: 's', agent_id: 'dev', reported_by: 'agent' },
+        }),
       ]);
       expect(error).not.toHaveBeenCalled();
     } finally {

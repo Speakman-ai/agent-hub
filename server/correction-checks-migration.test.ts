@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { afterAll, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { CORRECTION_CHECKS_SCHEMA, migrateCorrectionChecks } from './correction-checks-schema.js';
 import { getDb, initDb } from './db.js';
 import { createReleasedDatabase } from './test/released-database.js';
 
@@ -38,4 +40,24 @@ it('keeps the checks people started', () => {
     ['one', null, 'proposed', 6],
     ['two', null, 'proposed', 6],
   ]);
+});
+
+it('takes a trigger that a table from before it did not know, and keeps the proposals', () => {
+  const db = new Database(':memory:');
+  db.exec(CORRECTION_CHECKS_SCHEMA.replace(", 'tool_error'", ''));
+  const propose = (id: string, trigger: string) =>
+    db.exec(`INSERT INTO correction_checks
+      (id, project_id, source_type, source_id, status, trigger_kind, title, evidence, card_id, created_at)
+      VALUES ('${id}', 'p', 'proposal', 'cause', 'proposed', '${trigger}', 'T', '[]', 'c', 6)`);
+  propose('old', 'qa_failure');
+  expect(() => propose('new', 'tool_error')).toThrow(/CHECK/);
+  const before = db.prepare('SELECT * FROM correction_checks').all();
+  for (let i = 0; i < 2; i++) {
+    migrateCorrectionChecks(db);
+    db.exec(CORRECTION_CHECKS_SCHEMA);
+  }
+  expect(db.prepare('SELECT * FROM correction_checks').all()).toEqual(before);
+  propose('new', 'tool_error');
+  expect(() => propose('again', 'tool_error')).toThrow(/UNIQUE/);
+  db.close();
 });

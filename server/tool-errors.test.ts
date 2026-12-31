@@ -130,6 +130,7 @@ describe('tool error ledger', () => {
     expect(rows()).toHaveLength(1);
     expect(rows()[0]).toMatchObject({
       tool: 'spawn-prompt',
+      reported_by: 'hub',
       severity: 'soft',
       session_id: 's',
       agent_id: 'dev',

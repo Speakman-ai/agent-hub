@@ -18,7 +18,8 @@ export const TOOL_ERRORS_SCHEMA = `
     agent_id TEXT,
     tags TEXT NOT NULL DEFAULT '[]',
     metadata TEXT NOT NULL DEFAULT '{}',
-    raw_line TEXT NOT NULL
+    raw_line TEXT NOT NULL,
+    reported_by TEXT NOT NULL DEFAULT 'hub'
   );
   CREATE INDEX IF NOT EXISTS tool_errors_project_time ON tool_errors(project_id, observed_at);
   CREATE INDEX IF NOT EXISTS tool_errors_tool_time ON tool_errors(tool, observed_at);
@@ -55,8 +56,8 @@ export function insertToolError(db: Database.Database, row: ToolErrorRow): void 
   }
   db.prepare(
     `INSERT INTO tool_errors
-    (id, project_id, observed_at, tool, action, exit, summary, severity, resolution, session_id, agent_id, tags, metadata, raw_line)
-    VALUES (@id, @project_id, @observed_at, @tool, @action, @exit, @summary, @severity, @resolution, @session_id, @agent_id, @tags, @metadata, @raw_line)
+    (id, project_id, observed_at, tool, action, exit, summary, severity, resolution, session_id, agent_id, tags, metadata, raw_line, reported_by)
+    VALUES (@id, @project_id, @observed_at, @tool, @action, @exit, @summary, @severity, @resolution, @session_id, @agent_id, @tags, @metadata, @raw_line, @reported_by)
     ON CONFLICT(id) DO NOTHING`,
   ).run({ ...row, project_id: projectId, agent_id: agentId });
 }

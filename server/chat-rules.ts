@@ -181,6 +181,13 @@ const SOURCE_EXISTS: Record<
     getDb()
       .prepare('SELECT 1 FROM escaped_defects WHERE id = ? AND project_id = ?')
       .get(e.ref.replace('defect:', ''), projectId),
+  tool_error: (e, projectId) =>
+    getDb()
+      .prepare(
+        `SELECT 1 FROM tool_errors t JOIN sessions s ON s.id = t.session_id
+          WHERE t.session_id = ? AND t.project_id = ? AND t.observed_at = ? AND s.deleted_at IS NULL`,
+      )
+      .get(e.sessionId, projectId, e.at),
 };
 
 /**

@@ -18,7 +18,7 @@ const ProposalComponent = registerComponent(
       projectId: z.string(),
       trigger: z.enum(CHECK_PROPOSAL_TRIGGERS).openapi({
         description:
-          '`qa_failure`: Finalize QA failed for the same feature or case in two runs. `review_category`: a category of review finding in the same part of the code on three cards. `chat_correction`: a person told an agent the same rule twice, or asked for a rule. `escaped_defect`: a production defect was traced to a merged card.',
+          '`qa_failure`: Finalize QA failed for the same feature or case in two runs. `review_category`: a category of review finding in the same part of the code on three cards. `chat_correction`: a person told an agent the same rule twice, or asked for a rule. `escaped_defect`: a production defect was traced to a merged card. `tool_error`: agents reported the same tool error in three sessions.',
       }),
       status: z.enum(CHECK_PROPOSAL_STATUSES).openapi({
         description:
@@ -85,6 +85,7 @@ const StatsSchema = z.object({
     review_category: z.object(COUNTS),
     chat_correction: z.object(COUNTS),
     escaped_defect: z.object(COUNTS),
+    tool_error: z.object(COUNTS),
   }),
 }) satisfies z.ZodType<CheckProposalStats>;
 
