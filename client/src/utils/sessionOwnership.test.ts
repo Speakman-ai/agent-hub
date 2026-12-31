@@ -7,6 +7,7 @@ import {
   isLocalLinkedSession,
   isLocalUpdateForRunnerRow,
   sessionOwnership,
+  sessionTurnsRunHere,
   showSessionLocalPush,
   sessionWorksInPlace,
   shouldShowSessionChangesButton,
@@ -86,6 +87,34 @@ const unlinkedProject = { id: 'p', mode: 'code', agents: [{ id: 'local-dev' }] }
 
 const build = { isWorkflowProject: false, consultActive: false };
 const consult = { isWorkflowProject: false, consultActive: true };
+
+describe('sessionTurnsRunHere', () => {
+  it('is true for local sessions and Hub sessions this computer runs', () => {
+    for (const row of [localRow, localInPlaceRow, runnerRow, runnerShadowRow]) {
+      expect(sessionTurnsRunHere(row, true)).toBe(true);
+    }
+  });
+
+  it('is false for a session the Hub or another machine runs', () => {
+    expect(sessionTurnsRunHere(hubRow, true)).toBe(false);
+    const otherMachine = {
+      ...runnerRow,
+      runner_machine_id: 'other',
+      hub_runner_session: undefined,
+    };
+    expect(sessionTurnsRunHere(otherMachine, true)).toBe(false);
+  });
+
+  it('is false after Finalize hands a session to the Hub, though this computer still marks it', () => {
+    const handedOff = { ...runnerRow, runner_kind: null, runner_machine_id: null };
+    expect(sessionTurnsRunHere(handedOff, true)).toBe(false);
+  });
+
+  it('is false on web and before the row is known', () => {
+    expect(sessionTurnsRunHere(localRow, false)).toBe(false);
+    expect(sessionTurnsRunHere(null, true)).toBe(false);
+  });
+});
 
 describe('sessionOwnership', () => {
   it('names the owner of a Hub row, a runner row and a plain local row', () => {

@@ -528,6 +528,7 @@ import {
   findKnownSessionRow,
   isLocalUpdateForRunnerRow,
   mergeWorkspaceAnswer,
+  sessionTurnsRunHere,
   sessionWorksInPlace,
   showSessionLocalPush,
   isLocalLinkedSession,
@@ -5814,11 +5815,11 @@ function HubApp({
     clientMachineId: clientMachineId(),
     viewerUserId: getAuthRecord()?.user?.id ?? null,
   });
-  // Desktop app local server: turns run on this computer, so say what agent
+  // Desktop app: when this computer runs the session's turns, say what agent
   // chat needs (an agent CLI that starts and is signed in) before a send fails.
   const agentChatReadiness = useAgentChatReadiness(
     activeSession?.engine || activeAgent?.engine || null,
-    isLocalBundledDeployment() && !!activeSessionId,
+    sessionTurnsRunHere(activeSession, isLocalBundledDeployment()),
   );
 
   const [panelLog, setPanelLog] = useState<PanelLogTarget | null>(legacyCodeMode?.log ?? null);

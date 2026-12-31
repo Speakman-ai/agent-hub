@@ -76,7 +76,7 @@ describe('desktopSetupSteps', () => {
               } else if (signIn === 'no') {
                 expect(auth.state).toBe('action');
                 expect(auth.steps).toContainEqual(
-                  expect.objectContaining({ kind: 'command', command: 'claude' }),
+                  expect.objectContaining({ kind: 'command', command: 'claude auth login' }),
                 );
                 expect(plan.agentChat).toMatchObject({ ready: false, row: { id: 'sign-in' } });
               } else {
@@ -94,6 +94,16 @@ describe('desktopSetupSteps', () => {
       }
     }
   }
+
+  it('points a signed-out local session at the CLI on this computer, not at Settings', () => {
+    const { row } = agentChatReadinessFor('claude-code', {
+      engines: [{ engine: 'claude-code', status: 'not_signed_in' }],
+      providerKeyPresent: false,
+      importSourceFound: false,
+    });
+    expect(row?.title).toBe('Sign in to Claude Code');
+    expect(row?.steps.map((step) => step.kind)).toEqual(['command']);
+  });
 
   it('a test request settles an unknown sign-in either way', () => {
     const engines: SetupEngineCheck[] = [{ engine: 'grok-cli', status: 'ready', auth: 'unknown' }];

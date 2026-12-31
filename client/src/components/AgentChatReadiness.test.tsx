@@ -88,4 +88,13 @@ describe('AgentChatReadiness', () => {
     expect(load).not.toHaveBeenCalled();
     expect(screen.queryByTestId('agent-chat-readiness')).toBeNull();
   });
+
+  it('unblocks when switching from a blocked local session to one that runs elsewhere', async () => {
+    const load = vi.fn(async () => noCli);
+    const { rerender } = render(<Harness engine="claude-code" enabled load={load} />);
+    await screen.findByTestId('agent-chat-readiness');
+    rerender(<Harness engine="claude-code" enabled={false} load={load} />);
+    expect(screen.queryByTestId('agent-chat-readiness')).toBeNull();
+    expect(screen.getByTestId('block').textContent).toBe('');
+  });
 });

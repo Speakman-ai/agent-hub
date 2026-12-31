@@ -1,4 +1,5 @@
 import { isDesktopRunSession } from '@shared/utils/desktopRunSession';
+import { hubAgentBaseId } from '@shared/utils/sessionRunSections';
 import { isResolvePrSessionTitle } from '@shared/utils/sessionTitlePr';
 
 /**
@@ -80,6 +81,19 @@ export function sessionOwnership(
     return 'local-linked';
   }
   return 'local';
+}
+
+/**
+ * Whether the session's turns use the agent CLI on this computer, so what is
+ * installed and signed in here decides if it can chat. False for a session the
+ * Hub or another machine runs. `hub_runner_session` alone does not say so:
+ * Finalize hands a session to the Hub, which clears `runner_kind` on the Hub's
+ * row, while this computer keeps its runner copy and still marks the row.
+ */
+export function sessionTurnsRunHere(session: any, localMode: boolean): boolean {
+  if (!session || !localMode) return false;
+  if (sessionOwnership(session, localMode) === 'hub') return false;
+  return !hubAgentBaseId(session.agent_id) || session.runner_kind === 'desktop';
 }
 
 /** Tooltip of the Local badge on a linked project's local session. */

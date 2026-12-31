@@ -99,7 +99,7 @@ export const ENGINE_GUIDES: Record<string, EngineGuide> = {
       unix: 'curl -fsSL https://claude.ai/install.sh | bash',
       windows: 'irm https://claude.ai/install.ps1 | iex',
     },
-    signIn: 'claude',
+    signIn: 'claude auth login',
     apiKeyEnv: 'ANTHROPIC_API_KEY',
   },
   'codex-cli': {
@@ -234,25 +234,29 @@ function signInRow(facts: DesktopSetupFacts, engine: string | null): SetupRow {
   }
   const name = engineLabel(engine);
   const guide = ENGINE_GUIDES[engine];
-  const signInSteps: SetupStep[] = [];
-  if (guide) {
-    signInSteps.push({
-      kind: 'command',
-      label: `Sign in to ${name} in your terminal, or set ${guide.apiKeyEnv}`,
-      command: guide.signIn,
-    });
-  }
-  signInSteps.push({
-    kind: 'settings',
-    label: `Or sign in or add an API key for ${name} in Settings > Account`,
-    view: 'settings:account',
-  });
+  // Agent chat here uses the CLI's own sign-in on this computer, so the steps
+  // point at the CLI. Settings only helps an engine with no sign-in command.
+  const signInSteps: SetupStep[] = guide
+    ? [
+        {
+          kind: 'command',
+          label: `Run this in a terminal on this computer to sign in to ${name}, or set ${guide.apiKeyEnv}`,
+          command: guide.signIn,
+        },
+      ]
+    : [
+        {
+          kind: 'settings',
+          label: `Sign in or add an API key for ${name} in Settings > Account`,
+          view: 'settings:account',
+        },
+      ];
   if (check.status === 'not_signed_in') {
     return {
       id: 'sign-in',
-      title: 'Signed in',
+      title: `Sign in to ${name}`,
       state: 'action',
-      detail: `${name} is not signed in on this computer. Sign in, then press Recheck.`,
+      detail: `Local sessions use ${name} on this computer, and it is not signed in. Sign in, then press Recheck.`,
       steps: signInSteps,
     };
   }
@@ -281,7 +285,7 @@ function signInRow(facts: DesktopSetupFacts, engine: string | null): SetupRow {
   if (test === 'failed') {
     return {
       id: 'sign-in',
-      title: 'Signed in',
+      title: `Sign in to ${name}`,
       state: 'action',
       detail: `${name} did not answer a test request. It may not be signed in. Sign in, then test again.`,
       steps: [...signInSteps, { kind: 'test', label: 'Test again', engine }],

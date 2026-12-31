@@ -16,9 +16,9 @@ export interface AgentChatReadinessState {
 }
 
 /**
- * Whether agent chat can run for a session engine on the desktop app's local
- * server, from the same start check as first-run setup. Off (always ready)
- * anywhere else, where turns do not run on this computer.
+ * Whether agent chat can run for a session engine on this computer, from the
+ * same start check as first-run setup. Pass `enabled` false (always ready) for
+ * a session whose turns run elsewhere (`sessionTurnsRunHere`).
  */
 export function useAgentChatReadiness(
   engine: string | null | undefined,
