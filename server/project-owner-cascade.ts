@@ -39,6 +39,7 @@ import { deleteProjectTransferImports } from './project-transfer.js';
 import { deleteProjectSpend } from './spend-ledger.js';
 import { forgetProjectCosts } from './project-costs.js';
 import { forgetProjectGoals } from './project-goals-store.js';
+import { deleteLaunchRun } from './launch-run-store.js';
 import { deleteProjectSpendLimitNotices } from './spend-limit-notices.js';
 import { deleteProjectGroupLabelsForProject } from './project-groups-store.js';
 
@@ -127,6 +128,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteProjectSpendLimitNotices(project.id);
   if (project.autonomy) forgetProjectCosts(project.id);
   if (project.autonomy) forgetProjectGoals(getDb(), project.id);
+  deleteLaunchRun(project.id);
   deleteProjectReleases(project.id);
   deleteProjectHealthChecks(project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.

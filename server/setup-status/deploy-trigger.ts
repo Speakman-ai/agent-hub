@@ -6,6 +6,7 @@
 import { PRODUCTION_DEPLOY, asksPersonFor } from '../always-ask-kinds.js';
 import { withDbHandle } from '../db.js';
 import { mergeTriggerFor } from '../deploy/production-merge-trigger.js';
+import { launchHoldsMergeDeploys } from '../launch-run-store.js';
 import {
   registerSetupItem,
   type SetupCheckContext,
@@ -21,6 +22,12 @@ async function checkDeployTrigger(ctx: SetupCheckContext): Promise<SetupCheckRes
     return {
       state: 'ready',
       reason: `A merge to ${branch} starts a production deploy${waits ? ', which waits for approval' : ''}.`,
+    };
+  }
+  if (!trigger && withDbHandle(ctx.org, () => launchHoldsMergeDeploys(ctx.project.id))) {
+    return {
+      state: 'missing',
+      reason: `The project is being launched. Merges to ${branch} are deployed once its first deploy is verified.`,
     };
   }
   return {

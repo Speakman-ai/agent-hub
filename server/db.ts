@@ -147,6 +147,7 @@ import {
 } from './finalize/qa-history-schema.js';
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
+import { LAUNCH_RUN_SCHEMA } from './launch-run-schema.js';
 import { SETUP_KINDS } from '../shared/utils/setupRecord.js';
 import { outsideOrg, pinnedOrg, runInOrg } from './org-context.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
@@ -5131,6 +5132,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   db.exec(SETUP_RECORD_SCHEMA);
   // Installs whose CHECK predates newer kinds of setup.
   widenInListCheck(db, { table: 'setup_records', column: 'kind', values: SETUP_KINDS });
+  db.exec(LAUNCH_RUN_SCHEMA);
   db.exec(QA_RUN_VIDEO_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.

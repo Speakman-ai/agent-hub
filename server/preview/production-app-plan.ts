@@ -96,7 +96,7 @@ const isEmpty = (v: unknown): boolean =>
   (isMap(v) && Object.keys(v).length === 0);
 
 /** Settings that open a way out of the container, and why each is refused. */
-const BREAKS_ISOLATION: Record<string, string> = {
+export const BREAKS_ISOLATION: Record<string, string> = {
   privileged: 'a privileged container controls its host',
   network_mode: 'every app runs on a network of its own',
   pid: "it opens the host's processes",
@@ -161,6 +161,21 @@ const NO_EFFECT = new Set([
   'memswap_limit', // always none
   'pids_limit', // always set
 ]);
+
+/** What a compose file has to look like to run in production, for whoever plans or writes one. */
+export function productionComposeRules(): string[] {
+  const reasons = Object.entries(BREAKS_ISOLATION).map(
+    ([setting, why]) => `\`${setting}\` (${why})`,
+  );
+  return [
+    `These settings are refused: ${reasons.join('; ')}.`,
+    `Only these settings are used: ${[...USED].map((s) => `\`${s}\``).join(', ')}. These are accepted and change nothing: ${[...NO_EFFECT].map((s) => `\`${s}\``).join(', ')}. Any other setting is refused.`,
+    'No published host port: name only the container port in `ports`, or use `expose`.',
+    'No folder of the host and no Docker socket as a volume: copy files into the image. Named volumes and `tmpfs` are allowed, are not shared between services, and lose their data at every start.',
+    'One copy of each service. Services call each other by service name on the default network.',
+    'Every service another one waits for with `service_healthy` needs a healthcheck.',
+  ];
+}
 
 const refuse = (service: string, setting: string, why: string): never => {
   throw new ProductionPlanError(

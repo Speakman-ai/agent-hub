@@ -41,6 +41,7 @@ import { resolveShouldAutoMerge } from './auto-merge.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { getMembershipRole } from './memberships-store.js';
 import { isAgentHubHosted } from './native-pr/host.js';
+import { outsideOrg } from './org-context.js';
 import { getActiveOrgId } from './orgs.js';
 import type { PreviewRuntimeActiveLookup } from './preview/preview-runtime-lookup.js';
 import {
@@ -389,6 +390,10 @@ export async function startUnattendedSetup(
     draft = qaDraft;
   }
 
+  // The project and the agent above are of the organization that was active then.
+  if (outsideOrg(currentDbHandle).db !== org.db) {
+    return refused('organization_changed', 'Another organization became active. Try again.');
+  }
   // Nothing waits from here on. Everything above may have changed meanwhile.
   const heldNow = heldReason(org, project, kind);
   if (heldNow) return heldNow;

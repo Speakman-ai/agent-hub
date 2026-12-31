@@ -56,6 +56,9 @@
  *     restore test, being created and failed (`production-database.ts`);
  *   - one with goals, one whose goals file is malformed, and one made from a
  *     description (`project-goals.ts`);
+ *   - seven that are being launched or were: three waiting for the plan to be approved (to
+ *     allow, to deny, and to change the level of), live, stopped, paused and at its
+ *     spend cap (`launch-runs.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -95,6 +98,7 @@ import {
   seedSignUpVisit,
 } from './recordings.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
+import { seedLaunchRun, type SeedLaunch } from './launch-runs.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
@@ -112,6 +116,7 @@ import {
 } from './project-costs.js';
 import { createCheckout } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
+import { PRODUCTION_DEPLOY, asksPersonFor, describeAlwaysAsk } from '../always-ask-kinds.js';
 import { findProject, saveProjects } from '../project-model.js';
 import { createSpendRecorder } from '../spend-ledger.js';
 import type { HubRequest } from './seed.js';
@@ -241,6 +246,10 @@ const PROJECTS: Array<{
   goals?: SeedGoals;
   /** What its Setup list shows. */
   setup?: SeedSetup;
+  /** Where its launch is. */
+  launch?: SeedLaunch;
+  /** A person took production deploys off the always-ask list. */
+  deploysFreely?: true;
   /** An unattended setup of it is in Finalize. */
   setupInFinalize?: SeedSetupInFinalize;
   /** Who it ran as, set once it exists: no route can store someone else. */
@@ -648,7 +657,71 @@ const PROJECTS: Array<{
     hosted: true,
     goals: 'malformed',
   },
+  {
+    id: 'self-running-launch-approval',
+    name: 'Self-running (launch, plan to approve)',
+    color: '#0EA5E9',
+    icon: '🚀',
+    level: 'supervised',
+    epics: [],
+    launch: 'approval',
+  },
+  // One each for denying the plan and for changing the level, which use up the request.
+  {
+    id: 'self-running-launch-deny',
+    name: 'Self-running (launch, plan to deny)',
+    color: '#EF4444',
+    icon: '🙅',
+    level: 'supervised',
+    epics: [],
+    launch: 'approval',
+  },
+  {
+    id: 'self-running-launch-level',
+    name: 'Self-running (launch, level to change)',
+    color: '#6366F1',
+    icon: '🎛️',
+    level: 'supervised',
+    epics: [],
+    launch: 'approval',
+  },
+  {
+    id: 'self-running-launch-live',
+    name: 'Self-running (launched)',
+    color: '#22C55E',
+    icon: '🛰️',
+    epics: [],
+    deploysFreely: true,
+    launch: 'live',
+  },
+  {
+    id: 'self-running-launch-paused',
+    name: 'Self-running (launch paused)',
+    color: '#8B5CF6',
+    icon: '🌙',
+    reason: 'Paused in the test data.',
+    epics: [],
+    launch: 'paused',
+  },
+  {
+    id: 'self-running-launch-capped',
+    name: 'Self-running (launch at its cap)',
+    color: '#F59E0B',
+    icon: '🪙',
+    epics: [],
+    dailyCap: 5,
+    spent: { usd: 5, when: 'today' },
+    launch: 'capped',
+  },
   // Last, so their notices are among the newest in the bell.
+  {
+    id: 'self-running-launch-failed',
+    name: 'Self-running (launch stopped)',
+    color: '#EF4444',
+    icon: '🧯',
+    epics: [],
+    launch: 'failed',
+  },
   {
     id: 'self-running-undelivered-deploy',
     name: 'Self-running (undelivered deploy)',
@@ -998,6 +1071,21 @@ export async function seedSelfRunningProjects(opts: {
         const doneId = columnId('Done')!;
         await finishEpicWhilePaused({ base, epicId, cardId: card.id, doneId });
       }
+    }
+    if (seed.deploysFreely) {
+      const autonomy = findProject(id)!.autonomy!;
+      if (asksPersonFor(findProject(id), PRODUCTION_DEPLOY)) {
+        const alwaysAsk = describeAlwaysAsk(autonomy)
+          .filter((kind) => kind.asks && kind.kind !== PRODUCTION_DEPLOY)
+          .map((kind) => kind.kind);
+        await send('PATCH', base, { autonomy: { alwaysAsk } });
+      }
+    }
+    if (seed.launch) {
+      await seedLaunchRun({
+        ...{ send, project: findProject(id)!, kind: seed.launch, agentId },
+        live: PRODUCTION_COMMIT,
+      });
     }
     if (seed.costs) {
       seedProjectCosts(id, findProject(id)!.autonomy!.ownerUserId, seed.costs);

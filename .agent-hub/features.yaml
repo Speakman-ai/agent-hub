@@ -1143,11 +1143,36 @@ features:
     proof:
       - The Deployments tab is marked in the repository header and the environment list renders
       - A started deploy streams its step output in "Live Stream"
-      - 'A project created with the self-running option has a trigger for merges to its default branch on the production environment, which nobody made; GET /api/projects/self-running-paused/deploy/environments/production/triggers lists it, and an ordinary project has none'
+      - 'A project created with the self-running option has a trigger for merges to its default branch on the production environment, which nobody made, once its launch is over (at once when it has none); GET /api/projects/self-running-paused/deploy/environments/production/triggers lists it, and an ordinary project has none'
     paths:
       - client/src/components/DeploymentsPage.tsx
       - server/routes/deployments.ts
       - server/deploy/**
+
+  - id: launch-run
+    name: Launch of a self-running project
+    aliases: [launch run, launch it for me, idea to launch, first epic, launch plan]
+    description: Only for a project created in New Project with the self-running option. Instead of one build session the Hub launches it. An agent that nobody answers plans one epic from the description, the Owner approves the plan on a supervised project, and the epic is started. Its first phase makes an app that runs; then checks, dev server and QA are set up while the later phases wait; then the rest is built, a database is made, and the app is deployed and its health checked. Merges deploy by themselves only after that. A pause or a spend cap holds the launch and lifting it goes on. A step that fails three times stops it, with one notice to the Owner, and an Admin can retry it. There is no page for it yet; the epic, approvals, inbox and Deployments show what it does.
+    route: /#/epics
+    steps:
+      - 'Select "Self-running (launch, plan to approve)" in the top bar, open Epics and open "First version"'
+      - 'Open the request "start epic First version" in the inbox and allow it'
+      - 'GET /api/projects/<id>/launch-run returns every step with its state, reason and links, and what the launch waits for'
+    proof:
+      - 'self-running-launch-approval: "First version" has three tickets in two phases and is not started; one request to start it waits for the Owner. After it is allowed the same epic is started'
+      - 'self-running-launch-paused and self-running-launch-capped: the epic stays not started. Within half a minute of Resume, or of a higher daily cap, it is started without an approval'
+      - 'self-running-launch-live: one completed epic, the Production app card is Live with its web address and one deploy, verified; Autonomy does not list Production deploy among the actions that wait for a person'
+      - 'self-running-launch-failed: the inbox has one item "The launch of Self-running (launch stopped) stopped" with the question the planning agent asked'
+      - 'GET /launch-run and POST /launch-run/retry on the ordinary project Harbor Ledger return 409 autonomy_only_at_creation; retry on a launch that did not fail returns 409 launch_not_failed'
+      - 'A new project without the option gets one session "[Build] <name> - initial version" and no launch'
+    paths:
+      - shared/utils/launchRun.ts
+      - server/launch-*.ts
+      - server/unattended-turn.ts
+      - server/routes/launch-run*.ts
+      - server/provisioning/initial-build.ts
+      - server/provisioning/lead-dev-agent.ts
+      - server/preview-fixture/launch-runs.ts
 
   - id: unattended-setup
     name: Unattended setup of CI, dev server, QA and session replay

@@ -49,6 +49,14 @@ export const PRODUCTION_SEEDS: Record<string, (now: number) => ProductionInstanc
     address: '172.30.0.3',
     port: 3000,
   }),
+  // The first version of a launch (`launch-runs.ts`).
+  'self-running-launch-live': (now) => ({
+    state: 'live',
+    liveSince: now - 60 * MINUTE,
+    hostInstanceId: HOST,
+    address: '172.30.0.4',
+    port: 3000,
+  }),
   'self-running-active': () => ({ state: 'building' }),
   'self-running-supervised': () => ({
     state: 'starting',

@@ -429,6 +429,9 @@ import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createSetupRecordRoutes from './routes/setup-records.js';
 import createProductionDatabaseRoutes from './routes/production-database.js';
 import createProjectGoalsRoutes from './routes/project-goals.js';
+import createLaunchRunRoutes from './routes/launch-run.js';
+import { createLaunchRunner, defaultLaunchParts, LAUNCH_RUN_TICK_MS } from './launch-run.js';
+import { onLaunchRunChange } from './launch-run-wake.js';
 import { GOAL_MEASURES_CRON, recordGoalMeasures } from './project-goals.js';
 import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import {
@@ -3715,6 +3718,7 @@ app.use(createQaSetupWizardRoutes(routeDeps));
 app.use(createSetupRecordRoutes(routeDeps));
 app.use(createProjectSetupStatusRoutes(routeDeps));
 app.use(createProjectGoalsRoutes(routeDeps));
+app.use(createLaunchRunRoutes(routeDeps));
 app.use(createProductionDatabaseRoutes(routeDeps));
 initUnattendedSetups(routeDeps);
 app.use(createCorrectionCheckRoutes(routeDeps));
@@ -5365,6 +5369,16 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           }),
         { name: 'unattended-setups' },
       );
+      const launchRuns = createLaunchRunner({
+        ...routeDeps,
+        ...defaultLaunchParts,
+        isSessionBusy: qaReadinessWakeDeps.isSessionBusy,
+        willResume: (id) => backgroundShellRuntime.listWatched(id).length > 0,
+        notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+        projectViewers: (id) => listProjectViewerUserIds(id, findProject),
+      });
+      runHubJob('launch-runs', () => onLaunchRunChange(() => void launchRuns.tick()));
+      hubJobInterval('launch-runs', () => void launchRuns.tick(), LAUNCH_RUN_TICK_MS).unref?.();
       hubJobInterval(
         'deploy-health-checks',
         () => void deployHealthWatch.tick(),

@@ -5,10 +5,14 @@
  * or at the first merge of one that was created before there was such a trigger. One
  * that a person turned off, changed or deleted stays that way.
  *
+ * While the project is being launched there is none yet: every merge then is a part of an
+ * app that is not finished. `launch-run.ts` makes it once its own first deploy is verified.
+ *
  * It follows the default branch as long as nobody changed its branch pattern.
  */
 import { getDb } from '../db.js';
 import { defaultBranchCommit } from '../finalize/qa-setup.js';
+import { launchHoldsMergeDeploys } from '../launch-run-store.js';
 import { PRODUCTION_ENVIRONMENT } from '../preview/production-environment.js';
 import type { DeploymentEnvironmentTriggerRow, Project } from '../types.js';
 import {
@@ -78,6 +82,7 @@ export function ensureMergeTriggerFor(project: Project, branch: string, now = Da
 export async function ensureMergeTrigger(project: Project): Promise<void> {
   if (!project.autonomy) return;
   try {
+    if (launchHoldsMergeDeploys(project.id)) return;
     const branch = (await defaultBranchCommit(project))?.branch;
     if (branch) ensureMergeTriggerFor(project, branch);
   } catch (err) {
@@ -87,7 +92,7 @@ export async function ensureMergeTrigger(project: Project): Promise<void> {
 
 /** Whether a merge to these branches has to look at the default branch first. */
 export function mergeTriggerMayBeMissing(project: Project, branches: readonly string[]): boolean {
-  if (!project.autonomy) return false;
+  if (!project.autonomy || launchHoldsMergeDeploys(project.id)) return false;
   const marker = markerOf(project.id);
   return !marker || !branches.includes(marker.branch);
 }

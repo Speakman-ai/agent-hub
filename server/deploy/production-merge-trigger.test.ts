@@ -8,6 +8,7 @@ import path from 'path';
 import type supertest from 'supertest';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
+import { createLaunchRun, patchLaunchRun } from '../launch-run-store.js';
 import { listLogSources } from '../logs/log-sources-store.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { wireProduction } from '../preview/production-wiring.js';
@@ -20,7 +21,7 @@ import {
   listTriggersForProject,
   updateTrigger,
 } from './deployment-trigger-store.js';
-import { ensureMergeTrigger } from './production-merge-trigger.js';
+import { ensureMergeTrigger, ensureMergeTriggerFor } from './production-merge-trigger.js';
 
 let request: supertest.Agent;
 let deps: RouteDeps;
@@ -116,6 +117,30 @@ describe('the trigger', () => {
       ...{ broadcast: vi.fn(), config, findProject: () => project, prepareCheckout },
     });
     expect(prepareCheckout).not.toHaveBeenCalled();
+  });
+
+  it('is not there while the project is launched, and no part of the app is deployed', async () => {
+    const project = await without();
+    createLaunchRun(project, { description: 'An app', createdBy: null });
+    await wireProduction(project);
+    const prepareCheckout = vi.fn(async () => {
+      throw new Error('read no further');
+    });
+    const merge = () =>
+      maybeRunDeployTriggers(project, 'merge', ['refs/heads/main'], {
+        ...{ broadcast: vi.fn(), config, findProject: () => project, prepareCheckout },
+        log: () => {},
+      });
+    await merge();
+    await merge();
+    expect(triggers(project)).toEqual([]);
+    expect(prepareCheckout).not.toHaveBeenCalled();
+    // What the launch does once its own deploy is verified.
+    ensureMergeTriggerFor(project, 'main');
+    patchLaunchRun(project.id, { state: 'done' });
+    await merge();
+    expect(triggers(project)).toEqual([OURS]);
+    expect(prepareCheckout).toHaveBeenCalledTimes(1);
   });
 
   it('stays deleted, off or changed when a person made it so', async () => {

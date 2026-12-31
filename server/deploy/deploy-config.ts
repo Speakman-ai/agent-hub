@@ -165,6 +165,30 @@ export interface DeployConfig {
   preview: PreviewConfig | null;
 }
 
+/**
+ * The deploy.yaml of an app that Agent Hub hosts, as an example for whoever writes one.
+ * `origin` is the app's public address. Without one the `health` block is left out, and
+ * the host's own check of the preview's health path decides.
+ */
+export const hostedDeployYamlExample = (origin: string | null): string =>
+  [
+    'version: 1',
+    'preview:',
+    '  compose: docker-compose.yml  # the file production runs too',
+    '  service: web                 # the service visitors reach',
+    '  port: 3000                   # its container port',
+    '  health: /healthz             # answers 200 once the app can serve visitors',
+    'environments:',
+    '  production:',
+    '    hosting: hub',
+    ...(origin
+      ? [`    origin: ${origin}`, '    health:', '      url: /healthz', '      status: 200']
+      : []),
+    '    migrate:                   # only when the app has a database',
+    '      run: npm run db:migrate',
+    '      service: web',
+  ].join('\n');
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -27,6 +27,14 @@ export function requiredScopingSkillIds(
   return isScopingModeActive(session) ? [SCOPING_SKILL_ID] : [];
 }
 
+/** Takes the place of the spikes and of the "Start the epic?" picker. */
+const UNATTENDED_END = [
+  '### When scoping is done',
+  '',
+  '**This run is unattended.** Nobody answers this session, so nothing here waits for a user: decide every open question yourself and lock it as a spec decision. File no spikes, do not use **Decide for me**, offer no `agenthub:forward` card, and do not ask to start the epic or start it yourself. When the epic, its phases, tickets, blockers and spec decisions are complete, end your turn. Agent Hub checks the plan and starts it.',
+  '',
+];
+
 export function buildScopingModePreamble(args: {
   projectName: string;
   linkedEpic?: KanbanEpicRow | null;
@@ -36,6 +44,8 @@ export function buildScopingModePreamble(args: {
   projectId?: string;
   /** Spike session with a worktree: code may be written and run, never shipped. */
   spikeCodeAllowed?: boolean;
+  /** Nobody answers this session: it plans the epic of a launch (`launch-run-plan.ts`). */
+  unattended?: boolean;
 }): string {
   const {
     projectName,
@@ -45,6 +55,7 @@ export function buildScopingModePreamble(args: {
     linkedSpecItem,
     projectId,
     spikeCodeAllowed = false,
+    unattended = false,
   } = args;
   const epicLine = linkedEpic
     ? `You are scoping epic **${linkedEpic.name}** (\`${linkedEpic.id}\`). Tickets you create from this session join it automatically.`
@@ -167,6 +178,11 @@ export function buildScopingModePreamble(args: {
     '- Prefer the bundled kanban scripts (`board.sh`, `epics.sh`) over raw curl.',
     '',
   );
+
+  if (unattended) {
+    lines.push(...UNATTENDED_END);
+    return lines.join('\n');
+  }
 
   if (!spikeCodeAllowed && !linkedSpecItem) {
     lines.push(...buildEpicScopingSpikeRules(projectId), '');

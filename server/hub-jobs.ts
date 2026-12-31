@@ -100,6 +100,10 @@ export const HUB_JOBS = {
     'wakes sessions, starts or cancels waiting deployments',
   ),
   'unattended-setups': job('own-records', 'ends setup runs, starts Finalize, wakes sessions'),
+  'launch-runs': job(
+    'own-records',
+    'starts agents, epics, setups and the first production deploy of new projects',
+  ),
   'deploy-health-checks': job(
     'own-records',
     'asks deployed apps whether they are up, rolls back failed deployments',

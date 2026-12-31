@@ -338,6 +338,21 @@ export function findPendingWaiting(key: {
   return row ? toRequest(row) : null;
 }
 
+/** How the newest request this work waited for ended, or null while there is none that did. */
+export function latestWaitingResolution(waiting: {
+  type: string;
+  ref: string;
+}): ApprovalResolution | null {
+  const row = getOrgsDb()
+    .prepare(
+      `SELECT resolution FROM approval_requests
+        WHERE waiting_type = @type AND waiting_ref = @ref
+        ORDER BY requested_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(waiting) as Pick<RequestRow, 'resolution'> | undefined;
+  return row?.resolution ?? null;
+}
+
 /**
  * Hand a project's open requests from one person to another: those stored work
  * waits for, and those in `alsoIds`. `keep` names ones that stay. Returns them

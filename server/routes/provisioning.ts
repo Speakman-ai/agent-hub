@@ -37,6 +37,7 @@ import { resolveProjectSkillsDir } from '../project-model.js';
 import { reserveAddress } from '../preview/production-domains.js';
 import { wireProduction } from '../preview/production-wiring.js';
 import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
+import { createLaunchRun, launchProjectSettings } from '../launch-run-store.js';
 import { seedGoalsOnScaffold } from '../project-goals-file.js';
 import { autonomyPersonRefusal, spendCapRefusal } from './project-autonomy.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
@@ -484,7 +485,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       color: '#6b7280',
       icon,
       mode: 'dev',
-      ...(autonomy ? { autonomy } : {}),
+      ...(autonomy ? { autonomy, ...launchProjectSettings() } : {}),
       agents: [],
     };
     try {
@@ -514,6 +515,11 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
     }
 
     reserveAddress(project);
+    // Before anything is merged, so that no part of the app is ever deployed on its own.
+    createLaunchRun(project, {
+      description: rawDescription,
+      createdBy: (req as AuthenticatedRequest).authUserId ?? null,
+    });
     trackQaSetupOffer(projectId, 'waiting_for_app');
     broadcast({ type: 'projects_updated', reason: 'provisioning-started' });
 
@@ -600,10 +606,9 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
             broadcast,
           });
         }
-        // Now that there is a default branch to deploy from.
         await wireProduction(project);
         // The description is the BASELINE: dispatch the first build
-        // session so the user lands on a project that's being built,
+        // session, or go on with the launch of a self-running project, so the user lands on a project that's being built,
         // not just an empty scaffold. Hosting (when enabled) is set up
         // first so the session worktree clones from the hosted repo.
         kickoffInitialBuild({

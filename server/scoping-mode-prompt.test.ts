@@ -138,4 +138,12 @@ describe('buildScopingModePreamble', () => {
       expect(out).toMatch(/No Finalize, no push, no PRs/);
     });
   });
+
+  it('asks nobody anything when nobody is there', () => {
+    const out = buildScopingModePreamble({ ...base, unattended: true });
+    expect(out).toContain('This run is unattended');
+    expect(out).not.toContain('agenthub:ask');
+    expect(out).not.toContain('/spike');
+    expect(out).toContain('Every implementation ticket should belong to a phase');
+  });
 });

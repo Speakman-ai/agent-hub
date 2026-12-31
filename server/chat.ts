@@ -581,7 +581,9 @@ import {
   findSetupRecordBlock,
   hostRequestsToPerson,
 } from './setup-record-block.js';
-import { endUnattendedSetupTurn, openUnattendedSetup } from './unattended-setup.js';
+import { openUnattendedSetup } from './unattended-setup.js';
+import { launchPlannedIn } from './launch-run-store.js';
+import { endUnattendedTurn, isUnattendedSession } from './unattended-turn.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
 import {
@@ -4835,6 +4837,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               // The worktree is created later in this turn, so judge by the row's
               // isolation flag rather than `worktree_path`.
               spikeCodeAllowed: scopingSpikeSession,
+              unattended: launchPlannedIn(sessionId) !== null,
             });
         const failureNote = epicStartFailure
           ? `\n\n**The epic did not start:** ${epicStartFailure} Planning is still on. Tell the person why and what to fix.`
@@ -8086,10 +8089,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         let assistantContextToAppend = '';
         const reactObservations: string[] = [];
         const reactLoopEnabled = (session!.react_loop_enabled ?? 1) !== 0;
-        // Nobody answers an unattended setup, so a turn that asks for a person ends it.
-        // Finalize sends its fix turns to the same session, so they count too.
-        const unattendedSetup = openUnattendedSetup(sessionId) !== null;
-        const askedOfPerson = unattendedSetup
+        // Nobody answers an unattended setup or the planning of a launch, so a turn that
+        // asks for a person ends it. Finalize sends its fix turns to the same session, so
+        // they count too.
+        const unattendedRun = isUnattendedSession(sessionId);
+        const askedOfPerson = unattendedRun
           ? [
               ...questionsThisTurn,
               ...cardsWaitingForPerson(rawFinalContent, userInputKindsThisTurn),
@@ -8244,7 +8248,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             }
           }
 
-          if (unattendedSetup) {
+          if (unattendedRun) {
             const requests = hostRequestsToPerson(actions);
             if (requests.length > 0) {
               askedOfPerson.push(...requests);
@@ -9380,7 +9384,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           !!closeTask ||
           !!closeCardDetection.present ||
           askedOfPerson.length > 0 ||
-          (unattendedSetup && findSetupRecordBlock(rawFinalContent) !== null);
+          (unattendedRun && findSetupRecordBlock(rawFinalContent) !== null);
         budgetResult = evaluateReactContinuationBudgets({
           reactLoopEnabled,
           continuationContextAdded,
@@ -9402,7 +9406,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
         // Epic mode: the turn ends with the epic ready but the agent did not
         // ask to start it. Ask here so the person is never left guessing.
-        if (!shouldAutoContinue && !awaitingUserInput && !turnEndError) {
+        if (!shouldAutoContinue && !awaitingUserInput && !turnEndError && !unattendedRun) {
           try {
             const picker = startEpicPickerToAppend(S, sessionId, finalContent);
             if (picker) {
@@ -9899,8 +9903,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (turnEndError && awaitingUserInput) {
           // The agent already asked its question; retrying or failing over
           // would run a turn without the answer. Keep the work, wait for input.
-          if (unattendedSetup) {
-            await endUnattendedSetupTurn({
+          if (unattendedRun) {
+            await endUnattendedTurn({
               sessionId,
               text: rawFinalContent,
               asked: askedOfPerson,
@@ -10103,9 +10107,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           }
         }
 
-        if (unattendedSetup) {
+        if (unattendedRun) {
           // Before the tail below, which starts Finalize at the level this sets.
-          await endUnattendedSetupTurn({
+          await endUnattendedTurn({
             sessionId,
             text: rawFinalContent,
             asked: askedOfPerson,

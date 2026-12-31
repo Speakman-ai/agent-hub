@@ -31,6 +31,7 @@ export type SeedDatabase = 'ready' | 'full' | 'waiting' | 'failed';
 
 export const DATABASE_SEEDS: Record<string, SeedDatabase> = {
   'self-running-paused': 'ready',
+  'self-running-launch-live': 'ready',
   'self-running-settings': 'full',
   'self-running-active': 'waiting',
   'self-running-supervised': 'failed',

@@ -1,5 +1,5 @@
 /**
- * What the end of a chat turn does to an unattended setup: a turn that waits for a
+ * What the end of a chat turn does to an unattended setup and to the planning of a launch: a turn that waits for a
  * person ends the run, a turn with a setup record ends it before Finalize can
  * start, and neither starts another turn. The CLI is a shell script that replays
  * canned stream lines, never a real engine.
@@ -13,6 +13,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ActiveChatProcess } from './active-chat-process.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import { getDb, getStmts } from './db.js';
+import {
+  createLaunchRun,
+  deleteLaunchRun,
+  getLaunchStep,
+  patchLaunchStep,
+} from './launch-run-store.js';
+import type { PlanStepData } from './launch-run-plan.js';
+import { getOrCreateBoard } from './routes/board.js';
+import { autonomy } from './test/autonomy.js';
 import type { Agent, EnrichedAgent, Project } from './types.js';
 import {
   __resetUnattendedSetups,
@@ -59,10 +68,37 @@ const row = (sessionId: string) =>
     | SetupRecordRow
     | undefined;
 
+/** The session plans the epic of a launch, and its epic is ready to be started. */
+function startPlanning(sessionId: string): void {
+  const s = getStmts();
+  deleteLaunchRun(projectId);
+  createLaunchRun({ ...project, autonomy: autonomy() }, { description: 'D', createdBy: null });
+  patchLaunchStep(projectId, 'plan', { session_id: sessionId });
+  s.updateSessionMode.run('scoping', sessionId);
+  const { board, columns } = getOrCreateBoard(s, projectId);
+  const [epicId, phaseId] = [randomUUID(), randomUUID()];
+  s.createKanbanEpic.run(epicId, board.id, 'E', 'D', '#000000', 0, null);
+  s.createKanbanPhase.run(phaseId, epicId, board.id, 'P', null, 0);
+  getDb()
+    .prepare(
+      `INSERT INTO kanban_cards (id, column_id, board_id, title, epic_id, phase_id)
+       VALUES (?, ?, ?, 'T', ?, ?)`,
+    )
+    .run(randomUUID(), columns[0]!.id, board.id, epicId, phaseId);
+  s.updateSessionLinkedEpic.run(epicId, sessionId);
+}
+const planEnd = () => JSON.parse(getLaunchStep(projectId, 'plan').data) as PlanStepData;
+
 /** One turn whose agent says `text`. Returns what is left behind. */
 async function turn(
   text: string,
-  opts: { unattended: boolean; watched?: boolean; finalizing?: boolean; besideSetup?: boolean },
+  opts: {
+    unattended: boolean;
+    watched?: boolean;
+    finalizing?: boolean;
+    besideSetup?: boolean;
+    launch?: boolean;
+  },
 ) {
   const sessionId = `${prefix}-${randomUUID().slice(0, 8)}`;
   getStmts().createSession.run(sessionId, agentId, '[QA Setup] P', 'claude-code', 'auto', 1, 0, 1);
@@ -82,6 +118,7 @@ async function turn(
         opts.finalizing ? Date.now() : null,
       );
   }
+  if (opts.launch) startPlanning(sessionId);
   const spawns = path.join(root, `${sessionId}.spawns`);
   const lines = path.join(root, `${sessionId}.jsonl`);
   const bin = path.join(root, `${sessionId}.sh`);
@@ -259,5 +296,22 @@ describe('the end of a turn of an unattended setup', () => {
     const { record, reply } = await turn(`Tell me:\n${ASK}`, { unattended: false });
     expect(record).toBeUndefined();
     expect(reply).toContain('Tell me:');
+  });
+});
+
+describe('the turn that plans the epic of a launch', () => {
+  it('ends the planning, and gets no picker that asks a person to start the epic', async () => {
+    const { reply, spawns } = await turn('The plan is complete.', {
+      ...{ unattended: false, launch: true },
+    });
+    expect(reply).toBe('The plan is complete.');
+    expect(spawns).toBe(1);
+    expect(planEnd().ended).toMatchObject({ asked: null, error: null });
+  });
+
+  it('is one that asked, when it waits for a person', async () => {
+    const { spawns } = await turn(`Before I go on:\n${ASK}`, { unattended: false, launch: true });
+    expect(spawns).toBe(1);
+    expect(planEnd().ended!.asked).toContain('Turn QA on?');
   });
 });

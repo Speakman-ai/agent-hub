@@ -62,6 +62,8 @@ const ORG_TEXT: Columns = {
   deployment_steps: ['error'],
   deployment_health_checks: ['deploy_log', 'rollback_error', 'rollback_result'],
   setup_records: ['reason', 'detail', 'finalize_reason'],
+  launch_run_steps: ['detail'],
+  launch_runs: ['notice'],
   jobs: ['last_error'],
   kanban_cards: ['title', 'description'],
   kanban_card_comments: ['content'],

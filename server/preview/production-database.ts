@@ -72,6 +72,9 @@ export const DATABASE_URL = 'DATABASE_URL';
 export const DATABASE_URL_PLACEHOLDER =
   'postgresql://placeholder:placeholder@database.invalid:5432/placeholder';
 
+/** For whoever plans or writes an app that has to run in production. */
+export const DATABASE_RULE = `Data that has to last lives in the PostgreSQL database Agent Hub gives the live app. Its address arrives as the variable \`${DATABASE_URL}\`, which the compose file has to pass on, with the app's own database service as the default for previews and tests: \`${DATABASE_URL}: \${${DATABASE_URL}:-postgres://app:app@db:5432/app}\`. A database service, a named volume or a file inside a container keeps nothing in production. Do not list the variable under \`secrets\`.`;
+
 const DAY = 24 * 60 * 60_000;
 /** Databases an app may have besides the one it uses. */
 export const MAX_SPARE_DATABASES = 2;

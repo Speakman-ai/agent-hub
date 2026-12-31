@@ -14673,6 +14673,273 @@ components:
         - alarmSegments
         - alerts
       description: A bounded, bucketed metric range plus the alert timeline over the same window. Read by REST polling — there is no metric WebSocket (decision INFRA-UI).
+    LaunchRun:
+      type: object
+      properties:
+        projectId:
+          type: string
+        state:
+          type: string
+          enum:
+            - running
+            - waiting
+            - failed
+            - done
+          description: "`running`: Agent Hub or an agent is at work. `waiting`: a person has to act. `failed`: stopped at a step, which can be retried. `done`: the app is live and was checked."
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                enum:
+                  - plan
+                  - approve_plan
+                  - start_epic
+                  - first_phase
+                  - setup_checks
+                  - setup_dev_server
+                  - setup_qa
+                  - build
+                  - production
+                  - deploy
+                  - verify
+              label:
+                type: string
+              state:
+                type: string
+                enum:
+                  - pending
+                  - running
+                  - waiting
+                  - done
+                  - skipped
+                  - failed
+              failedAttempts:
+                type: integer
+                description: Since the step began or was last retried. After 3 the launch stops. Waiting never counts.
+              reason:
+                type: object
+                nullable: true
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - creating_repository
+                      - planning
+                      - plan_approval
+                      - other_epic_running
+                      - epic_building
+                      - epic_finishing
+                      - epic_stopped
+                      - session_needs_person
+                      - ticket_on_hold
+                      - setup_running
+                      - setup_merging
+                      - setup_needs_more
+                      - hosting_off
+                      - creating_database
+                      - deploy_queued
+                      - deploy_approval
+                      - deploying
+                      - verifying
+                      - retry
+                      - held
+                      - autonomy_off
+                      - no_repository
+                      - plan_asked
+                      - plan_incomplete
+                      - plan_session_failed
+                      - plan_denied
+                      - epic_not_started
+                      - epic_gone
+                      - epic_cancelled
+                      - setup_not_started
+                      - setup_stopped
+                      - setup_not_effective
+                      - database_failed
+                      - deploy_refused
+                      - deploy_failed
+                      - deploy_denied
+                      - deploy_cancelled
+                      - app_unhealthy
+                      - not_verified
+                      - internal_error
+                    description: Stable. More can be added.
+                  text:
+                    type: string
+                    description: The code in a sentence, for people.
+                  detail:
+                    type: string
+                    nullable: true
+                    description: What exactly, such as the question that was asked or the error.
+                required:
+                  - code
+                  - text
+                  - detail
+              links:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                    nullable: true
+                  epicId:
+                    type: string
+                    nullable: true
+                  deploymentId:
+                    type: string
+                    nullable: true
+                required:
+                  - sessionId
+                  - epicId
+                  - deploymentId
+              startedAt:
+                type: string
+                nullable: true
+              endedAt:
+                type: string
+                nullable: true
+            required:
+              - id
+              - label
+              - state
+              - failedAttempts
+              - reason
+              - links
+              - startedAt
+              - endedAt
+          description: Every step, in the order they are done.
+        waitingOn:
+          type: object
+          nullable: true
+          properties:
+            step:
+              type: string
+              enum:
+                - plan
+                - approve_plan
+                - start_epic
+                - first_phase
+                - setup_checks
+                - setup_dev_server
+                - setup_qa
+                - build
+                - production
+                - deploy
+                - verify
+            from:
+              type: string
+              enum:
+                - agent_hub
+                - agent
+                - project_owner
+                - hub_operator
+              description: Who has to act.
+            code:
+              type: string
+              enum:
+                - creating_repository
+                - planning
+                - plan_approval
+                - other_epic_running
+                - epic_building
+                - epic_finishing
+                - epic_stopped
+                - session_needs_person
+                - ticket_on_hold
+                - setup_running
+                - setup_merging
+                - setup_needs_more
+                - hosting_off
+                - creating_database
+                - deploy_queued
+                - deploy_approval
+                - deploying
+                - verifying
+                - retry
+                - held
+                - autonomy_off
+                - no_repository
+                - plan_asked
+                - plan_incomplete
+                - plan_session_failed
+                - plan_denied
+                - epic_not_started
+                - epic_gone
+                - epic_cancelled
+                - setup_not_started
+                - setup_stopped
+                - setup_not_effective
+                - database_failed
+                - deploy_refused
+                - deploy_failed
+                - deploy_denied
+                - deploy_cancelled
+                - app_unhealthy
+                - not_verified
+                - internal_error
+              description: Stable. More can be added.
+            text:
+              type: string
+              description: The code in a sentence, for people.
+            detail:
+              type: string
+              nullable: true
+              description: What exactly, such as the question that was asked or the error.
+            since:
+              type: string
+            links:
+              type: object
+              properties:
+                sessionId:
+                  type: string
+                  nullable: true
+                epicId:
+                  type: string
+                  nullable: true
+                deploymentId:
+                  type: string
+                  nullable: true
+              required:
+                - sessionId
+                - epicId
+                - deploymentId
+          required:
+            - step
+            - from
+            - code
+            - text
+            - detail
+            - since
+            - links
+          description: What it waits for or is busy with. Null once it ended.
+        epicId:
+          type: string
+          nullable: true
+        liveUrl:
+          type: string
+          nullable: true
+          description: Null until the app is live.
+        canRetry:
+          type: boolean
+          description: Whether this caller may retry it now.
+        startedAt:
+          type: string
+        endedAt:
+          type: string
+          nullable: true
+      required:
+        - projectId
+        - state
+        - steps
+        - waitingOn
+        - epicId
+        - liveUrl
+        - canRetry
+        - startedAt
+        - endedAt
+      additionalProperties: false
     LocalBranchMergeError:
       type: object
       properties:
@@ -57849,6 +58116,109 @@ paths:
                 type: object
                 properties:
                   error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/launch-run:
+    get:
+      tags:
+        - Projects
+      summary: The launch of a self-running project
+      description: From the description a project was created with to its live app. It is recorded when a project is created from a description with the self-running option, once per project, and no route starts one. A `launch_run_updated` event with `projectId` says that it changed.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The launch.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LaunchRun"
+        "404":
+          description: No such project, or one without a launch (`no_launch_run`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The project was created without the option (`autonomy_only_at_creation`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/launch-run/retry:
+    post:
+      tags:
+        - Projects
+      summary: Retry the failed step of a launch
+      description: For an Admin or Owner in person. Goes on at the step that failed; finished steps are not repeated. A live app that did not stay healthy is deployed again.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The launch, running again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LaunchRun"
+        "403":
+          description: Not an Admin (`autonomy_requires_admin`), or not a person (`autonomy_requires_person`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or one without a launch (`no_launch_run`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The project was created without the option (`autonomy_only_at_creation`), or the launch did not fail (`launch_not_failed`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
                     type: string
                 required:
                   - error

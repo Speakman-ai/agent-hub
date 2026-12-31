@@ -15,7 +15,9 @@ flowchart LR
 
 ## Deploy on merge
 
-Creating the project makes one deploy trigger: `production`, on a merge, for the default branch (`server/deploy/production-merge-trigger.ts`). It is an ordinary trigger on the Deployments page and follows the rules of all of them: it runs as the person automatic work runs as, a merge that arrives during a pause or over a spend limit is not deployed, and the deployment records that a merge started it. A squash, a merge by Finalize and a revert on the Hub count as merges. A push straight to the branch does not.
+A project created from a description is [launched](launch-run.md) first, and gets this trigger once its first deploy is verified. Until then a merge is a part of an app and deploys nothing. Any other self-running project gets it when it is created.
+
+The Hub makes one deploy trigger: `production`, on a merge, for the default branch (`server/deploy/production-merge-trigger.ts`). It is an ordinary trigger on the Deployments page and follows the rules of all of them: it runs as the person automatic work runs as, a merge that arrives during a pause or over a spend limit is not deployed, and the deployment records that a merge started it. A squash, a merge by Finalize and a revert on the Hub count as merges. A push straight to the branch does not.
 
 - **It waits for a person by default**, because "production deploy" is on the project's always-ask list. The merge creates the deployment, which then waits in the inbox. An owner who takes the kind off the list gets it deployed at once.
 - `deploy.yaml` needs a `preview` block that says what to run. It does not have to name a `production` environment.

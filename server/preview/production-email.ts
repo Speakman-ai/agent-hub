@@ -93,6 +93,9 @@ export const MAIL_API_TOKEN = 'MAIL_API_TOKEN';
 export const MAIL_URL_PLACEHOLDER = 'http://mail.invalid:8025';
 export const MAIL_TOKEN_PLACEHOLDER = 'mail-token-placeholder-of-a-build';
 
+/** For whoever plans or writes an app that sends mail. */
+export const MAIL_RULE = `The app sends mail only through Agent Hub's relay, with the variables \`${MAIL_API_URL}\` and \`${MAIL_API_TOKEN}\`. The compose file passes both on (\`${MAIL_API_URL}: \${${MAIL_API_URL}:-}\`), and they are not listed under \`secrets\`. Each request has \`Authorization: Bearer <${MAIL_API_TOKEN}>\` and a JSON body. \`POST /v1/messages\` with \`to\`, \`subject\` and \`text\` or \`html\` sends one transactional mail to one recipient. News to many people is an announcement: people who agreed are added with \`POST /v1/subscribers\` (\`email\`, \`consentedAt\`), and \`POST /v1/announcements\` (\`subject\`, \`text\`) goes to that list after a person allowed it. No other mail service and no SMTP. Without the two variables the app starts all the same and sends nothing.`;
+
 /** `source` of the sender records on a custom domain. */
 export const MAIL_RECORDS = 'mail';
 export const ANNOUNCEMENT_WAITING_TYPE = 'app_announcement';

@@ -15,16 +15,19 @@
  * The user lands on a project where the described product is being
  * built; from there work continues through normal issues/features.
  * Best-effort: any failure leaves a usable scaffolded project.
+ *
+ * A project created with the self-running option gets none of this. Its launch run was
+ * recorded when the project was made and starts here (`launch-run.ts`).
  */
 
-import { mkdirSync, writeFileSync } from 'fs';
-import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import type { Agent, Project, RouteDeps } from '../types.js';
+import type { Project, RouteDeps } from '../types.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { defaultSessionUseWorktreeFlag } from '../project-mode.js';
 import { setSessionOwner } from '../session-ownership.js';
+import { wakeLaunchRuns } from '../launch-run-wake.js';
+import { seedLeadDevAgent } from './lead-dev-agent.js';
 
 export interface InitialBuildOpts {
   project: Project;
@@ -47,38 +50,6 @@ export interface InitialBuildOpts {
    * exercise this module with mocked deps pass `force: true`.
    */
   force?: boolean;
-}
-
-/** Seed the lead dev agent when the roster is empty. Returns the agent. */
-function ensureLeadDevAgent(opts: InitialBuildOpts): Agent {
-  const { project, deps } = opts;
-  const existing = project.agents.find((a) => a.role !== 'reviewer');
-  if (existing) return existing;
-
-  const agentId = `${project.id}-dev`;
-  const agent: Agent = {
-    id: agentId,
-    name: `${project.name} Dev`,
-    engine: 'claude-code',
-    role: 'dev',
-    color: project.color,
-    systemPrompt: `You are the lead developer agent for the ${project.name} project on Agent Hub. You build features end-to-end in session worktrees: implement, test, commit. The platform handles pushing, pull requests, CI, and review. Use the kanban board at /api/projects/${project.id}/board to track work.`,
-    heartbeat: { enabled: false, interval: '', prompt: '' },
-  } as Agent;
-
-  try {
-    const agentDir = path.join(opts.deps.getProjectDataDir(project.id), 'agents', agentId);
-    mkdirSync(agentDir, { recursive: true });
-    writeFileSync(
-      path.join(agentDir, 'IDENTITY.md'),
-      `# ${project.name} Dev\n\nLead developer agent for ${project.name}. Builds features in session worktrees; the platform ships PRs and runs CI.\n`,
-    );
-  } catch {
-    /* identity file is a nicety */
-  }
-  project.agents.push(agent);
-  deps.saveProjects();
-  return agent;
 }
 
 /**
@@ -106,7 +77,8 @@ export function kickoffInitialBuild(opts: InitialBuildOpts): void {
   try {
     if (process.env.AGENT_HUB_DISABLE_INITIAL_BUILD === '1' && !opts.force) return;
     if (!description.trim()) return;
-    const agent = ensureLeadDevAgent(opts);
+    if (project.autonomy) return wakeLaunchRuns();
+    const agent = seedLeadDevAgent(project, deps);
     void ensureReviewer(project.id);
 
     // Kanban card — the baseline's tracking anchor.

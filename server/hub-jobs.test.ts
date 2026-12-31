@@ -323,6 +323,8 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
     ['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix'],
     ['deploy/deploy-trigger-hook.ts', 'maybeRunDeployTriggers'],
   ],
+  // Every step that starts something goes through it.
+  'launch-runs': [['launch-run.ts', 'lookAt']],
   'signal-cards': [['signals/signal-sessions.ts', 'whyHeld']],
   'learning-triggers': [['learning-triggers.ts', 'runPass']],
   'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],
