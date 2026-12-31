@@ -27,6 +27,7 @@ import { deleteTotalCapStops, totalCapReached } from './total-cap-stop.js';
 import type { Project } from './types.js';
 import type {
   CostAmounts,
+  CostBasis,
   CostDay,
   CostDeploy,
   CostEpic,
@@ -191,9 +192,13 @@ export function projectCosts(project: Project, at = new Date()): ProjectCostsWir
 
   const part = (key: 'hosting' | 'database'): CostPartInfo => {
     const bases = days.map((d) => d[`${key}Basis`]).filter((basis) => basis !== null);
-    const billedDays = bases.filter((basis) => basis === 'aws_bill').length;
+    const count = (basis: CostBasis) => bases.filter((b) => b === basis).length;
+    const [billedDays, provisionalDays] = [count('aws_bill'), count('aws_estimate')];
     const { usdPerHour, rateBasis, sharePercent } = current[key];
-    return { usdPerHour, rateBasis, sharePercent, billedDays, rateDays: bases.length - billedDays };
+    return {
+      ...{ usdPerHour, rateBasis, sharePercent, billedDays, provisionalDays },
+      rateDays: bases.length - billedDays - provisionalDays,
+    };
   };
 
   return {

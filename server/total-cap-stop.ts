@@ -7,8 +7,12 @@
  * was estimated, down to a credit: then the cap was never really reached, and the
  * stop ends by itself.
  *
- * To tell them apart a stop keeps what the month counts for, and only a bill from
- * AWS lowers that ({@link hold}). Otherwise the stop ends with the month, or when a person sets a
+ * The two directions carry different risks. Stopping protects the owner's money, so
+ * it goes by any figure: the hourly rate, and what AWS still calls estimated. Ending
+ * a stop spends the owner's money, so it takes a settled bill (basis `aws_bill`).
+ *
+ * To tell them apart a stop keeps what the month counts for, and only a settled bill
+ * from AWS lowers that ({@link hold}). Otherwise the stop ends with the month, or when a person sets a
  * cap above the one that was reached or removes it.
  */
 import { getDb } from './db.js';
@@ -50,9 +54,9 @@ const heldUsd = ({ modelUsd, unexplainedUsd, parts }: HeldCosts): number =>
 
 /**
  * What the month counts for while the stop holds, and what the next check starts
- * from. Only what AWS billed for a day lowers `poolUsd`, and nothing else here can
+ * from. Only a settled bill for a day lowers `poolUsd`, and nothing else here can
  * fall: of the splits between apps since the stop the dearest one counts. So without
- * a lower bill the sum never falls, whatever happens to shares, machine hours or rates.
+ * a lower settled bill the sum never falls, whatever happens to shares, machine hours or rates.
  *
  * A day that is not over is held with the share of that moment for the whole day,
  * which can hold a stop longer than needed but never ends one too early.
@@ -80,14 +84,16 @@ function hold(before: HeldCosts | null, total: CappedTotal): HeldCosts {
 }
 
 /**
- * The start for a stop that was recorded without its costs. Bills of zero or less
- * were charged at the hourly rate then, so they are here too, and count as lower
+ * The start for a stop that was recorded without its costs. AWS figures of zero or
+ * less, settled or not, were charged at the hourly rate then, so they are here too, and count as lower
  * bills from there. What is still missing to the reached cap went to other apps
  * since, and stays counted.
  */
 function holdUnrecorded(total: CappedTotal, reachedCapUsd: number): HeldCosts {
   const atRate = (p: ProductionPartCost): ProductionPartCost =>
-    p.basis === 'aws_bill' && p.poolUsd <= 0 ? { ...p, poolUsd: p.rateUsd } : p;
+    (p.basis === 'aws_bill' || p.basis === 'aws_estimate') && p.poolUsd <= 0
+      ? { ...p, poolUsd: p.rateUsd }
+      : p;
   const costs = hold(null, {
     ...total,
     productionDays: total.productionDays.map((d) => ({

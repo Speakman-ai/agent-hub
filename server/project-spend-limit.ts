@@ -261,7 +261,7 @@ export function describeLimitUse(status: ProjectLimitStatus, verb: 'is' | 'was' 
 export function describeLimitStop(status: ProjectLimitStatus): string {
   const [orBill, live] =
     status.limit === 'total_spend'
-      ? [' or the AWS bill turns out lower than estimated', ' The live app keeps running.']
+      ? [' or the final AWS bill turns out lower than estimated', ' The live app keeps running.']
       : ['', ''];
   return `Running turns finish. No automatic work starts before ${utcTime(status.resetsAt)} unless a person raises the cap${orBill}.${live}`;
 }

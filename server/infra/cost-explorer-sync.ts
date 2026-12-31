@@ -82,6 +82,7 @@ import {
   PRODUCTION_COST_PARTS,
   PRODUCTION_COST_TAG,
   replaceProductionCosts,
+  type AwsCostStatus,
   type ProductionCostPart,
   type ProductionCostRow,
 } from './production-cost-store.js';
@@ -291,7 +292,9 @@ export function isCostExplorerSyncDue(
 
 /**
  * The costs of the shared production machines and database from a page grouped by
- * their tag, whose group keys read `AgentHubCost$production-pool`.
+ * their tag, whose group keys read `AgentHubCost$production-pool`. AWS gives
+ * `Estimated` once per day, for all its groups, and it is optional: without it the
+ * day is `unknown`, which is not taken for final.
  */
 export function parseProductionCostPage(page: GetCostAndUsageCommandOutput): ProductionCostRow[] {
   const parts = Object.entries(PRODUCTION_COST_PARTS) as Array<[ProductionCostPart, string]>;
@@ -299,6 +302,8 @@ export function parseProductionCostPage(page: GetCostAndUsageCommandOutput): Pro
   for (const result of page.ResultsByTime ?? []) {
     const day = result.TimePeriod?.Start;
     if (!day) continue;
+    const awsStatus: AwsCostStatus =
+      typeof result.Estimated !== 'boolean' ? 'unknown' : result.Estimated ? 'estimated' : 'final';
     for (const group of result.Groups ?? []) {
       const part = parts.find(([, value]) => group.Keys?.[0] === `${PRODUCTION_COST_TAG}$${value}`);
       const metric = group.Metrics?.[COST_EXPLORER_METRIC];
@@ -306,7 +311,7 @@ export function parseProductionCostPage(page: GetCostAndUsageCommandOutput): Pro
       const amountUsd = metric?.Amount?.trim() ? Number(metric.Amount) : NaN;
       // The caps are in dollars, so a bill in another currency is left out.
       if (!part || !Number.isFinite(amountUsd) || (metric?.Unit ?? 'USD') !== 'USD') continue;
-      rows.push({ day, part: part[0], amountUsd });
+      rows.push({ day, part: part[0], amountUsd, awsStatus });
     }
   }
   return rows;

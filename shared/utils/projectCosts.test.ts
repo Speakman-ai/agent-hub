@@ -17,7 +17,7 @@ describe('the cap', () => {
       monthToDate: { ...COSTS.monthToDate, totalUsd: 50 },
     };
     expect(costCapText(at)).toBe(
-      '$50.00 of the $50.00 monthly total cap used (100%). Automatic work is stopped until the month ends, a person raises the cap or the AWS bill turns out lower than estimated. The live app keeps running.',
+      '$50.00 of the $50.00 monthly total cap used (100%). Automatic work is stopped until the month ends, a person raises the cap or the final AWS bill turns out lower than estimated. The live app keeps running.',
     );
     expect(costCapText({ ...at, capActive: false })).toContain('the cap stops nothing');
     expect(costCapText({ ...COSTS, capUsd: null })).toContain('No monthly total cap is set');
@@ -32,6 +32,15 @@ describe('the cap', () => {
 it('says of a day where its estimates came from', () => {
   expect(costDayText(COSTS.days[0]!)).toBe(
     '2026-12-01: $18.00. Model $10.00, hosting $5.00 (estimated from the AWS bill), database $3.00 (estimated from the rate on recent AWS bills)',
+  );
+});
+
+it('tells an AWS figure that can still change from the bill', () => {
+  const day = { ...COSTS.days[0]!, hostingBasis: 'aws_estimate' as const };
+  expect(costDayText(day)).toContain('(estimated from AWS figures that can still change)');
+  const hosting = { ...COSTS.hosting, billedDays: 0, provisionalDays: 1 };
+  expect(hostingEstimateText({ ...COSTS, hosting })).toContain(
+    'Hosting is an estimate: from AWS figures that can still change for 1 day and from the configured rate',
   );
 });
 

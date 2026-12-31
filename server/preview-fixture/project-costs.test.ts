@@ -65,9 +65,27 @@ it('shows what the feature map says, and a second run changes nothing', () => {
   const billedAt = month.days.filter((d) => d.hostingBasis === 'aws_bill').map((d) => d.hostingUsd);
   expect(billedAt.filter((usd) => usd === 0)).toHaveLength(1);
   expect(billedAt.filter((usd) => usd < 0)).toHaveLength(1);
+  expect(month.hosting.provisionalDays).toBe(1);
+  expect(month.days.find((d) => d.hostingBasis === 'aws_estimate')).toMatchObject({
+    ...{ day: '2026-06-21', hostingUsd: 0 },
+  });
   expect(month.model.estimatedRuns).toBe(1);
   expect(month.deploys).toHaveLength(2);
   expect(read('month')).toEqual(month);
   expect(read('warned')).toMatchObject({ capReached: false, monthToDate: { totalUsd: 41 } });
   expect(read('capped')).toMatchObject({ capReached: true });
+  const zero = { monthToDate: { totalUsd: 12 } };
+  expect(read('corrected')).toMatchObject({ capReached: false, ...zero });
+  expect(read('provisional')).toMatchObject({ capReached: true, ...zero });
+});
+
+it('keeps both kinds of stop as they are in the first days of a month', () => {
+  const second = Date.UTC(2026, 5, 2, 12);
+  for (const [kind, capReached] of [
+    ['corrected', false],
+    ['provisional', true],
+  ] as const) {
+    seedProjectCosts(kind, 'owner', kind, second);
+    expect(projectCosts(project(kind), new Date(second + 1000))).toMatchObject({ capReached });
+  }
 });

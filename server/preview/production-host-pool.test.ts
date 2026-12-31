@@ -330,7 +330,10 @@ describe('machines', () => {
       replaceProductionCosts(
         'aws',
         { startDay: day(0), endDay: day(4) },
-        [0, 1, 2, 3].map((n) => ({ day: day(n), part: 'hosting' as const, amountUsd: 24 })),
+        [0, 1, 2, 3].map((n) => ({
+          ...{ day: day(n), part: 'hosting' as const, amountUsd: 24 },
+          awsStatus: 'final' as const,
+        })),
         clock,
       );
       const owner = (projectId: string) => ({ orgId: getActiveOrgId(), projectId, since: 0 });

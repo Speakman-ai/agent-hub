@@ -479,6 +479,15 @@ const PROJECTS: Array<{
     totalCap: SEEDED_TOTAL_CAP_USD,
     costs: 'corrected',
   },
+  {
+    id: 'self-running-costs-provisional',
+    name: 'Self-running (total cap, AWS bill not final)',
+    color: '#F97316',
+    icon: '⏳',
+    epics: [],
+    totalCap: SEEDED_TOTAL_CAP_USD,
+    costs: 'provisional',
+  },
   // `fake-agent-cli.sh` knows this id.
   {
     id: 'self-running-long-reply',

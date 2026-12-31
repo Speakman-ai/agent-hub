@@ -18,10 +18,13 @@ const amounts = {
   totalUsd: z.number(),
 };
 
-const Basis = z.enum(['aws_bill', 'recent_aws_rate', 'configured_rate']).nullable().openapi({
-  description:
-    'Where the estimate comes from: what AWS billed that day, the hourly rate of the latest billed days, or the rate configured in the Hub. Null when the app used nothing that day.',
-});
+const Basis = z
+  .enum(['aws_bill', 'aws_estimate', 'recent_aws_rate', 'configured_rate'])
+  .nullable()
+  .openapi({
+    description:
+      'Where the estimate comes from: the settled AWS bill for that day, an AWS figure for it that is not final, the hourly rate of the latest days AWS reported, or the rate configured in the Hub. Null when the app used nothing that day.',
+  });
 
 const Part = z.object({
   usdPerHour: z.number().openapi({
@@ -31,7 +34,10 @@ const Part = z.object({
   billedDays: z
     .number()
     .int()
-    .openapi({ description: 'Days of this month split from the AWS bill.' }),
+    .openapi({ description: 'Days of this month split from the settled AWS bill.' }),
+  provisionalDays: z.number().int().openapi({
+    description: 'Days of this month split from an AWS figure that is not final.',
+  }),
   rateDays: z.number().int().openapi({ description: 'Days of this month at an hourly rate.' }),
   sharePercent: z.number().nullable().openapi({
     description:
@@ -49,7 +55,7 @@ const ProjectCostsResponse = z.object({
     .openapi({ description: '`autonomy.totalSpend.monthlyUsd`. Null: no cap.' }),
   capReached: z.boolean().openapi({
     description:
-      'Stays true for the month once reached, also when the estimate falls below the cap, until a person raises or removes it or AWS bills so much less than was estimated that the total is below it.',
+      'Stays true for the month once reached, also when the estimate falls below the cap, until a person raises or removes it or the settled AWS bill is so much less than was estimated that the total is below it. Figures that are not final never end it.',
   }),
   capActive: z
     .boolean()

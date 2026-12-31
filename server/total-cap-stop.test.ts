@@ -19,9 +19,10 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 function reached(
   share: number,
   poolUsd: number,
-  { capUsd = 40, billed = true, modelUsd = 0, rateUsd = 0 } = {},
+  { capUsd = 40, billed = true, provisional = false, modelUsd = 0, rateUsd = 0 } = {},
 ): boolean {
   const usd = share * poolUsd;
+  const basis = provisional ? 'aws_estimate' : billed ? 'aws_bill' : 'configured_rate';
   return totalCapReached('a', MONTH, capUsd, {
     modelUsd,
     totalUsd: modelUsd + usd,
@@ -30,7 +31,7 @@ function reached(
         day: '2026-05-02',
         hosting: { usd: 0, basis: null, share: 0, poolUsd: 0, rateUsd: 0 },
         database: {
-          ...{ usd, basis: share === 0 ? null : billed ? 'aws_bill' : 'configured_rate' },
+          ...{ usd, basis: share === 0 ? null : basis },
           ...{ share, poolUsd, rateUsd: billed ? rateUsd : poolUsd },
         },
       },
@@ -38,6 +39,7 @@ function reached(
   });
 }
 const estimate = { billed: false };
+const provisional = { provisional: true };
 
 describe('a stop reached by an estimate', () => {
   it.each([110, 100, 85])('holds when the first bill is $%d and the share fell', (bill) => {
@@ -76,6 +78,21 @@ describe('a stop reached by an estimate', () => {
   it('holds when the figure for model runs falls', () => {
     expect(reached(0, 0, { modelUsd: 41 })).toBe(true);
     expect(reached(0, 0, { modelUsd: 30 })).toBe(true);
+  });
+});
+
+describe('a figure AWS has not called final', () => {
+  it.each([0, -20, 70])('of $%d does not end the stop, and the same one settled does', (usd) => {
+    expect(reached(0.5, 100, estimate)).toBe(true);
+    for (let i = 0; i < 2; i++) expect(reached(0.5, usd, provisional)).toBe(true);
+    expect(totalCapCleared('a', MONTH)).toBe(false);
+    expect(reached(0.5, usd)).toBe(false);
+    expect(totalCapCleared('a', MONTH)).toBe(true);
+  });
+
+  it('makes a stop', () => {
+    expect(reached(0.5, 70, provisional)).toBe(false);
+    expect(reached(0.5, 90, provisional)).toBe(true);
   });
 });
 
@@ -139,6 +156,13 @@ describe('a stop recorded without its costs', () => {
     unrecorded(40);
     expect(reached(0.5, bill, { rateUsd: 100 })).toBe(false);
     expect(totalCapCleared('a', MONTH)).toBe(true);
+  });
+
+  it('holds on such a figure that is not final, until it is', () => {
+    unrecorded(40);
+    const at = { rateUsd: 100 };
+    for (let i = 0; i < 2; i++) expect(reached(0.5, 0, { ...at, ...provisional })).toBe(true);
+    expect(reached(0.5, 0, at)).toBe(false);
   });
 
   it('holds when the figure fell for another reason, until a lower bill', () => {

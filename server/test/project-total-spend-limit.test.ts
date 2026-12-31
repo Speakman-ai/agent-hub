@@ -6,6 +6,7 @@ import { createAgent, createProject, getRequest } from './helpers.js';
 import config from '../config.js';
 import { getDb } from '../db.js';
 import { getInfraDb, isInfraDbInitialized } from '../infra/infra-db.js';
+import { parseProductionCostPage } from '../infra/cost-explorer-sync.js';
 import { replaceProductionCosts } from '../infra/production-cost-store.js';
 import { createMembership } from '../memberships-store.js';
 import { handleBroadcastForNotifications } from '../notification-fanout.js';
@@ -86,15 +87,30 @@ function hosted(projectId: string, since: string, cpus = 0.5) {
   recordPlacements(Date.now());
 }
 
-/** What AWS reports now for the machines, on each day from `first` to `last` of May. */
-function billed(first: number, last: number, usd: number) {
+/**
+ * What AWS answers now for the machines, on each day from `first` to `last` of May.
+ * `estimated`: its flag, null for an answer without one.
+ */
+function billed(first: number, last: number, usd: number, estimated: boolean | null = false) {
   config.productionCostProjectId = 'aws';
   const day = (n: number) => `2026-05-${String(n).padStart(2, '0')}`;
   const days = Array.from({ length: last - first + 1 }, (_, i) => day(first + i));
   replaceProductionCosts(
     'aws',
     { startDay: day(first), endDay: day(last + 1) },
-    days.map((d) => ({ day: d, part: 'hosting', amountUsd: usd })),
+    parseProductionCostPage({
+      $metadata: {},
+      ResultsByTime: days.map((d) => ({
+        TimePeriod: { Start: d, End: d },
+        ...(estimated !== null && { Estimated: estimated }),
+        Groups: [
+          {
+            Keys: ['AgentHubCost$production-pool'],
+            Metrics: { UnblendedCost: { Amount: String(usd), Unit: 'USD' } },
+          },
+        ],
+      })),
+    }),
     Date.now(),
   );
 }
@@ -237,6 +253,56 @@ describe('the monthly total cap', () => {
     expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
     for (let i = 0; i < 2; i++) await check(project);
     expect(titles(project)).toEqual(all);
+  });
+
+  it.each([
+    ['AWS still calls estimated', () => billed(1, 17, 0, true)],
+    ['AWS gave no status for', () => billed(1, 17, 0, null)],
+    [
+      'stored before the status was kept',
+      () => {
+        billed(1, 17, 0);
+        // As the column's default leaves them.
+        getInfraDb().prepare("UPDATE production_cost_daily SET aws_status = 'unknown'").run();
+      },
+    ],
+  ])('does not let go for older days at zero that %s, only once they settled', async (_, zero) => {
+    const project = await capped(50);
+    hosted(project.id, '2026-05-01T00:00:00Z');
+    await check(project);
+    const below = `${project.name} is below its monthly total spend cap again`;
+
+    zero();
+    for (let i = 0; i < 2; i++) {
+      expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+      await check(project);
+    }
+    const { body } = await request.get(`/api/projects/${project.id}/costs`).expect(200);
+    expect(body).toMatchObject({
+      capReached: true,
+      hosting: { billedDays: 0, provisionalDays: 17, rateDays: 3 },
+    });
+    expect(body.monthToDate.totalUsd).toBeCloseTo(12.6, 6);
+    expect(titles(project)).not.toContain(below);
+
+    billed(1, 17, 0);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    for (let i = 0; i < 2; i++) await check(project);
+    // AWS calls them estimated again, and higher: what settled stays, and nothing starts over.
+    billed(1, 17, 5, true);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    await check(project);
+    expect(titles(project)).toEqual([
+      `${project.name} has used 80% of its monthly total spend cap`,
+      below,
+      `${project.name} reached its monthly total spend cap`,
+    ]);
+
+    // A settled correction upwards counts, without a second notice.
+    billed(1, 17, 5);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    await check(project);
+    expect(titles(project)).toHaveLength(3);
   });
 
   it('says that AWS billed less although the cap was reached again before the check', async () => {

@@ -636,6 +636,8 @@ export const INFRA_TABLES_SCHEMA = `
     fetched_at INTEGER NOT NULL,
     -- The project whose sync read it. Not used once another one, or none, is set.
     source_project_id TEXT NOT NULL,
+    -- AwsCostStatus. Rows from before this column say nothing about it.
+    aws_status TEXT NOT NULL DEFAULT 'unknown',
     PRIMARY KEY (day, part)
   );
 

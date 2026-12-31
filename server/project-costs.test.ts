@@ -8,7 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from './config.js';
 import { getDb, initDb } from './db.js';
 import { closeInfraDb, initInfraDb } from './infra/infra-db.js';
-import { replaceProductionCosts, type ProductionCostRow } from './infra/production-cost-store.js';
+import {
+  replaceProductionCosts,
+  type AwsCostStatus,
+  type ProductionCostRow,
+} from './infra/production-cost-store.js';
 import { getActiveOrgId, getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from './orgs.js';
 import { recordEpicStart } from './epic-plan-approval.js';
 import { PRODUCTION_APP_SIZES, type ProductionAppSize } from './preview/production-app-size.js';
@@ -88,11 +92,12 @@ function bill(
   last: number,
   usd: Partial<Record<'hosting' | 'database', number>>,
   fetchedAt: number,
+  awsStatus: AwsCostStatus = 'final',
 ) {
   const rows: ProductionCostRow[] = [];
   for (let n = first; n <= last; n++) {
     for (const [part, amountUsd] of Object.entries(usd)) {
-      rows.push({ day: utcDay(day(n)), part: part as 'hosting', amountUsd });
+      rows.push({ day: utcDay(day(n)), part: part as 'hosting', amountUsd, awsStatus });
     }
   }
   config.productionCostProjectId = 'aws';
@@ -217,6 +222,25 @@ describe('what a day is estimated from', () => {
   });
 });
 
+it('shows a figure AWS has not called final apart from the bill, and uses it for the rate', () => {
+  const now = day(10) + 12 * HOUR_MS;
+  place('a', JUNE);
+  bill(1, 4, { hosting: 12 }, now);
+  bill(5, 6, { hosting: 12 }, now, 'estimated');
+  bill(7, 7, { hosting: 12 }, now, 'unknown');
+  const costs = projectCosts(project('a'), new Date(now));
+  expect(costs.days.map((d) => d.hostingBasis)).toEqual([
+    ...Array<string>(4).fill('aws_bill'),
+    ...Array<string>(3).fill('aws_estimate'),
+    ...Array<string>(3).fill('recent_aws_rate'),
+  ]);
+  expect(costs.hosting).toMatchObject({ billedDays: 4, provisionalDays: 3, rateDays: 3 });
+  expect(costs.monthToDate.hostingUsd).toBeCloseTo(9.5 * 12, 6);
+  expect(hostingEstimateText(costs)).toContain(
+    'from the AWS bill for 4 days, from AWS figures that can still change for 3 days and from the rate on recent AWS bills, $0.50',
+  );
+});
+
 describe('a bill of zero or less', () => {
   const now = day(10) + 12 * HOUR_MS;
 
@@ -257,10 +281,10 @@ describe('a bill of zero or less', () => {
     // Fetched while the day was still growing.
     bill(3, 3, { hosting: 0 }, day(4) + HOUR_MS);
     expect(third()).toMatchObject(byRate);
-    bill(3, 3, { hosting: 0 }, now);
-    expect(third()).toMatchObject({ hostingBasis: 'aws_bill', hostingUsd: 0 });
     bill(3, 3, {}, now);
     expect(third()).toMatchObject(byRate);
+    bill(3, 3, { hosting: 0 }, now);
+    expect(third()).toMatchObject({ hostingBasis: 'aws_bill', hostingUsd: 0 });
   });
 
   it('on every recent day leaves the configured rate for the days after', () => {

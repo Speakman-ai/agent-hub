@@ -10,11 +10,13 @@
  * measured, for earlier days too. A day without apps is the Hub operator's cost
  * and belongs to no project.
  *
- * The cost of a day is what AWS billed once that has settled
+ * The cost of a day is what AWS reported once that has stopped growing
  * (`infra/production-cost-store.ts`), and until then the hours at an hourly rate.
- * That rate comes from the latest settled days, or else from the Hub's settings.
+ * That rate comes from the latest days AWS reported, or else from the Hub's settings.
+ * A figure AWS still calls estimated is used too, with a basis of its own, because
+ * it must not end a stop at the monthly total cap (`total-cap-stop.ts`).
  *
- * A settled bill of zero makes the day free. A negative one, from credits or a
+ * A bill of zero makes the day free. A negative one, from credits or a
  * refund, is split by the same shares, so an app's day, and its month, can be below
  * zero and the figures still add up to the bill. On a day without apps it is the
  * operator's, like any cost of such a day.
@@ -23,9 +25,9 @@
  */
 import config from './config.js';
 import {
-  settledProductionCosts,
+  productionCostFigures,
+  type ProductionCostFigure,
   type ProductionCostPart,
-  type ProductionCostRow,
 } from './infra/production-cost-store.js';
 import { listProductionDatabaseUsage } from './preview/production-database.js';
 import { listProductionReservations } from './preview/production-host-pool.js';
@@ -53,9 +55,9 @@ export interface ProductionPartCost {
   basis: CostBasis | null;
   /** 0 to 1, of what all apps used. */
   share: number;
-  /** What the day cost all apps: the bill when `basis` is `aws_bill`, else `rateUsd`. */
+  /** What the day cost all apps: AWS's figure when `basis` is `aws_bill` or `aws_estimate`, else `rateUsd`. */
   poolUsd: number;
-  /** What it costs them by the hourly rate, also on a billed day. */
+  /** What it costs them by the hourly rate, also on a day AWS reported. */
   rateUsd: number;
 }
 
@@ -141,12 +143,12 @@ const PARTS = ['hosting', 'database'] as const;
 
 function rateFor(
   part: ProductionCostPart,
-  settled: readonly ProductionCostRow[],
+  figures: readonly ProductionCostFigure[],
   now: number,
 ): Rate {
   let usd = 0;
   let hours = 0;
-  for (const row of settled) {
+  for (const row of figures) {
     if (row.part !== part || Date.parse(row.day) < now - RATE_DAYS * DAY_MS) continue;
     // A day that credits paid for does not say what an hour costs once they run out.
     if (row.amountUsd <= 0) continue;
@@ -165,12 +167,12 @@ function rateFor(
 }
 
 function rates(now: number): Record<ProductionCostPart, Rate> {
-  const settled = settledProductionCosts(
+  const figures = productionCostFigures(
     config.productionCostProjectId,
     utcDay(now - RATE_DAYS * DAY_MS),
     utcDay(now),
   );
-  return { hosting: rateFor('hosting', settled, now), database: rateFor('database', settled, now) };
+  return { hosting: rateFor('hosting', figures, now), database: rateFor('database', figures, now) };
 }
 
 /** One entry per UTC day from the day of `from` until `to` or now. */
@@ -181,10 +183,10 @@ export function productionCostDays(
   now = Date.now(),
 ): ProductionCostDay[] {
   const end = Math.min(to, now);
-  const billed = new Map(
-    settledProductionCosts(config.productionCostProjectId, utcDay(from), utcDay(end)).map((r) => [
+  const reported = new Map(
+    productionCostFigures(config.productionCostProjectId, utcDay(from), utcDay(end)).map((r) => [
       `${r.day} ${r.part}`,
-      r.amountUsd,
+      r,
     ]),
   );
   const rate = rates(now);
@@ -194,12 +196,12 @@ export function productionCostDays(
     const cost = (part: ProductionCostPart): ProductionPartCost => {
       const { share, billableHours } = USAGE[part](owner, start, start + DAY_MS, now);
       if (share <= 0) return { usd: 0, basis: null, share: 0, poolUsd: 0, rateUsd: 0 };
-      const bill = billed.get(`${day} ${part}`);
+      const figure = reported.get(`${day} ${part}`);
       const rateUsd = billableHours * rate[part].usdPerHour;
-      const poolUsd = bill ?? rateUsd;
+      const poolUsd = figure?.amountUsd ?? rateUsd;
       return {
         usd: share * poolUsd,
-        basis: bill === undefined ? rate[part].basis : 'aws_bill',
+        basis: !figure ? rate[part].basis : figure.settled ? 'aws_bill' : 'aws_estimate',
         ...{ share, poolUsd, rateUsd },
       };
     };

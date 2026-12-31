@@ -18,11 +18,12 @@ export interface CostAmounts {
 
 /**
  * Where the cost of the shared machines or database came from:
- *   - `aws_bill`: what AWS reported for that day;
+ *   - `aws_bill`: what AWS billed for that day, settled;
+ *   - `aws_estimate`: what AWS reported for that day and has not said is final;
  *   - `recent_aws_rate`: the hourly rate of the latest days AWS reported;
  *   - `configured_rate`: the hourly rate set in the Hub.
  */
-export type CostBasis = 'aws_bill' | 'recent_aws_rate' | 'configured_rate';
+export type CostBasis = 'aws_bill' | 'aws_estimate' | 'recent_aws_rate' | 'configured_rate';
 
 export interface CostDay extends CostAmounts {
   /** `YYYY-MM-DD`. */
@@ -37,9 +38,13 @@ export interface CostDay extends CostAmounts {
 export interface CostPartInfo {
   /** The rate for days without an AWS figure, per host or for the database service. */
   usdPerHour: number;
-  rateBasis: Exclude<CostBasis, 'aws_bill'>;
-  /** Days of this month that were split from the AWS bill, and that used an hourly rate. */
+  rateBasis: Extract<CostBasis, 'recent_aws_rate' | 'configured_rate'>;
+  /**
+   * Days of this month that were split from the settled AWS bill, from an AWS figure
+   * that is not final, and that used an hourly rate.
+   */
   billedDays: number;
+  provisionalDays: number;
   rateDays: number;
   /** The app's part of what all apps use now, 0 to 100. Null while it uses nothing. */
   sharePercent: number | null;
@@ -147,7 +152,7 @@ export function costCapText(costs: ProjectCostsWire): string {
     capUsd: costs.capUsd,
   });
   return costs.capReached
-    ? `${used}${earlier} Automatic work is stopped until the month ends, a person raises the cap or the AWS bill turns out lower than estimated. The live app keeps running.`
+    ? `${used}${earlier} Automatic work is stopped until the month ends, a person raises the cap or the final AWS bill turns out lower than estimated. The live app keeps running.`
     : used;
 }
 
@@ -173,10 +178,12 @@ function partText(info: CostPartInfo, what: string, unit: string, shareOf: strin
       : `the rate on recent AWS bills, ${formatUsd(info.usdPerHour)} per ${unit}`;
   const used = [
     info.billedDays > 0 && `from the AWS bill for ${days(info.billedDays)}`,
+    info.provisionalDays > 0 && `${BASIS_TEXT.aws_estimate} for ${days(info.provisionalDays)}`,
     info.rateDays > 0 && `from ${rate} for ${days(info.rateDays)}`,
-  ].filter(Boolean);
-  const basis = used.length
-    ? `${what} is an estimate: ${used.join(' and ')}.`
+  ].filter((text) => text !== false);
+  const last = used.pop();
+  const basis = last
+    ? `${what} is an estimate: ${used.length ? `${used.join(', ')} and ` : ''}${last}.`
     : `${what} has cost nothing this month.`;
   return info.sharePercent === null
     ? basis
@@ -194,6 +201,7 @@ export const databaseEstimateText = ({ database }: ProjectCostsWire): string =>
 
 const BASIS_TEXT: Record<CostBasis, string> = {
   aws_bill: 'from the AWS bill',
+  aws_estimate: 'from AWS figures that can still change',
   recent_aws_rate: 'from the rate on recent AWS bills',
   configured_rate: 'from the configured rate',
 };

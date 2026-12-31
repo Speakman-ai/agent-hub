@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import type { GetCostAndUsageCommandOutput } from '@aws-sdk/client-cost-explorer';
-import { initInfraDb, closeInfraDb } from './infra-db.js';
+import { getInfraDb, initInfraDb, closeInfraDb } from './infra-db.js';
 import {
   getInfraCostConfig,
   setInfraCostCeiling,
@@ -28,7 +28,7 @@ import {
 } from './infra-cost-store.js';
 import { queryInfraSpendTrend } from './cost-explorer-store.js';
 import config from '../config.js';
-import { settledProductionCosts } from './production-cost-store.js';
+import { productionCostFigures } from './production-cost-store.js';
 import {
   runInfraCostExplorerSync,
   parseCostExplorerPage,
@@ -718,6 +718,7 @@ describe('the schedule', () => {
 describe('the costs of the production machines', () => {
   const tagged = (day: string, value: string, amount: string, unit = 'USD') => ({
     TimePeriod: { Start: day, End: day },
+    Estimated: false as boolean | undefined,
     Groups: [
       {
         Keys: [`AgentHubCost$${value}`],
@@ -761,9 +762,9 @@ describe('the costs of the production machines', () => {
       },
       GroupBy: [{ Type: 'TAG', Key: 'AgentHubCost' }],
     });
-    expect(settledProductionCosts(PROJECT, '2026-08-01', '2026-08-08')).toEqual([
-      { day: '2026-08-01', part: 'database', amountUsd: 3.4 },
-      { day: '2026-08-01', part: 'hosting', amountUsd: 5.1 },
+    expect(productionCostFigures(PROJECT, '2026-08-01', '2026-08-08')).toEqual([
+      { day: '2026-08-01', part: 'database', amountUsd: 3.4, settled: true },
+      { day: '2026-08-01', part: 'hosting', amountUsd: 5.1, settled: true },
     ]);
     // The spend panel holds the same dollars once.
     const trend = queryInfraSpendTrend({
@@ -786,7 +787,7 @@ describe('the costs of the production machines', () => {
         ]),
         ignoreCadence: true,
       });
-    const stored = () => settledProductionCosts(PROJECT, '2026-08-01', '2026-08-08');
+    const stored = () => productionCostFigures(PROJECT, '2026-08-01', '2026-08-08');
     await sync(tagged('2026-08-01', 'production-pool', '5.1'));
     await sync(
       tagged('2026-08-01', 'production-pool', '0'),
@@ -794,9 +795,61 @@ describe('the costs of the production machines', () => {
       tagged('2026-08-02', 'production-pool', '-2.5'),
     );
     expect(stored()).toEqual([
-      { day: '2026-08-01', part: 'hosting', amountUsd: 0 },
-      { day: '2026-08-02', part: 'hosting', amountUsd: -2.5 },
+      { day: '2026-08-01', part: 'hosting', amountUsd: 0, settled: true },
+      { day: '2026-08-02', part: 'hosting', amountUsd: -2.5, settled: true },
     ]);
+  });
+
+  it('settle only when AWS says a day is not estimated, and then stay settled', async () => {
+    setInfraCostExplorerEnabled(PROJECT, true, NOW);
+    costProject(PROJECT);
+    const sync = async (Estimated: boolean | undefined, amount: string) => {
+      const result = { ...tagged('2026-08-01', 'production-pool', amount), Estimated };
+      const summary = page([...[{ day: '2026-08-01', service: 'EC2', account: '1', amount: '9' }]]);
+      await runInfraCostExplorerSync({
+        nowMs: NOW,
+        client: fakeClient([
+          summary,
+          { $metadata: {}, ResultsByTime: [result] } as unknown as GetCostAndUsageCommandOutput,
+        ]),
+        ignoreCadence: true,
+      });
+      return productionCostFigures(PROJECT, '2026-08-01', '2026-08-08').map((r) => [
+        r.amountUsd,
+        r.settled,
+      ]);
+    };
+    expect(await sync(true, '0')).toEqual([[0, false]]);
+    expect(await sync(undefined, '1')).toEqual([[1, false]]);
+    expect(await sync(false, '0')).toEqual([[0, true]]);
+    expect(await sync(true, '7')).toEqual([[0, true]]);
+    expect(await sync(undefined, '7')).toEqual([[0, true]]);
+    // No amount at all.
+    expect(await sync(false, '')).toEqual([[0, true]]);
+    // What AWS revises after that is settled too.
+    expect(await sync(false, '4')).toEqual([[4, true]]);
+  });
+
+  it('change nothing on the spend pages, whatever their status', async () => {
+    setInfraCostExplorerEnabled(PROJECT, true, NOW);
+    const shown = async (...answers: GetCostAndUsageCommandOutput[]) => {
+      await runInfraCostExplorerSync({
+        ...{ nowMs: NOW, client: fakeClient([bill, ...answers]), ignoreCadence: true },
+      });
+      return queryInfraSpendTrend({
+        ...{ projectId: PROJECT, startDay: '2026-08-01', endDay: '2026-08-08' },
+      });
+    };
+    const other = await shown();
+    const stored = () =>
+      getInfraDb().prepare('SELECT COUNT(*) FROM production_cost_daily').pluck().get();
+    expect(stored()).toBe(0);
+    costProject(PROJECT);
+    for (const Estimated of [true, false, undefined]) {
+      const results = answer.ResultsByTime!.map((r) => ({ ...r, Estimated }));
+      expect(await shown({ ...answer, ResultsByTime: results })).toEqual(other);
+    }
+    expect(stored()).toBe(3);
   });
 
   it('keep what was stored when that request fails, and the rest of the sync', async () => {
@@ -811,6 +864,6 @@ describe('the costs of the production machines', () => {
       send: () => (calls++ ? Promise.reject(new Error('denied')) : Promise.resolve(bill)),
     });
     expect(result).toMatchObject({ synced: 1, failed: 0 });
-    expect(settledProductionCosts(PROJECT, '2026-08-01', '2026-08-02')).toHaveLength(2);
+    expect(productionCostFigures(PROJECT, '2026-08-01', '2026-08-02')).toHaveLength(2);
   });
 });

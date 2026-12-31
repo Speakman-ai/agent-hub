@@ -12,11 +12,23 @@ export const COSTS: ProjectCostsWire = {
   forecast: { modelUsd: 300, hostingUsd: 155, databaseUsd: 105, totalUsd: 560 },
   model: { estimatedUsd: 2, estimatedRuns: 1 },
   hosting: {
-    ...{ usdPerHour: 0.21, rateBasis: 'configured_rate', billedDays: 1, rateDays: 1 },
+    ...{
+      usdPerHour: 0.21,
+      rateBasis: 'configured_rate',
+      billedDays: 1,
+      provisionalDays: 0,
+      rateDays: 1,
+    },
     sharePercent: 25,
   },
   database: {
-    ...{ usdPerHour: 0.14, rateBasis: 'recent_aws_rate', billedDays: 0, rateDays: 2 },
+    ...{
+      usdPerHour: 0.14,
+      rateBasis: 'recent_aws_rate',
+      billedDays: 0,
+      provisionalDays: 0,
+      rateDays: 2,
+    },
     sharePercent: 0.4,
   },
   days: [
