@@ -1195,7 +1195,7 @@ features:
       - Press Settings and fill in "Health check (optional)" of an environment, then Save
     proof:
       - 'In the QA environment, production shows verified and the Release version list has one deployment each ending in verified, rolled back and verified; the newest says "automatic rollback" and "Started by Agent Hub"; staging shows unhealthy'
-      - 'The board of that project has one card per failed release, starting with "Fix ", with the release range, the 500 or 503 answers and a comment that the rollback is live and verified'
+      - 'The board of that project has one card per failed release, starting with "Fix ", with the release range, the 500 or 503 answers and a comment that the app is back on the previous release'
       - 'The bar under the top bar reads "Paused by Agent Hub: a deploy failed its health check and could not be undone. Fix it, then resume." with Resume'
       - 'Pressing Deploy on staging, whose address never resolves, shows checking health and within a minute unhealthy; on production an automatic rollback follows and fails too, and the list shows rollback failed'
       - 'In the ordinary project Harbor Ledger the Deployments settings have no health check fields, and PUT /api/projects/harbor-ledger/deploy/settings with a health block returns 400 "only available in projects created with the self-running option"'

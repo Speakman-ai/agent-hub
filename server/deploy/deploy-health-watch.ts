@@ -71,6 +71,12 @@ import { switchedBackSchemaNote } from '../../shared/utils/productionDeploy.js';
 /** Tries to start a rollback before it counts as failed. */
 const MAX_ROLLBACK_ATTEMPTS = 3;
 
+/**
+ * Tries to file the card once the rollback has ended, about five minutes. After that
+ * the owner is told how it ended instead. Until then it is tried at every tick.
+ */
+const MAX_CARD_ATTEMPTS = 30;
+
 export interface DeployHealthWatchDeps {
   broadcast: BroadcastFn;
   /** In the organization of the check, which `getActiveOrgId` names. */
@@ -181,26 +187,42 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     if (outcome !== 'healthy') await followUp(row.deployment_id);
   }
 
+  /**
+   * The project as it is now, or null when its deployments are not checked any more. It
+   * can be another object, with another owner, after every await.
+   */
+  function checkedProject(projectId: string): Project | null {
+    const project = deps.findProject(projectId);
+    return project && checksDeployHealth(project) ? project : null;
+  }
+
   /** Start the rollback, or leave it for a later tick. */
-  async function startRollback(row: DeploymentHealthRow, project: Project): Promise<void> {
-    /** Whether to go on now. Asked again after every await. */
-    const mayStart = (): boolean => {
-      const current = deps.findProject(project.id);
-      if (!current || !checksDeployHealth(current)) return false;
+  async function startRollback(row: DeploymentHealthRow): Promise<void> {
+    /**
+     * The project to go on with now, or null. Asked again after every await, and what
+     * comes next uses this answer and none from before.
+     */
+    const mayStart = (): Project | null => {
+      const current = checkedProject(row.project_id);
+      if (!current) return null;
       if (replaced(row)) {
         change(row, { rollback_result: 'stopped' });
-        return false;
+        return null;
       }
       // It would use the sign-ins of this person. A takeover lets it go on. Moving the
       // traffic of a hosted app uses nobody's.
       const usesSignIns = !getRelease(row.deployment_id);
-      if (usesSignIns && heldForNewOwner(current, automaticWorkOwner(current))) return false;
+      if (usesSignIns && heldForNewOwner(current, automaticWorkOwner(current))) return null;
       const other = holder(row);
-      return !other || other.status === 'awaiting_approval';
+      return !other || other.status === 'awaiting_approval' ? current : null;
     };
-    if (!mayStart()) return;
+    let project = mayStart();
+    if (!project) return;
     const source = getDeployment(row.from_deployment_id!);
     let worktreePath: string | null = null;
+    const removeWorktree = async () => {
+      if (worktreePath) await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+    };
     try {
       if (!source) throw new Error('the last verified deployment is no longer stored');
       let ref = source.ref;
@@ -211,13 +233,13 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
         const checkout = await deps.prepareCheckout({ project, ref });
         ref = checkout.resolvedRef;
         worktreePath = checkout.worktreePath;
+        project = mayStart();
+        if (!project) return await removeWorktree();
         const yaml = path.join(worktreePath, '.agent-hub', 'deploy.yaml');
         config = await loadEffectiveDeployConfig(project, () => loadRepoConfig(yaml));
         environment = resolveDeployEnvironment(config, row.environment);
-        if (!mayStart()) {
-          await rm(worktreePath, { recursive: true, force: true });
-          return;
-        }
+        project = mayStart();
+        if (!project) return await removeWorktree();
       }
       const verified = getHealthCheck(source.id)!;
       const waiting = holder(row);
@@ -263,8 +285,9 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
       );
       broadcastDeploymentHealth(deps.broadcast, row.deployment_id);
     } catch (err) {
-      if (worktreePath) await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
-      if (err instanceof EnvironmentBusyError) return;
+      await removeWorktree();
+      // Replaced, turned off or without its owner meanwhile: that is no failed try.
+      if (err instanceof EnvironmentBusyError || !mayStart()) return;
       const attempts = row.rollback_attempts + 1;
       const error = err instanceof Error ? err.message : String(err);
       console.error(
@@ -316,35 +339,81 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     return missing.every((userId) => settled.includes(userId));
   }
 
+  /** How the rollback ended, and whether the app is back on the release before. */
+  function rollbackReport(
+    row: DeploymentHealthRow,
+    result: Exclude<DeploymentHealthRow['rollback_result'], null>,
+  ): string {
+    const { environment } = row;
+    const back = row.from_ref && shortRef(row.from_ref);
+    const rollback = row.rollback_deployment_id ? getDeployment(row.rollback_deployment_id) : null;
+    const wentLive = rollback?.status === 'success';
+    const failed = shortRef(getDeployment(row.deployment_id)!.ref);
+    const needsPerson = `${environment} needs a person. Automatic work is paused.`;
+    switch (result) {
+      case 'none':
+        return `The app still runs ${failed}, which was not rolled back. ${needsPerson}`;
+      case 'verified': {
+        const schema = switchedBackSchemaNote(getRelease(row.deployment_id)?.migration ?? 'none');
+        return `The app is back on the previous release: the rollback to ${back} is live and verified.${schema ? ` ${schema}` : ''}`;
+      }
+      case 'failed':
+        return wentLive
+          ? `The app was put back on the previous release ${back}, but that failed its health check too. ${needsPerson}`
+          : `The app is not back on the previous release: the rollback to ${back} failed too${notStarted(row)}. ${needsPerson}`;
+      case 'stopped': {
+        const live = getDeploymentEnvironment(row.project_id, environment);
+        if (wentLive && live?.current_deployment_id === rollback.id) {
+          return `The app was put back on the previous release ${back}, but the health check ended before that was verified.`;
+        }
+        return `The app is not on the rollback to ${back}: another deployment${live?.current_ref ? ` (${shortRef(live.current_ref)})` : ''} replaced it before it was verified.`;
+      }
+    }
+  }
+
+  /** Why no rollback could be started. An error of an earlier try says nothing about one that ran. */
+  const notStarted = (row: DeploymentHealthRow) =>
+    row.rollback_error && !row.rollback_deployment_id ? ` (${row.rollback_error})` : '';
+
   /** What is left to do about a failed check. Safe to repeat. */
   async function followUp(deploymentId: string): Promise<void> {
     const read = () => getHealthCheck(deploymentId)!;
-    const attempt = async (what: string, work: () => void | Promise<void>): Promise<void> => {
+    let row = read();
+    /** One step, with the project as it is when the step begins. */
+    const attempt = async (
+      what: string,
+      work: (project: Project) => void | Promise<void>,
+    ): Promise<void> => {
       try {
-        await work();
+        const project = checkedProject(row.project_id);
+        if (project) await work(project);
       } catch (err) {
         console.error(`[deploy-health] ${deploymentId}: ${what} failed, trying again:`, err);
       }
+      row = read();
     };
-    let row = read();
-    const project = deps.findProject(row.project_id);
     // The failed deployment it was started for reports how it ended.
-    if (!project || !checksDeployHealth(project) || healthCheckRolledBackBy(deploymentId)) {
+    if (!checkedProject(row.project_id) || healthCheckRolledBackBy(deploymentId)) {
       patchHealthCheck(deploymentId, { finished: 1 });
       return;
     }
     const failed = shortRef(getDeployment(deploymentId)!.ref);
     const back = row.from_ref ? shortRef(row.from_ref) : null;
-    const schema = switchedBackSchemaNote(getRelease(deploymentId)?.migration ?? 'none');
-    const schemaNote = schema && back ? ` ${schema}` : '';
 
-    if (!row.card_id) {
-      await attempt('filing the card', () => {
-        fileHealthCard(row, {
-          broadcast: deps.broadcast,
-          projectName: project.name,
-          createdBy: automaticWorkOwner(project),
-        });
+    if (!row.card_id && !row.told_rollback) {
+      await attempt('filing the card', (project) => {
+        try {
+          fileHealthCard(row, {
+            broadcast: deps.broadcast,
+            projectName: project.name,
+            createdBy: automaticWorkOwner(project),
+          });
+        } catch (err) {
+          if (row.rollback_result) {
+            patchHealthCheck(deploymentId, { card_attempts: row.card_attempts + 1 });
+          }
+          throw err;
+        }
         broadcastDeploymentHealth(deps.broadcast, deploymentId);
       });
     }
@@ -352,24 +421,25 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     if (!row.rollback_result) {
       await attempt('the rollback', async () => {
         if (rollbackResult(row) === null && !row.rollback_deployment_id) {
-          await startRollback(row, project);
+          await startRollback(row);
         }
         row = read();
         const result = row.rollback_result ?? rollbackResult(row);
-        if (!result || row.rollback_result) return;
+        const project = checkedProject(row.project_id);
+        if (!result || row.rollback_result || !project) return;
         // First: storing the result is what keeps this from being done again.
         if (result === 'none' || result === 'failed') deps.pause(project.id, DEPLOY_UNHEALTHY);
         change(row, { rollback_result: result });
       });
-      row = read();
     }
 
     if (!row.told_unhealthy) {
-      await attempt('telling the owner', async () => {
+      await attempt('telling the owner', async (project) => {
+        const schema = switchedBackSchemaNote(getRelease(deploymentId)?.migration ?? 'none');
         const plan = row.is_rollback
           ? 'It was a rollback itself, so it is not rolled back again. Automatic work is paused.'
           : back
-            ? `Agent Hub goes back to ${back}, the last verified release.${schemaNote}`
+            ? `Agent Hub goes back to ${back}, the last verified release.${schema ? ` ${schema}` : ''}`
             : 'No release was verified before it, so there is nothing to go back to. Automatic work is paused.';
         const told = await tell(
           row,
@@ -384,34 +454,48 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
 
     const { rollback_result: result } = row;
     if (result && !row.told_rollback) {
-      await attempt('reporting the rollback', async () => {
-        const why = row.rollback_error ? ` (${row.rollback_error})` : '';
-        const report = {
-          none: null,
-          verified: `The rollback to ${back} is live and verified.${schemaNote}`,
-          failed: `The rollback to ${back} failed too${why}. ${row.environment} needs a person. Automatic work is paused.`,
-          stopped: `The rollback to ${back} was not finished or not verified: another deployment replaced it.`,
-        }[result];
+      await attempt('reporting the rollback', async (project) => {
+        const report = rollbackReport(row, result);
         if (result === 'failed') {
           const told = await tell(
             row,
             project,
             'rollback',
             `${project.name}: the rollback in ${row.environment} failed`,
-            `${failed} failed its health check, and going back to ${back} failed too${why}. Automatic work is paused until you resume it.`,
+            `${failed} failed its health check, and going back to ${back} failed too${notStarted(row)}. Automatic work is paused until you resume it.`,
           );
           if (!told) return;
         }
+        // Without a card the owner hears it instead. A failed rollback they know of
+        // already: it is the same notice, which nobody gets twice.
+        if (!row.card_id) {
+          if (row.card_attempts < MAX_CARD_ATTEMPTS) return;
+          console.error(
+            `[deploy-health] ${deploymentId}: no card after ${row.card_attempts} tries, telling the owner instead`,
+          );
+          const now = checkedProject(row.project_id);
+          if (!now) return;
+          const told = await tell(
+            row,
+            now,
+            'rollback',
+            `${now.name}: ${failed} failed in ${row.environment}, and no card could be filed`,
+            `${report} Agent Hub tried ${row.card_attempts} times to put this on the board.`,
+          );
+          if (told) patchHealthCheck(deploymentId, { told_rollback: 1 });
+          return;
+        }
+        const { card_id: cardId } = row;
+        // Together, so that the comment is written once, whoever else is at it.
         getDb().transaction(() => {
-          const cardId = read().card_id;
-          if (report && cardId) commentOnHealthCard(cardId, report);
+          if (read().told_rollback) return;
+          if (result !== 'none') commentOnHealthCard(cardId, report);
           patchHealthCheck(deploymentId, { told_rollback: 1 });
         })();
-        if (report) deps.broadcast({ type: 'kanban_update', projectId: row.project_id });
+        if (result !== 'none') deps.broadcast({ type: 'kanban_update', projectId: project.id });
       });
     }
-    row = read();
-    if (row.card_id && row.told_unhealthy && row.told_rollback) {
+    if (row.told_unhealthy && row.told_rollback) {
       patchHealthCheck(deploymentId, { finished: 1 });
     }
   }

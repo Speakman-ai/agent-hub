@@ -67,6 +67,9 @@ let shipped: string[];
 let events: Array<Record<string, unknown>>;
 let notices: Array<Record<string, unknown>>;
 let checkoutFails: boolean;
+/** What happens while the release to go back to is checked out, and while its config is read. */
+let duringCheckout: () => void;
+let duringConfig: () => void;
 const saveProjects = vi.fn();
 const poll = vi.fn(async () => ({
   status: answers[getDeploymentEnvironment(project.id, 'production')!.current_ref!] ?? 200,
@@ -97,12 +100,21 @@ beforeEach(() => {
   events = [];
   notices = [];
   checkoutFails = false;
+  duringCheckout = () => {};
+  duringConfig = () => {};
   poll.mockClear();
   saveProjects.mockClear();
 });
 afterEach(() => {
   getDb().prepare('UPDATE deployment_health_checks SET finished = 1').run();
+  boardAccepts();
 });
+
+/** The board refuses the card of a failed deploy, until `boardAccepts`. */
+const boardRefuses = () =>
+  getDb().exec(`CREATE TEMP TRIGGER IF NOT EXISTS refuse_card BEFORE INSERT ON kanban_cards
+    WHEN NEW.labels = 'deploy-health' BEGIN SELECT RAISE(ABORT, 'the board is broken'); END`);
+const boardAccepts = () => getDb().exec('DROP TRIGGER IF EXISTS refuse_card');
 
 const worktree = () => mkdtemp(path.join(os.tmpdir(), 'health-test-'));
 
@@ -134,10 +146,14 @@ const newWatch = () =>
     findProject: () => project,
     orchestrator: orchestrator(),
     prepareCheckout: async ({ ref }) => {
+      duringCheckout();
       if (checkoutFails) throw new Error('ref is gone');
       return { worktreePath: await worktree(), resolvedRef: ref };
     },
-    loadConfig: async () => rollbackConfig,
+    loadConfig: async () => {
+      duringConfig();
+      return rollbackConfig;
+    },
     pause: (_id, reason) =>
       pauseAutomaticWork(project, reason, { saveProjects, broadcast: () => {} }),
     notify: async (event) => {
@@ -324,7 +340,9 @@ describe('a self-running project', () => {
     expect(card!.description).toContain('Faster search');
     expect(card!.description).toMatch(/2026-12-30T\S+ {2}500/);
     expect(card!.description).toContain('# ship');
-    expect(comments(card!.id).at(-1)).toContain('is live and verified');
+    expect(comments(card!.id).at(-1)).toContain(
+      `The app is back on the previous release: the rollback to ${GOOD.slice(0, 12)} is live`,
+    );
     expect(comments(`${project.id}-shipped`)[0]).toContain(card!.title);
 
     // Someone closed it, and the same release goes out again.
@@ -380,18 +398,23 @@ describe('a self-running project', () => {
   });
 
   it.each([
-    ['its steps fail', () => failingSteps.add(GOOD)],
-    ['it is unhealthy too', () => (answers[GOOD] = 500)],
-    ['it cannot be started', () => (checkoutFails = true)],
+    ['its steps fail', () => failingSteps.add(GOOD), 'The app is not back on'],
+    ['it is unhealthy too', () => (answers[GOOD] = 500), 'The app was put back on'],
+    ['it cannot be started', () => (checkoutFails = true), 'The app is not back on'],
   ])(
     'pauses when the rollback fails because %s, and never rolls that back',
-    async (_n, breakIt) => {
+    async (_n, breakIt, outcome) => {
       await verified(GOOD);
       const bad = await deploy(BAD);
       breakIt();
       await run(newWatch(), 300);
       expect(rollbacks().length).toBeLessThanOrEqual(1);
       expect(getHealthCheck(bad.id)).toMatchObject({ rollback_result: 'failed', finished: 1 });
+      expect(deploymentHealth(bad.id)).toMatchObject({
+        state: 'rollback_failed',
+        rollbackRef: GOOD,
+      });
+      expect(comments(cards()[0]!.id)).toEqual([expect.stringContaining(outcome)]);
       expect(project.autonomy).toMatchObject({ paused: true, pausedReason: 'deploy_unhealthy' });
       expect(saveProjects).toHaveBeenCalledTimes(1);
       expect(cards()).toHaveLength(1);
@@ -401,6 +424,129 @@ describe('a self-running project', () => {
       ]);
     },
   );
+
+  it('tells open pages that a rollback which cannot be started has failed', async () => {
+    await verified(GOOD);
+    const bad = await deploy(BAD);
+    checkoutFails = true;
+    await run(newWatch(), 100);
+    const sent = events.filter((e) => e.type === 'deployment_health_update');
+    expect(sent.at(-1)).toMatchObject({
+      deploymentId: bad.id,
+      health: { state: 'rollback_failed', rollbackDeploymentId: null },
+    });
+  });
+
+  describe('when the project changes while a rollback is prepared', () => {
+    /** Projects are read from disk each time, so an object from before knows nothing. */
+    const replaceProject = (over: Parameters<typeof autonomy>[0]) => {
+      project = { ...project, autonomy: autonomy({ ownerUserId: owner, ...over }) };
+    };
+    const newOwner = () => {
+      const { id } = createUser({
+        username: `health-new-owner-${project.id}@example.com`,
+        passwordHash: 'h',
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+      createMembership(id, getActiveOrgId(), 'Admin');
+      return id;
+    };
+
+    it.each(['checkout', 'config'])('runs as who took over during the %s', async (step) => {
+      await verified(GOOD);
+      await deploy(BAD);
+      const next = newOwner();
+      const takeOver = () => replaceProject({ ownerUserId: next });
+      if (step === 'checkout') duringCheckout = takeOver;
+      else duringConfig = takeOver;
+      await run(newWatch(), 60);
+      expect(rollbacks()).toEqual([
+        expect.objectContaining({ ref: GOOD, status: 'success', triggered_by: next }),
+      ]);
+      expect(notices.map((n) => n.notifyUserIds)).toEqual([[next]]);
+    });
+
+    it('waits when the new owner cannot open the project', async () => {
+      await verified(GOOD);
+      const bad = await deploy(BAD);
+      duringCheckout = () => replaceProject({ ownerUserId: 'removed-user' });
+      await run(newWatch(), 60);
+      expect(rollbacks()).toEqual([]);
+      expect(getHealthCheck(bad.id)).toMatchObject({ rollback_attempts: 0, rollback_result: null });
+    });
+
+    it('starts and pauses nothing once self-running is turned off', async () => {
+      await verified(GOOD);
+      const bad = await deploy(BAD);
+      patchHealthCheck(bad.id, { rollback_attempts: 2 });
+      checkoutFails = true;
+      duringCheckout = () => replaceProject({ enabled: false });
+      await run(newWatch(), 100);
+      expect(rollbacks()).toEqual([]);
+      expect(saveProjects).not.toHaveBeenCalled();
+      expect(notices).toEqual([]);
+      expect(getHealthCheck(bad.id)).toMatchObject({ finished: 1, rollback_result: null });
+    });
+  });
+
+  describe('when the card cannot be filed', () => {
+    it('reports the rollback once on a card that comes after it ended', async () => {
+      await verified(GOOD);
+      const bad = await deploy(BAD);
+      boardRefuses();
+      await run(newWatch(), 160);
+      expect(getHealthCheck(bad.id)).toMatchObject({
+        ...{ rollback_result: 'verified', card_id: null, told_rollback: 0, finished: 0 },
+      });
+      expect(cards()).toEqual([]);
+
+      boardAccepts();
+      // A restarted Hub, whose tick overlaps the one of the Hub before.
+      const [before, restarted] = [newWatch(), newWatch()];
+      await Promise.all([before.tick(), restarted.tick()]);
+      await run(restarted, 60);
+      const [card, ...more] = cards();
+      expect(more).toEqual([]);
+      expect(comments(card!.id)).toEqual([
+        expect.stringContaining('The app is back on the previous release'),
+      ]);
+      expect(getHealthCheck(bad.id)).toMatchObject({ told_rollback: 1, finished: 1 });
+      expect(notices).toHaveLength(1);
+
+      // The same release again: one card, and an outcome for each rollback.
+      await deploy(BAD);
+      await run(newWatch(), 160);
+      expect(cards().map((c) => c.id)).toEqual([card!.id]);
+      expect(comments(card!.id).filter((c) => c.includes('back on the previous'))).toHaveLength(2);
+    });
+
+    it.each([
+      ['worked', () => {}, 'The app is back on the previous release'],
+      ['failed', () => (checkoutFails = true), 'failed too'],
+    ])('tells the owner once how a rollback that %s ended, then stops', async (_n, set, text) => {
+      await verified(GOOD);
+      const bad = await deploy(BAD);
+      set();
+      boardRefuses();
+      await run(newWatch(), 250);
+      expect(getHealthCheck(bad.id)!.finished).toBe(0);
+      await run(newWatch(), 250);
+      expect(getHealthCheck(bad.id)).toMatchObject({
+        ...{ card_id: null, card_attempts: 30, told_rollback: 1, finished: 1 },
+      });
+      const about = notices.filter((n) => String(n.sourceKey).endsWith(':rollback'));
+      expect(new Set(about.map((n) => n.sourceKey)).size).toBe(1);
+      expect(about[0]).toMatchObject({
+        notifyUserIds: [owner],
+        message: expect.stringContaining(text),
+      });
+      boardAccepts();
+      const sent = notices.length;
+      await run(newWatch(), 60);
+      expect(cards()).toEqual([]);
+      expect(notices).toHaveLength(sent);
+    });
+  });
 
   it("does not roll back a person's rollback", async () => {
     const good = await verified(GOOD);

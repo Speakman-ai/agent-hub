@@ -57,6 +57,8 @@
  * shape/migration checks against an in-memory DB.
  */
 
+import type Database from 'better-sqlite3';
+
 export const DEPLOYMENT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS deployments (
     id TEXT PRIMARY KEY,
@@ -206,7 +208,10 @@ export const DEPLOYMENT_SCHEMA = `
     rollback_result TEXT
       CHECK(rollback_result IS NULL OR rollback_result IN ('none', 'verified', 'failed', 'stopped')),
     card_id TEXT,
+    -- Failed tries to file the card since the rollback ended.
+    card_attempts INTEGER NOT NULL DEFAULT 0,
     told_unhealthy INTEGER NOT NULL DEFAULT 0 CHECK(told_unhealthy IN (0, 1)),
+    -- The card has the outcome, or the owner was told it because there is no card.
     told_rollback INTEGER NOT NULL DEFAULT 0 CHECK(told_rollback IN (0, 1)),
     -- Nothing is left to do about this check.
     finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0, 1)),
@@ -298,3 +303,16 @@ export const DEPLOYMENT_SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_release_notification_outbox_ticket
     ON release_notification_outbox(support_ticket_id);
 `;
+
+/** Columns added to tables a database already had. */
+export function migrateDeploymentColumns(db: Database.Database): void {
+  const columns = db.pragma('table_info(deployment_health_checks)') as Array<{ name: string }>;
+  if (columns.some((c) => c.name === 'card_attempts')) return;
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE deployment_health_checks ADD COLUMN card_attempts INTEGER NOT NULL DEFAULT 0;
+      -- Marked as reported although there was no card to report on.
+      UPDATE deployment_health_checks SET told_rollback = 0 WHERE finished = 0 AND card_id IS NULL;
+    `);
+  })();
+}

@@ -67,7 +67,7 @@ import {
   FINALIZE_SETTLED_STATUSES_SQL,
   FINALIZE_TERMINAL_STATUSES_SQL,
 } from './finalize/terminal-statuses.js';
-import { DEPLOYMENT_SCHEMA } from './deploy/deployment-schema.js';
+import { DEPLOYMENT_SCHEMA, migrateDeploymentColumns } from './deploy/deployment-schema.js';
 import { GITHUB_PR_MERGES_SCHEMA } from './github-pr-merges-schema.js';
 import {
   FINALIZE_QA_ENVIRONMENTS_SCHEMA,
@@ -5110,6 +5110,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // is co-located with the deploy store so deployment-schema.test.ts can spin
   // up an in-memory DB without the full bootstrap path.
   db.exec(DEPLOYMENT_SCHEMA);
+  migrateDeploymentColumns(db);
 
   db.exec(SIGNAL_CARDS_SCHEMA);
   db.exec(ESCAPED_DEFECTS_SCHEMA);

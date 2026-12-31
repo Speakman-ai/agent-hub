@@ -597,6 +597,44 @@ describe('switching back', () => {
     expect(hub.live()).toBe(C);
   });
 
+  it('that cannot be started is shown as a failed rollback', async () => {
+    await verifiedA();
+    const a = hub.last().id;
+    hub.request(B);
+    await hub.run(20);
+    const b = hub.last().id;
+    hub.fate[B] = DOWN;
+    getDb().prepare('DELETE FROM deployments WHERE id = ?').run(a);
+    await hub.run(60);
+    expect(hub.last().id).toBe(b);
+    expect(deploymentHealth(b)).toMatchObject({
+      ...{ state: 'rollback_failed', rollbackDeploymentId: null, rollbackRef: A },
+    });
+    expect(hub.project.autonomy).toMatchObject({ paused: true, pausedReason: 'deploy_unhealthy' });
+  });
+
+  it('is reported once on a card that could only be filed after it ended', async () => {
+    await verifiedA();
+    hub.request(B);
+    await hub.run(20);
+    const b = hub.last().id;
+    hub.fate[B] = DOWN;
+    getDb().exec(`CREATE TEMP TRIGGER refuse_card BEFORE INSERT ON kanban_cards
+      WHEN NEW.labels = 'deploy-health' BEGIN SELECT RAISE(ABORT, 'the board is broken'); END`);
+    await hub.run(360);
+    expect(getHealthCheck(b)).toMatchObject({ rollback_result: 'verified', told_rollback: 0 });
+    getDb().exec('DROP TRIGGER refuse_card');
+    await hub.run(30);
+    const [card] = cards();
+    const comments = getDb()
+      .prepare('SELECT content FROM kanban_card_comments WHERE card_id = ?')
+      .all(card!.id) as Array<{ content: string }>;
+    expect(comments).toEqual([
+      { content: expect.stringContaining('The app is back on the previous release') },
+    ]);
+    expect(getHealthCheck(b)!.finished).toBe(1);
+  });
+
   it('is not for whoever asks: only a failed health check gets past the always-ask list', async () => {
     await verifiedA();
     const a = hub.last().id;
@@ -908,6 +946,21 @@ describe('commits that arrive during a deploy', () => {
     expect(hub.last()).toMatchObject({ ref: A, status: 'error', triggered_by: hub.owner });
     expect(hub.last().error).toContain('Agent Hub does not host it');
     expect(getQueuedDeploy(PROJECT)).toBeNull();
+  });
+
+  it('get that row in the name of who took over while the config was read', async () => {
+    const takenOver = { ...hub.project, autonomy: hub.option({ ownerUserId: null }) };
+    hub.restart({
+      configAt: async () => {
+        hub.project = takenOver;
+        return parseDeployConfig(
+          'version: 1\nenvironments:\n  production:\n    steps:\n      - run: ./ship.sh\n',
+        );
+      },
+    });
+    hub.request(A);
+    await hub.run(5);
+    expect(hub.last()).toMatchObject({ ref: A, status: 'error', triggered_by: null });
   });
 });
 

@@ -45,6 +45,7 @@ export interface DeploymentHealthRow {
   rollback_error: string | null;
   rollback_result: 'none' | 'verified' | 'failed' | 'stopped' | null;
   card_id: string | null;
+  card_attempts: number;
   told_unhealthy: 0 | 1;
   told_rollback: 0 | 1;
   finished: 0 | 1;
@@ -152,6 +153,7 @@ export type HealthCheckPatch = Partial<
     | 'rollback_error'
     | 'rollback_result'
     | 'card_id'
+    | 'card_attempts'
     | 'told_unhealthy'
     | 'told_rollback'
     | 'finished'
@@ -189,8 +191,10 @@ export function recordPoll(
 }
 
 function shownState(row: DeploymentHealthRow): DeployHealthState {
-  if (row.state !== 'unhealthy' || !row.rollback_deployment_id) return row.state;
+  if (row.state !== 'unhealthy') return row.state;
+  // Before the deployment: a rollback that could not be started has none.
   if (row.rollback_result === 'failed') return 'rollback_failed';
+  if (!row.rollback_deployment_id) return row.state;
   const rollback = getDb()
     .prepare('SELECT status FROM deployments WHERE id = ?')
     .get(row.rollback_deployment_id) as Pick<DeploymentRow, 'status'> | undefined;
@@ -223,7 +227,8 @@ export function deploymentHealth(deploymentId: string): DeploymentHealthWire | n
     lastStatus: last?.status ?? null,
     lastError: last?.error ?? null,
     rollbackDeploymentId: row.rollback_deployment_id,
-    rollbackRef: row.rollback_deployment_id ? row.from_ref : null,
+    rollbackRef:
+      row.rollback_deployment_id || row.rollback_result === 'failed' ? row.from_ref : null,
     rollsBack:
       undone && undoneRef ? { deploymentId: undone.deployment_id, ref: undoneRef.ref } : null,
     cardId: row.card_id,

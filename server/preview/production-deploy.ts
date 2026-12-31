@@ -642,7 +642,7 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
       if (!stillQueued()) return;
       log(`${projectId}: ${short(commitSha)} could not be deployed: ${message(err)}`);
       if (err instanceof DeployConfigError || queued.failures + 1 >= MAX_QUEUE_FAILURES) {
-        return recordRefused(project, queued, message(err));
+        return recordRefused(deps.findProject(projectId) ?? project, queued, message(err));
       }
       countQueueFailure(projectId, commitSha);
     }

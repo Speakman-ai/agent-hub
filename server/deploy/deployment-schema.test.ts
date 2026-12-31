@@ -4,7 +4,7 @@
  */
 import Database from 'better-sqlite3';
 import { describe, it, expect, beforeEach } from 'vitest';
-import { DEPLOYMENT_SCHEMA } from './deployment-schema.js';
+import { DEPLOYMENT_SCHEMA, migrateDeploymentColumns } from './deployment-schema.js';
 
 type TableInfoRow = {
   name: string;
@@ -63,6 +63,37 @@ describe('deployment schema', () => {
         'release_notification_outbox',
       ].sort(),
     );
+  });
+
+  it('adds the card attempts to an older database, and reopens reports that had no card', () => {
+    db.exec('ALTER TABLE deployment_health_checks DROP COLUMN card_attempts');
+    const add = (id: string, cardId: string | null, finished: number) => {
+      db.prepare(
+        "INSERT INTO deployments (id, project_id, environment, ref) VALUES (?, 'p', 'production', 'r')",
+      ).run(id);
+      db.prepare(
+        `INSERT INTO deployment_health_checks
+           (deployment_id, project_id, environment, url, expected_status, start_timeout_seconds,
+            window_seconds, progress, is_rollback, card_id, told_rollback, finished)
+         VALUES (?, 'p', 'production', 'https://x', 200, 30, 30, '{}', 0, ?, 1, ?)`,
+      ).run(id, cardId, finished);
+    };
+    add('lost', null, 0);
+    add('reported', 'card', 0);
+    add('over', null, 1);
+    migrateDeploymentColumns(db);
+    migrateDeploymentColumns(db);
+    expect(
+      db
+        .prepare(
+          'SELECT deployment_id AS id, card_attempts, told_rollback FROM deployment_health_checks ORDER BY rowid',
+        )
+        .all(),
+    ).toEqual([
+      { id: 'lost', card_attempts: 0, told_rollback: 0 },
+      { id: 'reported', card_attempts: 0, told_rollback: 1 },
+      { id: 'over', card_attempts: 0, told_rollback: 1 },
+    ]);
   });
 
   it('defines deployments columns including ref, trigger, and rollback source', () => {

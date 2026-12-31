@@ -34,7 +34,7 @@ export interface DeploymentHealthWire {
   lastError: string | null;
   /** The rollback this failed deployment got. */
   rollbackDeploymentId: string | null;
-  /** The release it went back to. */
+  /** The release it went back to, or that could not be restored. */
   rollbackRef: string | null;
   /** On a rollback the Hub started: the failed deployment it replaced. */
   rollsBack: { deploymentId: string; ref: string } | null;
