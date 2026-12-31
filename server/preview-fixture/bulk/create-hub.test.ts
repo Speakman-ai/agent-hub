@@ -241,7 +241,11 @@ describe('a released schema the generator does not fit', () => {
   };
 
   it('leaves out a column it does not need, and says so', () => {
-    const { skipped, counts } = fill('ALTER TABLE wiki_pages DROP COLUMN updated_by');
+    // SQLite keeps a column that a trigger reads.
+    const { skipped, counts } = fill(
+      `DROP TRIGGER IF EXISTS trg_wiki_pages_keep_version;
+       ALTER TABLE wiki_pages DROP COLUMN updated_by`,
+    );
     expect(skipped).toContain('wiki_pages.updated_by');
     expect(counts.wiki_pages).toBe(BULK_PROJECTS.reduce((n, p) => n + p.wiki, 0));
   }, 60_000);

@@ -76705,8 +76705,11 @@ paths:
     get:
       tags:
         - Projects
-      summary: Agent authorship, PR merge, review and Finalize infra numbers
-      description: "Window totals for the pipeline panel: authorship of first-parent default-branch commits (agent, no agent marker, automation), PRs merged vs closed unmerged, Finalize review first-round approval, and Finalize infra errors and timeouts with the top failure reasons."
+      summary: Agent authorship, PR merge, review and Finalize infra numbers, and pipeline metrics
+      description: |-
+        Window totals for the pipeline panel: authorship of first-parent default-branch commits (agent, no agent marker, automation), PRs merged vs closed unmerged, Finalize review first-round approval, and Finalize infra errors and timeouts with the top failure reasons.
+
+        `pipeline` says how often review, checks and QA pass the first time, how often a person steps in, how many defects escape to production, and what a merged card costs, in total, per agent and per period. `since`, `until` and `bucket` only change `pipeline`; without them it covers the same `months` as the rest.
       parameters:
         - schema:
             type: string
@@ -76720,6 +76723,31 @@ paths:
           required: false
           description: Defaults to 12, at most 24.
           name: months
+          in: query
+        - schema:
+            type: string
+            description: "Start of the `pipeline` window, included: a UTC day (`YYYY-MM-DD`) or an ISO time with its zone. Defaults to the start of `months`."
+          required: false
+          description: "Start of the `pipeline` window, included: a UTC day (`YYYY-MM-DD`) or an ISO time with its zone. Defaults to the start of `months`."
+          name: since
+          in: query
+        - schema:
+            type: string
+            description: End of the `pipeline` window, excluded, in the same form. Defaults to now, and is never later. The window can be 750 days long.
+          required: false
+          description: End of the `pipeline` window, excluded, in the same form. Defaults to now, and is never later. The window can be 750 days long.
+          name: until
+          in: query
+        - schema:
+            type: string
+            enum:
+              - day
+              - week
+              - month
+            description: Period of one entry of `pipeline.series`. Defaults to `month`; at most 370.
+          required: false
+          description: Period of one entry of `pipeline.series`. Defaults to `month`; at most 370.
+          name: bucket
           in: query
       responses:
         "200":
@@ -76821,6 +76849,903 @@ paths:
                       - infra_error
                       - timed_out
                       - top_infra_reasons
+                  pipeline:
+                    type: object
+                    properties:
+                      window:
+                        type: object
+                        properties:
+                          since:
+                            type: string
+                            description: Start of the window (ISO), included.
+                          until:
+                            type: string
+                            description: End of the window (ISO), excluded.
+                          bucket:
+                            type: string
+                            enum:
+                              - day
+                              - week
+                              - month
+                            description: Period of one `series` entry.
+                          min_sample:
+                            type: integer
+                            description: The denominator a figure needs for a rate.
+                          maturing_since:
+                            type: string
+                            description: Merges from here on are younger than 14 days (ISO).
+                        required:
+                          - since
+                          - until
+                          - bucket
+                          - min_sample
+                          - maturing_since
+                      overall:
+                        type: object
+                        properties:
+                          merged_cards:
+                            type: integer
+                            description: Cards with a change that merged in the window. Merges come from pull requests on this Hub and from GitHub and local merges the Hub saw; one without a card is not counted.
+                          merged_changes:
+                            type: integer
+                            description: Merges of those cards. More than `merged_cards` when a card merged twice. The first-pass rates count these.
+                          unmerged_runs:
+                            type: integer
+                            description: Finalize runs that ended in the window and led to no merge so far, with a run and its automatic infrastructure retries as one. They are in none of the figures.
+                          review_first_pass:
+                            type: object
+                            properties:
+                              rate:
+                                type: number
+                                nullable: true
+                                description: Share of merged changes that Finalize review approved in the first round. Null when `denominator` is below 5; `reason` then says why.
+                              numerator:
+                                type: integer
+                                description: Merged changes whose first review round approved.
+                              denominator:
+                                type: integer
+                                description: "Sample size: merged changes with a review round."
+                              enough:
+                                type: boolean
+                                description: Whether `denominator` is at least 5. Without that there is no rate.
+                              reason:
+                                type: string
+                                nullable: true
+                                description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                              excluded:
+                                type: object
+                                properties:
+                                  not_reviewed:
+                                    type: integer
+                                    description: Merged changes without a recorded review round.
+                                required:
+                                  - not_reviewed
+                            required:
+                              - rate
+                              - numerator
+                              - denominator
+                              - enough
+                              - reason
+                              - excluded
+                            description: The first round over every Finalize run of the change, so a change that was rejected, fixed and finalized again is not a first pass. Differs from `review.first_round_approved`, which counts every session by the time of its first round, merged or not, and once for all of its merges.
+                          ci_first_pass:
+                            type: object
+                            properties:
+                              rate:
+                                type: number
+                                nullable: true
+                                description: Share of merged changes whose checks never failed because of the change. Null when `denominator` is below 5; `reason` then says why.
+                              numerator:
+                                type: integer
+                                description: Merged changes without such a failure.
+                              denominator:
+                                type: integer
+                                description: "Sample size: merged changes with a check that ran, without those in `excluded`."
+                              enough:
+                                type: boolean
+                                description: Whether `denominator` is at least 5. Without that there is no rate.
+                              reason:
+                                type: string
+                                nullable: true
+                                description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                              excluded:
+                                type: object
+                                properties:
+                                  infra_error:
+                                    type: integer
+                                    description: Merged changes with a run that got to the checks and ended with an infrastructure error, such as a lost runner, a full disk or a Hub restart.
+                                  no_checks:
+                                    type: integer
+                                    description: Merged changes for which no check ran.
+                                required:
+                                  - infra_error
+                                  - no_checks
+                            required:
+                              - rate
+                              - numerator
+                              - denominator
+                              - enough
+                              - reason
+                              - excluded
+                            description: "A failure is a check job that failed at the end of a round. Not counted as one: a job that passed on the same commit later in the run, the last failure of a job that Finalize recorded as a recovered flake or as failing on the default branch already. Its failures on earlier commits count, since a fix can have come after them. Every other failed job counts, also when it was a flake that Finalize could not tell from a fix because the commit had changed. A job that passed on its own configured retry within a round leaves no trace and counts as passed. Runs without a history per round are judged by the last state of their steps."
+                          qa_first_pass:
+                            type: object
+                            properties:
+                              rate:
+                                type: number
+                                nullable: true
+                                description: Share of merged changes whose first QA round passed. Null when `denominator` is below 5; `reason` then says why.
+                              numerator:
+                                type: integer
+                                description: Merged changes whose first QA round with a result passed, without a fix round before it.
+                              denominator:
+                                type: integer
+                                description: "Sample size: merged changes for which QA came to pass or fail."
+                              enough:
+                                type: boolean
+                                description: Whether `denominator` is at least 5. Without that there is no rate.
+                              reason:
+                                type: string
+                                nullable: true
+                                description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                              excluded:
+                                type: object
+                                properties:
+                                  qa_off:
+                                    type: integer
+                                    description: "Merged changes QA did not test: it was off, could not run for the project, or was stopped before a result."
+                                  nothing_to_test:
+                                    type: integer
+                                    description: Merged changes in which QA found nothing to test.
+                                  not_verified:
+                                    type: integer
+                                    description: Merged changes QA tested without coming to pass or fail.
+                                required:
+                                  - qa_off
+                                  - nothing_to_test
+                                  - not_verified
+                            required:
+                              - rate
+                              - numerator
+                              - denominator
+                              - enough
+                              - reason
+                              - excluded
+                            description: From the first QA round over every Finalize run of the change.
+                          human_touches:
+                            type: object
+                            properties:
+                              rate:
+                                type: number
+                                nullable: true
+                                description: Mean number of touches per merged card. Null when `denominator` is below 5; `reason` then says why.
+                              numerator:
+                                type: integer
+                                description: "Touches: `messages` plus `approvals`."
+                              denominator:
+                                type: integer
+                                description: "Sample size: merged cards whose sessions still exist."
+                              enough:
+                                type: boolean
+                                description: Whether `denominator` is at least 5. Without that there is no rate.
+                              reason:
+                                type: string
+                                nullable: true
+                                description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                              messages:
+                                type: integer
+                                description: User messages after the first in each of the card's sessions, before and after the merge.
+                              approvals:
+                                type: integer
+                                description: "Approvals by a person: acceptance cases approved or marked as not needed (one per list), an agent's requests for approval that a person answered, and approving reviews on the pull request. Without accounts a review counts unless an agent signed it with its name."
+                              median:
+                                type: number
+                                nullable: true
+                                description: Median number of touches per card. Null when `rate` is.
+                              zero_touch_cards:
+                                type: integer
+                                description: Cards nobody touched.
+                              zero_touch_share:
+                                type: number
+                                nullable: true
+                                description: "`zero_touch_cards / denominator`. Null when `rate` is."
+                              excluded:
+                                type: object
+                                properties:
+                                  no_session:
+                                    type: integer
+                                    description: Merged cards without a session.
+                                  session_deleted:
+                                    type: integer
+                                    description: Merged cards with a deleted session, whose messages are gone.
+                                required:
+                                  - no_session
+                                  - session_deleted
+                            required:
+                              - rate
+                              - numerator
+                              - denominator
+                              - enough
+                              - reason
+                              - messages
+                              - approvals
+                              - median
+                              - zero_touch_cards
+                              - zero_touch_share
+                              - excluded
+                            description: "Messages the Hub wrote are left out: wake-ups of background commands, pollers and QA checks, messages, rulings and wake-ups of the epic manager, card briefs, resumes after a restart, and the answers to approval requests. Finalize's fix requests are system messages. In a project with the self-running option only messages marked as a person's count. Elsewhere the Hub's messages are known by their wording, so these count too: a message another agent sent over the API, and one a button wrote for the person who pressed it, such as Continue after a change of model. Pressing Push or Merge is not a touch. A session that worked on several cards counts for each."
+                          escaped_defects:
+                            type: object
+                            properties:
+                              rate:
+                                type: number
+                                nullable: true
+                                description: Defects per merged card. Above 1 when cards have several. Null when `denominator` is below 5; `reason` then says why.
+                              numerator:
+                                type: integer
+                                description: Distinct production defects (signal cards, rollbacks, reverts) linked to a card that merged in the window, at high confidence or better, or confirmed by a person.
+                              denominator:
+                                type: integer
+                                description: "Sample size: merged cards."
+                              enough:
+                                type: boolean
+                                description: Whether `denominator` is at least 5. Without that there is no rate.
+                              reason:
+                                type: string
+                                nullable: true
+                                description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                              cards_with_defects:
+                                type: integer
+                                description: Merged cards with at least one of those defects.
+                              provisional:
+                                type: boolean
+                                description: The window has merges of the last 14 days, or could have. A defect is linked up to 14 days after the merge, so the figure can still rise.
+                            required:
+                              - rate
+                              - numerator
+                              - denominator
+                              - enough
+                              - reason
+                              - cards_with_defects
+                              - provisional
+                            description: By the time the card merged, not by when the defect showed. A defect linked to several cards counts once here, and once for each agent or period that has one of the cards. A link to a card whose merge the Hub did not see is left out.
+                          cost_per_card:
+                            type: object
+                            properties:
+                              rate:
+                                type: number
+                                nullable: true
+                                description: Mean cost of the model runs per merged card, in US dollars. Null when `denominator` is below 5.
+                              numerator:
+                                type: number
+                                nullable: true
+                                description: "US dollars spent in the sessions of those cards: what the engines reported, or else tokens at list price. A session shared by two cards is counted once. Null, not zero, when nothing was recorded."
+                              denominator:
+                                type: integer
+                                description: "Sample size: merged cards with a recorded cost."
+                              enough:
+                                type: boolean
+                                description: Whether `denominator` is at least 5.
+                              reason:
+                                type: string
+                                nullable: true
+                                description: "Why `rate` is null: `not enough data`, or `no cost data recorded`."
+                              complete:
+                                type: boolean
+                                description: False when some model runs have no known cost, so the figure is a lower bound, and when there is no figure.
+                              excluded:
+                                type: object
+                                properties:
+                                  no_cost_data:
+                                    type: integer
+                                    description: Merged cards without a recorded cost.
+                                required:
+                                  - no_cost_data
+                            required:
+                              - rate
+                              - numerator
+                              - denominator
+                              - enough
+                              - reason
+                              - complete
+                              - excluded
+                            description: Model runs in the card's sessions, with review rounds in them. Not the QA agent, which has sessions of its own.
+                        required:
+                          - merged_cards
+                          - merged_changes
+                          - unmerged_runs
+                          - review_first_pass
+                          - ci_first_pass
+                          - qa_first_pass
+                          - human_touches
+                          - escaped_defects
+                          - cost_per_card
+                        description: The figures of the whole window.
+                      by_agent:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            agent_id:
+                              type: string
+                              nullable: true
+                              description: The agent that built the change. Null when it is not known.
+                            merged_cards:
+                              type: integer
+                              description: Cards with a change that merged in the window. Merges come from pull requests on this Hub and from GitHub and local merges the Hub saw; one without a card is not counted.
+                            merged_changes:
+                              type: integer
+                              description: Merges of those cards. More than `merged_cards` when a card merged twice. The first-pass rates count these.
+                            unmerged_runs:
+                              type: integer
+                              description: Finalize runs that ended in the window and led to no merge so far, with a run and its automatic infrastructure retries as one. They are in none of the figures.
+                            review_first_pass:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Share of merged changes that Finalize review approved in the first round. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Merged changes whose first review round approved.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged changes with a review round."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    not_reviewed:
+                                      type: integer
+                                      description: Merged changes without a recorded review round.
+                                  required:
+                                    - not_reviewed
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - excluded
+                              description: The first round over every Finalize run of the change, so a change that was rejected, fixed and finalized again is not a first pass. Differs from `review.first_round_approved`, which counts every session by the time of its first round, merged or not, and once for all of its merges.
+                            ci_first_pass:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Share of merged changes whose checks never failed because of the change. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Merged changes without such a failure.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged changes with a check that ran, without those in `excluded`."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    infra_error:
+                                      type: integer
+                                      description: Merged changes with a run that got to the checks and ended with an infrastructure error, such as a lost runner, a full disk or a Hub restart.
+                                    no_checks:
+                                      type: integer
+                                      description: Merged changes for which no check ran.
+                                  required:
+                                    - infra_error
+                                    - no_checks
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - excluded
+                              description: "A failure is a check job that failed at the end of a round. Not counted as one: a job that passed on the same commit later in the run, the last failure of a job that Finalize recorded as a recovered flake or as failing on the default branch already. Its failures on earlier commits count, since a fix can have come after them. Every other failed job counts, also when it was a flake that Finalize could not tell from a fix because the commit had changed. A job that passed on its own configured retry within a round leaves no trace and counts as passed. Runs without a history per round are judged by the last state of their steps."
+                            qa_first_pass:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Share of merged changes whose first QA round passed. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Merged changes whose first QA round with a result passed, without a fix round before it.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged changes for which QA came to pass or fail."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    qa_off:
+                                      type: integer
+                                      description: "Merged changes QA did not test: it was off, could not run for the project, or was stopped before a result."
+                                    nothing_to_test:
+                                      type: integer
+                                      description: Merged changes in which QA found nothing to test.
+                                    not_verified:
+                                      type: integer
+                                      description: Merged changes QA tested without coming to pass or fail.
+                                  required:
+                                    - qa_off
+                                    - nothing_to_test
+                                    - not_verified
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - excluded
+                              description: From the first QA round over every Finalize run of the change.
+                            human_touches:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Mean number of touches per merged card. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: "Touches: `messages` plus `approvals`."
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged cards whose sessions still exist."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                messages:
+                                  type: integer
+                                  description: User messages after the first in each of the card's sessions, before and after the merge.
+                                approvals:
+                                  type: integer
+                                  description: "Approvals by a person: acceptance cases approved or marked as not needed (one per list), an agent's requests for approval that a person answered, and approving reviews on the pull request. Without accounts a review counts unless an agent signed it with its name."
+                                median:
+                                  type: number
+                                  nullable: true
+                                  description: Median number of touches per card. Null when `rate` is.
+                                zero_touch_cards:
+                                  type: integer
+                                  description: Cards nobody touched.
+                                zero_touch_share:
+                                  type: number
+                                  nullable: true
+                                  description: "`zero_touch_cards / denominator`. Null when `rate` is."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    no_session:
+                                      type: integer
+                                      description: Merged cards without a session.
+                                    session_deleted:
+                                      type: integer
+                                      description: Merged cards with a deleted session, whose messages are gone.
+                                  required:
+                                    - no_session
+                                    - session_deleted
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - messages
+                                - approvals
+                                - median
+                                - zero_touch_cards
+                                - zero_touch_share
+                                - excluded
+                              description: "Messages the Hub wrote are left out: wake-ups of background commands, pollers and QA checks, messages, rulings and wake-ups of the epic manager, card briefs, resumes after a restart, and the answers to approval requests. Finalize's fix requests are system messages. In a project with the self-running option only messages marked as a person's count. Elsewhere the Hub's messages are known by their wording, so these count too: a message another agent sent over the API, and one a button wrote for the person who pressed it, such as Continue after a change of model. Pressing Push or Merge is not a touch. A session that worked on several cards counts for each."
+                            escaped_defects:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Defects per merged card. Above 1 when cards have several. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Distinct production defects (signal cards, rollbacks, reverts) linked to a card that merged in the window, at high confidence or better, or confirmed by a person.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged cards."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                cards_with_defects:
+                                  type: integer
+                                  description: Merged cards with at least one of those defects.
+                                provisional:
+                                  type: boolean
+                                  description: The window has merges of the last 14 days, or could have. A defect is linked up to 14 days after the merge, so the figure can still rise.
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - cards_with_defects
+                                - provisional
+                              description: By the time the card merged, not by when the defect showed. A defect linked to several cards counts once here, and once for each agent or period that has one of the cards. A link to a card whose merge the Hub did not see is left out.
+                            cost_per_card:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Mean cost of the model runs per merged card, in US dollars. Null when `denominator` is below 5.
+                                numerator:
+                                  type: number
+                                  nullable: true
+                                  description: "US dollars spent in the sessions of those cards: what the engines reported, or else tokens at list price. A session shared by two cards is counted once. Null, not zero, when nothing was recorded."
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged cards with a recorded cost."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`, or `no cost data recorded`."
+                                complete:
+                                  type: boolean
+                                  description: False when some model runs have no known cost, so the figure is a lower bound, and when there is no figure.
+                                excluded:
+                                  type: object
+                                  properties:
+                                    no_cost_data:
+                                      type: integer
+                                      description: Merged cards without a recorded cost.
+                                  required:
+                                    - no_cost_data
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - complete
+                                - excluded
+                              description: Model runs in the card's sessions, with review rounds in them. Not the QA agent, which has sessions of its own.
+                          required:
+                            - agent_id
+                            - merged_cards
+                            - merged_changes
+                            - unmerged_runs
+                            - review_first_pass
+                            - ci_first_pass
+                            - qa_first_pass
+                            - human_touches
+                            - escaped_defects
+                            - cost_per_card
+                        description: The same per agent, most merged cards first.
+                      series:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            start:
+                              type: string
+                              description: Start of the period (ISO), included.
+                            end:
+                              type: string
+                              description: End of the period (ISO), excluded.
+                            merged_cards:
+                              type: integer
+                              description: Cards with a change that merged in the window. Merges come from pull requests on this Hub and from GitHub and local merges the Hub saw; one without a card is not counted.
+                            merged_changes:
+                              type: integer
+                              description: Merges of those cards. More than `merged_cards` when a card merged twice. The first-pass rates count these.
+                            unmerged_runs:
+                              type: integer
+                              description: Finalize runs that ended in the window and led to no merge so far, with a run and its automatic infrastructure retries as one. They are in none of the figures.
+                            review_first_pass:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Share of merged changes that Finalize review approved in the first round. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Merged changes whose first review round approved.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged changes with a review round."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    not_reviewed:
+                                      type: integer
+                                      description: Merged changes without a recorded review round.
+                                  required:
+                                    - not_reviewed
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - excluded
+                              description: The first round over every Finalize run of the change, so a change that was rejected, fixed and finalized again is not a first pass. Differs from `review.first_round_approved`, which counts every session by the time of its first round, merged or not, and once for all of its merges.
+                            ci_first_pass:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Share of merged changes whose checks never failed because of the change. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Merged changes without such a failure.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged changes with a check that ran, without those in `excluded`."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    infra_error:
+                                      type: integer
+                                      description: Merged changes with a run that got to the checks and ended with an infrastructure error, such as a lost runner, a full disk or a Hub restart.
+                                    no_checks:
+                                      type: integer
+                                      description: Merged changes for which no check ran.
+                                  required:
+                                    - infra_error
+                                    - no_checks
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - excluded
+                              description: "A failure is a check job that failed at the end of a round. Not counted as one: a job that passed on the same commit later in the run, the last failure of a job that Finalize recorded as a recovered flake or as failing on the default branch already. Its failures on earlier commits count, since a fix can have come after them. Every other failed job counts, also when it was a flake that Finalize could not tell from a fix because the commit had changed. A job that passed on its own configured retry within a round leaves no trace and counts as passed. Runs without a history per round are judged by the last state of their steps."
+                            qa_first_pass:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Share of merged changes whose first QA round passed. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Merged changes whose first QA round with a result passed, without a fix round before it.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged changes for which QA came to pass or fail."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    qa_off:
+                                      type: integer
+                                      description: "Merged changes QA did not test: it was off, could not run for the project, or was stopped before a result."
+                                    nothing_to_test:
+                                      type: integer
+                                      description: Merged changes in which QA found nothing to test.
+                                    not_verified:
+                                      type: integer
+                                      description: Merged changes QA tested without coming to pass or fail.
+                                  required:
+                                    - qa_off
+                                    - nothing_to_test
+                                    - not_verified
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - excluded
+                              description: From the first QA round over every Finalize run of the change.
+                            human_touches:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Mean number of touches per merged card. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: "Touches: `messages` plus `approvals`."
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged cards whose sessions still exist."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                messages:
+                                  type: integer
+                                  description: User messages after the first in each of the card's sessions, before and after the merge.
+                                approvals:
+                                  type: integer
+                                  description: "Approvals by a person: acceptance cases approved or marked as not needed (one per list), an agent's requests for approval that a person answered, and approving reviews on the pull request. Without accounts a review counts unless an agent signed it with its name."
+                                median:
+                                  type: number
+                                  nullable: true
+                                  description: Median number of touches per card. Null when `rate` is.
+                                zero_touch_cards:
+                                  type: integer
+                                  description: Cards nobody touched.
+                                zero_touch_share:
+                                  type: number
+                                  nullable: true
+                                  description: "`zero_touch_cards / denominator`. Null when `rate` is."
+                                excluded:
+                                  type: object
+                                  properties:
+                                    no_session:
+                                      type: integer
+                                      description: Merged cards without a session.
+                                    session_deleted:
+                                      type: integer
+                                      description: Merged cards with a deleted session, whose messages are gone.
+                                  required:
+                                    - no_session
+                                    - session_deleted
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - messages
+                                - approvals
+                                - median
+                                - zero_touch_cards
+                                - zero_touch_share
+                                - excluded
+                              description: "Messages the Hub wrote are left out: wake-ups of background commands, pollers and QA checks, messages, rulings and wake-ups of the epic manager, card briefs, resumes after a restart, and the answers to approval requests. Finalize's fix requests are system messages. In a project with the self-running option only messages marked as a person's count. Elsewhere the Hub's messages are known by their wording, so these count too: a message another agent sent over the API, and one a button wrote for the person who pressed it, such as Continue after a change of model. Pressing Push or Merge is not a touch. A session that worked on several cards counts for each."
+                            escaped_defects:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Defects per merged card. Above 1 when cards have several. Null when `denominator` is below 5; `reason` then says why.
+                                numerator:
+                                  type: integer
+                                  description: Distinct production defects (signal cards, rollbacks, reverts) linked to a card that merged in the window, at high confidence or better, or confirmed by a person.
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged cards."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5. Without that there is no rate.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`. Null when there is a rate."
+                                cards_with_defects:
+                                  type: integer
+                                  description: Merged cards with at least one of those defects.
+                                provisional:
+                                  type: boolean
+                                  description: The window has merges of the last 14 days, or could have. A defect is linked up to 14 days after the merge, so the figure can still rise.
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - cards_with_defects
+                                - provisional
+                              description: By the time the card merged, not by when the defect showed. A defect linked to several cards counts once here, and once for each agent or period that has one of the cards. A link to a card whose merge the Hub did not see is left out.
+                            cost_per_card:
+                              type: object
+                              properties:
+                                rate:
+                                  type: number
+                                  nullable: true
+                                  description: Mean cost of the model runs per merged card, in US dollars. Null when `denominator` is below 5.
+                                numerator:
+                                  type: number
+                                  nullable: true
+                                  description: "US dollars spent in the sessions of those cards: what the engines reported, or else tokens at list price. A session shared by two cards is counted once. Null, not zero, when nothing was recorded."
+                                denominator:
+                                  type: integer
+                                  description: "Sample size: merged cards with a recorded cost."
+                                enough:
+                                  type: boolean
+                                  description: Whether `denominator` is at least 5.
+                                reason:
+                                  type: string
+                                  nullable: true
+                                  description: "Why `rate` is null: `not enough data`, or `no cost data recorded`."
+                                complete:
+                                  type: boolean
+                                  description: False when some model runs have no known cost, so the figure is a lower bound, and when there is no figure.
+                                excluded:
+                                  type: object
+                                  properties:
+                                    no_cost_data:
+                                      type: integer
+                                      description: Merged cards without a recorded cost.
+                                  required:
+                                    - no_cost_data
+                              required:
+                                - rate
+                                - numerator
+                                - denominator
+                                - enough
+                                - reason
+                                - complete
+                                - excluded
+                              description: Model runs in the card's sessions, with review rounds in them. Not the QA agent, which has sessions of its own.
+                          required:
+                            - start
+                            - end
+                            - merged_cards
+                            - merged_changes
+                            - unmerged_runs
+                            - review_first_pass
+                            - ci_first_pass
+                            - qa_first_pass
+                            - human_touches
+                            - escaped_defects
+                            - cost_per_card
+                        description: The same per UTC day, week from Monday, or month, oldest first and without gaps. The window can cut the first and last short. A card that merged in two periods is in both.
+                    required:
+                      - window
+                      - overall
+                      - by_agent
+                      - series
+                    description: How the pipeline does, over merged changes by the time they merged. Computed on read.
                 required:
                   - months
                   - since
@@ -76828,6 +77753,18 @@ paths:
                   - pull_requests
                   - review
                   - finalize
+                  - pipeline
+        "400":
+          description: "`invalid_since`, `invalid_until`, `invalid_bucket`, `empty_window`, `window_too_long` or `too_many_buckets`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
         "404":
           description: Unknown project.
           content:

@@ -6,8 +6,6 @@
  * `github_pr_merges` (GitHub and local merges the Hub saw). A card's column says
  * nothing about a merge, so a card without either is not a suspect.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import {
   findBranchReverts,
   resolveDefaultBranchHistory,
@@ -15,10 +13,10 @@ import {
   type DefaultBranchHistory,
 } from '../agent-quality-stats.js';
 import type { DbHandle } from '../db.js';
+import { execGit } from '../git-exec.js';
 import { parsePrNumberFromSubject } from '../deploy/release-range.js';
 import type { Project } from '../types.js';
 
-const execFileP = promisify(execFile);
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A Finalize run can start this long before its change merges. */
 const LONGEST_RUN_MS = 60 * DAY_MS;
@@ -33,6 +31,8 @@ export interface MergedChange {
   prNumber: number | null;
   mergedSha: string | null;
   mergedAt: number;
+  /** The branch that was merged, when known. */
+  branch: string | null;
   runId: string | null;
   sessionId: string | null;
   agentId: string | null;
@@ -71,12 +71,12 @@ const MERGES_SQL = `
    ORDER BY merged_at DESC`;
 
 /** The agent of a session worktree branch, `agent-hub/<agent>/session-<id>`. */
-const branchAgent = (branch: string | null | undefined): string | null =>
+export const branchAgent = (branch: string | null | undefined): string | null =>
   /^agent-hub\/([^/]+)\/session-/.exec(branch ?? '')?.[1] ?? null;
 
 /** Cards merged in that time, both ends included, newest first. A card can be there twice. */
 export function mergedChanges(
-  { db }: DbHandle,
+  { db }: Pick<DbHandle, 'db'>,
   projectId: string,
   from: number,
   to: number,
@@ -97,13 +97,22 @@ export function mergedChanges(
         WHERE project_id = ? AND started_at >= ? ORDER BY started_at DESC, rowid DESC`,
     )
     .all(projectId, from - LONGEST_RUN_MS) as RunRow[];
+  // Newest first, as read.
+  const runsByUrl = new Map<string, RunRow[]>();
+  const unpushedByBranch = new Map<string, RunRow[]>();
+  for (const run of runs) {
+    const [map, key] = run.pr_url ? [runsByUrl, run.pr_url] : [unpushedByBranch, run.branch];
+    const list = map.get(key);
+    if (list) list.push(run);
+    else map.set(key, [run]);
+  }
   const agentOf = db.prepare('SELECT agent_id FROM sessions WHERE id = ?').pluck();
 
   return merges.flatMap((merge) => {
-    const before = runs.filter((r) => r.started_at <= merge.merged_at);
+    const before = (run: RunRow) => run.started_at <= merge.merged_at;
     const run =
-      before.find((r) => r.pr_url === merge.pr_url) ??
-      before.find((r) => !r.pr_url && merge.branch !== null && r.branch === merge.branch);
+      runsByUrl.get(merge.pr_url)?.find(before) ??
+      (merge.branch === null ? undefined : unpushedByBranch.get(merge.branch)?.find(before));
     const card = cardByUrl.get(merge.pr_url) ?? (run && cardById.get(run.card_id));
     if (!card) return [];
     const sessionId = run?.session_id ?? card.session_id;
@@ -114,6 +123,7 @@ export function mergedChanges(
         prNumber: merge.number,
         mergedSha: merge.merged_sha,
         mergedAt: merge.merged_at,
+        branch: merge.branch,
         runId: run?.id ?? null,
         sessionId,
         agentId:
@@ -125,11 +135,10 @@ export function mergedChanges(
 }
 
 async function git(repoPath: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileP(
-    'git',
-    ['-C', repoPath, '-c', 'core.quotePath=false', ...args],
-    { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
-  );
+  const { stdout } = await execGit(['-C', repoPath, '-c', 'core.quotePath=false', ...args], {
+    timeout: 60_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
   return stdout;
 }
 

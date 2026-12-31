@@ -135,6 +135,7 @@ import { seedFixtureSignals } from './preview-fixture/signals.js';
 import { seedFixtureSignalsOwnerLeft } from './preview-fixture/signals-owner-left.js';
 import { seedFixtureEscapedDefects } from './preview-fixture/escaped-defects.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
+import { seedFixturePipelineMetrics } from './preview-fixture/pipeline-metrics.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
@@ -5032,6 +5033,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureSignals({ request, cwd, deps: routeDeps });
           await seedFixtureSignalsOwnerLeft({ request, cwd, deps: routeDeps });
           await seedFixtureEscapedDefects({ request, dataDir: config.dataDir, deps: routeDeps });
+          await seedFixturePipelineMetrics({ request, dataDir: config.dataDir, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {

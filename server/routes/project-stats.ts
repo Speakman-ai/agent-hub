@@ -30,6 +30,20 @@ import {
   PIPELINE_MONTHS_MAX,
   PIPELINE_TOP_INFRA_REASONS,
 } from '../pipeline-stats.js';
+import {
+  computePipelineMetrics,
+  loadPipelineFacts,
+  parsePipelineWindow,
+} from '../pipeline-metrics.js';
+import { getOrgsDb } from '../orgs.js';
+import { listUsers } from '../users-store.js';
+import {
+  NO_COST_DATA,
+  NOT_ENOUGH_DATA,
+  PIPELINE_BUCKETS,
+  PIPELINE_MIN_SAMPLE,
+  type PipelineStatsWithMetrics,
+} from '../../shared/utils/pipelineMetrics.js';
 import { computeSessionHistory, normalizeSessionHistoryLimit } from '../project-session-history.js';
 import { parseRange } from '../finalize/metrics.js';
 import {
@@ -45,6 +59,7 @@ import {
   OUTCOME_TOP_N,
 } from '../finalize/outcomes-report.js';
 import type { AuthenticatedRequest } from '../auth.js';
+import { getAuthRecord } from '../auth-store.js';
 import {
   callerCanReadAllSessions,
   createOwnerNameResolver,
@@ -226,6 +241,210 @@ registerPath({
   },
 });
 
+const count = (description: string) => z.number().int().openapi({ description });
+
+/** The fields every figure has, with what its rate, numerator and denominator are. */
+const figureShape = (rate: string, numerator: string, denominator: string) => ({
+  rate: z
+    .number()
+    .nullable()
+    .openapi({
+      description: `${rate} Null when \`denominator\` is below ${PIPELINE_MIN_SAMPLE}; \`reason\` then says why.`,
+    }),
+  numerator: count(numerator),
+  denominator: count(`Sample size: ${denominator}`),
+  enough: z.boolean().openapi({
+    description: `Whether \`denominator\` is at least ${PIPELINE_MIN_SAMPLE}. Without that there is no rate.`,
+  }),
+  reason: z
+    .string()
+    .nullable()
+    .openapi({
+      description: `Why \`rate\` is null: \`${NOT_ENOUGH_DATA}\`. Null when there is a rate.`,
+    }),
+});
+
+const pipelineGroupShape = {
+  merged_cards: count(
+    'Cards with a change that merged in the window. Merges come from pull requests on this Hub and from GitHub and local merges the Hub saw; one without a card is not counted.',
+  ),
+  merged_changes: count(
+    'Merges of those cards. More than `merged_cards` when a card merged twice. The first-pass rates count these.',
+  ),
+  unmerged_runs: count(
+    'Finalize runs that ended in the window and led to no merge so far, with a run and its automatic infrastructure retries as one. They are in none of the figures.',
+  ),
+  review_first_pass: z
+    .object({
+      ...figureShape(
+        'Share of merged changes that Finalize review approved in the first round.',
+        'Merged changes whose first review round approved.',
+        'merged changes with a review round.',
+      ),
+      excluded: z.object({
+        not_reviewed: count('Merged changes without a recorded review round.'),
+      }),
+    })
+    .openapi({
+      description:
+        'The first round over every Finalize run of the change, so a change that was rejected, fixed and finalized again is not a first pass. Differs from `review.first_round_approved`, which counts every session by the time of its first round, merged or not, and once for all of its merges.',
+    }),
+  ci_first_pass: z
+    .object({
+      ...figureShape(
+        'Share of merged changes whose checks never failed because of the change.',
+        'Merged changes without such a failure.',
+        'merged changes with a check that ran, without those in `excluded`.',
+      ),
+      excluded: z.object({
+        infra_error: count(
+          'Merged changes with a run that got to the checks and ended with an infrastructure error, such as a lost runner, a full disk or a Hub restart.',
+        ),
+        no_checks: count('Merged changes for which no check ran.'),
+      }),
+    })
+    .openapi({
+      description:
+        'A failure is a check job that failed at the end of a round. Not counted as one: a job that passed on the same commit later in the run, the last failure of a job that Finalize recorded as a recovered flake or as failing on the default branch already. Its failures on earlier commits count, since a fix can have come after them. Every other failed job counts, also when it was a flake that Finalize could not tell from a fix because the commit had changed. A job that passed on its own configured retry within a round leaves no trace and counts as passed. Runs without a history per round are judged by the last state of their steps.',
+    }),
+  qa_first_pass: z
+    .object({
+      ...figureShape(
+        'Share of merged changes whose first QA round passed.',
+        'Merged changes whose first QA round with a result passed, without a fix round before it.',
+        'merged changes for which QA came to pass or fail.',
+      ),
+      excluded: z.object({
+        qa_off: count(
+          'Merged changes QA did not test: it was off, could not run for the project, or was stopped before a result.',
+        ),
+        nothing_to_test: count('Merged changes in which QA found nothing to test.'),
+        not_verified: count('Merged changes QA tested without coming to pass or fail.'),
+      }),
+    })
+    .openapi({ description: 'From the first QA round over every Finalize run of the change.' }),
+  human_touches: z
+    .object({
+      ...figureShape(
+        'Mean number of touches per merged card.',
+        'Touches: `messages` plus `approvals`.',
+        'merged cards whose sessions still exist.',
+      ),
+      messages: count(
+        "User messages after the first in each of the card's sessions, before and after the merge.",
+      ),
+      approvals: count(
+        "Approvals by a person: acceptance cases approved or marked as not needed (one per list), an agent's requests for approval that a person answered, and approving reviews on the pull request. Without accounts a review counts unless an agent signed it with its name.",
+      ),
+      median: z.number().nullable().openapi({
+        description: 'Median number of touches per card. Null when `rate` is.',
+      }),
+      zero_touch_cards: count('Cards nobody touched.'),
+      zero_touch_share: z.number().nullable().openapi({
+        description: '`zero_touch_cards / denominator`. Null when `rate` is.',
+      }),
+      excluded: z.object({
+        no_session: count('Merged cards without a session.'),
+        session_deleted: count('Merged cards with a deleted session, whose messages are gone.'),
+      }),
+    })
+    .openapi({
+      description:
+        "Messages the Hub wrote are left out: wake-ups of background commands, pollers and QA checks, messages, rulings and wake-ups of the epic manager, card briefs, resumes after a restart, and the answers to approval requests. Finalize's fix requests are system messages. In a project with the self-running option only messages marked as a person's count. Elsewhere the Hub's messages are known by their wording, so these count too: a message another agent sent over the API, and one a button wrote for the person who pressed it, such as Continue after a change of model. Pressing Push or Merge is not a touch. A session that worked on several cards counts for each.",
+    }),
+  escaped_defects: z
+    .object({
+      ...figureShape(
+        'Defects per merged card. Above 1 when cards have several.',
+        'Distinct production defects (signal cards, rollbacks, reverts) linked to a card that merged in the window, at high confidence or better, or confirmed by a person.',
+        'merged cards.',
+      ),
+      cards_with_defects: count('Merged cards with at least one of those defects.'),
+      provisional: z.boolean().openapi({
+        description:
+          'The window has merges of the last 14 days, or could have. A defect is linked up to 14 days after the merge, so the figure can still rise.',
+      }),
+    })
+    .openapi({
+      description:
+        'By the time the card merged, not by when the defect showed. A defect linked to several cards counts once here, and once for each agent or period that has one of the cards. A link to a card whose merge the Hub did not see is left out.',
+    }),
+  cost_per_card: z
+    .object({
+      rate: z
+        .number()
+        .nullable()
+        .openapi({
+          description: `Mean cost of the model runs per merged card, in US dollars. Null when \`denominator\` is below ${PIPELINE_MIN_SAMPLE}.`,
+        }),
+      numerator: z.number().nullable().openapi({
+        description:
+          'US dollars spent in the sessions of those cards: what the engines reported, or else tokens at list price. A session shared by two cards is counted once. Null, not zero, when nothing was recorded.',
+      }),
+      denominator: count('Sample size: merged cards with a recorded cost.'),
+      enough: z
+        .boolean()
+        .openapi({ description: `Whether \`denominator\` is at least ${PIPELINE_MIN_SAMPLE}.` }),
+      reason: z
+        .string()
+        .nullable()
+        .openapi({
+          description: `Why \`rate\` is null: \`${NOT_ENOUGH_DATA}\`, or \`${NO_COST_DATA}\`.`,
+        }),
+      complete: z.boolean().openapi({
+        description:
+          'False when some model runs have no known cost, so the figure is a lower bound, and when there is no figure.',
+      }),
+      excluded: z.object({ no_cost_data: count('Merged cards without a recorded cost.') }),
+    })
+    .openapi({
+      description:
+        "Model runs in the card's sessions, with review rounds in them. Not the QA agent, which has sessions of its own.",
+    }),
+};
+
+const PipelineMetricsSchema = z
+  .object({
+    window: z.object({
+      since: z.string().openapi({ description: 'Start of the window (ISO), included.' }),
+      until: z.string().openapi({ description: 'End of the window (ISO), excluded.' }),
+      bucket: z.enum(PIPELINE_BUCKETS).openapi({ description: 'Period of one `series` entry.' }),
+      min_sample: count('The denominator a figure needs for a rate.'),
+      maturing_since: z.string().openapi({
+        description: 'Merges from here on are younger than 14 days (ISO).',
+      }),
+    }),
+    overall: z
+      .object(pipelineGroupShape)
+      .openapi({ description: 'The figures of the whole window.' }),
+    by_agent: z
+      .array(
+        z.object({
+          agent_id: z.string().nullable().openapi({
+            description: 'The agent that built the change. Null when it is not known.',
+          }),
+          ...pipelineGroupShape,
+        }),
+      )
+      .openapi({ description: 'The same per agent, most merged cards first.' }),
+    series: z
+      .array(
+        z.object({
+          start: z.string().openapi({ description: 'Start of the period (ISO), included.' }),
+          end: z.string().openapi({ description: 'End of the period (ISO), excluded.' }),
+          ...pipelineGroupShape,
+        }),
+      )
+      .openapi({
+        description:
+          'The same per UTC day, week from Monday, or month, oldest first and without gaps. The window can cut the first and last short. A card that merged in two periods is in both.',
+      }),
+  })
+  .openapi({
+    description:
+      'How the pipeline does, over merged changes by the time they merged. Computed on read.',
+  });
+
 const PipelineStatsResponseSchema = z.object({
   months: z.number().int(),
   since: z
@@ -283,15 +502,19 @@ const PipelineStatsResponseSchema = z.object({
       description: `Most common \`infra_error\` failure reasons, at most ${PIPELINE_TOP_INFRA_REASONS}. An interruption superseded by an automatic re-run is grouped with the plain interruption.`,
     }),
   }),
+  pipeline: PipelineMetricsSchema,
 });
 
 registerPath({
   method: 'get',
   path: '/api/projects/{projectId}/stats/pipeline',
   tags: ['Projects'],
-  summary: 'Agent authorship, PR merge, review and Finalize infra numbers',
-  description:
+  summary: 'Agent authorship, PR merge, review and Finalize infra numbers, and pipeline metrics',
+  description: [
     'Window totals for the pipeline panel: authorship of first-parent default-branch commits (agent, no agent marker, automation), PRs merged vs closed unmerged, Finalize review first-round approval, and Finalize infra errors and timeouts with the top failure reasons.',
+    '',
+    '`pipeline` says how often review, checks and QA pass the first time, how often a person steps in, how many defects escape to production, and what a merged card costs, in total, per agent and per period. `since`, `until` and `bucket` only change `pipeline`; without them it covers the same `months` as the rest.',
+  ].join('\n'),
   request: {
     params: z.object({ projectId: z.string() }),
     query: z.object({
@@ -300,10 +523,26 @@ registerPath({
         .int()
         .optional()
         .openapi({ description: `Defaults to 12, at most ${PIPELINE_MONTHS_MAX}.` }),
+      since: z.string().optional().openapi({
+        description:
+          'Start of the `pipeline` window, included: a UTC day (`YYYY-MM-DD`) or an ISO time with its zone. Defaults to the start of `months`.',
+      }),
+      until: z.string().optional().openapi({
+        description:
+          'End of the `pipeline` window, excluded, in the same form. Defaults to now, and is never later. The window can be 750 days long.',
+      }),
+      bucket: z.enum(PIPELINE_BUCKETS).optional().openapi({
+        description: 'Period of one entry of `pipeline.series`. Defaults to `month`; at most 370.',
+      }),
     }),
   },
   responses: {
     200: { description: 'Pipeline totals.', content: jsonContent(PipelineStatsResponseSchema) },
+    400: {
+      description:
+        '`invalid_since`, `invalid_until`, `invalid_bucket`, `empty_window`, `window_too_long` or `too_many_buckets`.',
+      content: jsonContent(ErrorResponse),
+    },
     404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
     500: { description: 'Stats could not be read.', content: jsonContent(ErrorResponse) },
   },
@@ -502,6 +741,16 @@ registerPath({
   },
 });
 
+/**
+ * The names under which a pull request review of a person can be stored. Without
+ * accounts everybody is `user`, or `local` in the desktop app. Once there are
+ * accounts, `user` is the global API key, which only agents and scripts use.
+ */
+function personReviewerNames(): string[] {
+  const names = listUsers().flatMap((user) => [user.username, user.id]);
+  return getAuthRecord() ? [...names, 'local'] : [...names, 'local', 'user'];
+}
+
 export default function createProjectStatsRoutes(deps: RouteDeps): Router {
   const router = Router();
 
@@ -596,14 +845,26 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     const project = findProjectOr404(req, res);
     if (!project) return;
     const monthsRaw = Number.parseInt((req.query.months as string) || '', 10);
+    const months = normalizePipelineMonths(Number.isFinite(monthsRaw) ? monthsRaw : undefined);
+    const now = new Date();
+    const window = parsePipelineWindow(req.query, { months, now });
+    if ('error' in window) return res.status(400).json({ error: window.error });
     try {
-      res.json(
-        await computePipelineStats(getDb(), {
-          project,
-          months: normalizePipelineMonths(Number.isFinite(monthsRaw) ? monthsRaw : undefined),
-          now: new Date(),
-        }),
-      );
+      // The active organization can change during a wait.
+      const db = getDb();
+      const facts = await loadPipelineFacts(db, {
+        projectId: project.id,
+        window,
+        now,
+        marksPersonMessages: Boolean(project.autonomy),
+        orgsDb: getOrgsDb(),
+        personNames: personReviewerNames(),
+      });
+      const stats: PipelineStatsWithMetrics = {
+        ...(await computePipelineStats(db, { project, months, now })),
+        pipeline: computePipelineMetrics(facts, window, now),
+      };
+      res.json(stats);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to read pipeline stats',

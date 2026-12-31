@@ -1381,6 +1381,8 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     );
     CREATE INDEX IF NOT EXISTS finalize_runs_card ON finalize_runs(card_id, started_at DESC);
     CREATE INDEX IF NOT EXISTS finalize_runs_session ON finalize_runs(session_id);
+    CREATE INDEX IF NOT EXISTS idx_finalize_runs_project_started
+      ON finalize_runs(project_id, started_at);
     -- getActiveFinalizeRuns runs on every WS-connect handshake (finalize
     -- snapshot): active (non-terminal) runs ORDER BY started_at DESC, id DESC.
     -- Nearly all rows are terminal, so a partial index over just the active

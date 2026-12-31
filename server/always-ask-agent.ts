@@ -106,7 +106,7 @@ export interface AlwaysAskAgentDeps {
   postNote: (sessionId: string, text: string) => void;
 }
 
-function answerMessage(approval: ApprovalRequest): string {
+export function answerMessage(approval: ApprovalRequest): string {
   const what = `\`${approval.action}\` on ${approval.target}`;
   if (approval.status === 'allowed') {
     return `A person allowed ${what}, which you asked for earlier. Agent Hub started this turn to tell you. Do exactly that, once, without requesting approval for it again. Anything else that needs approval needs its own request.`;

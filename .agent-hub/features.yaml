@@ -1473,6 +1473,47 @@ features:
       - server/preview-fixture/project-costs.ts
       - docs/deployment/production-costs.md
 
+  - id: project-stats
+    name: Project stats and pipeline metrics
+    aliases:
+      [
+        stats page,
+        pipeline metrics,
+        first-pass rate,
+        human touches,
+        escaped defect rate,
+        cost per card,
+        stats/pipeline,
+      ]
+    description: >-
+      The Stats page (sidebar, under the project; mobile, the project's pages) shows what a project got done, commit authorship, merges, review and Finalize
+      infrastructure errors. The API adds how well the pipeline works, over merged changes by the time of their merge: how often review, checks and QA pass the first time, human touches
+      per merged card, escaped defects and cost per merged card, in total, per agent and per day, week or month. A figure with a sample below 5 has counts and "not enough data" in place of a rate.
+      The page does not show those figures yet.
+    route: /#/stats%3Alantern-books
+    steps:
+      - Select project Lantern Books and click Stats in the sidebar
+      - 'API: GET /api/projects/lantern-books/stats/pipeline?months=6 and read `pipeline` (`overall`, `by_agent`, `series`)'
+      - 'Add `since`, `until` (a UTC day or an ISO time with its zone) and `bucket` (`day`, `week`, `month`) for another window; they only change `pipeline`'
+      - 'API: the same for quiet-corner, which has two merged cards'
+    proof:
+      - 'lantern-books: 24 merged cards, 3 unmerged runs, review first pass 18 of 24 (rate 0.75), checks 20 of 24, QA 18 of 20 with 4 excluded as nothing to test, 10 human touches with 16 cards untouched, 1 escaped defect marked provisional, and a cost per card'
+      - 'Its `by_agent` has lantern-books-dev with 16 merged cards and lantern-books-web with 8'
+      - 'quiet-corner: every rate is null with `reason` "not enough data" and its counts, and cost per card is null with "no cost data recorded"'
+      - '`since=soon` answers 400 `invalid_since`'
+      - '`commits`, `pull_requests`, `review` and `finalize` are the same with and without `since`, `until` and `bucket`'
+    paths:
+      - server/pipeline-metrics*.ts
+      - server/pipeline-stats*.ts
+      - server/hub-written-messages*.ts
+      - server/routes/project-stats*.ts
+      - server/preview-fixture/pipeline-metrics*.ts
+      - shared/utils/pipelineMetrics.ts
+      - shared/utils/pipelineStats.ts
+      - client/src/components/ProjectStatsView*.tsx
+      - client/src/components/PipelinePanel*.tsx
+      - mobile/src/screens/StatsScreen*.tsx
+
   - id: project-agents
     name: Project agents
     aliases: [agents, agent config]
