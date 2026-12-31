@@ -294,6 +294,7 @@ jobs:
           feature-map.repo.test.ts
           finalize/repo-ci-yaml.test.ts
           finalize/repo-base-drift.test.ts
+          finalize/repo-test-data.test.ts
           test/released-schema-readers.test.ts
       # Only tests that read source files: the job does not install the packages
       # of the apps.
@@ -329,3 +330,29 @@ jobs:
     steps:
       - name: Check the config with the pinned Terraform
         run: ops/scripts/check-terraform.sh
+
+  # ── Test data of the preview fixture (finalize-only) ────────────────
+  # The tests that read server/preview-fixture. The server shards run them too;
+  # this job exists so that a commit that only adds test data for QA re-runs a
+  # small job instead of the server suite (.agent-hub/test-data.yaml). A test
+  # that reads the fixture has to be listed here
+  # (server/finalize/repo-test-data.test.ts fails otherwise). Mapped
+  # `finalize-only` in .agent-hub/ci-mirror.yaml.
+  test-data:
+    runs-on: ubuntu-24.04
+    paths:
+      - server/preview-fixture/**
+    steps:
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --include=dev
+      - name: Install server dependencies
+        run: npm rebuild better-sqlite3 && cd server && npm ci --include=dev
+      - name: Tests that read the preview fixture
+        run: >-
+          cd server && npx vitest run
+          preview-fixture/
+          deploy/repo-preview-stack.test.ts
+          preview/agent-hub-preview-config.test.ts
+          project-setup-status.test.ts
+          routes/production-database.test.ts
+          routes/project-stats-pipeline.test.ts

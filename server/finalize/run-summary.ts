@@ -15,6 +15,7 @@
 import type { BroadcastFn } from '../react-loop-observability.js';
 import type { MessageRow, Stmts } from '../types.js';
 import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
+import type { KeptFinalizeResult } from '../../shared/utils/finalizeSummaryCopy.js';
 import { collectPrCommits, collectPrDiffStat } from './branch-facts.js';
 import {
   buildFinalizeRunSummaryPayload,
@@ -62,6 +63,8 @@ export interface EmitFinalizeRunSummaryArgs {
   followUpCards?: readonly FinalizeFollowUpCard[];
   /** Work the review left to other cards of the epic. */
   deferredParts?: readonly DeferredPart[];
+  /** Checks whose result comes from an earlier commit. */
+  keptResults?: readonly KeptFinalizeResult[];
   /** The QA result the run ends with; null when it had no QA stage. */
   qaOutcome?: FinalizeQaOutcome | null;
   config?: FinalizeRunSummaryConfig | null;
@@ -134,6 +137,7 @@ export async function emitFinalizeRunSummary(
       narrative,
       followUpCards: args.followUpCards,
       deferredParts: args.deferredParts,
+      keptResults: args.keptResults,
       qaOutcome: args.qaOutcome,
     });
 

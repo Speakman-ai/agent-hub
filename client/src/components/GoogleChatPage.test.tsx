@@ -984,15 +984,15 @@ describe('GoogleChatPage', () => {
     render(<GoogleChatPage />);
 
     await screen.findByText('message 119');
-    while (screen.queryByRole('button', { name: /Load older messages/i })) {
-      fireEvent.click(screen.getByRole('button', { name: /Load older messages/i }));
-      await waitFor(() =>
-        expect(
-          screen
-            .queryByRole('button', { name: /Load older messages/i })
-            ?.hasAttribute('disabled') ?? false,
-        ).toBe(false),
-      );
+    // By text: a role query computes the accessible name of every button on the
+    // page, which over this many messages runs into the test's time limit.
+    const older = () =>
+      screen
+        .queryByText(/Load older messages/i, { selector: 'button, button *' })
+        ?.closest('button');
+    while (older()) {
+      fireEvent.click(older()!);
+      await waitFor(() => expect(older()?.disabled ?? false).toBe(false));
     }
 
     await screen.findByText('Start of conversation');

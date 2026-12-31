@@ -221,6 +221,8 @@ import {
   type JobReuse,
 } from './base-drift-rules.js';
 import { judgeCarryOver, rerunNote, type ValidatedCommit } from './drift-carry-over.js';
+import { judgeTestDataCommit } from './test-data-carry-over.js';
+import { lastRunHeads, listKeptResults } from './kept-results.js';
 import {
   MAX_CLEAN_MERGE_ROUNDS,
   resultsToContinueFrom,
@@ -1391,6 +1393,11 @@ export async function runFinalize(
       /** Set when only these jobs should run, on a base that merges cleanly. */
       cleanMerge?: CleanMergeStart;
     } | null = null;
+    /**
+     * The newest commit that was approved and went through the checks, whatever
+     * they came to. A commit after it that only adds test data keeps what passed.
+     */
+    let lastChecked: { validated: ValidatedCommit; config: CiConfig } | null = null;
     /** The stored flake verdict of a parked run this one goes on from. */
     let inheritedFlakeGate: FlakeGateResult | null = null;
     /** Earlier attempts whose results this one took over. */
@@ -1548,6 +1555,41 @@ export async function runFinalize(
       // The dispatch bills its entry charge and the turn-end hook the turn.
       broadcastActiveSeconds(deps, runId);
       return result;
+    };
+
+    /**
+     * Ask the session for the test data the QA cases lack while the checks of
+     * the same commit run. `settle` stops asking and waits for a turn that is
+     * under way: the round is judged on the HEAD it leaves behind. Resolves to
+     * whether one was sent. Nothing depends on how it ended, since QA finds out
+     * itself which cases it can test.
+     */
+    const askForTestDataDuringChecks = (round: number): { settle: () => Promise<boolean> } => {
+      let turn: Promise<void> | null = null;
+      let checksDone = false;
+      const failed = (err: unknown): void =>
+        log(
+          `[finalize-orchestrator] asking for QA test data failed for run=${runId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      void qa
+        ?.missingData()
+        .then((testData) => {
+          if (!testData || checksDone || opts.signal?.aborted) return;
+          trace('qa_test_data', { round, decision: 'ask', cases: testData.cases.length });
+          turn = sendFixTurn({ trigger: { testData }, parkOnStall: false })
+            .then((fix) => trace('qa_test_data', { round, decision: 'settled', ...fix }))
+            .catch(failed);
+        })
+        .catch(failed);
+      return {
+        settle: async () => {
+          checksDone = true;
+          await turn;
+          return turn !== null;
+        },
+      };
     };
 
     /**
@@ -2015,14 +2057,29 @@ export async function runFinalize(
               onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
             })
           : null;
-      const carryAction = carryOver?.kind === 'judged' ? carryOver.action : null;
+      const checkedBefore = lastChecked as typeof lastChecked;
+      const testDataRound =
+        checkedBefore && baseValidatedAgainst && !cleanMerge && carryOver?.kind !== 'judged'
+          ? await judgeTestDataCommit({
+              worktreePath,
+              env: spawnEnv,
+              policy: baseDriftPolicy,
+              before: checkedBefore.validated,
+              config: checkedBefore.config,
+              now: { baseSha: baseValidatedAgainst, headSha: headValidatedAgainst },
+              onWarn: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
+            })
+          : null;
+      const carryAction =
+        testDataRound?.action ?? (carryOver?.kind === 'judged' ? carryOver.action : null);
       const roundJobReuse =
         carryAction?.kind === 'rerun_fast'
           ? collectJobReuse(
               deps.stmts,
               cleanMerge?.runId ?? runId,
               carryAction.keeps,
-              roundCarryOver?.config ?? null,
+              (testDataRound ? checkedBefore : roundCarryOver)?.config ?? null,
+              testDataRound !== null,
             )
           : null;
       /**
@@ -2036,7 +2093,8 @@ export async function runFinalize(
       // Why the `fast` policy re-runs every job anyway. Without it the timeline
       // reads as if the kept jobs were ignored.
       let fullRerunNote: string | null = null;
-      if (carryOver?.kind === 'nothing') fullRerunNote = carryOver.fastFallbackNote;
+      if (testDataRound) fullRerunNote = null;
+      else if (carryOver?.kind === 'nothing') fullRerunNote = carryOver.fastFallbackNote;
       else if (carryAction?.kind === 'rerun_full') {
         fullRerunNote = carryAction.fastFallbackNote ?? null;
       } else if (carryAction?.kind === 'rerun_fast' && !roundJobReuse && !cleanMerge) {
@@ -2053,6 +2111,7 @@ export async function runFinalize(
         null) as ReviewerDispatchOutcome | null;
       const standingApproval: ReviewerDispatchOutcome | null =
         reviewRequired &&
+        !testDataRound &&
         carryAction?.kind === 'rerun_fast' &&
         previousReview?.kind === 'success' &&
         previousReview.verdict === 'approved' &&
@@ -2060,9 +2119,10 @@ export async function runFinalize(
         !hasFindingFeedback(humanFeedback)
           ? previousReview
           : null;
-      if (carryOver) {
+      if (carryOver || testDataRound) {
         trace('carry_over', {
           round: loopCount,
+          ...(testDataRound ? { testData: testDataRound.review.changedFiles } : {}),
           ...(carryAction ? { action: carryAction.kind } : {}),
           ...(carryAction?.kind === 'rerun_full' ? { rerunReason: carryAction.reason } : {}),
           jobs: roundJobReuse ? describeReusedJobs(roundJobReuse.keys, roundJobReuse.config) : [],
@@ -2077,7 +2137,7 @@ export async function runFinalize(
         ok: true,
         conflict: (rebaseOutcome.conflictsDispatchedCount ?? 0) > 0,
         headSha: headValidatedAgainst,
-        reloopReason: pendingReloopReason,
+        reloopReason: testDataRound ? 'test_data_only' : pendingReloopReason,
         fullRerunNote,
         approvalKept: standingApproval !== null,
       };
@@ -2373,7 +2433,9 @@ export async function runFinalize(
           orgId: activeOrgIdOrUndefined(),
           ...(cleanMergeRound
             ? { skip: splitInstances(parsedCi, cleanMergeRound.runs).others }
-            : {}),
+            : testDataRound && roundJobReuse
+              ? { skip: roundJobReuse.keys }
+              : {}),
         });
         if (reserved > 0) {
           trace('fleet_prewarm', { round: loopCount, shards: reserved });
@@ -2446,6 +2508,13 @@ export async function runFinalize(
                 humanFeedback.comments.length > 0 ? humanFeedback.comments : undefined,
               settledDisputes: readSettledDisputes(deps, sessionId, log),
               ...(sweep.length > 0 ? { sweep } : {}),
+              // What people or the agent said about the approved part needs all of it.
+              ...(testDataRound &&
+              sweep.length === 0 &&
+              passDisputes.length === 0 &&
+              !hasFindingFeedback(humanFeedback)
+                ? { sinceApproval: testDataRound.review }
+                : {}),
               ...(reviewerTestSelection ? { testSelection: reviewerTestSelection } : {}),
               ...(opts.reviewerEngine ? { reviewerEngine: opts.reviewerEngine } : {}),
             },
@@ -2670,6 +2739,10 @@ export async function runFinalize(
         // Selection left every instance out: nothing ran, so no attempt
         // history is expected from this round.
         let roundRanNoInstance = false;
+        const testDataRequest = askForTestDataDuringChecks(loopCount);
+        let askedForTestData = false;
+        /** Commits that results copied from another run passed on. */
+        const copiedFrom = new Map<string, string>();
         try {
           // Tenant identity for the remote runner queue (local backend ignores
           // it). getActiveOrgId throws before an org is selected — default to
@@ -2715,7 +2788,7 @@ export async function runFinalize(
                 messageId: roundRebaseMessage.id,
                 rebase: roundRebaseMessage.args,
                 fullRerunNote: rerunNote(
-                  baseDriftPolicy,
+                  testDataRound ? { ...baseDriftPolicy, mode: 'full' } : baseDriftPolicy,
                   reusable > 0
                     ? 'the checks that run again need every other job'
                     : 'the CI config changed since the previous round',
@@ -2768,10 +2841,14 @@ export async function runFinalize(
             lastTestSelection = selection;
             writeTestSelection(deps, runId, selection, log);
             const skip = notSelectedInstanceKeys(selection);
-            if (roundCarryOver) {
-              // The base moved, which the selection does not look at.
-              const rules = await loadBaseDriftRules(worktreePath);
-              const due = new Set([...(cleanMerge?.jobs ?? []), ...(rules?.cleanMergeJobs ?? [])]);
+            if (roundCarryOver || testDataRound) {
+              // The selection looks at neither a moved base nor the last commit alone.
+              const rules = roundCarryOver ? await loadBaseDriftRules(worktreePath) : null;
+              const due = new Set([
+                ...(cleanMerge?.jobs ?? []),
+                ...(rules?.cleanMergeJobs ?? []),
+                ...(testDataRound?.jobs ?? []),
+              ]);
               for (const key of splitInstances(parsedCi, (id) => due.has(id)).picked)
                 skip.delete(key);
             }
@@ -2837,15 +2914,20 @@ export async function runFinalize(
             notSelectedInstances !== undefined &&
             notSelectedInstances.size === splitInstances(parsedCi, () => true).picked.size;
           const carried = lastStepOutcome.carriedOverInstances ?? [];
-          if (carried.length > 0) {
+          if (carried.length > 0 && carryOver) {
+            const heads = lastRunHeads(deps.stmts, carryOver.fromRunId);
+            for (const key of carried) {
+              const head = heads.get(key) ?? cleanMerge?.validated.headSha;
+              if (head) copiedFrom.set(key, head);
+            }
             const labels = carried.map((k) => k.replace('\u0000', '/').replace(/\/$/, ''));
             log(
               `[finalize-orchestrator] run=${runId} reused ${carried.length} passed job(s) from ` +
-                `run=${carryOver?.fromRunId}: ${labels.join(', ')}`,
+                `run=${carryOver.fromRunId}: ${labels.join(', ')}`,
             );
             trace('retry_carry_over', {
               round: loopCount,
-              from: carryOver?.fromRunId,
+              from: carryOver.fromRunId,
               jobs: labels,
             });
           }
@@ -2863,6 +2945,12 @@ export async function runFinalize(
           // Every shard is enqueued or done now; a fix turn may follow, and
           // the fleet should not idle through it.
           releaseFleetPrewarm(runId);
+          askedForTestData = await testDataRequest.settle();
+        }
+        // Like a QA fix round: the commit gets a budget and a round of its own.
+        if (askedForTestData && (await headMovedFrom(headValidatedAgainst))) {
+          qaFixRounds += 1;
+          budgetSeconds = getRunFamilyActiveSeconds(deps.stmts, runId) + baseBudgetSeconds;
         }
 
         // A Stop pressed during the checks phase now kills the in-flight step
@@ -2873,6 +2961,13 @@ export async function runFinalize(
         // the user's cancel.
         if (opts.signal?.aborted) {
           return cancelTerminal(deps, runId, log);
+        }
+
+        if (baseValidatedAgainst) {
+          lastChecked = {
+            validated: { baseSha: baseValidatedAgainst, headSha: headValidatedAgainst },
+            config: parsedCi,
+          };
         }
 
         // Emit active-seconds tick after the tasks phase (success or fail).
@@ -2926,6 +3021,7 @@ export async function runFinalize(
             round: loopCount,
             headSha: headValidatedAgainst,
             ...(reuseInstances ? { excludeInstances: reuseInstances } : {}),
+            copiedFrom,
           },
         );
         if (!persisted) attemptHistoryPersisted = false;
@@ -3579,6 +3675,7 @@ export async function runFinalize(
                   projectId: opts.project.id,
                 }),
                 qaOutcome: summaryQa,
+                keptResults: listKeptResults(deps.stmts, runId, gateOutcome.validatedHeadSha),
                 config: { openaiApiKey: deps.config.openaiApiKey ?? null },
               },
             );
@@ -5060,7 +5157,7 @@ function buildFixTrigger(
 }
 
 function isTriggerEmpty(trigger: FixDispatchTrigger): boolean {
-  if (trigger.failedStep || trigger.qa) return false;
+  if (trigger.failedStep || trigger.qa || trigger.testData) return false;
   if (trigger.reviewerVerdict === 'changes_requested') return false;
   if (trigger.reviewerThreads && trigger.reviewerThreads.length > 0) return false;
   return true;
@@ -5232,6 +5329,12 @@ function collectJobReuse(
   runId: string,
   keeps: (jobId: string) => boolean,
   parsedCi: CiConfig | null,
+  /**
+   * Keep a job only if none of its instances has to run again. Shards divide the
+   * test files between them, and a commit that adds one can move a failing test
+   * into a shard that passed without it.
+   */
+  wholeJobs = false,
 ): JobReuse | null {
   if (!parsedCi) return null;
   let rows: FinalizeRunJobRow[];
@@ -5240,8 +5343,12 @@ function collectJobReuse(
   } catch {
     return null;
   }
+  const open = new Set(
+    rows.filter((r) => r.state !== 'passed' && r.state !== 'not_selected').map((r) => r.job_id),
+  );
   const keys = new Set<string>();
   for (const row of rows) {
+    if (wholeJobs && open.has(row.job_id)) continue;
     if (row.state === 'passed' && keeps(row.job_id)) {
       keys.add(jobInstanceKey(row.job_id, row.matrix_key));
     }

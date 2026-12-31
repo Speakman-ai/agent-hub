@@ -201,7 +201,8 @@ export function writeFinalizeRunStartedTimeline(
 export type FinalizeRebaseReloopReason =
   | 'base_branch_moved'
   | 'head_sha_moved'
-  | 'clean_merge_check';
+  | 'clean_merge_check'
+  | 'test_data_only';
 
 function reloopReasonText(reason: FinalizeRebaseReloopReason): string {
   switch (reason) {
@@ -209,6 +210,8 @@ function reloopReasonText(reason: FinalizeRebaseReloopReason): string {
       return 're-validating after the base branch advanced';
     case 'clean_merge_check':
       return 'checking this branch together with what landed on the base branch';
+    case 'test_data_only':
+      return 'only test data was added, so only that is reviewed and checked';
     case 'head_sha_moved':
       return 're-validating after a new commit landed';
   }

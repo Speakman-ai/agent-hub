@@ -327,6 +327,11 @@ export interface ReviewerLocalDiffInputs {
    * Absent for `full` projects, whose prompt stays unchanged.
    */
   testSelection?: ReviewerSelectionContext;
+  /**
+   * Set when an earlier pass approved everything up to this commit: the file
+   * list and the diff then hold only what changed since.
+   */
+  approvedSha?: string;
 }
 
 /**
@@ -503,6 +508,8 @@ export interface ReviewerDispatchOptions {
   sweep?: ReviewSweepFile[];
   /** Dynamic-mode selection context; see {@link ReviewerLocalDiffInputs.testSelection}. */
   testSelection?: ReviewerSelectionContext;
+  /** Review only this change on top of an approved commit; see {@link ReviewerLocalDiffInputs.approvedSha}. */
+  sinceApproval?: ReviewerLocalDiffInputs;
 }
 
 /**
@@ -571,8 +578,9 @@ export async function runReviewerDispatch(
   // Resolve local-diff inputs. Tests pass them pre-computed; production
   // collects them from the worktree.
   let inputs: ReviewerLocalDiffInputs;
-  if (opts.inputs) {
-    inputs = opts.inputs;
+  const given = opts.inputs ?? opts.sinceApproval;
+  if (given) {
+    inputs = given;
   } else {
     if (!opts.baseBranch) {
       return terminate(
@@ -623,7 +631,7 @@ export async function runReviewerDispatch(
     inputs = { ...inputs, accepted };
   }
   const epicScope = loadEpicReviewScope(stmts, opts.card.id);
-  if (epicScope) {
+  if (epicScope && !inputs.approvedSha) {
     inputs = { ...inputs, epicScope };
   }
   if (opts.testSelection) {
@@ -2117,6 +2125,9 @@ export function buildLocalDiffReviewerPrompt(args: {
           omittedPatchList
         : '';
 
+  // An approved change already met its ticket, so a later addition to it is
+  // reviewed for defects only: no ticket, no coverage task and no coverage scores.
+  const { approvedSha } = inputs;
   const criteriaExplicit = hasExplicitAcceptanceCriteria(card.description);
   const { block: cardSpec, render: cardSpecRender } = renderCardSpecBlock(card.description, {
     fullTextAttached: args.fullSpecAttached === true,
@@ -2176,54 +2187,30 @@ You are reviewing the **local diff** of a feature branch in the session's
 worktree for project \`${project.id}\` (${projectName}), card
 \`${card.id}\` — "${cardTitle}".
 `;
-  const baseLine = workingTree
-    ? `- **Base SHA**: \`${inputs.baseSha}\` (merge base of the session's changes with the base branch)
+  const baseLine = approvedSha
+    ? `- **Approved commit**: \`${approvedSha}\` (reviewed and approved; the diff holds only what changed since)
+- **Head SHA**: \`${inputs.headSha}\` (worktree HEAD)`
+    : workingTree
+      ? `- **Base SHA**: \`${inputs.baseSha}\` (merge base of the session's changes with the base branch)
 - **Head**: \`${inputs.headSha}\` (snapshot of the working tree, uncommitted changes included)`
-    : `- **Base SHA**: \`${inputs.baseSha}\` (tip of \`origin/<default>\` after rebase)
+      : `- **Base SHA**: \`${inputs.baseSha}\` (tip of \`origin/<default>\` after rebase)
 - **Head SHA**: \`${inputs.headSha}\` (worktree HEAD)`;
 
-  return `${intro}
-**No GitHub PR exists yet.** Do NOT call \`gh\`, the GitHub API, or any
-HTTP endpoint to fetch PR data — there is nothing to fetch. ${
-    anyTruncation
-      ? 'The attached corpus is **partial** (see **Partial input** above). Review what is attached and read the omitted files — your Read/Bash tools work. A read that still fails is an access failure: report it, do not score it as an implementation defect, and still end the turn with a verdict.'
-      : embedDiff
-        ? 'The diff below is the complete input.'
-        : 'The attached review corpus is the complete input.'
-  } Missing PR number / repo / dispatch
-metadata is expected. Do **not** refuse the review or ask for a PR URL.
-
-## The ticket this change must satisfy
+  const ticketSection = approvedSha
+    ? ''
+    : `## The ticket this change must satisfy
 
 ${cardSpec}
 ${specTruncationDirective}
 
-${epicSection}## Diff inputs
-
-${baseLine}
-- **Changed files** (${inputs.changedFiles.length}):
-
-${fileList}
-
-## Unified diff
-
-${
-  embedDiff
-    ? `\`\`\`diff\n${inputs.unifiedDiff}\n\`\`\``
-    : `The unified diff is **not** in this argv prompt. It is in the attached review corpus (Cursor always-apply session rule, Claude \`--system-prompt-file\`, or Gemini/Codex/Grok stdin). Review that corpus. If Partial input is flagged, read the omitted files — your Read/Bash tools work. A read that still fails is an access failure: report it, do not score it as a code defect, and still end the turn with a verdict.`
-}
-
-${disputeSection}${selectionSection}## Your task
-
-1. Read the attached review corpus (or the inline diff) in full.
-2. **Check the diff against the ticket.** ${coverageTask}
-3. For every issue you find, assign a **severity score from 1 to 10**.
-4. Anchor each finding to a specific file + line range in the **head**
-   revision (post-rebase line numbers — the diff shows them on the right
-   side of each hunk). A coverage gap has no line to point at — emit it as
-   a file-level finding with \`line_start\`/\`line_end\` set to \`null\`.
-
-### Scoring an incomplete change
+${epicSection}`;
+  const coverageStep = approvedSha
+    ? ''
+    : `2. **Check the diff against the ticket.** ${coverageTask}
+`;
+  const coverageScoring = approvedSha
+    ? ''
+    : `### Scoring an incomplete change
 
 An unmet acceptance criterion is a defect, not a style note. **If any
 criterion the card states is not fully delivered in this change, score it
@@ -2258,7 +2245,44 @@ omission the author could have finished in this change scores as a normal
 gap — small does not mean optional. Do not soften a gap because the code
 that *is* present looks good.
 
-### Severity rubric (1–10)
+`;
+
+  return `${intro}
+**No GitHub PR exists yet.** Do NOT call \`gh\`, the GitHub API, or any
+HTTP endpoint to fetch PR data — there is nothing to fetch. ${
+    anyTruncation
+      ? 'The attached corpus is **partial** (see **Partial input** above). Review what is attached and read the omitted files — your Read/Bash tools work. A read that still fails is an access failure: report it, do not score it as an implementation defect, and still end the turn with a verdict.'
+      : embedDiff
+        ? 'The diff below is the complete input.'
+        : 'The attached review corpus is the complete input.'
+  } Missing PR number / repo / dispatch
+metadata is expected. Do **not** refuse the review or ask for a PR URL.
+
+${ticketSection}## Diff inputs
+
+${baseLine}
+- **Changed files** (${inputs.changedFiles.length}):
+
+${fileList}
+
+## Unified diff
+
+${
+  embedDiff
+    ? `\`\`\`diff\n${inputs.unifiedDiff}\n\`\`\``
+    : `The unified diff is **not** in this argv prompt. It is in the attached review corpus (Cursor always-apply session rule, Claude \`--system-prompt-file\`, or Gemini/Codex/Grok stdin). Review that corpus. If Partial input is flagged, read the omitted files — your Read/Bash tools work. A read that still fails is an access failure: report it, do not score it as a code defect, and still end the turn with a verdict.`
+}
+
+${disputeSection}${selectionSection}## Your task
+
+1. Read the attached review corpus (or the inline diff) in full.
+${coverageStep}${approvedSha ? 2 : 3}. For every issue you find, assign a **severity score from 1 to 10**.
+${approvedSha ? 3 : 4}. Anchor each finding to a specific file + line range in the **head**
+   revision (post-rebase line numbers — the diff shows them on the right
+   side of each hunk). A coverage gap has no line to point at — emit it as
+   a file-level finding with \`line_start\`/\`line_end\` set to \`null\`.
+
+${coverageScoring}### Severity rubric (1–10)
 
 - **1–2**: pure nit — whitespace, naming preference, wording in a comment.
 - **3**: minor polish — small refactor opportunity, redundant code.

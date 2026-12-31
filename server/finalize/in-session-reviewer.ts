@@ -555,7 +555,13 @@ export async function runReviewerTurn(
         );
       }
       const diff = await collectDesktopReviewDiff(deps.desktop, desktopReview, baseBranch);
-      reviewInputs = { ...inputs, ...diff };
+      // A diff between commits is the same on every computer, so what changed
+      // since an approval holds for the machine if it is on that commit. On any
+      // other commit the machine's diff of the whole branch is reviewed.
+      reviewInputs =
+        inputs.approvedSha && diff.headSha === inputs.headSha
+          ? inputs
+          : { ...inputs, ...diff, approvedSha: undefined };
     }
     const desktopDeps = deps.desktop;
 
@@ -565,7 +571,7 @@ export async function runReviewerTurn(
     // snowball across iterations).
     const { corpus: reviewCorpus, fullSpecAttached } = buildReviewerCorpus({
       unifiedDiff: reviewInputs.unifiedDiff,
-      cardDescription: card.description,
+      cardDescription: reviewInputs.approvedSha ? null : card.description,
     });
     let userPrompt = buildLocalDiffReviewerPrompt({
       inputs: reviewInputs,

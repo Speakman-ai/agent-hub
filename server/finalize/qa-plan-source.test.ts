@@ -211,6 +211,18 @@ describe('drafting', () => {
     expect(seed).toContain('only when the behavior belongs to such a device');
   });
 
+  it('keeps which data a case lacks, for the request to the session', async () => {
+    const lacking = { ...qaCase(2), missingData: ' An order from 2020 ' };
+    agentTurn = (id) => reply(id, answer({ cases: [qaCase(1), lacking] }));
+    const req = request();
+    const out = await prepareFinalizeQaPlan(deps, req);
+    const again = await prepareFinalizeQaPlan(deps, req);
+    for (const plan of [out, again]) {
+      if (plan.kind !== 'plan') throw new Error(JSON.stringify(plan));
+      expect(plan.cases.map((c) => c.missing_data)).toEqual([null, 'An order from 2020']);
+    }
+  });
+
   it('returns an approved finalize plan and archives the hidden session', async () => {
     const req = request();
     const out = await prepareFinalizeQaPlan(deps, req);

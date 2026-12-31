@@ -93,6 +93,11 @@ export function recordJobAttemptsForRound(
      * never happened on it.
      */
     excludeInstances?: ReadonlySet<string>;
+    /**
+     * The commit an instance ran on, by `jobInstanceKey`, when its rows were
+     * copied from another run instead of it running at `headSha`.
+     */
+    copiedFrom?: ReadonlyMap<string, string>;
   },
 ): boolean {
   const now = deps.now ?? Date.now;
@@ -109,7 +114,8 @@ export function recordJobAttemptsForRound(
   }
   let allPersisted = true;
   for (const job of jobs) {
-    if (args.excludeInstances?.has(jobInstanceKey(job.job_id, job.matrix_key))) continue;
+    const key = jobInstanceKey(job.job_id, job.matrix_key);
+    if (args.excludeInstances?.has(key)) continue;
     // Left out by test selection: nothing ran, so there is no attempt to record.
     if (job.state === 'not_selected') continue;
     try {
@@ -120,7 +126,7 @@ export function recordJobAttemptsForRound(
         args.round,
         job.state,
         job.exit_code,
-        args.headSha,
+        args.copiedFrom?.get(key) ?? args.headSha,
         now(),
       );
     } catch (err) {

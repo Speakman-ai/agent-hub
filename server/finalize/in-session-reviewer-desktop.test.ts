@@ -291,6 +291,40 @@ describe('reviewerTransportFor', () => {
 });
 
 describe('runReviewerTurn on a desktop-run session', () => {
+  describe('after a commit on top of an approved one', () => {
+    const ticket = { ...card, description: '- [ ] The archive can be restored' };
+    const review = async (headSha: string) => {
+      const laptop = makeLaptop();
+      laptop.connect();
+      const { deps } = makeDeps(laptop);
+      const inputs = {
+        ...hubInputs,
+        headSha,
+        approvedSha: 'feedc0de',
+        changedFiles: ['seed/new.ts'],
+        unifiedDiff: 'diff --git a/seed/new.ts b/seed/new.ts\n+new\n',
+      };
+      await runReviewerTurn(deps as never, { ...runArgs, card: ticket, inputs });
+      return turnFrames(laptop)[0]!.review!;
+    };
+
+    it('reviews only that commit when the machine is on it', async () => {
+      const { userPrompt, reviewCorpus } = await review(HEAD_SHA);
+      expect(userPrompt).toContain('`feedc0de` (reviewed and approved');
+      expect(userPrompt).not.toContain('The archive can be restored');
+      expect(reviewCorpus).toContain('seed/new.ts');
+      expect(reviewCorpus).not.toContain('server/foo.ts');
+    });
+
+    it('reviews the whole branch when the machine is on another commit', async () => {
+      const { userPrompt, reviewCorpus } = await review('hubhead');
+      expect(userPrompt).not.toContain('feedc0de');
+      expect(userPrompt).toContain('The archive can be restored');
+      expect(reviewCorpus).toContain('server/foo.ts');
+      expect(reviewCorpus).not.toContain('seed/new.ts');
+    });
+  });
+
   it('runs the reviewer on the machine and records the verdict like a Hub review', async () => {
     const laptop = makeLaptop();
     laptop.connect();

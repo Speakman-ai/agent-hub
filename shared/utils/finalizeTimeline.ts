@@ -3,6 +3,8 @@
  * `server/finalize/timeline-message.ts`.
  */
 
+import { parseKeptResults } from './finalizeSummaryCopy.js';
+
 export const FINALIZE_TIMELINE_KINDS = [
   'finalize_run_started',
   'finalize_rebase_result',
@@ -208,7 +210,8 @@ export function parseFinalizeRebaseMetadata(metadataString: any) {
   const reloopReason =
     parsed.reloopReason === 'base_branch_moved' ||
     parsed.reloopReason === 'head_sha_moved' ||
-    parsed.reloopReason === 'clean_merge_check'
+    parsed.reloopReason === 'clean_merge_check' ||
+    parsed.reloopReason === 'test_data_only'
       ? parsed.reloopReason
       : null;
   return {
@@ -244,6 +247,16 @@ export function describeFinalizeRebaseReloop(
       'The base branch gained changes that merge cleanly, so this branch is checked together with them before the push.';
     if (meta.fullRerunNote) return `${why} ${meta.fullRerunNote}`;
     return meta.approvalKept ? `${why} The approval and the other results stand.` : why;
+  }
+  if (meta.reloopReason === 'test_data_only') {
+    const why =
+      'Only test data for QA was added since the last checks, so the review covers just that.';
+    if (meta.reusedJobs.length > 0) {
+      return `${why} ${meta.reusedJobs.join(', ')} ${
+        meta.reusedJobs.length === 1 ? 'keeps its' : 'keep their'
+      } passing result; the other checks run again.`;
+    }
+    return meta.fullRerunNote ? `${why} ${meta.fullRerunNote}` : why;
   }
   if (meta.reloopReason !== 'base_branch_moved') return null;
   if (meta.reusedJobs.length > 0) {
@@ -392,6 +405,7 @@ export function parseFinalizeRunSummaryMetadata(metadataString: any) {
         cardTitle: typeof p.cardTitle === 'string' && p.cardTitle ? p.cardTitle : 'Open card',
         body: typeof p.body === 'string' ? p.body : '',
       })),
+    keptResults: parseKeptResults(parsed.keptResults),
   };
 }
 

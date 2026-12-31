@@ -35,11 +35,29 @@ personal data is up to the project: Agent Hub does not do it.
 
 - **"Missing test data":** the records do not exist. The session that made the change
   is asked to add them to the seed. If the dev server has no seed command, an Admin
-  has to set one first.
+  has to set one first. When the QA agent sees the gap while it writes the cases, it
+  asks right away, while the checks still run.
 - **A login is refused:** the account is often not in the restored copy, or a start
   script resets its password.
 - **The start is slow:** leave logs and old history out of the copy. Every tested
   commit waits for the restore.
+
+## Commits that only add test data
+
+By default every job runs again after such a commit. To run only the jobs it can
+affect, commit `.agent-hub/test-data.yaml`:
+
+```yaml
+version: 1
+paths: [db/seeds/**] # files that only hold test data
+jobs: [seed-tests, typecheck, lint] # ci.yaml jobs that check those files
+```
+
+After a commit that changes nothing outside `paths`, Finalize runs only `jobs`,
+reviews only that commit, and keeps the other jobs' passing results. The run's
+summary lists them. A job that had not passed runs again too, and QA always tests the
+new commit. List every job that tests, type-checks or lints the files: one that is
+missing here does not see the commit. If a listed job does not exist, everything runs.
 
 ## Example scripts
 

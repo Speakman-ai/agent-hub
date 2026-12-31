@@ -1,0 +1,15 @@
+# Files that only hold the test data of preview and QA environments. After a
+# commit that touches nothing else, Finalize runs only the jobs below, reviews
+# only that commit, and keeps every other result. Read by
+# server/finalize/test-data-carry-over.ts, checked by
+# server/finalize/repo-test-data.test.ts.
+version: 1
+
+paths:
+  - server/preview-fixture/**
+  # Says how to reach each feature, and which seed data it needs.
+  - .agent-hub/features.yaml
+
+# Every job that tests, type-checks, lints or scans those files. `consistency`
+# holds the server typecheck; no other package imports the fixture.
+jobs: [test-data, registries, consistency, lint, secret-scan]

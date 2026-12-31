@@ -20,6 +20,7 @@ const MAX_TITLE_CHARS = 200;
 const MAX_TEXT_CHARS = 4_000;
 const MAX_COVERS_CHARS = 500;
 const MAX_FEATURE_ID_CHARS = 100;
+const MAX_MISSING_DATA_CHARS = 1_500;
 
 export interface DraftedQaCase {
   title: string;
@@ -30,6 +31,8 @@ export interface DraftedQaCase {
   screenSize: QaScreenSize;
   /** The feature-map entry the case names. Only acceptance cases are asked for one. */
   featureId?: string;
+  /** Records the case needs that neither the seed nor a user can create. */
+  missingData?: string;
 }
 
 export type QaCasesAnswer =
@@ -52,6 +55,7 @@ function parseCase(raw: unknown): DraftedQaCase | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
   const featureId = text(o.featureId, MAX_FEATURE_ID_CHARS);
+  const missingData = text(o.missingData, MAX_MISSING_DATA_CHARS);
   const c = {
     title: text(o.title, MAX_TITLE_CHARS),
     steps: text(o.steps, MAX_TEXT_CHARS),
@@ -59,6 +63,7 @@ function parseCase(raw: unknown): DraftedQaCase | null {
     covers: text(o.covers, MAX_COVERS_CHARS),
     screenSize: (o.screenSize ?? DEFAULT_QA_SCREEN_SIZE) as QaScreenSize,
     ...(featureId ? { featureId } : {}),
+    ...(missingData ? { missingData } : {}),
   };
   return c.title && c.steps && c.expected && c.covers ? c : null;
 }

@@ -244,7 +244,7 @@ function archiveDraftingSession(
 }
 
 type NewCase = Pick<QaCaseRow, 'title' | 'steps' | 'expected'> &
-  Partial<Pick<QaCaseRow, 'covers' | 'feature_id' | 'screen_size'>>;
+  Partial<Pick<QaCaseRow, 'covers' | 'feature_id' | 'screen_size' | 'missing_data'>>;
 
 /** Put cases at the end of a plan of the active database handle. */
 function appendCases(
@@ -254,13 +254,13 @@ function appendCases(
 ): void {
   const s = getStmts();
   const extras = getDb().prepare(
-    'UPDATE qa_cases SET covers = ?, feature_id = ?, origin = ? WHERE id = ?',
+    'UPDATE qa_cases SET covers = ?, feature_id = ?, origin = ?, missing_data = ? WHERE id = ?',
   );
   let position = s.getNextQaCasePosition.get(planId)!.next;
   for (const c of cases) {
     const caseId = randomUUID();
     s.insertQaCase.run(caseId, planId, position++, c.title, c.steps, c.expected);
-    extras.run(c.covers ?? null, c.feature_id ?? null, origin, caseId);
+    extras.run(c.covers ?? null, c.feature_id ?? null, origin, c.missing_data ?? null, caseId);
     s.setQaCaseScreenSize.run(qaScreenSizeOf(c.screen_size), caseId);
   }
 }
@@ -625,7 +625,11 @@ async function decide(
     title,
     goal: 'Cases drafted for this change before it was merged.',
     cardId,
-    cases: answer.cases.map(({ screenSize, ...c }) => ({ ...c, screen_size: screenSize })),
+    cases: answer.cases.map(({ screenSize, missingData, ...c }) => ({
+      ...c,
+      screen_size: screenSize,
+      missing_data: missingData ?? null,
+    })),
     draftingSessionId: draftingId,
   });
 }
@@ -692,8 +696,9 @@ async function addToApprovedCases(
     const answer = await draft.askAgent(change, room, existing);
     const cases = answer.kind === 'cases' ? answer.cases : [];
     return finish({
-      added: cases.slice(0, room).map(({ screenSize, featureId, ...c }) => ({
+      added: cases.slice(0, room).map(({ screenSize, featureId, missingData, ...c }) => ({
         ...c,
+        missing_data: missingData ?? null,
         screen_size: screenSize,
         feature_id: featureId ?? null,
       })),

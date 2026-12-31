@@ -85,6 +85,21 @@ describe('finalizeTimeline utils', () => {
     expect(garbage?.reloopReason).toBeNull();
   });
 
+  it('says what a round after a commit of test data kept', () => {
+    const meta = parseFinalizeRebaseMetadata(
+      JSON.stringify({
+        kind: 'finalize_rebase_result',
+        round: 2,
+        ok: true,
+        reloopReason: 'test_data_only',
+        reusedJobs: ['build', 'test'],
+      }),
+    );
+    expect(describeFinalizeRebaseReloop(meta)).toBe(
+      'Only test data for QA was added since the last checks, so the review covers just that. build, test keep their passing result; the other checks run again.',
+    );
+  });
+
   it('tells the user why a fast base-drift round re-ran the kept jobs', () => {
     const note = 'Fast mode re-ran every job: the base branch and this branch both changed a.py.';
     const fallback = parseFinalizeRebaseMetadata(

@@ -26,6 +26,14 @@ export interface QaFixFindings {
   testData: { source: QaTestDataSource; projectId: string } | null;
 }
 
+/** Data the drafted cases lack, asked for before QA has tested anything. */
+export interface QaTestDataRequest {
+  headSha: string;
+  cases: ReadonlyArray<{ number: number; title: string; steps: string; missingData: string }>;
+  source: QaTestDataSource;
+  projectId: string;
+}
+
 const FIELD_CHARS = 1500;
 const TITLE_CHARS = 200;
 const LOG_LINE_CHARS = 400;
@@ -149,6 +157,31 @@ function bootFailureBody(f: QaFixFindings, header: (what: string) => string): st
     `Find out why the app or its migrations and seed do not come up from an empty checkout, and fix that. ${RERUN}`,
     '',
     'If nothing in this branch can fix it (a project setting, for example), say what is wrong and end your turn without a commit. `finalize.sh qa` prints this again.',
+  ].join('\n');
+}
+
+/** Sent while the checks of the same commit still run. */
+export function composeQaTestDataBody(request: QaTestDataRequest): string {
+  const { cases } = request;
+  return [
+    `Finalize Code Changes: phase=qa, test data is missing for ${count(cases.length, 'planned QA case')} at commit ${request.headSha.slice(0, 12)}.`,
+    '',
+    'Review passed and CI is still running. The QA agent has already written its cases, and these need records that the seed does not create. Nothing has failed.',
+    QUOTED_NOTE,
+    '',
+    ...cases.flatMap((c) => [
+      `Case ${c.number}: ${title(c)}`,
+      'Missing data:',
+      ...quoteText(c.missingData),
+      'Steps:',
+      ...quoteText(c.steps),
+      '',
+    ]),
+    'Extend the test data so these records exist when the app starts. Change only what loads test data, not product code, tests or the QA cases. Keep the records that are there, since other cases use them.',
+    '',
+    ...describeTestDataSource(request.source, request.projectId),
+    '',
+    'Commit on this branch and end your turn. If the records exist already or cannot be added, say so and end your turn without a commit: QA tests the cases either way.',
   ].join('\n');
 }
 

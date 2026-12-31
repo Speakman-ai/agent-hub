@@ -16,8 +16,11 @@ import { boardCardPath } from '../../shared/utils/testSelectionDisplay.js';
 import {
   DEFERRED_PARTS_MESSAGE,
   FOLLOW_UP_CARDS_MESSAGE,
+  KEPT_RESULTS_MESSAGE,
+  describeKeptResult,
   followUpsEmptyStateMessage,
   NO_COMMITS_MESSAGE,
+  type KeptFinalizeResult,
 } from '../../shared/utils/finalizeSummaryCopy.js';
 import type { FinalizeQaOutcome } from '../../shared/utils/finalizeQa.js';
 import {
@@ -214,6 +217,8 @@ export interface FinalizeRunSummaryPayload {
   followUpCards: FinalizeFollowUpCard[];
   /** Work the review left to other cards of the epic. */
   deferredParts: DeferredPart[];
+  /** Checks that passed on an earlier commit and were not run on the final one. */
+  keptResults: KeptFinalizeResult[];
 }
 
 export interface BuildRunSummaryPayloadArgs {
@@ -231,6 +236,7 @@ export interface BuildRunSummaryPayloadArgs {
   } | null;
   followUpCards?: readonly FinalizeFollowUpCard[];
   deferredParts?: readonly DeferredPart[];
+  keptResults?: readonly KeptFinalizeResult[];
   qaOutcome?: FinalizeQaOutcome | null;
 }
 
@@ -270,6 +276,7 @@ export function buildFinalizeRunSummaryPayload(
       ...p,
       body: clip(p.body.replace(/\s+/g, ' '), MAX_DEFERRED_BODY_LEN),
     })),
+    keptResults: [...(args.keptResults ?? [])],
   };
 }
 
@@ -360,6 +367,12 @@ export function renderFinalizeRunSummaryMarkdown(payload: FinalizeRunSummaryPayl
       }
     }
     out.push(roundLines.join('\n'));
+  }
+
+  if (payload.keptResults.length) {
+    out.push('### Checks kept from an earlier commit');
+    out.push(KEPT_RESULTS_MESSAGE);
+    out.push(payload.keptResults.map((k) => `- ${describeKeptResult(k)}`).join('\n'));
   }
 
   if (payload.qa) {

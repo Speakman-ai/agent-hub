@@ -10,6 +10,10 @@ import { getDb, getStmts } from '../db.js';
 import { disputedRunHoldingAutomation } from '../finalize/dispute-hold.js';
 import { readDisputedFindings } from '../finalize/dispute-ruling.js';
 import { computeSessionNeedsInput } from '../session-needs-input.js';
+import {
+  describeFinalizeRebaseReloop,
+  parseFinalizeRebaseMetadata,
+} from '../../shared/utils/finalizeTimeline.js';
 import { seedFixtureDisputedReview } from './disputed-review.js';
 import { DISPUTED_REVIEW_SESSION_NAME } from './fixture.js';
 import { seedFixtureLandingRuns } from './landing-runs.js';
@@ -63,6 +67,42 @@ describe('the sample disputed review', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }, 60_000);
+});
+
+describe('the samples of test data for QA', () => {
+  it('has a round that kept results, and a request while the checks still run', async () => {
+    const projectId = `preview-test-data-${Date.now()}`;
+    await seedPreviewFixture({ request, cwd: '/tmp', projectId });
+    // A second boot starts the run over and repeats no message.
+    await seedFixtureLandingRuns({ request, projectId });
+    await seedFixtureLandingRuns({ request, projectId });
+    const messages = (name: string) =>
+      getDb()
+        .prepare(
+          `SELECT m.content, m.metadata FROM messages m JOIN sessions s ON s.id = m.session_id
+            WHERE s.agent_id = ? AND s.name = ? AND m.role = 'system'`,
+        )
+        .all(fixtureAgentId(projectId, 'dev'), name) as Array<{
+        content: string;
+        metadata: string;
+      }>;
+
+    const notes = messages('Group reminders by day').map((m) =>
+      describeFinalizeRebaseReloop(parseFinalizeRebaseMetadata(m.metadata)),
+    );
+    expect(notes.filter(Boolean)).toEqual([
+      expect.stringContaining('build, test keep their passing result'),
+    ]);
+
+    const requests = messages('Show who archived a card');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.content).toContain('CI is still running');
+    const { id } = getDb()
+      .prepare('SELECT id FROM sessions WHERE agent_id = ? AND name = ?')
+      .get(fixtureAgentId(projectId, 'dev'), 'Show who archived a card') as { id: string };
+    const session = await api.get(`/api/sessions/${id}`).expect(200);
+    expect(session.body).toMatchObject({ finalize_status: 'running', finalize_phase: 'tasks' });
   }, 60_000);
 });
 

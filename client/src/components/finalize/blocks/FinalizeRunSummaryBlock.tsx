@@ -15,8 +15,10 @@ import {
 } from 'lucide-react';
 import {
   DEFERRED_PARTS_MESSAGE,
+  describeKeptResult,
   FOLLOW_UP_CARDS_MESSAGE,
   followUpsEmptyStateMessage,
+  KEPT_RESULTS_MESSAGE,
   NO_COMMITS_MESSAGE,
 } from '@shared/utils/finalizeSummaryCopy';
 import {
@@ -361,6 +363,22 @@ export default function FinalizeRunSummaryBlock({
               </div>
             )}
           </Section>
+
+          {meta.keptResults.length ? (
+            <Section
+              testId="finalize-summary-kept-results"
+              icon={ListChecks}
+              title="Checks kept from an earlier commit"
+              count={meta.keptResults.length}
+            >
+              <p>{KEPT_RESULTS_MESSAGE}</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                {meta.keptResults.map((kept) => (
+                  <li key={`${kept.job}-${kept.headSha}`}>{describeKeptResult(kept)}</li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
 
           {qa ? (
             <Section

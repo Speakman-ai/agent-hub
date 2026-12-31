@@ -112,6 +112,8 @@ export const QA_CASE_ADDED_COLUMNS = [
   `origin TEXT CHECK (origin IS NULL OR origin IN (${inList(FINALIZE_QA_CASE_ORIGINS)}))`,
   // The `escaped_defects` link the Hub proposed the case for.
   'escaped_defect_id TEXT',
+  // Records the drafting agent found the seed to lack, asked for before QA runs.
+  'missing_data TEXT',
 ];
 
 /**

@@ -587,6 +587,27 @@ describe('dispatchFixMessage — bodyOverride', () => {
   });
 });
 
+describe('dispatchFixMessage: test data asked for while the checks run', () => {
+  it('leaves the run in its checks phase', async () => {
+    const { deps, stmts, turnEnd } = makeDeps();
+    const testData = {
+      headSha: 'c'.repeat(40),
+      cases: [
+        { number: 3, title: 'Old orders', steps: '1. Open /orders', missingData: 'An old order' },
+      ],
+      source: { kind: 'no_seed_command' as const, agentMaySet: true },
+      projectId: 'p',
+    };
+    const promise = dispatchFixMessage(deps, baseOpts({ trigger: { testData } }));
+    expect(stmts.updateFinalizeRunPhase.run).not.toHaveBeenCalled();
+    const body = String(stmts.addMessage.run.mock.calls[0][3]);
+    expect(body).toContain('Case 3: "Old orders"');
+    expect(body).toContain('> An old order');
+    turnEnd.fireFor('sess-1');
+    await promise;
+  });
+});
+
 describe('dispatchFixMessage — turn-end resolves the dispatch', () => {
   it('inserts the §7 message, billing the entry charge, and resolves with turn_ended', async () => {
     const { deps, stmts, broadcast, turnEnd } = makeDeps();

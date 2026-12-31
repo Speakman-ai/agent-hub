@@ -61,3 +61,37 @@ export const DEFERRED_PARTS_MESSAGE =
 export const FOLLOW_UP_CARDS_MESSAGE =
   'The reviewer raised these too late to block this run, and they are still open. ' +
   'They are tracked on the board:';
+
+/** A job whose passing result a run took over from an earlier commit. */
+export interface KeptFinalizeResult {
+  job: string;
+  /** The commit it passed on. */
+  headSha: string;
+  /** How many of the job's matrix instances were kept. */
+  instances: number;
+}
+
+/** Intro above the check results a run kept instead of running the job again. */
+export const KEPT_RESULTS_MESSAGE =
+  'These checks passed on an earlier commit, and what changed since cannot affect ' +
+  'them. Every other check ran on the final commit:';
+
+export function describeKeptResult(kept: KeptFinalizeResult): string {
+  const count = kept.instances > 1 ? ` (${kept.instances} parts)` : '';
+  return `${kept.job}${count}: passed on ${kept.headSha.slice(0, 9)}`;
+}
+
+/** The kept results in a summary payload; anything malformed is dropped. */
+export function parseKeptResults(raw: unknown): KeptFinalizeResult[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((r) =>
+    r && typeof r.job === 'string' && typeof r.headSha === 'string'
+      ? [
+          {
+            job: r.job,
+            headSha: r.headSha,
+            instances: typeof r.instances === 'number' ? r.instances : 1,
+          },
+        ]
+      : [],
+  );
+}

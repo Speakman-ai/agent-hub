@@ -1428,6 +1428,76 @@ describe('missing test data', () => {
     },
   );
 
+  describe('that the draft already found missing', () => {
+    /** The second case was drafted knowing that the seed lacks its data. */
+    const drafted = () =>
+      getDb()
+        .prepare('UPDATE qa_cases SET missing_data = ? WHERE plan_id = ? AND position = 1')
+        .run(NEEDS, planId);
+    /** Checks that end once the session had its turn. */
+    const checksUntilAsked = async () => {
+      await vi.waitFor(() => expect(dispatchFix).toHaveBeenCalled());
+      return STEPS_OK;
+    };
+    const askedEarly = () =>
+      dispatchFix.mock.calls.map(([, o]) => (o.trigger.testData ? 'early' : 'after QA'));
+
+    it('is asked for while the checks run, and only the commit that adds it is tested', async () => {
+      drafted();
+      second('pass');
+      turns(() => {
+        events.push('data added');
+        commit();
+      });
+      await finalize({ checks: checksUntilAsked });
+
+      expect(askedEarly()).toEqual(['early']);
+      expect(bodies()[0]).toContain('CI is still running');
+      expect(bodies()[0]).toContain(`> ${NEEDS}`);
+      expect(events.indexOf('data added')).toBeLessThan(events.indexOf('checks_done'));
+      expect(qaTests().map((r) => r.head_sha)).toEqual([head]);
+      // Counts as no QA fix round: QA has not found anything yet.
+      expect(outcome()).toMatchObject({ status: 'passed', headSha: head, fixRounds: 0 });
+      await expectNothingLeft();
+    });
+
+    it('is still not verified when nobody added it, and is asked for early only once', async () => {
+      drafted();
+      second('missing');
+      turns(() => 'I cannot add that.');
+      await finalize({ checks: checksUntilAsked });
+
+      expect(askedEarly()).toEqual(['early', 'after QA']);
+      expect(outcome()).toMatchObject({
+        status: 'not_verified',
+        reasonCode: 'missing_test_data',
+      });
+      expect(automationHook).not.toHaveBeenCalled();
+      await expectNothingLeft();
+    });
+
+    it('is not asked for when the checks end first', async () => {
+      drafted();
+      second('pass');
+      let drafting!: () => void;
+      const draftDone = new Promise<void>((r) => (drafting = r));
+      await finalize({
+        checks: async () => {
+          setTimeout(drafting, 20);
+          return STEPS_OK;
+        },
+        seams: {
+          preparePlan: async (...args) => {
+            await draftDone;
+            return plannedCases(...args);
+          },
+        },
+      });
+      expect(dispatchFix).not.toHaveBeenCalled();
+      expect(outcome()!.status).toBe('passed');
+    });
+  });
+
   it.each([
     ['required', 0],
     ['advisory', 1],

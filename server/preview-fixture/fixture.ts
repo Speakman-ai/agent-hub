@@ -596,6 +596,33 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
         { role: 'assistant', content: 'Renamed on web and mobile.', minutesAgo: 380 },
       ],
     },
+    {
+      key: 'rebase-test-data',
+      agent: 'dev',
+      name: 'Group reminders by day',
+      messages: [
+        { role: 'user', content: 'Group the reminders in the inbox by day.', minutesAgo: 375 },
+        {
+          role: 'assistant',
+          content: 'Done. I also added reminders of three days to the test data, as QA asked.',
+          minutesAgo: 365,
+        },
+      ],
+    },
+    // Its Finalize run is started by landing-runs.ts on every boot.
+    {
+      key: 'test-data-request',
+      agent: 'dev',
+      name: 'Show who archived a card',
+      messages: [
+        { role: 'user', content: 'Archived cards should say who archived them.', minutesAgo: 30 },
+        {
+          role: 'assistant',
+          content: 'Done. The card shows the name and the date below its title.',
+          minutesAgo: 20,
+        },
+      ],
+    },
     // Its worktree and commit are made by rebase-conflict.ts, by session name.
     {
       key: 'rebase-conflict',

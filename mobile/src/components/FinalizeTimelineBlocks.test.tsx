@@ -117,6 +117,19 @@ describe('renderTimelineSystemMessage', () => {
     expect(navigate).toHaveBeenCalledWith('Kanban', { projectId: 'p1', cardId: 'card-9' });
   });
 
+  it('names the checks kept from an earlier commit', () => {
+    const r = render(
+      renderTimelineSystemMessage(
+        systemMessage({
+          kind: 'finalize_run_summary',
+          keptResults: [{ job: 'build', headSha: 'abcdef0123456', instances: 1 }],
+        }),
+      ),
+    );
+    expect(byTestId(r, 'finalize-summary-kept-results')).toHaveLength(1);
+    expect(allText(r)).toContain('build: passed on abcdef012');
+  });
+
   it('opens the card that owns a part the review deferred', () => {
     const r = render(
       renderTimelineSystemMessage(

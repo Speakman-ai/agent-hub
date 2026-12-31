@@ -57,7 +57,12 @@ import type {
 } from '../types.js';
 import { terminationReasonLabel, type ProcessTerminationReason } from '../process-termination.js';
 import { composeCleanMergeClash, type LandedChanges } from './landed-changes.js';
-import { composeQaFixBody, type QaFixFindings } from './qa-fix-message.js';
+import {
+  composeQaFixBody,
+  composeQaTestDataBody,
+  type QaFixFindings,
+  type QaTestDataRequest,
+} from './qa-fix-message.js';
 import { formatThreadsForDispatchBody } from './reviewer-dispatch.js';
 import {
   looksLikeRunnerTeardownForHint,
@@ -226,6 +231,11 @@ export interface FixDispatchTrigger {
    * else is set with it.
    */
   qa?: QaFixFindings | null;
+  /**
+   * Set alone, while the checks of this commit still run: the planned QA cases
+   * need data the seed lacks. The run stays in its checks phase.
+   */
+  testData?: QaTestDataRequest | null;
 }
 
 /**
@@ -447,14 +457,16 @@ export async function dispatchFixMessage(
     opts.trigger.failedStep?.phase ??
     (opts.trigger.qa ? 'qa' : opts.trigger.ciConfigInvalid ? 'tasks' : 'review');
   try {
-    stmts.updateFinalizeRunPhase.run(originPhase, 'dispatching', opts.runId);
-    broadcast({
-      type: 'finalize_run_phase_changed',
-      run_id: opts.runId,
-      session_id: opts.sessionId,
-      phase: originPhase,
-      status: 'dispatching',
-    });
+    if (!opts.trigger.testData) {
+      stmts.updateFinalizeRunPhase.run(originPhase, 'dispatching', opts.runId);
+      broadcast({
+        type: 'finalize_run_phase_changed',
+        run_id: opts.runId,
+        session_id: opts.sessionId,
+        phase: originPhase,
+        status: 'dispatching',
+      });
+    }
   } catch (err) {
     // Phase write is best-effort. The dispatch is still useful to the
     // agent even if the row is mid-transaction lock — surface and
@@ -787,6 +799,7 @@ export function composeCiConfigInvalidBody(
 export function composeDispatchBody(trigger: FixDispatchTrigger): string {
   if (trigger.ciConfigInvalid) return composeCiConfigInvalidBody(trigger.ciConfigInvalid);
   if (trigger.qa) return composeQaFixBody(trigger.qa);
+  if (trigger.testData) return composeQaTestDataBody(trigger.testData);
   // The full failure set takes precedence when the round had ≥2 reds across
   // parallel jobs; otherwise fall back to the single primary failure so the
   // legacy one-failure output is byte-for-byte unchanged.

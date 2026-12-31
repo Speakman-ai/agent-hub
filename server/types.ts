@@ -2198,6 +2198,8 @@ export interface QaCaseRow {
   origin: FinalizeQaCaseOrigin | null;
   /** In a card's list: the escaped defect the Hub proposed the case for. */
   escaped_defect_id: string | null;
+  /** Records the case needs that the seed did not create when it was drafted. */
+  missing_data: string | null;
   created_at: string;
   updated_at: string;
 }

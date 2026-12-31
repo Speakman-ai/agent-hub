@@ -2,7 +2,7 @@
  * What approved Finalize runs leave behind when main moves under them, in
  * sessions of the fixture's dev agent: one run waiting for another to land
  * first, three in a landing line of their own (collisions.ts), two more in another line
- * that an Orchestrate chat started, and one round-2 "Rebase" block per way a round can re-run. The blocks
+ * that an Orchestrate chat started, one that asked for test data while its checks run, and one round-2 "Rebase" block per way a round can re-run. The blocks
  * go through the timeline writers and the drift policy a run uses, so they say
  * what a run says.
  */
@@ -18,6 +18,7 @@ import {
   writeFinalizeReviewRoundTimeline,
   type FinalizeRebaseResultArgs,
 } from '../finalize/timeline-message.js';
+import { dispatchFixMessage } from '../finalize/fix-dispatch.js';
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import { getDb, getStmts } from '../db.js';
 import type { BroadcastFn, SessionRow } from '../types.js';
@@ -26,10 +27,13 @@ import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.
 import { seedFixtureRebaseConflict } from './rebase-conflict.js';
 import { seedFixtureDisputedRuns } from './disputed-review.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
+import { insertFixturePlan } from './qa-rows.js';
 import { fixtureAgentId, type HubRequest } from './seed.js';
 
 const WAITING = 'Show board filters in the URL';
 const AHEAD = 'Paginate the board activity log';
+/** Its QA cases were drafted, and one lacks data. Its checks never end. */
+const ASKED_FOR_DATA = 'Show who archived a card';
 /** In the order they joined the line. */
 const LINE = [
   'Raise the card limit per column',
@@ -75,6 +79,10 @@ const ROUNDS: Record<string, Partial<FinalizeRebaseResultArgs>> = {
   'Rename the wiki sidebar labels': {
     conflict: true,
     fullRerunNote: fastFallbackNote("this branch's own changes are not the same after the rebase"),
+  },
+  'Group reminders by day': {
+    reloopReason: 'test_data_only',
+    reusedJobs: ['build', 'test'],
   },
 };
 
@@ -204,12 +212,72 @@ export async function seedFixtureLandingRuns(opts: {
   };
 
   // QA prepares next to the checks. The checks never end here, so it stays so.
-  writeFinalizeQaOutcome(db, startRun(AHEAD, 'ahead', 12, 'running'), {
-    ...{ status: 'not_verified', mode: 'advisory', reasonCode: 'in_progress', round: 1 },
-    ...{ headSha: RUN_SHA, testedHeadSha: RUN_SHA, testedBaseSha: null },
-    ...{ reason: 'QA has not finished.', planId: null, qaRunId: null, environmentId: null },
-    recordedAt: Date.now(),
-  });
+  const preparing = (runId: string): void => {
+    writeFinalizeQaOutcome(db, runId, {
+      ...{ status: 'not_verified', mode: 'advisory', reasonCode: 'in_progress', round: 1 },
+      ...{ headSha: RUN_SHA, testedHeadSha: RUN_SHA, testedBaseSha: null },
+      ...{ reason: 'QA has not finished.', planId: null, qaRunId: null, environmentId: null },
+      recordedAt: Date.now(),
+    });
+  };
+  preparing(startRun(AHEAD, 'ahead', 12, 'running'));
+
+  const asking = sessionNamed(ASKED_FOR_DATA);
+  const askingRunId = startRun(ASKED_FOR_DATA, 'asks-for-data', 6, 'running');
+  preparing(askingRunId);
+  const asked = db
+    .prepare("SELECT 1 FROM messages WHERE session_id = ? AND role = 'system'")
+    .get(asking.id);
+  if (!asked) {
+    const lacking = {
+      title: 'An archived card names who archived it',
+      steps:
+        '1. This needs a card that another member archived last month.\n2. Open the board and show archived cards.\n3. Open that card.',
+      expected: 'Below the title the card shows the name of the member and the date.',
+    };
+    insertFixturePlan(
+      {
+        ...{ id: askingRunId, projectId, sessionId: asking.id, headSha: RUN_SHA },
+        ownerId: asking.owner_user_id ?? null,
+      },
+      { title: ASKED_FOR_DATA, goal: '', cases: [lacking] },
+    );
+    // Sent like a run does. The agent's turn is over at once, without a commit.
+    await dispatchFixMessage(
+      {
+        stmts,
+        broadcast: () => {},
+        turnEnd: {
+          subscribe: (_sessionId, onTurnEnd) => {
+            onTurnEnd('turn_ended');
+            return () => {};
+          },
+        },
+        log: () => {},
+      },
+      {
+        ...{ runId: askingRunId, sessionId: asking.id, projectId, cardId: '' },
+        triggerSource: 'agent_block',
+        trigger: {
+          testData: {
+            headSha: RUN_SHA,
+            cases: [
+              {
+                ...{ number: 1, title: lacking.title, steps: lacking.steps },
+                missingData: 'A card that a member other than the Owner archived last month.',
+              },
+            ],
+            source: {
+              kind: 'preview',
+              compose: 'docker-compose.preview.yml',
+              steps: [{ name: 'load test data', run: 'npm run seed' }],
+            },
+            projectId,
+          },
+        },
+      },
+    );
+  }
   stmts.updateFinalizeRunPhaseDetail.run(
     JSON.stringify({
       kind: 'waiting_for_landing_turn',

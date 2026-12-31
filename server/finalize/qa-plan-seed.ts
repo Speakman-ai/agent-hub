@@ -189,7 +189,7 @@ export function buildFinalizeQaDraftSeed(args: {
       ? `1. Write cases only for what the diff changes and no planned case covers, at most **${maxCases}**, most important first; any beyond that are dropped. Do not repeat, split or reword a planned case. When the planned cases cover everything a browser can observe, answer \`nothingToTest\` and say so.`
       : `1. Write at most **${maxCases}** case(s), most important first; any beyond that are dropped. Prefer cases that prove the acceptance criteria over general smoke tests.`,
     '2. Each case checks one behavior a browser can observe: numbered steps starting from a route such as `/settings` (never a full URL), and an expected result visible on screen.',
-    '3. The environment starts with only its seed data and is destroyed afterwards. Cases may create, change and delete data, and should create what they need. Do not skip a behavior because it needs data a user cannot create, such as history or the result of a background job: name that data in the first step. If the seed lacks it, the agent that wrote the change is asked to add it.',
+    "3. The environment starts with only its seed data and is destroyed afterwards. Cases may create, change and delete data, and should create what they need. Do not skip a behavior because it needs data a user cannot create, such as history or the result of a background job: name that data in the first step. Read what the seed creates at this commit, and list the records it lacks in the case's `missingData`: the agent that wrote the change is asked to add them right away. Leave the field out when nothing is missing.",
     '4. When a step signs in, name the test account by its label from Environments. Never write a password or its placeholder into a case.',
     '5. In `covers`, name the acceptance criterion or the changed behavior the case proves.',
     '6. A case is tested at desktop size. Add `"screenSize":"tablet"` (744x1133) or `"screenSize":"phone"` (390x844), both portrait with touch, only when the behavior belongs to such a device: the change is in an app or page made for tablets or phones, or in a mobile layout. When a change to shared code or an API affects both a desktop app and a tablet app, write a case for each at its own size. The host sets the size, so do not write resizing into the steps.',
@@ -197,7 +197,7 @@ export function buildFinalizeQaDraftSeed(args: {
     '',
     'Do not edit code, commit, or call `qa.sh`: the server creates the plan from your answer. End your reply with exactly one block, as a naked tag outside any code fence. With cases:',
     '',
-    `<${QA_CASES_TAG}>{"cases":[{"title":"...","steps":"1. ...\\n2. ...","expected":"...","covers":"..."},{"title":"...","steps":"...","expected":"...","covers":"...","screenSize":"tablet"}]}</${QA_CASES_TAG}>`,
+    `<${QA_CASES_TAG}>{"cases":[{"title":"...","steps":"1. ...\\n2. ...","expected":"...","covers":"..."},{"title":"...","steps":"...","expected":"...","covers":"...","screenSize":"tablet","missingData":"..."}]}</${QA_CASES_TAG}>`,
     '',
     'Or, when there is nothing a browser can observe:',
     '',

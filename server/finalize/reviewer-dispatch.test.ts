@@ -1157,6 +1157,19 @@ describe('collectLocalDiffInputs', () => {
 });
 
 describe('buildLocalDiffReviewerPrompt', () => {
+  it('reviews an addition to an approved change without asking for the ticket again', () => {
+    const card = { ...fakeCard, description: '- [ ] The archive can be restored' };
+    const render = (inputs: typeof fakeInputs) =>
+      buildLocalDiffReviewerPrompt({ inputs, card, project: fakeProject });
+    const whole = render(fakeInputs);
+    expect(whole).toContain('The archive can be restored');
+    const added = render({ ...fakeInputs, approvedSha: 'feedc0de' });
+    expect(added).toContain('`feedc0de` (reviewed and approved');
+    expect(added).not.toContain('The archive can be restored');
+    expect(added).not.toContain('Scoring an incomplete change');
+    expect(added).toContain('### Severity rubric');
+  });
+
   it('renders implementer disputes beside the contested finding', () => {
     const prompt = buildLocalDiffReviewerPrompt({
       inputs: {

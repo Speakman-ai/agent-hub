@@ -5,6 +5,8 @@
  * One round tests one validated commit:
  *   `startRound`   review approved: boot the environment and draft the cases,
  *                  next to the CI checks.
+ *   `missingData`  next to the checks too: what the drafted cases need and the
+ *                  seed lacks, so that the session can add it before CI ends.
  *   `finishRound`  checks passed: wait for both, run QA, return the outcome.
  *   `endRound`     the round is over for another reason (checks failed, Stop,
  *                  a terminal, the next round): stop whatever it started.
@@ -88,7 +90,7 @@ import { finalizeQaEnvironments } from './qa-environment-setup.js';
 import type { QaEnvironment, QaEnvironmentService } from './qa-environment.js';
 import { describeQaFix, qaFilesChangedBetween } from './qa-fix-files.js';
 import { loadFinalizeQaReport, type FinalizeQaReport } from './qa-fix-findings.js';
-import type { QaFixFindings } from './qa-fix-message.js';
+import type { QaFixFindings, QaTestDataRequest } from './qa-fix-message.js';
 import { saveFinalizeQaRound } from './qa-history.js';
 import { decideFinalizeQa, resolveFinalizeQaPolicy } from './qa-gate-policy.js';
 import { writeFinalizeQaOutcome } from './qa-outcome.js';
@@ -197,6 +199,13 @@ export interface FinalizeQaRoundResult {
 /** The QA stage of one Finalize run row. */
 export interface FinalizeQaStage {
   startRound(round: FinalizeQaRound): void;
+  /**
+   * Data to ask the session for before the open round is tested, or null when
+   * its plan needs none. Settles once the cases are drafted or the round ends.
+   * A case is asked about once per Finalize run. Only the drafting agent's
+   * reading of the seed: whether a case can be tested is up to QA.
+   */
+  missingData(): Promise<QaTestDataRequest | null>;
   /** `onWaiting` is called once if there is still something to wait for. */
   finishRound(onWaiting: () => void): Promise<FinalizeQaRoundResult>;
   /**
@@ -321,15 +330,21 @@ interface Held extends HeldQaResources {
   planId: string | null;
 }
 
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((r) => (resolve = r));
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 }
 
 interface ActiveRound extends FinalizeQaRound {
   abort: AbortController;
-  checksPassed: { promise: Promise<void>; resolve: () => void };
+  checksPassed: Deferred<void>;
+  missingData: Deferred<QaTestDataRequest | null>;
   settled: boolean;
   carriedOver?: boolean;
   done: Promise<FinalizeQaRoundResult>;
@@ -358,6 +373,8 @@ export function beginFinalizeQa(
   const failedCommits = new Map<string, QaTestedCommit>();
   /** Cases the newest judged round saw fail or had no data for; the next round tests them first. */
   let failingCaseIds: string[] = [];
+  /** Cases whose data was asked for before QA ran. */
+  const askedEarly = new Set<string>();
   /** Disputed findings QA has not settled in the agent's favour, by case id. */
   const disputes = new Map<string, QaDispute>();
   let fixRounds = 0;
@@ -437,6 +454,7 @@ export function beginFinalizeQa(
           ...at,
           abort: new AbortController(),
           checksPassed: deferred(),
+          missingData: deferred(),
           settled: false,
           done: null as never,
         };
@@ -451,6 +469,7 @@ export function beginFinalizeQa(
           });
           const reason = skip.kind === 'skip' ? skip.reason : null;
           round.settled = true;
+          round.missingData.resolve(null);
           round.done = Promise.resolve(
             settle(outcomeOf(at, verdict('skipped', reason?.code, reason?.message))),
           );
@@ -485,6 +504,8 @@ export function beginFinalizeQa(
             publish();
           });
       },
+
+      missingData: () => current?.missingData.promise ?? Promise.resolve(null),
 
       describeRound(result, followUp) {
         try {
@@ -642,6 +663,7 @@ export function beginFinalizeQa(
         if (code === 'error') console.error(`[finalize-qa] run=${run.runId} failed:`, err);
         return outcomeOf(round, notVerified(code, errorText(err)), held);
       } finally {
+        round.missingData.resolve(null);
         const cut = signal.aborted;
         closeQaRun(held);
         // A few seconds at most, and only while a video is being completed.
@@ -764,6 +786,7 @@ export function beginFinalizeQa(
         return notVerified(`drafting_${prepared.code}`, prepared.error);
       }
       held.planId = prepared.plan.id;
+      round.missingData.resolve(requestMissingData(prepared.cases, headSha));
 
       let env = await booting;
       for (;;) {
@@ -807,6 +830,29 @@ export function beginFinalizeQa(
         if (env.status !== 'ready') continue;
         return result;
       }
+    }
+
+    /** What `missingData` answers for these cases. */
+    function requestMissingData(
+      cases: readonly QaCaseRow[],
+      headSha: string,
+    ): QaTestDataRequest | null {
+      if (policy.maxFixRounds === 0 || !agentCanAddTestData(dataSource)) return null;
+      const lacking = cases.flatMap((c, i) =>
+        c.missing_data && !askedEarly.has(c.id)
+          ? [{ id: c.id, number: i + 1, title: c.title, steps: c.steps, data: c.missing_data }]
+          : [],
+      );
+      if (lacking.length === 0) return null;
+      for (const { id } of lacking) askedEarly.add(id);
+      // The commit that adds the data is the first chance to test them.
+      failingCaseIds = [...new Set([...failingCaseIds, ...lacking.map((c) => c.id)])];
+      return {
+        headSha,
+        cases: lacking.map(({ id: _id, data, ...c }) => ({ ...c, missingData: data })),
+        source: dataSource,
+        projectId: ctx.project.id,
+      };
     }
 
     async function previewConfigAt(headSha: string): Promise<PreviewConfig | null | 'unresolved'> {

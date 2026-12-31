@@ -20,6 +20,7 @@
  *     returns the existing row without re-running.
  *   - Stalled (live mode): the stall watchdog terminal is propagated.
  */
+import { listKeptResults } from './kept-results.js';
 import { randomUUID } from 'crypto';
 import { execFileSync } from 'child_process';
 import { getStmts } from '../db.js';
@@ -4918,6 +4919,9 @@ describe('runFinalize: approved runs landing together', () => {
       mode?: 'full' | 'fast';
       /** A parked run of this session the run goes on from. */
       parked?: Record<string, unknown>;
+      beginQa?: OrchestratorDeps['beginQa'];
+      /** Job rows as they stand, instead of every job having passed. */
+      jobRows?: () => Array<{ job_id: string; matrix_key: string; state: string }>;
     } = {},
   ) {
     const dir = path.join(root, id);
@@ -4942,6 +4946,7 @@ describe('runFinalize: approved runs landing together', () => {
         return outcome;
       },
       loadCiConfigFromFile: over.loadCi ?? fakeRunCi(CI),
+      ...(over.beginQa ? { beginQa: over.beginQa } : {}),
       ...(over.selects
         ? {
             resolveTestSelection: async () => ({
@@ -4969,7 +4974,9 @@ describe('runFinalize: approved runs landing together', () => {
         ];
         ran.push(JOBS.filter((job) => !out.includes(jobInstanceKey(job, ''))));
         if (ran.length === 1) await ready();
-        return over.checks?.(ran.length, dir) ?? STEPS_OK;
+        const result = over.checks?.(ran.length, dir) ?? STEPS_OK;
+        const copied = [...(opts.carryOver?.instances ?? [])];
+        return copied.length > 0 ? { ...result, carriedOverInstances: copied } : result;
       }) as never,
       dispatchFixMessage: (async (_deps: unknown, opts: { trigger: FixDispatchTrigger }) => {
         await over.fix?.(dir, composeDispatchBody(opts.trigger));
@@ -4984,6 +4991,7 @@ describe('runFinalize: approved runs landing together', () => {
       getSession: { get: () => ({ id, finalize_automation: over.level ?? 'merge' }) },
       listFinalizeRunJobsForRun: {
         all: () =>
+          over.jobRows?.() ??
           JOBS.map((job_id) => {
             const ranOnce = !over.selects || over.selects.includes(job_id);
             return { job_id, matrix_key: '', state: ranOnce ? 'passed' : 'not_selected' };
@@ -5143,6 +5151,218 @@ describe('runFinalize: approved runs landing together', () => {
     await afterLandings(1)();
     expect(s.ran).toEqual([JOBS, JOBS]);
     expect(s.review).toHaveBeenCalledTimes(2);
+  });
+
+  describe('after a commit that adds test data', () => {
+    const RULES = 'version: 1\npaths: [seed/**]\njobs: [registries]\n';
+    const SHORT = ['registries'];
+    const configure = (rules = RULES, more: Record<string, string> = {}): void =>
+      mainGains({ '.agent-hub/test-data.yaml': rules, 'seed/old.ts': 'old\n', ...more });
+    /** What the reviewer was given besides the whole branch, per review. */
+    const reviewed = (s: ReturnType<typeof session>) =>
+      s.review.mock.calls.map(
+        ([, opts]) =>
+          (opts as { sinceApproval?: { changedFiles: string[]; unifiedDiff: string } })
+            .sinceApproval ?? null,
+      );
+    /** Lands `files` on the branch while the first checks run. */
+    const adding = (files: Record<string, string>, also: () => void = () => {}) => ({
+      checks: (round: number, dir: string) => {
+        if (round === 1) {
+          commit(dir, files);
+          also();
+        }
+        return STEPS_OK;
+      },
+    });
+    const finish = async (s: ReturnType<typeof session>): Promise<void> => {
+      await s.run();
+      await afterLandings(1)();
+    };
+
+    it('re-runs only the named jobs and reviews only that commit', async () => {
+      configure();
+      const s = session(
+        's1',
+        { 'server/a.ts': 'a\n' },
+        async () => {},
+        adding({ 'seed/new.ts': 'new\n' }),
+      );
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, SHORT]);
+      const [first, second] = reviewed(s);
+      expect(first).toBeNull();
+      expect(second!.changedFiles).toEqual(['seed/new.ts']);
+      expect(second!.unifiedDiff).not.toContain('server/a.ts');
+      const said = vi
+        .mocked(s.stmts.stmts.updateMessageContentAndMetadata.run)
+        .mock.calls.map((c) => String(c[0]));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain('only test data was added');
+      expect(said[0]).toContain('keeping the earlier passing result for big, checks');
+      expect(mainFile('seed/new.ts')).toBe('new');
+    });
+
+    it.each([
+      ['another file too', { 'seed/new.ts': 'new\n', 'server/b.ts': 'b\n' }],
+      ['the setting itself', { '.agent-hub/test-data.yaml': `# more\n${RULES}` }],
+    ])('runs everything when the commit changes %s', async (_name, files) => {
+      configure(RULES.replace('[seed/**]', "['seed/**', '.agent-hub/**']"));
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, adding(files));
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, JOBS]);
+      expect(reviewed(s)).toEqual([null, null]);
+    });
+
+    it('runs everything in a project without the setting', async () => {
+      const s = session(
+        's1',
+        { 'server/a.ts': 'a\n' },
+        async () => {},
+        adding({ 'seed/new.ts': 'new\n' }),
+      );
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, JOBS]);
+      expect(reviewed(s)).toEqual([null, null]);
+    });
+
+    it.each(['jobs: [registries, typo]', 'jobs: []'])('ignores a setting with %s', async (jobs) => {
+      configure(RULES.replace('jobs: [registries]', jobs));
+      const s = session(
+        's1',
+        { 'server/a.ts': 'a\n' },
+        async () => {},
+        adding({ 'seed/new.ts': 'new\n' }),
+      );
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, JOBS]);
+    });
+
+    it.each(['full', 'fast'] as const)(
+      'keeps results after main moved too, without reviewing what main gained, in %s mode',
+      async (mode) => {
+        configure();
+        const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+          ...adding({ 'seed/new.ts': 'new\n' }, () => mainGains({ 'server/theirs.ts': 'x\n' })),
+          mode,
+        });
+        await finish(s);
+        expect(s.ran).toEqual([JOBS, SHORT]);
+        expect(reviewed(s)[1]!.changedFiles).toEqual(['seed/new.ts']);
+        expect(gitIn(s.dir, 'show', 'HEAD:server/theirs.ts')).toBe('x');
+      },
+    );
+
+    it('also runs the clean-merge jobs when main moved', async () => {
+      configure(RULES, {
+        '.agent-hub/base-drift.yaml': 'version: 1\nclean_merge_jobs: [checks]\n',
+      });
+      const s = session(
+        's1',
+        { 'server/a.ts': 'a\n' },
+        async () => {},
+        adding({ 'seed/new.ts': 'new\n' }, () => mainGains({ 'server/theirs.ts': 'x\n' })),
+      );
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, ['checks', 'registries']]);
+    });
+
+    it('runs everything when main moved into a conflict the rebase resolved', async () => {
+      const source = (name: string) =>
+        `import { ${name} } from './${name}';\nimport { z } from './z';\n\nrun();\n`;
+      configure(RULES, { 'server/i.ts': "import { z } from './z';\n\nrun();\n" });
+      const s = session(
+        's1',
+        { 'server/i.ts': source('a') },
+        async () => {},
+        adding({ 'seed/new.ts': 'new\n' }, () => mainGains({ 'server/i.ts': source('b') })),
+      );
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, JOBS]);
+    });
+
+    it('runs every shard of a job again when one of them had not passed', async () => {
+      configure();
+      const shard = (matrix_key: string, state: string) => ({ job_id: 'big', matrix_key, state });
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, {
+        ...adding({ 'seed/new.ts': 'new\n' }),
+        jobRows: () => [
+          { job_id: 'checks', matrix_key: '', state: 'passed' },
+          { job_id: 'registries', matrix_key: '', state: 'passed' },
+          shard('', 'passed'),
+          shard('2', 'failed'),
+        ],
+      });
+      await finish(s);
+      expect(s.ran).toEqual([JOBS, ['registries', 'big']]);
+    });
+
+    it('asks for the data QA cases lack while the checks run, and tests the commit that adds it', async () => {
+      configure();
+      const events: string[] = [];
+      let answer!: (request: unknown) => void;
+      const request = {
+        headSha: 'abc',
+        cases: [
+          {
+            number: 1,
+            title: 'Old orders are listed',
+            steps: '1. Open /orders',
+            missingData: 'An order from 2020',
+          },
+        ],
+        source: { kind: 'seed_command', command: 'npm run seed', cwd: null, agentMaySet: false },
+        projectId: 'p',
+      };
+      const passed = { outcome: { status: 'passed' }, persisted: true, withholdsAutomation: false };
+      let rounds = 0;
+      let committed!: () => void;
+      const dataCommitted = new Promise<void>((r) => (committed = r));
+      const s = session('s1', { 'server/a.ts': 'a\n' }, () => dataCommitted, {
+        beginQa: () =>
+          ({
+            mode: 'required',
+            stageFor: () => ({
+              startRound: () => {
+                rounds += 1;
+              },
+              missingData: () =>
+                rounds === 1
+                  ? new Promise((r) => {
+                      answer = r;
+                      setTimeout(() => answer(request), 5);
+                    })
+                  : Promise.resolve(null),
+              finishRound: async () => {
+                events.push(`tested in round ${rounds}`);
+                return passed;
+              },
+              endRound: async () => null,
+              describeRound: () => null,
+              planFix: () => ({ kind: 'none' }),
+              recordDisputes: () => 0,
+            }),
+          }) as never,
+        checks: (round) => {
+          events.push(`checks ${round} done`);
+          return STEPS_OK;
+        },
+        fix: async (dir, message) => {
+          expect(message).toContain('An order from 2020');
+          commit(dir, { 'seed/new.ts': 'an order from 2020\n' });
+          events.push('data committed');
+          committed();
+        },
+      });
+      await finish(s);
+      expect(events).toEqual([
+        'data committed',
+        'checks 1 done',
+        'checks 2 done',
+        'tested in round 2',
+      ]);
+      expect(s.ran).toEqual([JOBS, SHORT]);
+    });
   });
 
   describe('when main gained changes that merge cleanly', () => {
@@ -5412,6 +5632,42 @@ describe('runFinalize: approved runs landing together', () => {
       // The notes of the review it relies on come along for the pull request.
       const notes = vi.mocked(s.stmts.stmts.insertReviewerThread.run).mock.calls;
       expect(notes.map((c) => c[5])).toEqual(['Name this better.']);
+    });
+
+    it('says in the summary of a run that goes on from a parked one where its results come from', async () => {
+      declare();
+      const parked: Record<string, unknown> = {
+        ...{ status: 'ready_to_push', mode: 'full', reviewer_verdict: 'approved' },
+      };
+      const s = session('s1', { 'server/a.ts': 'a\n' }, async () => {}, { parked });
+      const passedAt = gitIn(s.dir, 'rev-parse', 'HEAD');
+      parked.validated_head_sha = passedAt;
+      parked.validated_base_sha = gitIn(s.dir, 'rev-parse', 'HEAD^');
+      const attempts = JOBS.map((job_id) => ({
+        ...{ run_id: 'parked', job_id, matrix_key: '', round: 1, state: 'passed' },
+        head_sha: passedAt,
+      }));
+      vi.mocked(s.stmts.stmts.upsertFinalizeRunJobAttempt.run).mockImplementation(((
+        ...[run_id, job_id, matrix_key, round, state, , head_sha]: [
+          ...[string, string, string, number, string, unknown, string],
+        ]
+      ) => {
+        attempts.push({ run_id, job_id, matrix_key, round, state, head_sha });
+      }) as never);
+      s.stmts.stmts.listFinalizeRunJobAttemptsForRun.all = ((id: string) =>
+        attempts.filter((a) => a.run_id === id)) as never;
+      mainGains({ 'server/b.ts': 'b\n' });
+      const outcome = await s.run();
+      await afterLandings(1)();
+
+      expect(s.ran).toEqual([SHORT]);
+      const head = gitIn(s.dir, 'rev-parse', 'HEAD');
+      expect(head).not.toBe(passedAt);
+      const { runId } = outcome as { runId: string };
+      expect(listKeptResults(s.stmts.stmts as never, runId, head)).toEqual([
+        { job: 'checks', headSha: passedAt, instances: 1 },
+        { job: 'big', headSha: passedAt, instances: 1 },
+      ]);
     });
 
     it('goes on from a run held back as flaky, and stays held back', async () => {

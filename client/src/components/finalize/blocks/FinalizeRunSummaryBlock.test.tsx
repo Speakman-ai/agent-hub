@@ -97,6 +97,18 @@ describe('FinalizeRunSummaryBlock', () => {
     expect(link).toHaveAttribute('href', '/projects/p1/board?card=card-7');
   });
 
+  it('names the checks kept from an earlier commit, if there are any', () => {
+    const keptResults = [{ job: 'test', headSha: 'abcdef0123456', instances: 13 }];
+    const { rerender } = render(
+      <FinalizeRunSummaryBlock message={summaryMessage({ keptResults })} />,
+    );
+    expect(screen.getByTestId('finalize-summary-kept-results')).toHaveTextContent(
+      'test (13 parts): passed on abcdef012',
+    );
+    rerender(<FinalizeRunSummaryBlock message={summaryMessage()} />);
+    expect(screen.queryByTestId('finalize-summary-kept-results')).toBeNull();
+  });
+
   it('shows no open-findings section when nothing was filed', () => {
     render(<FinalizeRunSummaryBlock message={summaryMessage()} />);
     expect(screen.queryByTestId('finalize-summary-follow-up-cards')).toBeNull();

@@ -66,8 +66,10 @@ import { parseAgentPlanMetadata } from '@shared/utils/agentPlan';
 import { describeFinalizeFailureReason } from '@shared/utils/finalizeFailureReason';
 import {
   DEFERRED_PARTS_MESSAGE,
+  describeKeptResult,
   FOLLOW_UP_CARDS_MESSAGE,
   followUpsEmptyStateMessage,
+  KEPT_RESULTS_MESSAGE,
   NO_COMMITS_MESSAGE,
 } from '@shared/utils/finalizeSummaryCopy';
 
@@ -929,6 +931,22 @@ export function FinalizeRunSummaryBlock({ message, projectId = null }: any) {
           ))
         )}
       </Section>
+
+      {meta.keptResults.length ? (
+        <Section
+          icon="list-outline"
+          title="Checks kept from an earlier commit"
+          count={meta.keptResults.length}
+          testID="finalize-summary-kept-results"
+        >
+          <Text style={styles.body}>{KEPT_RESULTS_MESSAGE}</Text>
+          {meta.keptResults.map((kept) => (
+            <Text key={`${kept.job}-${kept.headSha}`} style={styles.body} selectable>
+              • {describeKeptResult(kept)}
+            </Text>
+          ))}
+        </Section>
+      ) : null}
 
       {qa ? (
         <Section

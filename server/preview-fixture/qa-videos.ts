@@ -316,6 +316,7 @@ export async function seedFixtureQaVideos(opts: { projectId: string }): Promise<
         reviewRounds,
         finalVerdict: reviewRounds.at(-1)?.verdict ?? null,
         deferredParts: listDeferredParts(s, { reviewRunId: run.id, projectId }),
+        keptResults: [{ job: 'terraform', headSha: BROKEN_SHA, instances: 1 }],
       }),
       ...([null, null, null] as const),
       new Date(endedAt).toISOString().replace('T', ' ').slice(0, 19),

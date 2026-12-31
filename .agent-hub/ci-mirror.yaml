@@ -61,3 +61,6 @@ jobs:
   # No GitHub counterpart: checks ops/terraform before merge with the version
   # release-all.yml applies it with.
   terraform: finalize-only
+  # No GitHub counterpart: the tests that read the preview fixture, on their own
+  # for commits that only add test data (.agent-hub/test-data.yaml).
+  test-data: finalize-only

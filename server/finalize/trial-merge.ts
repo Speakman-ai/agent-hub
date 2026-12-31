@@ -60,22 +60,27 @@ export interface TrialMergeArgs {
   env?: NodeJS.ProcessEnv;
 }
 
+/** Git in `repoPath` that also sees the trees the merges made; they are gone once `fn` returns. */
+export type TrialGit = (gitArgs: string[]) => Promise<string>;
+
 /** Run `fn` with a merger over the given repos. Never throws on its own account. */
 export async function withTrialMerger<T>(
   args: TrialMergeArgs,
-  fn: (merge: TrialMerger) => Promise<T>,
+  fn: (merge: TrialMerger, git: TrialGit) => Promise<T>,
 ): Promise<T> {
   let scratch: string | null = null;
   try {
     let merge: TrialMerger;
+    let git: TrialGit;
     try {
       scratch = await mkdtemp(path.join(os.tmpdir(), 'trial-merge-'));
-      merge = await createMerger(args, scratch);
+      ({ merge, git } = await createMerger(args, scratch));
     } catch (err) {
       const detail = describe(err);
       merge = async () => ({ kind: 'unknown', detail });
+      git = () => Promise.reject(err);
     }
-    return await fn(merge);
+    return await fn(merge, git);
   } finally {
     if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
@@ -88,7 +93,10 @@ export function trialMerge(
   return withTrialMerger(args, (merge) => merge(args.base, args.ours, args.theirs));
 }
 
-async function createMerger(args: TrialMergeArgs, scratch: string): Promise<TrialMerger> {
+async function createMerger(
+  args: TrialMergeArgs,
+  scratch: string,
+): Promise<{ merge: TrialMerger; git: TrialGit }> {
   const exec = async (
     gitArgs: string[],
     cwd: string,
@@ -98,7 +106,7 @@ async function createMerger(args: TrialMergeArgs, scratch: string): Promise<Tria
       cwd,
       env: { ...(args.env ?? process.env), ...extraEnv },
       timeout: 60_000,
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: 64 * 1024 * 1024,
     });
     return stdout;
   };
@@ -176,7 +184,7 @@ async function createMerger(args: TrialMergeArgs, scratch: string): Promise<Tria
     return { tree: merged, additive: allAdditive };
   };
 
-  return async (base, ours, theirs) => {
+  const merge: TrialMerger = async (base, ours, theirs) => {
     try {
       let sides = [ours, theirs];
       if (base !== null) {
@@ -206,6 +214,7 @@ async function createMerger(args: TrialMergeArgs, scratch: string): Promise<Tria
       return { kind: 'unknown', detail: describe(err) };
     }
   };
+  return { merge, git: (gitArgs) => git(gitArgs) };
 }
 
 interface ConflictSide {
