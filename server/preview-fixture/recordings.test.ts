@@ -1,0 +1,67 @@
+import type supertest from 'supertest';
+import { beforeAll, expect, it } from 'vitest';
+import { autonomy } from '../test/autonomy.js';
+import { createProject, getRequest } from '../test/helpers.js';
+import { getStmts } from '../db.js';
+import { findProject } from '../project-model.js';
+import { TRANSFER_CONTENT_TYPE } from '../project-transfer.js';
+import { listSessionSegments } from '../replays/segment-store.js';
+import { failedPage, ordinaryPage, seedRecordings, visitParts } from './recordings.js';
+import type { HubRequest } from './seed.js';
+
+let request: supertest.Agent;
+const ids: string[] = [];
+const uploads: string[] = [];
+const send: HubRequest = async (_method, path, body, headers) => {
+  uploads.push(path);
+  const res = await request
+    .post(path)
+    .set({ ...headers, 'content-type': TRANSFER_CONTENT_TYPE })
+    .send((body as { ndjson: string }).ndjson);
+  if (res.body.replayId) ids.push(res.body.replayId);
+  return { status: res.status, body: res.body };
+};
+
+beforeAll(async () => {
+  request = await getRequest();
+  await createProject({ id: 'self-running-setup-ready', cwd: '/tmp' });
+  await createProject({ id: 'harbor-ledger', cwd: '/tmp' });
+  findProject('self-running-setup-ready')!.autonomy = autonomy();
+}, 60_000);
+
+it('uploads recordings with secrets, once, that the Hub cleans only in the self-running project', async () => {
+  const at = 1_800_000_000_000;
+  for (const events of [failedPage(at), visitParts(at)]) {
+    expect(JSON.stringify(events)).toContain('SECRET');
+  }
+  await seedRecordings(send);
+  await seedRecordings(send);
+  expect(uploads).toHaveLength(4);
+  expect(ids).toHaveLength(2);
+  const listed = await request.get('/api/projects/harbor-ledger/replays');
+  expect(listed.body.replays).toMatchObject([{ pageUrl: 'https://ledger.example.com/list' }]);
+  const read = async (id: string) => (await request.get(`/api/replays/${id}/events`)).body.events;
+  const failed = await read(ids[0]!);
+  expect(failed).toHaveLength(failedPage(at).length);
+  expect(JSON.stringify(failed)).not.toContain('SECRET');
+  const text = JSON.stringify(failed);
+  for (const kept of [
+    ...['"/reset"', '"https://a.example/x"', '"/i.png 1x, /i@2x.png 2x"', '"/search"', '/bg.png'],
+    ...['"href":"#icon"', '"/i.png 1x"', '"/orders/1042"', 'data:image/png;base64,iVBOR'],
+    ...['.top{background:#1d4ed8', 'border:1px solid #ccc'],
+  ]) {
+    expect(text).toContain(kept);
+  }
+  const visit = 'self-running-setup-ready-visit';
+  const segments = listSessionSegments(getStmts(), visit);
+  expect(segments).toHaveLength(2);
+  for (const { id } of segments) {
+    const { body } = await request.get(`/api/replays/sessions/${visit}/segments/${id}/events`);
+    expect(body.events.length).toBeGreaterThan(0);
+    expect(JSON.stringify(body)).not.toContain('SECRET');
+  }
+  const ordinary = await read(ids[1]!);
+  expect(ordinary.map((e: { data: unknown }) => e.data)).toEqual(
+    ordinaryPage(at).map((e) => e.data),
+  );
+});

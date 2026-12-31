@@ -1173,6 +1173,27 @@ features:
       - server/replay-setup.ts
       - server/default-skills/rum-setup/**
 
+  - id: session-replays
+    name: Session replays of an app
+    aliases: [replays, recordings, session replay, rum sessions, watch replay]
+    description: Recordings that the recorder in a project's app uploads with the project's key. Replays lists the ones sent when something failed, Sessions the continuous visits; each opens in a player. For a project created with the self-running option the Hub takes the query, fragment and password out of every address in a recording when it is uploaded. Recordings of any other project are stored as they arrive.
+    route: /#/replays/self-running-setup-ready
+    steps:
+      - Select the project in the top bar, then open Replays from the project pages in the sidebar
+      - Stay on Sessions for continuous visits, or click Replays for the ones sent on a failure
+      - Click Watch on a row
+    proof:
+      - 'In the QA environment "Self-running (all set up)" has one playable recording of a page headed "Corner Shop" and one visit headed "Corner Shop visit". Both were uploaded with the word SECRET in their addresses, and GET /api/replays/<id>/events holds it nowhere'
+      - 'The ordinary project Harbor Ledger has one recording, whose addresses are still /i.png?size=large and /list?page=2#row-5'
+      - 'The other recording of "Self-running (all set up)", with 0 events, has no stored file and cannot be watched. It is there for the Setup list'
+      - 'A player that stays on "Streaming events" with all events counted has a timing fault of its own: it was sent the recording before it was ready. The response of the events request still shows what is stored'
+    paths:
+      - client/src/components/Replay*.tsx
+      - mobile/src/screens/ReplaysScreen.tsx
+      - server/replays/**
+      - server/routes/replays*.ts
+      - server/preview-fixture/recordings.ts
+
   - id: project-setup-status
     name: Setup status of a self-running project
     aliases: [setup list, setup status, what is set up, what is missing, what is left]

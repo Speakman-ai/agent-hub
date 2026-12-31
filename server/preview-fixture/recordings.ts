@@ -1,0 +1,226 @@
+/**
+ * Recordings that arrive the way the recorder of an app sends them, with the project's key:
+ *
+ *   self-running-setup-ready   one page that failed (Replays) and one continuous visit
+ *                              (Sessions). Their addresses carry the word SECRET, as from
+ *                              a recorder older than its cleaning of addresses, so the Hub
+ *                              has to take it out.
+ *   harbor-ledger              one page that failed, in an ordinary project, whose
+ *                              addresses the Hub leaves as they are.
+ *
+ * Uploaded over the network and not written to the database, because the cleaning is a
+ * part of the upload. Nothing here looks at a recording.
+ */
+import { findProject } from '../project-model.js';
+import { listRumClients, mintRumClient } from '../rum-clients-store.js';
+import type { HubRequest } from './seed.js';
+
+const SELF_RUNNING = 'self-running-setup-ready';
+const ORDINARY = 'harbor-ledger';
+/** Of the key, which says that the upload was done. */
+const KEY_NAME = 'Recordings of the test data';
+
+const RECORDED_AGO_MS = 5 * 60_000;
+const PAGE = { width: 960, height: 600 };
+/** Orange and green stripes. */
+const EMBEDDED_IMAGE =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAASUlEQVR42u3XMREAMAgEQVQgKnYiCZV00UAVip05AdvxRN9cVQABAQEBAQ1BWWdVQEBAQEBAU5BrDwQEBATkLzM/gICAgIC+9gC6Dlcm4qIWsAAAAABJRU5ErkJggg==';
+
+const STYLES = [
+  'body{margin:0;font-family:sans-serif;color:#111827;background:#ffffff}',
+  '.top{background:#1d4ed8;color:#ffffff;padding:16px 24px;font-size:22px}',
+  '.columns{display:flex;gap:24px;padding:24px}',
+  '.column{flex:1}',
+  '.card{border:1px solid #ccc;border-radius:6px;padding:16px;margin-bottom:16px}',
+  '.banner{height:60px;background:#fef3c7 url("/banner.png?t=SECRET")}',
+].join('\n');
+
+type Attributes = Record<string, string | number | boolean>;
+type RecordedNode = { type: number; id: number; [field: string]: unknown };
+
+/** Nodes as rrweb writes them, numbered in the order they are made. */
+function nodes() {
+  let id = 0;
+  const text = (textContent: string, more: object = {}): RecordedNode => ({
+    ...{ type: 3, textContent, id: ++id },
+    ...more,
+  });
+  const element = (
+    tagName: string,
+    attributes: Attributes = {},
+    childNodes: RecordedNode[] = [],
+    more: object = {},
+  ): RecordedNode => ({ type: 2, tagName, attributes, childNodes, id: ++id, ...more });
+  const page = (title: string, styles: string, body: RecordedNode[]): RecordedNode => {
+    const style = element('style', { _cssText: styles }, [text('', { isStyle: true })]);
+    const head = element('head', {}, [element('title', {}, [text(title)]), style]);
+    const html = element('html', { lang: 'en' }, [head, element('body', {}, body)]);
+    const doctype = { type: 1, name: 'html', publicId: '', systemId: '', id: ++id };
+    return { type: 0, childNodes: [doctype, html], id: ++id };
+  };
+  return { text, element, page };
+}
+
+const opening = (at: number, href: string, node: RecordedNode) => [
+  { type: 4, timestamp: at, data: { href, ...PAGE } },
+  { type: 2, timestamp: at + 1, data: { node, initialOffset: { top: 0, left: 0 } } },
+];
+
+const change = (timestamp: number, what: object) => ({
+  type: 3,
+  timestamp,
+  data: { source: 0, texts: [], attributes: [], removes: [], adds: [], ...what },
+});
+
+/** So that there is something to play up to the end. */
+const mouseMoves = (from: number, id: number) =>
+  [0, 1, 2, 3].map((n) => ({
+    type: 3,
+    timestamp: from + n * 500,
+    data: { source: 1, positions: [{ x: 100 + n * 90, y: 90 + n * 50, id, timeOffset: 0 }] },
+  }));
+
+/** A page that failed, and what changed on it before that. */
+export function failedPage(at: number) {
+  const { text, element, page } = nodes();
+  const svg = { isSVG: true };
+  const reset = element('a', { href: '/reset?token=SECRET#SECRET' }, [text('Reset password')]);
+  const picture = element('img', {
+    ...{ src: '/i.png?sig=SECRET', srcset: '/i.png?sig=SECRET 1x, /i@2x.png?sig=SECRET 2x' },
+    ...{ alt: 'Product', width: '80', height: '48' },
+  });
+  const added = element('div', { class: 'card' }, [
+    element('a', { href: '/orders/1042?token=SECRET' }, [text('Added later')]),
+  ]);
+  const icon = element('path', { d: 'M4 12l5 5L20 6', fill: 'none', stroke: '#16a34a' }, [], svg);
+  const left = element('div', { class: 'column' }, [
+    element('div', { class: 'card' }, [reset]),
+    element('div', { class: 'card' }, [
+      element('a', { href: 'https://u:SECRET@a.example/x' }, [text('Partner')]),
+    ]),
+    element('div', { class: 'card' }, [picture]),
+  ]);
+  const right = element('div', { class: 'column' }, [
+    element('div', { class: 'card' }, [
+      element('img', { src: EMBEDDED_IMAGE, alt: 'Stripes', width: '48', height: '48' }),
+      element(
+        'svg',
+        { width: '48', height: '48', viewBox: '0 0 24 24' },
+        [
+          element('symbol', { id: 'icon', viewBox: '0 0 24 24' }, [icon], svg),
+          element('use', { href: '#icon' }, [], svg),
+        ],
+        svg,
+      ),
+    ]),
+    element('form', { class: 'card', action: '/search?t=SECRET', method: 'post' }, [
+      element('button', { type: 'submit' }, [text('Search')]),
+    ]),
+    element('div', { class: 'banner' }),
+    element('div', { style: "height:40px;background:#dcfce7 url('/bg.png?t=SECRET')" }),
+  ]);
+  const body = [
+    element('header', { class: 'top' }, [text('Corner Shop')]),
+    element('main', { class: 'columns' }, [left, right]),
+  ];
+  const href = 'https://shop.example.com/account?token=SECRET#SECRET';
+  return [
+    ...opening(at, href, page('Corner Shop', STYLES, body)),
+    change(at + 1000, {
+      attributes: [
+        { id: reset.id, attributes: { href: '/reset?token=SECRET#SECRET', title: 'Reset' } },
+      ],
+    }),
+    change(at + 2000, {
+      attributes: [{ id: picture.id, attributes: { srcset: '/i.png?t=SECRET 1x' } }],
+    }),
+    // rrweb sends each added node on its own, its children after it.
+    change(at + 3000, { adds: addsOf(left.id, added) }),
+    ...mouseMoves(at + 3500, left.id),
+  ];
+}
+
+function addsOf(parentId: number, node: RecordedNode): object[] {
+  const children = (node.childNodes as RecordedNode[] | undefined) ?? [];
+  const alone = { ...node, ...(node.childNodes ? { childNodes: [] } : {}) };
+  return [
+    { parentId, nextId: null, node: alone },
+    ...children.flatMap((child) => addsOf(node.id, child)),
+  ];
+}
+
+/** The parts of a continuous visit, in order. */
+export function visitParts(at: number) {
+  const { text, element, page } = nodes();
+  const picture = element('img', { src: '/first.png', alt: 'Product', width: '80', height: '48' });
+  const card = element('div', { class: 'card' }, [
+    element('a', { href: '/reset?token=SECRET' }, [text('Reset password')]),
+    picture,
+  ]);
+  const body = [
+    element('header', { class: 'top' }, [text('Corner Shop visit')]),
+    element('main', { class: 'columns' }, [element('div', { class: 'column' }, [card])]),
+  ];
+  const root = page('Corner Shop visit', STYLES, body);
+  return [
+    [
+      ...opening(at, 'https://shop.example.com/visit?token=SECRET', root),
+      ...mouseMoves(at + 500, card.id),
+    ],
+    [
+      change(at + 3000, {
+        attributes: [{ id: picture.id, attributes: { src: '/i.png?sig=SECRET' } }],
+      }),
+      ...mouseMoves(at + 3500, card.id),
+    ],
+  ];
+}
+
+export function ordinaryPage(at: number) {
+  const { text, element, page } = nodes();
+  const card = element('div', { class: 'card' }, [
+    element('a', { href: '/list?page=2#row-5' }, [text('Page 2 of the list')]),
+    element('img', { src: '/i.png?size=large', alt: 'Ledger', width: '80', height: '48' }),
+  ]);
+  const styles = STYLES.replace('?t=SECRET', '?v=3');
+  const body = [
+    element('header', { class: 'top' }, [text('Harbor Ledger')]),
+    element('main', { class: 'columns' }, [element('div', { class: 'column' }, [card])]),
+  ];
+  return [
+    ...opening(at, 'https://ledger.example.com/list?page=1', page('Harbor Ledger', styles, body)),
+    ...mouseMoves(at + 1000, card.id),
+  ];
+}
+
+/** Once: a container that restarts has them. */
+export async function seedRecordings(request: HubRequest, now = Date.now()): Promise<void> {
+  const at = now - RECORDED_AGO_MS;
+  const upload = async (
+    projectId: string,
+    url: string,
+    uploads: Array<[path: string, events: object[]]>,
+  ) => {
+    if (!findProject(projectId)) return;
+    if (listRumClients(projectId).some((client) => client.name === KEY_NAME)) return;
+    const { token } = mintRumClient(projectId, KEY_NAME);
+    for (const [path, events] of uploads) {
+      // Not as JSON: a part of a visit is read as the bytes that arrive.
+      const body = { ndjson: JSON.stringify({ events, meta: { url } }) };
+      const res = await request('POST', path, body, { 'X-RUM-Token': token });
+      if (res.status !== 201) {
+        throw new Error(
+          `Preview fixture: uploading a recording failed with ${res.status}: ${JSON.stringify(res.body)}`,
+        );
+      }
+    }
+  };
+  await upload(SELF_RUNNING, 'https://shop.example.com/account', [
+    ['/api/replays', failedPage(at)],
+    ...visitParts(at).map((events, index): [string, object[]] => [
+      `/api/replays/sessions/${SELF_RUNNING}-visit/views/account/segments/${index}`,
+      events,
+    ]),
+  ]);
+  await upload(ORDINARY, 'https://ledger.example.com/list', [['/api/replays', ordinaryPage(at)]]);
+}

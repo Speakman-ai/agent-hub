@@ -37,7 +37,8 @@
  *     `fake-agent-cli.sh` ends that run with a setup record;
  *   - four for the Setup list: everything set up that can be, as created, one with a
  *     setup run that stopped, and one whose CI config was deleted after its setup
- *     completed (`setup-status.ts`);
+ *     completed (`setup-status.ts`). The first also has recordings of its app, and so
+ *     has the ordinary project Harbor Ledger (`recordings.ts`);
  *   - four with an unattended setup whose change is in Finalize: two that stay there,
  *     one that waits for a credential and one with a disputed review, which the Hub
  *     stops (`setup-in-finalize.ts`);
@@ -78,6 +79,7 @@ import { seedProductionDatabase } from './production-database.js';
 import { seedLostDomainMail, seedProductionEmail } from './production-email.js';
 import { seedProductionDeploys, seedStartedApp } from './production-deploys.js';
 import { seedProductionObservations } from './production-observations.js';
+import { seedRecordings } from './recordings.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import { seedTicketReleases } from './ticket-releases.js';
@@ -971,4 +973,5 @@ export async function seedSelfRunningProjects(opts: {
       agentId: ordinary.agents[0]!.id,
     });
   }
+  await seedRecordings(opts.request);
 }
