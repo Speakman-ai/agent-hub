@@ -11,6 +11,7 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { resolveOrchestrateForwardAgent } from '../background-agent-session.js';
 import {
   buildCorrectionCheckPrompt,
+  CORRECTION_CHECK_ORIGINS,
   CORRECTION_CHECK_SKILL,
   CORRECTION_CHECK_SOURCE_TYPES,
   CORRECTION_CHECK_STATUSES,
@@ -58,12 +59,17 @@ const CorrectionCheck = registerComponent(
   z.object({
     id: z.string(),
     project_id: z.string(),
-    source_type: z.enum(CORRECTION_CHECK_SOURCE_TYPES),
+    source_type: z.enum(CORRECTION_CHECK_ORIGINS).openapi({
+      description: '`proposal`: the Hub proposed it and a person approved it.',
+    }),
     source_id: z.string(),
     finding_key: z.string().nullable().openapi({
       description: 'Finding fingerprint (file + category); null for a message.',
     }),
-    session_id: z.string().openapi({ description: 'The session the action started.' }),
+    session_id: z.string().nullable().openapi({
+      description:
+        'The session the action started, or for a proposal the one on its card, null until there is one.',
+    }),
     rule_name: z.string().nullable(),
     status: z.enum(CORRECTION_CHECK_STATUSES).openapi({
       description: '`started` until the session’s change merges, then `shipped`.',
@@ -123,7 +129,8 @@ registerPath({
   path: '/api/projects/{projectId}/correction-checks',
   tags: ['Sessions'],
   summary: 'List checks started from corrections',
-  description: 'Newest first. Records whose session merged are marked `shipped` before listing.',
+  description:
+    'Newest first. Records whose session merged are marked `shipped` before listing. Proposed checks nobody approved are left out, see `/check-proposals`.',
   request: { params: z.object({ projectId: z.string() }) },
   responses: {
     200: {

@@ -381,7 +381,7 @@ function createCard(
   return stmts.getKanbanCard.get(id) as KanbanCardRow;
 }
 
-function todoColumn(columns: KanbanColumnRow[]): KanbanColumnRow {
+export function todoColumn(columns: KanbanColumnRow[]): KanbanColumnRow {
   const first = [...columns].sort((a, b) => a.position - b.position)[0];
   const column = columns.find((c) => c.name.toLowerCase() === 'to do') ?? first;
   if (!column) throw new Error('Board has no columns');
@@ -389,11 +389,11 @@ function todoColumn(columns: KanbanColumnRow[]): KanbanColumnRow {
 }
 
 /**
- * The epic only groups the cards. A running epic would hand an unassigned card
+ * The epic to file a card of the Hub in, or null. It only groups the cards. A running epic would hand an unassigned card
  * to its own workers, outside the settings and limits here, so the card then
  * stays without an epic. The card joins the epic's current phase.
  */
-function epicToJoin(stmts: Stmts, epicId: string | null, boardId: string): string | null {
+export function epicToJoin(stmts: Stmts, epicId: string | null, boardId: string): string | null {
   const epic = epicId ? (stmts.getKanbanEpic.get(epicId) as KanbanEpicRow | undefined) : undefined;
   if (!epic || epic.board_id !== boardId || epic.autonomous) return null;
   const phases = stmts.getKanbanPhasesByEpic.all(epic.id) as KanbanPhaseRow[];

@@ -31,6 +31,8 @@ import {
   type AcceptanceCaseInput,
 } from '../card-acceptance-cases.js';
 import { currentDbHandle, withDbHandle, type DbHandle } from '../db.js';
+import { runInOrg } from '../org-context.js';
+import { currentOrg, findOrgProject, orgBroadcast, stayInOrg } from '../org-work.js';
 import { featuresForPath, loadFeatureMap, type FeatureMap } from '../feature-map.js';
 import { deleteEscapedDefectMiss, saveEscapedDefectMiss } from '../finalize/qa-escaped-defects.js';
 import type { DeploymentRow, KanbanBoardRow, KanbanCardRow, Project, RouteDeps } from '../types.js';
@@ -572,10 +574,12 @@ export async function confirmEscapedDefect(
 ): Promise<EscapedDefectLink> {
   const org = currentDbHandle();
   const row = decidedLink(org, decision);
-  return settle(deps, org, row, () => {
-    updateLink(org.db, row.id, decided('confirmed', decision.userId));
-    return { id: row.id, type: 'confirmed' };
-  });
+  return stayInOrg(() =>
+    settle(deps, org, row, () => {
+      updateLink(org.db, row.id, decided('confirmed', decision.userId));
+      return { id: row.id, type: 'confirmed' };
+    }),
+  );
 }
 
 /** Say that the card did not cause the defect. The link is kept as removed. */
@@ -620,6 +624,13 @@ export function settleProposedCase(
 
 /** Name another card as the cause. The old link is kept as removed. */
 export async function changeEscapedDefectCause(
+  deps: Deps,
+  decision: Decision & { causeCardId: string },
+): Promise<EscapedDefectLink> {
+  return stayInOrg(() => changeCause(deps, decision));
+}
+
+async function changeCause(
   deps: Deps,
   decision: Decision & { causeCardId: string },
 ): Promise<EscapedDefectLink> {
@@ -695,7 +706,7 @@ async function settle(
   write: () => { id: string; type: EscapedDefectEvent['type'] },
 ): Promise<EscapedDefectLink> {
   const { id, type } = org.db.transaction(write).immediate();
-  const project = deps.findProject(before.project_id);
+  const project = findOrgProject(before.project_id);
   const featureMap = project ? await featureMapOf(project) : null;
   if (id !== before.id) applyLink(org, deps.broadcast, before.id, null);
   applyLink(org, deps.broadcast, id, featureMap);
@@ -721,9 +732,13 @@ export function startEscapedDefectLinks(deps: Deps & Pick<RouteDeps, 'getProject
   let work = Promise.resolve();
   const heads = new Map<string, string>();
   const enqueue = (project: Project, what: string, run: (ctx: Context) => Promise<void>): void => {
-    const ctx: Context = { org: currentDbHandle(), project, broadcast: deps.broadcast };
+    const home = currentOrg();
+    const ctx: Context = {
+      ...{ org: home.handle, project },
+      broadcast: orgBroadcast(deps.broadcast),
+    };
     work = work
-      .then(() => run(ctx))
+      .then(() => runInOrg(home, () => run(ctx)))
       .catch((err: unknown) => {
         console.error(`[escaped-defects] ${project.id}: ${what} was not linked:`, err);
       });

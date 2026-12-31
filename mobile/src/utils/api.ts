@@ -1,6 +1,7 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
+import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
 import {
   escapedDefectsPath,
   type CardEscapedDefects,
@@ -1570,6 +1571,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(reason ? { reason } : {}),
     }),
+  // Checks the Hub proposed for mistakes that keep coming back. Only a person may decide.
+  getCheckProposals: (projectId: string): Promise<{ proposals: CheckProposal[] }> =>
+    fetchJSON(checkProposalsPath(projectId)),
+  decideCheckProposal: (
+    projectId: string,
+    proposalId: string,
+    action: 'approve' | 'dismiss',
+  ): Promise<CheckProposal> =>
+    fetchJSON(checkProposalsPath(projectId, proposalId, action), { method: 'POST' }),
   getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),
   retireSkillLesson: (projectId: any, skillId: any, lessonId: any) =>
     fetchJSON(

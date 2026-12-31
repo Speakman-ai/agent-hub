@@ -90,6 +90,7 @@ import type {
 import type { QuotaHeadroomResponse } from '@shared/utils/quotaHeadroom';
 import type { SessionContextUsage } from '@shared/utils/contextUsage';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
+import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
 import {
   escapedDefectsPath,
   type CardEscapedDefects,
@@ -4124,6 +4125,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(reason ? { reason } : {}),
     }),
+  // Checks the Hub proposed for mistakes that keep coming back. Only a person may decide.
+  getCheckProposals: (projectId: string): Promise<{ proposals: CheckProposal[] }> =>
+    fetchJSON(checkProposalsPath(projectId)),
+  decideCheckProposal: (
+    projectId: string,
+    proposalId: string,
+    action: 'approve' | 'dismiss',
+  ): Promise<CheckProposal> =>
+    fetchJSON(checkProposalsPath(projectId, proposalId, action), { method: 'POST' }),
   // Stored learned lessons (active + retired) with counters. Retire/restore
   // require Admin+; a retired lesson leaves SKILL.md but stays recoverable.
   getSkillLessons: (projectId: any) => fetchJSON(`/projects/${projectId}/skill-lessons`),

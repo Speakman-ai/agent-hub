@@ -96,6 +96,37 @@ features:
       - mobile/src/utils/correctionCheck.ts
       - shared/utils/correctionCheck.ts
 
+  - id: proposed-checks
+    name: Proposed checks
+    aliases: [check proposals, proposed check, learning triggers, repeated failures]
+    description: >-
+      When the same mistake keeps coming back, the Hub proposes a check for it (lint rule, type, test or QA case) with the
+      evidence, and files a card on hold to build it. It looks at QA failures of one feature in two runs, a category of review
+      finding in one area on three cards, a correction in chat that a person gave twice or asked to be a rule, and escaped
+      defects. Nothing is applied until a person approves. On for projects with "Reflect on failed sessions" on.
+    route: /#/skills%3Apottery-studio
+    steps:
+      - 'On web open project Pottery Studio and click Skills in the sidebar. On mobile: Skills in the drawer'
+      - Under "Proposed checks" read the evidence, open a card or session of it, and press Approve or Dismiss
+      - 'On the board of the project open a waiting card, "Proposed check: ...", or an approved one, "Add a check: ..."'
+      - 'API: GET /api/projects/pottery-studio/check-proposals (`status=all` for decided ones), POST .../check-proposals/<id>/approve or /dismiss, and GET /api/projects/pottery-studio/stats/check-proposals (`since`, `until`) for the counts'
+    proof:
+      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has four waiting: "Booking the last seat from two windows", "Booking modules need a test file", "No moment imports" and "A voucher is redeemed once"; "Prices are a Cents type" is approved and "Voucher queries take parameters" dismissed'
+      - A waiting card does not say what the check is, and a member who may not read the source sessions sees no text of it on the Skills page either
+      - After Approve the proposal leaves the list, its card says what to build and loses the label `hold`; before that, assigning the card answers 409 `check_needs_approval`
+      - After Dismiss the card is in the Cancelled column
+      - 'An agent (global API key or session header) gets 403 `person_only` for both, and may read'
+      - A preview proposes nothing by itself
+    paths:
+      - server/learning-triggers.ts
+      - server/check-proposals.ts
+      - server/chat-rules.ts
+      - server/routes/check-proposals*.ts
+      - server/preview-fixture/check-proposals*.ts
+      - shared/utils/checkProposals.ts
+      - client/src/components/ProposedChecks*.tsx
+      - mobile/src/components/ProposedChecks*.tsx
+
   - id: repeated-finding-check-suggestions
     name: Check suggestions for repeated review findings
     aliases: [repeated findings, suggest a check, recurring reviewer finding]

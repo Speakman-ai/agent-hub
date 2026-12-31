@@ -704,6 +704,16 @@ describe('project routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('does not let an agent decide on a proposed check', async () => {
+      const app = makeApp({ agentCaller: true });
+      for (const action of ['approve', 'Dismiss/']) {
+        const res = await request(app).post(`/api/projects/local-a/check-proposals/c1/${action}`);
+        expect(res.status).toBe(403);
+        expect(res.body.code).toBe('person_only');
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('tells the Hub whether the window or an agent sent a call, whatever the caller claims', async () => {
       fakeHubs({ [HUB_A]: { 'POST /api/projects/acme/board/phases/p1/run': () => json({}) } });
       const run = (app: express.Express) =>

@@ -33,6 +33,7 @@ import { pickAgentForCard, pickLead, pickMainDevAgent } from './routing.js';
 import { queueEpicCardNext } from './epic-card-queue.js';
 import { agentAcceptsAutonomousTickets } from './agent-autonomy.js';
 import { assertEngineCredsOrThrow, EngineAuthRequiredError } from './per-user-cli-spawn.js';
+import { CHECK_NEEDS_APPROVAL, cardAwaitsCheckApproval } from './correction-checks.js';
 import { hasHoldLabel } from './epic-manager-events.js';
 import { canRunEpicFromSession } from '../shared/utils/epicPlanning.js';
 import {
@@ -1150,6 +1151,7 @@ export function cardStartRefusal(
   ) {
     return { code: 'ineligible', error: `"${card.title}" is no longer in To Do and unassigned` };
   }
+  if (cardAwaitsCheckApproval(card.id)) return { code: 'held', error: CHECK_NEEDS_APPROVAL };
   const liveWorker = liveWorkerSessionForCard(card.id);
   if (liveWorker) {
     return {

@@ -76,6 +76,7 @@ describe('jobs in a second Hub', () => {
       'docker-leftover-sweep',
       'signal-cards',
       'escaped-defects',
+      'learning-triggers',
     ] as const) {
       expect(HUB_JOBS[name].secondHub, name).toBe('live-only');
     }
@@ -323,6 +324,7 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
     ['deploy/deploy-trigger-hook.ts', 'maybeRunDeployTriggers'],
   ],
   'signal-cards': [['signals/signal-sessions.ts', 'whyHeld']],
+  'learning-triggers': [['learning-triggers.ts', 'runPass']],
   'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],
   'scheduled-security-scan': [['security-audit/autofix.ts', 'maybeAutofixAfterUnattendedScan']],
   'merge-recovery': [

@@ -176,6 +176,11 @@ const judged = (chat: Chat, starts: boolean) =>
     : vi.waitFor(() => expect(pendingEpicStartApproval(chat.epicId)).not.toBeNull(), {
         timeout: 5000,
       });
+const rules = (chat: Chat) =>
+  getDb()
+    .prepare('SELECT sentence FROM chat_rules WHERE session_id = ?')
+    .pluck()
+    .all(chat.sessionId);
 const queued = (chat: Chat) =>
   getStmts().getNextQueuedMessage.get(chat.sessionId) as DrainedQueueRow | undefined;
 
@@ -294,5 +299,62 @@ describe('whose the last message of a chat is', () => {
     const chat = await planningChat();
     await say(agentKey, chat, 'From an agent');
     expect(lastMessageFromPerson(chat.sessionId)).toBe(false);
+  });
+});
+
+describe('a rule stated in a chat', () => {
+  const RULE = 'Never use moment.';
+  const ruleChat = async () => {
+    const chat = await planningChat();
+    findProject(projectByAgent.get(chat.agentId)!)!.reflector = { enabled: true };
+    return chat;
+  };
+  const stored = (chat: Chat) =>
+    vi.waitFor(
+      () =>
+        expect(
+          getDb()
+            .prepare(`SELECT 1 FROM messages WHERE session_id = ? AND content = ?`)
+            .get(chat.sessionId, RULE),
+        ).toBeDefined(),
+      { timeout: 5000 },
+    );
+
+  it.each(SENDERS)('from %s', async (_name, credentials, extra, counts) => {
+    const chat = await ruleChat();
+    answer(await connect(credentials()), chat, { ...extra, content: RULE });
+    await stored(chat);
+    if (counts) await vi.waitFor(() => expect(rules(chat)).toEqual([RULE]));
+    else expect(rules(chat)).toEqual([]);
+  });
+
+  it.each([
+    ['an epic manager wake', { _epicManagerWake: true }],
+    ['a poller run', { _sessionPollerRun: true }],
+    ['a Finalize dispatch', { _finalizeInternal: true }],
+    ['the prompt of a forward a person pressed', { _sentByPerson: true }],
+  ])('is not kept from %s', async (_name, flags) => {
+    const chat = await ruleChat();
+    await handleChat(null, {
+      ...{ type: 'chat', agentId: chat.agentId, sessionId: chat.sessionId, content: RULE },
+      ...flags,
+    } as unknown as ChatMessage);
+    await stored(chat);
+    expect(rules(chat)).toEqual([]);
+  });
+
+  it('is kept from a queued message once its turn starts', async () => {
+    const chat = await ruleChat();
+    getStmts().addMessage.run(
+      ...[`a-${chat.sessionId}`, chat.sessionId, 'assistant', 'Done.'],
+      ...[null, null, null, null, null, null, null],
+    );
+    busy.set(chat.sessionId, {});
+    answer(await connect(null), chat, { content: RULE });
+    await vi.waitFor(() => expect(queued(chat)).toBeDefined());
+    expect(rules(chat)).toEqual([]);
+    busy.clear();
+    await handleChat(null, drainedQueueChatMessage(queued(chat)!) as unknown as ChatMessage);
+    expect(rules(chat)).toEqual([RULE]);
   });
 });

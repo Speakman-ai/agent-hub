@@ -50,7 +50,10 @@ export interface EscapedDefectEvent {
 type LinkListener = (event: EscapedDefectEvent) => void | Promise<void>;
 const linkListeners = new Set<LinkListener>();
 
-/** Hear of every link that is created or confirmed, after it is stored. Returns how to stop. */
+/**
+ * Hear of every link that is created or confirmed, after it is stored. Called in the
+ * organization of the link (`org-context.ts`). Returns how to stop.
+ */
 export function onEscapedDefect(next: LinkListener): () => void {
   linkListeners.add(next);
   return () => void linkListeners.delete(next);

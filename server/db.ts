@@ -76,6 +76,8 @@ import {
 import {
   CORRECTION_CHECKS_SCHEMA,
   FINDING_CHECK_SUGGESTIONS_SCHEMA,
+  LEARNING_SCHEMA,
+  migrateCorrectionChecks,
 } from './correction-checks-schema.js';
 import {
   QA_ENVIRONMENT_PURPOSES,
@@ -4672,7 +4674,9 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   `);
 
   db.exec(GITHUB_PR_MERGES_SCHEMA);
+  migrateCorrectionChecks(db);
   db.exec(CORRECTION_CHECKS_SCHEMA);
+  db.exec(LEARNING_SCHEMA);
   db.exec(FINDING_CHECK_SUGGESTIONS_SCHEMA);
   {
     // The reviewer thread a finding was recorded with, so a thread shown in

@@ -426,7 +426,9 @@ export async function computeQualityStats(
 
   const checks = db
     .prepare(
-      `SELECT status, created_at, shipped_at, rule_name FROM correction_checks WHERE project_id = ?`,
+      // A check the Hub proposed counts from when a person approved it.
+      `SELECT status, COALESCE(approved_at, created_at) AS created_at, shipped_at, rule_name
+         FROM correction_checks WHERE project_id = ? AND status IN ('started', 'shipped')`,
     )
     .all(project.id) as Array<{
     status: string;

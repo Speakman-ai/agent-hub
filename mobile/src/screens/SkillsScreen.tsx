@@ -30,6 +30,7 @@ import {
 import { colors } from '../theme/colors';
 import ReflectorEvidence from '../components/ReflectorEvidence';
 import PendingMemoryChanges from '../components/PendingMemoryChanges';
+import ProposedChecks from '../components/ProposedChecks';
 import { palette, withAlpha } from '@shared/designTokens';
 
 /**
@@ -1353,6 +1354,14 @@ export default function SkillsScreen() {
                 loadLessons();
               }}
               onOpenSession={openLessonSession}
+            />
+            <ProposedChecks
+              projectId={activeProjectId}
+              refreshKey={skillImprovementRefreshKey}
+              onOpenSession={openLessonSession}
+              onOpenCard={(projectId, cardId) =>
+                navigation.navigate('Kanban', { projectId, cardId })
+              }
             />
             <PendingMemoryChanges
               projectId={activeProjectId}

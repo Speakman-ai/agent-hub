@@ -100,7 +100,8 @@ function fence(text: string): string {
   return `${marks}text\n${text}\n${marks}`;
 }
 
-const quoted = (value: unknown, max: number): string => {
+/** Redacted, capped and fenced. Empty for no text. */
+export const quoteEvidence = (value: unknown, max: number): string => {
   const text = clean(value, max);
   return text ? fence(text) : '';
 };
@@ -203,7 +204,7 @@ export function signalCardBody(args: {
     [
       'What happened',
       [
-        quoted(evidence.whatHappened, MAX.what),
+        quoteEvidence(evidence.whatHappened, MAX.what),
         ...(samples.length > 0 ? ['Samples:', ...samples.map(fence)] : []),
       ]
         .filter(Boolean)
@@ -217,7 +218,7 @@ export function signalCardBody(args: {
       steps.length > 0 ? fence(steps.map((step, i) => `${i + 1}. ${step}`).join('\n')) : '',
     ],
     ['Session replays', replaySection(evidence.replayLinks)],
-    ['Seed data', quoted(evidence.seedData, MAX.seedData)],
+    ['Seed data', quoteEvidence(evidence.seedData, MAX.seedData)],
   ];
   return [
     `The Hub filed this card from a production signal. ${EVIDENCE_NOTE}`,
@@ -233,7 +234,10 @@ export function recurrenceComment(
   lastSeen: number,
 ): string {
   const samples = list(evidence.samples, MAX.commentSamples, MAX.sample);
-  const evidenceText = [quoted(evidence.whatHappened, MAX.commentWhat), ...samples.map(fence)];
+  const evidenceText = [
+    quoteEvidence(evidence.whatHappened, MAX.commentWhat),
+    ...samples.map(fence),
+  ];
   return [
     `Seen again: ${times(count)} in total, last at ${utc(lastSeen)}.`,
     whereLines(evidence).join('\n'),
@@ -251,7 +255,7 @@ export const cameBackComment = (card: {
 }): string => `The problem came back. New card: ${nameCard(card)}.`;
 
 export function resolvedComment(source: SignalSource, at: number, note: string | null): string {
-  const text = quoted(note, MAX.commentWhat);
+  const text = quoteEvidence(note, MAX.commentWhat);
   return [
     `${SIGNAL_SOURCE_LABELS[source]} resolved at ${utc(at)}. The card stays open for a person or its session to close.`,
     ...(text ? [EVIDENCE_NOTE, text] : []),

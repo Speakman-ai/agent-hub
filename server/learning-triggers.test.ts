@@ -1,0 +1,694 @@
+/**
+ * Proposed checks from the timer's sweep and the escaped defect event to the card,
+ * the decision and the counts, on the app's own database. The model is a stub.
+ */
+import './test/setup.js';
+import { randomUUID } from 'crypto';
+import type supertest from 'supertest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cardStartRefusal } from './autonomous.js';
+import { noteChatRule } from './chat-rules.js';
+import { listCorrectionChecks, observeBroadcastForCorrectionChecks } from './correction-checks.js';
+import { getDb, getStmts } from './db.js';
+import { recordReviewRound } from './finalize/review-history.js';
+import { runHubJob } from './hub-jobs.js';
+import {
+  DISMISSED_QUIET_MS,
+  LEARNING_RUNS_PER_DAY,
+  LEARNING_WINDOW_MS,
+  startLearningTriggers,
+  type LearningDeps,
+} from './learning-triggers.js';
+import { deleteProjectScopedRows } from './project-owner-cascade.js';
+import { findProject } from './project-model.js';
+import type { RootCause, RootCauseReflection } from './reflector.js';
+import { emitEscapedDefect } from './signals/escaped-defect-events.js';
+import { getLink, insertLink } from './signals/escaped-defect-store.js';
+import { createAgent, createProject, getRequest } from './test/helpers.js';
+import type { KanbanCardRow, KanbanEpicRow, Project, RouteDeps, SessionRow } from './types.js';
+import type { CheckProposal, CheckProposalStats } from '../shared/utils/checkProposals.js';
+import { signalSettings } from '../shared/utils/signals.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+/** Noon, so that a few hours more are the same UTC day. */
+const NOW = Date.parse('2026-12-15T12:00:00Z');
+const DRAFT = {
+  checkKind: 'lint_rule' as const,
+  title: 'Forbid the thing',
+  mistake: 'The thing is done again and again.',
+  check: 'A lint rule that fails when the thing is done.',
+};
+
+let request: supertest.Agent;
+let deps: RouteDeps;
+let now: number;
+let triggers: ReturnType<typeof startLearningTriggers>;
+const reflect = vi.fn<(cause: RootCause) => Promise<RootCauseReflection>>();
+let projects: Project[] = [];
+
+beforeAll(async () => {
+  request = await getRequest();
+  ({ routeDeps: deps } = await import('./index.js'));
+}, 60_000);
+beforeEach(() => {
+  now = NOW;
+  projects = [];
+  reflect.mockReset().mockResolvedValue({ outcome: 'proposed', draft: DRAFT });
+  triggers = startLearningTriggers({
+    ...(deps as LearningDeps),
+    ...{ getProjects: () => projects, now: () => now, reflect },
+  });
+});
+afterEach(async () => {
+  triggers.stop();
+  await triggers.settled();
+  vi.unstubAllEnvs();
+});
+afterAll(() => vi.restoreAllMocks());
+
+async function setup(reflector: Project['reflector'] = { enabled: true, dailyCap: 50 }) {
+  const id = (await createProject()).id as string;
+  const agentId = (await createAgent({ projectId: id, role: 'dev' })).id as string;
+  const project = findProject(id)!;
+  project.reflector = reflector;
+  projects.push(project);
+  const base = `/api/projects/${id}`;
+  const board = async () =>
+    (await request.get(`${base}/board`).expect(200)).body as {
+      columns: Array<{ id: string; name: string }>;
+    };
+  const { columns } = await board();
+  const column = (name: string) => columns.find((c) => c.name === name)!.id;
+
+  /** A card with its session and a Finalize run. */
+  const change = async () => {
+    const sessionId = randomUUID();
+    getStmts().createSession.run(sessionId, agentId, 'S', 'claude-code', 'm', 0, 0, 1);
+    const card = await request
+      .post(`${base}/board/cards`)
+      .send({ title: `Card ${sessionId}`, columnId: column('Done') })
+      .expect(200);
+    const cardId = card.body.id as string;
+    return { cardId, sessionId, runId: addRun(cardId, sessionId) };
+  };
+  const addRun = (
+    cardId: string,
+    sessionId: string | null,
+    retryOf: string | null = null,
+  ): string => {
+    const runId = randomUUID();
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_runs (id, card_id, session_id, project_id, branch, head_sha,
+           idempotency_key, status, trigger_source, triggered_by_user_id, author_name, author_email,
+           started_at, retry_of_run_id)
+         VALUES (?, ?, ?, ?, 'b', 'h', ?, 'pushed', 'user', 'u', 'n', 'e', ?, ?)`,
+      )
+      .run(runId, cardId, sessionId, id, runId, now, retryOf);
+    return runId;
+  };
+  type Change = Awaited<ReturnType<typeof change>>;
+  const qaFail = (
+    { runId }: Pick<Change, 'runId'>,
+    opts: { title?: string; feature?: string | null; at?: number; verdict?: string } = {},
+  ) => {
+    const { title = 'Pay', feature = 'checkout', at = now, verdict = 'fail' } = opts;
+    const planId = randomUUID();
+    const caseId = randomUUID();
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO qa_plans (id, project_id, title, target_url, kind) VALUES (?, ?, 'P', '', 'finalize')`,
+    ).run(planId, id);
+    db.prepare('INSERT INTO qa_cases (id, plan_id, title, feature_id) VALUES (?, ?, ?, ?)').run(
+      ...[caseId, planId, title, feature],
+    );
+    const attempts = [{ qaRunId: randomUUID(), verdict }];
+    db.prepare(
+      'INSERT INTO finalize_qa_rounds (run_id, recorded_at, project_id, progress) VALUES (?, ?, ?, ?)',
+    ).run(runId, at, id, JSON.stringify({ cases: [{ caseId, title, attempts }] }));
+  };
+  const review = (
+    c: Change,
+    category = 'security',
+    file = 'src/pay/card.ts',
+    body = 'Not escaped.',
+  ) =>
+    recordReviewRound(getStmts(), {
+      ...{ runId: c.runId, projectId: id, cardId: c.cardId, sessionId: c.sessionId },
+      ...{ verdict: 'changes_requested', loopRound: 1, now },
+      findings: [{ file_path: file, line_start: 1, line_end: 1, body, category }],
+    });
+  const defect = (
+    c: Change,
+    opts: { confidence?: 'high' | 'medium'; feature?: string; at?: number } = {},
+  ) => {
+    const { confidence = 'high', feature = 'checkout', at = now } = opts;
+    const linkId = randomUUID();
+    insertLink(getDb(), {
+      ...{ id: linkId, project_id: id, defect_kind: 'signal_card', defect_id: linkId },
+      ...{ defect_card_id: null, defect_title: 'Charged twice', defect_seen_at: at },
+      ...{ evidence: '{}', cause_card_id: c.cardId, cause_pr_url: null, cause_run_id: c.runId },
+      ...{ cause_session_id: c.sessionId, cause_agent_id: agentId, cause_merged_at: at },
+      ...{ cause_files: null, cause_features: JSON.stringify([feature]) },
+      ...{ matched_by: 'release_path', confidence, state: 'unconfirmed' },
+      ...{ decided_by_user_id: null, decided_at: null, proposed_case: null, proposed_as: null },
+      created_at: at,
+    });
+    return linkId;
+  };
+  const say = (sessionId: string, content: string, at = now) =>
+    noteChatRule(project, { id: randomUUID(), sessionId, content }, at);
+  const proposals = async (status = 'all') =>
+    (await request.get(`${base}/check-proposals?status=${status}`).expect(200)).body
+      .proposals as CheckProposal[];
+  const decide = (proposalId: string, action: 'approve' | 'dismiss') =>
+    request.post(`${base}/check-proposals/${proposalId}/${action}`);
+  const card = (cardId: string) => getStmts().getKanbanCard.get(cardId) as KanbanCardRow;
+  const comments = (cardId: string) =>
+    (getStmts().getKanbanCardComments.all(cardId) as Array<{ content: string }>).map(
+      (c) => c.content,
+    );
+  return {
+    ...{ id, base, agentId, project, column, board, change, addRun, qaFail, review, defect, say },
+    ...{ proposals, decide, card, comments },
+  };
+}
+type Setup = Awaited<ReturnType<typeof setup>>;
+
+/** A project with one proposal, from a rule a person asked for. */
+async function withProposal() {
+  const p = await setup();
+  const { sessionId } = await p.change();
+  p.say(sessionId, 'Never use moment. Make this a rule.');
+  await triggers.sweep();
+  const [proposal] = await p.proposals();
+  return { ...p, sessionId, proposal: proposal! };
+}
+
+describe('QA failures', () => {
+  it('proposes once a feature failed in two runs, with both as evidence', async () => {
+    const p = await setup();
+    const first = await p.change();
+    p.qaFail(first, { title: 'Pay by card' });
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+    const second = await p.change();
+    p.qaFail(second, { title: 'Pay by invoice' });
+    await triggers.sweep();
+    const [proposal, ...others] = await p.proposals();
+    expect(others).toEqual([]);
+    expect(proposal).toMatchObject({
+      ...{ trigger: 'qa_failure', status: 'proposed', checkKind: 'lint_rule' },
+      draft: { title: DRAFT.title, mistake: DRAFT.mistake, check: DRAFT.check },
+    });
+    expect(proposal!.evidence.map((e) => [e.cardId, e.runId, e.sessionId, e.text])).toEqual([
+      [first.cardId, first.runId, first.sessionId, 'QA case "Pay by card" failed.'],
+      [second.cardId, second.runId, second.sessionId, 'QA case "Pay by invoice" failed.'],
+    ]);
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+
+  it('knows a case without a feature by its title', async () => {
+    const p = await setup();
+    p.qaFail(await p.change(), { title: 'Pay by card', feature: null });
+    p.qaFail(await p.change(), { title: 'pay by  Card', feature: null });
+    p.qaFail(await p.change(), { title: 'Log in', feature: null });
+    await triggers.sweep();
+    expect((await p.proposals()).map((x) => x.evidence.length)).toEqual([2]);
+  });
+
+  it('does not count another round or retry of the same run, other features, passes or old failures', async () => {
+    const p = await setup();
+    const one = await p.change();
+    p.qaFail(one, { at: now - 1 });
+    p.qaFail(one);
+    p.qaFail({ runId: p.addRun(one.cardId, one.sessionId, one.runId) });
+    p.qaFail(await p.change(), { feature: 'search' });
+    p.qaFail(await p.change(), { verdict: 'pass' });
+    p.qaFail(await p.change(), { at: now - LEARNING_WINDOW_MS - 1 });
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+    expect(reflect).not.toHaveBeenCalled();
+  });
+});
+
+describe('QA runs that share a card or have none', () => {
+  it('counts two runs of one card', async () => {
+    const p = await setup();
+    const one = await p.change();
+    p.qaFail(one);
+    p.qaFail({ runId: p.addRun(one.cardId, one.sessionId) });
+    await triggers.sweep();
+    expect((await p.proposals()).map((x) => x.evidence.map((e) => e.cardId))).toEqual([
+      [one.cardId, one.cardId],
+    ]);
+  });
+
+  it('counts runs without a card', async () => {
+    const p = await setup();
+    p.qaFail({ runId: p.addRun('', null) });
+    p.qaFail({ runId: p.addRun('', null) });
+    await triggers.sweep();
+    expect((await p.proposals()).map((x) => x.evidence.map((e) => e.cardId))).toEqual([
+      [null, null],
+    ]);
+  });
+});
+
+describe('review findings', () => {
+  it('proposes once a category came up in one area on three cards', async () => {
+    const p = await setup();
+    p.review(await p.change());
+    p.review(await p.change());
+    p.review(await p.change(), 'security', 'lib/other/x.ts');
+    p.review(await p.change(), 'performance');
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+    p.review(await p.change(), 'security', 'src/pay/deep/er.ts');
+    await triggers.sweep();
+    const [proposal] = await p.proposals();
+    expect(proposal).toMatchObject({ trigger: 'review_category' });
+    expect(proposal!.evidence).toHaveLength(3);
+    expect(reflect.mock.calls[0]![0].label).toBe('security findings in src/pay');
+  });
+
+  it('leaves findings without a category alone, and patterns a person already settled', async () => {
+    const p = await setup();
+    for (let i = 0; i < 3; i++) {
+      const c = await p.change();
+      p.review(c, 'uncategorized');
+      p.review(c);
+    }
+    const { fingerprint } = getDb()
+      .prepare(
+        `SELECT fingerprint FROM finalize_review_findings WHERE project_id = ? AND category = 'security'`,
+      )
+      .get(p.id) as { fingerprint: string };
+    getDb()
+      .prepare('INSERT INTO finding_check_suggestion_dismissals VALUES (?, ?, NULL, 1)')
+      .run(p.id, fingerprint);
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+  });
+});
+
+describe('corrections in chat', () => {
+  it('proposes when a similar one comes a second time', async () => {
+    const p = await setup();
+    const a = await p.change();
+    p.say(a.sessionId, 'Nice. Never use moment here.');
+    p.say(a.sessionId, 'Never push to main.');
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+    p.say((await p.change()).sessionId, 'My secret plan is long. Please stop using moment.');
+    await triggers.sweep();
+    const [proposal, ...others] = await p.proposals();
+    expect(others).toEqual([]);
+    expect(proposal!.evidence.map((e) => e.text)).toEqual([
+      'Never use moment here.',
+      'Please stop using moment.',
+    ]);
+  });
+
+  it('proposes at once when a rule is asked for', async () => {
+    expect((await withProposal()).proposal).toMatchObject({ trigger: 'chat_correction' });
+  });
+
+  it('keeps nothing for a project without the reflector, and nothing old', async () => {
+    const off = await setup({ enabled: false });
+    off.say((await off.change()).sessionId, 'Never use moment. Make this a rule.');
+    const on = await setup();
+    const old = now - LEARNING_WINDOW_MS - 1;
+    on.say((await on.change()).sessionId, 'Never use moment. Make this a rule.', old);
+    await triggers.sweep();
+    const kept = getDb().prepare('SELECT COUNT(*) FROM chat_rules WHERE project_id IN (?, ?)');
+    expect(kept.pluck().get(off.id, on.id)).toBe(0);
+    expect(reflect).not.toHaveBeenCalled();
+  });
+
+  it('does not add up the corrections of two projects', async () => {
+    for (const p of [await setup(), await setup()]) {
+      p.say((await p.change()).sessionId, 'Never use moment.');
+    }
+    await triggers.sweep();
+    expect(reflect).not.toHaveBeenCalled();
+  });
+});
+
+describe('escaped defects', () => {
+  it('proposes when a person confirms a link, without waiting for the timer', async () => {
+    const p = await setup();
+    const c = await p.change();
+    now = Date.now();
+    const linkId = p.defect(c, { confidence: 'medium' });
+    emitEscapedDefect({ type: 'created', link: getLink(getDb(), linkId) });
+    await triggers.settled();
+    expect(await p.proposals()).toEqual([]);
+    now = Date.now() + 1000;
+    await request
+      .post(`${p.base}/board/cards/${c.cardId}/escaped-defects/${linkId}/confirm`)
+      .expect(200);
+    await triggers.settled();
+    const [proposal] = await p.proposals();
+    expect(proposal).toMatchObject({ trigger: 'escaped_defect' });
+    expect(proposal!.evidence).toMatchObject([{ ref: `defect:${linkId}`, cardId: c.cardId }]);
+    expect(proposal!.evidence[0]!.text).toContain('Charged twice');
+  });
+
+  it('proposes for a new link of high confidence, and adds the next one of the feature', async () => {
+    const p = await setup();
+    const link = () => async (feature?: string) => {
+      const id = p.defect(await p.change(), feature ? { feature } : {});
+      emitEscapedDefect({ type: 'created', link: getLink(getDb(), id) });
+      await triggers.settled();
+    };
+    await link()();
+    await link()();
+    expect((await p.proposals()).map((x) => x.evidence.length)).toEqual([2]);
+    await link()('search');
+    expect((await p.proposals()).map((x) => x.evidence.length)).toEqual([1, 2]);
+  });
+});
+
+describe('one proposal per root cause', () => {
+  it('adds what happens later to it, with one comment, and asks the model no more', async () => {
+    const p = await withProposal();
+    const cardId = p.proposal.card!.id;
+    p.say(p.sessionId, 'Do not use moment!');
+    p.say(p.sessionId, 'Never use moment');
+    await triggers.sweep();
+    await triggers.sweep();
+    const [proposal, ...others] = await p.proposals();
+    expect(others).toEqual([]);
+    expect(proposal!.evidence).toHaveLength(3);
+    expect(p.comments(cardId)).toEqual([
+      expect.stringContaining('On hold until a person approves'),
+      expect.stringMatching(/^It happened again/),
+    ]);
+    expect(reflect).toHaveBeenCalledTimes(1);
+
+    await p.decide(p.proposal.id, 'approve').expect(200);
+    p.say(p.sessionId, 'Stop using moment');
+    await triggers.sweep();
+    expect((await p.proposals()).map((x) => [x.status, x.evidence.length])).toEqual([
+      ['started', 4],
+    ]);
+  });
+
+  it('leaves a dismissed one alone for 90 days, then counts only what is new', async () => {
+    const p = await withProposal();
+    now = Date.now();
+    await p.decide(p.proposal.id, 'dismiss').expect(200);
+    const say = () => p.say(p.sessionId, 'Never use moment. Make this a rule.');
+    now += DISMISSED_QUIET_MS - DAY;
+    say();
+    await triggers.sweep();
+    expect(await p.proposals('proposed')).toEqual([]);
+    now += 2 * DAY;
+    say();
+    await triggers.sweep();
+    expect(await p.proposals('proposed')).toHaveLength(1);
+  });
+
+  it('proposes again when it comes back after the check shipped', async () => {
+    const p = await withProposal();
+    getDb()
+      .prepare(`UPDATE correction_checks SET status = 'shipped', shipped_at = ? WHERE id = ?`)
+      .run(now + 1, p.proposal.id);
+    now += 2 * DAY;
+    await triggers.sweep();
+    expect(await p.proposals()).toHaveLength(1);
+    p.say(p.sessionId, 'Never use moment. Make this a rule.');
+    await triggers.sweep();
+    expect((await p.proposals()).map((x) => [x.status, x.evidence.length])).toEqual([
+      ['proposed', 1],
+      ['shipped', 1],
+    ]);
+  });
+});
+
+describe('model runs', () => {
+  const askFor = async (p: Setup, rules: string[]) => {
+    const { sessionId } = await p.change();
+    for (const rule of rules) p.say(sessionId, `Never ${rule}. Make this a rule.`);
+  };
+  const RULES = ['eat glass', 'juggle knives', 'pet tigers', 'swim upstream', 'drink ink'];
+
+  it(`stops after ${LEARNING_RUNS_PER_DAY} a day and goes on the next day`, async () => {
+    const p = await setup();
+    await askFor(p, RULES);
+    await triggers.sweep();
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(LEARNING_RUNS_PER_DAY);
+    now += DAY;
+    await triggers.sweep();
+    expect(await p.proposals()).toHaveLength(RULES.length);
+  });
+
+  it("stays inside the project's own limit, which failed sessions use too", async () => {
+    const p = await setup({ enabled: true, dailyCap: 2 });
+    const at = new Date(now).toISOString();
+    getDb()
+      .prepare(
+        `INSERT INTO reflector_runs (id, project_id, session_id, trigger_kind, status, model_ran, created_at, updated_at)
+         VALUES (?, ?, 's', 'fix_no_progress', 'nothing', 1, ?, ?)`,
+      )
+      .run(randomUUID(), p.id, at, at);
+    await askFor(p, RULES);
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again only after something new happened when the model had no answer', async () => {
+    const p = await setup();
+    reflect.mockResolvedValue({ outcome: 'nothing', modelRan: true });
+    await askFor(p, ['eat glass']);
+    await triggers.sweep();
+    now += 2 * DAY;
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(1);
+    await askFor(p, ['eat glass']);
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(2);
+    expect(await p.proposals()).toEqual([]);
+  });
+
+  it('tries a failed run again a day later, and one without an engine at once', async () => {
+    const p = await setup();
+    await askFor(p, ['eat glass']);
+    reflect.mockResolvedValueOnce({ outcome: 'no_engine', modelRan: false });
+    await triggers.sweep();
+    reflect.mockRejectedValueOnce(new Error('crashed'));
+    await triggers.sweep();
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(2);
+    now += DAY;
+    await triggers.sweep();
+    expect(await p.proposals()).toHaveLength(1);
+  });
+
+  it('proposes nothing in a second Hub, with the reflector off, or while the project is paused', async () => {
+    const p = await setup();
+    await askFor(p, ['eat glass']);
+    vi.stubEnv('AGENT_HUB_PREVIEW', '1');
+    expect(runHubJob('learning-triggers', () => 'started')).toBeUndefined();
+    await triggers.sweep();
+    vi.unstubAllEnvs();
+    p.project.reflector = { enabled: false };
+    await triggers.sweep();
+    p.project.reflector = { enabled: true };
+    p.project.autonomy = { enabled: true, paused: true } as Project['autonomy'];
+    await triggers.sweep();
+    expect(reflect).not.toHaveBeenCalled();
+    delete p.project.autonomy;
+    await triggers.sweep();
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the card', () => {
+  const refusal = (p: Setup, cardId: string, startedByPerson = false) => {
+    const card = p.card(cardId);
+    const epic = { id: card.epic_id, board_id: card.board_id } as KanbanEpicRow;
+    return cardStartRefusal(card, epic, p.column('To Do'), { startedByPerson })?.code ?? null;
+  };
+  const assign = (p: Setup, cardId: string) =>
+    request.post(`${p.base}/board/cards/${cardId}/assign`).send({ agentId: 'no-such-agent' });
+
+  it('is on hold until a person approves, and is then ordinary work', async () => {
+    const p = await withProposal();
+    const cardId = p.proposal.card!.id;
+    expect(p.card(cardId)).toMatchObject({
+      title: 'Proposed check: A person gave the same correction again, or asked for a rule',
+      labels: 'proposed-check,hold',
+      ...{ assignee: null, session_id: null, epic_id: null, column_id: p.column('To Do') },
+    });
+    // Taking the label off does not release it.
+    getDb().prepare('UPDATE kanban_cards SET labels = NULL WHERE id = ?').run(cardId);
+    expect(refusal(p, cardId)).toBe('held');
+    expect(refusal(p, cardId, true)).toBe('held');
+    expect((await assign(p, cardId).expect(409)).body.code).toBe('check_needs_approval');
+
+    getDb()
+      .prepare(`UPDATE kanban_cards SET labels = 'proposed-check,hold' WHERE id = ?`)
+      .run(cardId);
+    const { body } = await p.decide(p.proposal.id, 'approve').expect(200);
+    expect(body).toMatchObject({ status: 'started', card: { id: cardId } });
+    expect(p.card(cardId)).toMatchObject({
+      ...{ title: 'Add a check: Forbid the thing', labels: 'proposed-check' },
+      description: expect.stringContaining('correction-to-check'),
+    });
+    expect(refusal(p, cardId)).toBeNull();
+    await assign(p, cardId).expect(404);
+    await p.decide(p.proposal.id, 'dismiss').expect(409);
+  });
+
+  it('keeps what a person wrote on it when it is approved', async () => {
+    const p = await withProposal();
+    const cardId = p.proposal.card!.id;
+    getDb()
+      .prepare(`UPDATE kanban_cards SET title = 'Mine', description = 'My notes' WHERE id = ?`)
+      .run(cardId);
+    await p.decide(p.proposal.id, 'approve').expect(200);
+    const { title, description } = p.card(cardId);
+    expect(title).toBe('Mine');
+    expect(description).toMatch(/^The Hub proposed this check[\s\S]*My notes$/);
+  });
+
+  it('is cancelled by a dismissal', async () => {
+    const p = await withProposal();
+    await p.decide(p.proposal.id, 'dismiss').expect(200);
+    const { columns } = await p.board();
+    expect(columns.find((c) => c.id === p.card(p.proposal.card!.id).column_id)?.name).toBe(
+      'Cancelled',
+    );
+  });
+
+  it('is filed again when it was deleted before the approval', async () => {
+    const p = await withProposal();
+    getStmts().deleteKanbanCard.run(p.proposal.card!.id);
+    const { body } = await p.decide(p.proposal.id, 'approve').expect(200);
+    expect(p.card((body as CheckProposal).card!.id).labels).toBe('proposed-check');
+  });
+
+  it('joins the signals epic, unless that is running', async () => {
+    const p = await setup();
+    const epic = (await request.post(`${p.base}/board/epics`).send({ name: 'E', color: '#6366F1' }))
+      .body as { id: string };
+    p.project.signals = { ...signalSettings(null), epicId: epic.id };
+    const { sessionId } = await p.change();
+    const propose = async (rule: string) => {
+      p.say(sessionId, `Never ${rule}. Make this a rule.`);
+      await triggers.sweep();
+      return p.card((await p.proposals())[0]!.card!.id).epic_id;
+    };
+    expect(await propose('eat glass')).toBe(epic.id);
+    getDb().prepare('UPDATE kanban_epics SET autonomous = 1 WHERE id = ?').run(epic.id);
+    now += 1;
+    expect(await propose('juggle knives')).toBeNull();
+  });
+});
+
+describe('who may decide', () => {
+  it('refuses agents, who may read', async () => {
+    const p = await withProposal();
+    for (const action of ['approve', 'dismiss'] as const) {
+      const res = await p.decide(p.proposal.id, action).set('x-agent-hub-session-id', p.sessionId);
+      expect([res.status, res.body.code]).toEqual([403, 'person_only']);
+    }
+    const read = await request
+      .get(`${p.base}/check-proposals`)
+      .set('x-agent-hub-session-id', p.sessionId)
+      .expect(200);
+    expect(read.body.proposals).toMatchObject([{ id: p.proposal.id, status: 'proposed' }]);
+  });
+
+  it('knows no proposal of another project', async () => {
+    const p = await withProposal();
+    const other = await setup();
+    await other.decide(p.proposal.id, 'approve').expect(404);
+  });
+});
+
+describe('correction checks and counts', () => {
+  it('shows a proposal among the checks once approved, and ships it with its card', async () => {
+    const p = await withProposal();
+    expect(listCorrectionChecks(p.id)).toEqual([]);
+    const quality = () => request.get(`${p.base}/stats/quality`).expect(200);
+    expect((await quality()).body.corrections).toMatchObject({ started_total: 0 });
+    await p.decide(p.proposal.id, 'approve').expect(200);
+    expect(listCorrectionChecks(p.id)).toMatchObject([{ status: 'started', session_id: null }]);
+    expect((await quality()).body.corrections).toMatchObject({ started_total: 1 });
+
+    const { sessionId } = p;
+    const branch = `b-${sessionId}`;
+    getDb().prepare('UPDATE sessions SET worktree_branch = ? WHERE id = ?').run(branch, sessionId);
+    getDb()
+      .prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?')
+      .run(sessionId, p.proposal.card!.id);
+    await request
+      .patch(`/api/sessions/${sessionId}/correction-check`)
+      .send({ ruleName: 'no-moment' })
+      .expect(200);
+    const mergedAt = Date.now() + 1000;
+    getDb()
+      .prepare(
+        `INSERT INTO pull_requests (id, project_id, number, title, head_branch, base_branch,
+           head_sha, status, author, created_at, updated_at, merged_at)
+         VALUES (?, ?, 1, 't', ?, 'main', 'h', 'merged', 'a', 1, 1, ?)`,
+      )
+      .run(randomUUID(), p.id, branch, mergedAt);
+    observeBroadcastForCorrectionChecks(
+      { type: 'native_pr_update', action: 'merged', projectId: p.id },
+      { findProject, getSession: (id) => getStmts().getSession.get(id) as SessionRow },
+    );
+    expect(await p.proposals()).toMatchObject([{ status: 'shipped' }]);
+    expect(listCorrectionChecks(p.id)).toMatchObject([
+      { status: 'shipped', session_id: sessionId, rule_name: 'no-moment', shipped_at: mergedAt },
+    ]);
+  });
+
+  it('closes an approved one whose card was cancelled', async () => {
+    const p = await withProposal();
+    await p.decide(p.proposal.id, 'approve').expect(200);
+    getStmts().deleteKanbanCard.run(p.proposal.card!.id);
+    await triggers.sweep();
+    expect(await p.proposals()).toMatchObject([{ status: 'dismissed' }]);
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts each step when it happened, per trigger', async () => {
+    const p = await withProposal();
+    p.qaFail(await p.change());
+    p.qaFail(await p.change());
+    await triggers.sweep();
+    await p.decide(p.proposal.id, 'approve').expect(200);
+    const qa = (await p.proposals('proposed'))[0]!;
+    await p.decide(qa.id, 'dismiss').expect(200);
+    const stats = async (query = '') =>
+      (await request.get(`${p.base}/stats/check-proposals${query}`).expect(200))
+        .body as CheckProposalStats;
+    const none = { made: 0, approved: 0, dismissed: 0, shipped: 0 };
+    expect(await stats()).toEqual({
+      ...{ made: 2, approved: 1, dismissed: 1, shipped: 0 },
+      byTrigger: {
+        qa_failure: { ...none, made: 1, dismissed: 1 },
+        chat_correction: { ...none, made: 1, approved: 1 },
+        ...{ review_category: none, escaped_defect: none },
+      },
+    });
+    const day = (at: number) => new Date(at).toISOString();
+    expect(await stats(`?since=${day(NOW)}&until=${day(NOW)}`)).toMatchObject({ made: 2 });
+    expect(await stats(`?until=${day(NOW - 1)}`)).toMatchObject(none);
+    await request.get(`${p.base}/stats/check-proposals?since=yesterday`).expect(400);
+  });
+
+  it('goes with the project', async () => {
+    const p = await withProposal();
+    deleteProjectScopedRows(getStmts(), p.project);
+    for (const table of ['correction_checks', 'chat_rules', 'check_proposal_runs']) {
+      const rows = getDb().prepare(`SELECT 1 FROM ${table} WHERE project_id = ?`).all(p.id);
+      expect(rows, table).toEqual([]);
+    }
+  });
+});

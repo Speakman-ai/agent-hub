@@ -9847,6 +9847,7 @@ function HubApp({
                   onOpenSession={({ sessionId, agentId }: any) =>
                     focusAgentSession(agentId, sessionId)
                   }
+                  onOpenCard={openLinkedCard}
                 />
               ) : currentView === 'designs' ? (
                 <DesignsList

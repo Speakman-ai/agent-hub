@@ -310,7 +310,8 @@ import {
 import type { BrowserSessionOptions } from './browser.js';
 import { buildScopingModePreamble } from './scoping-mode-prompt.js';
 import { startEpicPickerToAppend } from './epic-start-picker.js';
-import { markMessageFromPerson } from './message-person.js';
+import { noteChatRule } from './chat-rules.js';
+import { hasAnswered, markMessageFromPerson } from './message-person.js';
 import { buildSkillBuilderModePreamble } from './skill-builder-mode-prompt.js';
 import { buildConsultModePreamble } from './consult-mode-prompt.js';
 import {
@@ -4266,6 +4267,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // What an agent may do about epics depends on who sent the last message.
       if (msg._sentByPerson && userMsgId && !isAutoContinuation) {
         markMessageFromPerson(project as Project, userMsgId);
+        // The prompt of a session someone started from a card or a forward was
+        // written by an agent: it arrives without a socket, or waits in the queue
+        // of a session that has not answered yet.
+        const typed = ws !== null || (msg._fromQueue === true && hasAnswered(sessionId));
+        if (typed) noteChatRule(project as Project, { id: userMsgId, sessionId, content });
       }
 
       // "Start the epic" on the Epic mode picker turns planning off and makes

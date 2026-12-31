@@ -42,6 +42,7 @@ import { buildAssignedCardSessionContext } from './assign-card-context.js';
 import { loadCardSupportTicketCommentContext } from './support-ticket-comment-context.js';
 import { loadCardUploadAttachments } from './card-attachments.js';
 import { hasUnreviewedReport } from './support-ticket-convert.js';
+import { CHECK_NEEDS_APPROVAL, cardAwaitsCheckApproval } from './correction-checks.js';
 import { cardNeedsDevHubKey, getDevHubApiKey } from './secrets.js';
 import { restoreCardAfterFailedAssign } from './kanban-assign-restore.js';
 import { enrichSessionForClient } from './session-checkpoint-rewind.js';
@@ -83,6 +84,10 @@ export async function assignKanbanCard(
     status,
     body,
   });
+
+  if (cardAwaitsCheckApproval(card.id)) {
+    return fail(409, { error: CHECK_NEEDS_APPROVAL, code: 'check_needs_approval' });
+  }
 
   // A card that already shipped must not be pulled back to In Progress
   // and handed a fresh session by a stray assign: the old session link is

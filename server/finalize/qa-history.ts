@@ -53,7 +53,7 @@ const PLAN_TITLE_PREFIX = 'Finalize QA: ';
 const MAX_OPEN = 50;
 
 /** The first run of the family of a `finalize_runs` row named `f`, as `runChain` finds it. */
-const FAMILY_SQL = `(
+export const FAMILY_SQL = `(
   WITH RECURSIVE up(id, parent, depth) AS (
     SELECT f.id, f.retry_of_run_id, 0
     UNION ALL

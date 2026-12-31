@@ -50,7 +50,9 @@ export default function ReflectorSection({ project, showToast, onProjectsChange 
           <p className="text-xs text-gray-500">
             When Finalize fix rounds make no progress or a review finding keeps coming back, a
             separate run reads the session and may propose one skill lesson. It waits under Pending
-            lessons on the Skills page until a person approves it. Off by default.
+            lessons on the Skills page until a person approves it. When QA failures, review
+            findings, your corrections in chat or escaped defects repeat, it proposes a check
+            instead, under Proposed checks. Off by default.
           </p>
         </div>
         <button

@@ -38,6 +38,7 @@ const authMock = vi.hoisted(() => ({ admin: true, local: false }));
     deleteGlobalSkill: vi.fn(),
     getGlobalSkill: vi.fn(),
     getSkillImprovements: vi.fn(),
+    getCheckProposals: vi.fn().mockResolvedValue({ proposals: [] }),
     getMemoryProposals: vi.fn().mockResolvedValue({ proposals: [] }),
     approveSkillImprovement: vi.fn(),
     rejectSkillImprovement: vi.fn(),

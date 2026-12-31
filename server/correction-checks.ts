@@ -9,6 +9,10 @@
  * comes from the skill session itself (`PATCH
  * /api/sessions/:sessionId/correction-check`); a merge alone cannot say which
  * lint rule or check the change added.
+ *
+ * The table also holds the checks the Hub proposed (check-proposals.ts). Once a
+ * person approved one it is read here like the others; its session is the one
+ * that works on its card. Those nobody approved do not show up here.
  */
 import { getDb } from './db.js';
 import { sessionMergedAt } from './session-merge.js';
@@ -23,6 +27,8 @@ import type {
 export const CORRECTION_CHECK_SKILL = 'correction-to-check';
 export const CORRECTION_CHECK_SOURCE_TYPES = ['message', 'finding'] as const;
 export type CorrectionCheckSourceType = (typeof CORRECTION_CHECK_SOURCE_TYPES)[number];
+/** Who began it: a person, from one of the sources above, or an approved proposal of the Hub. */
+export const CORRECTION_CHECK_ORIGINS = [...CORRECTION_CHECK_SOURCE_TYPES, 'proposal'] as const;
 export const CORRECTION_CHECK_STATUSES = ['started', 'shipped'] as const;
 export type CorrectionCheckStatus = (typeof CORRECTION_CHECK_STATUSES)[number];
 
@@ -33,12 +39,13 @@ export const MAX_RULE_NAME_CHARS = 200;
 export interface CorrectionCheckRow {
   id: string;
   project_id: string;
-  source_type: CorrectionCheckSourceType;
-  /** Message id, or the persisted finding row id. */
+  source_type: (typeof CORRECTION_CHECK_ORIGINS)[number];
+  /** Message id, the persisted finding row id, or the id of the proposal itself. */
   source_id: string;
   /** Finding fingerprint (file + category); null for a message. */
   finding_key: string | null;
-  session_id: string;
+  /** Null for an approved proposal whose card has no session yet. */
+  session_id: string | null;
   rule_name: string | null;
   status: CorrectionCheckStatus;
   created_by: string | null;
@@ -306,30 +313,56 @@ export function insertCorrectionCheck(row: {
   return getCorrectionCheckForSession(row.sessionId)!;
 }
 
+/** Checks someone wants built, with the session that builds each. */
+const CHECKS = `
+  SELECT * FROM (
+    SELECT c.id, c.project_id, c.source_type, c.finding_key,
+           -- The root cause of a proposal can hold words of a private chat.
+           CASE c.source_type WHEN 'proposal' THEN c.id ELSE c.source_id END AS source_id,
+           COALESCE(c.session_id, k.session_id) AS session_id,
+           c.rule_name, c.status, c.created_by, c.created_at, c.shipped_at, c.approved_at
+      FROM correction_checks c LEFT JOIN kanban_cards k ON k.id = c.card_id
+     WHERE c.status IN ('started', 'shipped'))`;
+
+type StoredCheck = CorrectionCheckRow & { approved_at: number | null };
+
+const toCheck = ({ approved_at: _, ...row }: StoredCheck): CorrectionCheckRow => row;
+
 export function getCorrectionCheckForSession(sessionId: string): CorrectionCheckRow | null {
+  const row = getDb()
+    .prepare(`${CHECKS} WHERE session_id = ? ORDER BY source_type = 'proposal' LIMIT 1`)
+    .get(sessionId) as StoredCheck | undefined;
+  return row ? toCheck(row) : null;
+}
+
+/** Whether the card is for a proposed check that no person has approved. Nothing may start it. */
+export function cardAwaitsCheckApproval(cardId: string): boolean {
   return (
-    (getDb().prepare('SELECT * FROM correction_checks WHERE session_id = ?').get(sessionId) as
-      | CorrectionCheckRow
-      | undefined) ?? null
+    getDb()
+      .prepare(`SELECT 1 FROM correction_checks WHERE card_id = ? AND status = 'proposed'`)
+      .get(cardId) !== undefined
   );
 }
 
+export const CHECK_NEEDS_APPROVAL =
+  'This card is for a proposed check. Approve it under Proposed checks on the Skills page first.';
+
 export function listCorrectionChecks(projectId: string, limit = 200): CorrectionCheckRow[] {
-  return getDb()
-    .prepare(
-      `SELECT * FROM correction_checks WHERE project_id = ?
-        ORDER BY created_at DESC, id DESC LIMIT ?`,
-    )
-    .all(projectId, limit) as CorrectionCheckRow[];
+  const rows = getDb()
+    .prepare(`${CHECKS} WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .all(projectId, limit) as StoredCheck[];
+  return rows.map(toCheck);
 }
 
 export function setCorrectionCheckRuleName(
   sessionId: string,
   ruleName: string,
 ): CorrectionCheckRow | null {
+  const check = getCorrectionCheckForSession(sessionId);
+  if (!check) return null;
   getDb()
-    .prepare('UPDATE correction_checks SET rule_name = ? WHERE session_id = ?')
-    .run(ruleName, sessionId);
+    .prepare('UPDATE correction_checks SET rule_name = ? WHERE id = ?')
+    .run(ruleName, check.id);
   return getCorrectionCheckForSession(sessionId);
 }
 
@@ -343,20 +376,21 @@ export function sweepShippedCorrectionChecks(
 ): CorrectionCheckRow[] {
   const db = getDb();
   const open = db
-    .prepare(`SELECT * FROM correction_checks WHERE project_id = ? AND status = 'started'`)
-    .all(project.id) as CorrectionCheckRow[];
+    .prepare(`${CHECKS} WHERE project_id = ? AND status = 'started'`)
+    .all(project.id) as StoredCheck[];
   const shipped: CorrectionCheckRow[] = [];
   const mark = db.prepare(
     `UPDATE correction_checks SET status = 'shipped', shipped_at = ?
       WHERE id = ? AND status = 'started'`,
   );
   for (const row of open) {
-    const session = getSession(row.session_id);
+    const session = row.session_id && getSession(row.session_id);
     if (!session) continue;
     const mergedAt = sessionMergedAt(session, project);
-    if (mergedAt == null) continue;
+    // A merge from before the approval was other work of the session.
+    if (mergedAt == null || mergedAt < (row.approved_at ?? 0)) continue;
     if (mark.run(mergedAt, row.id).changes > 0) {
-      shipped.push({ ...row, status: 'shipped', shipped_at: mergedAt });
+      shipped.push({ ...toCheck(row), status: 'shipped', shipped_at: mergedAt });
     }
   }
   return shipped;

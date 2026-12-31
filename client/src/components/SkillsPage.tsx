@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import ReflectorEvidence from './ReflectorEvidence';
 import PendingMemoryChanges from './PendingMemoryChanges';
+import ProposedChecks from './ProposedChecks';
 import { palette } from '@shared/designTokens';
 
 /**
@@ -1235,6 +1236,7 @@ export default function SkillsPage({
   onStartSkillBuilderMode,
   initialProjectId = null,
   onOpenSession,
+  onOpenCard,
 }: any) {
   const activeProjectId = initialProjectId;
   // Live ref so async completions (read effect AND the toggle callback) can drop
@@ -1640,6 +1642,12 @@ export default function SkillsPage({
                   loadLessons();
                 }}
                 onOpenSession={onOpenSession}
+              />
+              <ProposedChecks
+                projectId={activeProjectId}
+                reloadKey={reloadKey}
+                onOpenSession={onOpenSession}
+                onOpenCard={onOpenCard}
               />
               <PendingMemoryChanges
                 projectId={activeProjectId}

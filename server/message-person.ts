@@ -32,6 +32,15 @@ export function promptSender(
   return project?.autonomy && isPersonStart(req) ? { _sentByPerson: true } : {};
 }
 
+/** Whether the agent of a session has said anything yet. */
+export function hasAnswered(sessionId: string): boolean {
+  return (
+    getDb()
+      .prepare(`SELECT 1 FROM messages WHERE session_id = ? AND role = 'assistant' LIMIT 1`)
+      .get(sessionId) !== undefined
+  );
+}
+
 /** Messages still waiting in the queue have not started a turn and do not count. */
 export function lastMessageFromPerson(sessionId: string): boolean {
   const row = getDb()

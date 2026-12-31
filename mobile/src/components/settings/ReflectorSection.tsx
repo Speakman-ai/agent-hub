@@ -44,7 +44,9 @@ export default function ReflectorSection({ project, saving, saveField }: Props) 
           <Text style={styles.toggleDesc}>
             When Finalize fix rounds make no progress or a review finding keeps coming back, a
             separate run reads the session and may propose one skill lesson. It waits under Pending
-            lessons on the Skills screen until a person approves it. Off by default.
+            lessons on the Skills screen until a person approves it. When QA failures, review
+            findings, your corrections in chat or escaped defects repeat, it proposes a check
+            instead, under Proposed checks. Off by default.
           </Text>
         </View>
         <Switch
