@@ -8,7 +8,7 @@ import {
 import {
   buildEdgeConfig,
   certificateNames,
-  edgeConfigVersion,
+  edgeConfigText,
   type EdgeApp,
 } from './production-edge-config.js';
 
@@ -171,10 +171,17 @@ describe('the edge configuration', () => {
   });
 
   it('has one version per content, whatever order the apps come in', () => {
-    const version = (...apps: EdgeApp[]) => edgeConfigVersion(JSON.stringify(build(...apps)));
+    const version = (...apps: EdgeApp[]) => edgeConfigText(build(...apps)).version;
     expect(version(app('a'), app('b'))).toBe(version(app('b'), app('a')));
     expect(version(app('a'))).not.toBe(
       version(app('a', { upstream: { host: '10.0.153.7', port: 20002 } })),
     );
+  });
+
+  it('carries its version, for the edge to read from what Caddy runs', () => {
+    const config = build(app('a'));
+    const { version, body } = edgeConfigText(config);
+    expect(version).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.parse(body)).toEqual({ '@id': version, ...config });
   });
 });

@@ -260,6 +260,8 @@ export function simulatedEdge() {
     connected: true,
     /** Loses contact right after it loaded something, before it can say so. */
     dropsAfterLoad: false,
+    /** In contact, but a load does not end: it cannot say what it runs, and takes nothing. */
+    unsure: false,
     upstream: null as string | null,
     history: [] as Array<string | null>,
     stop: async () => {
@@ -271,6 +273,11 @@ export function simulatedEdge() {
     let loaded: string | null = null;
     while (!stop.signal.aborted) {
       if (!edge.connected) {
+        await new Promise((r) => setTimeout(r, 5));
+        continue;
+      }
+      if (edge.unsure) {
+        await nextEdgeConfig(null, { signal: stop.signal, holdMs: 100 });
         await new Promise((r) => setTimeout(r, 5));
         continue;
       }

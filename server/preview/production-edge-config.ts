@@ -372,5 +372,15 @@ export function buildEdgeConfig(input: EdgeConfigInput): Json {
 }
 
 /** Changes exactly when the edge has something new to load. */
-export const edgeConfigVersion = (body: string): string =>
+const edgeConfigVersion = (body: string): string =>
   createHash('sha256').update(body).digest('hex').slice(0, 32);
+
+/**
+ * The text the edge gets. Its version is in it as Caddy's `@id`, which Caddy ignores,
+ * keeps on disk and gives back with the configuration it runs. So the edge can read there
+ * which one that is.
+ */
+export function edgeConfigText(config: Json): { version: string; body: string } {
+  const version = edgeConfigVersion(JSON.stringify(config));
+  return { version, body: JSON.stringify({ '@id': version, ...config }) };
+}

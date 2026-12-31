@@ -44,6 +44,7 @@ import { addressLabels, getAddressLabel } from './production-domains-store.js';
 import { endMigration, reserveMigration } from './production-database-store.js';
 import {
   DEPLOY_LIMIT_MS,
+  SWITCH_BACK_LIMIT_MS,
   DRAIN_MS,
   SWITCH_BACK_WITHIN_MS,
   stopProductionApp,
@@ -1166,6 +1167,52 @@ describe('an edge that does not confirm the switch', () => {
     await vi.waitFor(() => expect(edge.upstream).not.toBe(`10.0.153.7:${bPort}`));
     await hub.run(DRAIN_MS / 1000 + 15);
     expect(hub.running()).toEqual([A]);
+  });
+
+  it('that does not know what it runs: nothing is stopped or done until it does', async () => {
+    await verifiedA();
+    const { moveProductionTraffic } = await import('./production-edge.js');
+    hub.restart({ moveTraffic: (id) => moveProductionTraffic(id, { timeoutMs: 60 }) });
+    edge.unsure = true;
+    hub.request(B);
+    await hub.run(10);
+    expect(hub.last()).toMatchObject({ ref: B, status: 'error' });
+    expect(hub.last().error).toContain('The traffic could not be switched');
+    // It goes on being in contact, which is no word about where visitors go.
+    await hub.run(300);
+    expect(hub.live()).toBe(A);
+    expect(hub.running()).toEqual([A, B]);
+
+    edge.unsure = false;
+    await vi.waitFor(async () => {
+      await hub.run(10);
+      expect(hub.running()).toEqual([A]);
+    });
+    expect(edge.upstream).toBe('10.0.153.7:20001');
+  });
+
+  it('that does not know what it runs: a switch back goes on, and is never called done', async () => {
+    await verifiedA();
+    hub.request(B);
+    await hub.run(20);
+    expect(hub.live()).toBe(B);
+    const { moveProductionTraffic } = await import('./production-edge.js');
+    hub.restart({ moveTraffic: (id) => moveProductionTraffic(id, { timeoutMs: 20 }) });
+    edge.unsure = true;
+    hub.fate[B] = DOWN;
+    await hub.run(100);
+    const back = hub.last();
+    expect(back).toMatchObject({ ref: A, status: 'running' });
+    expect(hub.running()).toEqual([A, B]);
+
+    // The deployment gives up and says so. The edge still gets the old version when it can.
+    await hub.run(SWITCH_BACK_LIMIT_MS / 1000);
+    expect(hub.last()).toMatchObject({ id: back.id, status: 'error' });
+    expect(hub.last().error).toContain('The edge did not confirm it');
+    expect(hub.live()).toBe(A);
+    expect(hub.running()).toEqual([A, B]);
+    edge.unsure = false;
+    await vi.waitFor(() => expect(edge.upstream).toBe('10.0.153.7:20001'));
   });
 
   it('is asked again when there is no version to go back to', async () => {

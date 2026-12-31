@@ -2,9 +2,10 @@
  * Where the production edge sends the visitors of each app, by its own word. Leaf
  * module, so that whatever stops an instance can ask.
  *
- * The edge names the version of the configuration it has loaded. What that version says
- * is stored when it is handed out, so a version is never taken for more than it holds.
- * One that was handed out and not named yet may be loaded already.
+ * The edge names the version of the configuration it runs. What that version says is
+ * stored when it is handed out, so a version is never taken for more than it holds. One
+ * that was handed out and not named yet may be loaded already. While the edge cannot say
+ * which one it runs, nothing counts as confirmed.
  */
 import { edgeSetup } from './production-edge-settings.js';
 import { getEdgeState, setEdgeState, type ProjectKey } from './production-domains-store.js';
@@ -46,6 +47,11 @@ export function noteRefused(version: string): void {
   }
 }
 
+/** The edge is in contact and does not know which configuration it runs. */
+export function noteUnknown(now: number): void {
+  if (getEdgeState('unknown_since') === null) setEdgeState('unknown_since', String(now));
+}
+
 /**
  * The edge runs `version` and nothing that was handed out besides. `wanted` is what the
  * Hub would hand out now. True when the edge did not run it before.
@@ -63,11 +69,13 @@ export function noteApplied(version: string, wanted: () => Offer | null): boolea
   }
   if (isNew) setEdgeState('applied_version', version);
   if (list.length) saveOffers([]);
+  setEdgeState('unknown_since', null);
   return isNew;
 }
 
-/** What the edge said it runs. `unknown` for a version whose routes were not stored. */
+/** What the edge said it runs. `unknown` also for a version whose routes were not stored. */
 function appliedRoutes(): EdgeRoutes | 'unknown' {
+  if (getEdgeState('unknown_since') !== null) return 'unknown';
   if (getEdgeState('applied_version') === null) return {};
   const stored = getEdgeState('applied_routes');
   return stored === null ? 'unknown' : (JSON.parse(stored) as EdgeRoutes);

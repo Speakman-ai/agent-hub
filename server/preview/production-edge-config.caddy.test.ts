@@ -8,7 +8,7 @@
  * Everything stays on this machine. Skipped without that variable.
  */
 import { spawn, type ChildProcess } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import http from 'http';
 import https from 'https';
 import net, { type AddressInfo } from 'net';
@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { signAgentToken } from '../finalize/runner-auth.js';
 import { hubSecretFingerprints } from '../hub-credentials.js';
 import { signJwt } from '../jwt.js';
-import { buildEdgeConfig, type EdgeApp } from './production-edge-config.js';
+import { buildEdgeConfig, edgeConfigText, type EdgeApp } from './production-edge-config.js';
 
 const CADDY = process.env.EDGE_CADDY_BIN;
 const HTTPS_PORT = 18443;
@@ -385,8 +385,34 @@ describe.skipIf(!CADDY)('the edge configuration in a real Caddy', () => {
     ws.write('hello');
     await expect.poll(() => got).toContain('one:hello');
     ws.destroy();
-    expect(await load('{"apps":{"nope":{}}}')).toBe(400);
+    // Caddy moves its socket before it finds a configuration wrong, so this one names it.
+    const { admin } = JSON.parse(config(apps));
+    expect(await load(JSON.stringify({ admin, apps: { nope: {} } }))).toBe(400);
     expect((await ask('shop.apps.test')).headers['x-app']).toBe('two');
+  });
+
+  it('says which configuration it runs, and keeps that on disk', async () => {
+    const runs = () =>
+      new Promise<string>((resolve, reject) => {
+        http
+          .get(
+            { socketPath: `${dir}/admin.sock`, path: '/config/', headers: { Host: 'localhost' } },
+            (res) => {
+              let body = '';
+              res.on('data', (d: Buffer) => (body += d.toString()));
+              res.on('end', () => resolve(JSON.parse(body)['@id']));
+            },
+          )
+          .on('error', reject);
+      });
+    const { version, body } = edgeConfigText(JSON.parse(config(everything())));
+    expect(await load(body)).toBe(200);
+    expect(await runs()).toBe(version);
+    const { admin } = JSON.parse(body);
+    expect(await load(JSON.stringify({ '@id': 'bad', admin, apps: { nope: {} } }))).toBe(400);
+    expect(await runs()).toBe(version);
+    const stored = readFileSync(path.join(dir, 'caddy/autosave.json'), 'utf8');
+    expect(JSON.parse(stored)['@id']).toBe(version);
   });
 
   it('logs what counting visitors needs, and nothing that says who they are', async () => {

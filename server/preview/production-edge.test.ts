@@ -31,7 +31,9 @@ import {
   EDGE_SILENCE_MS,
   currentEdgeConfig,
   edgeProblem,
+  edgeReportedSince,
   moveProductionTraffic,
+  nextEdgeConfig,
   recordRefusedConfig,
   syncAddresses,
   watchEdge,
@@ -366,6 +368,92 @@ describe('two switches of one app', () => {
     const moved = moveProductionTraffic('new');
     takeDownProductionInstance('new');
     expect(await moved).toMatchObject({ reason: 'instance_not_live' });
+  });
+});
+
+describe('an edge that cannot say what it runs', () => {
+  it('confirms no switch and lets no instance be stopped, until it names a version', async () => {
+    const old = runningApp('shop', 20001);
+    second('new', 20002);
+    const first = versionOf(await ask());
+    await ask(first);
+    expect(stopProductionInstance('new')).toBe(true);
+    patchInstance('new', { stopRequestedAt: null, state: 'live' });
+
+    const at = Date.now() - 1;
+    await ask('');
+    expect(edgeReportedSince(at)).toBe(false);
+    for (const id of ['new', old]) expect(stopProductionInstance(id)).toBe(false);
+    // Also not the one it had confirmed before.
+    for (const id of ['new', old]) {
+      expect(await moveProductionTraffic(id, { timeoutMs: 50 })).toMatchObject({
+        reason: 'edge_not_confirmed',
+      });
+    }
+    await ask(first);
+    expect(edgeReportedSince(at)).toBe(true);
+    expect(await moveProductionTraffic(old)).toEqual({ ok: true });
+    expect(stopProductionInstance('new')).toBe(true);
+  });
+
+  it('ends a switch that waits as soon as it names the version', async () => {
+    runningApp('shop', 20001);
+    second('new', 20002);
+    await ask(versionOf(await ask()));
+    const moved = moveProductionTraffic('new');
+    const next = versionOf(await ask(''));
+    await ask('');
+    await ask(next);
+    expect(await moved).toEqual({ ok: true });
+  });
+
+  it('that names an older version, as after a restart, gets the one the Hub wants', async () => {
+    const old = runningApp('shop', 20001);
+    second('new', 20002);
+    const first = versionOf(await ask());
+    await ask(first);
+    const moved = moveProductionTraffic('new');
+    const next = versionOf(await ask(first));
+    await ask(next);
+    expect(await moved).toEqual({ ok: true });
+
+    const again = await ask(first);
+    expect(versionOf(again)).toBe(next);
+    expect(stopProductionInstance(old)).toBe(false);
+    expect(await moveProductionTraffic('new', { timeoutMs: 50 })).toMatchObject({
+      reason: 'edge_not_confirmed',
+    });
+    await ask(next);
+    expect(stopProductionInstance(old)).toBe(true);
+  });
+
+  it('is told to the owners when it goes on, and taken back', async () => {
+    const start = 1_000_000_000_000;
+    const contact = (loaded: string | null, now: number) =>
+      nextEdgeConfig(loaded, { holdMs: 0, now: () => now });
+    await contact(null, start);
+    const later = start + EDGE_SILENCE_MS;
+    const config = await contact(null, later);
+    expect(edgeProblem(later - 1)).toBeNull();
+    expect(edgeProblem(later)).toMatch(/cannot say which configuration/);
+    watchEdge(start + 1, later);
+    expect(notices()).toEqual([]);
+    watchEdge(start, later);
+    watchEdge(start, later);
+    expect(notices()).toEqual(['edge_unknown']);
+    await contact(config!.version, later);
+    watchEdge(start, later);
+    expect(notices()).toEqual([]);
+    expect(edgeProblem(later)).toBeNull();
+  });
+
+  it('means nothing to a Hub without an edge', async () => {
+    const id = runningApp('shop', 20001);
+    await ask('');
+    expect(stopProductionInstance(id)).toBe(false);
+    vi.unstubAllEnvs();
+    expect(edgeProblem()).toBeNull();
+    expect(stopProductionInstance(id)).toBe(true);
   });
 });
 

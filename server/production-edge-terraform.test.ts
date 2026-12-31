@@ -4,7 +4,7 @@
  * mocked providers.
  */
 import { spawn, type ChildProcess } from 'child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import http, { type IncomingMessage } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
@@ -141,102 +141,264 @@ describe('the sync script', () => {
   let caddy: http.Server;
   /** What the Hub answers to each request for a configuration. */
   let answer: (loaded: string) => { status: number; version?: string; body?: string };
-  let asked: string[];
+  /** Each version the script named, and what Caddy was doing at that moment. */
+  let asked: Array<{ says: string; runs: string | null; loading: boolean }>;
   let refused: any[];
   let loads: string[];
   let caddyStatus: number;
+  /** The configuration Caddy runs, and the one it starts with. */
+  let running: any;
+  let onDisk: any;
+  /** Caddy has one lock for loading a configuration and for reading it. */
+  let lock: Promise<unknown>;
+  let loading: number;
+  /** What a load waits for before it takes effect. */
+  let slow: Promise<unknown> | null;
+  let readable: boolean;
 
   const text = (req: IncomingMessage) =>
     new Promise<string>((resolve) => {
       let body = '';
       req.on('data', (d: Buffer) => (body += d.toString())).on('end', () => resolve(body));
     });
+  const config = (version: string) => ({ status: 200, version, body: `{"@id":"${version}"}` });
+  /** A Hub that wants `version()` and has nothing to say to an edge that runs it. */
+  const wants = (version: () => string) => (loaded: string) =>
+    loaded === version() ? { status: 304 } : config(version());
+  const said = () => asked.map((a) => a.says);
+  const socket = () => path.join(dir, 'admin.sock');
+  const caddyListens = () => new Promise<void>((r) => caddy.listen(socket(), () => r()));
+  /** `docker` starts it again, with the configuration it stored last. */
+  const restartCaddy = async () => {
+    caddy.closeAllConnections();
+    await new Promise((r) => caddy.close(r));
+    running = onDisk;
+    await caddyListens();
+  };
 
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'edge-sync-'));
     [asked, refused, loads, caddyStatus] = [[], [], [], 200];
+    [running, onDisk, lock, loading, slow, readable] = [
+      null,
+      null,
+      Promise.resolve(),
+      0,
+      null,
+      true,
+    ];
     hub = http.createServer(async (req, res) => {
       if (req.headers.authorization !== 'Bearer hush') return res.writeHead(401).end();
       if (req.url === '/api/production-edge/refused') {
         refused.push(JSON.parse(await text(req)));
         return res.writeHead(204).end();
       }
-      const loaded = String(req.headers['if-none-match']).replaceAll('"', '');
-      asked.push(loaded);
-      const { status, version, body } = answer(loaded);
+      const says = String(req.headers['if-none-match']).replaceAll('"', '');
+      asked.push({ says, runs: running?.['@id'] ?? null, loading: loading > 0 });
+      const { status, version, body } = answer(says);
       if (status === 304) await new Promise((r) => setTimeout(r, 50));
       res.writeHead(status, version ? { ETag: `"${version}"` } : {}).end(body);
     });
+    // As Caddy 2.11 does it: a load goes on when the client has left, and whoever reads
+    // the configuration waits for it.
     caddy = http.createServer(async (req, res) => {
-      loads.push(`${req.method} ${req.url} ${await text(req)}`);
+      const body = await text(req);
+      const before = lock;
+      if (req.method === 'GET') {
+        await before;
+        return res.writeHead(readable ? 200 : 500).end(`${JSON.stringify(running)}\n`);
+      }
+      loads.push(`${req.method} ${req.url} ${body}`);
+      loading++;
+      lock = (async () => {
+        await before;
+        await slow;
+        if (caddyStatus === 200) running = onDisk = JSON.parse(body);
+        loading--;
+      })();
+      await lock;
       res.writeHead(caddyStatus).end(caddyStatus === 200 ? '' : '{"error":"unknown module"}');
     });
     await new Promise<void>((r) => hub.listen(0, '127.0.0.1', () => r()));
-    await new Promise<void>((r) => caddy.listen(path.join(dir, 'admin.sock'), () => r()));
+    await caddyListens();
     writeFileSync(
       path.join(dir, 'env'),
       `EDGE_HUB_URL='http://127.0.0.1:${(hub.address() as AddressInfo).port}'\n`,
     );
+    // A minute of waiting for a load passes in a moment.
+    mkdirSync(path.join(dir, 'bin'));
+    writeFileSync(
+      path.join(dir, 'bin/curl'),
+      `#!/usr/bin/env bash
+if [[ "$*" == */load* ]]; then
+  args=()
+  for arg in "$@"; do [ "$arg" = 60 ] && arg=0.3; args+=("$arg"); done
+  set -- "\${args[@]}"
+fi
+PATH="\${PATH#*:}" exec curl "$@"
+`,
+      { mode: 0o755 },
+    );
   });
+  const kill = () => {
+    if (script?.pid && script.exitCode === null) process.kill(-script.pid, 'SIGKILL');
+  };
   afterEach(async () => {
-    script?.kill('SIGKILL');
+    kill();
     hub.closeAllConnections();
     hub.close();
+    caddy.closeAllConnections();
     caddy.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const run = () => {
     script = spawn('bash', [SYNC], {
       stdio: 'ignore',
+      // A group of its own, so that what it started ends with it.
+      detached: true,
       env: {
-        PATH: process.env.PATH,
+        PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`,
         TMPDIR: dir,
         EDGE_ENV_FILE: path.join(dir, 'env'),
-        EDGE_SOCKET: path.join(dir, 'admin.sock'),
+        EDGE_SOCKET: socket(),
         EDGE_TOKEN: 'hush',
         EDGE_RETRY_SECONDS: '0.1',
         EDGE_REFUSED_SECONDS: '0.1',
+        EDGE_SLOW_LOAD_SECONDS: '0.3',
       },
     });
   };
+  /** A version was named only while Caddy ran it and nothing was about to change that. */
+  const expectHonest = () =>
+    expect(asked.filter((a) => a.says && (a.loading || a.says !== a.runs))).toEqual([]);
+  const soon = { timeout: 5000 };
 
   it('loads a new configuration, says which one it has, and rides out a Hub that is away', async () => {
     let version = 'aa';
     let away = false;
-    answer = (loaded) =>
-      away
-        ? { status: 502 }
-        : loaded === version
-          ? { status: 304 }
-          : { status: 200, version, body: `{"v":"${version}"}` };
+    answer = (loaded) => (away ? { status: 502 } : wants(() => version)(loaded));
     run();
-    await expect.poll(() => asked.at(-1)).toBe('aa');
-    expect(asked[0]).toBe('');
-    expect(loads).toEqual(['POST /load {"v":"aa"}']);
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+    expect(said()[0]).toBe('');
+    expect(loads).toEqual(['POST /load {"@id":"aa"}']);
     away = true;
     await new Promise((r) => setTimeout(r, 400));
     expect(loads).toHaveLength(1);
     [away, version] = [false, 'bb'];
-    await expect.poll(() => asked.at(-1), { timeout: 5000 }).toBe('bb');
-    expect(loads.at(-1)).toBe('POST /load {"v":"bb"}');
+    await expect.poll(() => said().at(-1), soon).toBe('bb');
+    expect(loads.at(-1)).toBe('POST /load {"@id":"bb"}');
+    expectHonest();
+  });
+
+  it('never names the version before while a slow load may still take its place', async () => {
+    let version = 'aa';
+    answer = wants(() => version);
+    run();
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+
+    let finish = () => {};
+    slow = new Promise<void>((r) => (finish = r));
+    version = 'bb';
+    await expect.poll(() => loads.length, soon).toBe(2);
+    const from = asked.length;
+    // The Hub takes the change back while the load goes on.
+    version = 'aa';
+    await expect.poll(() => asked.length, soon).toBeGreaterThan(from + 1);
+    expect(new Set(said().slice(from))).toEqual(new Set(['']));
+    expect(loads).toHaveLength(2);
+
+    finish();
+    // The slow one took effect. The script says so, and gets the right one again.
+    await expect.poll(() => loads.at(-1), soon).toBe('POST /load {"@id":"aa"}');
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+    expect(running).toEqual({ '@id': 'aa' });
+    expect(said().slice(from)).toContain('bb');
+    expectHonest();
+  });
+
+  it('says what Caddy runs after Caddy started with an older configuration', async () => {
+    let version = 'aa';
+    answer = wants(() => version);
+    run();
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+    const older = onDisk;
+    version = 'bb';
+    await expect.poll(() => said().at(-1), soon).toBe('bb');
+    // Storing it failed, which Caddy only logs.
+    onDisk = older;
+    const from = asked.length;
+    await restartCaddy();
+    await expect.poll(() => loads.length, soon).toBe(3);
+    expect(said().slice(from)).toContain('aa');
+    await expect.poll(() => said().at(-1), soon).toBe('bb');
+    expect(running).toEqual({ '@id': 'bb' });
+  });
+
+  it('starts again in the middle of a load, and names nothing until that is over', async () => {
+    let version = 'aa';
+    answer = wants(() => version);
+    run();
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+    let finish = () => {};
+    slow = new Promise<void>((r) => (finish = r));
+    version = 'bb';
+    await expect.poll(() => loads.length, soon).toBe(2);
+    kill();
+    version = 'aa';
+    const from = asked.length;
+    run();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(said().slice(from).join('')).toBe('');
+    finish();
+    await expect.poll(() => loads.length, soon).toBe(3);
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+    expect(running).toEqual({ '@id': 'aa' });
+    expectHonest();
+  });
+
+  it('says that it does not know when Caddy cannot be read, and keeps the pace', async () => {
+    answer = wants(() => 'aa');
+    readable = false;
+    run();
+    await expect.poll(() => loads.length, soon).toBeGreaterThan(2);
+    expect(new Set(said())).toEqual(new Set(['']));
+    const from = loads.length;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(loads.length - from).toBeLessThan(6);
+    expect(refused).toEqual([]);
+    readable = true;
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+  });
+
+  it('names no configuration that is not from the Hub', async () => {
+    running = { apps: {} };
+    answer = () => ({ status: 200, version: 'aa', body: '{}' });
+    run();
+    await expect.poll(() => loads.length, soon).toBeGreaterThan(1);
+    expect(new Set(said())).toEqual(new Set(['']));
   });
 
   it('does not take a Caddy that is not up yet for one that refuses', async () => {
-    answer = () => ({ status: 200, version: 'dd', body: '{}' });
+    answer = () => config('dd');
     await new Promise((r) => caddy.close(r));
     run();
-    await expect.poll(() => asked.length, { timeout: 5000 }).toBeGreaterThan(1);
+    await expect.poll(() => asked.length, soon).toBeGreaterThan(1);
     expect(refused).toEqual([]);
-    await new Promise<void>((r) => caddy.listen(path.join(dir, 'admin.sock'), () => r()));
-    await expect.poll(() => asked.at(-1), { timeout: 5000 }).toBe('dd');
+    expect(new Set(said())).toEqual(new Set(['']));
+    await caddyListens();
+    await expect.poll(() => said().at(-1), soon).toBe('dd');
   });
 
-  it('reports one Caddy refuses, and never says that it has it', async () => {
-    caddyStatus = 400;
-    answer = () => ({ status: 200, version: 'cc', body: '{}' });
+  it('reports one Caddy refuses, and goes on naming the one it runs', async () => {
+    let version = 'aa';
+    answer = wants(() => version);
     run();
-    await expect.poll(() => refused.length, { timeout: 5000 }).toBeGreaterThan(0);
+    await expect.poll(() => said().at(-1), soon).toBe('aa');
+    [caddyStatus, version] = [400, 'cc'];
+    await expect.poll(() => refused.length, soon).toBeGreaterThan(1);
     expect(refused[0]).toEqual({ version: 'cc', error: '{"error":"unknown module"}' });
-    expect(new Set(asked)).toEqual(new Set(['']));
+    expect(said()).not.toContain('cc');
+    expect(said().at(-1)).toBe('aa');
+    expectHonest();
   });
 });

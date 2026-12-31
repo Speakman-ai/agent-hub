@@ -466,6 +466,8 @@ export type EdgeStateKey =
   | 'applied_routes'
   | 'offered_routes'
   | 'last_seen_at'
+  /** Since when the edge cannot say what it runs. Null once it named a version. */
+  | 'unknown_since'
   | 'refused_version'
   | 'refused_error'
   /** What visitors and DNS records need to know, for a Hub that has no edge itself. */

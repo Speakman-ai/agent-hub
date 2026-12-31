@@ -17,7 +17,9 @@ flowchart LR
 
 The edge has its routes, its certificates and the list of names it may hold certificates for on its own disk. Nothing it does for a visitor or for a certificate asks the Hub.
 
-- **Configuration.** The Hub generates one Caddy configuration for all apps (`server/preview/production-edge-config.ts`). A script on the edge (`edge-sync.sh`) holds a request open at `GET /api/production-edge/config`, loads what it gets through a local socket, and names the version it has with its next request. Nothing connects to the edge for this, so there is no admin port to protect. The connection goes from the edge to the Hub and not the other way, because the edge's network denies the whole VPC.
+- **Configuration.** The Hub generates one Caddy configuration for all apps (`server/preview/production-edge-config.ts`). A script on the edge (`edge-sync.sh`) holds a request open at `GET /api/production-edge/config`, loads what it gets through a local socket, and names the version Caddy runs with its next request. Nothing connects to the edge for this, so there is no admin port to protect. The connection goes from the edge to the Hub and not the other way, because the edge's network denies the whole VPC.
+- **What it runs.** The version is a digest of the configuration's content and is part of it, as Caddy's `@id`. Before each request the script reads it back from the running Caddy. It remembers none, so it also tells the Hub when Caddy was started again with an older one, and gets the current one. While a load goes on, or when Caddy does not answer, it says that it does not know. The Hub then counts no switch as done and stops no version of an app; after five minutes its Owners are told.
+- **A slow load** is waited for however long it takes, because Caddy finishes it whether or not anyone waits. Visitors keep the configuration before until the new one is up.
 - **Restart.** Caddy starts with the configuration it had last (`--resume`).
 - **A configuration Caddy refuses** changes nothing for visitors. The Hub's Owners are told, as they are when the edge has been silent for five minutes.
 - **Renewal** is Caddy's own work and goes on while the Hub is down.
@@ -96,8 +98,8 @@ No address of the visitor, no other header and no cookie is written. Addresses a
 
 ## For code that builds on it
 
-- `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it: the configuration the edge named as loaded sends this app to that instance. An edge that does not say so within 30 seconds is a failure, and visitors are where they were. When a later switch of the same app comes in between, the earlier call ends as `superseded`: that one stands, so undo nothing. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back, and wait for `edgeReportedSince` when the move before was not confirmed. [Deploys](production-deploy.md) do all of that.
-- `stopProductionInstance` in `production-environment.ts` refuses while the edge may still send visitors to the instance (`edgeMaySendTo` in `production-edge-routes.ts`): the configuration it named last does, or one it was handed since. `takeDownProductionInstance` does not ask. It is for stopping the whole app.
+- `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it: the configuration the edge read from Caddy sends this app to that instance. An edge that does not say so within 30 seconds, or does not know, is a failure. Visitors are then most likely where they were, and nothing is stopped until the edge has said where they go. When a later switch of the same app comes in between, the earlier call ends as `superseded`: that one stands, so undo nothing. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back, and wait for `edgeReportedSince` when the move before was not confirmed. [Deploys](production-deploy.md) do all of that.
+- `stopProductionInstance` in `production-environment.ts` refuses while the edge may still send visitors to the instance (`edgeMaySendTo` in `production-edge-routes.ts`): the configuration it named last does, or one it was handed since, or it does not know what it runs. `takeDownProductionInstance` does not ask. It is for stopping the whole app.
 - `setDomainRecords(domainId, source, records)` in `production-domains-store.ts` shows more DNS records on a domain and looks them up with its own.
 - `publicUrlOf(projectId)` and `readProductionDomain` in `production-domains.ts` say where an app is reached.
 - With [email](production-mail.md) turned on, `/_mail/unsubscribe/*` on every address of an app goes to the mail relay instead of the app.
@@ -147,7 +149,17 @@ This needs a person, a throwaway self-running project, a domain you control and 
 3. **Wrong record.** Add a subdomain of your domain and point it at `192.0.2.1`. Expect the page to say so. Correct it, press **Check now**, and expect **Live** within a few minutes and the built-in address to redirect.
 4. **Bare domain.** Change to the bare domain with the A and AAAA records shown, and give `www` its CNAME. Expect the bare one to serve and `www` to redirect. Remove the domain and expect the built-in address to serve again.
 5. **Without the Hub.** Stop the Hub's container. Expect the app to answer as before. Open a shell on the edge with SSM Session Manager, run `sudo systemctl restart agent-hub-edge` and expect it to answer again within seconds. In the app's container cause a crash and expect it back within seconds.
-6. **Renewal without the Hub.** Still with the Hub stopped, on the edge move the custom domain's certificate away and restart Caddy, which then has to get a new one:
+
+   Then start the Hub and check what the edge says of itself. On the edge:
+
+   ```bash
+   sudo curl -s --unix-socket /run/agent-hub-edge/admin.sock http://localhost/config/ | jq -r '."@id"'
+   journalctl -u agent-hub-edge-sync | grep loaded | tail -1
+   ```
+
+   Expect the same version twice. Now let the edge start with an older configuration: copy `/var/lib/agent-hub-edge/config/caddy/autosave.json` aside, add a custom domain so that a new one is loaded, run `sudo systemctl stop agent-hub-edge`, put the copy back and start the service again. Expect `loaded` with the newer version in the journal within a minute.
+
+6. **Renewal without the Hub.** Stop the Hub again. On the edge, move the custom domain's certificate away and restart Caddy, which then has to get a new one:
 
    ```bash
    sudo mv /var/lib/agent-hub-edge/data/caddy/certificates/*/<domain> /tmp/
@@ -171,7 +183,8 @@ It has what this needs in one process: certificates by name and by wildcard with
 Read on 2026-12-30.
 
 - [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https): names, on-demand issuance and why it must be restricted, renewal, retries and its own limit of 10 orders in 10 seconds
-- [Caddy API](https://caddyserver.com/docs/api): `/load` keeps the old configuration when a new one fails; `--resume`
+- [Caddy API](https://caddyserver.com/docs/api): `/load` blocks until the load is over and keeps the old configuration when a new one fails; `GET /config/`; `@id`; `--resume`
+- [caddy.go](https://github.com/caddyserver/caddy/blob/v2.11.9/caddy.go) and [admin.go](https://github.com/caddyserver/caddy/blob/v2.11.9/admin.go) of the version in `ops/edge/Dockerfile`, read on 2026-12-31: a load does not end when its client leaves, reading the configuration waits for it, and a configuration that could not be stored for `--resume` is only logged
 - [reverse_proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy): forwarding headers, and `stream_close_delay`, without which a new configuration closes WebSockets
 - [log](https://caddyserver.com/docs/caddyfile/directives/log) and [log_append](https://caddyserver.com/docs/caddyfile/directives/log_append)
 - [caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) and [caddy-dns/route53](https://github.com/caddy-dns/route53)

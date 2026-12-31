@@ -27,12 +27,13 @@ import {
   listAddresses,
   setEdgeState,
 } from './production-domains-store.js';
-import { buildEdgeConfig, edgeConfigVersion, type EdgeApp } from './production-edge-config.js';
+import { buildEdgeConfig, edgeConfigText, type EdgeApp } from './production-edge-config.js';
 import {
   edgeSendsTo,
   noteApplied,
   noteOffered,
   noteRefused,
+  noteUnknown,
   routeKey,
   upstreamOf,
   type EdgeRoutes,
@@ -53,6 +54,7 @@ export const EDGE_CONFIRM_MS = 30 * SECOND;
 
 const SILENT_NOTICE = 'edge_silent';
 const REFUSED_NOTICE = 'edge_refused';
+const UNKNOWN_NOTICE = 'edge_unknown';
 
 export interface EdgeConfig {
   version: string;
@@ -95,7 +97,7 @@ export function currentEdgeConfig(): EdgeConfig | null {
   if (setup.state !== 'ready') return null;
   const { appsBase, acme, route53, limits } = setup.settings;
   const { apps, routes } = edgeApps();
-  const body = JSON.stringify(
+  const text = edgeConfigText(
     buildEdgeConfig({
       appsBase,
       acme,
@@ -106,7 +108,7 @@ export function currentEdgeConfig(): EdgeConfig | null {
       unsubscribe: unsubscribeUpstream(),
     }),
   );
-  return { version: edgeConfigVersion(body), body, routes };
+  return { ...text, routes };
 }
 
 const waiting = new Set<() => void>();
@@ -137,15 +139,18 @@ async function until(ready: () => boolean, ms: number, signal?: AbortSignal): Pr
 }
 
 /**
- * Answer the edge, which has loaded `loaded`. Resolves with a configuration to load,
- * or null when there is still nothing new.
+ * Answer the edge, which runs `loaded`, or null when it does not know. Resolves with a
+ * configuration to load, or null when there is still nothing new.
  */
 export async function nextEdgeConfig(
   loaded: string | null,
   opts: { signal?: AbortSignal; holdMs?: number; now?: () => number } = {},
 ): Promise<EdgeConfig | null> {
-  setEdgeState('last_seen_at', String((opts.now ?? Date.now)()));
-  if (loaded) {
+  const now = (opts.now ?? Date.now)();
+  setEdgeState('last_seen_at', String(now));
+  if (!loaded) {
+    noteUnknown(now);
+  } else {
     const isNew = noteApplied(loaded, currentEdgeConfig);
     // An edge that refused one goes on naming the one before, which settles nothing
     // unless that is what the Hub wants again.
@@ -258,12 +263,13 @@ export async function moveProductionTraffic(
 }
 
 /**
- * Whether the edge has said since then which configuration it runs. It may have loaded
- * one and lost contact before it could say so. A caller that takes a change back sees
- * the version from before that as confirmed already, and has to wait for this as well.
+ * Whether the edge has said since then which configuration it runs, and still knows. It
+ * may have loaded one and lost contact before it could say so. A caller that takes a
+ * change back sees the version from before that as confirmed already, and has to wait for
+ * this as well.
  */
 export const edgeReportedSince = (at: number): boolean =>
-  Number(getEdgeState('last_seen_at') ?? 0) > at;
+  getEdgeState('unknown_since') === null && Number(getEdgeState('last_seen_at') ?? 0) > at;
 
 /** Null when the edge is in touch and has what the Hub wants. */
 export function edgeProblem(now = Date.now()): string | null {
@@ -275,20 +281,36 @@ export function edgeProblem(now = Date.now()): string | null {
   if (now - seen >= EDGE_SILENCE_MS) {
     return 'The production edge is not in contact with the Hub. Apps keep the addresses they have, and changes wait.';
   }
-  return getEdgeState('refused_version')
-    ? 'The production edge refused its last configuration. Apps answer as before, and changes wait.'
+  if (getEdgeState('refused_version')) {
+    return 'The production edge refused its last configuration. Apps answer as before, and changes wait.';
+  }
+  return unknownTooLong(now)
+    ? 'The production edge cannot say which configuration it runs. Apps may not be reachable, and changes wait.'
     : null;
 }
 
-/** Once a minute: tell the Hub's owners when the edge has gone silent. */
+function unknownTooLong(now: number): boolean {
+  const since = getEdgeState('unknown_since');
+  return since !== null && now - Number(since) >= EDGE_SILENCE_MS;
+}
+
+/** Once a minute: tell the Hub's owners when the edge is silent, or does not know what it runs. */
 export function watchEdge(startedAt: number, now = Date.now()): void {
   if (secondaryHubReason()) return;
   const setup = edgeSetup();
   const edge = publicEdge();
   setEdgeState('public', edge && JSON.stringify(edge));
-  if (setup.state !== 'ready') {
-    clearPoolNotice(SILENT_NOTICE);
-    return;
+  const ready = setup.state === 'ready';
+  const unknown = ready && unknownTooLong(now);
+  if (!unknown) clearPoolNotice(UNKNOWN_NOTICE);
+  if (!ready) return clearPoolNotice(SILENT_NOTICE);
+  if (unknown && now - startedAt >= EDGE_SILENCE_MS) {
+    raisePoolNotice(
+      UNKNOWN_NOTICE,
+      'The production edge cannot say which configuration it runs',
+      'Caddy on the edge does not answer, or does not finish loading. Production apps may not be reachable, and new versions, moved apps and domains do not reach visitors. The logs of agent-hub-edge and agent-hub-edge-sync on the machine say more.',
+      now,
+    );
   }
   const seen = Number(getEdgeState('last_seen_at') ?? 0);
   if (now - seen < EDGE_SILENCE_MS) return clearPoolNotice(SILENT_NOTICE);

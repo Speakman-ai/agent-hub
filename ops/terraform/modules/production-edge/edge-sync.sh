@@ -3,15 +3,19 @@
 # until it has a new one, so a change arrives at once and nothing connects to this
 # machine. While the Hub is away Caddy goes on with what it has.
 #
-# If-None-Match names the version that is loaded, which is also how the Hub learns
-# that it was applied. Caddy loads all of a configuration or none of it; one it
-# refuses is reported.
+# If-None-Match names the version Caddy runs, which is also how the Hub learns that it
+# was applied. It is read from Caddy each time and never remembered: a load that nobody
+# waits for any more still takes effect, and a Caddy that was started again may have an
+# older configuration. Empty means that Caddy does not say, and then the Hub takes no
+# change for done. Caddy loads all of a configuration or none of it; one it refuses is
+# reported.
 set -uo pipefail
 # shellcheck source=/dev/null
 . "${EDGE_ENV_FILE:-/etc/agent-hub-edge/env}"
 
 SOCKET="${EDGE_SOCKET:-/run/agent-hub-edge/admin.sock}"
 RETRY="${EDGE_RETRY_SECONDS:-5}"
+SLOW="${EDGE_SLOW_LOAD_SECONDS:-60}"
 umask 077
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -25,10 +29,34 @@ unset token
 
 hub() { curl -sS --connect-timeout 10 --max-time 60 -H @"$WORK/auth" "$@"; }
 
-loaded=''
+ask() { hub -H "If-None-Match: \"$1\"" "$EDGE_HUB_URL/api/production-edge/config" "${@:2}"; }
+
+# The Hub writes the version into the configuration as its `@id`. Caddy answers this only
+# when no load is under way.
+running() {
+  curl -sSf --max-time 10 --unix-socket "$SOCKET" http://localhost/config/ 2>/dev/null |
+    jq -r '."@id" // empty' 2>/dev/null | grep -xE '[0-9a-f]+'
+}
+
+# Prints the status, or 000 without an answer. There is no time limit: Caddy finishes a
+# load whether or not anyone waits, so giving up would leave one behind that takes effect
+# later, unseen. When Caddy ends, the connection does too.
+load() {
+  while sleep "$SLOW"; do
+    echo "Caddy is still loading $version" >&2
+    ask '' -o /dev/null || true
+  done >/dev/null &
+  local teller=$! status
+  status="$(curl -sS --unix-socket "$SOCKET" -o "$WORK/answer" -w '%{http_code}' \
+    -H 'Content-Type: application/json' --data-binary @"$WORK/config" \
+    http://localhost/load 2>"$WORK/problem")" || status=000
+  kill "$teller"
+  wait "$teller" 2>/dev/null
+  echo "$status"
+}
+
 while :; do
-  code="$(hub -o "$WORK/config" -D "$WORK/headers" -w '%{http_code}' \
-    -H "If-None-Match: \"$loaded\"" "$EDGE_HUB_URL/api/production-edge/config")" || code=000
+  code="$(ask "$(running)" -o "$WORK/config" -D "$WORK/headers" -w '%{http_code}')" || code=000
   case "$code" in
     304) continue ;;
     200) ;;
@@ -44,15 +72,17 @@ while :; do
     sleep "$RETRY"
     continue
   fi
-  result="$(curl -sS --max-time 60 --unix-socket "$SOCKET" -o "$WORK/answer" -w '%{http_code}' \
-    -H 'Content-Type: application/json' --data-binary @"$WORK/config" \
-    http://localhost/load 2>"$WORK/problem")" || result=000
+  result="$(load)"
   if [ "$result" = 200 ]; then
-    loaded="$version"
-    echo "loaded $version"
+    if [ "$(running)" = "$version" ]; then
+      echo "loaded $version"
+    else
+      echo "Caddy took $version and does not say that it runs it" >&2
+      sleep "$RETRY"
+    fi
     continue
   fi
-  # Caddy is not up yet, which says nothing about the configuration.
+  # Caddy is not up, or ended meanwhile, which says nothing about the configuration.
   if [ "$result" = 000 ]; then
     echo "Caddy cannot be reached: $(cat "$WORK/problem")" >&2
     sleep "$RETRY"
