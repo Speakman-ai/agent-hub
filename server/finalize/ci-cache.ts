@@ -22,9 +22,8 @@
  * Entries are scoped per org + project. Every branch of a project shares one
  * namespace, the same trust boundary as the host volume this replaces.
  */
-import { execFile } from 'child_process';
 import { createHash } from 'crypto';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { FINALIZE_IMAGE_CACHE_PATH } from './runner-exec-args.js';
 import { substituteEnvString } from './ci-config-jobs.js';
 import {
@@ -35,8 +34,6 @@ import {
 } from './ci-cache-spec.js';
 
 export * from './ci-cache-spec.js';
-
-const execFileAsync = promisify(execFile);
 
 export const CACHE_ROOT = FINALIZE_IMAGE_CACHE_PATH;
 /** S3's single-PUT ceiling. Presigned multipart would need a part-URL handshake. */
@@ -83,7 +80,7 @@ export type HashFilesFn = (globs: string[], signal?: AbortSignal) => Promise<str
 export function gitTreeHashFiles(worktreePath: string, headSha: string): HashFilesFn {
   let listing: Promise<Array<{ path: string; oid: string }>> | null = null;
   const list = (signal?: AbortSignal) => {
-    listing ??= execFileAsync('git', ['-C', worktreePath, 'ls-tree', '-r', '-z', headSha], {
+    listing ??= execGit(['-C', worktreePath, 'ls-tree', '-r', '-z', headSha], {
       maxBuffer: 256 * 1024 * 1024,
       ...(signal ? { signal } : {}),
     }).then(({ stdout }) =>

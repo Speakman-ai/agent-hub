@@ -24,8 +24,7 @@
  * mirror queue so it can't race the outbound push.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import config from '../config.js';
 import type { Project } from '../types.js';
 import { redactAuthHeader, redactToken } from '../clone-url-auth.js';
@@ -42,8 +41,6 @@ import {
   writeMirrorState,
   type MirrorSyncDeps,
 } from './mirror.js';
-
-const execFileP = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 60_000;
 const FETCH_TIMEOUT_MS = 5 * 60_000;
@@ -83,7 +80,7 @@ export interface ReconcileResult {
 }
 
 async function git(args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execFileP('git', args, {
+  const { stdout } = await execGit(args, {
     timeout: timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -381,8 +378,7 @@ async function doReconcile(project: Project, deps: ReconcileDeps): Promise<Recon
       GIT_COMMITTER_NAME: 'Agent Hub Mirror',
       GIT_COMMITTER_EMAIL: 'mirror@agent-hub.local',
     };
-    const { stdout } = await execFileP(
-      'git',
+    const { stdout } = await execGit(
       [
         '-C',
         repoPath,

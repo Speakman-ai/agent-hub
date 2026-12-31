@@ -1,19 +1,5 @@
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from './git-exec.js';
 import type { SessionWorktreeIo } from './session-env/worktree-io.js';
-
-// Promisify lazily (not at module load): this module is now reachable
-// from import chains that tests load with a partial `child_process`
-// mock (spawn/execFile only) — a module-level `promisify(exec)` throws
-// "No exec export is defined" before the test even runs.
-let execAsyncCached: ((cmd: string, opts: { cwd: string }) => Promise<{ stdout: string }>) | null =
-  null;
-function execAsync(cmd: string, opts: { cwd: string }): Promise<{ stdout: string }> {
-  if (!execAsyncCached) {
-    execAsyncCached = promisify(exec) as unknown as typeof execAsyncCached;
-  }
-  return execAsyncCached!(cmd, opts);
-}
 
 /** Run git and report success separately from output, however git is reached. */
 type DefaultBranchGit = (args: string[]) => Promise<{ stdout: string; ok: boolean }>;
@@ -49,7 +35,7 @@ async function resolveDefaultBranchVia(git: DefaultBranchGit): Promise<string | 
 export async function resolveDefaultBranch(cwd: string): Promise<string | null> {
   return resolveDefaultBranchVia(async (args) => {
     try {
-      const { stdout } = await execAsync(`git ${args.join(' ')}`, { cwd });
+      const { stdout } = await execGit(args, { cwd });
       return { stdout, ok: true };
     } catch {
       return { stdout: '', ok: false };

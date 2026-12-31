@@ -5,16 +5,14 @@
  * bare repo), and the dir is removed on every path out, including errors.
  */
 
-import { execFile, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import { chmod, mkdtemp } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import config from '../config.js';
 import { gitHostRepoPath } from '../git-host/repo-store.js';
 import { removeTree } from './remove-tree.js';
-
-const execFileP = promisify(execFile);
 
 export const DEFAULT_EXPORT_MAX_BYTES = 500 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 60_000;
@@ -55,7 +53,7 @@ async function git(
   args: string[],
   maxBuffer = 64 * 1024 * 1024,
 ): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', repoPath, ...args], {
+  const { stdout } = await execGit(['-C', repoPath, ...args], {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer,
   });

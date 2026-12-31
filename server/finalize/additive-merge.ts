@@ -9,15 +9,13 @@
  * of both sides, none twice. Anything else is refused, and the conflict goes
  * to the session as any other does.
  */
-import { execFile } from 'child_process';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { isDeepStrictEqual, promisify } from 'util';
+import { isDeepStrictEqual } from 'util';
 import { parse as parseYaml } from 'yaml';
+import { execGit } from '../git-exec.js';
 import { FEATURE_MAP_RELATIVE_PATH, parseFeatureMap } from '../feature-map.js';
-
-const execFileAsync = promisify(execFile);
 
 export type AdditiveMergeResult = { ok: true; text: string } | { ok: false; reason: string };
 
@@ -76,7 +74,7 @@ async function mergeWithBase(sides: {
       ),
     );
     const args = ['merge-file', '-p', '-q', '--diff3', `--marker-size=${MARKER_SIZE}`];
-    const { stdout } = await execFileAsync('git', [...args, 'ours', 'base', 'theirs'], {
+    const { stdout } = await execGit([...args, 'ours', 'base', 'theirs'], {
       cwd: dir,
       timeout: 30_000,
       maxBuffer: 16 * 1024 * 1024,

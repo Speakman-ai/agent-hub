@@ -47,10 +47,9 @@
  * worktree-state-after-a-fix is trusted without re-validating against
  * `origin/<base>`.
  */
-import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import type {
   BroadcastFn,
   FinalizeRunPhase,
@@ -75,8 +74,6 @@ import {
   type ConflictHunk,
   type FileResolution,
 } from './trivial-conflict-resolver.js';
-
-const execFileAsync = promisify(execFile);
 
 import { FINALIZE_BUDGET_DEFAULT_SECONDS } from './budget.js';
 
@@ -472,7 +469,7 @@ function defaultRunGit(
   args: string[],
   opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv },
 ): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync('git', args, {
+  return execGit(args, {
     cwd: opts.cwd,
     env: opts.env,
     timeout: opts.timeoutMs,

@@ -6,8 +6,9 @@
  */
 import '../test/setup.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { execSync } from 'child_process';
-import { mkdirSync, writeFileSync } from 'fs';
+import { execSync, type ChildProcess } from 'child_process';
+import diagnosticsChannel from 'diagnostics_channel';
+import { mkdirSync, renameSync, writeFileSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import { v4 as uuidv4 } from 'uuid';
@@ -470,6 +471,223 @@ describe('NativePrService', () => {
     expect(result).toMatchObject({ ok: false, status: 409, mergeable: false });
     const [summary] = await service.listPulls({ project, state: 'open', limit: 10 });
     expect(summary).toMatchObject({ number: 1, mergeable: false });
+  });
+
+  it('starts no git for a list of unchanged PRs', async () => {
+    const projectId = `npr-${uuidv4().slice(0, 8)}`;
+    const project = {
+      ...makeProject(projectId),
+      branchProtection: { requiredChecks: true, requiredReview: false },
+    } as Project;
+    const { bare, work, headSha } = await seedHostedRepoWithBranch(projectId, 'feature-0');
+    const service = createNativePrService({ stmts, broadcast: () => {} });
+    const open = (headBranch: string) =>
+      service.createOrGetOpenPr({
+        project,
+        headBranch,
+        baseBranch: 'main',
+        headSha,
+        title: headBranch,
+        body: '',
+        author: TEST_PR_AUTHOR,
+      });
+    // A ci.yaml and a base that moved on, so every row needs all the git reads.
+    git(work, 'checkout feature-0');
+    mkdirSync(path.join(work, '.agent-hub'), { recursive: true });
+    writeFileSync(
+      path.join(work, '.agent-hub', 'ci.yaml'),
+      'version: 1\njobs:\n  t:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n',
+    );
+    git(work, 'add .agent-hub/ci.yaml');
+    git(work, 'commit -m ci');
+    git(work, 'push origin feature-0');
+    git(work, 'checkout main');
+    writeFileSync(path.join(work, 'later.txt'), 'later\n');
+    git(work, 'add later.txt');
+    git(work, 'commit -m later');
+    git(work, 'push origin main');
+    open('feature-0');
+    for (let i = 1; i < 6; i += 1) {
+      git(bare, `branch feature-${i} feature-0`);
+      open(`feature-${i}`);
+    }
+
+    let started = 0;
+    const count = () => {
+      started += 1;
+    };
+    const first = await service.listPulls({ project, state: 'open', limit: 30 });
+    diagnosticsChannel.subscribe('child_process', count);
+    try {
+      const again = await service.listPulls({ project, state: 'open', limit: 30 });
+      expect(again).toEqual(first);
+      expect(started).toBe(0);
+    } finally {
+      diagnosticsChannel.unsubscribe('child_process', count);
+    }
+    expect(first).toHaveLength(6);
+    expect(first.every((row) => row.mergeable === true)).toBe(true);
+
+    // A branch that moves is seen on the next read.
+    git(work, 'checkout -b clash feature-0~2');
+    writeFileSync(path.join(work, 'later.txt'), 'clash\n');
+    git(work, 'add later.txt');
+    git(work, 'commit -m clash');
+    git(work, 'push --force origin clash:feature-3');
+    const moved = await service.listPulls({ project, state: 'open', limit: 30 });
+    expect(
+      moved.find((row) => row.head_ref === 'feature-3' || row.title === 'feature-3'),
+    ).toMatchObject({
+      mergeable: false,
+    });
+  });
+
+  it('starts no git when an unchanged PR is opened again', async () => {
+    const { hasPreviewConfigAtSha } = await import('../preview/pr-environment-config.js');
+    const projectId = `npr-${uuidv4().slice(0, 8)}`;
+    const project = {
+      ...makeProject(projectId),
+      branchProtection: { requiredChecks: true, requiredReview: false },
+    } as Project;
+    const { work, headSha } = await seedHostedRepoWithBranch(projectId, 'again');
+    writeFileSync(path.join(work, 'later.txt'), 'later\n');
+    git(work, 'add later.txt');
+    git(work, 'commit -m later');
+    git(work, 'push origin main');
+    const service = createNativePrService({
+      stmts,
+      broadcast: () => {},
+      hasPreviewEnvironmentConfig: hasPreviewConfigAtSha,
+    });
+    service.createOrGetOpenPr({
+      project,
+      headBranch: 'again',
+      baseBranch: 'main',
+      headSha,
+      title: 'Again',
+      body: '',
+      author: TEST_PR_AUTHOR,
+    });
+    const args = { project, number: 1 };
+    const read = async () => ({
+      detail: await service.getDetail(args),
+      diff: await service.diff(args),
+      files: await service.files(args),
+    });
+    const first = await read();
+    expect(first.detail.pr).toMatchObject({ behind_by: 1, changed_files: 1, additions: 1 });
+    expect(first.detail.commits).toHaveLength(1);
+
+    const children: ChildProcess[] = [];
+    const record = (message: unknown) => {
+      children.push((message as { process: ChildProcess }).process);
+    };
+    diagnosticsChannel.subscribe('child_process', record);
+    try {
+      expect(await read()).toEqual(first);
+    } finally {
+      diagnosticsChannel.unsubscribe('child_process', record);
+    }
+    expect(children.map((child) => child.spawnargs.join(' '))).toEqual([]);
+
+    // Reviews and pushes still show at once.
+    service.submitReview({
+      project,
+      number: 1,
+      state: 'commented',
+      body: 'seen',
+      reviewer: TEST_PR_AUTHOR,
+    });
+    git(work, 'checkout again');
+    writeFileSync(path.join(work, 'more.txt'), 'more\n');
+    git(work, 'add more.txt');
+    git(work, 'commit -m more');
+    git(work, 'push origin again');
+    const moved = await service.getDetail(args);
+    expect(moved.reviews).toHaveLength(1);
+    expect(moved.commits).toHaveLength(2);
+    expect(moved.pr).toMatchObject({ changed_files: 2 });
+  });
+
+  it('does not look for a missing ci.yaml again while the PR head stays put', async () => {
+    const projectId = `npr-${uuidv4().slice(0, 8)}`;
+    const project = {
+      ...makeProject(projectId),
+      branchProtection: { requiredChecks: true, requiredReview: false },
+    } as Project;
+    const { bare, headSha } = await seedHostedRepoWithBranch(projectId, 'no-ci-0');
+    const service = createNativePrService({ stmts, broadcast: () => {} });
+    for (let i = 0; i < 6; i += 1) {
+      // Each branch gets its own commit, so no answer is shared between rows.
+      const tree = git(bare, `rev-parse ${headSha}^{tree}`);
+      const sha = git(
+        bare,
+        `-c user.name=T -c user.email=t@example.com commit-tree ${tree} -p ${headSha} -m c${i}`,
+      );
+      git(bare, `update-ref refs/heads/no-ci-${i} ${sha}`);
+      service.createOrGetOpenPr({
+        project,
+        headBranch: `no-ci-${i}`,
+        baseBranch: 'main',
+        headSha: sha,
+        title: `no-ci-${i}`,
+        body: '',
+        author: TEST_PR_AUTHOR,
+      });
+    }
+    const first = await service.listPulls({ project, state: 'open', limit: 30 });
+    expect(first).toHaveLength(6);
+    expect(first.every((row) => row.merge_blocked_reason === null)).toBe(true);
+
+    let started = 0;
+    const count = () => {
+      started += 1;
+    };
+    diagnosticsChannel.subscribe('child_process', count);
+    try {
+      expect(await service.listPulls({ project, state: 'open', limit: 30 })).toEqual(first);
+    } finally {
+      diagnosticsChannel.unsubscribe('child_process', count);
+    }
+    expect(started).toBe(0);
+  });
+
+  it('reads ci.yaml again after a read that failed', async () => {
+    const projectId = `npr-${uuidv4().slice(0, 8)}`;
+    const project = {
+      ...makeProject(projectId),
+      branchProtection: { requiredChecks: true, requiredReview: false },
+    } as Project;
+    const { work, bare } = await seedHostedRepoWithBranch(projectId, 'ci-later');
+    git(work, 'checkout ci-later');
+    mkdirSync(path.join(work, '.agent-hub'), { recursive: true });
+    writeFileSync(
+      path.join(work, '.agent-hub', 'ci.yaml'),
+      'version: 1\njobs:\n  t:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n',
+    );
+    git(work, 'add .agent-hub/ci.yaml');
+    git(work, 'commit -m ci');
+    git(work, 'push origin ci-later');
+    const service = createNativePrService({ stmts, broadcast: () => {} });
+    service.createOrGetOpenPr({
+      project,
+      headBranch: 'ci-later',
+      baseBranch: 'main',
+      headSha: git(work, 'rev-parse HEAD'),
+      title: 'CI later',
+      body: '',
+      author: TEST_PR_AUTHOR,
+    });
+    const blocked = async () =>
+      (await service.listPulls({ project, state: 'open', limit: 30 }))[0].merge_blocked_reason;
+
+    renameSync(path.join(bare, 'objects'), path.join(bare, 'objects-away'));
+    try {
+      await blocked().catch(() => null);
+    } finally {
+      renameSync(path.join(bare, 'objects-away'), path.join(bare, 'objects'));
+    }
+    expect(await blocked()).toContain('Branch protection');
   });
 
   it('revert: undoes the merge on the base branch, records it, and re-fires the branch-moved hook', async () => {

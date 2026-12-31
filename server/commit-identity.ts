@@ -16,17 +16,14 @@
  * GitHub) restores the project identity only for keys still holding what we
  * wrote, never clobbering an identity a human set afterwards.
  */
-import { execFile } from 'child_process';
 import { createHash } from 'crypto';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from './git-exec.js';
 import config from './config.js';
 import { fetchUserInfo } from './github-oauth.js';
 import { resolveUserGithubToken } from './skill-credentials-github.js';
 import { resolveOAuthAppCredentials } from './spawn-github-credentials.js';
 import type { Project } from './types.js';
-
-const execFileAsync = promisify(execFile);
 
 const PROFILE_TTL_MS = 60 * 60 * 1000;
 
@@ -109,7 +106,7 @@ export async function resolveOwnerCommitIdentity(
 
 async function gitConfigGet(cwd: string, key: string): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['config', '--get', key], { cwd });
+    const { stdout } = await execGit(['config', '--get', key], { cwd });
     return stdout.trim();
   } catch {
     return '';
@@ -117,12 +114,12 @@ async function gitConfigGet(cwd: string, key: string): Promise<string> {
 }
 
 async function gitConfigSet(cwd: string, key: string, value: string): Promise<void> {
-  await execFileAsync('git', ['config', '--local', key, value], { cwd });
+  await execGit(['config', '--local', key, value], { cwd });
 }
 
 async function gitConfigUnset(cwd: string, key: string): Promise<void> {
   try {
-    await execFileAsync('git', ['config', '--local', '--unset-all', key], { cwd });
+    await execGit(['config', '--local', '--unset-all', key], { cwd });
   } catch {
     // Exit 5: key was not set. Nothing to remove.
   }

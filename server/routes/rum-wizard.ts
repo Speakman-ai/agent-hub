@@ -35,10 +35,9 @@
  */
 import path from 'path';
 import { promises as fs } from 'fs';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import { execGit } from '../git-exec.js';
 import { requireRole } from '../roles.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
 import { resolveOwnerUserId, setSessionOwner } from '../session-ownership.js';
@@ -50,8 +49,6 @@ import {
 import type { AuthenticatedRequest } from '../auth.js';
 import type { RouteDeps, Project, SessionRow } from '../types.js';
 import { childEnvFromHub } from '../child-env.js';
-
-const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
 const RUM_COMMIT_MESSAGE_TITLE = 'Instrument rrweb recorder via RUM setup wizard';
@@ -489,12 +486,11 @@ export default function createRumWizardRoutes(deps: RouteDeps): Router {
         env: commitEnv,
       };
       try {
-        await execFileAsync('git', ['add', '--', ...validated.files], gitOpts);
+        await execGit(['add', '--', ...validated.files], gitOpts);
         // Refuse an empty commit: if none of the listed files have changes,
         // the instrumentation never landed — surface that instead of
         // committing nothing.
-        const { stdout: statusOut } = await execFileAsync(
-          'git',
+        const { stdout: statusOut } = await execGit(
           ['status', '--porcelain', '--', ...validated.files],
           gitOpts,
         );
@@ -505,12 +501,8 @@ export default function createRumWizardRoutes(deps: RouteDeps): Router {
           });
           return;
         }
-        await execFileAsync(
-          'git',
-          ['commit', '-o', '-m', message, '--', ...validated.files],
-          gitOpts,
-        );
-        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], gitOpts);
+        await execGit(['commit', '-o', '-m', message, '--', ...validated.files], gitOpts);
+        const { stdout } = await execGit(['rev-parse', 'HEAD'], gitOpts);
         const commitSha = stdout.trim();
         res.json({
           ok: true,

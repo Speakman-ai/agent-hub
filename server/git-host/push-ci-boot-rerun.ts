@@ -22,8 +22,7 @@
  * nothing. A run on a remote fleet runner is not resumed; a fresh run is the
  * same result. The crash-loop cap is shared with boot-retrigger.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import config from '../config.js';
 import type { FinalizeRunRow, Project, PullRequestRow } from '../types.js';
 import { resolveBootRetriggerMaxGenerations } from '../finalize/boot-retrigger.js';
@@ -35,8 +34,6 @@ import {
   rerunCiRun,
   type PushCiDeps,
 } from './push-ci.js';
-
-const execFileP = promisify(execFile);
 
 /** `failure_reason` the boot sweep writes (and its annotated variants). */
 const BOOT_SWEEP_REASON = 'Finalize run interrupted (server restart or crash)';
@@ -54,7 +51,7 @@ export interface BootCiRerunResult {
 
 async function liveHead(bare: string, branch: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileP('git', ['-C', bare, 'rev-parse', `refs/heads/${branch}`], {
+    const { stdout } = await execGit(['-C', bare, 'rev-parse', `refs/heads/${branch}`], {
       timeout: 30_000,
     });
     return stdout.trim() || null;

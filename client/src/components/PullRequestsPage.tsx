@@ -2640,6 +2640,8 @@ function PullRequestsPageInner({
   onOpenEpic = null,
   /** Bumped from App when GitHub/kanban activity should re-sync the open PR list. */
   listRefreshNonce = 0,
+  /** Bumped when only the open PR has news, such as check progress. */
+  detailRefreshNonce = 0,
   /** When set, opens this PR's detail view (deep link / browser history). */
   initialPrNumber = null,
   /** Reports the open PR number (null when back on the list) so the URL stays shareable. */
@@ -2831,6 +2833,11 @@ function PullRequestsPageInner({
     // Keep an open detail view live too — CI job/PR events bump this nonce.
     if (selectedNumberRef.current) loadDetailRef.current?.(selectedNumberRef.current);
   }, [listRefreshNonce, loadRecentPushes]);
+
+  useEffect(() => {
+    if (!detailRefreshNonce) return;
+    if (selectedNumberRef.current) loadDetailRef.current?.(selectedNumberRef.current);
+  }, [detailRefreshNonce]);
 
   const loadDetail = useCallback(
     async (number: any) => {

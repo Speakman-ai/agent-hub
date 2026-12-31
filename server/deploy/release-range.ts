@@ -33,11 +33,8 @@
  * git failure falls back to `{ refs: [currentRef], prUrls: [] }`, which
  * preserves the pre-fix behavior rather than throwing inside the deploy path.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
-
-const execFileAsync = promisify(execFile);
 
 /** Record separator and field separator for the `git log` machine format. */
 const REC_SEP = '\x1e';
@@ -73,7 +70,7 @@ export interface ReleaseRangeLinks {
 }
 
 async function defaultRunGit(args: string[], cwd: string): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execGit(args, {
     cwd,
     timeout: 60_000,
     maxBuffer: 8 * 1024 * 1024,

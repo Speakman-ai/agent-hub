@@ -1,3 +1,4 @@
+import { projectHasGithubRemote } from './github-remote-check.js';
 import {
   decorateHubForwardEvent,
   getHubRelaySession,
@@ -98,7 +99,7 @@ import {
 } from './desktop-runner/session-move.js';
 import type { LocalTurnSnapshot } from './desktop-runner/turn-snapshot.js';
 import { SESSION_POLLER_PROMPT_GUIDANCE } from './session-pollers/session-poller-prompt.js';
-import { spawn, execSync } from 'child_process';
+import { spawn } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import { readFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
 import path from 'path';
@@ -685,6 +686,11 @@ interface SlashSkillResult {
 }
 
 interface BuildEnrichedPromptOptions {
+  /**
+   * From `projectHasGithubRemote`. Without it, a project that has no `githubRepo`
+   * and is not hosted on this Hub gets no branch and pull request guidance.
+   */
+  hasGithubRemote?: boolean;
   useWorktree?: boolean;
   /**
    * Whether this session can have a shared terminal, so the prompt lists the
@@ -1681,22 +1687,9 @@ Do **not** emit \`<agenthub:preview>\` blocks — the host ignores them. Start t
   // Tasks-only projects (no `githubRepo` field, no git remote) must not get
   // the GitHub-Connected lifecycle prompt or any PR/branch guidance. We
   // prefer the declarative `project.githubRepo` field; if it is unset we
-  // fall back to a `git remote -v` probe to preserve historical behavior
-  // for projects that pre-date the field.
-  let isGitHubConnected = Boolean((project as Project).githubRepo);
-  if (!isGitHubConnected) {
-    try {
-      // Pipe stderr only (ignore) so prompt tests' temp dirs — not git repos —
-      // do not print "fatal: not a git repository" to the test runner.
-      const remoteOutput = execSync('git remote -v', {
-        cwd: project.cwd,
-        timeout: 5000,
-        encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      isGitHubConnected = remoteOutput.includes('github.com');
-    } catch {}
-  }
+  // fall back to the checkout's remotes, which the caller looked up, to
+  // preserve historical behavior for projects that pre-date the field.
+  let isGitHubConnected = Boolean((project as Project).githubRepo) || !!options.hasGithubRemote;
 
   // Agent Hub-hosted repos (gitHost 'agenthub') have the full branch/PR
   // lifecycle without GitHub: origin is the Hub's repo and PRs are
@@ -4580,6 +4573,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       } catch {
         /* leave null — builder falls back to `main` */
       }
+      const hasGithubRemote = await projectHasGithubRemote(project as Project);
 
       const projectId =
         (project as ProjectWithCommands & { id?: string }).id ||
@@ -4676,6 +4670,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         agent as AgentWithModel,
         {
           engine,
+          hasGithubRemote,
           rulesPrompt: SESSION_RULES_PLACEHOLDER,
           useWorktree: sessionUsesWorktree(session!),
           workInPlace: sessionWorksInPlace(project as Project, session),
@@ -10203,18 +10198,17 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         stmts: stmts!,
         broadcast,
         getEnrichedAgent,
-        buildEnrichedPrompt: (agent) =>
-          buildEnrichedPrompt(
-            findAgent(agent.id)!.project as ProjectWithCommands,
-            agent as AgentWithModel,
-            {
-              useWorktree: false,
-              isFirstMessage: false,
-              // Advisor reviews/advises; the executor ships. No branch/ship guidance.
-              omitDevLifecycle: true,
-              _getEnrichedAgent: getEnrichedAgent,
-            },
-          ),
+        buildEnrichedPrompt: async (agent) => {
+          const project = findAgent(agent.id)!.project as ProjectWithCommands;
+          return buildEnrichedPrompt(project, agent as AgentWithModel, {
+            hasGithubRemote: await projectHasGithubRemote(project),
+            useWorktree: false,
+            isFirstMessage: false,
+            // Advisor reviews/advises; the executor ships. No branch/ship guidance.
+            omitDevLifecycle: true,
+            _getEnrichedAgent: getEnrichedAgent,
+          });
+        },
         getClaudeBin,
         getCursorBin,
         getGeminiBin,

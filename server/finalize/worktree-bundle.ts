@@ -11,8 +11,6 @@
  * The store is abstracted so local dev / Phase-2a use a directory while prod
  * uses S3 (presigned). One bundle per run is shared by all its matrix shards.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { createHash, randomUUID } from 'crypto';
 import { createReadStream, createWriteStream } from 'fs';
 import { copyFile, mkdir, rm } from 'fs/promises';
@@ -20,8 +18,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import os from 'os';
 import path from 'path';
-
-const execFileAsync = promisify(execFile);
+import { execGit } from '../git-exec.js';
 
 export interface WorktreeRef {
   key: string;
@@ -129,14 +126,7 @@ export async function createWorktreeBundle(args: {
     // `git bundle create <file> <rev>` captures <rev> plus the history to reach
     // it — the agent reconstructs a real repo via `git clone`. The rev args MUST
     // include a ref (see bundleRevArgs) or git refuses to create the bundle.
-    await execFileAsync('git', [
-      '-C',
-      args.worktreePath,
-      'bundle',
-      'create',
-      tmp,
-      ...bundleRevArgs(args.rev),
-    ]);
+    await execGit(['-C', args.worktreePath, 'bundle', 'create', tmp, ...bundleRevArgs(args.rev)]);
     const { hex, size } = await sha256File(tmp);
     await args.store.put(args.key, tmp);
     return { key: args.key, sha256: hex, sizeBytes: size };
@@ -184,9 +174,9 @@ export async function materializeWorktree(args: {
       );
     }
     await rm(args.destPath, { recursive: true, force: true });
-    await execFileAsync('git', ['clone', '--quiet', tmp, args.destPath]);
+    await execGit(['clone', '--quiet', tmp, args.destPath]);
     if (args.rev) {
-      await execFileAsync('git', ['-C', args.destPath, 'checkout', '--quiet', args.rev]);
+      await execGit(['-C', args.destPath, 'checkout', '--quiet', args.rev]);
     }
   } finally {
     await rm(tmp, { force: true });

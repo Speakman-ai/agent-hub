@@ -9,6 +9,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { execGit } from './git-exec.js';
 import {
   checkFolderLink,
   fetchRemoteProjectInfo,
@@ -28,22 +29,23 @@ export type RunGit = (
   opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
 ) => Promise<void>;
 
-const defaultRunGit: RunGit = (args, opts) =>
-  new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      args,
-      { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: 4 * 1024 * 1024 },
-      (err, _stdout, stderr) => {
-        if (!err) return resolve();
-        const lines = String(stderr || '')
-          .split(/[\r\n]+/)
-          .map((l) => l.trim())
-          .filter((l) => /^(fatal|error|remote):/i.test(l));
-        reject(new Error(lines.join(' ') || err.message));
-      },
-    );
-  });
+const defaultRunGit: RunGit = async (args, opts) => {
+  try {
+    await execGit(args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      timeout: opts.timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+  } catch (err) {
+    const { stderr, message } = err as Error & { stderr?: string };
+    const lines = String(stderr || '')
+      .split(/[\r\n]+/)
+      .map((l) => l.trim())
+      .filter((l) => /^(fatal|error|remote):/i.test(l));
+    throw new Error(lines.join(' ') || message);
+  }
+};
 
 export type GitTransport = 'https' | 'ssh';
 

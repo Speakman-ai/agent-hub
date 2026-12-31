@@ -24,8 +24,7 @@
  * Starting a deploy asks the gate for automatic work. Finishing one, watching it and
  * switching back do not: they protect the live app, also while the project is paused.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { getActiveOrgId } from '../orgs.js';
 import { openOrgDatabases, type OrgDatabase } from '../org-databases.js';
 import { runInOrg } from '../org-context.js';
@@ -106,7 +105,6 @@ import {
 } from '../../shared/utils/productionDeploy.js';
 import { randomUUID } from 'crypto';
 
-const execFileAsync = promisify(execFile);
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 
@@ -157,7 +155,7 @@ async function configFromRepo(project: Project, sha: string): Promise<DeployConf
 async function countFromRepo(project: Project, from: string, to: string): Promise<number | null> {
   const cwd = projectWorkspace(project);
   if (!cwd) return null;
-  const { stdout } = await execFileAsync('git', ['rev-list', '--count', `${from}..${to}`], {
+  const { stdout } = await execGit(['rev-list', '--count', `${from}..${to}`], {
     cwd,
     timeout: MINUTE,
   });

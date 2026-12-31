@@ -23,13 +23,10 @@
  * Mirrors the CAS-with-retry plumbing of {@link ../native-pr/merge.ts}.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
-
-const execFileP = promisify(execFile);
+import { execGit } from '../git-exec.js';
 
 const GIT_TIMEOUT_MS = 60_000;
 
@@ -41,7 +38,7 @@ const AUTHOR_ENV = {
 };
 
 async function git(repoPath: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', repoPath, ...args], {
+  const { stdout } = await execGit(['-C', repoPath, ...args], {
     timeout: GIT_TIMEOUT_MS,
     env: env ?? process.env,
     maxBuffer: 16 * 1024 * 1024,

@@ -11,8 +11,7 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import type { Project, PullRequestRow, RouteDeps } from '../types.js';
 import { readNativePrState } from '../preview/pr-environment-native.js';
 import { githubRepoOf } from '../preview/pr-environment-github.js';
@@ -21,7 +20,14 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { isAgentHubHosted, bareRepoPath, hostedRepoExists } from '../native-pr/host.js';
 import { hostedRepoDefaultBranch } from '../git-host/repo-store.js';
 import { isSafeBranchName } from '../git-host/repo-read.js';
-import { git, prCommits, prDiff, prDiffStat, prFiles, revParse } from '../native-pr/git-read.js';
+import {
+  mergeBase,
+  prCommits,
+  prDiff,
+  prDiffStat,
+  prFiles,
+  revParse,
+} from '../native-pr/git-read.js';
 import { NativePrError } from '../native-pr/errors.js';
 import { tryAutoMergeArmedNativePr } from '../native-pr/auto-merge-armed.js';
 import { zonedWallTimeToUtcMs, ZonedTimeError } from '../native-pr/zoned-time.js';
@@ -31,8 +37,6 @@ import { resolveCardSessionId } from '../kanban-caller-session.js';
 import config from '../config.js';
 import { getAuthRecord } from '../auth-store.js';
 import { z, registerPath } from '../openapi/registry.js';
-
-const execFileP = promisify(execFile);
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
@@ -820,8 +824,7 @@ export default function createPullsNativeRoutes(deps: RouteDeps): Router {
     const repoPath = bareRepoPath(project.id);
     let headSha = '';
     try {
-      const { stdout } = await execFileP(
-        'git',
+      const { stdout } = await execGit(
         ['-C', repoPath, 'rev-parse', '--verify', `refs/heads/${headBranch}^{commit}`],
         { timeout: 15_000 },
       );
@@ -906,7 +909,7 @@ export default function createPullsNativeRoutes(deps: RouteDeps): Router {
       }
 
       try {
-        const mergeBaseSha = (await git(repoPath, ['merge-base', baseSha, headSha])).trim();
+        const mergeBaseSha = await mergeBase(repoPath, baseSha, headSha);
         // PR preview must match GitHub-style file sets, not a direct base-tip
         // vs head-tip diff. Resolving merge-base first keeps branches behind
         // base from showing reverse changes introduced on base after branching.

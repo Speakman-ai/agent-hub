@@ -46,13 +46,10 @@
  * status quo, the cost of a false refusal is a wedged Finalize.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { additivePathsOf, loadBaseDriftRules } from './base-drift-rules.js';
 import { matchesAnyGlob } from './flake-recovery.js';
 import { trialMerge, type TrialMerge } from './trial-merge.js';
-
-const execFileAsync = promisify(execFile);
 
 /** Facts the decision needs, gathered from git by {@link collectBaseDriftFacts}. */
 export interface BaseDriftFacts {
@@ -261,7 +258,7 @@ export type GitRunner = (args: string[]) => Promise<string>;
 /** Production {@link GitRunner}: git in the session worktree. */
 export function worktreeGitRunner(worktreePath: string, env?: NodeJS.ProcessEnv): GitRunner {
   return async (args) => {
-    const { stdout } = await execFileAsync('git', args, {
+    const { stdout } = await execGit(args, {
       cwd: worktreePath,
       env,
       timeout: 60_000,

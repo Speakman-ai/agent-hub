@@ -250,7 +250,7 @@ export interface InSessionReviewerDeps {
   /** Same shape RouteDeps exposes; used to look up the project root for an agent. */
   findAgent?: (agentId: string) => AgentLookup | null;
   /** Build the system prompt for an enriched agent (workspace + context). */
-  buildEnrichedPrompt: (agent: EnrichedAgent) => string;
+  buildEnrichedPrompt: (agent: EnrichedAgent) => string | Promise<string>;
   getClaudeBin: () => string;
   getCursorBin: () => string;
   getGeminiBin: () => string;
@@ -579,7 +579,7 @@ export async function runReviewerTurn(
     // session agent can keep working; its own cancel signal stops it.
     const reviewerSlot = onDemand ? undefined : deps.activeProcesses;
 
-    const enrichedSystem = deps.buildEnrichedPrompt(reviewer);
+    const enrichedSystem = await deps.buildEnrichedPrompt(reviewer);
     const systemPrompt = composeReviewerSystemPrompt(enrichedSystem, project, card);
 
     // No org-owner fallback — only the session's own owner.

@@ -30,9 +30,13 @@ import {
   retargetBase as retargetBaseRow,
   type PrListState,
 } from './store.js';
+import { execGit } from '../git-exec.js';
+import { createShaMemo } from './sha-memo.js';
 import {
+  branchTips,
+  commitsBehind,
+  commitsMergeCleanly,
   git,
-  mergeTree,
   prCommits,
   prDiff,
   prDiffStat,
@@ -56,26 +60,40 @@ import {
   mergeCheckStateFromRun,
   updateBranchBlockReason,
 } from './merge-drift.js';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { mapWithConcurrency } from '../git-host/recent-pushes.js';
 
-const execFileP = promisify(execFile);
 const LIST_MERGEABILITY_CONCURRENCY = 4;
 /** Upper bound on how far ahead an auto-merge can be scheduled. */
 export const MAX_AUTO_MERGE_SCHEDULE_MS = 365 * 24 * 60 * 60 * 1000;
 
+const CI_CONFIG_PATH = '.agent-hub/ci.yaml';
+
+/** `certain` is false when git could not be asked, so the answer is not kept. */
+const ciConfigMemo = createShaMemo<{ text: string | null; certain: boolean }>({
+  maxEntries: 200,
+  keep: (read) => read.certain,
+});
+
 async function ciConfigTextAtCommit(repoPath: string, sha: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileP(
-      'git',
-      ['-C', repoPath, 'show', `${sha}:.agent-hub/ci.yaml`],
-      { timeout: 15_000, maxBuffer: 1024 * 1024 },
-    );
-    return stdout;
-  } catch {
-    return null;
-  }
+  const read = await ciConfigMemo.get([repoPath, sha], async () => {
+    const opts = { timeout: 15_000, maxBuffer: 1024 * 1024 };
+    try {
+      const { stdout } = await execGit(['-C', repoPath, 'show', `${sha}:${CI_CONFIG_PATH}`], opts);
+      return { text: stdout, certain: true };
+    } catch {
+      // `show` fails alike for a missing file and a failed read. `ls-tree`
+      // succeeds and prints nothing only when the commit lacks the file.
+      const absent = await execGit(
+        ['-C', repoPath, 'ls-tree', sha, '--', CI_CONFIG_PATH],
+        opts,
+      ).then(
+        ({ stdout }) => stdout === '',
+        () => false,
+      );
+      return { text: null, certain: absent };
+    }
+  });
+  return read.text;
 }
 
 /**
@@ -95,7 +113,7 @@ async function ciEmptyStateNote(repoPath: string, sha: string): Promise<string |
   return 'Checks have not started yet for the head commit.';
 }
 import { mergeLandedInBase, mergePullRequest, type MergeMethod } from './merge.js';
-import { commitsBehind, updatePullRequestBranch } from './update-branch.js';
+import { updatePullRequestBranch } from './update-branch.js';
 import { tryAutoMergeArmedNativePr } from './auto-merge-armed.js';
 import { revertPullRequest } from './revert.js';
 import { handleCardOnMerge } from './card-on-merge.js';
@@ -656,6 +674,28 @@ function requiredJobsFromCiConfigText(
   }));
 }
 
+/** Refs read once for a whole page, instead of per row and per check. Never used to merge. */
+interface PrRefs {
+  tips: ReadonlyMap<string, string>;
+  defaultBranch: string | null;
+}
+
+async function readRefs(
+  repoPath: string,
+  projectId: string,
+  rows: PullRequestRow[],
+): Promise<PrRefs> {
+  if (rows.length === 0) return { tips: new Map(), defaultBranch: null };
+  const [tips, defaultBranch] = await Promise.all([
+    branchTips(
+      repoPath,
+      rows.flatMap((row) => [row.base_branch, row.head_branch]),
+    ).catch(() => new Map<string, string>()),
+    hostedRepoDefaultBranch(projectId),
+  ]);
+  return { tips, defaultBranch };
+}
+
 /**
  * Branch-protection merge gate for PRs targeting the protected (default)
  * branch. Returns a human-readable block reason, or null when the merge
@@ -668,7 +708,7 @@ async function mergeBlockedReason(
   project: Project,
   row: PullRequestRow,
   repoPath: string,
-  opts: { startMergeCheck?: StartMergeCheck } = {},
+  opts: { startMergeCheck?: StartMergeCheck; refs?: PrRefs } = {},
 ): Promise<string | null> {
   return (await mergeGate(stmts, project, row, repoPath, opts)).blocked;
 }
@@ -683,16 +723,21 @@ async function mergeGate(
   project: Project,
   row: PullRequestRow,
   repoPath: string,
-  opts: { startMergeCheck?: StartMergeCheck } = {},
+  opts: { startMergeCheck?: StartMergeCheck; refs?: PrRefs } = {},
 ): Promise<{ blocked: string | null; headSha: string | null }> {
   const prot = project.branchProtection;
   if (!prot || (!prot.requiredChecks && !prot.requiredReview)) {
     return { blocked: null, headSha: null };
   }
-  const defaultBranch = (await hostedRepoDefaultBranch(project.id)) ?? 'main';
+  const { refs } = opts;
+  const defaultBranch =
+    (refs ? refs.defaultBranch : await hostedRepoDefaultBranch(project.id)) ?? 'main';
   if (row.base_branch !== defaultBranch) return { blocked: null, headSha: null };
 
-  const headSha = (await revParse(repoPath, `refs/heads/${row.head_branch}`)) ?? row.head_sha;
+  const headSha =
+    (refs
+      ? refs.tips.get(row.head_branch)
+      : await revParse(repoPath, `refs/heads/${row.head_branch}`)) ?? row.head_sha;
   const judged = (blocked: string | null) => ({ blocked, headSha });
   const validated = Boolean(stmts.getValidatedFinalizeRunForSha.get(project.id, headSha));
 
@@ -735,6 +780,7 @@ async function mergeGate(
       baseBranch: row.base_branch,
       headSha,
       baseDrift: project.baseDrift,
+      baseTip: refs?.tips.get(row.base_branch),
       onWarn: (message) => console.warn(`[native-pr] ${project.id}#${row.number}: ${message}`),
     });
     if (drift.kind === 'stale') {
@@ -1254,22 +1300,23 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       const epics = epicsForProject(stmts, project.id);
       const repoPath = bareRepoPath(project.id);
       const rows = listPullRequests(stmts, project.id, state, limit, offset);
+      // Refs are read once for the whole list; the rest is remembered per commit.
+      const open = rows.filter((row) => row.status === 'open');
+      const refs = await readRefs(repoPath, project.id, open);
       return mapWithConcurrency(rows, LIST_MERGEABILITY_CONCURRENCY, async (row) => {
         let mergeable: boolean | null = null;
         let blockedReason: string | null = null;
         if (row.status === 'open') {
-          const [baseSha, headSha] = await Promise.all([
-            revParse(repoPath, `refs/heads/${row.base_branch}`),
-            revParse(repoPath, `refs/heads/${row.head_branch}`),
-          ]);
+          const baseSha = refs.tips.get(row.base_branch);
+          const headSha = refs.tips.get(row.head_branch);
           if (baseSha && headSha) {
             try {
-              mergeable = (await mergeTree(repoPath, baseSha, headSha)).mergeable;
+              mergeable = await commitsMergeCleanly(repoPath, baseSha, headSha);
             } catch {
               // Keep the tri-state unknown on an infrastructure/git failure.
             }
           }
-          blockedReason = await mergeBlockedReason(stmts, project, row, repoPath);
+          blockedReason = await mergeBlockedReason(stmts, project, row, repoPath, { refs });
         }
         return summarize(project.id, row, {
           mergeable,
@@ -1307,15 +1354,13 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       let commits: PrCommitEntry[] = [];
       let headSha: string | null = row.status === 'open' ? null : row.head_sha;
 
-      const baseSha =
-        row.status === 'open' ? await revParse(repoPath, `refs/heads/${row.base_branch}`) : null;
-      const liveHead =
-        row.status === 'open' ? await revParse(repoPath, `refs/heads/${row.head_branch}`) : null;
-      if (row.status === 'open' && baseSha && liveHead) {
+      const refs = await readRefs(repoPath, project.id, row.status === 'open' ? [row] : []);
+      const baseSha = refs.tips.get(row.base_branch);
+      const liveHead = refs.tips.get(row.head_branch);
+      if (baseSha && liveHead) {
         headSha = liveHead;
         try {
-          const tree = await mergeTree(repoPath, baseSha, liveHead);
-          mergeable = tree.mergeable;
+          mergeable = await commitsMergeCleanly(repoPath, baseSha, liveHead);
         } catch {
           mergeable = null; // computation failed — suppress the badge
         }
@@ -1346,7 +1391,9 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       // Surface the protection verdict so the Merge button disables with
       // the same reason the merge endpoint would 409 with.
       const blockedReason =
-        row.status === 'open' ? await mergeBlockedReason(stmts, project, row, repoPath) : null;
+        row.status === 'open'
+          ? await mergeBlockedReason(stmts, project, row, repoPath, { refs })
+          : null;
       const checks = checksForSha(stmts, project.id, statusSha);
       let headDeclaresPreview = false;
       if (deps.hasPreviewEnvironmentConfig) {

@@ -12,10 +12,9 @@
  * Spec: wiki `finalize-dynamic-test-selection-spec`.
  */
 import type Database from 'better-sqlite3';
-import { execFile } from 'child_process';
 import path from 'path';
-import { promisify } from 'util';
 import { z } from 'zod';
+import { execGit } from '../git-exec.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { expandJobInstances, type CiConfig } from './ci-config-jobs.js';
 import {
@@ -30,8 +29,6 @@ import {
   type TestInventoryLookup,
 } from './test-inventory.js';
 import { fullRunPathHits, type TestSelectionPolicy } from './test-selection-policy.js';
-
-const execFileP = promisify(execFile);
 
 /**
  * Why an instance runs. `diff` is a test file the change edits; `unmapped` is
@@ -528,8 +525,7 @@ export async function gitChangedPaths(
   head: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<ChangedPath[]> {
-  const { stdout } = await execFileP(
-    'git',
+  const { stdout } = await execGit(
     ['-C', repoDir, 'diff', '--name-status', '-z', '-M', '--no-color', base, head],
     { maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) },
   );

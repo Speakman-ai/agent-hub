@@ -1,3 +1,4 @@
+import { execGit } from '../git-exec.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 import { Router, Request, Response } from 'express';
 import { readFileSync, writeFileSync, mkdirSync, chmodSync } from 'fs';
@@ -57,6 +58,7 @@ import {
   getDbInstrumentationSnapshot,
   resetDbInstrumentationStats,
 } from '../db-instrumentation.js';
+import { mainLoopHealth } from '../main-loop-health.js';
 
 interface FileConfig {
   claudeBin?: string;
@@ -738,6 +740,11 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     },
   );
 
+  // How long the main thread was blocked, and how many processes it started.
+  router.get('/api/config/main-loop', requireRole('Admin'), (_req: Request, res: Response) => {
+    res.json(mainLoopHealth());
+  });
+
   // Spawn-env PATH refresh
   // Returns the current cached login-shell PATH used when spawning agents.
   router.get('/api/config/spawn-path', (_req: Request, res: Response) => {
@@ -1178,9 +1185,8 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
     const { cwd } = req.body as { cwd?: string };
     if (!cwd) return res.status(400).json({ error: 'cwd is required' });
 
-    const execFileAsync = promisify(execFile);
     try {
-      const { stdout: remoteUrl } = await execFileAsync('git', ['remote', 'get-url', 'origin'], {
+      const { stdout: remoteUrl } = await execGit(['remote', 'get-url', 'origin'], {
         cwd,
       });
       const url = remoteUrl.trim();
@@ -1196,11 +1202,9 @@ export default function createConfigRoutes(deps: RouteDeps): Router {
 
       let defaultBranch = 'main';
       try {
-        const { stdout: branch } = await execFileAsync(
-          'git',
-          ['symbolic-ref', 'refs/remotes/origin/HEAD'],
-          { cwd },
-        );
+        const { stdout: branch } = await execGit(['symbolic-ref', 'refs/remotes/origin/HEAD'], {
+          cwd,
+        });
         defaultBranch = branch.trim().replace('refs/remotes/origin/', '');
       } catch {
         /* fallback to main */

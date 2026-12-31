@@ -11,12 +11,10 @@
  * Each local job therefore clones into `.finalize-source/<runId>.job.<slug>`
  * and bind-mounts that copy. The remote fleet already isolates per agent box.
  */
-import { execFile } from 'child_process';
 import { cp, mkdir, rm } from 'fs/promises';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 
-const execFileAsync = promisify(execFile);
 const CLONE_TIMEOUT_MS = 180_000;
 
 export function sanitizeJobWorktreeSlug(jobId: string, matrixKey: string): string {
@@ -49,7 +47,7 @@ export async function materializeJobWorktree(src: string, dest: string): Promise
   await rm(dest, { recursive: true, force: true });
   await mkdir(path.dirname(dest), { recursive: true });
   try {
-    await execFileAsync('git', ['clone', '--local', '--no-hardlinks', '--quiet', src, dest], {
+    await execGit(['clone', '--local', '--no-hardlinks', '--quiet', src, dest], {
       timeout: CLONE_TIMEOUT_MS,
     });
   } catch {

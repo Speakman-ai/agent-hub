@@ -3,13 +3,13 @@
  * `execFile` against the session worktree. Callers work in worktree-relative
  * paths.
  */
-import { exec, execFile } from 'child_process';
+import { exec } from 'child_process';
 import { readFile, writeFile, readdir, stat, mkdir, copyFile } from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
 import { childEnvFromHub } from '../child-env.js';
+import { execGit } from '../git-exec.js';
 
-const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
 
 /** Default cap on captured git output. Diffs of generated files get large. */
@@ -177,7 +177,7 @@ export class HostWorktreeIo implements SessionWorktreeIo {
     const cwd = opts.cwd ? resolveWorktreeRelative(this.hostPath, opts.cwd) : this.hostPath;
     let result: WorktreeGitResult;
     try {
-      const { stdout, stderr } = await execFileAsync('git', args, {
+      const { stdout, stderr } = await execGit(args, {
         cwd,
         timeout: opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,

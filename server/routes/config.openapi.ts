@@ -861,6 +861,44 @@ registerPath({
   },
 });
 
+const MainLoopWindowSchema = z
+  .object({
+    endedAt: z.string(),
+    p50Ms: z.number().int(),
+    p99Ms: z.number().int(),
+    maxMs: z.number().int(),
+    processesStarted: z.number().int(),
+  })
+  .nullable();
+
+const MainLoopHealthComponent = registerComponent(
+  'MainLoopHealth',
+  z.object({
+    lastMinute: MainLoopWindowSchema,
+    worstMinute: MainLoopWindowSchema,
+    git: z.object({
+      viaHelper: z.number().int(),
+      direct: z.number().int(),
+      helperStarts: z.number().int(),
+      helperReady: z.boolean(),
+    }),
+  }),
+);
+
+registerPath({
+  method: 'get',
+  path: '/api/config/main-loop',
+  tags: ['Config'],
+  summary: 'Read how long the server main thread was blocked',
+  description:
+    'Event-loop delay and processes started by the server, for the last full minute and the worst minute since start. Null until the first minute has passed. `git` counts git commands run by the helper process and started directly.',
+  responses: {
+    200: { description: 'Main thread health.', content: jsonContent(MainLoopHealthComponent) },
+    401: errorResponse('Authentication required.'),
+    403: errorResponse('Requires the Admin role or higher.'),
+  },
+});
+
 // GitHub CLI
 
 registerPath({

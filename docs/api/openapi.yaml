@@ -4849,6 +4849,69 @@ components:
         - totalSlowCalls
         - statements
       description: Aggregated prepared-statement wall-time timings.
+    MainLoopHealth:
+      type: object
+      properties:
+        lastMinute:
+          type: object
+          nullable: true
+          properties:
+            endedAt:
+              type: string
+            p50Ms:
+              type: integer
+            p99Ms:
+              type: integer
+            maxMs:
+              type: integer
+            processesStarted:
+              type: integer
+          required:
+            - endedAt
+            - p50Ms
+            - p99Ms
+            - maxMs
+            - processesStarted
+        worstMinute:
+          type: object
+          nullable: true
+          properties:
+            endedAt:
+              type: string
+            p50Ms:
+              type: integer
+            p99Ms:
+              type: integer
+            maxMs:
+              type: integer
+            processesStarted:
+              type: integer
+          required:
+            - endedAt
+            - p50Ms
+            - p99Ms
+            - maxMs
+            - processesStarted
+        git:
+          type: object
+          properties:
+            viaHelper:
+              type: integer
+            direct:
+              type: integer
+            helperStarts:
+              type: integer
+            helperReady:
+              type: boolean
+          required:
+            - viaHelper
+            - direct
+            - helperStarts
+            - helperReady
+      required:
+        - lastMinute
+        - worstMinute
+        - git
     DispatchSessionResponse:
       type: object
       properties:
@@ -36614,6 +36677,31 @@ paths:
                       - true
                 required:
                   - ok
+        "401":
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigErrorResponse"
+        "403":
+          description: Requires the Admin role or higher.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigErrorResponse"
+  /api/config/main-loop:
+    get:
+      tags:
+        - Config
+      summary: Read how long the server main thread was blocked
+      description: Event-loop delay and processes started by the server, for the last full minute and the worst minute since start. Null until the first minute has passed. `git` counts git commands run by the helper process and started directly.
+      responses:
+        "200":
+          description: Main thread health.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MainLoopHealth"
         "401":
           description: Authentication required.
           content:

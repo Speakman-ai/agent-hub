@@ -39,11 +39,10 @@
  * running is a no-op.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { existsSync, mkdirSync, rmSync } from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
+import { execGit } from '../git-exec.js';
 import config from '../config.js';
 import type { BroadcastFn, FinalizeRunRow, Project, PullRequestRow, Stmts } from '../types.js';
 import { gitHostRepoPath, hostedRepoDefaultBranch, hostedRepoExists } from './repo-store.js';
@@ -69,11 +68,9 @@ import {
 } from '../finalize/test-inventory.js';
 import { getDb } from '../db.js';
 
-const execFileP = promisify(execFile);
-
 async function gitSha(cwd: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await execFileP('git', ['-C', cwd, ...args], { timeout: 60_000 });
+    const { stdout } = await execGit(['-C', cwd, ...args], { timeout: 60_000 });
     const sha = stdout.trim();
     return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
   } catch {
@@ -430,7 +427,7 @@ function realRunnerDisabled(deps: PushCiDeps): boolean {
 
 async function revParse(bare: string, ref: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileP('git', ['-C', bare, 'rev-parse', ref], {
+    const { stdout } = await execGit(['-C', bare, 'rev-parse', ref], {
       timeout: 30_000,
     });
     return stdout.trim() || null;
@@ -556,7 +553,7 @@ export function maybeRunPrCi(
       // parser's actionable message, because that IS a broken CI setup worth
       // surfacing.
       try {
-        await execFileP('git', ['-C', bare, 'show', `${headSha}:${CI_CONFIG_RELATIVE_PATH}`], {
+        await execGit(['-C', bare, 'show', `${headSha}:${CI_CONFIG_RELATIVE_PATH}`], {
           timeout: 15_000,
           maxBuffer: 1024 * 1024,
         });
@@ -762,8 +759,7 @@ export async function startMergeCheckRun(
 
   let mergeSha: string;
   try {
-    const { stdout: tree } = await execFileP(
-      'git',
+    const { stdout: tree } = await execGit(
       ['-C', bare, 'merge-tree', '--write-tree', args.baseTip, args.headSha],
       { timeout: 60_000 },
     );
@@ -773,8 +769,7 @@ export async function startMergeCheckRun(
       GIT_COMMITTER_NAME: 'Agent Hub CI',
       GIT_COMMITTER_EMAIL: 'ci@agent-hub.local',
     };
-    const { stdout: commit } = await execFileP(
-      'git',
+    const { stdout: commit } = await execGit(
       [
         '-C',
         bare,
@@ -790,8 +785,7 @@ export async function startMergeCheckRun(
       { timeout: 30_000, env: { ...process.env, ...identity } },
     );
     mergeSha = commit.trim();
-    await execFileP(
-      'git',
+    await execGit(
       ['-C', bare, 'update-ref', `${MERGE_CHECK_REF_PREFIX}/${args.prNumber}`, mergeSha],
       { timeout: 30_000 },
     );
@@ -1000,8 +994,8 @@ async function runCiForSha(
 
   try {
     mkdirSync(workRoot, { recursive: true });
-    await execFileP('git', ['clone', '--quiet', bare, workDir], { timeout: CLONE_TIMEOUT_MS });
-    await execFileP('git', ['-C', workDir, 'checkout', '--quiet', headSha], { timeout: 60_000 });
+    await execGit(['clone', '--quiet', bare, workDir], { timeout: CLONE_TIMEOUT_MS });
+    await execGit(['-C', workDir, 'checkout', '--quiet', headSha], { timeout: 60_000 });
     const baseSha = await resolvePushCiBaseSha(workDir, {
       headSha,
       trigger,

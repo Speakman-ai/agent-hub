@@ -11,6 +11,7 @@
  */
 
 import { Router, type Request, type Response } from 'express';
+import { execGit } from '../git-exec.js';
 import type { RouteDeps, Project } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { requireRole } from '../roles.js';
@@ -48,10 +49,7 @@ import { resolveUserGithubToken } from '../skill-credentials-github.js';
 import { resolveOAuthAppCredentials } from '../spawn-github-credentials.js';
 import { getInstallationTokenForOwner } from '../github-app.js';
 import config from '../config.js';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 
-const execFileP = promisify(execFile);
 import { z, registerPath } from '../openapi/registry.js';
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
@@ -1015,14 +1013,14 @@ export default function createGitHostRoutes(deps: RouteDeps): Router {
       }
       const repoPath = gitHostRepoPath(project.id);
       try {
-        await execFileP('git', ['-C', repoPath, 'rev-parse', '--verify', `refs/heads/${branch}`], {
+        await execGit(['-C', repoPath, 'rev-parse', '--verify', `refs/heads/${branch}`], {
           timeout: 15_000,
         });
       } catch {
         return res.status(404).json({ error: `Branch "${branch}" not found` });
       }
       try {
-        await execFileP('git', ['-C', repoPath, 'update-ref', '-d', `refs/heads/${branch}`], {
+        await execGit(['-C', repoPath, 'update-ref', '-d', `refs/heads/${branch}`], {
           timeout: 15_000,
         });
       } catch (err: unknown) {
@@ -1050,14 +1048,14 @@ export default function createGitHostRoutes(deps: RouteDeps): Router {
       }
       const repoPath = gitHostRepoPath(project.id);
       try {
-        await execFileP('git', ['-C', repoPath, 'rev-parse', '--verify', `refs/heads/${branch}`], {
+        await execGit(['-C', repoPath, 'rev-parse', '--verify', `refs/heads/${branch}`], {
           timeout: 15_000,
         });
       } catch {
         return res.status(404).json({ error: `Branch "${branch}" not found` });
       }
       try {
-        await execFileP('git', ['-C', repoPath, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`], {
+        await execGit(['-C', repoPath, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`], {
           timeout: 15_000,
         });
       } catch (err: unknown) {

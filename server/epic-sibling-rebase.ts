@@ -22,10 +22,9 @@
  * Nothing here starts Finalize. Base-drift handling at Finalize time is
  * unchanged.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { existsSync } from 'fs';
 import { v4 as uuidv4 } from 'uuid';
+import { execGit } from './git-exec.js';
 import { listEpicWorkers } from './epic-session-close.js';
 import { effectiveSessionPrBaseBranch } from './kanban-pr-base.js';
 import { rebaseOntoBase, type RebaseOutcome } from './pre-push-rebase.js';
@@ -47,8 +46,6 @@ import type {
   SessionRow,
   Stmts,
 } from './types.js';
-
-const execFileAsync = promisify(execFile);
 
 export type SiblingRebaseStmts = Pick<
   Stmts,
@@ -123,7 +120,7 @@ export type SiblingRebaseResult =
   | 'skipped';
 
 const defaultRunGit: RunGitFn = async (cwd, args) => {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execGit(args, {
     cwd,
     timeout: 60_000,
     maxBuffer: 10 * 1024 * 1024,

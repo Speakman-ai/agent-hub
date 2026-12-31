@@ -15,7 +15,6 @@
  * The one exception is a merge a person asks for from the app: a base checked
  * out in one clean folder fast-forwards there with `git merge --ff-only`.
  */
-import { execFile } from 'child_process';
 import {
   closeSync,
   copyFileSync,
@@ -31,7 +30,7 @@ import {
 } from 'fs';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import type { Project } from '../types.js';
 import { isLocalOnlyProject } from '../project-mode.js';
 import { mergePullRequest } from '../native-pr/merge.js';
@@ -43,7 +42,6 @@ export {
   parseLocalShipUrl,
 } from '../../shared/utils/localShipRef.js';
 
-const execFileP = promisify(execFile);
 const GIT_TIMEOUT_MS = 60_000;
 const UNATTENDED_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
 
@@ -52,7 +50,7 @@ async function runGit(
   args: string[],
   extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', cwd, ...args], {
+  const { stdout } = await execGit(['-C', cwd, ...args], {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 10 * 1024 * 1024,
     env: { ...process.env, ...UNATTENDED_ENV, ...extraEnv },

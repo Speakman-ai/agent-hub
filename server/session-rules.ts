@@ -3,10 +3,9 @@
  * committed rules (cached), the session owner's personal rules, files changed
  * in the worktree, and paths named in the user message and linked card.
  */
-import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from './git-exec.js';
 import type { ProjectRule } from '../shared/utils/projectRules.js';
 import { loadProjectRules, type ProjectRulesLoadResult } from './project-rules.js';
 import {
@@ -18,8 +17,6 @@ import { CURSOR_HUB_RULE_MARKER } from './spawn-prompt-payload.js';
 import { listPersonalRulesForSession } from './user-rules.js';
 import { locateChatMarkdownCode } from './hub-chat-markdown.js';
 import { decodeRuleRefId, parseHubChatRefTokens } from '../shared/utils/hubChatRefTokens.js';
-
-const execFileP = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 5_000;
 const GIT_MAX_BUFFER = 1024 * 1024;
@@ -125,7 +122,7 @@ export function clearProjectRulesCache(): void {
 
 async function git(cwd: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await execFileP('git', args, {
+    const { stdout } = await execGit(args, {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,

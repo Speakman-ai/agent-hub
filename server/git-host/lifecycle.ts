@@ -18,10 +18,9 @@
  * map (`getGitHostImportState`) + a `git_host_update` broadcast.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { existsSync } from 'fs';
 import path from 'path';
+import { execGit } from '../git-exec.js';
 import config, { resolveAgentHubApiBaseForSpawn } from '../config.js';
 import { mayChangeRecordedFolder } from '../own-folders.js';
 import { getActualPort } from '../server-port.js';
@@ -35,8 +34,6 @@ import {
   refreshBranchProtection,
   type CreateHostedRepoOptions,
 } from './repo-store.js';
-
-const execFileP = promisify(execFile);
 
 export type GitHostImportStatus = 'importing' | 'ready' | 'error';
 
@@ -69,7 +66,7 @@ export function gitHostCloneUrl(projectId: string): string {
 }
 
 async function git(args: string[], cwd: string): Promise<string> {
-  const { stdout } = await execFileP('git', args, { cwd, timeout: 30_000 });
+  const { stdout } = await execGit(args, { cwd, timeout: 30_000 });
   return stdout;
 }
 

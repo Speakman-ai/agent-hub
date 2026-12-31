@@ -13,17 +13,14 @@
  * Runs only on the local desktop server; a hosted Hub never writes to a
  * project folder this way.
  */
-import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { execGit } from './git-exec.js';
 import { isLocalBundledServer } from './local-mode.js';
 import { parseSymrefHead } from './git-host/origin-mirror.js';
 import { getRemoteHubCredential } from './remote-hubs.js';
 import { gitRemoteKey, hubProjectGitUrl } from './remote-project-link.js';
 import type { BroadcastFn, Project } from './types.js';
-
-const execFileP = promisify(execFile);
 
 export const DEFAULT_BRANCH_SYNC_INTERVAL_MS = 2 * 60_000;
 const NETWORK_TIMEOUT_MS = 2 * 60_000;
@@ -62,7 +59,7 @@ export interface DefaultBranchSyncDeps {
 }
 
 const defaultRunGit: GitRunner = async (args, opts) => {
-  const { stdout } = await execFileP('git', args, {
+  const { stdout } = await execGit(args, {
     cwd: opts.cwd,
     env: opts.env,
     timeout: opts.timeoutMs,

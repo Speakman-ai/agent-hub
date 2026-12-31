@@ -9,7 +9,7 @@
  */
 
 import type { PullRequestRow, Stmts } from '../types.js';
-import { git, prDiffStat } from '../native-pr/git-read.js';
+import { branchTips, mergeBase, prDiffStat } from '../native-pr/git-read.js';
 import { gitHostRepoPath } from './repo-store.js';
 
 /** How long a push stays "recent" (matches GitHub's ~2h banner window). */
@@ -72,16 +72,14 @@ export function recordRecentPush(projectId: string, updatedRefs: string[]): void
  */
 async function branchHasPrFileChanges(
   projectId: string,
-  defaultBranch: string | null,
-  branch: string,
+  baseSha: string | undefined,
+  headSha: string | undefined,
 ): Promise<boolean> {
-  if (!defaultBranch) return true;
+  if (!baseSha || !headSha) return true;
   const repoPath = gitHostRepoPath(projectId);
   try {
-    const baseRef = `refs/heads/${defaultBranch}`;
-    const headRef = `refs/heads/${branch}`;
-    const mergeBaseSha = (await git(repoPath, ['merge-base', baseRef, headRef])).trim();
-    const stats = await prDiffStat(repoPath, mergeBaseSha, headRef);
+    const mergeBaseSha = await mergeBase(repoPath, baseSha, headSha);
+    const stats = await prDiffStat(repoPath, mergeBaseSha, headSha);
     return stats.changedFiles > 0;
   } catch {
     return true;
@@ -106,12 +104,23 @@ export async function listRecentPushes(
     if (open) continue;
     candidates.push({ branch, pushedAt });
   }
+  const tips: ReadonlyMap<string, string> =
+    defaultBranch && candidates.length > 0
+      ? await branchTips(gitHostRepoPath(projectId), [
+          defaultBranch,
+          ...candidates.map((push) => push.branch),
+        ]).catch(() => new Map<string, string>())
+      : new Map();
   const checks = await mapWithConcurrency(
     candidates,
     RECENT_PUSH_DIFF_CONCURRENCY,
     async (push) => ({
       push,
-      hasChanges: await branchHasPrFileChanges(projectId, defaultBranch, push.branch),
+      hasChanges: await branchHasPrFileChanges(
+        projectId,
+        tips.get(defaultBranch ?? ''),
+        tips.get(push.branch),
+      ),
     }),
   );
   return checks

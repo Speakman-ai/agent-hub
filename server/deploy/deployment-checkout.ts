@@ -1,13 +1,12 @@
-import { execFile } from 'child_process';
 import { existsSync } from 'fs';
 import { mkdir, mkdtemp, rm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
 import type { Project } from '../types.js';
 import { gitHostRepoPath } from '../git-host/repo-store.js';
-
-const execFileAsync = promisify(execFile);
+import { execGit } from '../git-exec.js';
+import { isFullSha } from '../native-pr/git-read.js';
+import { createShaMemo } from '../native-pr/sha-memo.js';
 
 export class DeploymentCheckoutError extends Error {
   readonly reason: 'no_workspace' | 'git_error';
@@ -29,7 +28,7 @@ export function projectWorkspace(project: Project): string | null {
 }
 
 async function git(args: string[], cwd?: string, timeout = 60_000): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execGit(args, {
     cwd,
     timeout,
     maxBuffer: 2 * 1024 * 1024,
@@ -83,7 +82,7 @@ export async function readDeployYamlAtRef(args: {
   try {
     // `-C <source>` works for both a bare hosted repo (source IS the git dir)
     // and a normal working checkout (git discovers `.git`).
-    const { stdout } = await execFileAsync('git', ['-C', source, 'show', spec], {
+    const { stdout } = await execGit(['-C', source, 'show', spec], {
       timeout: 60_000,
       maxBuffer: 8 * 1024 * 1024,
     });
@@ -118,6 +117,20 @@ export async function readDeployYamlAtCommit(args: {
   if (!source) {
     throw new DeploymentCheckoutError('no_workspace', 'Project has no workspace configured.');
   }
+  const read = () => readDeployYamlFrom(source, args);
+  return isFullSha(args.sha) ? deployYamlMemo.get([source, args.sha], read) : read();
+}
+
+/** Both answers are final for a commit; anything uncertain throws and is not kept. */
+const deployYamlMemo = createShaMemo<DeployYamlAtCommit>({
+  sizeOf: (at) => (at.kind === 'present' ? at.raw.length : 0),
+  maxSize: 8 * 1024 * 1024,
+});
+
+async function readDeployYamlFrom(
+  source: string,
+  args: { sha: string; sourcePath?: string },
+): Promise<DeployYamlAtCommit> {
   const commit = `${args.sha}^{commit}`;
   const hasCommit = async (): Promise<boolean> => {
     try {
@@ -159,8 +172,7 @@ export async function readDeployYamlAtCommit(args: {
   }
   if (!listing.split('\n').includes(DEPLOY_YAML_REL_PATH)) return { kind: 'absent' };
   try {
-    const { stdout } = await execFileAsync(
-      'git',
+    const { stdout } = await execGit(
       ['-C', source, 'show', `${args.sha}:${DEPLOY_YAML_REL_PATH}`],
       { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 },
     );

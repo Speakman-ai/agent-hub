@@ -8,10 +8,7 @@
  * inherited-failure classification both ask exactly that question about an
  * older default-branch commit, so on a shallow clone they always fell back.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-
-const execFileP = promisify(execFile);
+import { execGit } from '../git-exec.js';
 
 /** `git merge-base --is-ancestor`: true / false, or null when git can't tell. */
 export type IsAncestorFn = (
@@ -33,7 +30,7 @@ const FETCH_TIMEOUT_MS = 120_000;
 export const plainIsAncestor: IsAncestorFn = async (repoDir, ancestor, descendant, env) => {
   if (ancestor === descendant) return true;
   try {
-    await execFileP('git', ['-C', repoDir, 'merge-base', '--is-ancestor', ancestor, descendant], {
+    await execGit(['-C', repoDir, 'merge-base', '--is-ancestor', ancestor, descendant], {
       timeout: 30_000,
       ...(env ? { env } : {}),
     });
@@ -46,11 +43,10 @@ export const plainIsAncestor: IsAncestorFn = async (repoDir, ancestor, descendan
 
 async function isShallowRepo(repoDir: string, env?: NodeJS.ProcessEnv): Promise<boolean> {
   try {
-    const { stdout } = await execFileP(
-      'git',
-      ['-C', repoDir, 'rev-parse', '--is-shallow-repository'],
-      { timeout: 30_000, ...(env ? { env } : {}) },
-    );
+    const { stdout } = await execGit(['-C', repoDir, 'rev-parse', '--is-shallow-repository'], {
+      timeout: 30_000,
+      ...(env ? { env } : {}),
+    });
     return stdout.trim() === 'true';
   } catch {
     return false;
@@ -69,8 +65,7 @@ export const shallowAwareIsAncestor: IsAncestorFn = async (repoDir, ancestor, de
   for (const step of ANCESTRY_DEEPEN_STEPS) {
     if (!(await isShallowRepo(repoDir, env))) return result;
     try {
-      await execFileP(
-        'git',
+      await execGit(
         ['-C', repoDir, 'fetch', '--quiet', '--no-tags', `--deepen=${step}`, 'origin', 'HEAD'],
         { timeout: FETCH_TIMEOUT_MS, ...(env ? { env } : {}) },
       );

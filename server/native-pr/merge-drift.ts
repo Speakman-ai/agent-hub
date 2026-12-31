@@ -35,6 +35,7 @@ import {
 } from '../finalize/base-drift-policy.js';
 import { trialMerge, type TrialMerge } from '../finalize/trial-merge.js';
 import { git as bareGit } from './git-read.js';
+import { createShaMemo } from './sha-memo.js';
 
 export type BareGitRunner = (args: string[]) => Promise<string>;
 
@@ -61,12 +62,18 @@ export function summarizeOverlap(paths: string[]): string {
   return paths.length > 3 ? `${shown} and ${paths.length - 3} more` : shown;
 }
 
+type Compared = { outcome: MergeDriftOutcome; certain: boolean };
+
+const comparedMemo = createShaMemo<Compared>({ keep: (compared) => compared.certain });
+
 /** Did `baseBranch` gain changes that collide with this PR since `headSha` was built? */
 export async function inspectMergeBaseDrift(args: {
   repoPath: string;
   baseBranch: string;
   headSha: string;
   baseDrift: BaseDriftSettings | null | undefined;
+  /** Tip of `baseBranch` when the caller has just read it. */
+  baseTip?: string;
   git?: BareGitRunner;
   onWarn?: (message: string) => void;
 }): Promise<MergeDriftOutcome> {
@@ -74,18 +81,14 @@ export async function inspectMergeBaseDrift(args: {
   if (policy.mode === 'off') return { kind: 'clear' };
   const run: BareGitRunner = args.git ?? ((gitArgs) => bareGit(args.repoPath, gitArgs));
 
-  let baseTip: string;
-  let mergeBase: string;
-  let basePaths: string[];
-  let branchPaths: string[];
   try {
-    baseTip = (
-      await run(['rev-parse', '--verify', `refs/heads/${args.baseBranch}^{commit}`])
-    ).trim();
-    mergeBase = (await run(['merge-base', args.headSha, baseTip])).trim();
-    if (!baseTip || !mergeBase || mergeBase === baseTip) return { kind: 'clear' };
-    basePaths = splitPaths(await run(['diff', '--name-only', mergeBase, baseTip]));
-    branchPaths = splitPaths(await run(['diff', '--name-only', mergeBase, args.headSha]));
+    const baseTip =
+      args.baseTip ??
+      (await run(['rev-parse', '--verify', `refs/heads/${args.baseBranch}^{commit}`])).trim();
+    const compute = () => compareWithBaseTip({ ...args, run, policy, baseTip });
+    if (args.git) return (await compute()).outcome;
+    const key = [args.repoPath, args.headSha, baseTip, JSON.stringify(policy)];
+    return (await comparedMemo.get(key, compute)).outcome;
   } catch (err) {
     args.onWarn?.(
       `merge-time base drift not evaluated for ${args.headSha} against ${args.baseBranch}: ${
@@ -94,6 +97,24 @@ export async function inspectMergeBaseDrift(args: {
     );
     return { kind: 'clear' };
   }
+}
+
+const CLEAR: Compared = { outcome: { kind: 'clear' }, certain: true };
+
+/** Depends only on the two commits and the policy. Throws when git cannot compare them. */
+async function compareWithBaseTip(args: {
+  repoPath: string;
+  headSha: string;
+  baseTip: string;
+  policy: BaseDriftPolicy;
+  run: BareGitRunner;
+  onWarn?: (message: string) => void;
+}): Promise<Compared> {
+  const { run, policy, baseTip } = args;
+  const mergeBase = (await run(['merge-base', args.headSha, baseTip])).trim();
+  if (!baseTip || !mergeBase || mergeBase === baseTip) return CLEAR;
+  const basePaths = splitPaths(await run(['diff', '--name-only', mergeBase, baseTip]));
+  const branchPaths = splitPaths(await run(['diff', '--name-only', mergeBase, args.headSha]));
 
   const { hazardPaths } = policy;
   let merge: TrialMerge | null = null;
@@ -114,9 +135,11 @@ export async function inspectMergeBaseDrift(args: {
     { validatedBaseSha: mergeBase, currentBaseSha: baseTip, basePaths, branchPaths },
     { hazardPaths, merge },
   );
-  if (outcome.kind !== 'stale') return { kind: 'clear' };
-  if (decideBaseDriftAction(outcome, policy).kind === 'proceed') return { kind: 'clear' };
-  return { kind: 'stale', baseTip, overlap: outcome.overlap, policy };
+  const certain = merge?.kind !== 'unknown';
+  if (outcome.kind !== 'stale' || decideBaseDriftAction(outcome, policy).kind === 'proceed') {
+    return { outcome: { kind: 'clear' }, certain };
+  }
+  return { outcome: { kind: 'stale', baseTip, overlap: outcome.overlap, policy }, certain };
 }
 
 /** Block reason for a stale PR with no merge-check jobs configured. */

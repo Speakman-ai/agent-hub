@@ -22,16 +22,14 @@
  * GitHub mirror through the ordinary fast-forward push.
  */
 
-import { execFile, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import { mkdtemp, rm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { actorForTrailer } from '../commit-message-redaction.js';
 import { checkCommitMessage } from './commit-message-check.js';
 import { git, revParse } from './git-read.js';
-
-const execFileP = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 60_000;
 /** Same ceiling git-read.ts uses for diff output. */
@@ -70,7 +68,7 @@ async function isAncestor(
   descendant: string,
 ): Promise<boolean> {
   try {
-    await execFileP('git', ['-C', repoPath, 'merge-base', '--is-ancestor', ancestor, descendant], {
+    await execGit(['-C', repoPath, 'merge-base', '--is-ancestor', ancestor, descendant], {
       timeout: GIT_TIMEOUT_MS,
     });
     return true;
@@ -179,11 +177,10 @@ async function tryRevertOnce(args: RevertArgs): Promise<RevertResult> {
   // Reverse patch: diffing the commit against its first parent inverts it.
   let patch: string;
   try {
-    const { stdout } = await execFileP(
-      'git',
-      ['-C', repoPath, 'diff', '--binary', commitSha, parentSha],
-      { timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_PATCH_BYTES },
-    );
+    const { stdout } = await execGit(['-C', repoPath, 'diff', '--binary', commitSha, parentSha], {
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_PATCH_BYTES,
+    });
     patch = stdout;
   } catch (err: unknown) {
     return {
@@ -199,7 +196,7 @@ async function tryRevertOnce(args: RevertArgs): Promise<RevertResult> {
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'agent-hub-revert-'));
   const indexFile = path.join(scratch, 'index');
   try {
-    await execFileP('git', ['-C', repoPath, 'read-tree', baseSha], {
+    await execGit(['-C', repoPath, 'read-tree', baseSha], {
       timeout: GIT_TIMEOUT_MS,
       env: { ...process.env, GIT_INDEX_FILE: indexFile },
     });
@@ -215,7 +212,7 @@ async function tryRevertOnce(args: RevertArgs): Promise<RevertResult> {
       };
     }
 
-    const { stdout: treeOut } = await execFileP('git', ['-C', repoPath, 'write-tree'], {
+    const { stdout: treeOut } = await execGit(['-C', repoPath, 'write-tree'], {
       timeout: GIT_TIMEOUT_MS,
       env: { ...process.env, GIT_INDEX_FILE: indexFile },
     });
@@ -237,8 +234,7 @@ async function tryRevertOnce(args: RevertArgs): Promise<RevertResult> {
     const checked = await checkCommitMessage(repoPath, treeOid, rawMessage);
     if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
 
-    const { stdout: commitOut } = await execFileP(
-      'git',
+    const { stdout: commitOut } = await execGit(
       ['-C', repoPath, 'commit-tree', treeOid, '-p', baseSha, '-m', checked.message],
       { timeout: GIT_TIMEOUT_MS, env: { ...process.env, ...COMMITTER_ENV } },
     );

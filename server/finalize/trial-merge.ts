@@ -13,15 +13,12 @@
  * Only exit codes 0 (clean) and 1 (conflict) of merge-tree are answers. The
  * rest is `unknown`, for the caller to decide.
  */
-import { execFile } from 'child_process';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { mergeAdditive } from './additive-merge.js';
 import { classifyFileResolution } from './trivial-conflict-resolver.js';
-
-const execFileAsync = promisify(execFile);
 
 export type TrialMerge =
   | { kind: 'clean'; tree: string }
@@ -97,7 +94,7 @@ async function createMerger(args: TrialMergeArgs, scratch: string): Promise<Tria
     cwd: string,
     extraEnv: NodeJS.ProcessEnv = {},
   ): Promise<string> => {
-    const { stdout } = await execFileAsync('git', gitArgs, {
+    const { stdout } = await execGit(gitArgs, {
       cwd,
       env: { ...(args.env ?? process.env), ...extraEnv },
       timeout: 60_000,

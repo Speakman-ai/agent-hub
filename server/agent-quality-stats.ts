@@ -10,10 +10,9 @@
  * otherwise from the project checkout. Session worktrees are shallow clones,
  * so they are never read. The git walk is cached per project and branch head.
  */
-import { execFile } from 'child_process';
 import { existsSync } from 'fs';
-import { promisify } from 'util';
 import type BetterSqlite3 from 'better-sqlite3';
+import { execGit } from './git-exec.js';
 import config from './config.js';
 import { resolveDefaultBranch } from './git-default-branch.js';
 import {
@@ -24,7 +23,6 @@ import {
 import { buildStatBuckets, type StatBucket } from './project-stats.js';
 import type { Project } from './types.js';
 
-const execFileP = promisify(execFile);
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -67,7 +65,7 @@ export interface GitWalk {
 }
 
 async function git(repoPath: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', repoPath, ...args], {
+  const { stdout } = await execGit(['-C', repoPath, ...args], {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: GIT_MAX_BYTES,
   });

@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execGit } from './git-exec.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { renderReleaseNotes, parseLogLine } from './release-notes-parse.js';
@@ -76,12 +76,10 @@ async function fetchGithubReleases(repo: string, limit: number): Promise<GithubF
   }
 }
 
-function listGitTags(limit: number): string[] {
+async function listGitTags(limit: number): Promise<string[]> {
   try {
-    const out = execFileSync('git', ['tag', '--list', 'v*', '--sort=-version:refname'], {
+    const { stdout: out } = await execGit(['tag', '--list', 'v*', '--sort=-version:refname'], {
       cwd: REPO_ROOT,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
     });
     return out
       .split('\n')
@@ -93,26 +91,26 @@ function listGitTags(limit: number): string[] {
   }
 }
 
-function gitLogForRange(range: string): string {
+async function gitLogForRange(range: string): Promise<string> {
   try {
     // Pass `range` as a separate argv entry — never let it through a shell.
     // This is defence-in-depth: `range` is composed locally from `listGitTags`
     // output, so the input is trusted today, but an `execFile` boundary makes
     // a future caller / malicious tag (e.g. one containing `;` or backticks)
     // a non-event.
-    return execFileSync('git', ['log', '--pretty=- %s (%h)', range], {
-      cwd: REPO_ROOT,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    return (await execGit(['log', '--pretty=- %s (%h)', range], { cwd: REPO_ROOT })).stdout;
   } catch {
     return '';
   }
 }
 
-function buildNotesFromGit(tag: string, previousTag: string | null, repo: string): string {
+async function buildNotesFromGit(
+  tag: string,
+  previousTag: string | null,
+  repo: string,
+): Promise<string> {
   const range = previousTag ? `${previousTag}..${tag}` : tag;
-  const raw = gitLogForRange(range);
+  const raw = await gitLogForRange(range);
   const commits = raw
     .split('\n')
     .map(parseLogLine)
@@ -125,13 +123,13 @@ function buildNotesFromGit(tag: string, previousTag: string | null, repo: string
   });
 }
 
-function releasesFromGitTags(repo: string, limit: number): UserFacingRelease[] {
-  const tags = listGitTags(limit);
+async function releasesFromGitTags(repo: string, limit: number): Promise<UserFacingRelease[]> {
+  const tags = await listGitTags(limit);
   const out: UserFacingRelease[] = [];
   for (let i = 0; i < tags.length; i += 1) {
     const tag = tags[i]!;
     const prev = i < tags.length - 1 ? tags[i + 1]! : null;
-    const body = buildNotesFromGit(tag, prev, repo);
+    const body = await buildNotesFromGit(tag, prev, repo);
     out.push(
       buildUserFacingRelease({
         tag,
@@ -181,7 +179,7 @@ export async function listUserFacingReleases(opts?: {
     releases = mapGithubRows(gh.releases, repo, limit);
     source = 'github';
   } else {
-    releases = releasesFromGitTags(repo, limit);
+    releases = await releasesFromGitTags(repo, limit);
     source = 'git';
     // If both GitHub and local tags are unavailable, degrade gracefully.
     // The UI can still render the current version and an empty list state.

@@ -1,10 +1,9 @@
 import crypto from 'crypto';
+import { execGit } from './git-exec.js';
 import {
   epicAutomationStartedBy,
   type DesktopTurnSourceKind,
 } from './desktop-runner/turn-policy.js';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import cron from 'node-cron';
 import { v4 as uuidv4 } from 'uuid';
 import type { Database } from 'better-sqlite3';
@@ -119,8 +118,6 @@ function safePlacementHazard(
   }
 }
 
-const execFileAsync = promisify(execFile);
-
 // Umbrella feature-branch management (opt-in)
 //
 // Per-run umbrella branching is OPT-IN via the epic's `pr_base_branch` field.
@@ -162,14 +159,14 @@ export async function createUmbrellaBranch(
 
   try {
     // Fetch to ensure remote refs are current (shallow ok — we just need the SHA).
-    await execFileAsync('git', ['fetch', 'origin', '--no-tags'], { cwd, timeout: 30_000 });
+    await execGit(['fetch', 'origin', '--no-tags'], { cwd, timeout: 30_000 });
 
     // Resolve the remote HEAD SHA. Try symbolic-ref first (fastest), then
     // fall back to explicit branch names used by most repos.
     let sha: string | null = null;
     for (const ref of ['origin/HEAD', 'origin/main', 'origin/master']) {
       try {
-        const { stdout } = await execFileAsync('git', ['rev-parse', ref], { cwd, timeout: 5_000 });
+        const { stdout } = await execGit(['rev-parse', ref], { cwd, timeout: 5_000 });
         sha = stdout.trim();
         if (sha) break;
       } catch {
@@ -185,7 +182,7 @@ export async function createUmbrellaBranch(
     }
 
     // Push the SHA directly as the new branch — no local checkout needed.
-    await execFileAsync('git', ['push', 'origin', `${sha}:refs/heads/${branchName}`], {
+    await execGit(['push', 'origin', `${sha}:refs/heads/${branchName}`], {
       cwd,
       timeout: 30_000,
     });
@@ -378,7 +375,7 @@ export async function ensureOperatorBaseBranch(
   try {
     // Best-effort fetch so the existence check sees recently-created branches.
     try {
-      await execFileAsync('git', ['fetch', 'origin', '--no-tags'], {
+      await execGit(['fetch', 'origin', '--no-tags'], {
         cwd,
         timeout: 30_000,
         env: childEnv,
@@ -389,7 +386,7 @@ export async function ensureOperatorBaseBranch(
 
     // `ls-remote --heads` is the source of truth — it bypasses stale local
     // refs and asks origin directly.
-    const { stdout: lsOut } = await execFileAsync('git', ['ls-remote', '--heads', 'origin', name], {
+    const { stdout: lsOut } = await execGit(['ls-remote', '--heads', 'origin', name], {
       cwd,
       timeout: 15_000,
       env: childEnv,
@@ -403,7 +400,7 @@ export async function ensureOperatorBaseBranch(
     let sha: string | null = null;
     for (const ref of ['origin/HEAD', 'origin/main', 'origin/master']) {
       try {
-        const { stdout } = await execFileAsync('git', ['rev-parse', ref], {
+        const { stdout } = await execGit(['rev-parse', ref], {
           cwd,
           timeout: 5_000,
           env: childEnv,
@@ -422,7 +419,7 @@ export async function ensureOperatorBaseBranch(
       return 'failed';
     }
 
-    await execFileAsync('git', ['push', 'origin', `${sha}:refs/heads/${name}`], {
+    await execGit(['push', 'origin', `${sha}:refs/heads/${name}`], {
       cwd,
       timeout: 30_000,
       env: childEnv,

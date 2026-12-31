@@ -8,6 +8,7 @@
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { execGit as runGit, type GitExecOptions } from '../git-exec.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,7 +37,9 @@ export async function execGit(
   opts: Parameters<typeof execFileAsync>[2],
 ): Promise<{ stdout: string; stderr: string }> {
   try {
-    const result = await execFileAsync(file, argv, opts);
+    const result = await (file === 'git'
+      ? runGit(argv, opts as GitExecOptions)
+      : execFileAsync(file, argv, opts));
     return { stdout: String(result.stdout), stderr: String(result.stderr) };
   } catch (err) {
     const e = err as { message?: string; stderr?: unknown; stdout?: unknown };

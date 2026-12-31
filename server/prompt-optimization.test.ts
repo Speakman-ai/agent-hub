@@ -935,7 +935,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
   beforeEach(() => {
     mkdirSync(tmpBase, { recursive: true });
     mkdirSync(path.join(tmpBase, 'skills'), { recursive: true });
-    // Create a git repo with a GitHub remote so isGitHubConnected = true
+    // The checkout these projects point at
     mkdirSync(gitTmp, { recursive: true });
     const { execSync } = require('child_process');
     execSync(
@@ -954,6 +954,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('requires local commits and platform shipping without CI config', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
     });
     expect(prompt).toMatch(/rebase on latest `origin\/main`/i);
@@ -963,6 +964,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('uses the detected default branch (e.g. master) instead of hardcoded main', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
       defaultBranch: 'master',
     });
@@ -973,6 +975,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('omits all branch/ship guidance for non-shipping helpers (omitDevLifecycle)', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
       omitDevLifecycle: true,
     });
@@ -984,6 +987,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('swaps the build-bias sections for a scope-it rule in planning-only sessions', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
       omitDevLifecycle: true,
       planningOnly: true,
@@ -995,6 +999,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
     expect(prompt).toMatch(/do not implement it/);
 
     const build = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
     });
     expect(build).toContain("Don't Ask, Just Build");
@@ -1004,6 +1009,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('prefers an explicit branchPrBase override over the detected default branch', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
       defaultBranch: 'master',
       branchPrBase: 'release/2.0',
@@ -1014,6 +1020,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('requires local commits while forbidding self-merge', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
     });
     expect(prompt).toContain('commit locally');
@@ -1049,6 +1056,7 @@ describe('buildEnrichedPrompt: platform-owned PR shipping', () => {
 
   it('work-in-place is ignored for a worktree session', () => {
     const prompt = buildEnrichedPrompt(makeProject({ cwd: gitTmp }), makeAgent(), {
+      hasGithubRemote: true,
       isFirstMessage: true,
       useWorktree: true,
       workInPlace: true,

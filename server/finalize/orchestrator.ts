@@ -39,6 +39,7 @@
  * promise — phase runners that throw are caught here and surfaced as
  * `infra_error` for the trigger to log + present.
  */
+import { execGit } from '../git-exec.js';
 import { makeOutcomeCreditor } from '../lesson-credit.js';
 import { requestReflectionForFinalizeRun } from '../reflector.js';
 import {
@@ -62,8 +63,6 @@ import {
 } from './finding-feedback.js';
 import { collectRetryCarryOver } from './retry-carry-over.js';
 import { randomUUID } from 'crypto';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import type {
   AppConfig,
   BroadcastFn,
@@ -262,8 +261,6 @@ import {
 } from './test-selection.js';
 
 export { computeIdempotencyKey, DEFAULT_CI_CONFIG_RELATIVE_PATH };
-
-const execFileAsync = promisify(execFile);
 
 /** Settles once the push (and merge) it starts is over; the run keeps its landing turn until then. */
 type ReadyToPushAutomationHook = (sessionId: string, runId: string) => void | Promise<void>;
@@ -5102,7 +5099,7 @@ async function defaultResolveHeadSha(
   worktreePath: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+  const { stdout } = await execGit(['rev-parse', 'HEAD'], {
     cwd: worktreePath,
     env,
     timeout: 30_000,
@@ -5126,7 +5123,7 @@ async function defaultResolveUncommittedChanges(
   env?: NodeJS.ProcessEnv,
 ): Promise<{ dirty: boolean; summary: string[] }> {
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
+    const { stdout } = await execGit(['status', '--porcelain'], {
       cwd: worktreePath,
       env,
       timeout: 30_000,

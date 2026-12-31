@@ -6,13 +6,10 @@
  * head so a concurrent push to the PR branch is never overwritten.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { actorForTrailer } from '../commit-message-redaction.js';
 import { checkCommitMessage } from './commit-message-check.js';
-import { git, mergeTree, revParse } from './git-read.js';
-
-const execFileP = promisify(execFile);
+import { commitsBehind, git, mergeTree, revParse } from './git-read.js';
 
 const COMMITTER_ENV = {
   GIT_AUTHOR_NAME: 'Agent Hub',
@@ -36,16 +33,6 @@ export type UpdateBranchResult =
   | { ok: false; reason: 'missing_ref'; detail: string }
   | { ok: false; reason: 'refused'; detail: string }
   | { ok: false; reason: 'race'; detail: string };
-
-/** Commits on `base` that `head` does not contain. */
-export async function commitsBehind(
-  repoPath: string,
-  baseSha: string,
-  headSha: string,
-): Promise<number> {
-  const out = await git(repoPath, ['rev-list', '--count', `${headSha}..${baseSha}`]);
-  return Number.parseInt(out.trim(), 10) || 0;
-}
 
 export async function updatePullRequestBranch(args: UpdateBranchArgs): Promise<UpdateBranchResult> {
   const { repoPath, baseBranch, headBranch } = args;
@@ -74,8 +61,7 @@ export async function updatePullRequestBranch(args: UpdateBranchArgs): Promise<U
   const rawMessage = `Merge branch '${baseBranch}' into ${headBranch}\n\nUpdated-by: Agent Hub (${actorForTrailer(args.actor)})`;
   const checked = await checkCommitMessage(repoPath, tree.treeOid, rawMessage);
   if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
-  const { stdout } = await execFileP(
-    'git',
+  const { stdout } = await execGit(
     [
       '-C',
       repoPath,

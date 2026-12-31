@@ -6,7 +6,8 @@
 import '../test/setup.js';
 import type supertest from 'supertest';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { execSync } from 'child_process';
+import { execFileSync, execSync, type ChildProcess } from 'child_process';
+import diagnosticsChannel from 'diagnostics_channel';
 import { mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -348,6 +349,43 @@ describe('git-host repository browsing routes', () => {
       subject: 'commit three',
       author: 'Tester',
     });
+  });
+
+  it('starts no git for an unchanged branch list, and shows every change', async () => {
+    const { id } = await hostedProjectWithHistory();
+    const bare = gitHostRepoPath(id);
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', bare, ...args], { stdio: 'pipe' })
+        .toString()
+        .trim();
+    const list = async () =>
+      (await request.get(`/api/projects/${id}/git-host/branches`).expect(200)).body as {
+        branches: Array<{ name: string; sha: string; ahead: number }>;
+      };
+    const names = async () => (await list()).branches.map((b) => b.name).sort();
+    const session = 'agent-hub/dev/session-beef0001';
+    const first = await list();
+
+    const started: string[] = [];
+    const record = (message: unknown) => {
+      started.push((message as { process: ChildProcess }).process.spawnargs.join(' '));
+    };
+    diagnosticsChannel.subscribe('child_process', record);
+    try {
+      expect(await list()).toEqual(first);
+      expect(started.filter((cmd) => cmd.includes(bare))).toEqual([]);
+    } finally {
+      diagnosticsChannel.unsubscribe('child_process', record);
+    }
+
+    git('branch', 'team/new', 'main');
+    expect(await names()).toEqual([session, 'main', 'team/new']);
+    git('pack-refs', '--all');
+    expect(await names()).toEqual([session, 'main', 'team/new']);
+    git('update-ref', 'refs/heads/team/new', git('rev-parse', session));
+    expect((await list()).branches.find((b) => b.name === 'team/new')).toMatchObject({ ahead: 1 });
+    git('branch', '-D', 'team/new');
+    expect(await list()).toEqual(first);
   });
 
   it('lists commits (default branch + explicit branch) and validates branch names', async () => {

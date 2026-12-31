@@ -24,13 +24,12 @@
  * `movedTo`). Any failure leaves the Local session as it was and says why.
  * A retry uses the same bundle id, so it never makes a second Hub session.
  */
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { v4 as uuidv4 } from 'uuid';
 import type Database from 'better-sqlite3';
+import { execGit } from '../git-exec.js';
 import { getDb } from '../db.js';
 import type { MessageRow, Project, RouteDeps, SessionRow } from '../types.js';
 import {
@@ -61,7 +60,6 @@ import { handoffReadiness, type HandoffReadiness } from './local-worktree.js';
 import { clearHandoffAlias, setHandoffAlias } from './handoff-aliases.js';
 import { sessionHasAdmittedTurn } from '../project-link-transfer.js';
 
-const execFileP = promisify(execFile);
 const GIT_TIMEOUT_MS = 60_000;
 /** The Hub's request covers the push from this machine and its own checkout. */
 const HUB_TIMEOUT_MS = 20 * 60_000;
@@ -163,7 +161,7 @@ export interface MoveLevelRefusal {
 }
 
 async function defaultGit(dir: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileP('git', args, {
+  const { stdout } = await execGit(args, {
     cwd: dir,
     timeout: GIT_TIMEOUT_MS,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' },

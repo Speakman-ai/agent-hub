@@ -28,6 +28,7 @@ import { createRequire } from 'module';
 import { createHash } from 'crypto';
 import { parse as parseYaml } from 'yaml';
 import config from './config.js';
+import { execGit } from './git-exec.js';
 import type { SessionRow } from './types.js';
 import {
   classifyCloneUrl,
@@ -598,7 +599,7 @@ interface RunGitOptions {
  */
 async function runGit(args: string[], opts: RunGitOptions = {}): Promise<string> {
   try {
-    const { stdout } = await execFileP('git', args, {
+    const { stdout } = await execGit(args, {
       cwd: opts.cwd,
       env: gitEnv(),
       timeout: opts.timeoutMs ?? SHORT_GIT_TIMEOUT_MS,
@@ -719,7 +720,7 @@ export class GitProbeError extends Error {
  */
 export async function probeGitRepo(dir: string): Promise<boolean> {
   try {
-    await execFileP('git', ['rev-parse', '--git-dir'], {
+    await execGit(['rev-parse', '--git-dir'], {
       cwd: dir,
       // The verdict is read from git's message, so it must not be translated.
       env: { ...gitEnv(), LC_ALL: 'C' },
@@ -3948,7 +3949,7 @@ const runReplayGit: NonNullable<RebaseOntoBaseOptions['runGit']> = async (
   { cwd, env, timeoutMs },
 ) => {
   try {
-    return await execFileP('git', args, {
+    return await execGit(args, {
       cwd,
       env,
       timeout: timeoutMs,

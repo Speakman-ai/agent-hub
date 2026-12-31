@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import path from 'path';
 import { existsSync, statSync } from 'fs';
-import { exec, spawn } from 'child_process';
-import { promisify } from 'util';
+import { spawn } from 'child_process';
+import { execGit } from './git-exec.js';
 import type {
   Stmts,
   Project,
@@ -73,8 +73,6 @@ export class CheckCommandFailedError extends Error {
     this.logKind = opts.logKind;
   }
 }
-
-const execAsync = promisify(exec);
 
 /**
  * Look up `config.dataDir` defensively for `autoGitChildEnv`'s `GH_CONFIG_DIR`
@@ -475,7 +473,7 @@ export function hostCheckCommandTarget(cwd: string): CheckCommandTarget {
     runCommand: (cmd, logKind, onChunk) =>
       runShellCommandStreaming(cmd, cwd, PRECOMMIT_CMD_TIMEOUT_MS, onChunk, { logKind }),
     stageAll: async () => {
-      await execAsync('git add -A', { cwd });
+      await execGit(['add', '-A'], { cwd });
     },
   };
 }
@@ -1322,7 +1320,7 @@ export async function autoCommitAndPR(
     }
 
     try {
-      await execAsync('git remote -v', { cwd: effectiveCwd });
+      await execGit(['remote', '-v'], { cwd: effectiveCwd });
     } catch {
       console.log(`[auto-commit] Session ${sessionId} — skipping (no git remote)`);
       return;

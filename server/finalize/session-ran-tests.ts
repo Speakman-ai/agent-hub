@@ -12,12 +12,9 @@
  */
 
 import type Database from 'better-sqlite3';
-import { execFile } from 'child_process';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { isTruncatedPayload } from '../session-events-store.js';
-
-const execFileP = promisify(execFile);
 
 /** One shell command as the session issued it. */
 export interface SessionShellCommand {
@@ -146,13 +143,9 @@ export function headPathLookupFromFiles(files: Iterable<string>): HeadPathLookup
 
 /** Tracked files at `ref` in `repoDir`. */
 export async function listHeadFiles(repoDir: string, ref = 'HEAD'): Promise<string[]> {
-  const { stdout } = await execFileP(
-    'git',
-    ['-C', repoDir, 'ls-tree', '-r', '-z', '--name-only', ref],
-    {
-      maxBuffer: 256 * 1024 * 1024,
-    },
-  );
+  const { stdout } = await execGit(['-C', repoDir, 'ls-tree', '-r', '-z', '--name-only', ref], {
+    maxBuffer: 256 * 1024 * 1024,
+  });
   return stdout.split('\0').filter(Boolean);
 }
 

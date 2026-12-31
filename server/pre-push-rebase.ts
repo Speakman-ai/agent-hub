@@ -22,12 +22,9 @@
  *   run, the outcome is `skipped` and a record in the git dir lets the next
  *   call (see `restoreInterruptedReplay`) finish the job.
  */
-import { execFile } from 'child_process';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
-import { promisify } from 'util';
-
-const execFileAsync = promisify(execFile);
+import { execGit } from './git-exec.js';
 
 /** Time budget for `git fetch origin <base>` — short, so a wedged remote doesn't stall pushes. */
 export const PRE_PUSH_FETCH_TIMEOUT_MS = 60_000;
@@ -122,7 +119,7 @@ function defaultRunGit(
   args: string[],
   opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
 ): Promise<GitRunResult> {
-  return execFileAsync('git', args, {
+  return execGit(args, {
     cwd: opts.cwd,
     timeout: opts.timeoutMs,
     env: opts.env,

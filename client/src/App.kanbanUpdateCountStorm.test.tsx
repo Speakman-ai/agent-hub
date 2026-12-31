@@ -226,4 +226,30 @@ describe('App — kanban_update count-refresh storm', () => {
     });
     expect(screen.getByTestId('open-pull-count')).toHaveTextContent('0');
   });
+
+  it('reloads the open Pulls list once per burst, and never for check progress', async () => {
+    window.history.replaceState(null, '', '/projects/proj-1/pulls');
+    await bootApp();
+    await waitFor(() => expect(ctl.projectPullsCalls).toBeGreaterThan(0));
+    const burst = (type: string) =>
+      act(async () => {
+        for (let i = 0; i < 20; i++) ctl.wsHandler({ type, run_id: 'run-1', session_id: 's-1' });
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      const before = ctl.projectPullsCalls;
+      await burst('finalize_run_step_state');
+      await burst('finalize_run_phase_changed');
+      expect(ctl.projectPullsCalls).toBe(before);
+      await burst('finalize_run_completed');
+      expect(ctl.projectPullsCalls).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

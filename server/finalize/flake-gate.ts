@@ -18,8 +18,7 @@
  * The pure decision lives in flake-recovery.ts; this module only feeds it real
  * data. The git diff is injectable so orchestrator tests never shell out.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import type { CiConfig } from './ci-config.js';
 import type { FinalizeRunJobAttemptRow, FinalizeRunJobRow, Stmts } from '../types.js';
 import { jobInstanceKey } from './base-drift-policy.js';
@@ -30,8 +29,6 @@ import {
   type FlakeGateResult,
   type JobRoundAttempt,
 } from './flake-recovery.js';
-
-const execFileAsync = promisify(execFile);
 
 export type GitChangedFilesFn = (
   worktreePath: string,
@@ -54,11 +51,12 @@ export const defaultGitChangedFiles: GitChangedFilesFn = async (
   env,
 ) => {
   try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['diff', '--name-only', `${fromHead}..${toHead}`],
-      { cwd: worktreePath, env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
-    );
+    const { stdout } = await execGit(['diff', '--name-only', `${fromHead}..${toHead}`], {
+      cwd: worktreePath,
+      env,
+      timeout: 30_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
     return stdout
       .split('\n')
       .map((s) => s.trim())

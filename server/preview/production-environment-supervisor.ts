@@ -15,8 +15,7 @@
  * Hub is down (`finalize/runner-agent-production.ts`).
  */
 import { rm } from 'fs/promises';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { parseDeployConfig } from '../deploy/deploy-config.js';
 import {
   prepareDeploymentCheckout,
@@ -118,8 +117,6 @@ import {
 } from './production-image-store.js';
 import { ENVIRONMENT_RUNS_ON } from './pr-environment-runner.js';
 
-const execFileAsync = promisify(execFile);
-
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 
@@ -204,7 +201,7 @@ async function prepareBuildFromRepo(
     ref: instance.commitSha ?? 'origin/HEAD',
   });
   try {
-    await execFileAsync('git', ['merge-base', '--is-ancestor', sha, 'origin/HEAD'], {
+    await execGit(['merge-base', '--is-ancestor', sha, 'origin/HEAD'], {
       cwd: worktreePath,
     }).catch(() => {
       throw new CannotBuildError(

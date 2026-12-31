@@ -584,6 +584,27 @@ describe('<PullRequestsPage /> — listRefreshNonce (live sync from App)', () =>
     rerender(<PullRequestsPage projectId="proj-1" project={project} listRefreshNonce={1} />);
     await waitFor(() => expect(api.getProjectPulls).toHaveBeenCalledTimes(2));
   });
+
+  it('refreshes the open PR but not the list when only detailRefreshNonce bumps', async () => {
+    (api.getProjectPulls as any).mockResolvedValue({ pulls: [prSummary] });
+    (api.getProjectPullDetail as any).mockClear();
+    const page = (nonce: number) => (
+      <PullRequestsPage
+        projectId="proj-1"
+        project={project}
+        initialPrNumber={prSummary.number}
+        detailRefreshNonce={nonce}
+      />
+    );
+    const { rerender } = render(page(0));
+    await waitFor(() => expect(api.getProjectPullDetail).toHaveBeenCalled());
+    const details = (api.getProjectPullDetail as any).mock.calls.length;
+    const lists = (api.getProjectPulls as any).mock.calls.length;
+
+    rerender(page(1));
+    await waitFor(() => expect(api.getProjectPullDetail).toHaveBeenCalledTimes(details + 1));
+    expect(api.getProjectPulls).toHaveBeenCalledTimes(lists);
+  });
 });
 
 describe('<PullRequestsPage /> — recent-pushes banner (hosted projects)', () => {

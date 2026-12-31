@@ -2,13 +2,11 @@
  * Resolve where Finalize setup-apply should write + commit ci.yaml.
  */
 import { promises as fs } from 'fs';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
+import { execGit } from '../git-exec.js';
 import { sessionUsesWorktree } from '../project-mode.js';
 import type { Project, SessionRow, Stmts } from '../types.js';
 
-const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
 
 export interface SessionWithWorktree {
@@ -35,7 +33,7 @@ function sessionBelongsToProject(session: SessionRow, project: Project): boolean
 
 async function resolveGitBranch(cwd: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    const { stdout } = await execGit(['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: 1024 * 1024,

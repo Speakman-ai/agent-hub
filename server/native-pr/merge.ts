@@ -13,13 +13,10 @@
  * cleanup path. Tests use fixture bare repos.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { actorForTrailer, prBodyForCommit } from '../commit-message-redaction.js';
 import { checkCommitMessage } from './commit-message-check.js';
 import { git, mergeTree, revParse } from './git-read.js';
-
-const execFileP = promisify(execFile);
 
 export type MergeMethod = 'squash' | 'merge';
 
@@ -88,7 +85,7 @@ async function commitTree(
   const args = ['-C', repoPath, 'commit-tree', treeOid];
   for (const parent of parents) args.push('-p', parent);
   args.push('-m', message);
-  const { stdout } = await execFileP('git', args, {
+  const { stdout } = await execGit(args, {
     timeout: 60_000,
     env: { ...process.env, ...COMMITTER_ENV },
   });

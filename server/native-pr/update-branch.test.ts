@@ -4,7 +4,8 @@ import { execSync } from 'child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import os from 'os';
-import { commitsBehind, updatePullRequestBranch } from './update-branch.js';
+import { commitsBehind } from './git-read.js';
+import { updatePullRequestBranch } from './update-branch.js';
 
 function git(cwd: string, cmd: string): string {
   return execSync(`git ${cmd}`, { cwd, stdio: 'pipe' }).toString().trim();

@@ -5,6 +5,7 @@
  * run in `ready_to_push`. Performs phase 8 only when the
  * operator clicks **Push to GitHub**.
  */
+import { execGit } from '../git-exec.js';
 import { createPrTitleHooks } from './pr-title-hooks.js';
 import { settleSessionRetarget } from '../session-retarget.js';
 import {
@@ -14,9 +15,7 @@ import {
 } from '../epic-spec.js';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import { execFile } from 'child_process';
 import { access } from 'fs/promises';
-import { promisify } from 'util';
 import type {
   ActiveTaskRow,
   FinalizeRunRow,
@@ -89,8 +88,6 @@ import {
   PUSH_LOCK_BUSY_MESSAGE,
   type PushLockStmts,
 } from './push-lock.js';
-
-const execFileAsync = promisify(execFile);
 
 async function pathExists(p: string): Promise<boolean> {
   try {
@@ -201,7 +198,7 @@ function resolveSessionPushGateSignals(args: {
 }
 
 async function defaultResolveHeadSha(worktreePath: string, ref = 'HEAD'): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['rev-parse', '--verify', ref], {
+  const { stdout } = await execGit(['rev-parse', '--verify', ref], {
     cwd: worktreePath,
     timeout: 30_000,
     maxBuffer: 1 * 1024 * 1024,
@@ -287,7 +284,7 @@ function refuseWhileTurnRuns(
  */
 async function defaultResolveCurrentBranch(worktreePath: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    const { stdout } = await execGit(['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd: worktreePath,
       timeout: 30_000,
       maxBuffer: 1 * 1024 * 1024,

@@ -6,6 +6,7 @@
  */
 import './test/setup.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import {
   chmodSync,
@@ -489,5 +490,22 @@ describe('handleChat session rules', () => {
     } as ChatMessage);
     const [drained] = await waitForTurnEnd(record, 1, sessionId, deps);
     expect(drained).toContain('QUEUED-MANUAL-BODY');
+  });
+});
+
+describe('handleChat GitHub guidance', () => {
+  it('follows the remotes as git resolves them, for a project without githubRepo', async () => {
+    const heading = 'Development Lifecycle — GitHub-Connected Project';
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: projectCwd, stdio: 'pipe' });
+    git('init', '--quiet');
+    git('remote', 'add', 'origin', 'work:owner/repo.git');
+    try {
+      expect((await runTurn(null, null))[0]).not.toContain(heading);
+      git('config', 'url.https://github.com/.insteadOf', 'work:');
+      expect((await runTurn(null, null))[0]).toContain(heading);
+    } finally {
+      rmSync(path.join(projectCwd, '.git'), { recursive: true, force: true });
+    }
   });
 });

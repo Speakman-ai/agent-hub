@@ -8,7 +8,7 @@ import config from '../config.js';
 import type { RouteDeps } from '../types.js';
 import { isColumnDone, isColumnShippedLane } from '../kanban-blockers.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
-import { mergeTree, revParse } from '../native-pr/git-read.js';
+import { branchTips, commitsMergeCleanly } from '../native-pr/git-read.js';
 import { bareRepoPath, hostedRepoExists, isAgentHubHosted } from '../native-pr/host.js';
 import { reviewDecisionFor } from '../native-pr/review-decision.js';
 import { mapWithConcurrency } from '../git-host/recent-pushes.js';
@@ -31,9 +31,8 @@ function authIsConfigured(): boolean {
 
 /**
  * Cap the per-request git fan-out used to compute open-PR mergeability on the
- * dashboard. Each rendered row can spawn two `revParse` calls plus a
- * `mergeTree`, so processing all 30 rows at once would launch ~90 concurrent
- * git operations — and every concurrent dashboard load multiplies that. Bound
+ * dashboard. Each rendered row can start a trial merge, so processing all 30
+ * rows at once would launch that many concurrent git operations — and every concurrent dashboard load multiplies that. Bound
  * the row-level concurrency so the worst case is a small, predictable pool of
  * git processes instead of an unbounded burst on this broad org landing page.
  */
@@ -446,6 +445,7 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
     );
 
     const openPrRows = openNativePrRows.slice(0, OPEN_PR_LIMIT);
+    const tipsByProject = new Map<string, Promise<Map<string, string>>>();
     const openPRsList = await mapWithConcurrency(
       openPrRows,
       MERGEABILITY_CONCURRENCY,
@@ -459,12 +459,20 @@ export default function createDashboardRoutes(deps: RouteDeps): Router {
         if (project && isAgentHubHosted(project) && hostedRepoExists(project.id)) {
           try {
             const repoPath = bareRepoPath(project.id);
-            const [baseSha, headSha] = await Promise.all([
-              revParse(repoPath, `refs/heads/${r.baseBranch}`),
-              revParse(repoPath, `refs/heads/${r.headBranch}`),
-            ]);
+            let tips = tipsByProject.get(project.id);
+            if (!tips) {
+              tips = branchTips(
+                repoPath,
+                openPrRows
+                  .filter((row) => row.projectId === project.id)
+                  .flatMap((row) => [row.baseBranch, row.headBranch]),
+              );
+              tipsByProject.set(project.id, tips);
+            }
+            const baseSha = (await tips).get(r.baseBranch);
+            const headSha = (await tips).get(r.headBranch);
             if (baseSha && headSha) {
-              mergeable = (await mergeTree(repoPath, baseSha, headSha)).mergeable;
+              mergeable = await commitsMergeCleanly(repoPath, baseSha, headSha);
             }
           } catch {
             mergeable = null;

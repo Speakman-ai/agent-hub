@@ -2,10 +2,9 @@
  * Regression test for the open-PR mergeability fan-out on the org dashboard.
  *
  * The dashboard renders up to OPEN_PR_LIMIT (30) open native PRs, and for each
- * hosted PR it computes `mergeable` by spawning two `revParse` calls plus a
- * `mergeTree`. The original implementation ran every row at once with
- * `Promise.all`, so a single dashboard load could launch ~90 concurrent git
- * processes (and concurrent users multiplied that immediately).
+ * hosted PR it computes `mergeable` with a trial merge. Running every row at
+ * once lets a single dashboard load launch that many concurrent git processes
+ * (and concurrent users multiply that immediately).
  *
  * The fix caps the row-level concurrency at `MERGEABILITY_CONCURRENCY`. This
  * test instruments the git-read layer to record the peak number of concurrent
@@ -14,7 +13,7 @@
  * unbounded code the peak would equal the PR count, so this test would fail.
  *
  * It mocks `host.js` (force "hosted") and `git-read.js` (instrumented
- * revParse/mergeTree) at the top of its OWN module registry — vitest isolates
+ * branchTips/commitsMergeCleanly) at the top of its OWN module registry — vitest isolates
  * module registries per test file, so these mocks do not leak into the shared
  * harness used by the other dashboard tests.
  */
@@ -33,6 +32,7 @@ const probe = vi.hoisted(() => {
     inFlight -= 1;
   };
   return {
+    branchReads: 0,
     enter,
     leave,
     get peak() {
@@ -62,20 +62,17 @@ vi.mock('../native-pr/git-read.js', async (importOriginal) => {
   const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
     ...actual,
-    revParse: async () => {
-      probe.enter();
-      try {
-        await tick();
-        return 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
-      } finally {
-        probe.leave();
-      }
+    branchTips: async (_repo: string, branches: Iterable<string>) => {
+      probe.branchReads += 1;
+      await tick();
+      // Every branch at its own commit, so no answer is shared between rows.
+      return new Map([...branches].map((branch) => [branch, `sha-of-${branch}`]));
     },
-    mergeTree: async () => {
+    commitsMergeCleanly: async () => {
       probe.enter();
       try {
         await tick();
-        return { mergeable: true, treeOid: 'tree-oid', conflictDetail: null };
+        return true;
       } finally {
         probe.leave();
       }
@@ -138,10 +135,9 @@ describe('dashboard open-PR mergeability fan-out', () => {
 
     // The probe must have observed real git work...
     expect(probe.peak).toBeGreaterThan(0);
-    // ...but never more than the cap allows. Each row runs at most 2 parallel
-    // revParse calls (the mergeTree runs after), so the worst case is
-    // MERGEABILITY_CONCURRENCY * 2 concurrent ops. On the old unbounded code
-    // the peak would reach ~2 * prCount, blowing past this bound.
-    expect(probe.peak).toBeLessThanOrEqual(MERGEABILITY_CONCURRENCY * 2);
+    // ...but never more than the cap allows.
+    expect(probe.peak).toBeLessThanOrEqual(MERGEABILITY_CONCURRENCY);
+    // Branch tips are read once per project, not per PR.
+    expect(probe.branchReads).toBeLessThan(prCount);
   });
 });

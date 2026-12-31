@@ -19,10 +19,9 @@
  * coalesces into one mirror push.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { readFileSync, writeFileSync } from 'fs';
 import path from 'path';
+import { execGit } from '../git-exec.js';
 import config from '../config.js';
 import type { Project } from '../types.js';
 import { classifyCloneUrl, redactAuthHeader, redactToken } from '../clone-url-auth.js';
@@ -33,8 +32,6 @@ import { getInstallationTokenForOwner } from '../github-app.js';
 import type { GitHubAppConfig } from '../types.js';
 import { gitHostRepoPath, hostedRepoDefaultBranch, hostedRepoExists } from './repo-store.js';
 import { secondaryHubReason } from '../second-hub.js';
-
-const execFileP = promisify(execFile);
 
 const PUSH_TIMEOUT_MS = 5 * 60 * 1000;
 const DEBOUNCE_MS = 2_000;
@@ -251,8 +248,7 @@ export function notifyMirrorPush(
 /** Resolve a ref to its commit SHA, or null if it can't be read. */
 async function revParseQuiet(repoPath: string, ref: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileP(
-      'git',
+    const { stdout } = await execGit(
       ['-C', repoPath, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`],
       { timeout: 15_000 },
     );
@@ -289,7 +285,7 @@ export async function pushMirrorNow(project: Project, deps: MirrorSyncDeps): Pro
     // used: tags ride along via the explicit refspec, and a tag that
     // already exists on GitHub is skipped rather than failing the push
     // (hence not using plain `refs/tags/*` with --atomic).
-    await execFileP('git', ['-C', repoPath, ...authArgs, 'push', pushUrl, ...refspecs], {
+    await execGit(['-C', repoPath, ...authArgs, 'push', pushUrl, ...refspecs], {
       timeout: PUSH_TIMEOUT_MS,
       maxBuffer: 4 * 1024 * 1024,
     });

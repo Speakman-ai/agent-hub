@@ -851,6 +851,8 @@ import {
 } from './hub-jobs.js';
 import { markLiveHubDataDir } from './hub-data-owner.js';
 import { secondaryHubReason } from './second-hub.js';
+import { enableGitHelper } from './git-exec.js';
+import { startMainLoopHealth } from './main-loop-health.js';
 import { droppedLiveHubSettings } from './second-hub-boot.js';
 import { configureWorkspaceOwnership } from './workspace-ownership.js';
 
@@ -4986,6 +4988,8 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
   installShutdownHandlers();
   installUnhandledRejectionLogger();
 
+  enableGitHelper();
+  runHubJob('main-loop-health', startMainLoopHealth);
   server.listen(PORT, HOST, () => {
     const actualPort = (server.address() as AddressInfo).port;
     setActualPort(actualPort);

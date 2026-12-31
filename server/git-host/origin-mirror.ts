@@ -8,13 +8,10 @@
  * The origin URL is passed on every command and never written into the
  * mirror's config, so no credential lands on disk.
  */
-import { execFile } from 'child_process';
 import { existsSync, mkdirSync } from 'fs';
 import path from 'path';
-import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import type { Project } from '../types.js';
-
-const execFileP = promisify(execFile);
 
 const LS_REMOTE_TIMEOUT_MS = 30_000;
 /** The first fetch copies full history (ancestry checks need it). */
@@ -43,7 +40,7 @@ export async function resolveProjectOriginUrl(
   const cwd = project.cwd?.trim();
   if (!cwd || !existsSync(cwd)) return null;
   try {
-    const { stdout } = await execFileP('git', ['-C', cwd, 'remote', 'get-url', 'origin'], {
+    const { stdout } = await execGit(['-C', cwd, 'remote', 'get-url', 'origin'], {
       timeout: 10_000,
     });
     return stdout.trim() || null;
@@ -84,7 +81,7 @@ export async function lsRemoteDefaultHead(
   url: string,
   env: NodeJS.ProcessEnv,
 ): Promise<RemoteHead | null> {
-  const { stdout } = await execFileP('git', ['ls-remote', '--symref', url, 'HEAD'], {
+  const { stdout } = await execGit(['ls-remote', '--symref', url, 'HEAD'], {
     env,
     timeout: LS_REMOTE_TIMEOUT_MS,
     maxBuffer: 1024 * 1024,
@@ -108,10 +105,9 @@ export async function syncOriginMirror(args: {
   const mirror = originMirrorPath(args.projectId, args.dataDir);
   if (!originMirrorExists(args.projectId, args.dataDir)) {
     mkdirSync(path.dirname(mirror), { recursive: true });
-    await execFileP('git', ['init', '--quiet', '--bare', mirror], { timeout: 30_000 });
+    await execGit(['init', '--quiet', '--bare', mirror], { timeout: 30_000 });
   }
-  await execFileP(
-    'git',
+  await execGit(
     [
       '-C',
       mirror,
@@ -125,10 +121,10 @@ export async function syncOriginMirror(args: {
     { env: args.env, timeout: FETCH_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
   );
   // A clone of the mirror checks out HEAD, so point it at the fetched branch.
-  await execFileP('git', ['-C', mirror, 'symbolic-ref', 'HEAD', `refs/heads/${args.branch}`], {
+  await execGit(['-C', mirror, 'symbolic-ref', 'HEAD', `refs/heads/${args.branch}`], {
     timeout: 10_000,
   });
-  await execFileP('git', ['-C', mirror, 'cat-file', '-e', `${args.headSha}^{commit}`], {
+  await execGit(['-C', mirror, 'cat-file', '-e', `${args.headSha}^{commit}`], {
     timeout: 10_000,
   });
   return mirror;

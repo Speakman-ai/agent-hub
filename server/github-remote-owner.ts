@@ -16,10 +16,7 @@
  * per-user OAuth path so a missing remote / non-GitHub remote / brand
  * new scaffold without an origin never blocks a spawn.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-
-const execFileAsync = promisify(execFile);
+import { execGit } from './git-exec.js';
 
 export interface RepoOwner {
   owner: string;
@@ -80,8 +77,7 @@ export async function getRepoOwnerForCwd(
     cmd: string,
     args: string[],
     opts: { cwd: string; timeout?: number },
-  ) => Promise<{ stdout: string; stderr: string }> = (cmd, args, opts) =>
-    execFileAsync(cmd, args, opts),
+  ) => Promise<{ stdout: string; stderr: string }> = (_cmd, args, opts) => execGit(args, opts),
 ): Promise<RepoOwner | null> {
   if (!cwd || typeof cwd !== 'string') return null;
 

@@ -9,9 +9,12 @@
  * runner from native-pr/git-read.ts.
  */
 
-import { spawn } from 'child_process';
+import { createHash } from 'crypto';
 import path from 'path';
-import { git } from '../native-pr/git-read.js';
+import { execGitBounded } from '../git-exec.js';
+import { git, gitAtCommits, revParse } from '../native-pr/git-read.js';
+import { readAllBranchTips } from '../native-pr/ref-files.js';
+import { createShaMemo } from '../native-pr/sha-memo.js';
 import { gitHostRepoPath, hostedRepoDefaultBranch, hostedRepoExists } from './repo-store.js';
 import config from '../config.js';
 
@@ -43,6 +46,29 @@ export interface RepoBranchesResult {
   branches: RepoBranchEntry[];
 }
 
+const listingMemo = createShaMemo<{ out: string; certain: boolean }>({
+  maxEntries: 200,
+  keep: (listing) => listing.certain,
+});
+
+/** Output of a `for-each-ref` over all branches, remembered while no branch changes. */
+async function branchListing(repoPath: string, args: string[]): Promise<string> {
+  const fingerprint = async (): Promise<string | null> => {
+    const tips = await readAllBranchTips(repoPath);
+    if (!tips) return null;
+    const refs = [...tips].map(([name, sha]) => `${name} ${sha}`).sort();
+    return createHash('sha256').update(refs.join('\n')).digest('hex');
+  };
+  const before = await fingerprint();
+  if (before === null) return git(repoPath, args);
+  const listing = await listingMemo.get([repoPath, before], async () => {
+    const out = await git(repoPath, args);
+    // A push in between makes this the listing of other tips.
+    return { out, certain: (await fingerprint()) === before };
+  });
+  return listing.out;
+}
+
 export async function listRepoBranches(
   projectId: string,
   dataDir: string = config.dataDir,
@@ -53,7 +79,7 @@ export async function listRepoBranches(
   }
   const defaultBranch = await hostedRepoDefaultBranch(projectId, dataDir);
 
-  const out = await git(repoPath, [
+  const out = await branchListing(repoPath, [
     'for-each-ref',
     '--sort=-committerdate',
     `--count=${MAX_BRANCHES}`,
@@ -61,6 +87,7 @@ export async function listRepoBranches(
     'refs/heads',
   ]);
 
+  let defaultSha: string | null = null;
   const branches: RepoBranchEntry[] = [];
   for (const line of out.split('\n')) {
     if (!line.trim()) continue;
@@ -70,12 +97,13 @@ export async function listRepoBranches(
     let behind: number | null = null;
     if (defaultBranch && name !== defaultBranch) {
       try {
-        const counts = await git(repoPath, [
-          'rev-list',
-          '--left-right',
-          '--count',
-          `refs/heads/${defaultBranch}...refs/heads/${name}`,
-        ]);
+        defaultSha ??= await revParse(repoPath, `refs/heads/${defaultBranch}`);
+        if (!defaultSha) throw new Error(`no commit on ${defaultBranch}`);
+        const counts = await gitAtCommits(
+          repoPath,
+          [defaultSha, sha],
+          ['rev-list', '--left-right', '--count', `${defaultSha}...${sha}`],
+        );
         const [behindRaw, aheadRaw] = counts.trim().split(/\s+/);
         behind = Number.parseInt(behindRaw, 10);
         ahead = Number.parseInt(aheadRaw, 10);
@@ -154,20 +182,23 @@ export async function getRepoCommitDetail(
 
   let meta: string;
   try {
-    meta = await git(repoPath, [
-      'show',
-      '--no-patch',
-      `--format=%H${SEP}%s${SEP}%an${SEP}%aI${SEP}%P${SEP}%b`,
-      sha,
-    ]);
+    meta = await gitAtCommits(
+      repoPath,
+      [sha],
+      ['show', '--no-patch', `--format=%H${SEP}%s${SEP}%an${SEP}%aI${SEP}%P${SEP}%b`, sha],
+    );
   } catch {
     return null; // unknown sha
   }
   const [fullSha, subject, author, date, parentsRaw, ...bodyParts] = meta.trim().split(SEP);
 
-  const stat = await git(repoPath, ['show', '--stat', '--format=', sha]);
+  const stat = await gitAtCommits(repoPath, [sha], ['show', '--stat', '--format=', sha]);
   // -m so merge commits still show a diff (vs first parent).
-  const rawPatch = await git(repoPath, ['show', '--format=', '-m', '--first-parent', sha]);
+  const rawPatch = await gitAtCommits(
+    repoPath,
+    [sha],
+    ['show', '--format=', '-m', '--first-parent', sha],
+  );
   const patchTruncated = Buffer.byteLength(rawPatch, 'utf8') > MAX_PATCH_BYTES;
   const patch = patchTruncated ? `${rawPatch.slice(0, MAX_PATCH_BYTES)}\n… (truncated)` : rawPatch;
 
@@ -226,56 +257,22 @@ interface BoundedBlob {
 }
 
 /**
- * Read a git blob (`git show <ref>`) but stop after `maxBytes` so a huge
- * file never has to be fully buffered into memory (nor blow the generic
- * git helper's stdout cap and come back as null). Kills the git process as
- * soon as enough bytes have arrived. Resolves null when the ref/blob is
- * missing (git exits non-zero with no usable output) or on timeout/error.
+ * Up to `maxBytes` of a git blob (`git show <ref>`). Null when the ref or blob
+ * is missing, or on timeout or error.
  */
-function readGitBlobBounded(
+async function readGitBlobBounded(
   repoPath: string,
   ref: string,
   maxBytes: number,
 ): Promise<BoundedBlob | null> {
-  return new Promise((resolve) => {
-    const child = spawn('git', ['-C', repoPath, 'show', ref], {
-      stdio: ['ignore', 'pipe', 'ignore'],
+  try {
+    return await execGitBounded(['-C', repoPath, 'show', ref], {
+      maxBytes,
+      timeout: GIT_BLOB_TIMEOUT_MS,
     });
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let truncated = false;
-    let settled = false;
-
-    const finish = (value: BoundedBlob | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (!child.killed) child.kill('SIGKILL');
-      resolve(value);
-    };
-
-    const timer = setTimeout(() => finish(null), GIT_BLOB_TIMEOUT_MS);
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (settled) return;
-      chunks.push(chunk);
-      total += chunk.length;
-      if (total > maxBytes) {
-        // Enough bytes to satisfy the cap and prove there's more — stop now
-        // rather than buffering the rest of a multi-MB file.
-        truncated = true;
-        finish({ buffer: Buffer.concat(chunks).subarray(0, maxBytes), truncated: true });
-      }
-    });
-    child.on('error', () => finish(null));
-    child.on('close', (code) => {
-      if (settled) return;
-      // Killed-by-signal (code === null) only happens after we already
-      // settled above, so a non-zero/!0 here means a real git failure.
-      if (code !== 0) return finish(null);
-      finish({ buffer: Buffer.concat(chunks), truncated });
-    });
-  });
+  } catch {
+    return null;
+  }
 }
 
 /**

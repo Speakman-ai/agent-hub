@@ -16,8 +16,6 @@
  *   3. otherwise                  → empty init (--initial-branch=main)
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import {
   chmodSync,
   existsSync,
@@ -30,6 +28,8 @@ import {
 import path from 'path';
 import { randomBytes } from 'crypto';
 import config from '../config.js';
+import { execGit } from '../git-exec.js';
+import { readHeadBranch } from '../native-pr/ref-files.js';
 import type { Project } from '../types.js';
 import {
   buildAuthenticatedUrl,
@@ -40,8 +40,6 @@ import {
 import { gitAuthArgsForGithubPat, resolveUserGithubToken } from '../skill-credentials-github.js';
 import { resolveOAuthAppCredentials } from '../spawn-github-credentials.js';
 import { resolveDefaultBranch } from '../git-default-branch.js';
-
-const execFileP = promisify(execFile);
 
 /** Mirror clones of large repos can be slow; align with worktree clone budget. */
 const IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -101,7 +99,7 @@ export function hostedBarePathForProject(
 }
 
 async function git(args: string[], cwd: string, timeoutMs = GIT_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execFileP('git', args, {
+  const { stdout } = await execGit(args, {
     cwd,
     timeout: timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
@@ -118,6 +116,8 @@ export async function hostedRepoDefaultBranch(
   dataDir: string = config.dataDir,
 ): Promise<string | null> {
   const repoPath = gitHostRepoPath(projectId, dataDir);
+  const branch = await readHeadBranch(repoPath);
+  if (branch) return branch;
   try {
     const out = await git(['symbolic-ref', 'HEAD'], repoPath);
     const ref = out.trim();
@@ -479,7 +479,7 @@ async function importFromGithub(
   const authArgs = userToken ? gitAuthArgsForGithubPat(userToken) : [];
 
   try {
-    await execFileP('git', [...authArgs, 'clone', '--mirror', '--quiet', cloneUrl, repoPath], {
+    await execGit([...authArgs, 'clone', '--mirror', '--quiet', cloneUrl, repoPath], {
       timeout: IMPORT_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
     });

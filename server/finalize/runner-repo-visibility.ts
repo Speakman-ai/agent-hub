@@ -22,6 +22,7 @@
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { execGit } from '../git-exec.js';
 import { getRepoOwnerForCwd, type RepoOwner } from '../github-remote-owner.js';
 import { resolveGitHubToken } from '../github-skill-auth-resolve.js';
 import { isHostedRepoUrl } from '../git-host/hosted-remote.js';
@@ -79,7 +80,7 @@ export interface DetectRepoVisibilityArgs {
 
 async function originIsHubHosted(cwd: string, projectId: string): Promise<boolean> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], {
+    const { stdout } = await execGit(['-C', cwd, 'remote', 'get-url', 'origin'], {
       timeout: 2000,
     });
     return isHostedRepoUrl(stdout, projectId);

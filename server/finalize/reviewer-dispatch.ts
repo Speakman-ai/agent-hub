@@ -46,6 +46,7 @@
  * one HEAD is stale the moment any commit lands; the push gate (§9) is
  * the only place these signals are trusted to be current.
  */
+import { execGit } from '../git-exec.js';
 import type { ReviewerSelection } from './test-selection.js';
 import { renderDisputesForReviewer, type ReviewDispute } from './review-dispute.js';
 import { renderFindingCommentsForReviewer, type FindingComment } from './finding-feedback.js';
@@ -55,9 +56,7 @@ import {
   renderReviewerSelectionSection,
   type ReviewerSelectionContext,
 } from './reviewer-selection-context.js';
-import { execFile } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
-import { promisify } from 'util';
 import type {
   BroadcastFn,
   FinalizeReviewFindingRow,
@@ -116,8 +115,6 @@ import { isReviewerWorktreeUnreadableError } from './reviewer-read-access.js';
 import { isReviewerHubAccessError } from './reviewer-hub-access.js';
 
 export { extractCriteriaBlocks };
-
-const execFileAsync = promisify(execFile);
 
 /** Active-seconds billed for the review phase, charged once per dispatch. */
 export const REVIEW_PHASE_ACTIVE_SECONDS = 30;
@@ -1097,7 +1094,7 @@ export function defaultRunGit(
   args: string[],
   opts: { cwd: string; timeoutMs: number; env?: NodeJS.ProcessEnv; maxBufferBytes?: number },
 ): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync('git', args, {
+  return execGit(args, {
     cwd: opts.cwd,
     env: opts.env,
     timeout: opts.timeoutMs,

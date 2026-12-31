@@ -22,9 +22,8 @@
  * project, never a wedged one.
  */
 
+import { execGit } from '../git-exec.js';
 import { STARTER_CI_PLACEHOLDER } from './stack-defaults.js';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
 import type { Project } from '../types.js';
@@ -32,12 +31,10 @@ import { enableGitHost, type EnableGitHostDeps } from '../git-host/lifecycle.js'
 import { parseGithubRemote } from '../github-remote-owner.js';
 import type { TemplateManifest } from './templates.js';
 
-const execFileP = promisify(execFile);
-
 const GIT_TIMEOUT_MS = 60_000;
 
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', cwd, ...args], { timeout: GIT_TIMEOUT_MS });
+  const { stdout } = await execGit(['-C', cwd, ...args], { timeout: GIT_TIMEOUT_MS });
   return stdout;
 }
 

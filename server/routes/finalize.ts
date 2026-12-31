@@ -39,9 +39,8 @@
  *      — the latest run, its jobs, failures and reviewer findings in one
  *        response, for the Code mode editor's ship state feed.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { Router, Request, Response } from 'express';
+import { execGit } from '../git-exec.js';
 import { desktopCallerUserId, type AuthenticatedRequest } from '../auth.js';
 import { takeLevelApproval } from '../session-level-approval.js';
 import { userCanReadSession, userOwnsSession } from '../session-ownership.js';
@@ -129,8 +128,6 @@ import {
   listFindingReplies,
   replyToWire,
 } from '../finalize/finding-replies.js';
-
-const execFileAsync = promisify(execFile);
 
 /**
  * `formal_trace` for a step whose log carries a formal-verify report line,
@@ -331,7 +328,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       let currentHeadSha: string | null = null;
       if (includeStale && session?.worktree_path) {
         try {
-          const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+          const { stdout } = await execGit(['rev-parse', 'HEAD'], {
             cwd: session.worktree_path,
             timeout: 30_000,
             maxBuffer: 1 * 1024 * 1024,
@@ -1163,7 +1160,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
     let headSha: string | null = null;
     if (session.worktree_path) {
       try {
-        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        const { stdout } = await execGit(['rev-parse', 'HEAD'], {
           cwd: session.worktree_path,
           timeout: 30_000,
           maxBuffer: 1 * 1024 * 1024,

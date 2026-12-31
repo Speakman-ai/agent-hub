@@ -9,10 +9,9 @@
  * personal key never goes into a remote URL or `.git/config`; pushes supply it
  * per command.
  */
-import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { execGit } from './git-exec.js';
 import { gatherSessionStateSignals } from './session-state.js';
 import { getDb, getStmts } from './db.js';
 import { agentActivity } from './devtools/agent-activity.js';
@@ -47,8 +46,6 @@ import {
   type RemoteHub,
 } from './remote-hubs.js';
 import type { Project, ProjectRemoteLink } from './types.js';
-
-const execFileAsync = promisify(execFile);
 
 export const DEFAULT_LINK_REMOTE_NAME = 'agenthub';
 const REMOTE_TIMEOUT_MS = 15_000;
@@ -227,7 +224,7 @@ export interface GitRemote {
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await execGit(args, {
     cwd,
     timeout: 10_000,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },

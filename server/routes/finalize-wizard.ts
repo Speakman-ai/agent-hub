@@ -44,10 +44,9 @@
  */
 import path from 'path';
 import { promises as fs } from 'fs';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { Router, Request, Response } from 'express';
+import { execGit } from '../git-exec.js';
 import { requireRole } from '../roles.js';
 import { executionWriteRefusal } from '../dev-server-command-policy.js';
 import { resolveAgentSpawnEngineAndModel } from '../effective-model.js';
@@ -66,8 +65,6 @@ import { setupCallerSession, startUnattendedFromRoute, wantsUnattended } from '.
 import type { AuthenticatedRequest } from '../auth.js';
 import type { Project, RouteDeps } from '../types.js';
 import { childEnvFromHub } from '../child-env.js';
-
-const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const FINALIZE_SETUP_SKILL_SCRIPTS_DIR = path.resolve(
@@ -500,14 +497,13 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
         GIT_COMMITTER_EMAIL: COMMIT_AUTHOR_EMAIL,
       };
       try {
-        await execFileAsync('git', ['add', '--', FINALIZE_CI_CONFIG_RELATIVE_PATH], {
+        await execGit(['add', '--', FINALIZE_CI_CONFIG_RELATIVE_PATH], {
           cwd: target.worktree_path,
           timeout: GIT_TIMEOUT_MS,
           maxBuffer: 1 * 1024 * 1024,
           env: commitEnv,
         });
-        await execFileAsync(
-          'git',
+        await execGit(
           [
             'commit',
             '--allow-empty',
@@ -524,7 +520,7 @@ export default function createFinalizeWizardRoutes(deps: RouteDeps): Router {
             env: commitEnv,
           },
         );
-        const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        const { stdout } = await execGit(['rev-parse', 'HEAD'], {
           cwd: target.worktree_path,
           timeout: GIT_TIMEOUT_MS,
           maxBuffer: 1 * 1024 * 1024,

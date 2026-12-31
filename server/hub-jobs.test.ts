@@ -356,6 +356,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'docker-leftover-sweep',
     'finalize-source-reaper',
     'finalize-qa-environments',
+    'main-loop-health',
     'runner-job-log-reaper',
     'log-retention-reaper',
     'notifications-prune',

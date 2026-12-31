@@ -12,18 +12,15 @@
  * No branch guard applies here. The user or agent may create or switch
  * branches from the terminal; the Hub is told which branch is checked out.
  */
-import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync, type Stats } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { execGit } from '../git-exec.js';
 import { removeSessionTmpDir } from '../session-tmp-dir.js';
 import {
   isRunnerWorktreeName,
   runnerWorktreeName,
 } from '../../shared/utils/desktopRunnerProtocol.js';
-
-const execFileP = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
 const FETCH_TIMEOUT_MS = 60_000;
@@ -80,7 +77,7 @@ function gitEnv(): NodeJS.ProcessEnv {
 }
 
 async function git(cwd: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execFileP('git', args, {
+  const { stdout } = await execGit(args, {
     cwd,
     env: gitEnv(),
     timeout,

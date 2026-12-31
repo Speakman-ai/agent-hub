@@ -7,15 +7,13 @@
  * quality stats (hosted bare repo, else the project checkout), cached per
  * project, branch head and window start.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import type BetterSqlite3 from 'better-sqlite3';
+import { execGit } from './git-exec.js';
 import { resolveDefaultBranchHistory, type DefaultBranchHistory } from './agent-quality-stats.js';
 import { buildStatBuckets } from './project-stats.js';
 import type { Project } from './types.js';
 import type { CommitAuthorship, PipelineStatsResponse } from '../shared/utils/pipelineStats.js';
 
-const execFileP = promisify(execFile);
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_BYTES = 256 * 1024 * 1024;
 const FIELD = '\x1f';
@@ -82,8 +80,7 @@ export async function classifyDefaultBranchCommits(
   ref: string,
   sinceMs: number,
 ): Promise<ClassifiedCommit[]> {
-  const { stdout } = await execFileP(
-    'git',
+  const { stdout } = await execGit(
     [
       '-C',
       repoPath,

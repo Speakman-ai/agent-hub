@@ -57,7 +57,7 @@ interface MultiAgentDeps {
   stmts: Stmts;
   broadcast: BroadcastFn;
   getEnrichedAgent: (agentId: string) => EnrichedAgent | null;
-  buildEnrichedPrompt: (agent: EnrichedAgent) => string;
+  buildEnrichedPrompt: (agent: EnrichedAgent) => string | Promise<string>;
   getClaudeBin: () => string;
   getCursorBin: () => string;
   getGeminiBin: () => string;
@@ -568,7 +568,7 @@ async function runAdvisorTurn(
   const primaryFound = findAgent(primary.id);
   const sessionProject = primaryFound?.project;
 
-  const enrichedPrompt = d.buildEnrichedPrompt(advisor);
+  const enrichedPrompt = await d.buildEnrichedPrompt(advisor);
   // The mode as it stands now; the round may have started before a switch.
   const modeRow = (S.getSession.get(sessionId) as SessionRow | undefined) ?? session;
   const crossProjectNote =

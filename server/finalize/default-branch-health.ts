@@ -17,9 +17,8 @@
  * Matching by job instance can't tell an old break from a new one that fails
  * the same jobs, and nothing else fixes a break a session runs into.
  */
-import { execFile } from 'child_process';
+import { execGit } from '../git-exec.js';
 import { plainIsAncestor, type IsAncestorFn } from './git-ancestry.js';
-import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   BroadcastFn,
@@ -35,8 +34,6 @@ import { loadFinalizeStepOutput, loadRunnerQueueStepOutput } from './step-output
 import { jobInstanceKey } from './base-drift-policy.js';
 import { parseTestSelection } from './test-selection.js';
 import { DEFAULT_BRANCH_CI_FAILED_EVENT } from './default-branch-events.js';
-
-const execFileP = promisify(execFile);
 
 const CARD_AUTHOR = 'Agent Hub CI';
 const MAX_RANGE_COMMITS = 50;
@@ -114,8 +111,7 @@ export const defaultIsAncestor: IsAncestorFn = plainIsAncestor;
 export const defaultListRange: ListRangeFn = async (repoDir, from, to) => {
   const range = from ? [`${from}..${to}`] : ['-1', to];
   try {
-    const { stdout } = await execFileP(
-      'git',
+    const { stdout } = await execGit(
       [
         '-C',
         repoDir,

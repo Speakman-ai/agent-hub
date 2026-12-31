@@ -1,3 +1,4 @@
+import { execGit } from '../git-exec.js';
 import { isLocalProjectPatch } from '../../shared/utils/settingsScopes.js';
 import { isSecurityAutofixCategory } from '../../shared/utils/securityAutofix.js';
 import {
@@ -12,7 +13,7 @@ import { MAX_REFLECTOR_DAILY_CAP } from '../reflector.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
 import { Router, Request, Response, NextFunction } from 'express';
 import cron from 'node-cron';
-import { execFileSync, spawn, ChildProcess, execFile } from 'child_process';
+import { spawn, ChildProcess, execFile } from 'child_process';
 import { promisify } from 'util';
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import path from 'path';
@@ -1090,7 +1091,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       });
     });
 
-    proc.on('close', (code: number | null) => {
+    proc.on('close', async (code: number | null) => {
       if (code === 0) {
         // Strip the token from the cloned repo's git config so it
         // doesn't persist on disk. We rewrite back to the user's
@@ -1098,7 +1099,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
         // promise of the clone wizard.
         if (injectedToken) {
           try {
-            // execFileSync (no shell) is required here: both `clonePath`
+            // No shell may be involved here: both `clonePath`
             // (derived from a request-controlled `targetDir` via
             // `mkdirSync(..., { recursive: true })`, which doesn't
             // filter shell metachars) and `url` reach this call. Running
@@ -1106,9 +1107,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
             // would still expand `$(...)`, backticks, and `$VAR` because
             // those are evaluated inside double quotes. argv-style
             // execution sidesteps the shell entirely.
-            execFileSync('git', ['-C', clonePath, 'remote', 'set-url', 'origin', url], {
-              stdio: 'ignore',
-            });
+            await execGit(['-C', clonePath, 'remote', 'set-url', 'origin', url]);
           } catch (err) {
             // Non-fatal: the repo is cloned and usable. Worst case
             // the user sees the tokenized URL in `git remote -v`
@@ -1784,7 +1783,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     }
     let originUrl = '';
     try {
-      const { stdout } = await execFileAsync('git', ['remote', 'get-url', 'origin'], {
+      const { stdout } = await execGit(['remote', 'get-url', 'origin'], {
         cwd: project.cwd,
         timeout: 5000,
       });
@@ -1834,7 +1833,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       try {
         // execFile (argv, no shell) so an embedded-credential URL is never
         // parsed by a shell.
-        const { stdout } = await execFileAsync('git', ['ls-remote', '--heads', remote], {
+        const { stdout } = await execGit(['ls-remote', '--heads', remote], {
           cwd: project.cwd,
           timeout: 15_000,
           maxBuffer: 5 * 1024 * 1024,

@@ -8,21 +8,56 @@
  * {@link assertMergeTreeSupport}.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-
-const execFileP = promisify(execFile);
+import { execGit } from '../git-exec.js';
+import { readBranchTips } from './ref-files.js';
+import { createShaMemo } from './sha-memo.js';
 
 const GIT_TIMEOUT_MS = 60_000;
 /** Diff output cap — same ballpark as the GitHub API's diff truncation. */
 const MAX_DIFF_BYTES = 16 * 1024 * 1024;
 
 export async function git(repoPath: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', repoPath, ...args], {
+  const { stdout } = await execGit(['-C', repoPath, ...args], {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: MAX_DIFF_BYTES,
   });
   return stdout;
+}
+
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+export const isFullSha = (rev: string): boolean => FULL_SHA.test(rev);
+
+const outputMemo = createShaMemo<string>({
+  sizeOf: (out) => out.length,
+  maxSize: 32 * 1024 * 1024,
+});
+
+/**
+ * {@link git} for a command whose output depends only on the commits `revs`,
+ * all of which must appear in `args`. The output is remembered, so reads of a
+ * PR that did not move start no process. Build every such read on this. A rev
+ * that is not a full SHA can move, and is read each time.
+ */
+export function gitAtCommits(repoPath: string, revs: string[], args: string[]): Promise<string> {
+  if (!revs.every(isFullSha)) return git(repoPath, args);
+  return outputMemo.get([repoPath, ...args], () => git(repoPath, args));
+}
+
+/** Merge base of two commits. Throws when they share no history. */
+export async function mergeBase(repoPath: string, a: string, b: string): Promise<string> {
+  return (await gitAtCommits(repoPath, [a, b], ['merge-base', a, b])).trim();
+}
+
+/** Commits on `base` that `head` does not contain. */
+export async function commitsBehind(
+  repoPath: string,
+  baseSha: string,
+  headSha: string,
+): Promise<number> {
+  const args = ['rev-list', '--count', `${headSha}..${baseSha}`];
+  const out = await gitAtCommits(repoPath, [baseSha, headSha], args);
+  return Number.parseInt(out.trim(), 10) || 0;
 }
 
 let mergeTreeChecked = false;
@@ -34,7 +69,7 @@ let mergeTreeChecked = false;
  */
 export async function assertMergeTreeSupport(): Promise<void> {
   if (mergeTreeChecked) return;
-  const { stdout } = await execFileP('git', ['--version'], { timeout: 10_000 });
+  const { stdout } = await execGit(['--version'], { timeout: 10_000 });
   const match = stdout.match(/git version (\d+)\.(\d+)/);
   if (!match) throw new Error(`could not parse git version from: ${stdout.trim()}`);
   const [major, minor] = [Number(match[1]), Number(match[2])];
@@ -47,11 +82,41 @@ export async function assertMergeTreeSupport(): Promise<void> {
 }
 
 export async function revParse(repoPath: string, ref: string): Promise<string | null> {
+  if (ref.startsWith('refs/heads/')) {
+    const branch = ref.slice('refs/heads/'.length);
+    const tips = await readBranchTips(repoPath, new Set([branch]));
+    if (tips) return tips.get(branch) ?? null;
+  }
   try {
     return (await git(repoPath, ['rev-parse', '--verify', `${ref}^{commit}`])).trim();
   } catch {
     return null;
   }
+}
+
+/** Tip commits of the named branches, read live. Missing branches are left out. */
+export async function branchTips(
+  repoPath: string,
+  branches: Iterable<string>,
+): Promise<Map<string, string>> {
+  const wanted = new Set(branches);
+  const tips = new Map<string, string>();
+  if (wanted.size === 0) return tips;
+  const fromFiles = await readBranchTips(repoPath, wanted);
+  if (fromFiles) return fromFiles;
+  const out = await git(repoPath, [
+    'for-each-ref',
+    '--format=%(objectname) %(refname)',
+    ...[...wanted].map((branch) => `refs/heads/${branch}`),
+  ]);
+  for (const line of out.split('\n')) {
+    const space = line.indexOf(' ');
+    if (space < 0) continue;
+    // A pattern also matches everything below it, like a folder.
+    const branch = line.slice(space + 1).replace(/^refs\/heads\//, '');
+    if (wanted.has(branch)) tips.set(branch, line.slice(0, space));
+  }
+  return tips;
 }
 
 /** Does `filePath` exist as a blob in the tree of `commitSha`? */
@@ -108,9 +173,23 @@ export async function mergeTree(
   }
 }
 
+const mergeableMemo = createShaMemo<boolean>();
+
+/** Whether two commits merge cleanly, worked out once per pair. */
+export function commitsMergeCleanly(
+  repoPath: string,
+  baseSha: string,
+  headSha: string,
+): Promise<boolean> {
+  return mergeableMemo.get(
+    [repoPath, baseSha, headSha],
+    async () => (await mergeTree(repoPath, baseSha, headSha)).mergeable,
+  );
+}
+
 /** Unified diff `base...head` (three-dot: changes introduced by head). */
 export async function prDiff(repoPath: string, baseSha: string, headSha: string): Promise<string> {
-  return git(repoPath, ['diff', `${baseSha}...${headSha}`]);
+  return gitAtCommits(repoPath, [baseSha, headSha], ['diff', `${baseSha}...${headSha}`]);
 }
 
 export interface PrFileEntry {
@@ -132,9 +211,10 @@ export async function prFiles(
   headSha: string,
 ): Promise<PrFileEntry[]> {
   const range = `${baseSha}...${headSha}`;
+  const read = (args: string[]) => gitAtCommits(repoPath, [baseSha, headSha], args);
   const [numstatOut, statusOut] = await Promise.all([
-    git(repoPath, ['diff', '--numstat', range]),
-    git(repoPath, ['diff', '--name-status', '-M', range]),
+    read(['diff', '--numstat', range]),
+    read(['diff', '--name-status', '-M', range]),
   ]);
 
   const statusByFile = new Map<string, PrFileEntry['status']>();
@@ -175,7 +255,7 @@ export async function prFiles(
   // Per-file patches (best-effort; binary files yield no patch).
   for (const entry of entries.slice(0, 100)) {
     try {
-      const patch = await git(repoPath, ['diff', range, '--', entry.filename]);
+      const patch = await read(['diff', range, '--', entry.filename]);
       if (patch.trim()) entry.patch = patch;
     } catch {
       // skip patch for unreadable entries
@@ -196,11 +276,11 @@ export async function prCommits(
   baseSha: string,
   headSha: string,
 ): Promise<PrCommitEntry[]> {
-  const out = await git(repoPath, [
-    'log',
-    '--format=%H%x1f%s%x1f%an%x1f%aI',
-    `${baseSha}..${headSha}`,
-  ]);
+  const out = await gitAtCommits(
+    repoPath,
+    [baseSha, headSha],
+    ['log', '--format=%H%x1f%s%x1f%an%x1f%aI', `${baseSha}..${headSha}`],
+  );
   return out
     .split('\n')
     .filter(Boolean)
@@ -221,7 +301,11 @@ export async function prDiffStat(
   baseSha: string,
   headSha: string,
 ): Promise<PrDiffStat> {
-  const out = await git(repoPath, ['diff', '--shortstat', `${baseSha}...${headSha}`]);
+  const out = await gitAtCommits(
+    repoPath,
+    [baseSha, headSha],
+    ['diff', '--shortstat', `${baseSha}...${headSha}`],
+  );
   const files = out.match(/(\d+) files? changed/);
   const adds = out.match(/(\d+) insertions?\(\+\)/);
   const dels = out.match(/(\d+) deletions?\(-\)/);

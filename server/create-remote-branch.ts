@@ -1,10 +1,7 @@
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from './git-exec.js';
 import { isSafeBranchName } from './git-host/repo-read.js';
 import { parsePrBaseBranchInput } from './kanban-pr-base.js';
 import { z } from './openapi/registry.js';
-
-const execFileAsync = promisify(execFile);
 
 export const CreateProjectBranchRequestSchema = z
   .object({
@@ -42,7 +39,7 @@ export async function resolveListedDefaultBranch(
   names: readonly string[],
 ): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD'], {
+    const { stdout } = await execGit(['symbolic-ref', 'refs/remotes/origin/HEAD'], {
       cwd,
       timeout: 5000,
     });
@@ -74,7 +71,7 @@ export async function createRemoteBranch(args: {
   }
   const git = async (gitArgs: string[], timeout: number) =>
     (
-      await execFileAsync('git', gitArgs, {
+      await execGit(gitArgs, {
         cwd,
         timeout,
         maxBuffer: 5 * 1024 * 1024,

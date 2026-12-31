@@ -13,6 +13,7 @@ import { createInSessionReviewer, type InSessionReviewerDeps } from './in-sessio
 import { finalizeTurnEndSubscriber } from './turn-end.js';
 import { createSpawnFinalizeFixTurn } from './spawn-fix-turn.js';
 import { buildEnrichedPrompt } from '../chat.js';
+import { projectHasGithubRemote } from '../github-remote-check.js';
 import { createFinalizeStepLogStore } from './finalize-log-store.js';
 import type { OrchestratorDeps } from './orchestrator.js';
 import type { EnrichedAgent, KanbanCardRow, RouteDeps } from '../types.js';
@@ -61,10 +62,11 @@ export function buildInSessionReviewerDeps(routeDeps: RouteDeps): InSessionRevie
     broadcast: routeDeps.broadcast,
     getEnrichedAgent: routeDeps.getEnrichedAgent,
     findAgent: routeDeps.findAgent,
-    buildEnrichedPrompt: (agent: EnrichedAgent): string => {
+    buildEnrichedPrompt: async (agent: EnrichedAgent): Promise<string> => {
       const lookup = routeDeps.findAgent(agent.id);
       if (lookup?.project) {
         return buildEnrichedPrompt(lookup.project, agent, {
+          hasGithubRemote: await projectHasGithubRemote(lookup.project),
           useWorktree: false,
           isFirstMessage: false,
           omitDevLifecycle: true,
@@ -72,6 +74,7 @@ export function buildInSessionReviewerDeps(routeDeps: RouteDeps): InSessionRevie
         });
       }
       return buildEnrichedPrompt(agent, undefined, {
+        hasGithubRemote: await projectHasGithubRemote({ cwd: agent.cwd }),
         useWorktree: false,
         isFirstMessage: false,
         omitDevLifecycle: true,

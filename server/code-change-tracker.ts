@@ -11,8 +11,7 @@
  * The worktree remains ground truth — the column is a cheap cache.
  */
 
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execGit } from './git-exec.js';
 import type { BroadcastFn, Project, Stmts } from './types.js';
 import { checkWorktreeChanges } from './auto-git.js';
 import { sessionWorktreeIoFor } from './session-worktree-io.js';
@@ -20,8 +19,6 @@ import {
   broadcastPreviewRefreshIfReady,
   type PreviewWorktreeSyncDeps,
 } from './preview/preview-worktree-sync.js';
-
-const execFileAsync = promisify(execFile);
 
 /** Tools that may mutate files on disk (best-effort; Bash needs a command scan). */
 const MUTATING_FILE_TOOLS = new Set([
@@ -333,6 +330,6 @@ export async function shouldTriggerAutoShipAtSessionEnd(
 
 /** Lightweight porcelain probe (used by tests and optional backstop). */
 export async function worktreeHasPorcelainChanges(cwd: string): Promise<boolean> {
-  const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd });
+  const { stdout } = await execGit(['status', '--porcelain'], { cwd });
   return stdout.trim().length > 0;
 }

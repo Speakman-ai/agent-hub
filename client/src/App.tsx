@@ -579,6 +579,9 @@ import { channelsAssistantName, mainChannel } from './utils/hubChannels';
 import { deriveSessionTimelineMarkers } from '@shared/utils/sessionTimeline';
 import { shouldAutoPresentArtifact } from '@shared/utils/artifactView';
 
+/** The Pulls page reloads at most this often, however many events arrive. */
+const PULLS_REFRESH_MS = 3_000;
+
 const NO_ANNOUNCEMENTS: Record<string, number> = {};
 const useAiSignInGuide = createUseAiSignInGuide({ useCallback, useEffect, useRef, useState });
 const useEngineFallbackMigration = createUseEngineFallbackMigration({ useEffect, useRef });
@@ -1035,6 +1038,23 @@ function HubApp({
   );
   /** Bumped when the server signals PR/board activity for the open Pulls view — keeps GitHub list live without reload. */
   const [pullsListRefreshNonce, setPullsListRefreshNonce] = useState(0);
+  /** Bumped by check progress: refreshes the open PR, not the list. */
+  const [pullsDetailRefreshNonce, setPullsDetailRefreshNonce] = useState(0);
+  const pullsListRefresh = useMemo(
+    () => createRefreshScheduler(() => setPullsListRefreshNonce((n) => n + 1), PULLS_REFRESH_MS),
+    [],
+  );
+  const pullsDetailRefresh = useMemo(
+    () => createRefreshScheduler(() => setPullsDetailRefreshNonce((n) => n + 1), PULLS_REFRESH_MS),
+    [],
+  );
+  useEffect(
+    () => () => {
+      pullsListRefresh.dispose();
+      pullsDetailRefresh.dispose();
+    },
+    [pullsListRefresh, pullsDetailRefresh],
+  );
   /** Open pull request counts per project, used by the Pulls sidebar badge. */
   const [openPullCounts, setOpenPullCounts] = useState<Record<string, any>>({});
   // Customer Support page state
@@ -3004,7 +3024,7 @@ function HubApp({
             return next;
           });
           if (currentViewRef.current === 'pulls') {
-            setPullsListRefreshNonce((n: any) => n + 1);
+            pullsListRefresh.schedule();
           }
           break;
         }
@@ -3799,7 +3819,7 @@ function HubApp({
             pullsProjectIdRef.current === data.projectId &&
             currentViewRef.current === 'pulls'
           ) {
-            setPullsListRefreshNonce((n: any) => n + 1);
+            pullsListRefresh.schedule();
           }
           if (data.projectId) refreshOpenPullCount(data.projectId);
           // A security scan's only WebSocket signal is kanban_update. Keep the
@@ -3839,7 +3859,7 @@ function HubApp({
             pullsProjectIdRef.current === data.projectId &&
             currentViewRef.current === 'pulls'
           ) {
-            setPullsListRefreshNonce((n: any) => n + 1);
+            pullsListRefresh.schedule();
           }
           if (data.projectId) refreshOpenPullCount(data.projectId);
           break;
@@ -4140,15 +4160,19 @@ function HubApp({
         case 'finalize_run_created':
         case 'finalize_run_completed':
         case FINALIZE_QA_PROGRESS_EVENT:
-          // Live PR checks: CI runs (pr_push / push) broadcast these as
-          // jobs progress — refresh the Pulls page so check rows update
-          // in real time without a manual refresh.
+          // Live PR checks: CI runs broadcast these as jobs progress. The
+          // open PR shows each job; the list only shows how a run ended, and
+          // reading it is expensive for the server.
           if (
             currentViewRef.current === 'pulls' &&
             data.type !== 'finalize_run_active_seconds' && // seconds tick is noise
             data.type !== FINALIZE_QA_PROGRESS_EVENT
           ) {
-            setPullsListRefreshNonce((n: any) => n + 1);
+            if (data.type === 'finalize_run_created' || data.type === 'finalize_run_completed') {
+              pullsListRefresh.schedule();
+            } else {
+              pullsDetailRefresh.schedule();
+            }
           }
           // Keep the sidebar "ready to push" indicator live. Only the
           // phase-change / completed events carry a status worth mirroring;
@@ -9764,6 +9788,7 @@ function HubApp({
                   projectId={pullsProjectId}
                   project={projects.find((p: any) => p.id === pullsProjectId)}
                   listRefreshNonce={pullsListRefreshNonce}
+                  detailRefreshNonce={pullsDetailRefreshNonce}
                   initialPrNumber={pullsOpenPrNumber}
                   onPrNumberChange={(prNumber: any) => setPullsOpenPrNumber(prNumber ?? null)}
                   onOpenSession={handleOpenHandoffSession}

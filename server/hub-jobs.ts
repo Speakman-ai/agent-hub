@@ -67,6 +67,7 @@ export const HUB_JOBS = {
   'finalize-qa-environments': job('own-records', 'stops QA environments listed in the database'),
   'finalize-parked-run-sweep': job('own-records', 'pushes and merges validated runs'),
   'finalize-stuck-reaper': job('own-records', 'restarts Finalize runs'),
+  'main-loop-health': job('safe', 'measures this process'),
   'runner-job-log-reaper': job('safe', 'database only'),
   'log-retention-reaper': job('safe', 'database only'),
   'notifications-prune': job('safe', 'database only'),
