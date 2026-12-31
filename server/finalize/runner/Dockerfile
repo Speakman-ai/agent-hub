@@ -16,6 +16,8 @@ COPY server/package.json server/package-lock.json ./
 RUN npm ci --ignore-scripts --include=dev
 
 COPY server/ ./
+# Server modules import from ../shared, so it must sit beside /src/server.
+COPY shared/ /src/shared/
 RUN npx --no-install esbuild finalize/runner-agent-cli.ts \
     --bundle --platform=node --format=esm --target=node22 \
     --banner:js="import{createRequire as __cr}from'module';const require=__cr(import.meta.url);" \
