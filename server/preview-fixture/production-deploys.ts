@@ -24,7 +24,7 @@ import {
   updateDeploymentStepStatus,
 } from '../deploy/deployment-store.js';
 import { insertRelease, type ProductionRelease } from '../preview/production-release-store.js';
-import { RELEASE_STEPS } from '../preview/production-release.js';
+import { HOST_CHECK, RELEASE_STEPS } from '../preview/production-release.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
 import { findProject } from '../project-model.js';
 import { AUTO_ROLLBACK_TRIGGER } from '../../shared/utils/deployHealth.js';
@@ -32,6 +32,9 @@ import { AUTO_ROLLBACK_TRIGGER } from '../../shared/utils/deployHealth.js';
 export const PRODUCTION_DEPLOYS_PROJECT = 'self-running-paused';
 export const DEPLOY_WAITS_PROJECT = 'self-running-deploy-waits';
 const MINUTE = 60_000;
+const WEEK_SECONDS = 7 * 24 * 60 * 60;
+/** Before the first deploy of `PRODUCTION_DEPLOYS_PROJECT`. */
+const STARTED_MINUTES_AGO = 610;
 const DEPLOY_STEPS = [
   RELEASE_STEPS.build,
   RELEASE_STEPS.migrate,
@@ -40,6 +43,12 @@ const DEPLOY_STEPS = [
 ];
 const MIGRATION_ERROR =
   'The migration failed: The migration ended with exit code 1. The new version was not started. Visitors stay on the version they had. Agent Hub does not undo what a migration changed before it stopped.';
+
+const HOSTED = { hosting: 'hub', migrate: { run: 'npm run db:migrate' } };
+const PREVIEW = {
+  ...{ compose: 'docker-compose.preview.yml', service: 'web' },
+  ...{ port: 3000, health: '/healthz' },
+};
 
 const sha = (start: string) => start.padEnd(40, '0');
 
@@ -51,8 +60,8 @@ export function seedProductionDeploys(projectId: string, live: string, now = Dat
   const project = findProject(projectId)!;
   saveDeploySettings(
     project,
-    { production: { approval: waits, hosting: 'hub', migrate: { run: 'npm run db:migrate' } } },
-    { compose: 'docker-compose.preview.yml', service: 'web', port: 3000, health: '/healthz' },
+    { production: { approval: waits, ...HOSTED } },
+    PREVIEW,
     automaticWorkOwner(project),
   );
   ensureDeploymentEnvironment(projectId, 'production');
@@ -181,4 +190,58 @@ export function seedProductionDeploys(projectId: string, live: string, now = Dat
     { kind: 'deploy', fromRef: first, commits: 5, migration: 'done' },
     'verified',
   );
+}
+
+/**
+ * The app as a person had started it by hand, up for a week when its first deploy came.
+ * With it an environment that is not hosted, because the Deployments page lists released
+ * versions and their health checks only beside one. Runs after `seedProductionDeploys`.
+ */
+export function seedStartedApp(projectId: string, now = Date.now()): void {
+  if (projectId !== PRODUCTION_DEPLOYS_PROJECT) return;
+  const has = getDb()
+    .prepare("SELECT 1 FROM production_releases WHERE project_id = ? AND kind = 'started'")
+    .get(projectId);
+  if (has) return;
+  const project = findProject(projectId)!;
+  const owner = automaticWorkOwner(project);
+  const at = now - STARTED_MINUTES_AGO * MINUTE;
+  const iso = new Date(at).toISOString();
+  getDb().transaction(() => {
+    saveDeploySettings(
+      project,
+      {
+        production: { approval: false, ...HOSTED },
+        staging: {
+          ...{ approval: false, 'runs-on': 'host' },
+          steps: [{ name: 'Publish to staging', run: 'echo "published to staging"' }],
+        },
+      },
+      PREVIEW,
+      owner,
+    );
+    const { id } = createDeployment({
+      projectId,
+      environment: 'production',
+      ref: sha('0a11da7'),
+      triggeredBy: owner,
+    });
+    const deployment = updateDeploymentStatus(id, 'success')!;
+    getDb()
+      .prepare(
+        `UPDATE deployments SET created_at = @at, started_at = @at, completed_at = @at,
+                updated_at = @at WHERE id = @id`,
+      )
+      .run({ id, at: iso.slice(0, 19).replace('T', ' ') });
+    insertRelease({
+      ...{ deploymentId: id, projectId, kind: 'started', watchedBy: 'host', finished: true },
+    });
+    startHealthCheck({
+      deployment,
+      health: { url: HOST_CHECK, status: 200, startTimeoutSeconds: 30, windowSeconds: 300 },
+      observedSeconds: WEEK_SECONDS,
+      ...{ from: null, rangeLinks: null, deployLog: '', now: at },
+    });
+    patchHealthCheck(id, { state: 'verified', finished: 1, settled_at: iso });
+  })();
 }

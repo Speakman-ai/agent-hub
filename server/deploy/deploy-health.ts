@@ -37,9 +37,14 @@ const HEALTH_REQUEST_TIMEOUT_MS = 10_000;
 /** Longer than this without a poll was not watched, and counts as one poll. */
 const MAX_WATCHED_GAP_MS = 3 * HEALTH_POLL_MS;
 
-const DEFAULT_SECONDS = 300;
+/** The watch window and the start timeout when the block does not name them. */
+export const DEFAULT_SECONDS = 300;
 const MIN_SECONDS = 30;
 const MAX_SECONDS = 3600;
+
+/** A window of a `health` block, or the default for one that no block can ask for. */
+const boundedWindow = (seconds: number): number =>
+  seconds >= MIN_SECONDS && seconds <= MAX_SECONDS ? seconds : DEFAULT_SECONDS;
 
 const HEALTH_KEYS = ['url', 'status', 'start_timeout_seconds', 'window_seconds'];
 
@@ -119,7 +124,7 @@ export function parseHealthSnapshot(value: unknown): DeployHealthConfig | null {
     typeof status === 'number' &&
     typeof startTimeoutSeconds === 'number' &&
     typeof windowSeconds === 'number'
-    ? { url, status, startTimeoutSeconds, windowSeconds }
+    ? { url, status, startTimeoutSeconds, windowSeconds: boundedWindow(windowSeconds) }
     : null;
 }
 

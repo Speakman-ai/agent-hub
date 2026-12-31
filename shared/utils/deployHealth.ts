@@ -26,6 +26,8 @@ export interface DeploymentHealthWire {
   expectedStatus: number;
   startTimeoutSeconds: number;
   windowSeconds: number;
+  /** How long an app a person started had been up when its deployment was recorded. */
+  observedSeconds?: number | null;
   startedAt: string;
   settledAt: string | null;
   lastPolledAt: string | null;
@@ -95,7 +97,7 @@ export function deployHealthLines(deployment: DeploymentLike | null | undefined)
   const back = health.rollbackRef ? short(health.rollbackRef) : 'the last verified release';
   const what: Record<DeployHealthState, string> = {
     checking: `Must answer ${health.expectedStatus} for ${secondsText(health.windowSeconds)} to be verified.`,
-    verified: `Answered ${health.expectedStatus} for ${secondsText(health.windowSeconds)}.`,
+    verified: `Answered ${health.expectedStatus} for ${secondsText(health.observedSeconds ?? health.windowSeconds)}.`,
     unhealthy: `Did not keep answering ${health.expectedStatus}. It was not rolled back.`,
     rolling_back: `Did not keep answering ${health.expectedStatus}. Agent Hub is restoring ${back}.`,
     rolled_back: `Did not keep answering ${health.expectedStatus}. Agent Hub restored ${back}.`,

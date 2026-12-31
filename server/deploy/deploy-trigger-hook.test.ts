@@ -407,6 +407,28 @@ describe('the automatic work gate', () => {
   });
 
   it.each([
+    ['a project without the option', PROJECT, false],
+    [
+      'a self-running project that has a hosted one too',
+      { ...PROJECT, autonomy: autonomy() },
+      true,
+    ],
+  ])(
+    'deploys an environment with steps of its own under its name in %s',
+    async (_what, project, hosted) => {
+      const config = configWith('staging', 'production');
+      if (hosted) config.environments.get('production')!.hosting = 'hub';
+      const r = await run(project, {
+        loadConfig: async () => config,
+        findMatchingTriggers: () => [triggerRow('staging', 'merge', 'main')],
+      });
+      expect(r.triggerDeployment.mock.calls.map(([input]) => input.environment)).toEqual([
+        'staging',
+      ]);
+    },
+  );
+
+  it.each([
     [
       'the project owner on a self-running project',
       autonomy({ ownerUserId: 'creator' }),

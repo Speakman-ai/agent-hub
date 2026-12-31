@@ -33,6 +33,7 @@ import {
 } from '../preview/production-environment.js';
 import { getProductionSlot, releaseProductionSlot } from '../preview/production-host-pool.js';
 import {
+  hostedEnvironment,
   onProductionDeployChange,
   requestProductionDeploy,
 } from '../preview/production-release.js';
@@ -212,6 +213,7 @@ export function setUpDeployHub() {
     request: (sha: string) =>
       requestProductionDeploy({
         project: hub.project,
+        environment: hostedEnvironment(),
         commit: sha,
         meta: { triggeredByEvent: 'merge', branch: 'main' },
         now: hub.clock,

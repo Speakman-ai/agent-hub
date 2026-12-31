@@ -8,7 +8,7 @@ import type { AddressInfo } from 'net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findPendingWaiting } from '../approvals-store.js';
 import { getDb, getStmts } from '../db.js';
-import { parseDeployConfig } from '../deploy/deploy-config.js';
+import { parseDeployConfig, type DeployConfig } from '../deploy/deploy-config.js';
 import { deploymentHealth, getHealthCheck } from '../deploy/deploy-health-store.js';
 import {
   DEPLOYMENT_WAITING_TYPE,
@@ -46,6 +46,7 @@ import {
   DEPLOY_LIMIT_MS,
   SWITCH_BACK_LIMIT_MS,
   DRAIN_MS,
+  SWITCH_BACK_SETTLE_MS,
   SWITCH_BACK_WITHIN_MS,
   stopProductionApp,
 } from './production-deploy.js';
@@ -55,7 +56,7 @@ import {
   patchInstance,
   setCurrentInstanceId,
 } from './production-environment-store.js';
-import { RELEASE_STEPS, requestProductionDeploy } from './production-release.js';
+import { RELEASE_STEPS, hostedEnvironment, requestProductionDeploy } from './production-release.js';
 import { getQueuedDeploy, getRelease, patchRelease } from './production-release-store.js';
 
 const A = commit('a');
@@ -326,7 +327,9 @@ describe('a deploy', () => {
     const [first, second] = hub.deployments();
     expect(first).toMatchObject({ ref: A, status: 'success', triggered_by: 'admin' });
     expect(getRelease(first!.id)).toMatchObject({ kind: 'started', finished: true });
-    expect(getHealthCheck(first!.id)).toMatchObject({ state: 'verified', window_seconds: 105 });
+    expect(getHealthCheck(first!.id)).toMatchObject({
+      ...{ state: 'verified', observed_seconds: 105, window_seconds: 300 },
+    });
     expect(getHealthCheck(second!.id)).toMatchObject({ from_ref: A });
     hub.fate[B] = DOWN;
     await hub.run(20);
@@ -512,10 +515,121 @@ describe('switching back', () => {
     const back = hub.last();
     expect(back).toMatchObject({ trigger: 'auto_rollback', ref: A });
     expect(getHealthCheck(back.id)!.window_seconds).toBe(300);
+    const started = hub.deployments()[0]!;
+    expect(deploymentHealth(started.id)).toMatchObject({
+      windowSeconds: 300,
+      observedSeconds: 7 * 24 * 60 * 60 + 10,
+    });
     hub.request(C);
+    await expect(trigger(C)).rejects.toBeInstanceOf(EnvironmentBusyError);
     await hub.run(340);
     expect(deploymentHealth(back.id)?.state).toBe('verified');
     expect(hub.live()).toBe(C);
+  });
+
+  describe('while the version that is back is out of contact', () => {
+    beforeEach(async () => {
+      await verifiedA();
+      hub.request(B);
+      await hub.run(20);
+      hub.fate[B] = DOWN;
+      await hub.run(20);
+      expect(hub.live()).toBe(A);
+      hub.request(C);
+      await hub.run(DRAIN_MS / 1000 + 10);
+      hub.hostsReport = false;
+    });
+    const back = () => hub.deployments()[2]!;
+    const heldMs = () => hub.clock - getRelease(back().id)!.switchedAt!;
+
+    it('holds the queue for the window and a minute, and no longer', async () => {
+      while (heldMs() < 300_000 + SWITCH_BACK_SETTLE_MS - 10_000) await hub.run(5);
+      expect(deploymentHealth(back().id)?.state).toBe('checking');
+      expect(hub.deployments()).toHaveLength(3);
+      await hub.run(20);
+      expect(hub.last()).toMatchObject({ ref: C, status: 'running' });
+      hub.hostsReport = true;
+      await hub.run(30);
+      expect(hub.live()).toBe(C);
+      expect(hub.project.autonomy!.paused).toBe(false);
+      await hub.run(330);
+      expect(deploymentHealth(hub.last().id)?.state).toBe('verified');
+      expect(deploymentHealth(back().id)?.state).toBe('stopped');
+    });
+
+    it('is still watched after that, and pauses the project when it fails', async () => {
+      hub.fate[C] = { state: 'unhealthy', reason: 'not_answering', detail: 'broken' };
+      while (heldMs() < 300_000 + SWITCH_BACK_SETTLE_MS + 10_000) await hub.run(5);
+      hub.hostsReport = true;
+      await hub.run(20);
+      expect(hub.last()).toMatchObject({ ref: C, status: 'error' });
+      expect(deploymentHealth(back().id)?.state).toBe('checking');
+      hub.fate[A] = DOWN;
+      await hub.run(30);
+      expect(hub.project.autonomy).toMatchObject({
+        ...{ paused: true, pausedReason: 'deploy_unhealthy' },
+      });
+      expect(hub.deployments()).toHaveLength(4);
+    });
+  });
+
+  it.each([
+    ['its host', false],
+    ['its address', true],
+  ])('pauses the project when %s finds it failing while the next deploy runs', async (_by, url) => {
+    if (url) {
+      hub.config = hostedConfig('    health: { url: "https://shop.example.com/healthz" }\n');
+    }
+    await verifiedA();
+    hub.request(B);
+    await hub.run(20);
+    hub.fate[B] = DOWN;
+    await hub.run(20);
+    const back = hub.last();
+    expect(back).toMatchObject({ trigger: 'auto_rollback', ref: A, status: 'success' });
+    hub.fate[C] = { state: 'building', edgeHost: null };
+    hub.request(C);
+    // Its answers come and go, so the window ends without a verdict.
+    while (hub.last().ref !== C) {
+      const flaps = hub.clock - getRelease(back.id)!.switchedAt! > 200_000;
+      if (flaps) hub.fate[A] = { silent: 1 };
+      await hub.run(10);
+      delete hub.fate[A];
+      await hub.run(10);
+    }
+    expect(deploymentHealth(back.id)?.state).toBe('checking');
+
+    if (url) hub.answer = { status: 500, error: null };
+    else hub.fate[A] = DOWN;
+    await hub.run(60);
+    expect(hub.last()).toMatchObject({ ref: C, status: 'running' });
+    expect(deploymentHealth(back.id)?.state).toBe('unhealthy');
+    expect(hub.project.autonomy).toMatchObject({
+      ...{ paused: true, pausedReason: 'deploy_unhealthy' },
+    });
+    expect(hub.notices.at(-1)!.title).toContain('the rollback in production failed');
+
+    // The deploy that had begun is finished, and nothing else is started.
+    hub.answer = { status: 200, error: null };
+    delete hub.fate[C];
+    await hub.run(30);
+    expect(hub.live()).toBe(C);
+    expect(hub.deployments().map((d) => d.ref)).toEqual([A, B, A, C]);
+  });
+
+  it('that began with the uptime of the version before as its window uses the default', async () => {
+    await verifiedA();
+    const a = hub.last();
+    hub.request(B);
+    await hub.run(20);
+    const week = 7 * 24 * 60 * 60;
+    getDb()
+      .prepare('UPDATE deployment_health_checks SET window_seconds = ? WHERE deployment_id = ?')
+      .run(week, a.id);
+    hub.fate[B] = DOWN;
+    while (hub.last().trigger !== 'auto_rollback') await hub.run(5);
+    await hub.run(20);
+    expect(getHealthCheck(hub.last().id)!.window_seconds).toBe(300);
   });
 
   it('follows the health block of the environment, asked at its address', async () => {
@@ -1418,7 +1532,9 @@ describe('a project created without the self-running option', () => {
   });
 
   it('cannot be deployed to the production hosts, and leaves no trace', async () => {
-    expect(requestProductionDeploy({ project: ordinary, commit: A })).toMatchObject({
+    expect(
+      requestProductionDeploy({ project: ordinary, environment: hostedEnvironment(), commit: A }),
+    ).toMatchObject({
       ok: false,
       reason: 'project_not_self_running',
     });
@@ -1489,6 +1605,90 @@ it('a merge that a deploy trigger maps to it is queued instead of skipped', asyn
   await merged(D);
   await hub.run(400);
   expect(hub.deployments().map((d) => d.ref)).toEqual([A, B, D]);
+});
+
+describe('a deploy trigger that names an environment Agent Hub hosts', () => {
+  const both = parseDeployConfig(
+    'version: 1\nenvironments:\n  production:\n    hosting: hub\n  staging:\n    hosting: hub\npreview: { compose: compose.yml, service: web, port: 80, health: /up }\n',
+  );
+  const inferred = parseDeployConfig(
+    'version: 1\nenvironments:\n  staging:\n    hosting: hub\npreview: { compose: compose.yml, service: web, port: 80, health: /up }\n',
+  );
+  const merged = async (config: DeployConfig, ...environments: string[]) => {
+    const logged: string[] = [];
+    await maybeRunDeployTriggers(hub.project, 'merge', ['refs/heads/main'], {
+      ...{ broadcast: () => {}, config: {} as never, findProject: () => hub.project },
+      findMatchingTriggers: () => environments.map((e) => ({ environment_name: e })) as never,
+      ensureMergeTrigger: async () => {},
+      prepareCheckout: async () => ({ worktreePath: '/nonexistent/checkout', resolvedRef: B }),
+      loadConfig: async () => config,
+      log: (line) => logged.push(line),
+    });
+    return logged.join('\n');
+  };
+
+  it.each([
+    ['production is hosted too', both],
+    ['production is only inferred from the preview block', inferred],
+  ])('is refused for staging while %s, and production stays as it is', async (_what, config) => {
+    await verifiedA();
+    const log = await merged(config, 'staging');
+    expect(log).toContain('env "staging"');
+    expect(log).toContain('not deployed');
+    expect(log).toContain('Agent Hub hosts one environment per project');
+    expect(getQueuedDeploy(PROJECT)).toBeNull();
+    await hub.run(30);
+    expect(hub.deployments().map((d) => d.ref)).toEqual([A]);
+  });
+
+  it('does not take the place of a commit that waits for production', async () => {
+    hub.request(C);
+    await merged(both, 'staging');
+    expect(getQueuedDeploy(PROJECT)).toMatchObject({ commitSha: C });
+  });
+
+  it('is queued for production when both are named', async () => {
+    await merged(both, 'staging', 'production');
+    expect(getQueuedDeploy(PROJECT)).toMatchObject({ commitSha: B });
+  });
+
+  it('is not asked for an undeclared staging because there is a preview block', async () => {
+    await merged(hostedConfig(), 'staging');
+    expect(getQueuedDeploy(PROJECT)).toBeNull();
+  });
+
+  it('queues nothing while automatic work is paused, also when the pause comes last', async () => {
+    hub.project.autonomy = hub.option({ paused: true });
+    await merged(both, 'production');
+    expect(getQueuedDeploy(PROJECT)).toBeNull();
+    expect(
+      requestProductionDeploy({
+        ...{ project: hub.project, environment: hostedEnvironment(), commit: B },
+      }),
+    ).toMatchObject({ ok: false, reason: 'project_paused' });
+  });
+
+  it.each(['manual', 'schedule', 'release_gate'] as const)(
+    'is refused for staging on the %s path too',
+    async (how) => {
+      await expect(
+        trigger(B, { environment: 'staging', config: both, trigger: how, startedByPerson: false }),
+      ).rejects.toThrow('Agent Hub hosts one environment per project');
+      expect(hub.deployments()).toEqual([]);
+      expect(getQueuedDeploy(PROJECT)).toBeNull();
+    },
+  );
+
+  it.each(['schedule', 'release_gate'] as const)(
+    'waits for a person on the %s path while the project asks, and is refused while paused',
+    async (how) => {
+      hub.project.autonomy = hub.option({ paused: true });
+      const start = () => trigger(B, { trigger: how, startedByPerson: false });
+      await expect(start()).rejects.toThrow('project_paused');
+      hub.project.autonomy = hub.option({ alwaysAskRemoved: [] });
+      expect(await start()).toMatchObject({ status: 'awaiting_approval' });
+    },
+  );
 });
 
 describe('a merge to the default branch, with nothing configured', () => {

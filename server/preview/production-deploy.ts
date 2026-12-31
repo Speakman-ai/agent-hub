@@ -124,6 +124,11 @@ const PLACE_LIMIT_MS = 15 * MINUTE;
 export const SWITCH_BACK_LIMIT_MS = 5 * MINUTE;
 /** A silent host may only have a Hub behind it that was restarted. */
 const UNREACHABLE_GRACE_MS = MINUTE;
+/**
+ * The next deploy waits this much longer than the window of a switch back: for the last
+ * look, and for a failure at the end of the window to show and pause the project.
+ */
+export const SWITCH_BACK_SETTLE_MS = MINUTE;
 const MAX_QUEUE_FAILURES = 3;
 const STEP_OUTPUT_CHARS = 4000;
 
@@ -540,19 +545,38 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
 
   // What is left once a deployment has ended
 
+  /**
+   * The version visitors went back to was verified before, and nothing is kept for it. So
+   * its check holds the next deploy for one window at most, also when its host is silent.
+   * The check itself goes on, and still pauses the project when that version fails.
+   */
+  function switchBackHolds(r: ProductionRelease): boolean {
+    const check = getHealthCheck(r.deploymentId);
+    if (check?.state !== 'checking') return false;
+    const holdMs = check.window_seconds * SECOND + SWITCH_BACK_SETTLE_MS;
+    return now() - (r.switchedAt ?? 0) < holdMs;
+  }
+
+  /** The switch back is over for the deploys, and its check has no verdict yet. */
+  function wentBackUnsettled(rollbackId: string | null): boolean {
+    const back = rollbackId ? getRelease(rollbackId) : null;
+    return !!back?.finished && getHealthCheck(back.deploymentId)?.state === 'checking';
+  }
+
   function settleLive(r: ProductionRelease): void {
     const check = getHealthCheck(r.deploymentId);
     const drained = now() - (r.switchedAt ?? 0) >= DRAIN_MS;
     if (r.kind === 'switch_back') {
       // The version that failed has no reason to stay for a window.
       const stopped = drained && stopSpare(r.projectId, r.previousInstanceId);
-      if (stopped && check?.state !== 'checking') finish(r);
+      if (stopped && !switchBackHolds(r)) finish(r);
       return;
     }
     if (check?.state === 'checking') return;
     if (check?.state === 'unhealthy') {
       // The version before is kept: visitors go back to it, or a person decides.
-      if (check.rollback_result !== null || check.finished) finish(r);
+      const over = check.rollback_result !== null || check.finished;
+      if (over || wentBackUnsettled(check.rollback_deployment_id)) finish(r);
       return;
     }
     if (!drained) return;

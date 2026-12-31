@@ -10,7 +10,7 @@
  */
 import { DeployConfigError } from '../deploy/deploy-config-error.js';
 import type { DeployConfig, DeployEnvironmentConfig } from '../deploy/deploy-config.js';
-import type { HealthPoll } from '../deploy/deploy-health.js';
+import { DEFAULT_SECONDS, type HealthPoll } from '../deploy/deploy-health.js';
 import {
   checksDeployHealth,
   getHealthCheck,
@@ -48,7 +48,7 @@ const PRODUCTION = 'production';
 
 const SECOND = 1000;
 /** Watched this long after the switch when the environment has no `health` block. */
-export const WATCH_WINDOW_SECONDS = 300;
+export const WATCH_WINDOW_SECONDS = DEFAULT_SECONDS;
 /** It was healthy before it got visitors, so it does not get the time a start may take. */
 export const FAILING_SECONDS = 30;
 /** Hosts report every 10 seconds. What an older report says may no longer be so. */
@@ -173,8 +173,8 @@ export const isLiveCommit = (projectId: string, commitSha: string): boolean =>
 
 /**
  * Give an app a person started a deployment of its own, so that a deploy has a commit to
- * count from and a version to go back to. Its host has watched it since it went live, and
- * that is the window recorded.
+ * count from and a version to go back to. Its host has watched it since it went live, which
+ * is recorded as what was observed. Going back to it is watched for the normal window.
  */
 export function recordStartedApp(project: Project, now: number): void {
   const instance = liveInstance(project.id);
@@ -203,8 +203,9 @@ export function recordStartedApp(project: Project, now: number): void {
         url: HOST_CHECK,
         status: 200,
         startTimeoutSeconds: FAILING_SECONDS,
-        windowSeconds: Math.max(1, Math.floor((now - liveSince) / SECOND)),
+        windowSeconds: WATCH_WINDOW_SECONDS,
       },
+      observedSeconds: Math.max(1, Math.floor((now - liveSince) / SECOND)),
       ...{ from: null, rangeLinks: null, deployLog: '', now },
     });
     patchHealthCheck(id, {
@@ -285,17 +286,21 @@ export type ProductionDeployRequest = { ok: true } | { ok: false; reason: string
  * that arrive meanwhile only the last one is deployed. A commit that arrives while
  * automatic work is held is refused, as with every other deploy trigger.
  *
+ * `environment` is the one the caller was asked to deploy. Any other than the one Agent
+ * Hub hosts is refused, and never deployed as if it were that one.
+ *
  * `meta` is stored on the deployment. `triggeredByEvent` and `branch` in it name what
  * started it to a person who has to allow it.
  */
 export function requestProductionDeploy(args: {
   project: Project;
+  environment: DeployEnvironmentConfig;
   /** Full SHA. */
   commit: string;
   meta?: Record<string, unknown>;
   now?: number;
 }): ProductionDeployRequest {
-  const { project, commit } = args;
+  const { project, environment, commit } = args;
   const refuse = (reason: string, message: string) => ({ ok: false as const, reason, message });
   if (!project.autonomy) {
     return refuse(
@@ -309,6 +314,12 @@ export function requestProductionDeploy(args: {
       'production_pool_not_on_this_hub',
       `The production hosts belong to the live Hub, and ${second}.`,
     );
+  }
+  try {
+    requireHosted(project, environment);
+  } catch (err) {
+    if (!(err instanceof DeployConfigError)) throw err;
+    return refuse('environment_not_hosted', err.message);
   }
   if (!/^[0-9a-f]{40}$/i.test(commit)) {
     return refuse('not_a_commit', 'A production deploy needs the full SHA of a commit.');

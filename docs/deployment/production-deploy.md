@@ -32,7 +32,7 @@ Without a `health` block the host's report decides. With one, the Hub also asks 
 
 **An app that stops answering is switched back within two minutes**: 10 seconds until its host reports it, 10 until the Hub looks, 30 of failing, and up to 30 for the edge to confirm. One answer that is missed starts the window over. An app that keeps crashing but answers in between takes longer, until its host has used up the restarts. Time in which the Hub or the host was not in contact counts neither way, however long it is. The window then stays open, and later deploys wait, until the host reports again, is replaced, or a person stops the app. With a `health` block the Hub goes on asking its `url`.
 
-A version that gets its visitors back is watched the way it was before, not the way the failed one asked for.
+A version that gets its visitors back is watched the way it was before, not the way the failed one asked for: for the `window_seconds` of its own `health` block (30 to 3600), or 300 seconds without one. It was verified already, so this watch holds the next deploy for that window plus one minute at most, also when its host is not in contact. Then the commit that waits is deployed. The watch itself goes on while the next version is built and started beside it, until visitors begin to move there, and pauses the project with `deploy_unhealthy` when the version fails. It is never switched back again.
 
 ## Migrations have to work with both versions
 
@@ -50,11 +50,11 @@ The health watch of `deploy/deploy-health-watch.ts` starts it as an `auto_rollba
 
 It files the `deploy_health` card. When there is no verified version before, or it cannot be switched back within five minutes, the project is paused with `deploy_unhealthy` and both versions are left where they are.
 
-An app a person started by hand gets a deployment of its own at the first deploy after it, with the time it has been live as its window. So there is a version to go back to.
+An app a person started by hand gets a deployment of its own at the first deploy after it, with the time it had been live by then. So there is a version to go back to. That time is history (`observed_seconds`); the watch after going back to it is the normal 300 seconds.
 
 ## One at a time
 
-A deploy is over when its window is. `requestProductionDeploy({ project, commit })` in `server/preview/production-release.ts` starts one for work no person asked for. It keeps the newest commit when another deploy is under way, so three merges during a deploy make one further deploy, of the last one. That is stored, and waits through a restart and a pause. A commit that arrives during a pause is refused, like every other deploy trigger. A deploy that has begun is finished also when a pause comes. A deploy trigger on a branch that names the hosted environment uses it, and every self-running project has [one for merges](production-wiring.md#deploy-on-merge) from its creation.
+A deploy is over when its window is. `requestProductionDeploy({ project, environment, commit })` in `server/preview/production-release.ts` starts one for work no person asked for. It keeps the newest commit when another deploy is under way, so three merges during a deploy make one further deploy, of the last one. That is stored, and waits through a restart and a pause. A commit that arrives during a pause is refused, like every other deploy trigger. A deploy that has begun is finished also when a pause comes. A deploy trigger on a branch that names the hosted environment uses it. One that names another environment with `hosting: hub` is refused, because Agent Hub hosts only `production`. Every self-running project has [one for merges](production-wiring.md#deploy-on-merge) from its creation.
 
 ## After a restart of the Hub
 

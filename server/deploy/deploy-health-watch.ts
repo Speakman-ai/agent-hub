@@ -60,11 +60,7 @@ import {
 } from './deploy-orchestrator.js';
 import { loadEffectiveDeployConfig } from './deploy-settings-store.js';
 import { getDeployment, getDeploymentEnvironment } from './deployment-store.js';
-import {
-  hostedEnvironment,
-  productionWatch,
-  WATCH_WINDOW_SECONDS,
-} from '../preview/production-release.js';
+import { hostedEnvironment, productionWatch } from '../preview/production-release.js';
 import { getRelease } from '../preview/production-release-store.js';
 import { switchedBackSchemaNote } from '../../shared/utils/productionDeploy.js';
 
@@ -126,6 +122,16 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
   }
 
   /**
+   * Whether the app may be down, or its address answered by another version, because of
+   * this deployment. The next version of a hosted app is built and started beside the one
+   * that runs, so that one is watched until its visitors begin to move.
+   */
+  function mayDisturb(deploymentId: string): boolean {
+    const next = getRelease(deploymentId);
+    return !next || next.switchStartedAt !== null;
+  }
+
+  /**
    * How a check stands by what is known here, without asking the app: over, not now, or
    * going on. `answer` is what the production host of a hosted app has to say, which
    * counts before anything its address answers; `down` when that settles it.
@@ -134,9 +140,8 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
     row: DeploymentHealthRow,
   ): 'over' | 'not_now' | { answer: HealthPoll | null; down: boolean } {
     if (!checksDeployHealth(deps.findProject(row.project_id)) || replaced(row)) return 'over';
-    // The app may be down while the next one is put in place.
     const other = holder(row);
-    if (other && other.status !== 'awaiting_approval') return 'not_now';
+    if (other && other.status !== 'awaiting_approval' && mayDisturb(other.id)) return 'not_now';
     const hosted = productionWatch(row.deployment_id, now());
     if (!hosted) return { answer: null, down: false };
     if (hosted.kind === 'ended') return 'over';
@@ -267,11 +272,7 @@ export function createDeployHealthWatch(deps: DeployHealthWatchDeps): {
                 url: verified.url,
                 status: verified.expected_status,
                 startTimeoutSeconds: verified.start_timeout_seconds,
-                // Of an app a person started, that is how long it had been up by then.
-                windowSeconds:
-                  getRelease(source.id)?.kind === 'started'
-                    ? WATCH_WINDOW_SECONDS
-                    : verified.window_seconds,
+                windowSeconds: verified.window_seconds,
               },
             }),
           },

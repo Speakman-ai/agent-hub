@@ -186,7 +186,10 @@ export const DEPLOYMENT_SCHEMA = `
     url TEXT NOT NULL,
     expected_status INTEGER NOT NULL,
     start_timeout_seconds INTEGER NOT NULL,
+    -- The setting it is watched with. How long an app a person started had been up by
+    -- then is observed_seconds, which is history and never a window.
     window_seconds INTEGER NOT NULL,
+    observed_seconds INTEGER,
     state TEXT NOT NULL DEFAULT 'checking'
       CHECK(state IN ('checking', 'verified', 'unhealthy', 'stopped')),
     -- JSON HealthProgress (deploy-health.ts), and JSON list of the latest polls.
@@ -307,12 +310,31 @@ export const DEPLOYMENT_SCHEMA = `
 /** Columns added to tables a database already had. */
 export function migrateDeploymentColumns(db: Database.Database): void {
   const columns = db.pragma('table_info(deployment_health_checks)') as Array<{ name: string }>;
-  if (columns.some((c) => c.name === 'card_attempts')) return;
+  const has = (name: string) => columns.some((c) => c.name === name);
   db.transaction(() => {
-    db.exec(`
+    if (!has('card_attempts')) {
+      db.exec(`
       ALTER TABLE deployment_health_checks ADD COLUMN card_attempts INTEGER NOT NULL DEFAULT 0;
       -- Marked as reported although there was no card to report on.
       UPDATE deployment_health_checks SET told_rollback = 0 WHERE finished = 0 AND card_id IS NULL;
     `);
+    }
+    if (!has('observed_seconds')) {
+      // The uptime of an app a person started was stored as its window, and a switch back
+      // to it could take that over. Only checks of production apps ever had that.
+      db.exec(`
+      ALTER TABLE deployment_health_checks ADD COLUMN observed_seconds INTEGER;
+      UPDATE deployment_health_checks
+         SET observed_seconds = window_seconds, window_seconds = 300
+       WHERE deployment_id IN (SELECT deployment_id FROM production_releases WHERE kind = 'started');
+      UPDATE deployment_health_checks SET window_seconds = 300
+       WHERE deployment_id IN (
+         SELECT r.deployment_id FROM production_releases r
+           JOIN deployments d ON d.id = r.deployment_id
+           LEFT JOIN production_releases source ON source.deployment_id = d.source_deployment_id
+          WHERE r.kind = 'switch_back'
+            AND (source.kind = 'started' OR window_seconds NOT BETWEEN 30 AND 3600));
+    `);
+    }
   })();
 }

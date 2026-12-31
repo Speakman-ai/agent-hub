@@ -1254,7 +1254,8 @@ features:
       - On the Deployments tab of "Self-running (paused)" read Deploys in the "Production app" card and press Show steps
       - As an Admin press Deploy latest commit
     proof:
-      - 'It lists five: verified ("1a7c0de to 4f1c2a9, 5 commits"), failed (its migration, with output in the steps), verified with "switched back", rolled back, verified; self-running-deploy-waits has one that waits for approval'
+      - 'It lists six: verified ("1a7c0de to 4f1c2a9, 5 commits"), failed (its migration, with output in the steps), verified with "switched back", rolled back, verified, and verified for 0a11da7, which a person had started by hand; self-running-deploy-waits has one that waits for approval'
+      - 'Below the environments select 0a11da7 under Release version: its health text gives the time it had been up, "Answered 200 for 10080 minutes.", and not the watch window of 5 minutes'
       - 'Deploy latest commit answers "the production hosts belong to the live Hub"; the User has no such button'
     paths:
       - shared/utils/productionDeploy.ts

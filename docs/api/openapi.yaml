@@ -5769,6 +5769,11 @@ components:
           type: integer
         windowSeconds:
           type: integer
+          description: How long it is watched for.
+        observedSeconds:
+          type: integer
+          nullable: true
+          description: How long an app a person started had been up when its deployment was recorded. Null for every other deployment.
         startedAt:
           type: string
         settledAt:

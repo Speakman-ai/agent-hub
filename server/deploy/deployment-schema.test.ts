@@ -96,6 +96,53 @@ describe('deployment schema', () => {
     ]);
   });
 
+  it('moves the uptime of a started app out of its window, and out of a switch back to it', () => {
+    db.exec('ALTER TABLE deployment_health_checks DROP COLUMN observed_seconds');
+    const add = (id: string, kind: string | null, window: number, source: string | null = null) => {
+      db.prepare(
+        `INSERT INTO deployments (id, project_id, environment, ref, source_deployment_id)
+         VALUES (?, 'p', 'production', 'r', ?)`,
+      ).run(id, source);
+      db.prepare(
+        `INSERT INTO deployment_health_checks
+           (deployment_id, project_id, environment, url, expected_status, start_timeout_seconds,
+            window_seconds, progress, is_rollback)
+         VALUES (?, 'p', 'production', 'https://x', 200, 30, ?, '{}', 0)`,
+      ).run(id, window);
+      if (!kind) return;
+      db.prepare(
+        `INSERT INTO production_releases (deployment_id, project_id, kind, watched_by)
+         VALUES (?, 'p', ?, 'host')`,
+      ).run(id, kind);
+    };
+    add('started', 'started', 604_800);
+    add('back', 'switch_back', 604_800, 'started');
+    add('back-early', 'switch_back', 1200, 'started');
+    add('back-again', 'switch_back', 604_800, 'back');
+    add('back-to-deploy', 'switch_back', 60, 'deploy');
+    add('deploy', 'deploy', 60);
+    add('own-steps', null, 1200);
+    migrateDeploymentColumns(db);
+    migrateDeploymentColumns(db);
+    expect(
+      db
+        .prepare(
+          `SELECT deployment_id, window_seconds, observed_seconds
+             FROM deployment_health_checks ORDER BY rowid`,
+        )
+        .raw()
+        .all(),
+    ).toEqual([
+      ['started', 300, 604_800],
+      ['back', 300, null],
+      ['back-early', 300, null],
+      ['back-again', 300, null],
+      ['back-to-deploy', 60, null],
+      ['deploy', 60, null],
+      ['own-steps', 1200, null],
+    ]);
+  });
+
   it('defines deployments columns including ref, trigger, and rollback source', () => {
     expect(colNames(db, 'deployments')).toEqual(
       [

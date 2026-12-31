@@ -375,7 +375,11 @@ const DeploymentHealthSchema = registerComponent(
     url: z.string(),
     expectedStatus: z.number().int(),
     startTimeoutSeconds: z.number().int(),
-    windowSeconds: z.number().int(),
+    windowSeconds: z.number().int().openapi({ description: 'How long it is watched for.' }),
+    observedSeconds: z.number().int().nullable().optional().openapi({
+      description:
+        'How long an app a person started had been up when its deployment was recorded. Null for every other deployment.',
+    }),
     startedAt: z.string(),
     settledAt: z.string().nullable(),
     lastPolledAt: z.string().nullable(),

@@ -31,7 +31,10 @@ export interface DeploymentHealthRow {
   url: string;
   expected_status: number;
   start_timeout_seconds: number;
+  /** How long it is watched for. Always the setting, never how long something ran. */
   window_seconds: number;
+  /** How long an app a person started had been up when its row was made. */
+  observed_seconds: number | null;
   state: 'checking' | 'verified' | 'unhealthy' | 'stopped';
   progress: string;
   polls: string;
@@ -113,19 +116,21 @@ export function startHealthCheck(input: {
   now: number;
   /** It was seen healthy before the check starts. */
   wasHealthy?: boolean;
+  observedSeconds?: number;
 }): void {
   const { deployment, health, from } = input;
   getDb()
     .prepare(
       `INSERT INTO deployment_health_checks
          (deployment_id, project_id, environment, url, expected_status, start_timeout_seconds,
-          window_seconds, progress, is_rollback, from_deployment_id, from_ref, range_links,
+          window_seconds, observed_seconds, progress, is_rollback, from_deployment_id, from_ref, range_links,
           deploy_log, started_at)
        VALUES (@id, @projectId, @environment, @url, @status, @startTimeoutSeconds, @windowSeconds,
-          @progress, @isRollback, @fromId, @fromRef, @rangeLinks, @deployLog, @startedAt)`,
+          @observedSeconds, @progress, @isRollback, @fromId, @fromRef, @rangeLinks, @deployLog, @startedAt)`,
     )
     .run({
       ...health,
+      observedSeconds: input.observedSeconds ?? null,
       id: deployment.id,
       projectId: deployment.project_id,
       environment: deployment.environment,
@@ -221,6 +226,7 @@ export function deploymentHealth(deploymentId: string): DeploymentHealthWire | n
     expectedStatus: row.expected_status,
     startTimeoutSeconds: row.start_timeout_seconds,
     windowSeconds: row.window_seconds,
+    observedSeconds: row.observed_seconds,
     startedAt: row.started_at,
     settledAt: row.settled_at,
     lastPolledAt: last?.at ?? null,

@@ -76,7 +76,7 @@ import {
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { seedLostDomainMail, seedProductionEmail } from './production-email.js';
-import { seedProductionDeploys } from './production-deploys.js';
+import { seedProductionDeploys, seedStartedApp } from './production-deploys.js';
 import { seedProductionObservations } from './production-observations.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
@@ -886,6 +886,7 @@ export async function seedSelfRunningProjects(opts: {
     seedProductionEnvironment(id);
     seedProductionObservations(findProject(id)!);
     seedProductionDeploys(id, PRODUCTION_COMMIT);
+    seedStartedApp(id);
     seedProductionDatabase(id);
     seedProductionDomain(id);
     seedProductionEmail(id, name);
