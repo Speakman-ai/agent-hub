@@ -17,6 +17,7 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { requireRole } from '../roles.js';
 import { isPersonStart } from '../person-caller.js';
 import { goalsRefuseAutomatedMerge } from '../project-goals-merge.js';
+import { getDb } from '../db.js';
 import { getOrCreateBoard } from './board.js';
 import { handleGithubCardOnMerge } from '../github-card-on-merge.js';
 import { isLocalOnlyProject } from '../project-mode.js';
@@ -40,6 +41,7 @@ export default function createLocalBranchMergeRoutes(deps: RouteDeps): Router {
     '/api/projects/:projectId/finalize/local-merge',
     requireRole('User'),
     async (req: Request, res: Response) => {
+      const db = getDb();
       const project = findProject(req.params.projectId as string);
       if (!project) return res.status(404).json({ error: 'Project not found' });
 
@@ -98,7 +100,7 @@ export default function createLocalBranchMergeRoutes(deps: RouteDeps): Router {
         actor,
         fastForwardCheckout: true,
         ...(!isPersonStart(req) && {
-          landCheck: (land) => goalsRefuseAutomatedMerge(stmts, project, land),
+          landCheck: (land) => goalsRefuseAutomatedMerge(db, stmts, project, land),
         }),
       });
       if (!result.merged) return res.status(409).json({ error: result.note });

@@ -17,7 +17,7 @@ import path from 'path';
 import type { Request } from 'express';
 import type { AuthenticatedRequest } from './auth.js';
 import { childEnvFromHub } from './child-env.js';
-import { getDb, getStmts } from './db.js';
+import { currentDbHandle, withDbHandle, type DbHandle } from './db.js';
 import { resolveAgentSpawnEngineAndModel } from './effective-model.js';
 import { createAndProvisionCommitTarget } from './finalize/finalize-setup-apply-target.js';
 import { sessionIsLockedAfterFinalizePush } from './finalize/post-push-session-lock.js';
@@ -49,7 +49,7 @@ import { proposeAgentIdFor } from '../shared/utils/projectRules.js';
 
 export type GoalsEditDeps = Pick<
   RouteDeps,
-  'stmts' | 'config' | 'findAgent' | 'broadcast' | 'activeProcesses' | 'provisionSessionWorkspace'
+  'config' | 'broadcast' | 'activeProcesses' | 'provisionSessionWorkspace'
 >;
 
 export class GoalsEditError extends Error {
@@ -92,19 +92,20 @@ async function goalsTextIn(worktree: string): Promise<string | null> {
   }
 }
 
-/** The caller's last edit while it is not merged, or null. */
+/** The caller's last edit while it is not merged, or null. `org` is the one the project is in. */
 export async function pendingGoalsEdit(
-  deps: GoalsEditDeps,
+  deps: Pick<GoalsEditDeps, 'activeProcesses'>,
+  org: DbHandle,
   project: Project,
   userId: string | null,
   current: string | null,
 ): Promise<ProjectGoalsWire['pending']> {
-  const edit = lastGoalEdit(project.id, userId);
+  const edit = lastGoalEdit(org.db, project.id, userId);
   if (!edit || edit.blob === current) return null;
-  const { stmts } = deps;
+  const { stmts } = org;
   const session = stmts.getSession.get(edit.sessionId) as SessionRow | undefined;
   if (!session?.worktree_path || session.deleted_at) return null;
-  if (sessionMergedAt(session, project) !== null) return null;
+  if (withDbHandle(org, () => sessionMergedAt(session, project)) !== null) return null;
   const text = await goalsTextIn(session.worktree_path);
   if (text === null) return null;
   const task = stmts.getActiveTask.get(session.id) as ActiveTaskRow | undefined;
@@ -173,11 +174,13 @@ async function commitGoals(worktree: string): Promise<void> {
 
 async function newSession(
   deps: GoalsEditDeps,
+  { stmts }: DbHandle,
   project: Project,
   userId: string | null,
 ): Promise<{ id: string; worktree_path: string }> {
-  const { stmts } = deps;
-  const agent = deps.findAgent(proposeAgentIdFor(project) ?? '')?.agent;
+  // Of this project, not of the one with its id in the organization active by now.
+  const agentId = proposeAgentIdFor(project);
+  const agent = project.agents?.find((a) => a.id === agentId);
   if (!agent) {
     throw new GoalsEditError(
       409,
@@ -187,7 +190,7 @@ async function newSession(
   }
   const { engine, model } = resolveAgentSpawnEngineAndModel(deps.config, agent, userId);
   const target = await createAndProvisionCommitTarget(
-    deps,
+    { stmts, provisionSessionWorkspace: deps.provisionSessionWorkspace },
     { agentId: agent.id, name: 'Edit the project goals', engine, model: model ?? '' },
     (id) => setSessionOwner(id, userId),
   );
@@ -226,21 +229,20 @@ export function saveGoalsEdit(
   edit: GoalsEdit,
 ): Promise<SessionRow> {
   const userId = resolveOwnerUserId(req as AuthenticatedRequest);
-  const org: GoalsEditDeps = {
-    ...deps,
-    stmts: getStmts(),
-    broadcast: orgBroadcast(deps.broadcast),
-  };
+  // The organization belongs to the request: the session, the commit and its record go
+  // there, whichever one is active by the time each of them is written.
+  const org = currentDbHandle();
+  const inOrg = { ...deps, broadcast: orgBroadcast(deps.broadcast) };
   // One at a time from the version check to the record of the edit: a second save then
   // finds the first one and is refused, instead of writing the same file or session twice.
-  const key = JSON.stringify([getDb().name, project.id, userId]);
-  // The session, the commit and its record belong together, whichever organization is
-  // active by the time each of them is written.
-  return stayInOrg(() => afterOtherSaves(key, () => saveNow(org, project, userId, edit)));
+  const key = JSON.stringify([org.db.name, project.id, userId]);
+  // Pinned too, for what setting up a session looks up by itself.
+  return stayInOrg(() => afterOtherSaves(key, () => saveNow(inOrg, org, project, userId, edit)));
 }
 
 async function saveNow(
   deps: GoalsEditDeps,
+  org: DbHandle,
   project: Project,
   userId: string | null,
   edit: GoalsEdit,
@@ -251,7 +253,7 @@ async function saveNow(
     throw new GoalsEditError(409, 'no_repository', 'The project has no readable repository.');
   }
   const current = (await goalsAtCommit(commit)).version;
-  const pending = await pendingGoalsEdit(deps, project, userId, current);
+  const pending = await pendingGoalsEdit(deps, org, project, userId, current);
   if (pending && !pending.open) {
     throw new GoalsEditError(
       409,
@@ -270,13 +272,14 @@ async function saveNow(
   const blob = gitBlobId(content);
   if (blob === base) throw new GoalsEditError(400, 'nothing_changed', 'Nothing was changed.');
 
-  const { stmts, broadcast } = deps;
+  const { stmts } = org;
+  const { broadcast } = deps;
   const target = pending
     ? {
         id: pending.sessionId,
         worktree_path: (stmts.getSession.get(pending.sessionId) as SessionRow).worktree_path!,
       }
-    : await newSession(deps, project, userId);
+    : await newSession(deps, org, project, userId);
   try {
     await writeGoals(target.worktree_path, content);
     await commitGoals(target.worktree_path);
@@ -284,7 +287,7 @@ async function saveNow(
     if (!pending) stmts.softDeleteSession.run(target.id);
     throw err;
   }
-  recordGoalEdit(project.id, { sessionId: target.id, blob, userId });
+  recordGoalEdit(org.db, project.id, { sessionId: target.id, blob, userId });
   const messageId = randomUUID();
   stmts.addMessage.run(
     ...[messageId, target.id, 'system'],

@@ -6,9 +6,11 @@
  *                         is called; an entered number one per measure id.
  *   project_goal_edits    the files people saved in the project settings, by git blob
  *                         id and session. An automated merge accepts such a file.
+ *
+ * Every function takes the database: most callers wait for git or a queue first, and the
+ * active organization can be another one by then.
  */
 import type Database from 'better-sqlite3';
-import { getDb } from './db.js';
 import { ENTERED_NUMBER_SOURCE, type GoalMeasure } from '../shared/utils/projectGoals.js';
 
 /** A year, and room to compare with the same day of the year before. */
@@ -95,21 +97,24 @@ export interface GoalEdit {
 }
 
 export function recordGoalEdit(
+  db: Database.Database,
   projectId: string,
   edit: GoalEdit & { userId: string | null },
   at = new Date(),
 ): void {
-  getDb()
-    .prepare(
-      `INSERT INTO project_goal_edits (project_id, session_id, user_id, blob, saved_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    )
-    .run(projectId, edit.sessionId, edit.userId, edit.blob, at.toISOString());
+  db.prepare(
+    `INSERT INTO project_goal_edits (project_id, session_id, user_id, blob, saved_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(projectId, edit.sessionId, edit.userId, edit.blob, at.toISOString());
 }
 
-export function lastGoalEdit(projectId: string, userId: string | null): GoalEdit | null {
+export function lastGoalEdit(
+  db: Database.Database,
+  projectId: string,
+  userId: string | null,
+): GoalEdit | null {
   return (
-    (getDb()
+    (db
       .prepare(
         `SELECT session_id AS sessionId, blob FROM project_goal_edits
           WHERE project_id = ? AND user_id IS ? ORDER BY rowid DESC LIMIT 1`,
@@ -120,18 +125,19 @@ export function lastGoalEdit(projectId: string, userId: string | null): GoalEdit
 
 /** Whether a person saved exactly this file in one of these sessions. */
 export function personSavedGoals(
+  db: Database.Database,
   projectId: string,
   blob: string,
   sessionIds: readonly string[],
 ): boolean {
-  const saved = getDb().prepare(
+  const saved = db.prepare(
     'SELECT 1 FROM project_goal_edits WHERE project_id = ? AND blob = ? AND session_id = ?',
   );
   return sessionIds.some((id) => saved.get(projectId, blob, id) !== undefined);
 }
 
 /** The project is deleted. A later one with its id starts with no values. */
-export function forgetProjectGoals(projectId: string): void {
-  getDb().prepare('DELETE FROM goal_measure_values WHERE project_id = ?').run(projectId);
-  getDb().prepare('DELETE FROM project_goal_edits WHERE project_id = ?').run(projectId);
+export function forgetProjectGoals(db: Database.Database, projectId: string): void {
+  db.prepare('DELETE FROM goal_measure_values WHERE project_id = ?').run(projectId);
+  db.prepare('DELETE FROM project_goal_edits WHERE project_id = ?').run(projectId);
 }

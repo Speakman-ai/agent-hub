@@ -126,7 +126,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteProjectSpend(getDb(), project.id);
   deleteProjectSpendLimitNotices(project.id);
   if (project.autonomy) forgetProjectCosts(project.id);
-  if (project.autonomy) forgetProjectGoals(project.id);
+  if (project.autonomy) forgetProjectGoals(getDb(), project.id);
   deleteProjectReleases(project.id);
   deleteProjectHealthChecks(project.id);
   // Switcher labels are per user and keyed by project id; a reused id must start unlabelled.

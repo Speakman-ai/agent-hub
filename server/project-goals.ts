@@ -18,6 +18,7 @@ import './goal-measures/support-tickets.js';
 import './goal-measures/deploys.js';
 import './goal-measures/production-app.js';
 import './goal-measures/entered-number.js';
+import { outsideOrg } from './org-context.js';
 import { orgIdOfHandle } from './org-databases.js';
 import { GOALS_FILE_MAX_BYTES, goalsDocument } from './project-goals-file.js';
 import {
@@ -71,7 +72,9 @@ async function readGoals(project: Project): Promise<ProjectGoalsReading> {
   const orgId = orgIdOfHandle(org);
   const commit = await defaultBranchCommit(project);
   const document = commit && (await goalsAtCommit(commit));
-  if (currentDbHandle().db !== org.db) throw new Error('the organization changed meanwhile');
+  // Recorded visits are only at hand for the active organization, also for pinned work.
+  if (outsideOrg(currentDbHandle).db !== org.db)
+    throw new Error('the organization changed meanwhile');
   const now = Date.now();
   const readOne = async (measure: GoalMeasure): Promise<GoalMeasureReading> => {
     const source = goalMeasureSource(measure.source);

@@ -1,4 +1,8 @@
+import { mkdtempSync, realpathSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDb, initDb } from '../db.js';
 import type { FinalizeRunRow, RouteDeps } from '../types.js';
 
 // Auto-merge of a GitHub PR waits for its checks, for up to an hour. A person
@@ -154,6 +158,22 @@ describe('auto-merge of a GitHub PR of a supervised self-running project', () =>
     published = [];
     expect((await autoPush()).filter(write)).toHaveLength(1);
     warn.mockRestore();
+  });
+
+  it('is judged by its own project when another organization becomes active meanwhile', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const home = path.dirname(getDb().name);
+    onChecksRead = () => {
+      initDb(mkdtempSync(path.join(realpathSync(tmpdir()), 'ah-merge-org-')));
+      // The project with the same id there would let any change merge.
+      project = { ...project, autonomy: { enabled: true, level: 'self_running' } };
+    };
+    try {
+      expect((await autoPush()).filter(write)).toEqual([]);
+    } finally {
+      initDb(home);
+      warn.mockRestore();
+    }
   });
 
   it('compares with the branch the PR goes into, and pins the merge to the head', async () => {

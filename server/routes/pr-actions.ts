@@ -15,6 +15,7 @@
 
 import { Router, Request, Response } from 'express';
 import type { Project, RouteDeps } from '../types.js';
+import { getDb } from '../db.js';
 import { isPersonStart } from '../person-caller.js';
 import {
   goalsGithubMerge,
@@ -176,6 +177,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
   // Merge a PR
 
   router.post('/api/pr/merge', async (req: Request, res: Response) => {
+    const db = getDb();
     const { prUrl, mergeMethod = 'squash' } = req.body as PrActionBody;
     if (!ALLOWED_MERGE_METHODS.has(mergeMethod)) {
       return res.status(400).json({ error: 'Invalid merge method' });
@@ -196,7 +198,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
           mergeMethod,
           actor: nativeActor(req),
           ...(!isPersonStart(req) && {
-            landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, native.project, land),
+            landCheck: (land) => goalsRefuseAutomatedMerge(db, deps.stmts, native.project, land),
           }),
         });
         if (!result.ok) {
@@ -228,6 +230,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
     const goals = isPersonStart(req)
       ? null
       : await goalsGithubMerge(
+          db,
           deps.stmts,
           projects,
           { repo: `${pr.owner}/${pr.repo}`, number: pr.number },

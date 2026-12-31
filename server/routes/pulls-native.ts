@@ -34,6 +34,7 @@ import { zonedWallTimeToUtcMs, ZonedTimeError } from '../native-pr/zoned-time.js
 import { maybeRunPrAutoReview } from '../native-pr/auto-review.js';
 import { resolveNativePrAuthorUserId } from '../native-pr/author-user.js';
 import { isPersonStart } from '../person-caller.js';
+import { getDb } from '../db.js';
 import { goalsRefuseAutomatedMerge } from '../project-goals-merge.js';
 import { resolveCardSessionId } from '../kanban-caller-session.js';
 import config from '../config.js';
@@ -1191,13 +1192,14 @@ export default function createPullsNativeRoutes(deps: RouteDeps): Router {
       const ctx = resolveActionContext(req, res);
       if (!ctx) return;
       const areq = req as AuthenticatedRequest;
+      const db = getDb();
       try {
         const result = await deps.nativePr!.revert({
           project: ctx.project,
           number: ctx.number,
           actor: areq.authUser ?? areq.authUserId ?? 'user',
           ...(!isPersonStart(req) && {
-            landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, ctx.project, land),
+            landCheck: (land) => goalsRefuseAutomatedMerge(db, deps.stmts, ctx.project, land),
           }),
         });
         if (!result.ok) return res.status(result.status).json({ error: result.error });

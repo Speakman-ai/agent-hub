@@ -18,6 +18,7 @@
  * goals of a supervised project to something no person saved.
  */
 
+import { getDb } from '../db.js';
 import type { Project, PullRequestRow, Stmts } from '../types.js';
 import type { NativePrService } from './service.js';
 import type { MergeMethod } from './merge.js';
@@ -43,6 +44,7 @@ export async function tryAutoMergeArmedNativePr(
   deps: TryAutoMergeDeps,
   args: { project: Project; number: number; mergeMethod?: MergeMethod },
 ): Promise<{ merged: boolean; reason?: string }> {
+  const db = getDb();
   const row = deps.stmts.getPullRequestByNumber.get(args.project.id, args.number) as
     | PullRequestRow
     | undefined;
@@ -54,7 +56,7 @@ export async function tryAutoMergeArmedNativePr(
     mergeMethod: args.mergeMethod ?? 'squash',
     actor: NATIVE_AUTO_MERGE_ACTOR,
     landGuard: (land) => qaRefusesAutomatedMerge(deps.stmts, args.project, land.headSha),
-    landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, args.project, land),
+    landCheck: (land) => goalsRefuseAutomatedMerge(db, deps.stmts, args.project, land),
   });
   if (result.ok) return { merged: true };
   return { merged: false, reason: result.error };

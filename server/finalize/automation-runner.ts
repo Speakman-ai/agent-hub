@@ -21,6 +21,7 @@ import type {
   ActiveTaskRow,
 } from '../types.js';
 import { resolveShouldAutoMerge } from '../auto-merge.js';
+import { currentDbHandle, getDb, type DbHandle } from '../db.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
 import {
   goalsRefuseAutomatedMerge,
@@ -115,7 +116,9 @@ type AutoMergeAttempt =
   | { kind: 'blocked'; detail: string }
   | { kind: 'skipped' };
 
+/** `org` is the one the pull request belongs to: pushes and checks take long before this. */
 async function autoMergeFinalizedPr(
+  org: DbHandle,
   prUrl: string,
   project: Project,
   override: boolean | undefined,
@@ -136,6 +139,8 @@ async function autoMergeFinalizedPr(
   };
   // The settings can change during the up to one hour GitHub's checks take.
   const currentProject = (): Project => deps.findProject?.(project.id) ?? project;
+  // While another organization is active, a project found by this id is not this one.
+  const goalsProject = (): Project => (getDb() === org.db ? currentProject() : project);
   try {
     const outcome = await autoMergeReadyPr({
       prUrl,
@@ -148,11 +153,12 @@ async function autoMergeFinalizedPr(
       landGuard: (land) =>
         headPushRefusal(deps.stmts, project.id, land?.headSha) ??
         qaRefusesAutomatedMerge(deps.stmts, currentProject(), land.headSha),
-      landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, currentProject(), land),
+      landCheck: (land) => goalsRefuseAutomatedMerge(org.db, deps.stmts, goalsProject(), land),
       guardGithubHead: () => qaRequiredForPr(deps.stmts, currentProject(), prUrl),
       githubHeadCheck: () =>
-        personMergesGoals(currentProject())
-          ? (headSha) => goalsRefuseGithubHead(deps.stmts, currentProject(), prUrl, headSha, runGh)
+        personMergesGoals(goalsProject())
+          ? (headSha) =>
+              goalsRefuseGithubHead(org.db, deps.stmts, goalsProject(), prUrl, headSha, runGh)
           : null,
       title,
       runGh,
@@ -268,6 +274,7 @@ export async function maybeAutoMergeAfterChecks(args: {
     `[finalize-automation] checks passed for ${prUrl} — re-attempting deferred auto-merge`,
   );
   const merge = await autoMergeFinalizedPr(
+    currentDbHandle(),
     prUrl,
     args.project,
     true,
@@ -414,6 +421,7 @@ async function recoverOneDroppedMerge(
   prUrl: string,
 ): Promise<BootMergeRecoveryOutcome> {
   const deps = routeDeps!;
+  const org = currentDbHandle();
   // An armed PR merges through the PR-level path and its scheduled sweep.
   if (pr.auto_merge === 1) return { kind: 'skipped', reason: 'armed on the PR itself' };
 
@@ -454,6 +462,7 @@ async function recoverOneDroppedMerge(
   }
 
   const merge = await autoMergeFinalizedPr(
+    org,
     prUrl,
     project,
     true,
@@ -949,12 +958,13 @@ async function pushOrRestartParkedRun(
   args: { sessionId: string; runId: string },
   retryDelaysMs: readonly number[],
 ): Promise<AutoPushReadyOutcome> {
+  const org = currentDbHandle();
   installLockListener();
   // Held through the restart too: another trigger for the same parked run
   // must not push it again or start a second replacement meanwhile.
   autoPushInFlight.add(args.runId);
   try {
-    let outcome = await attemptAutoPush(args);
+    let outcome = await attemptAutoPush(args, org);
     for (const delayMs of retryDelaysMs) {
       if (outcome.kind !== 'push_failed' || !outcome.transient || !outcome.stillParked) break;
       console.warn(
@@ -963,7 +973,7 @@ async function pushOrRestartParkedRun(
       );
       await new Promise((resolve) => setTimeout(resolve, delayMs));
       // Every gate is read again: a person may have pushed or changed the level.
-      outcome = await attemptAutoPush(args);
+      outcome = await attemptAutoPush(args, org);
     }
     if (
       outcome.kind === 'push_failed' &&
@@ -1071,10 +1081,10 @@ async function committedSinceValidated(session: SessionRow, run: FinalizeRunRow)
   }
 }
 
-async function attemptAutoPush(args: {
-  sessionId: string;
-  runId: string;
-}): Promise<AutoPushReadyOutcome> {
+async function attemptAutoPush(
+  args: { sessionId: string; runId: string },
+  org: DbHandle,
+): Promise<AutoPushReadyOutcome> {
   if (!routeDeps) return { kind: 'deferred', reason: 'Finalize automation is not ready yet' };
   if (sessionPostFinalizePushBlocksAutomation(args.sessionId, 'auto-push')) {
     return { kind: 'blocked', reason: 'the session already shipped' };
@@ -1208,6 +1218,7 @@ async function attemptAutoPush(args: {
     }
     if (!outcome.prUrl) return { kind: 'pushed' };
     await mergePushedPr({
+      org,
       project: ctx.project,
       session: ctx.session,
       level,
@@ -1228,6 +1239,8 @@ async function attemptAutoPush(args: {
  * lock resets the level.
  */
 async function mergePushedPr(args: {
+  /** The organization that was active when the push began. */
+  org: DbHandle;
   project: Project;
   session: SessionRow;
   level: FinalizeAutomationLevel;
@@ -1259,6 +1272,7 @@ async function mergePushedPr(args: {
   // Awaited, not fire-and-forget: the merge must complete inside the lock
   // hold. `autoMergeFinalizedPr` swallows its own failures.
   const merge = await autoMergeFinalizedPr(
+    args.org,
     prUrl,
     project,
     true,
@@ -1319,6 +1333,7 @@ async function pushAsPerson(
   args: PersonPushArgs,
 ): Promise<{ outcome: FinalizePushOutcome; merge: Promise<void> }> {
   const { deps, project, run, card, session } = args;
+  const org = currentDbHandle();
   const done = Promise.resolve();
   const level = resolveSessionFinalizeAutomation(session);
   const standsIn =
@@ -1372,6 +1387,7 @@ async function pushAsPerson(
     if (!outcome.ok || !outcome.prUrl) return { outcome, merge: done };
     merging = true;
     const merge = mergePushedPr({
+      org,
       project,
       session,
       level,

@@ -2,8 +2,12 @@
  * What an agent's change of the goals needs to merge. On a supervised project that is a
  * person: they saved the file in the project settings, or they press Merge. On a
  * self-running one, and on any other project, it merges like every change.
+ *
+ * `db` is the database of the organization the merge belongs to. Take it when the merge is
+ * asked for: these questions come up after git and GitHub answered, and another
+ * organization can be active by then.
  */
-import { currentDbHandle, withDbHandle } from './db.js';
+import type Database from 'better-sqlite3';
 import { worktreeGitRunner } from './finalize/base-drift.js';
 import type { GhRunner } from './github-auto-merge.js';
 import { personSavedGoals } from './project-goals-store.js';
@@ -22,6 +26,7 @@ type MergeStmts = Pick<Stmts, 'listFinalizeRunsByPushedHeadSha'>;
 
 /** Whether a person saved this file in a session that published the commit. */
 function savedByPerson(
+  db: Database.Database,
   stmts: MergeStmts,
   projectId: string,
   headSha: string,
@@ -33,6 +38,7 @@ function savedByPerson(
   return (
     !!blob &&
     personSavedGoals(
+      db,
       projectId,
       blob,
       runs.map((run) => run.session_id),
@@ -46,12 +52,12 @@ function savedByPerson(
  * cannot be read is refused too.
  */
 export async function goalsRefuseAutomatedMerge(
+  db: Database.Database,
   stmts: MergeStmts,
   project: Pick<Project, 'id' | 'autonomy'>,
   land: { repoPath: string; baseSha: string; headSha: string },
 ): Promise<string | null> {
   if (!personMergesGoals(project)) return null;
-  const org = currentDbHandle();
   const { headSha } = land;
   try {
     const git = worktreeGitRunner(land.repoPath);
@@ -61,8 +67,7 @@ export async function goalsRefuseAutomatedMerge(
     const next = await goalsAt(headSha);
     if (next === (await goalsAt(from))) return null;
     const blob = /^100\d+ blob ([0-9a-f]+)\t/.exec(next)?.[1];
-    const saved = withDbHandle(org, () => savedByPerson(stmts, project.id, headSha, blob));
-    return saved ? null : HELD;
+    return savedByPerson(db, stmts, project.id, headSha, blob) ? null : HELD;
   } catch (err) {
     console.warn(`[goals] cannot read ${headSha.slice(0, 12)} of ${project.id}:`, err);
     return UNKNOWN;
@@ -85,6 +90,7 @@ interface ComparedFile {
  * pinned to it. Null: there is nothing to ask, or nothing to pin.
  */
 export async function goalsGithubMerge(
+  db: Database.Database,
   stmts: MergeStmts,
   projects: readonly Project[],
   pull: { repo: string; number: string },
@@ -92,7 +98,6 @@ export async function goalsGithubMerge(
 ): Promise<{ refusal: string | null; headSha: string | null } | null> {
   const supervised = projects.filter(personMergesGoals);
   if (supervised.length === 0) return null;
-  const org = currentDbHandle();
   try {
     const { head, base } = await get<{ head: { sha: string }; base: { ref: string } }>(
       `/repos/${pull.repo}/pulls/${pull.number}`,
@@ -113,10 +118,7 @@ export async function goalsGithubMerge(
     }
     const kept = changed.filename === PROJECT_GOALS_FILE && changed.status !== 'removed';
     const saved =
-      kept &&
-      withDbHandle(org, () =>
-        supervised.every((p) => savedByPerson(stmts, p.id, headSha, changed.sha)),
-      );
+      kept && supervised.every((p) => savedByPerson(db, stmts, p.id, headSha, changed.sha));
     return { refusal: saved ? null : HELD, headSha };
   } catch (err) {
     console.warn(`[goals] cannot read ${pull.repo}#${pull.number}:`, err);
@@ -126,6 +128,7 @@ export async function goalsGithubMerge(
 
 /** {@link goalsGithubMerge} for Finalize, which waited for the checks of `headSha`. */
 export async function goalsRefuseGithubHead(
+  db: Database.Database,
   stmts: MergeStmts,
   project: Project,
   prUrl: string,
@@ -136,6 +139,7 @@ export async function goalsRefuseGithubHead(
   if (!pr) return UNKNOWN;
   const [, host, repo, number] = pr as unknown as [string, string, string, string];
   const asked = await goalsGithubMerge(
+    db,
     stmts,
     [project],
     { repo, number },

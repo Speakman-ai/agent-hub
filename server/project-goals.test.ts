@@ -12,7 +12,8 @@ import supertestOf from 'supertest';
 import type supertest from 'supertest';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getDb, initDb } from './db.js';
-import { mergePullRequest } from './native-pr/merge.js';
+import { tryAutoMergeArmedNativePr } from './native-pr/auto-merge-armed.js';
+import { mergePullRequest, type LandCheck } from './native-pr/merge.js';
 import { revertPullRequest } from './native-pr/revert.js';
 import { registerGoalMeasureSource, goalMeasureSources } from './goal-measure-registry.js';
 import { createCheckout } from './preview-fixture/bulk/create-hub.js';
@@ -37,7 +38,7 @@ import {
   recordGoalMeasures,
 } from './project-goals.js';
 import { goalsGithubMerge, goalsRefuseAutomatedMerge } from './project-goals-merge.js';
-import { GOAL_HISTORY_DAYS, recordGoalValue } from './project-goals-store.js';
+import { GOAL_HISTORY_DAYS, personSavedGoals, recordGoalValue } from './project-goals-store.js';
 import { parseGoalsFile } from './project-goals-file.js';
 import createProjectGoalsRoutes from './routes/project-goals.js';
 import {
@@ -54,6 +55,19 @@ import {
   type ProjectGoalsWire,
 } from '../shared/utils/projectGoals.js';
 
+/** Called before each git command, so a test can act while a save or a merge waits for one. */
+let onGit: ((args: readonly string[]) => void) | null = null;
+vi.mock('./git-exec.js', async (importActual) => {
+  const actual = await importActual<typeof import('./git-exec.js')>();
+  return {
+    ...actual,
+    execGit: async (...call: Parameters<typeof actual.execGit>) => {
+      onGit?.(call[0]);
+      return actual.execGit(...call);
+    },
+  };
+});
+
 let request: supertest.Agent;
 let deps: RouteDeps;
 const removers: Array<() => void> = [];
@@ -65,6 +79,7 @@ beforeAll(async () => {
 afterEach(() => {
   for (const remove of removers.splice(0)) remove();
   resetProvisioningExecutorFactory();
+  onGit = null;
 });
 
 const git = (cwd: string, ...args: string[]): string =>
@@ -113,6 +128,20 @@ async function edit(project: Project, addition: string) {
     .put(urlOf(project))
     .send({ version, goals: { ...goals!, must: `${goals!.must}\n${addition}` } });
 }
+
+/** Another organization, active from when `switchTo` is called to the end of the test. */
+function otherOrg() {
+  const home = path.dirname(getDb().name);
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), 'ah-goals-org-'));
+  const back = () => initDb(home);
+  removers.push(back);
+  return { switchTo: () => initDb(dir), back, isActive: () => path.dirname(getDb().name) === dir };
+}
+const count = (table: string, project: Project): number =>
+  getDb()
+    .prepare(`SELECT COUNT(*) FROM ${table} WHERE project_id = ?`)
+    .pluck()
+    .get(project.id) as number;
 
 describe('a project created without the option', () => {
   it('has no goals, also when its repository has the file', async () => {
@@ -382,31 +411,75 @@ describe('editing the goals', () => {
     }
   });
 
-  it('records the edit in its own organization when another becomes active meanwhile', async () => {
+  it('stays in its organization when another becomes active while the session is set up', async () => {
     const project = await make();
-    const home = path.dirname(getDb().name);
+    const other = otherOrg();
     const provision = deps.provisionSessionWorkspace!;
-    const other = mkdtempSync(path.join(realpathSync(tmpdir()), 'ah-goals-org-'));
     const spy = vi.spyOn(deps, 'provisionSessionWorkspace').mockImplementation(async (id) => {
       const worktree = await provision(id);
-      initDb(other);
+      other.switchTo();
       return worktree;
     });
-    const edits = () =>
-      getDb()
-        .prepare('SELECT COUNT(*) FROM project_goal_edits WHERE project_id = ?')
-        .pluck()
-        .get(project.id);
-    try {
-      expect((await edit(project, 'Must print')).status).toBe(201);
-      expect(getDb().name).toContain(other);
-      expect(edits()).toBe(0);
-    } finally {
-      spy.mockRestore();
-      initDb(home);
-    }
-    expect(edits()).toBe(1);
+    removers.push(() => spy.mockRestore());
+    expect((await edit(project, 'Must print')).status).toBe(201);
+    expect(other.isActive()).toBe(true);
+    expect(count('project_goal_edits', project)).toBe(0);
+    other.back();
+    expect(count('project_goal_edits', project)).toBe(1);
     expect((await goalsOf(project)).pending).toMatchObject({ open: true });
+  });
+
+  it('stays in its organization when another becomes active while the commit is pending', async () => {
+    const project = await make();
+    const other = otherOrg();
+    onGit = (args) => {
+      if (args[0] === 'commit') other.switchTo();
+    };
+    // The first makes a session, the second goes on in it.
+    for (const text of ['Must print', 'Must work offline']) {
+      const res = await edit(project, text);
+      expect(res.status).toBe(201);
+      const { session } = res.body as { session: SessionRow };
+      expect(other.isActive()).toBe(true);
+      expect(count('project_goal_edits', project)).toBe(0);
+      expect(getDb().prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(0);
+      const blob = git(session.worktree_path!, 'rev-parse', `HEAD:${PROJECT_GOALS_FILE}`);
+      expect(personSavedGoals(getDb(), project.id, blob, [session.id])).toBe(false);
+      // The project with this id there has no pending edit.
+      expect((await goalsOf(project)).pending).toBeNull();
+      other.back();
+      expect(personSavedGoals(getDb(), project.id, blob, [session.id])).toBe(true);
+      expect((await goalsOf(project)).pending).toMatchObject({ sessionId: session.id });
+    }
+    expect(count('project_goal_edits', project)).toBe(2);
+  });
+
+  it('takes back its session in its organization when the commit fails after a switch', async () => {
+    const project = await make();
+    const other = otherOrg();
+    const wire = await goalsOf(project);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    removers.push(() => error.mockRestore());
+    onGit = (args) => {
+      if (args[0] !== 'commit') return;
+      other.switchTo();
+      throw new Error('disk full');
+    };
+    await edit(project, 'Must print').then((res) => expect(res.status).toBe(500));
+    expect(other.isActive()).toBe(true);
+    expect(count('project_goal_edits', project)).toBe(0);
+    other.back();
+    onGit = null;
+    expect(count('project_goal_edits', project)).toBe(0);
+    const left = getDb()
+      .prepare('SELECT deleted_at IS NOT NULL FROM sessions WHERE agent_id = ?')
+      .pluck()
+      .all(`${project.id}-dev`);
+    expect(left).toEqual([1]);
+    expect((await goalsOf(project)).pending).toBeNull();
+    // Nothing is left that would refuse the same edit.
+    expect(wire.document!.version).toBe((await goalsOf(project)).document!.version);
+    expect((await edit(project, 'Must print')).status).toBe(201);
   });
 
   it('repairs a malformed file, and takes no other', async () => {
@@ -468,11 +541,12 @@ describe('an automated merge', () => {
     checkout: string,
     sessions: string[] = [],
     base = 'main',
+    db = getDb(),
   ): Promise<string | null> {
     const stmts = {
       listFinalizeRunsByPushedHeadSha: { all: () => sessions.map((id) => ({ session_id: id })) },
     };
-    return goalsRefuseAutomatedMerge(stmts as never, project, {
+    return goalsRefuseAutomatedMerge(db, stmts as never, project, {
       repoPath: checkout,
       baseSha: git(checkout, 'rev-parse', base),
       headSha: git(checkout, 'rev-parse', 'HEAD'),
@@ -531,6 +605,7 @@ describe('an automated merge', () => {
         ...{ prTitle: 't', prBody: '', method: 'squash', actor: 'auto', deleteHeadBranch: false },
         checkLand: (commits) =>
           goalsRefuseAutomatedMerge(
+            getDb(),
             { listFinalizeRunsByPushedHeadSha: { all: () => [] } } as never,
             project,
             commits,
@@ -552,6 +627,51 @@ describe('an automated merge', () => {
     expect(await refusal(project, worktree, ['another'])).not.toBeNull();
     commitChange(worktree, PROJECT_GOALS_FILE, 'And more.\n');
     expect(await refusal(project, worktree, [session.id])).not.toBeNull();
+  });
+
+  it('takes the word of its own organization, whichever is active when it lands', async () => {
+    const project = await make();
+    git(project.cwd!, 'branch', '-M', 'main');
+    const { session } = (await edit(project, 'Must print')).body as { session: SessionRow };
+    const worktree = session.worktree_path!;
+    if (!git(worktree, 'branch', '--list', 'main')) git(worktree, 'branch', 'main', 'HEAD~1');
+    const own = getDb();
+    const other = otherOrg();
+    other.switchTo();
+    expect(await refusal(project, worktree, [session.id], 'main', own)).toBeNull();
+    expect(await refusal(project, worktree, [session.id])).toMatch(/a person merges/);
+  });
+
+  it('that began before a switch is judged in its organization', async () => {
+    const project = await make();
+    git(project.cwd!, 'branch', '-M', 'main');
+    const { session } = (await edit(project, 'Must print')).body as { session: SessionRow };
+    const worktree = session.worktree_path!;
+    if (!git(worktree, 'branch', '--list', 'main')) git(worktree, 'branch', 'main', 'HEAD~1');
+    const other = otherOrg();
+    let told: string | null | undefined;
+    const merged = await tryAutoMergeArmedNativePr(
+      {
+        stmts: {
+          getPullRequestByNumber: { get: () => ({ status: 'open', auto_merge: 1 }) },
+          listFinalizeRunsByPushedHeadSha: { all: () => [{ session_id: session.id }] },
+        },
+        nativePr: {
+          merge: async (args: { landCheck: LandCheck }) => {
+            other.switchTo();
+            told = await args.landCheck({
+              repoPath: worktree,
+              baseSha: git(worktree, 'rev-parse', 'main'),
+              headSha: git(worktree, 'rev-parse', 'HEAD'),
+            });
+            return { ok: true };
+          },
+        },
+      } as never,
+      { project, number: 1 },
+    );
+    expect(merged).toEqual({ merged: true });
+    expect(told).toBeNull();
   });
 
   it('has its counterpart in Revert: an agent cannot take back a change of the goals', async () => {
@@ -585,8 +705,8 @@ describe('an automated merge', () => {
     const blob = git(saved.worktree_path!, 'rev-parse', `HEAD:${PROJECT_GOALS_FILE}`);
     const runs = [{ session_id: saved.id }];
     const stmts = { listFinalizeRunsByPushedHeadSha: { all: () => runs } } as never;
-    const ask = (files: object[] | undefined, projects = [project]) =>
-      goalsGithubMerge(stmts, projects, { repo: 'o/r', number: '4' }, (async (url: string) => {
+    const ask = (files: object[] | undefined, projects = [project], db = getDb()) =>
+      goalsGithubMerge(db, stmts, projects, { repo: 'o/r', number: '4' }, (async (url: string) => {
         if (url === '/repos/o/r/pulls/4')
           return { head: { sha: 'h1' }, base: { ref: 'release/2' } };
         // Into the branch it targets, whatever the default branch is.
@@ -617,7 +737,9 @@ describe('an automated merge', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stmts = { listFinalizeRunsByPushedHeadSha: { all: () => [] } } as never;
     const land = { repoPath: project.cwd!, baseSha: 'e'.repeat(40), headSha: 'f'.repeat(40) };
-    expect(await goalsRefuseAutomatedMerge(stmts, project, land)).toMatch(/could not tell/);
+    expect(await goalsRefuseAutomatedMerge(getDb(), stmts, project, land)).toMatch(
+      /could not tell/,
+    );
     warn.mockRestore();
   });
 });
