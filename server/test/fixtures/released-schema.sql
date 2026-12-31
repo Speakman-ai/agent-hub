@@ -1,4 +1,4 @@
--- Schema of release 2.31.348. Written by the release workflow; do not edit.
+-- Schema of release 2.31.349. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
@@ -1579,6 +1579,9 @@ CREATE TABLE total_cap_stops (
       project_id TEXT NOT NULL,
       month_start TEXT NOT NULL,
       cap_usd REAL NOT NULL,
+      held_costs TEXT,
+      holds INTEGER NOT NULL DEFAULT 1,
+      cleared_at INTEGER,
       PRIMARY KEY (project_id, month_start)
     );
 CREATE TABLE epic_manager_wake_queue (
@@ -1813,15 +1816,46 @@ CREATE TABLE github_pr_merges (
 CREATE TABLE correction_checks (
     id            TEXT PRIMARY KEY,
     project_id    TEXT NOT NULL,
-    source_type   TEXT NOT NULL CHECK (source_type IN ('message', 'finding')),
+    source_type   TEXT NOT NULL CHECK (source_type IN ('message', 'finding', 'proposal')),
     source_id     TEXT NOT NULL,
     finding_key   TEXT,
-    session_id    TEXT NOT NULL UNIQUE,
+    session_id    TEXT UNIQUE,
     rule_name     TEXT,
-    status        TEXT NOT NULL DEFAULT 'started' CHECK (status IN ('started', 'shipped')),
+    status        TEXT NOT NULL DEFAULT 'started'
+                  CHECK (status IN ('proposed', 'started', 'shipped', 'dismissed')),
     created_by    TEXT,
     created_at    INTEGER NOT NULL,
-    shipped_at    INTEGER
+    shipped_at    INTEGER,
+    trigger_kind  TEXT CHECK (trigger_kind IS NULL OR trigger_kind IN ('qa_failure', 'review_category', 'chat_correction', 'escaped_defect')),
+    check_kind    TEXT CHECK (check_kind IS NULL OR check_kind IN ('lint_rule', 'type', 'test', 'qa_case')),
+    title         TEXT,
+    mistake       TEXT,
+    check_text    TEXT,
+    evidence      TEXT CHECK (evidence IS NULL OR json_valid(evidence)),
+    card_id       TEXT,
+    approved_at   INTEGER,
+    dismissed_at  INTEGER,
+    decided_by    TEXT,
+    CHECK (session_id IS NOT NULL OR source_type = 'proposal')
+  );
+CREATE TABLE chat_rules (
+    message_id    TEXT PRIMARY KEY,
+    project_id    TEXT NOT NULL,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    sentence      TEXT NOT NULL,
+    asks_for_rule INTEGER NOT NULL DEFAULT 0,
+    created_at    INTEGER NOT NULL
+  );
+CREATE TABLE check_proposal_runs (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL,
+    root_cause   TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    model_ran    INTEGER NOT NULL DEFAULT 0,
+    evidence_at  INTEGER NOT NULL,
+    detail       TEXT,
+    created_at   INTEGER NOT NULL
   );
 CREATE TABLE finding_check_suggestion_settings (
     project_id         TEXT PRIMARY KEY,
@@ -2262,7 +2296,7 @@ CREATE TABLE qa_setup_previews (
   );
 CREATE TABLE setup_records (
     project_id       TEXT NOT NULL,
-    kind             TEXT NOT NULL CHECK (kind IN ('finalize','dev_server','qa')),
+    kind             TEXT NOT NULL CHECK (kind IN ('finalize','dev_server','qa','replay')),
     session_id       TEXT NOT NULL,
     agent_id         TEXT NOT NULL,
     status           TEXT NOT NULL
@@ -2827,6 +2861,12 @@ CREATE TABLE deployment_env_trigger (
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (project_id, environment_name, event, branch_pattern)
   );
+CREATE TABLE production_merge_triggers (
+    project_id TEXT PRIMARY KEY,
+    trigger_id TEXT NOT NULL,
+    branch     TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
 CREATE TABLE deployment_env_schedule (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -3007,6 +3047,8 @@ CREATE INDEX idx_ios_builds_status ON ios_builds(status);
 CREATE INDEX idx_ios_build_artifacts_build ON ios_build_artifacts(build_id);
 CREATE INDEX finalize_runs_card ON finalize_runs(card_id, started_at DESC);
 CREATE INDEX finalize_runs_session ON finalize_runs(session_id);
+CREATE INDEX idx_finalize_runs_project_started
+      ON finalize_runs(project_id, started_at);
 CREATE INDEX idx_finalize_runs_unsettled ON finalize_runs(started_at DESC, id DESC)
       WHERE status NOT IN ('pushed', 'succeeded', 'failed', 'timed_out', 'infra_error', 'cancelled', 'stalled_no_response', 'disputed');
 CREATE INDEX reviewer_threads_run
@@ -3570,6 +3612,15 @@ CREATE INDEX idx_correction_checks_project_created
     ON correction_checks(project_id, created_at);
 CREATE INDEX idx_correction_checks_source
     ON correction_checks(source_type, source_id);
+CREATE UNIQUE INDEX idx_correction_checks_open_proposal
+    ON correction_checks(project_id, trigger_kind, source_id)
+    WHERE source_type = 'proposal' AND status IN ('proposed', 'started');
+CREATE INDEX idx_correction_checks_card
+    ON correction_checks(card_id) WHERE card_id IS NOT NULL;
+CREATE INDEX idx_chat_rules_project ON chat_rules(project_id, created_at);
+CREATE INDEX idx_chat_rules_session ON chat_rules(session_id);
+CREATE INDEX idx_check_proposal_runs_project
+    ON check_proposal_runs(project_id, created_at);
 CREATE INDEX idx_correction_checks_finding_key
     ON correction_checks(project_id, finding_key) WHERE finding_key IS NOT NULL;
 CREATE INDEX finalize_review_findings_thread ON finalize_review_findings(thread_id) WHERE thread_id IS NOT NULL;
