@@ -224,41 +224,69 @@ export function splitEnvironment(env: Record<string, string>): {
 
 const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/**
- * A list names how the test is run, a string is run by a shell. Null when there is no
- * test of its own, so that the image's is kept.
- */
-function healthTestOf(service: string, test: unknown): string | 'none' | null {
-  if (test === null || test === undefined || (Array.isArray(test) && !test.length)) return null;
-  const [kind, ...rest] = Array.isArray(test) ? test.map(String) : ['CMD-SHELL', String(test)];
-  if (kind === 'NONE') return 'none';
-  if (kind !== 'CMD' && kind !== 'CMD-SHELL') {
-    return unsupported(
-      service,
-      `a healthcheck test that begins with ${JSON.stringify(kind)}`,
-      'Begin the list with "CMD", "CMD-SHELL" or "NONE".',
-    );
+/** What a compose healthcheck says about its test. Tagged, because any text can be a real command. */
+type HealthTest =
+  | { kind: 'inherit' }
+  | { kind: 'disabled' }
+  | { kind: 'exec'; argv: string[] }
+  | { kind: 'shell'; command: string };
+
+/** A string is always a command for the shell. Only the first item of a list is a keyword, in capitals. */
+function healthTestOf(service: string, test: unknown): HealthTest {
+  if (test === null || test === undefined) return { kind: 'inherit' };
+  const [keyword, ...rest] = Array.isArray(test) ? test.map(String) : ['CMD-SHELL', String(test)];
+  const empty = () => unsupported(service, 'an empty healthcheck', 'Give it a command.');
+  switch (keyword) {
+    case undefined:
+      return { kind: 'inherit' };
+    case 'NONE':
+      return { kind: 'disabled' };
+    case 'CMD':
+      return rest.length ? { kind: 'exec', argv: rest } : empty();
+    case 'CMD-SHELL': {
+      const [command = '', ...args] = rest;
+      // Docker hands these to the shell as $0, $1 and so on, which `--health-cmd` cannot.
+      if (args.length) {
+        return unsupported(
+          service,
+          'a healthcheck with more than one item after "CMD-SHELL"',
+          'Write the whole command as one item, or begin the list with "CMD".',
+        );
+      }
+      return command.trim() ? { kind: 'shell', command } : empty();
+    }
+    default:
+      return unsupported(
+        service,
+        `a healthcheck test that begins with ${JSON.stringify(keyword)}`,
+        'Begin the list with "CMD", "CMD-SHELL" or "NONE".',
+      );
   }
-  const command = kind === 'CMD' ? rest.map(shellQuote).join(' ') : rest.join(' ');
-  return command.trim()
-    ? command
-    : unsupported(service, 'an empty healthcheck', 'Give it a command.');
 }
 
 /** Undefined where compose changes nothing about the image's own check. */
 function healthcheckOf(service: string, raw: unknown): ProductionServicePlan['health'] {
   if (!isMap(raw)) return undefined;
-  const command = raw.disable === true ? 'none' : healthTestOf(service, raw.test);
-  if (command === 'none') return 'none';
+  if (raw.disable === true) return 'none';
+  const test = healthTestOf(service, raw.test);
   const health: AppHealthcheck = {
-    ...(command ? { command } : {}),
     ...(raw.interval ? { interval: String(raw.interval) } : {}),
     ...(raw.timeout ? { timeout: String(raw.timeout) } : {}),
     ...(raw.start_period ? { startPeriod: String(raw.start_period) } : {}),
     ...(raw.start_interval ? { startInterval: String(raw.start_interval) } : {}),
     ...(Number(raw.retries) > 0 ? { retries: Number(raw.retries) } : {}),
   };
-  return Object.keys(health).length ? health : undefined;
+  switch (test.kind) {
+    case 'disabled':
+      return 'none';
+    case 'inherit':
+      return Object.keys(health).length ? health : undefined;
+    case 'exec':
+      // `--health-cmd` is always run by a shell.
+      return { command: test.argv.map(shellQuote).join(' '), ...health };
+    case 'shell':
+      return { command: test.command, ...health };
+  }
 }
 
 /** Whether Docker ever calls the container healthy. */

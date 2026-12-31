@@ -312,9 +312,32 @@ describe('planProductionApp', () => {
       expect(healthFlags({ test: 'ready || exit 1' })).toEqual(['--health-cmd', 'ready || exit 1']);
     });
 
+    it.each([
+      ['a list', ['CMD-SHELL', 'none'], 'none'],
+      ['a string', 'none', 'none'],
+      ['a string in capitals', 'NONE', 'NONE'],
+      ['a list in capitals', ['CMD-SHELL', 'NONE'], 'NONE'],
+      ['a program', ['CMD', 'NONE'], "'NONE'"],
+      ['a string with spaces around it', ' NONE ', ' NONE '],
+      ['another keyword', 'CMD', 'CMD'],
+    ])('is replaced by a command that reads like a keyword, given as %s', (_, test, command) => {
+      expect(healthFlags({ test })).toEqual(['--health-cmd', command]);
+      expect(healthFlags({ test, retries: 2 })).toEqual([
+        ...['--health-cmd', command, '--health-retries', '2'],
+      ]);
+    });
+
     it('is not guessed from a form compose does not define', () => {
       const why = (healthcheck: unknown) => refusal({ web: web({ healthcheck }) });
       expect(why({ test: ['curl', 'localhost'] })).toMatch(/Service "web".*begins with "curl"/);
+      expect(why({ test: ['none'] })).toMatch(/Service "web".*begins with "none"/);
+      expect(why({ test: [' NONE'] })).toMatch(/Service "web".*begins with " NONE"/);
+      expect(why({ test: ['cmd', 'true'] })).toMatch(/Service "web".*begins with "cmd"/);
+      expect(why({ test: ['CMD-SHELL', 'curl', '-f'] })).toMatch(
+        /Service "web".*more than one item after "CMD-SHELL"/,
+      );
+      expect(why({ test: ['CMD-SHELL'] })).toMatch(/Service "web".*an empty healthcheck/);
+      expect(why({ test: '' })).toMatch(/Service "web".*an empty healthcheck/);
       expect(why({ test: ['CMD'] })).toMatch(/Service "web".*an empty healthcheck/);
       expect(why({ test: ['CMD-SHELL', ''] })).toMatch(/Service "web".*an empty healthcheck/);
     });
@@ -331,6 +354,8 @@ describe('planProductionApp', () => {
         );
       expect(waitFor({ interval: '5s' }, true)).not.toThrow();
       expect(waitFor({ interval: '5s' }, false)).toThrow(/Give "db" a healthcheck/);
+      expect(waitFor({ test: 'none' }, false)).not.toThrow();
+      expect(waitFor({ test: ['CMD-SHELL', 'none'] }, false)).not.toThrow();
       expect(waitFor({ disable: true }, true)).toThrow(/Give "db" a healthcheck/);
       expect(waitFor({ test: ['NONE'] }, true)).toThrow(/Give "db" a healthcheck/);
     });
