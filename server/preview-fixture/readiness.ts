@@ -18,8 +18,20 @@ export function previewBulkEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 
 export function createPreviewFixtureReadiness(enabled: boolean) {
   let state: PreviewFixtureState = enabled ? 'seeding' : 'off';
+  let settle = () => {};
+  const settled = new Promise<void>((resolve) => (settle = resolve));
   return {
     state: (): PreviewFixtureState => state,
+    /**
+     * Runs `start` once the seed has ended, or now without a fixture. For the WAL
+     * checkpoints: one holds SQLite's write lock while it copies, and a transaction
+     * that reads before it writes then fails at once with "database is locked",
+     * whatever the busy timeout. The seed has many of those and is not retried.
+     */
+    afterSeed(start: () => void): void {
+      if (enabled) void settled.then(start);
+      else start();
+    },
     /** Follow one seed run. Never rejects; the outcome is logged and kept. */
     async track(seed: Promise<SeedResult>): Promise<void> {
       try {
@@ -31,6 +43,8 @@ export function createPreviewFixtureReadiness(enabled: boolean) {
       } catch (e) {
         state = 'failed';
         console.error('[preview-fixture]', (e as Error).message);
+      } finally {
+        settle();
       }
     },
   };

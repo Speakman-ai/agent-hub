@@ -21,7 +21,13 @@
  * job of its own (`sweepChatRules`), which depends on none of that.
  */
 import { randomUUID } from 'crypto';
-import { CHAT_RULE_RETENTION_MS, isSameRule, normalizeRule } from './chat-rules.js';
+import {
+  CHAT_RULE_RETENTION_MS,
+  isSameRule,
+  normalizeRule,
+  storeTextFrom,
+  type TextSource,
+} from './chat-rules.js';
 import { runInOrg } from './org-context.js';
 import { currentOrg, findOrgProject, orgBroadcast, stayInOrg } from './org-work.js';
 import { automaticWorkRefusal } from './project-autonomy.js';
@@ -238,8 +244,10 @@ function reviewFindings(projectId: string, since: number, map: FeatureMap | null
 function chatCorrections(projectId: string, since: number): Candidate[] {
   const rules = getDb()
     .prepare(
-      `SELECT message_id, session_id, sentence, asks_for_rule, created_at FROM chat_rules
-        WHERE project_id = ? AND created_at >= ? ORDER BY created_at, rowid`,
+      `SELECT r.message_id, r.session_id, r.sentence, r.asks_for_rule, r.created_at
+         FROM chat_rules r JOIN sessions s ON s.id = r.session_id
+        WHERE r.project_id = ? AND r.created_at >= ? AND s.deleted_at IS NULL
+        ORDER BY r.created_at, r.rowid`,
     )
     .all(projectId, since) as Array<{
     message_id: string;
@@ -296,17 +304,26 @@ function escapedDefects(projectId: string, since: number): Candidate[] {
   return found.all();
 }
 
-/**
- * Whether the sentences a candidate quotes are all still stored. They can be deleted
- * while a model runs, and the setting be on again by the time it answers.
- */
-function quotesKept(trigger: CheckProposalTrigger, evidence: CheckProposalEvidence[]): boolean {
-  if (trigger !== 'chat_correction') return true;
-  const kept = getDb().prepare('SELECT 1 FROM chat_rules WHERE message_id = ?');
-  return evidence.every((e) => kept.get(e.ref.replace('chat:', '')) !== undefined);
-}
-
 // ── What to do about it ───────────────────────────────────────────────────
+
+/**
+ * What is kept and logged of a run without a draft. Never what the run itself says: an
+ * error can quote the prompt or the reply, which repeat what people wrote.
+ */
+function noteOn(answer: Exclude<RootCauseReflection, { outcome: 'proposed' }>): string | null {
+  switch (answer.outcome) {
+    case 'nothing':
+      return null;
+    case 'malformed':
+      return 'The reply did not have the requested form.';
+    case 'rejected':
+      return 'The reply contained something a check may not say.';
+    case 'failed':
+      return answer.modelRan ? 'The model run failed.' : 'The model run could not be started.';
+    default:
+      return 'No engine is available for it.';
+  }
+}
 
 interface Attempt {
   status: string;
@@ -379,9 +396,22 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
   if (!found || !mayRun()) return;
   const project: Project = found;
   const stmts = getStmts();
-  const orgDeps = { stmts, broadcast: orgBroadcast(deps.broadcast) };
+  const broadcast = orgBroadcast(deps.broadcast);
+  /** `storeTextFrom`, with what it announces sent once it is stored. */
+  const store = (
+    source: Omit<TextSource, 'projectId'>,
+    write: (deps: CheckProposalDeps, project: Project) => void,
+  ): boolean => {
+    const events: Array<Parameters<typeof broadcast>[0]> = [];
+    const stored = storeTextFrom({ projectId, ...source }, clock(), (current) =>
+      write({ stmts, broadcast: (event) => void events.push(event) }, current),
+    );
+    events.forEach((event) => broadcast(event));
+    return stored;
+  };
   const map = project.cwd ? (await loadFeatureMap(project.cwd)).map : null;
-  const now = (deps.now ?? Date.now)();
+  const clock = deps.now ?? Date.now;
+  const now = clock();
   const since = now - LEARNING_WINDOW_MS;
 
   // Merges and cancelled cards this process did not hear of.
@@ -399,7 +429,7 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
       (p) => p.trigger_kind === candidate.trigger && p.source_id === candidate.rootCause,
     );
     if (last?.status === 'proposed' || last?.status === 'started') {
-      addProposalEvidence(orgDeps, last.id, candidate.evidence);
+      store(candidate, (orgDeps) => addProposalEvidence(orgDeps, last.id, candidate.evidence));
       return false;
     }
     candidate.evidence = unsettled(candidate.evidence, last, now);
@@ -410,7 +440,6 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
     // The setting and the day's limit can change while a model runs.
     if (!enabled() || !mayRun()) return;
     if (automaticWorkRefusal(project, 'learning', 'proposed checks')) return;
-    if (!quotesKept(candidate.trigger, candidate.evidence)) continue;
     if (!mayTry(candidate, projectId, now)) continue;
     if (runsLeft(project, now) <= 0) return;
     await propose(candidate);
@@ -421,14 +450,18 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
     // The model gets nothing but the occurrences the proposal keeps, the label included:
     // their sessions decide who may read what it writes.
     const newest = [...all.evidence].sort((a, b) => b.at - a.at).slice(0, MAX_PROPOSAL_EVIDENCE);
+    const source = { trigger, evidence: newest };
     // Counted before it starts, so that a crash cannot repeat it without end.
-    getDb()
-      .prepare(
-        `INSERT INTO check_proposal_runs
+    const begun = store(source, () =>
+      getDb()
+        .prepare(
+          `INSERT INTO check_proposal_runs
              (id, project_id, trigger_kind, root_cause, status, model_ran, evidence_at, created_at)
            VALUES (?, ?, ?, ?, 'running', 1, ?, ?)`,
-      )
-      .run(runId, projectId, trigger, rootCause, newestOf(newest), now);
+        )
+        .run(runId, projectId, trigger, rootCause, newestOf(newest), now),
+    );
+    if (!begun) return;
     const payer = newest.find((e) => e.sessionId)?.sessionId;
     let answer: RootCauseReflection;
     try {
@@ -437,34 +470,40 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
         occurrences: newest.map((e) => e.text),
         ownerUserId: payer ? getSessionOwner(payer) : null,
       });
-    } catch (err) {
-      answer = { outcome: 'failed', modelRan: true, detail: (err as Error).message };
+    } catch {
+      answer = { outcome: 'failed', modelRan: true };
     }
-    if (answer.outcome !== 'proposed' && answer.outcome !== 'nothing') {
-      console.warn(
-        `[learning] ${projectId}: no check for ${trigger} (${answer.outcome}): ${answer.detail ?? ''}`,
-      );
+    const note = answer.outcome === 'proposed' ? null : noteOn(answer);
+    if (note) {
+      console.warn(`[learning] ${projectId}: no check for ${trigger} (${answer.outcome}): ${note}`);
     }
     if (answer.outcome === 'no_engine' || answer.outcome === 'not_configured') {
       getDb().prepare('DELETE FROM check_proposal_runs WHERE id = ?').run(runId);
       return;
     }
-    if (answer.outcome === 'proposed') {
-      const current = enabled();
-      if (!current || !quotesKept(trigger, newest)) return;
-      createCheckProposal(orgDeps, current, {
-        ...{ trigger, rootCause, evidence: newest, now },
-        draft: answer.draft,
-      });
+    const modelRan = answer.outcome === 'proposed' || answer.modelRan ? 1 : 0;
+    const stored = store(source, (orgDeps, current) => {
+      if (answer.outcome === 'proposed') {
+        createCheckProposal(orgDeps, current, {
+          ...{ trigger, rootCause, evidence: newest, now },
+          draft: answer.draft,
+        });
+      }
+      getDb()
+        .prepare(
+          'UPDATE check_proposal_runs SET status = ?, model_ran = ?, detail = ? WHERE id = ?',
+        )
+        .run(answer.outcome, modelRan, note, runId);
+    });
+    if (!stored) {
+      // The run still counts toward the day's limit. Nothing it was made from is kept.
+      getDb()
+        .prepare(
+          `UPDATE check_proposal_runs
+              SET status = 'discarded', model_ran = ?, root_cause = '', detail = NULL WHERE id = ?`,
+        )
+        .run(modelRan, runId);
     }
-    getDb()
-      .prepare('UPDATE check_proposal_runs SET status = ?, model_ran = ?, detail = ? WHERE id = ?')
-      .run(
-        answer.outcome,
-        answer.outcome === 'proposed' || answer.modelRan ? 1 : 0,
-        answer.outcome === 'proposed' ? null : (answer.detail?.slice(0, 500) ?? null),
-        runId,
-      );
   }
 }
 

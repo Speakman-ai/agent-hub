@@ -5,7 +5,7 @@
 import './test/setup.js';
 import { randomUUID } from 'crypto';
 import type supertest from 'supertest';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cardStartRefusal } from './autonomous.js';
 import { FORGOTTEN_QUOTE, noteChatRule, sweepChatRules } from './chat-rules.js';
 import { listCorrectionChecks, observeBroadcastForCorrectionChecks } from './correction-checks.js';
@@ -63,8 +63,8 @@ afterEach(async () => {
   triggers.stop();
   await triggers.settled();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
-afterAll(() => vi.restoreAllMocks());
 
 async function setup(reflector: Project['reflector'] = { enabled: true, dailyCap: 50 }) {
   const id = (await createProject()).id as string;
@@ -200,6 +200,19 @@ const copies = (p: Pick<Setup, 'id'>, text: string) =>
       .all(p.id)
       .filter((row) => JSON.stringify(row).includes(text)),
   );
+
+const attempts = (p: Pick<Setup, 'id'>) =>
+  getDb()
+    .prepare(
+      `SELECT root_cause, status, model_ran, detail FROM check_proposal_runs
+        WHERE project_id = ? ORDER BY rowid`,
+    )
+    .all(p.id) as Array<{
+    root_cause: string;
+    status: string;
+    model_ran: number;
+    detail: string | null;
+  }>;
 
 describe('QA failures', () => {
   it('proposes once a feature failed in two runs, with both as evidence', async () => {
@@ -457,6 +470,101 @@ describe('how long corrections are kept', () => {
     expect(await p.proposals()).toHaveLength(1);
   });
 
+  describe('when an answer arrives after its sentences were deleted', () => {
+    const LEAK = 'invalid JSON: Unexpected token in "Never use moment"';
+    const ANSWERS: Array<[string, () => Promise<RootCauseReflection>]> = [
+      ['a proposal', async () => ({ outcome: 'proposed', draft: { ...DRAFT, mistake: LEAK } })],
+      ['a failure', async () => ({ outcome: 'failed', modelRan: true, detail: LEAK })],
+      ['a malformed reply', async () => ({ outcome: 'malformed', modelRan: true, detail: LEAK })],
+      ['a crash', () => Promise.reject(new Error(LEAK))],
+    ];
+    type Asked = Setup & { sessionId: string };
+    const DELETIONS: Array<[string, (p: Asked) => unknown]> = [
+      [
+        'the setting is turned off',
+        (p) =>
+          request
+            .patch(`/api/projects/${p.id}`)
+            .send({ reflector: { enabled: false } })
+            .expect(200),
+      ],
+      ['the session is deleted', (p) => getStmts().deleteSession.run(p.sessionId)],
+      [
+        'the session is archived',
+        (p) => request.delete(`/api/sessions/${p.sessionId}`).expect(200),
+      ],
+      ['they are 30 days old', () => (now += LEARNING_WINDOW_MS + 1)],
+      ['the project is removed', (p) => request.delete(`/api/projects/${p.id}`).expect(204)],
+    ];
+    const cases = DELETIONS.flatMap(([why, forget]) =>
+      ANSWERS.map(([what, answer]) => ({ why, forget, what, answer })),
+    );
+
+    it.each(cases)('stores nothing of $what once $why', async ({ forget, answer }) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const p = await setup();
+      const { sessionId } = await p.change();
+      p.say(sessionId, 'Never use moment. Make this a rule.');
+      let finish = () => {};
+      reflect.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => (finish = resolve));
+        return answer();
+      });
+      const sweep = triggers.sweep();
+      await vi.waitFor(() => expect(reflect).toHaveBeenCalledTimes(1));
+      try {
+        await forget({ ...p, sessionId });
+      } finally {
+        finish();
+        await sweep;
+      }
+      sweepChatRules(now);
+
+      expect(copies(p, 'moment')).toEqual([]);
+      const cards = getDb()
+        .prepare(
+          `SELECT c.title FROM kanban_cards c JOIN kanban_boards b ON b.id = c.board_id
+            WHERE b.project_id = ? AND c.labels LIKE '%proposed-check%'`,
+        )
+        .all(p.id);
+      expect(cards).toEqual([]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('moment');
+    });
+
+    it('still counts the model run toward the limit of the day', async () => {
+      const p = await setup();
+      const { sessionId } = await p.change();
+      p.say(sessionId, 'Never use moment. Make this a rule.');
+      reflect.mockImplementationOnce(async () => {
+        getStmts().deleteSession.run(sessionId);
+        return { outcome: 'failed', modelRan: true, detail: LEAK };
+      });
+      await triggers.sweep();
+      expect(attempts(p)).toEqual([
+        { root_cause: '', status: 'discarded', model_ran: 1, detail: null },
+      ]);
+    });
+  });
+
+  it('clears what an attempt kept although its rule words are gone, and leaves a recent one', async () => {
+    const p = await setup();
+    const add = (rootCause: string) =>
+      getDb()
+        .prepare(
+          `INSERT INTO check_proposal_runs
+             (id, project_id, trigger_kind, root_cause, status, model_ran, evidence_at, detail, created_at)
+           VALUES (?, ?, 'chat_correction', ?, 'failed', 1, ?, 'Never use moment', ?)`,
+        )
+        .run(randomUUID(), p.id, rootCause, now, now);
+    add('');
+    add('-moment');
+    const details = () => attempts(p).map((a) => a.detail);
+    sweepChatRules(now);
+    expect(details()).toEqual([null, 'Never use moment']);
+    sweepChatRules(now + LEARNING_WINDOW_MS + 1);
+    expect(details()).toEqual([null, null]);
+  });
+
   it('deletes them with their session, archived or deleted', async () => {
     const p = await setup();
     const [archived, deleted, open] = [await p.change(), await p.change(), await p.change()];
@@ -619,6 +727,25 @@ describe('model runs', () => {
     now += DAY;
     await triggers.sweep();
     expect(await p.proposals()).toHaveLength(1);
+  });
+
+  it('keeps and logs what kind of failure it was, and no text of the model or an exception', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const p = await setup();
+    await askFor(p, ['eat glass', 'juggle knives', 'pet tigers']);
+    const detail = 'Unexpected token in "Never eat glass"';
+    reflect
+      .mockResolvedValueOnce({ outcome: 'malformed', modelRan: true, detail })
+      .mockResolvedValueOnce({ outcome: 'failed', modelRan: false, detail })
+      .mockRejectedValueOnce(new Error(detail));
+    await triggers.sweep();
+    expect(attempts(p).map((a) => [a.status, a.model_ran, a.detail])).toEqual([
+      ['malformed', 1, 'The reply did not have the requested form.'],
+      ['failed', 0, 'The model run could not be started.'],
+      ['failed', 1, 'The model run failed.'],
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('glass');
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 
   it('proposes nothing in a second Hub, with the reflector off, or while the project is paused', async () => {

@@ -68,6 +68,27 @@ describe('preview fixture readiness', () => {
     HealthResponseComponent.parse(after.body);
   });
 
+  it.each([
+    ['ended', () => Promise.resolve(seeded('completed'))],
+    ['failed', () => Promise.reject(new Error('import failed'))],
+  ])('holds the WAL checkpoints until the seed has %s', async (_how, end) => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const start = vi.fn();
+    createPreviewFixtureReadiness(false).afterSeed(start);
+    expect(start).toHaveBeenCalledTimes(1);
+
+    const { readiness } = health(true);
+    readiness.afterSeed(start);
+    let finish = () => {};
+    const tracked = readiness.track(new Promise<void>((resolve) => (finish = resolve)).then(end));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(start).toHaveBeenCalledTimes(1);
+    finish();
+    await tracked;
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it('documents a 503 body that a real response can satisfy', () => {
     const spec = readFileSync(new URL('../../docs/api/openapi.yaml', import.meta.url), 'utf8');
     const { paths, components } = parse(spec) as {

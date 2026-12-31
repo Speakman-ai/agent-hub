@@ -1085,7 +1085,8 @@ runHubJob('wrong-copied-mark-undo', () => {
 // ~8 MB threshold, offloads a TRUNCATE to a worker thread; smaller WALs are
 // skipped. So no checkpoint ever folds hundreds of MB back synchronously on the
 // main thread (the 147 MB WAL incident). See server/db-checkpoint.ts.
-startDbCheckpointScheduler();
+const previewFixtureReadiness = createPreviewFixtureReadiness(previewFixtureEnabled());
+previewFixtureReadiness.afterSeed(() => startDbCheckpointScheduler());
 
 // Legacy NULL-owner sessions are intentionally NOT backfilled to any user:
 // AI auth and session ownership are strictly per-account, with no org-owner
@@ -1601,7 +1602,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   return globalJsonParser(req, res, next);
 });
 
-const previewFixtureReadiness = createPreviewFixtureReadiness(previewFixtureEnabled());
 app.use(
   createHealthRoute({
     allAgents,

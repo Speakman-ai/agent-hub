@@ -6,7 +6,8 @@
  *
  * What people wrote is kept for 30 days, and no longer than the project has the
  * reflector on. `sweepChatRules` sees to that for every project of every
- * organization, whatever their settings, as a Hub job of its own.
+ * organization, whatever their settings, as a Hub job of its own. Text made from it,
+ * such as the answer of a model that ran meanwhile, goes through `storeTextFrom`.
  */
 import { getDb } from './db.js';
 import { buildRedactionConfig, redactText } from './logs/log-redaction.js';
@@ -15,7 +16,10 @@ import { runInOrg } from './org-context.js';
 import { findOrgProject } from './org-work.js';
 import { resolveReflectorSettings } from './reflector.js';
 import type { Project } from './types.js';
-import type { CheckProposalEvidence } from '../shared/utils/checkProposals.js';
+import type {
+  CheckProposalEvidence,
+  CheckProposalTrigger,
+} from '../shared/utils/checkProposals.js';
 
 export const CHAT_RULE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const CHAT_RULE_RETENTION_CRON = '*/20 * * * *';
@@ -146,10 +150,67 @@ export function noteChatRule(
   }
 }
 
+/** What a text was made from: occurrences of one kind in one project. */
+export interface TextSource {
+  projectId: string;
+  trigger: CheckProposalTrigger;
+  evidence: readonly CheckProposalEvidence[];
+}
+
+/** Finds the record an occurrence was read from. Only what people wrote in chat expires. */
+const SOURCE_EXISTS: Record<
+  CheckProposalTrigger,
+  (e: CheckProposalEvidence, projectId: string, now: number) => unknown
+> = {
+  chat_correction: (e, projectId, now) =>
+    getDb()
+      .prepare(
+        `SELECT 1 FROM chat_rules r JOIN sessions s ON s.id = r.session_id
+          WHERE r.message_id = ? AND r.project_id = ? AND r.created_at >= ? AND s.deleted_at IS NULL`,
+      )
+      .get(e.ref.replace('chat:', ''), projectId, now - CHAT_RULE_RETENTION_MS),
+  qa_failure: (e, projectId) =>
+    getDb()
+      .prepare('SELECT 1 FROM finalize_qa_rounds WHERE run_id = ? AND project_id = ?')
+      .get(e.runId, projectId),
+  review_category: (e, projectId) =>
+    getDb()
+      .prepare('SELECT 1 FROM finalize_review_findings WHERE run_id = ? AND project_id = ?')
+      .get(e.runId, projectId),
+  escaped_defect: (e, projectId) =>
+    getDb()
+      .prepare('SELECT 1 FROM escaped_defects WHERE id = ? AND project_id = ?')
+      .get(e.ref.replace('defect:', ''), projectId),
+};
+
+/**
+ * Runs `write` if text made from these sources may be stored now: the project is still
+ * there with the reflector on, and so is every source, inside its retention. Any of that
+ * can change while a model runs, and change back. Checked and written in one transaction,
+ * so that no cleanup comes between. Returns whether it wrote.
+ *
+ * Everything that stores such text goes through here.
+ */
+export function storeTextFrom(
+  { projectId, trigger, evidence }: TextSource,
+  now: number,
+  write: (project: Project) => void,
+): boolean {
+  return getDb()
+    .transaction(() => {
+      const project = findOrgProject(projectId);
+      if (!project || !resolveReflectorSettings(project).enabled) return false;
+      if (!evidence.every((e) => SOURCE_EXISTS[trigger](e, projectId, now))) return false;
+      write(project);
+      return true;
+    })
+    .immediate();
+}
+
 /**
  * Delete the sentences of a project said before `before`, or all of them: the stored
- * ones, the quotes in its proposals, and the rule words on past attempts, whose rows
- * still count toward the day's limit. A proposal keeps what the model wrote and the
+ * ones, the quotes in its proposals, and the rule words and details on past attempts,
+ * whose rows still count toward the day's limit. A proposal keeps what the model wrote and the
  * words that identify its rule, without which a dismissed one would come back.
  */
 export function forgetChatRules(projectId: string, before = Number.MAX_SAFE_INTEGER): void {
@@ -161,8 +222,10 @@ export function forgetChatRules(projectId: string, before = Number.MAX_SAFE_INTE
     );
     db.prepare(
       `UPDATE check_proposal_runs SET root_cause = '', detail = NULL
-        WHERE project_id = ? AND trigger_kind = 'chat_correction' AND created_at < ?
-          AND root_cause != ''`,
+        WHERE project_id = ? AND trigger_kind = 'chat_correction'
+          AND (root_cause != '' OR detail IS NOT NULL)
+          -- Without its rule words it was cleared before, so nothing else may be left.
+          AND (evidence_at < ? OR root_cause = '')`,
     ).run(projectId, before);
     const proposals = db
       .prepare(
