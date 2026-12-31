@@ -76,6 +76,7 @@ import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { seedProductionEmail } from './production-email.js';
 import { seedProductionDeploys } from './production-deploys.js';
+import { seedProductionObservations } from './production-observations.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import { seedTicketReleases } from './ticket-releases.js';
@@ -853,6 +854,7 @@ export async function seedSelfRunningProjects(opts: {
     }
     if (seed.deployHealth) await seedDeployHealth(id, broadcast);
     seedProductionEnvironment(id);
+    seedProductionObservations(findProject(id)!);
     seedProductionDeploys(id, PRODUCTION_COMMIT);
     seedProductionDatabase(id);
     seedProductionDomain(id);

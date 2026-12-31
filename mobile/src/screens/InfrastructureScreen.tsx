@@ -41,6 +41,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import InfraRuleCards from '../components/InfraRuleCards';
+import ProductionHealthPanel from '../components/ProductionHealthPanel';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import { useApp } from '../context/AppContext';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
@@ -2413,7 +2414,27 @@ function AlertsTab({ projectId, focusAlertId, pack }: any) {
 
 // Screen
 
-export default function InfrastructureScreen({ route, navigation }: any) {
+/** The app of a self-running project runs on Agent Hub's hosts, so no AWS account is asked. */
+export default function InfrastructureScreen(props: any) {
+  const { projects } = useApp();
+  const { route, navigation } = props;
+  const projectId = route?.params?.projectId || projects?.[0]?.id;
+  const project = projects?.find((p: any) => p.id === projectId) || route?.params?.project || null;
+  if (!project?.autonomy) return <AwsInfrastructureScreen {...props} />;
+  return (
+    <SafeAreaView style={styles.screen} edges={['top']}>
+      <ProjectScreenHeader
+        title="Infrastructure"
+        project={project}
+        onBack={() => navigation.goBack()}
+        testID="infrastructure-screen"
+      />
+      <ProductionHealthPanel projectId={projectId} />
+    </SafeAreaView>
+  );
+}
+
+function AwsInfrastructureScreen({ route, navigation }: any) {
   const { projects, lastInfraAlertEvent, setActiveAgentId, setActiveSessionId } = useApp();
   const projectId = route?.params?.projectId || projects?.[0]?.id;
   const project = route?.params?.project || projects?.find((p: any) => p.id === projectId) || null;

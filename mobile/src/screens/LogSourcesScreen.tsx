@@ -386,36 +386,42 @@ export function LogSourcesPanel({
               </Text>
             </View>
             <Text style={styles.sourceMeta}>
-              {s.tokenPrefix ? `${s.tokenPrefix}…` : 'no token'}
+              {s.builtIn
+                ? 'Built in, from the production hosts'
+                : s.tokenPrefix
+                  ? `${s.tokenPrefix}…`
+                  : 'no token'}
               {s.serviceName ? ` · ${s.serviceName}` : ''}
               {s.environment ? ` · ${s.environment}` : ''}
             </Text>
             <Text style={styles.sourceMeta}>{formatLastIngest(s.lastIngestAt)}</Text>
-            <View style={styles.sourceActions}>
-              <TouchableOpacity
-                disabled={busy}
-                onPress={() => handleRotate(s)}
-                testID="logs-rotate"
-              >
-                <Text style={[styles.actionRotate, busy && styles.btnDisabled]}>Rotate</Text>
-              </TouchableOpacity>
-              {!revoked && (
+            {!s.builtIn && (
+              <View style={styles.sourceActions}>
                 <TouchableOpacity
                   disabled={busy}
-                  onPress={() => handleRevoke(s)}
-                  testID="logs-revoke"
+                  onPress={() => handleRotate(s)}
+                  testID="logs-rotate"
                 >
-                  <Text style={[styles.actionRevoke, busy && styles.btnDisabled]}>Revoke</Text>
+                  <Text style={[styles.actionRotate, busy && styles.btnDisabled]}>Rotate</Text>
                 </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                disabled={busy}
-                onPress={() => handleDelete(s)}
-                testID="logs-delete"
-              >
-                <Text style={[styles.actionDelete, busy && styles.btnDisabled]}>Delete</Text>
-              </TouchableOpacity>
-            </View>
+                {!revoked && (
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={() => handleRevoke(s)}
+                    testID="logs-revoke"
+                  >
+                    <Text style={[styles.actionRevoke, busy && styles.btnDisabled]}>Revoke</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  disabled={busy}
+                  onPress={() => handleDelete(s)}
+                  testID="logs-delete"
+                >
+                  <Text style={[styles.actionDelete, busy && styles.btnDisabled]}>Delete</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         );
       })}

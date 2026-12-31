@@ -240,6 +240,22 @@ describe('starting an app', () => {
   });
 });
 
+it('keeps no piece of a very long line in the logs of an app that failed', async () => {
+  const at = (n: number) => `2026-12-30T00:00:00.${String(n).padStart(9, '0')}Z`;
+  const piece = 'x'.repeat(16 * 1024 - 4);
+  docker.logOutput = () => `${at(1)} ${piece}hunt${at(2)} er2hunter2\n${at(3)} the reason`;
+  docker.crashing.add('web');
+  await start();
+  let logs: string | undefined;
+  for (let i = 0; i <= RESTART_DELAYS_MS.length && !logs; i++) {
+    logs = (await app()).logs;
+    clock += 120_000;
+  }
+  expect(logs).toContain('the reason');
+  expect(logs).toContain('(A line longer than 16 KB was left out.)');
+  expect(logs).not.toMatch(/hunt|er2/);
+});
+
 describe('keeping an app running', () => {
   it('reports it running once its health path answers, with its address', async () => {
     answers = false;
@@ -253,6 +269,7 @@ describe('keeping an app running', () => {
       address: { host: docker.service('web').ip, port: 3000 },
       edge: null,
       restarts: 0,
+      restarted: { since: expect.any(Number), total: 0 },
     });
     expect(probed.at(-1)).toBe(`http://${docker.service('web').ip}:3000/healthz`);
   });

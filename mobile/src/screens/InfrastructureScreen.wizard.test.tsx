@@ -304,3 +304,28 @@ describe('InfraSetupWizardButton', () => {
     expect(queryByTestID(renderer, 'infra-setup-wizard-error')).toBeNull();
   });
 });
+
+describe('a self-running project', () => {
+  it('shows the figures of its production app, and asks nothing about AWS', async () => {
+    resetApi({
+      getProductionHealth: vi.fn(async () => ({
+        ...{ state: 'live', stopping: false, detail: null, commit: 'a', liveSince: Date.now() },
+        size: { name: 'small', cpus: 0.5, memoryMib: 1024, diskGib: 10 },
+        now: { at: 1, cpus: 0.1, memoryMib: 256, diskMib: 512 },
+        day: { uptime: 0.995, restarts: 2 },
+        week: { uptime: 1, restarts: 3 },
+        history: [{ at: 0, up: true, cpus: 0.1, memoryMib: 200, diskMib: null }],
+      })),
+    });
+    const project = { id: 'demo', autonomy: { enabled: true } };
+    const screen = await renderScreen({ goBack: vi.fn(), navigate: vi.fn() }, { project });
+    const text = JSON.stringify(screen.toJSON());
+    for (const shown of ['99.5%', '3 in 7 days', '0.1 of 0.5 cores', '256 MiB of 1.0 GiB']) {
+      expect(text).toContain(shown);
+    }
+    expect(text).not.toMatch(/AWS|profile|[\u2013\u2014]/);
+    expect(queryByTestID(screen, 'infra-tab-bar')).toBeNull();
+    expect(testState.api.getInfraScopes).not.toHaveBeenCalled();
+    expect(testState.api.getInfraMonitoringStatus).not.toHaveBeenCalled();
+  });
+});

@@ -60,6 +60,8 @@ export const PRODUCTION_ENVIRONMENT_SCHEMA = `
     reported_detail   TEXT,
     reported_at       INTEGER,
     restarts          INTEGER NOT NULL DEFAULT 0,
+    restarted_since   INTEGER,
+    restarted_total   INTEGER NOT NULL DEFAULT 0,
     logs              TEXT,
     notice_key        TEXT,
     notice_sent_at    INTEGER,

@@ -10,6 +10,8 @@
  *   POST /api/runners/environments/cleaned      leftovers of dead agents were removed
  *   POST /api/runners/jobs/:jobId/production-result  a production app was built or started, or not
  *   POST /api/runners/production/report         what runs on a production host -> what should not
+ *   POST /api/runners/production/output         what an app printed -> the last line the Hub has
+ *   POST /api/runners/production/usage          what the apps use of their size
  *   POST /api/runners/jobs/:jobId/environment   PR environment ready (host:port), failed, or lost,
  *                                               with its boot timings; a ready one may get an upload
  *                                               URL for its image layers back
@@ -71,7 +73,14 @@ import {
 import { spotReclaimDetail, spotRequeueOnNoticeEnabled } from './spot-interruption.js';
 import { parseAgentBringupTimings } from './job-startup.js';
 import { newEnvironmentBoot, parseEnvironmentBoot } from './environment-boot.js';
-import type { ProductionJobResult, ProductionAppReport } from './production-job-wire.js';
+import type {
+  ProductionAppReport,
+  ProductionAppUsage,
+  ProductionJobResult,
+  ProductionOutputBatch,
+} from './production-job-wire.js';
+import { parseUsage } from '../preview/production-health-history.js';
+import { parseOutputBatch } from '../preview/production-output.js';
 import type { OutputFrame } from '../preview/production-job-output.js';
 import type { RunnerJobWireSpec } from './runner-backend-remote.js';
 import type { ClaimedRunnerJob } from './runner-queue.js';
@@ -103,6 +112,9 @@ export interface ProductionRunnerHooks {
     hostInstanceId: string,
     report: { apps: ProductionAppReport[]; partial: string[] },
   ): string[];
+  /** The time of the last line the Hub has now. */
+  recordAppOutput(hostInstanceId: string, batch: ProductionOutputBatch): string | null;
+  recordUsage(hostInstanceId: string, apps: readonly ProductionAppUsage[]): void;
 }
 
 export interface RunnerRoutesOptions {
@@ -177,6 +189,7 @@ function parseProductionReport(
       if (!isText(a?.instanceId) || !isText(a.status)) return [];
       const edge = a.edge as { host?: unknown; port?: unknown } | null | undefined;
       const to = a.address as { host?: unknown; port?: unknown } | null | undefined;
+      const restarted = a.restarted as { since?: unknown; total?: unknown } | undefined;
       const check = a.check as { status?: unknown; error?: unknown } | null | undefined;
       const address =
         to && isText(to.host) && /^[0-9.]{7,15}$/.test(to.host) && Number.isInteger(to.port)
@@ -193,6 +206,14 @@ function parseProductionReport(
               ? { host: edge!.host as string, port: edge!.port as number }
               : null,
           restarts: Number.isInteger(a.restarts) ? (a.restarts as number) : 0,
+          ...(Number.isInteger(restarted?.since) && Number.isInteger(restarted?.total)
+            ? {
+                restarted: {
+                  since: restarted!.since as number,
+                  total: Math.max(0, restarted!.total as number),
+                },
+              }
+            : {}),
           ...(a.silent === true ? { silent: true as const } : {}),
           ...(check
             ? {
@@ -906,6 +927,44 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     touchAgent(req.agent!.agentId);
     const host = runnerClass.slice('production-'.length);
     res.json({ remove: opts.production.recordReport(host, report) });
+  });
+
+  /** What a production host read of its apps. It names no host: its token does. */
+  const observed = <T>(
+    what: 'output' | 'usage',
+    parse: (body: unknown) => T | null,
+    record: (production: ProductionRunnerHooks, host: string, value: T) => object,
+  ): void => {
+    router.post(
+      `/api/runners/production/${what}`,
+      requireAgent,
+      (req: RunnerReq, res: Response) => {
+        const runnerClass = req.agent!.runnerClass ?? '';
+        if (!isValidProductionHostClass(runnerClass) || !opts.production) {
+          res.status(403).json({ error: 'only production hosts report apps' });
+          return;
+        }
+        const value = parse(req.body);
+        if (value === null) {
+          res.status(400).json({ error: `not the ${what} of an app` });
+          return;
+        }
+        try {
+          res.json(record(opts.production, runnerClass.slice('production-'.length), value));
+        } catch (err) {
+          // The host keeps what it has and sends it again.
+          console.error(`[runner-routes] ${what} of a production app not stored:`, err);
+          res.status(503).json({ error: 'not stored, retry' });
+        }
+      },
+    );
+  };
+  observed('output', parseOutputBatch, (production, host, batch) => ({
+    after: production.recordAppOutput(host, batch),
+  }));
+  observed('usage', parseUsage, (production, host, apps) => {
+    production.recordUsage(host, apps);
+    return {};
   });
 
   // An agent that is killed cannot confirm its teardown. The next agent on the

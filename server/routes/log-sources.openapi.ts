@@ -45,6 +45,10 @@ const LogSourceComponent = registerComponent(
       createdAt: z.number().int(),
       rotatedAt: z.number().int().nullable(),
       revokedAt: z.number().int().nullable(),
+      builtIn: z.boolean().openapi({
+        description:
+          "Agent Hub writes to it itself, such as the output of a self-running project's production app. It has no token, and rotate, revoke and delete answer 409.",
+      }),
       lastIngestAt: z.number().int().nullable().openapi({
         description:
           'Wall-clock ms of the most recent record ingested under this source, or null if it has never ingested.',
@@ -67,6 +71,7 @@ const LogSourceWithTokenComponent = registerComponent(
       createdAt: z.number().int(),
       rotatedAt: z.number().int().nullable(),
       revokedAt: z.number().int().nullable(),
+      builtIn: z.boolean(),
       lastIngestAt: z.number().int().nullable().openapi({
         description:
           'Wall-clock ms of the most recent record ingested under this source, or null if it has never ingested.',
@@ -210,6 +215,7 @@ registerPath({
     204: { description: 'Deleted.' },
     403: errorResponse('Insufficient role.'),
     404: errorResponse('Project or source not found.'),
+    409: errorResponse('A built-in source, which goes away with the project.'),
   },
 });
 
@@ -228,6 +234,7 @@ registerPath({
     },
     403: errorResponse('Insufficient role.'),
     404: errorResponse('Project or source not found.'),
+    409: errorResponse('A built-in source, which has no token.'),
   },
 });
 
@@ -243,6 +250,7 @@ registerPath({
     200: { description: 'Revoked source.', content: jsonContent(LogSourceComponent) },
     403: errorResponse('Insufficient role.'),
     404: errorResponse('Project or source not found.'),
+    409: errorResponse('A built-in source, which has no token.'),
   },
 });
 

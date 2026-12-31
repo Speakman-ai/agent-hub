@@ -574,7 +574,11 @@ export default function LogSourcesSettingsSection({
                       </span>
                     </p>
                     <p className="text-[11px] text-gray-500 font-mono truncate">
-                      {s.tokenPrefix ? `${s.tokenPrefix}…` : 'no token'}
+                      {s.builtIn
+                        ? 'Built in, from the production hosts'
+                        : s.tokenPrefix
+                          ? `${s.tokenPrefix}…`
+                          : 'no token'}
                       {s.serviceName ? ` · ${s.serviceName}` : ''}
                       {s.environment ? ` · ${s.environment}` : ''}
                     </p>
@@ -582,55 +586,57 @@ export default function LogSourcesSettingsSection({
                       {formatLastIngest(s.lastIngestAt)}
                     </p>
                   </div>
-                  <div className="flex items-center gap-3 flex-shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleRotate(s)}
-                      disabled={busy}
-                      data-testid="logs-rotate"
-                      title="Rotate token"
-                      className="flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300 disabled:text-gray-600"
-                    >
-                      {rotatingId === s.id ? (
-                        <Loader2 size={12} className="animate-spin" />
-                      ) : (
-                        <RefreshCw size={12} />
-                      )}
-                      Rotate
-                    </button>
-                    {!revoked && (
+                  {!s.builtIn && (
+                    <div className="flex items-center gap-3 flex-shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleRevoke(s)}
+                        onClick={() => handleRotate(s)}
                         disabled={busy}
-                        data-testid="logs-revoke"
-                        title="Revoke token"
-                        className="flex items-center gap-1 text-xs text-amber-400 hover:text-amber-300 disabled:text-gray-600"
+                        data-testid="logs-rotate"
+                        title="Rotate token"
+                        className="flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300 disabled:text-gray-600"
                       >
-                        {revokingId === s.id ? (
+                        {rotatingId === s.id ? (
                           <Loader2 size={12} className="animate-spin" />
                         ) : (
-                          <Ban size={12} />
+                          <RefreshCw size={12} />
                         )}
-                        Revoke
+                        Rotate
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(s)}
-                      disabled={busy}
-                      data-testid="logs-delete"
-                      title="Delete source"
-                      className="flex items-center gap-1 text-xs text-red-400 hover:text-red-300 disabled:text-gray-600"
-                    >
-                      {deletingId === s.id ? (
-                        <Loader2 size={12} className="animate-spin" />
-                      ) : (
-                        <Trash2 size={12} />
+                      {!revoked && (
+                        <button
+                          type="button"
+                          onClick={() => handleRevoke(s)}
+                          disabled={busy}
+                          data-testid="logs-revoke"
+                          title="Revoke token"
+                          className="flex items-center gap-1 text-xs text-amber-400 hover:text-amber-300 disabled:text-gray-600"
+                        >
+                          {revokingId === s.id ? (
+                            <Loader2 size={12} className="animate-spin" />
+                          ) : (
+                            <Ban size={12} />
+                          )}
+                          Revoke
+                        </button>
                       )}
-                      Delete
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(s)}
+                        disabled={busy}
+                        data-testid="logs-delete"
+                        title="Delete source"
+                        className="flex items-center gap-1 text-xs text-red-400 hover:text-red-300 disabled:text-gray-600"
+                      >
+                        {deletingId === s.id ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={12} />
+                        )}
+                        Delete
+                      </button>
+                    </div>
+                  )}
                 </li>
               );
             })}

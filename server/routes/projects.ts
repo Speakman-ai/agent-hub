@@ -133,6 +133,7 @@ import {
   patchedAutonomy,
 } from '../project-autonomy.js';
 import { reserveAddress } from '../preview/production-domains.js';
+import { wireProduction } from '../preview/production-wiring.js';
 import { autonomyUpdatedEvent } from '../project-autonomy-pause.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import {
@@ -2085,6 +2086,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
       return res.status(500).json({ error: 'project_create_failed' });
     }
     reserveAddress(project);
+    void wireProduction(project);
 
     // Auto-assign the creator to the visibility ACL. This makes a new
     // project "restricted" (≥1 member) before it is ever published as shared,

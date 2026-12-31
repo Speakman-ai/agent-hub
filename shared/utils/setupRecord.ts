@@ -5,7 +5,7 @@
  * Callers branch on `status` and `reason`. Every other text is for people.
  */
 
-export const SETUP_KINDS = ['finalize', 'dev_server', 'qa'] as const;
+export const SETUP_KINDS = ['finalize', 'dev_server', 'qa', 'replay'] as const;
 export type SetupKind = (typeof SETUP_KINDS)[number];
 
 /**
@@ -68,6 +68,8 @@ export const SETUP_START_REFUSALS = {
   dev_server_not_set_up: 'The project has no dev server or preview stack for QA to test.',
   browser_tools_off: 'Browser tools are turned off for the QA agent.',
   qa_not_applicable: 'QA is recorded as not applying to this project.',
+  replay_address_not_public:
+    'Agent Hub has no public HTTPS address that the browsers of visitors could send recordings to.',
 } as const;
 export type SetupStartRefusal = keyof typeof SETUP_START_REFUSALS;
 

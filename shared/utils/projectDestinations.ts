@@ -193,7 +193,8 @@ export function projectDestinationGroups(
             screen: 'AwsProfiles',
             web: prefixed('aws'),
           },
-          !!project?.infraEnabled && {
+          // The app of a self-running project is measured by Agent Hub itself.
+          (!!project?.infraEnabled || !!project?.autonomy) && {
             key: 'infra',
             label: 'Infrastructure',
             icon: 'Server',

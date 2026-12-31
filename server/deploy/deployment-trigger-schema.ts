@@ -62,4 +62,13 @@ export const DEPLOYMENT_ENV_TRIGGER_SCHEMA = `
   -- The hook evaluation path queries enabled triggers for a project + event.
   CREATE INDEX IF NOT EXISTS idx_deployment_env_trigger_event
     ON deployment_env_trigger(project_id, event, enabled);
+  -- The merge trigger Agent Hub made for a self-running project
+  -- (production-merge-trigger.ts). The row stays when a person deletes the trigger, so
+  -- that it is not made again.
+  CREATE TABLE IF NOT EXISTS production_merge_triggers (
+    project_id TEXT PRIMARY KEY,
+    trigger_id TEXT NOT NULL,
+    branch     TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
 `;

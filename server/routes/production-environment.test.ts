@@ -98,10 +98,23 @@ describe('the production app routes', () => {
       const base = `/api/projects/${id}/production`;
       await request(app()).get(base).expect(404);
       await request(app()).get(`${base}/logs`).expect(404);
+      await request(app()).get(`${base}/health`).expect(404);
       await request(app()).post(`${base}/start`).send({}).expect(404);
       await request(app()).post(`${base}/stop`).expect(404);
     }
     expect(getOrgsDb().prepare('SELECT * FROM production_pool_reservations').all()).toEqual([]);
+  });
+
+  it('show how the app has been to anybody on the project, also before it was started', async () => {
+    const { body } = await request(app({ role: 'User' }))
+      .get(`${URL}/health`)
+      .expect(200);
+    expect(body).toEqual({
+      ...{ state: null, stopping: false, detail: null, commit: null, liveSince: null },
+      ...{ size: null, now: null, history: [] },
+      day: { uptime: null, restarts: 0 },
+      week: { uptime: null, restarts: 0 },
+    });
   });
 
   it('start and stop the app for an Admin', async () => {

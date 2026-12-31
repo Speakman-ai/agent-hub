@@ -135,6 +135,43 @@ found and the recorder's POST will not be blocked.
 </agenthub:close-card>
 ```
 
+## When unattended
+
+Applies only when the first message of the session says **Unattended run**. In
+every other session ignore this section and ask as described above.
+
+Nobody answers. Emit no `agenthub:ask` and no other card. The first message has
+a `recording` object with the address, the key and the test hosts. Each point
+where the steps above ask, wait or hand back has this default instead. Record
+each one with its evidence.
+
+| Point                                                      | Decide like this                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Step 1, target file                                        | `plan.targetFile`. When it is null, the first entry of `entryCandidates` that the app's own start or build loads in the browser. None: stop with `not_applicable`.                                                                                                                                                                         |
+| Step 1, already instrumented                               | A recorder that sends to `recording.endpoint`: put the new key in it and keep the rest when it masks all text and inputs. A recorder of another service: leave it alone and add this one beside it.                                                                                                                                        |
+| Step 1, the draft names a file your worktree does not have | Look for the entry of the framework in the worktree. The scan can be older.                                                                                                                                                                                                                                                                |
+| Step 2, which recorder                                     | `references/replay-recorder.ts` of this skill, copied into the app's source as it is. There is no `@agent-hub/rum` package to install. In a JavaScript project remove the types and change nothing else. Add `rrweb` (`^2.0.1`) with the project's package manager, and commit the lockfile.                                               |
+| Step 2, a page without a bundler                           | Put the recorder and `node_modules/rrweb/dist/rrweb.min.js` among the app's own static files. Load nothing from another site.                                                                                                                                                                                                              |
+| Step 2, start it                                           | Once per page load, in the browser only, by the recipe of `injectionStyle`. Import `record` from `rrweb` on demand, so that it does not hold up the page. Call `startReplayRecorder({ record, endpoint, key, testHosts })` with the values of `recording`, written into the code. The key is public by design and is no secret to ask for. |
+| Step 2, masking                                            | `maskAllInputs: true` and `maskTextSelector: '*'`, as the file has them. Visitors were not asked, so record no text. Name reading page text as the alternative.                                                                                                                                                                            |
+| Step 3, CSP                                                | Add the origin of `recording.endpoint` to `connect-src` wherever the app sets a policy, for production too. No policy: add none.                                                                                                                                                                                                           |
+| Step 4, verify                                             | Install from the lockfile, then run the type check, the build and the tests the repository has. Show that the built app contains the key. If the project has a dev server, start the preview and look at a page: it must render as before, with no new error in the console. It records nothing there, since the preview is a test host.   |
+| Step 4, commit                                             | `rum/setup-apply` with your own session id and every file you changed, the lockfile among them.                                                                                                                                                                                                                                            |
+| Finalize, close-card                                       | Skip them. End with the setup record.                                                                                                                                                                                                                                                                                                      |
+
+Never send cookies with a recording (`credentials` stays `omit`), never add
+another address than `recording.endpoint`, and never put a key of the Hub other
+than `recording.key` into the app.
+
+Stop with a reason, and commit nothing, when:
+
+- the repository has no app yet: `no_code`
+- it serves no page to a browser: `not_applicable`
+- installing or building fails: `build_failed`
+- a test that passed before fails with the recorder: `checks_failed`
+- the app does not render with it: `app_does_not_boot`
+- a setup call answers 401 or 403: `missing_input`, with the status
+
 ## Rules
 
 - Stay on the session branch — never `git checkout -b`.

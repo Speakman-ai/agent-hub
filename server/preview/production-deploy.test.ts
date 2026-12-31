@@ -20,6 +20,7 @@ import {
 } from '../deploy/deploy-orchestrator.js';
 import { maybeRunDeployTriggers } from '../deploy/deploy-trigger-hook.js';
 import { getDeployment, getDeploymentEnvironment } from '../deploy/deployment-store.js';
+import { ensureMergeTriggerFor } from '../deploy/production-merge-trigger.js';
 import { mapBroadcastToNotification } from '../notification-fanout.js';
 import { getOrgsDb } from '../orgs.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
@@ -1287,4 +1288,46 @@ it('a merge that a deploy trigger maps to it is queued instead of skipped', asyn
   await merged(D);
   await hub.run(400);
   expect(hub.deployments().map((d) => d.ref)).toEqual([A, B, D]);
+});
+
+describe('a merge to the default branch, with nothing configured', () => {
+  const merged = (sha: string, branch = 'main') =>
+    maybeRunDeployTriggers(hub.project, 'merge', [`refs/heads/${branch}`], {
+      ...{ broadcast: () => {}, config: {} as never, findProject: () => hub.project },
+      // Its repository is not a real one here; `production-merge-trigger.test.ts` has that.
+      ensureMergeTrigger: async (project) => ensureMergeTriggerFor(project, 'main'),
+      prepareCheckout: async () => ({ worktreePath: '/nonexistent/checkout', resolvedRef: sha }),
+      loadConfig: async () => hub.config,
+      log: () => {},
+    });
+
+  it.each([
+    ['declares the environment', hostedConfig()],
+    [
+      'names no environment at all',
+      parseDeployConfig(
+        'version: 1\npreview: { compose: compose.yml, service: web, port: 80, health: /up }\n',
+      ),
+    ],
+  ])('deploys and goes live when deploy.yaml %s', async (_name, config) => {
+    hub.config = config;
+    await merged(A);
+    await hub.run(10);
+    expect(hub.last()).toMatchObject({ ref: A, trigger: 'push', triggered_by: hub.owner });
+    expect(hub.live()).toBe(A);
+    await merged(B, 'feature');
+    await hub.run(10);
+    expect(hub.deployments()).toHaveLength(1);
+  });
+
+  it('starts a deploy that waits for a person while the project asks for production deploys', async () => {
+    hub.project.autonomy = hub.option({ alwaysAskRemoved: [] });
+    await merged(A);
+    await hub.run(60);
+    expect(hub.last()).toMatchObject({ ref: A, status: 'awaiting_approval' });
+    expect(hub.running()).toEqual([]);
+    expect(
+      findPendingWaiting({ waiting: { type: DEPLOYMENT_WAITING_TYPE, ref: hub.last().id } }),
+    ).toBeTruthy();
+  });
 });

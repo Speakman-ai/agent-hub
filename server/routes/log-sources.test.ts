@@ -11,6 +11,7 @@ import express from 'express';
 import stSupertest from 'supertest';
 import { beforeAll, describe, it, expect } from 'vitest';
 import { getRequest, createProject } from '../test/helpers.js';
+import { BUILT_IN_SOURCE_PREFIX, ensureBuiltInLogSource } from '../logs/log-sources-store.js';
 import createLogSourceRoutes from './log-sources.js';
 import type { Project, RouteDeps } from '../types.js';
 
@@ -66,6 +67,26 @@ describe('log-source CRUD + token lifecycle (integration)', () => {
     const revoked = await request.post(`${base()}/${created.body.id}/revoke`).expect(200);
     expect(revoked.body.status).toBe('revoked');
     expect(revoked.body.revokedAt).toBeTypeOf('number');
+  });
+
+  it('keeps a built-in source from being rotated, revoked or deleted, and lets it be renamed', async () => {
+    const id = `${BUILT_IN_SOURCE_PREFIX}test:${projectId}`;
+    const source = { id, projectId, name: 'lister-src', environment: 'production' };
+    ensureBuiltInLogSource(source, 1);
+    ensureBuiltInLogSource(source, 2);
+    const url = `${base()}/${id}`;
+    // Its name was taken by the source of the test above.
+    expect((await request.get(url).expect(200)).body).toMatchObject({
+      ...{ name: 'lister-src (2)', builtIn: true, tokenPrefix: null, status: 'active' },
+    });
+    await request.post(`${url}/rotate`).expect(409);
+    await request.post(`${url}/revoke`).expect(409);
+    await request.delete(url).expect(409);
+    await request.patch(url).send({ name: 'The app' }).expect(200);
+    ensureBuiltInLogSource(source, 3);
+    expect((await request.get(url).expect(200)).body).toMatchObject({
+      ...{ name: 'The app', status: 'active' },
+    });
   });
 
   it('updates metadata via PATCH without a token change', async () => {

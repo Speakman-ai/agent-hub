@@ -1,5 +1,5 @@
 /**
- * Setup of CI, the dev server and QA by an agent nobody answers, on projects
+ * Setup of CI, the dev server, QA and session replay by an agent nobody answers, on projects
  * created with the self-running option.
  *
  * `startUnattendedSetup` is what the wizard routes and the Hub's own callers use.
@@ -60,7 +60,15 @@ import {
   settleQaTurnOn,
   type QaTurnOnDeps,
 } from './qa-setup-turn-on.js';
+import {
+  collectReplaySetupDraft,
+  recordingEndpoint,
+  recordingValues,
+  replaySetupProblem,
+  revokeKeyOfRun,
+} from './replay-setup.js';
 import { hasAtLeastRole } from './roles.js';
+import { findRumClientProject } from './rum-clients-store.js';
 import { pickMainDevAgent } from './routing.js';
 import { sessionMergedAt } from './session-merge.js';
 import { computeSessionNeedsInput } from './session-needs-input.js';
@@ -127,6 +135,7 @@ const PREFIXES = {
   finalize: '[Finalize Setup]',
   dev_server: '[Dev Server Setup]',
   qa: '[QA Setup]',
+  replay: '[RUM Setup]',
 } as const;
 
 // --- Rows -------------------------------------------------------------------
@@ -364,7 +373,11 @@ export async function startUnattendedSetup(
   }
 
   let draft: unknown;
-  if (kind === 'finalize') draft = collectFinalizeSetupDraft(project.cwd);
+  const recordings = kind === 'replay' ? recordingEndpoint() : null;
+  if (kind === 'replay') {
+    if (!recordings) return cannotStart('replay_address_not_public');
+    draft = collectReplaySetupDraft(project.cwd, recordings);
+  } else if (kind === 'finalize') draft = collectFinalizeSetupDraft(project.cwd);
   else if (kind === 'dev_server') {
     draft = collectDevServerSetupDraft(project.cwd, {
       existing: project.prEnv?.devServer ?? null,
@@ -379,13 +392,22 @@ export async function startUnattendedSetup(
   // Nothing waits from here on. Everything above may have changed meanwhile.
   const heldNow = heldReason(org, project, kind);
   if (heldNow) return heldNow;
+  const before = readRow(org, project.id, kind);
+  // The key is made here, so that a start that was refused leaves none behind.
+  const found = (id: string): unknown => {
+    if (!recordings) return draft;
+    return withDbHandle(org, () => {
+      if (before?.status === 'stopped') revokeKeyOfRun(project.id, before.session_id);
+      return { recording: recordingValues(project, id, recordings), scan: draft };
+    });
+  };
   const { sessionId, session } = startSetupSession(deps, {
     project,
     agent,
     prefix: PREFIXES[kind],
     ownerUserId,
-    maySetDevServer: kind !== 'finalize',
-    prompt: (id) => buildUnattendedSetupPrompt({ kind, project, sessionId: id, draft }),
+    maySetDevServer: kind === 'dev_server' || kind === 'qa',
+    prompt: (id) => buildUnattendedSetupPrompt({ kind, project, sessionId: id, draft: found(id) }),
     unattended: {
       created: (id) => {
         org.db
@@ -640,6 +662,14 @@ async function verify(
     return status === 'ready'
       ? { commit, provenAt: null }
       : `The preview of this session is ${status}, not ready.`;
+  }
+  if (kind === 'replay') {
+    const problem = await replaySetupProblem(
+      commit,
+      recordingEndpoint(),
+      (key) => withDbHandle(org, () => findRumClientProject(key)) === project.id,
+    );
+    return problem ?? { commit, provenAt: null };
   }
   const proof = await qaSetupProof(org, project, session.id, commit);
   return proof.ok ? { commit, provenAt: proof.at } : proof.message;

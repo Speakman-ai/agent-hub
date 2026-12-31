@@ -327,6 +327,16 @@ export const LOGS_SCHEMA = `
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_log_issue_rates_minute ON log_issue_rates(minute);
 
+  -- The time of the last line of a production app's service that is stored in
+  -- log_records (preview/production-output.ts), changed in the same transaction as the
+  -- records. NULL once a host has asked and nothing came yet.
+  CREATE TABLE IF NOT EXISTS production_log_cursors (
+    instance_id TEXT NOT NULL,
+    service     TEXT NOT NULL,
+    at          TEXT,
+    PRIMARY KEY (instance_id, service)
+  ) WITHOUT ROWID;
+
   -- Per-project log settings. Absent row: the defaults in log-settings-store.ts.
   CREATE TABLE IF NOT EXISTS log_project_settings (
     project_id       TEXT PRIMARY KEY,

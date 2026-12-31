@@ -1,7 +1,7 @@
 /** Rows of the live apps (`production-environment-schema.ts`). No decisions here. */
 import { getOrgsDb } from '../orgs.js';
 import { decryptSecret, encryptSecret } from '../secret-crypto.js';
-import { MAX_APP_LOG_CHARS } from '../finalize/production-job-wire.js';
+import { lastWholeLines } from '../finalize/production-job-wire.js';
 import { assertProductionPlan, type ProductionAppPlan } from './production-app-plan.js';
 import type { ProductionAppSize } from './production-app-size.js';
 import type { ProductionState } from '../../shared/utils/productionEnvironment.js';
@@ -48,6 +48,9 @@ export interface ProductionInstance {
   reportedDetail: string | null;
   reportedAt: number | null;
   restarts: number;
+  /** The last total of its host, and since when that one counts. */
+  restartedSince: number | null;
+  restartedTotal: number;
   logs: string | null;
   noticeKey: string | null;
   noticeSentAt: number | null;
@@ -85,6 +88,8 @@ const COLUMNS = {
   reportedDetail: 'reported_detail',
   reportedAt: 'reported_at',
   restarts: 'restarts',
+  restartedSince: 'restarted_since',
+  restartedTotal: 'restarted_total',
   logs: 'logs',
   noticeKey: 'notice_key',
   noticeSentAt: 'notice_sent_at',
@@ -135,6 +140,12 @@ export const getInstanceByJob = (jobId: string): ProductionInstance | null =>
 /** Every app that is, or may still be, on a host. All organizations. */
 export const listOpenInstances = (): ProductionInstance[] =>
   select('WHERE ended_at IS NULL ORDER BY created_at, rowid');
+
+/** Of those, the ones visitors are meant to get. */
+export const listCurrentInstances = (): ProductionInstance[] =>
+  select(
+    'WHERE ended_at IS NULL AND id IN (SELECT current_instance_id FROM production_environments)',
+  );
 
 export const listOpenInstancesOn = (hostInstanceId: string): ProductionInstance[] =>
   select('WHERE ended_at IS NULL AND host_instance_id = ?', hostInstanceId);
@@ -252,7 +263,7 @@ export function saveRedactionValues(id: string, values: readonly string[]): void
 export const listInstancesWithoutRedaction = (): ProductionInstance[] =>
   select('WHERE redaction_ciphertext IS NULL AND purge = 0');
 
-export const keptLogs = (text: string): string => text.slice(-MAX_APP_LOG_CHARS);
+export const keptLogs = (text: string): string => lastWholeLines(text);
 
 export function getCurrentInstanceId(orgId: string, projectId: string): string | null {
   return (getOrgsDb()
@@ -289,10 +300,9 @@ export const listEnvironmentProjects = (orgId: string): string[] =>
 export function purgeEnvironment(orgId: string, projectId: string): void {
   const db = getOrgsDb();
   db.transaction(() => {
-    db.prepare('DELETE FROM production_environments WHERE org_id = ? AND project_id = ?').run(
-      orgId,
-      projectId,
-    );
+    for (const table of ['production_environments', 'production_minutes']) {
+      db.prepare(`DELETE FROM ${table} WHERE org_id = ? AND project_id = ?`).run(orgId, projectId);
+    }
     db.prepare(
       `UPDATE production_instances
           SET purge = 1, plan_ciphertext = NULL, redaction_ciphertext = NULL, logs = NULL,

@@ -61,6 +61,8 @@ export interface LogSourceRecord {
   createdAt: number;
   rotatedAt: number | null;
   revokedAt: number | null;
+  /** Agent Hub writes to it itself. It has no token, and cannot be deleted. */
+  builtIn: boolean;
   /**
    * Wall-clock ms of the most recent record ingested under this source, or
    * `null` if it has never ingested. Surfaced read-only in the settings UI so
@@ -119,6 +121,18 @@ export class LogSourceError extends Error {
   }
 }
 
+/** Beginning of the ids of sources Agent Hub makes itself. Others are UUIDs. */
+export const BUILT_IN_SOURCE_PREFIX = 'built-in-';
+const isBuiltIn = (sourceId: string): boolean => sourceId.startsWith(BUILT_IN_SOURCE_PREFIX);
+
+function refuseBuiltIn(sourceId: string): void {
+  if (!isBuiltIn(sourceId)) return;
+  throw new LogSourceError(
+    'This source is built in. It has no token, and goes away with the project.',
+    409,
+  );
+}
+
 /** Crypto-grade random ingest token, url-safe base64, `ahlog_`-prefixed. */
 function generateRawToken(): string {
   const raw = randomBytes(TOKEN_RANDOM_BYTES)
@@ -146,6 +160,7 @@ function rowToRecord(row: LogSourceRow): LogSourceRecord {
     createdAt: row.created_at,
     rotatedAt: row.rotated_at,
     revokedAt: row.revoked_at,
+    builtIn: isBuiltIn(row.id),
     // Overlaid by the caller (list/get) from log_records; a freshly created or
     // rotated source has no ingest yet, so default to null here.
     lastIngestAt: null,
@@ -348,6 +363,35 @@ export function createLogSource(input: CreateLogSourceInput, nowMs: number): Log
   return { ...rowToRecord(row), token };
 }
 
+/** Make a source without a token, once. One a person renamed keeps its name. */
+export function ensureBuiltInLogSource(
+  source: { id: string; projectId: string; name: string; environment: string },
+  nowMs: number,
+): void {
+  if (!isBuiltIn(source.id)) throw new Error(`Not the id of a built-in source: ${source.id}`);
+  const db = getLogsDb();
+  if (db.prepare('SELECT 1 FROM log_sources WHERE id = ?').get(source.id)) return;
+  const { id, projectId, environment } = source;
+  const taken = db.prepare('SELECT 1 FROM log_sources WHERE project_id = ? AND name = ?');
+  let name = source.name;
+  for (let n = 2; taken.get(projectId, name); n++) name = `${source.name} (${n})`;
+  db.prepare(
+    `INSERT INTO log_sources (id, project_id, name, environment, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(id, projectId, name, environment, nowMs);
+  appendAudit({ projectId, sourceId: id, action: 'create', actorUserId: null, nowMs });
+}
+
+/** Part of deleting the project, whose id can be used again. */
+export function removeBuiltInLogSource(sourceId: string): void {
+  if (!isBuiltIn(sourceId)) return;
+  const db = getLogsDb();
+  db.transaction(() => {
+    db.prepare('DELETE FROM log_source_audit WHERE source_id = ?').run(sourceId);
+    db.prepare('DELETE FROM log_sources WHERE id = ?').run(sourceId);
+  })();
+}
+
 export interface UpdateLogSourceInput {
   name?: string;
   serviceName?: string | null;
@@ -410,6 +454,7 @@ export function rotateLogSourceToken(
   actorUserId: string | null,
   nowMs: number,
 ): LogSourceWithToken | null {
+  refuseBuiltIn(sourceId);
   const db = getLogsDb();
   const existing = db
     .prepare('SELECT id FROM log_sources WHERE id = ? AND project_id = ?')
@@ -443,6 +488,7 @@ export function revokeLogSourceToken(
   actorUserId: string | null,
   nowMs: number,
 ): LogSourceRecord | null {
+  refuseBuiltIn(sourceId);
   const db = getLogsDb();
   const existing = db
     .prepare('SELECT * FROM log_sources WHERE id = ? AND project_id = ?')
@@ -466,6 +512,7 @@ export function deleteLogSource(
   actorUserId: string | null,
   nowMs: number,
 ): boolean {
+  refuseBuiltIn(sourceId);
   const db = getLogsDb();
   const existing = db
     .prepare('SELECT id FROM log_sources WHERE id = ? AND project_id = ?')

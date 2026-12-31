@@ -17,7 +17,8 @@
  *     `draft.plan.targetFile` using `draft.plan.injectionStyle`, extends
  *     any `draft.cspHits` with the ingest connect-src origin, then calls
  *     `setup-apply` to commit. Finalize Code Changes pushes + opens the PR.
- *     Returns `{ sessionId, agentId, draft, session }`.
+ *     Returns `{ sessionId, agentId, draft, session }`. On a self-running project
+ *     `unattended: true` starts one that asks nothing (`unattended-setup.ts`).
  *
  *   POST /api/projects/:projectId/rum/setup-apply
  *     Admin+. Stages and commits the instrumentation files the wizard
@@ -46,6 +47,8 @@ import {
   resolveApplyTarget,
   createAndProvisionCommitTarget,
 } from '../finalize/finalize-setup-apply-target.js';
+import { unattendedWriteRefusal } from '../unattended-setup.js';
+import { setupCallerSession, startUnattendedFromRoute, wantsUnattended } from './setup-records.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import type { RouteDeps, Project, SessionRow } from '../types.js';
 import { childEnvFromHub } from '../child-env.js';
@@ -233,7 +236,7 @@ export function buildRumKickoffPrompt(
 }
 
 export default function createRumWizardRoutes(deps: RouteDeps): Router {
-  const { findProject, findAgent, stmts, handleChat, broadcast, config } = deps;
+  const { findProject, findAgent, stmts, broadcast, config } = deps;
   const router = Router();
 
   router.get(
@@ -260,10 +263,15 @@ export default function createRumWizardRoutes(deps: RouteDeps): Router {
   router.post(
     '/api/projects/:projectId/rum/setup-wizard',
     requireRole('Admin'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const project = findProject(req.params.projectId as string);
       if (!project) {
         res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      if (wantsUnattended(req)) {
+        const started = await startUnattendedFromRoute(deps, req, res, project, 'replay');
+        if (started) res.status(201).json(started);
         return;
       }
       const cwd = project.cwd;
@@ -324,15 +332,17 @@ export default function createRumWizardRoutes(deps: RouteDeps): Router {
       // Fire-and-forget chat handler — the HTTP response is already in
       // flight. The worktree is provisioned inside handleChat
       // (ensureWorktree) before the agent's first turn runs.
-      void handleChat(null, {
-        type: 'chat',
-        agentId,
-        sessionId,
-        content: prompt,
-      }).catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(`[rum-wizard] handleChat failed for session ${sessionId}: ${message}`);
-      });
+      void deps
+        .handleChat(null, {
+          type: 'chat',
+          agentId,
+          sessionId,
+          content: prompt,
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(`[rum-wizard] handleChat failed for session ${sessionId}: ${message}`);
+        });
 
       const session = stmts.getSession.get(sessionId) as SessionRow;
       broadcast({
@@ -362,6 +372,11 @@ export default function createRumWizardRoutes(deps: RouteDeps): Router {
         return;
       }
       const body = (req.body ?? {}) as RumApplyBody;
+      const refused = unattendedWriteRefusal(setupCallerSession(req, project), body);
+      if (refused) {
+        res.status(refused.status).json(refused.body);
+        return;
+      }
 
       // Shape-only validation FIRST — before resolving or auto-provisioning
       // a worktree. A malformed `files` payload must not leave persistent

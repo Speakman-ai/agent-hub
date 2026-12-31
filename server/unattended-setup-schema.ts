@@ -42,7 +42,7 @@ export interface SetupRecordRow {
 export const SETUP_RECORD_SCHEMA = `
   CREATE TABLE IF NOT EXISTS setup_records (
     project_id       TEXT NOT NULL,
-    kind             TEXT NOT NULL CHECK (kind IN ('finalize','dev_server','qa')),
+    kind             TEXT NOT NULL CHECK (kind IN ('finalize','dev_server','qa','replay')),
     session_id       TEXT NOT NULL,
     agent_id         TEXT NOT NULL,
     status           TEXT NOT NULL

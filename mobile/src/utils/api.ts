@@ -18,6 +18,7 @@ import type { SignalListQuery } from '@shared/hooks/useSignalList';
 import type { SignalList, SignalOwnerList } from '@shared/utils/signals';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '../../../shared/utils/productionEnvironment';
+import type { ProductionHealthWire } from '../../../shared/utils/productionHealth';
 import type { ProductionDomainResponse } from '../../../shared/utils/productionDomain';
 import type { ProductionEmailResponse } from '../../../shared/utils/productionEmail';
 import type {
@@ -639,6 +640,8 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production`),
   getProductionAppLogs: (projectId: string): Promise<{ logs: string | null }> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/logs`),
+  getProductionHealth: (projectId: string): Promise<ProductionHealthWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/health`),
   getProductionDomain: (projectId: string): Promise<ProductionDomainResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/domain`),
   setProductionDomain: (projectId: string, hostname: string): Promise<ProductionDomainResponse> =>

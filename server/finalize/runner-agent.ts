@@ -64,8 +64,14 @@ import {
   realProductionDocker,
   runProductionHostJob,
   superviseProductionHost,
+  type ProductionDocker,
   type ProductionHostTransport,
 } from './runner-agent-production.js';
+import {
+  createProductionObserver,
+  observeProductionHost,
+  type ObservationTransport,
+} from './runner-agent-production-observe.js';
 import { runAgentProductionBuild } from './runner-agent-production-build.js';
 import { timePhase, type AgentBringupTimings } from './job-startup.js';
 
@@ -954,7 +960,8 @@ export function runExecStepChild(args: {
 
 export type HttpAgentTransport = AgentTransport &
   EnvironmentTransport &
-  ProductionHostTransport & {
+  ProductionHostTransport &
+  ObservationTransport & {
     /** Use the token of a new registration from now on. */
     setToken(token: string): void;
     /** Report environment jobs that left nothing on this host. Throws unless accepted. */
@@ -998,6 +1005,25 @@ export function httpTransport(hubUrl: string, token: string): HttpAgentTransport
       });
       if (!res.ok) throw new Error(`the Hub answered ${res.status}`);
       return (await res.json()) as { remove: string[] };
+    },
+    async postProductionOutput(batch) {
+      const res = await fetch(`${base}/api/runners/production/output`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify(batch),
+        signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`the Hub answered ${res.status}`);
+      return (await res.json()) as { after: string | null };
+    },
+    async postProductionUsage(apps) {
+      const res = await fetch(`${base}/api/runners/production/usage`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ apps }),
+        signal: AbortSignal.timeout(CRITICAL_POST_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`the Hub answered ${res.status}`);
     },
     async claim() {
       const res = await fetch(`${base}/api/runners/claim`, {
@@ -1376,16 +1402,18 @@ const PRODUCTION_HOST_CLAIMS = 3;
  * {@link runAgentMain}: it holds no container executor that could start a CI job.
  */
 export async function runProductionHostAgent(args: {
-  transport: AgentTransport & ProductionHostTransport;
+  transport: AgentTransport & ProductionHostTransport & ObservationTransport;
   reregister: () => Promise<void>;
   shutdown: AbortSignal;
   host?: ReturnType<typeof createProductionHost>;
+  docker?: ProductionDocker;
 }): Promise<void> {
   const { transport, shutdown } = args;
+  const docker = args.docker ?? realProductionDocker();
   const host =
     args.host ??
     createProductionHost({
-      docker: realProductionDocker(),
+      docker,
       address: process.env.AGENT_HUB_PRODUCTION_HOST_ADDRESS?.trim() || null,
     });
   let registering: Promise<void> | null = null;
@@ -1403,7 +1431,11 @@ export async function runProductionHostAgent(args: {
       runJob: ({ jobId, spec }) => runProductionHostJob({ jobId, spec, host, transport }),
     }),
   );
-  await Promise.all([...claims, superviseProductionHost(host, transport, shutdown)]);
+  await Promise.all([
+    ...claims,
+    superviseProductionHost(host, transport, shutdown),
+    observeProductionHost(createProductionObserver({ docker, transport }), shutdown),
+  ]);
 }
 
 /** CLI entry: register, then claim → run → repeat (one job at a time). */

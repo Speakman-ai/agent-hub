@@ -33,7 +33,8 @@ import {
   type ProductionServicePlan,
 } from '../preview/production-app-plan.js';
 import {
-  MAX_APP_LOG_CHARS,
+  lastWholeLines,
+  wholeLineOrNote,
   type ProductionAppReport,
   type ProductionJobResult,
   type ProductionStartSpec,
@@ -51,7 +52,7 @@ export interface ProductionDocker {
   load(url: string, signal: AbortSignal): Promise<string>;
 }
 
-const LABEL = {
+export const APP_LABELS = {
   instance: 'agent-hub.app.instance',
   service: 'agent-hub.app.service',
   /** How many containers the app has, so that a start cut short is recognized. */
@@ -157,11 +158,11 @@ function parseContainers(stdout: string): ContainerState[] {
       id: String(c.Id),
       name: String(c.Name).replace(/^\//, ''),
       image: String(c.Config?.Image ?? ''),
-      instanceId: labels[LABEL.instance] ?? '',
-      service: labels[LABEL.service] ?? '',
-      count: Number(labels[LABEL.count]),
-      once: labels[LABEL.once] === '1',
-      health: parseHealthTarget(labels[LABEL.health]),
+      instanceId: labels[APP_LABELS.instance] ?? '',
+      service: labels[APP_LABELS.service] ?? '',
+      count: Number(labels[APP_LABELS.count]),
+      once: labels[APP_LABELS.once] === '1',
+      health: parseHealthTarget(labels[APP_LABELS.health]),
       running: c.State?.Running === true,
       exitCode: Number(c.State?.ExitCode ?? 0),
       outOfMemory: c.State?.OOMKilled === true,
@@ -176,6 +177,21 @@ function parseContainers(stdout: string): ContainerState[] {
 
 const howItEnded = (c: ContainerState): string =>
   c.outOfMemory ? 'used more memory than it has' : `ended with exit code ${c.exitCode}`;
+
+const ANY_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z(?= )/g;
+/** Time of each entry in what `docker logs --timestamps` printed. A line in pieces has several. */
+export const dockerLogTimes = (output: { stdout: string; stderr?: string }): string[] => [
+  ...(output.stdout.match(ANY_TIME) ?? []),
+  ...(output.stderr?.match(ANY_TIME) ?? []),
+];
+
+/** The Hub masks secrets in it, and would not recognize one that is cut in two. */
+function withoutPieces(output: string, tail: number): string {
+  const rows = output.split('\n');
+  // It can begin in the middle of a line that Docker has in pieces.
+  if (dockerLogTimes({ stdout: output }).length >= tail) rows.shift();
+  return rows.map(wholeLineOrNote).join('\n');
+}
 
 export interface ProductionHostDeps {
   docker: ProductionDocker;
@@ -258,6 +274,9 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
 
   /** Per container id. */
   const restarts = new Map<string, { count: number; crashed: boolean }>();
+  /** Per app, and never counted down: `restarts` begins again for each container by itself. */
+  const restarted = new Map<string, number>();
+  const countingSince = now();
   /** Per app: when it last began to come up, and whether it has answered since. */
   const healthOf = new Map<
     string,
@@ -291,7 +310,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
   }
 
   async function containers(instanceId?: string): Promise<ContainerState[]> {
-    const filter = `label=${LABEL.instance}${instanceId ? `=${instanceId}` : ''}`;
+    const filter = `label=${APP_LABELS.instance}${instanceId ? `=${instanceId}` : ''}`;
     const ids = (
       await must(
         ['docker', 'ps', '-a', '-q', '--no-trunc', '--filter', filter],
@@ -321,9 +340,11 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
         String(LOG_TAIL),
         c.name,
       ]);
-      parts.push(`==> ${c.service}\n${res.stdout}${res.stderr}`);
+      parts.push(
+        `==> ${c.service}\n${withoutPieces(res.stdout, LOG_TAIL)}${withoutPieces(res.stderr, LOG_TAIL)}`,
+      );
     }
-    return parts.join('\n').slice(-MAX_APP_LOG_CHARS);
+    return lastWholeLines(parts.join('\n'));
   }
 
   /** Containers and network of one app. Throws while something of it is left. */
@@ -340,7 +361,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     logsSentFor.delete(instanceId);
     const networks = (
       await must(
-        ['docker', 'network', 'ls', '-q', '--filter', `label=${LABEL.instance}=${instanceId}`],
+        ['docker', 'network', 'ls', '-q', '--filter', `label=${APP_LABELS.instance}=${instanceId}`],
         'could not list networks',
       )
     )
@@ -455,8 +476,8 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
       envFile,
       passEnv: Object.keys(passed),
       labels: {
-        [LABEL.instance]: instanceId,
-        [LABEL.count]: String(plan.services.length),
+        [APP_LABELS.instance]: instanceId,
+        [APP_LABELS.count]: String(plan.services.length),
         ...args.labels,
       },
     });
@@ -481,7 +502,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     log(`==> migrating the database: ${migration.command}`);
     await runContainer({
       ...{ spec, service, dir, suffix: MIGRATION, what: 'the migration' },
-      labels: { [LABEL.service]: MIGRATION_SERVICE, [LABEL.once]: '1' },
+      labels: { [APP_LABELS.service]: MIGRATION_SERVICE, [APP_LABELS.once]: '1' },
       env: { ...MIGRATION_ENV, ...service.env },
       options: { entrypoint: 'sh', command: ['-c', migration.command], health: undefined },
     });
@@ -516,7 +537,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     await must(
       buildAppNetworkArgv({
         name: appName(instanceId),
-        labels: { [LABEL.instance]: instanceId },
+        labels: { [APP_LABELS.instance]: instanceId },
         ownContainersTalk: plan.services.length > 1,
       }),
       'could not create the network',
@@ -546,9 +567,11 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
               }
             : {}),
           labels: {
-            [LABEL.service]: service.name,
-            ...(service.oneShot ? { [LABEL.once]: '1' } : {}),
-            ...(service.name === plan.service ? { [LABEL.health]: JSON.stringify(health) } : {}),
+            [APP_LABELS.service]: service.name,
+            ...(service.oneShot ? { [APP_LABELS.once]: '1' } : {}),
+            ...(service.name === plan.service
+              ? { [APP_LABELS.health]: JSON.stringify(health) }
+              : {}),
           },
         });
       }
@@ -578,6 +601,7 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
     const detail = `Service "${c.service}" ${howItEnded(c)}. Restart ${seen.count + 1} of ${RESTART_DELAYS_MS.length}.`;
     if (now() - c.finishedAt >= delay) {
       restarts.set(c.id, { count: seen.count + 1, crashed: false });
+      restarted.set(c.instanceId, (restarted.get(c.instanceId) ?? 0) + 1);
       healthOf.set(c.instanceId, { since: now(), answered: false, silentSince: null });
       await docker.run(['docker', 'start', c.name]);
     }
@@ -598,7 +622,10 @@ export function createProductionHost(deps: ProductionHostDeps): ProductionHost {
       logsFrom: readonly ContainerState[] = [],
     ): Promise<ProductionAppReport> => {
       const edge = front?.published ?? null;
-      const report = { instanceId, status, detail, address, edge, restarts: total() };
+      const report = {
+        ...{ instanceId, status, detail, address, edge, restarts: total() },
+        restarted: { since: countingSince, total: restarted.get(instanceId) ?? 0 },
+      };
       if (status !== 'crashed' && status !== 'unhealthy') {
         logsSentFor.delete(instanceId);
         return report;
@@ -802,7 +829,8 @@ export async function superviseProductionHost(
 }
 
 const RUN_LIMIT_MS = 2 * MINUTE;
-const RUN_OUTPUT_LIMIT = 16 * 1024 * 1024;
+/** What comes after it is dropped. */
+export const RUN_OUTPUT_LIMIT = 16 * 1024 * 1024;
 
 /** The real thing. `docker` is the only program it can run. */
 export function realProductionDocker(): ProductionDocker {
@@ -816,11 +844,14 @@ export function realProductionDocker(): ProductionDocker {
         });
         let stdout = '';
         let stderr = '';
-        child.stdout.on('data', (d: Buffer) => {
-          if (stdout.length < RUN_OUTPUT_LIMIT) stdout += d.toString();
+        // Or a character that arrives in two parts would be lost.
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (d: string) => {
+          if (stdout.length < RUN_OUTPUT_LIMIT) stdout += d;
         });
-        child.stderr.on('data', (d: Buffer) => {
-          if (stderr.length < RUN_OUTPUT_LIMIT) stderr += d.toString();
+        child.stderr.on('data', (d: string) => {
+          if (stderr.length < RUN_OUTPUT_LIMIT) stderr += d;
         });
         child.on('error', (err) => resolve({ ok: false, stdout, stderr: err.message }));
         child.on('close', (code) => resolve({ ok: code === 0, stdout, stderr }));

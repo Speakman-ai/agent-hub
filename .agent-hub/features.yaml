@@ -1115,22 +1115,24 @@ features:
     proof:
       - The Deployments tab is marked in the repository header and the environment list renders
       - A started deploy streams its step output in "Live Stream"
+      - 'A project created with the self-running option has a trigger for merges to its default branch on the production environment, which nobody made; GET /api/projects/self-running-paused/deploy/environments/production/triggers lists it, and an ordinary project has none'
     paths:
       - client/src/components/DeploymentsPage.tsx
       - server/routes/deployments.ts
       - server/deploy/**
 
   - id: unattended-setup
-    name: Unattended setup of CI, dev server and QA
+    name: Unattended setup of CI, dev server, QA and session replay
     aliases: [setup without questions, unattended, setup record, setup records, automatic setup]
-    description: On a project created with the self-running option, the Finalize, dev server and QA setup sessions can run with nobody answering. There is no button; the setup routes take "unattended" and the Hub starts it itself. The agent decides from the repository and ends with a setup record (each decision with its evidence, what it verified, or a reason code). The Hub checks the result, sends the commit through Finalize and calls the setup complete only once that passed. A run that asks a person something, ends without a record or cannot be confirmed is stopped, ships nothing, and puts back the settings it saved. On any other project the routes and buttons work as before.
+    description: On a project created with the self-running option, the Finalize, dev server, QA and session replay setup sessions can run with nobody answering. There is no button; the setup routes take "unattended" and the Hub starts it itself. The agent decides from the repository and ends with a setup record (each decision with its evidence, what it verified, or a reason code). The Hub checks the result, sends the commit through Finalize and calls the setup complete only once that passed. A run that asks a person something, ends without a record or cannot be confirmed is stopped, ships nothing, and puts back the settings it saved. On any other project the routes and buttons work as before.
     route: /#/project-settings
     steps:
-      - 'As an Admin or Owner signed in as a person, POST /api/projects/<id>/finalize/setup-wizard with {"unattended": true}; the same body works on /dev-server/setup-wizard and /qa-setup/wizard'
+      - 'As an Admin or Owner signed in as a person, POST /api/projects/<id>/finalize/setup-wizard with {"unattended": true}; the same body works on /dev-server/setup-wizard, /qa-setup/wizard and /rum/setup-wizard'
       - GET /api/projects/<id>/setup-records returns the latest record of each kind
     proof:
       - 'In the QA environment, starting the Finalize setup that way in "Self-running (unattended setup)" (id self-running-setup) returns 201 and opens the session "[Finalize Setup] Self-running (unattended setup)". Within half a minute its record is stopped with reason no_test_command and one decision, and the session ends with "Unattended setup stopped"'
       - 'There, /dev-server/setup-wizard returns 409 finalize_not_set_up, because the project has no CI config'
+      - '/rum/setup-wizard returns 409 replay_address_not_public on a Hub without a public HTTPS address'
       - 'On "Self-running (paused)" the call returns 409 project_paused, and on the ordinary project Harbor Ledger 409 autonomy_only_at_creation, where setup-records returns 404'
       - 'With an X-Agent-Hub-Session-Id header (an agent) it returns 403 autonomy_requires_person'
       - 'In "Self-running (setup in Finalize, to ask in)" the message "ask which key to use" in the setup session ends the setup with asked_a_question and cancels its Finalize run; "hello" in "Self-running (setup in Finalize, to leave there)" changes nothing. The projects "asked for a token" and "disputed review" beside them are stopped by the Hub within a minute of its start, with asked_a_question and finalize_needs_person'
@@ -1140,18 +1142,20 @@ features:
       - server/setup-record-block.ts
       - server/setup-wizard-session.ts
       - server/routes/setup-records*.ts
+      - server/replay-setup.ts
+      - server/default-skills/rum-setup/**
 
   - id: project-setup-status
     name: Setup status of a self-running project
     aliases: [setup list, setup status, what is set up, what is missing, what is left]
-    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, database, custom domain, email, logs and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state is what is there now, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server and QA also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain is Not needed until someone asks for one, then follows its DNS record and certificate (Web address tab). Email is Ready once the app can send, and says what the operator still has to do before that. None of the four has a button.
+    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, deploy on merge, database, custom domain, email, logs, uptime and usage, and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state is what is there now, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server, QA and session replay also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain is Not needed until someone asks for one, then follows its DNS record and certificate (Web address tab). Email is Ready once the app can send, and says what the operator still has to do before that. Deploy on merge is Ready while the trigger is on; Logs and Uptime and usage are Ready by themselves once the app runs and its host reports. None of these seven has a button. Session replay is Ready once the recorder in the app has reported.
     route: /#/project-settings%3Aself-running-setup-fresh%3Asetup
     steps:
       - Select a project created with the option in the top bar, then open Settings, Project Configuration and the Setup tab (mobile, scroll to Setup)
       - Press Set up on a missing row to open its guided setup session, or Set up without questions
       - GET /api/projects/<id>/setup-status returns the same rows
     proof:
-      - '"Self-running (nothing set up)" shows Finalize checks Missing (still the placeholder the project was created with) custom domain Not needed and every other row Missing; the four hosting rows have no button'
+      - '"Self-running (nothing set up)" shows Finalize checks Missing (still the placeholder the project was created with) custom domain Not needed, Deploy on merge Ready and every other row Missing; the hosting rows, Logs and Uptime and usage have no button'
       - '"Self-running (all set up)" shows Finalize checks, Dev server, QA readiness, Logs and Session replay Ready, with no button on them'
       - '"Self-running (setup stopped)" shows Finalize checks Missing with "The last setup run stopped: No command that tests the project could be found.", and Dev server and QA readiness Failing because the app did not start'
       - 'As the Owner or Admin, Set up on Finalize checks of "Self-running (nothing set up)" opens the session "[Finalize Setup] Self-running (nothing set up)"'
@@ -1296,6 +1300,36 @@ features:
       - server/finalize/runner-agent-production*.ts
       - server/finalize/production-job-wire.ts
       - server/preview-fixture/production-environment.ts
+
+  - id: production-health
+    name: Uptime and use of the production app
+    aliases: [production uptime, restarts, app cpu, app memory, app disk, self-running infrastructure]
+    description: >-
+      The Infrastructure page of a project created with the self-running option (web and mobile). It shows the state of
+      the production app, its uptime over 24 hours and 7 days, restarts, and CPU, memory and disk against what is
+      reserved for it, measured by Agent Hub on its own hosts. There is no AWS setup on it. Every other project keeps
+      the AWS page, which is there only when the Infrastructure module is on.
+    route: /#/infra%3Aself-running-paused
+    steps:
+      - Select a self-running project and click Infrastructure in the sidebar (mobile, in the drawer)
+      - GET /api/projects/<id>/production/health returns the same figures
+    proof:
+      - 'In the QA environment "Self-running (paused)" shows Live, an uptime a little under 100% with 2 restarts, and a chart of 24 hours with one short red break'
+      - 'Its use of what is reserved is filled for five minutes after the environment started. After that it says that its host sent no figures, because a preview has no production hosts'
+      - '"Self-running (settings)" (id self-running-settings) shows Unhealthy with its reason and red marks at the end of the chart'
+      - '"Self-running (nothing set up)" says that nothing runs in production yet'
+      - 'The page never mentions AWS or a profile, and GET /api/projects/harbor-ledger/production/health returns 404'
+    paths:
+      - shared/utils/productionHealth.ts
+      - client/src/components/infra/ProductionHealthPanel.tsx
+      - mobile/src/components/ProductionHealthPanel.tsx
+      - server/preview/production-health-history.ts
+      - server/preview/production-history-schema.ts
+      - server/preview/production-output.ts
+      - server/preview/production-wiring.ts
+      - server/deploy/production-merge-trigger.ts
+      - server/finalize/runner-agent-production-observe.ts
+      - server/preview-fixture/production-observations.ts
 
   - id: production-domain
     name: Web address and custom domain of the production app
@@ -2969,7 +3003,8 @@ features:
     name: Logs
     aliases: [app logs, log issues]
     description: >-
-      Live application logs and grouped issues for a project. An issue shows the card the Hub filed for it as a
+      Live application logs and grouped issues for a project. In a self-running project the output of its production
+      app is there without setup, from a built-in source that has no token and no Rotate, Revoke or Delete. An issue shows the card the Hub filed for it as a
       production signal, and Fix works on that card. The Sources tab has the threshold for error spikes.
     route: /#/logs%3Aagent-hub
     steps:
@@ -2980,6 +3015,7 @@ features:
       - 'On the Sources tab change "Errors in 10 minutes" under Error spikes and press Save'
     proof:
       - The "Logs" heading renders with live logs and an issues view
+      - 'In "Self-running (paused)" (/#/logs%3Aself-running-paused) Live has four lines of service web, one of them an error, and Sources lists Production app as built in with no buttons'
       - 'Fix on an issue with an open card adds no card to the board, also with "Start another fix"'
       - '"Price cache could not be rebuilt" has no card and says that the daily card limit is reached'
       - '"Analytics beacon was blocked" is ignored and has no card, although 25 of its 28 errors came after that'

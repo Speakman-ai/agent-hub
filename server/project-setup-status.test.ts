@@ -16,7 +16,7 @@ import { autonomy } from './test/autonomy.js';
 import { getRequest } from './test/helpers.js';
 import { currentDbHandle, getDb, getStmts } from './db.js';
 import { upsertServerCiConfig } from './finalize/ci-config-store.js';
-import { createLogSource } from './logs/log-sources-store.js';
+import { flushLogWriteQueue } from './logs/log-write-queue.js';
 import { createCheckout } from './preview-fixture/bulk/create-hub.js';
 import {
   commitSetupFiles,
@@ -39,6 +39,12 @@ import {
   patchInstance,
   setCurrentInstanceId,
 } from './preview/production-environment-store.js';
+import { mergeTriggerFor } from './deploy/production-merge-trigger.js';
+import { deleteTrigger, updateTrigger } from './deploy/deployment-trigger-store.js';
+import { noteAppState, noteUsage } from './preview/production-health-history.js';
+import { storeOutput } from './preview/production-output.js';
+import { getInstance } from './preview/production-environment-store.js';
+import { wireProduction } from './preview/production-wiring.js';
 import { registerSetupItem, setupItems, type SetupItem } from './setup-status-registry.js';
 import type { Project, RouteDeps } from './types.js';
 import type { SetupStatusItem, SetupStatusWire } from '../shared/utils/setupStatus.js';
@@ -126,27 +132,31 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['dev_server', 'missing', 'dev-server/setup-wizard', true],
       ['qa_readiness', 'missing', 'qa-setup/wizard', true],
       ['production_environment', 'missing', undefined, undefined],
+      ['deploy_trigger', 'missing', undefined, undefined],
       ['database', 'missing', undefined, undefined],
       ['custom_domain', 'not_needed', undefined, undefined],
       ['app_email', 'missing', undefined, undefined],
-      ['logs', 'missing', 'logs/setup-wizard', false],
-      ['session_replay', 'missing', 'rum/setup-wizard', false],
+      ['logs', 'missing', undefined, undefined],
+      ['infrastructure', 'missing', undefined, undefined],
+      ['session_replay', 'missing', 'rum/setup-wizard', true],
     ]);
     expect(body.items[0]!.reason).toMatch(/placeholder/);
     expect(body.items[3]!.reason).toBe('Production hosting is not turned on for this Hub.');
-    expect(body.items[4]!.reason).toBe(
+    expect(body.items[5]!.reason).toBe(
       "No database yet. The Hub's database service is not available.",
     );
-    expect(body.items[5]!.reason).toBe('No custom domain is set.');
+    expect(body.items[6]!.reason).toBe('No custom domain is set.');
     for (const item of body.items) expect(Date.parse(item.checkedAt)).toBeGreaterThan(0);
   });
 
   it('reports what is set up as ready, with nothing to start', async () => {
-    const { items } = await status(await make('ready'));
+    const project = await make('ready');
+    await wireProduction(project);
+    const { items } = await status(project);
     expect(states(items)).toEqual({
       ...{ finalize_checks: 'ready', dev_server: 'ready', qa_readiness: 'ready' },
       ...{ production_environment: 'missing', database: 'missing', custom_domain: 'not_needed' },
-      app_email: 'missing',
+      ...{ app_email: 'missing', deploy_trigger: 'ready', infrastructure: 'missing' },
       ...{ logs: 'ready', session_replay: 'ready' },
     });
     expect(items.every((i) => i.start === null)).toBe(true);
@@ -356,17 +366,82 @@ describe('dev server and QA readiness', () => {
   });
 });
 
-describe('logs and session replay', () => {
-  it('are missing until something arrived', async () => {
-    const project = await make('fresh');
-    createLogSource({ projectId: project.id, name: 'web' }, 1);
-    mintRumClient(project.id, 'web');
-    const { logs, session_replay } = await fresh(project);
-    expect(logs).toMatchObject({ state: 'missing', reason: expect.stringMatching(/no log lines/) });
-    expect(session_replay).toMatchObject({
-      state: 'missing',
-      reason: expect.stringMatching(/no recording is stored/),
+describe('what production needs no setup for', () => {
+  function runApp(project: Project): string {
+    const [id, orgId] = [randomUUID(), getActiveOrgId()];
+    const about = { commitSha: 'a'.repeat(40), copyPlanOf: null, startedBy: null, now: 1 };
+    insertInstance({
+      ...{ id, orgId, projectId: project.id, slot: 'live', size: 'small', imageId: id },
+      ...about,
     });
+    patchInstance(id, { state: 'live', liveSince: Date.now() });
+    setCurrentInstanceId(orgId, project.id, id);
+    return id;
+  }
+
+  it('deploy on merge follows the trigger on the Deployments page', async () => {
+    const project = await make('fresh');
+    await wireProduction(project);
+    const row = async () => (await fresh(project)).deploy_trigger!;
+    expect(await row()).toMatchObject({
+      state: 'ready',
+      reason: 'A merge to main starts a production deploy, which waits for approval.',
+      start: null,
+    });
+    project.autonomy = autonomy({ alwaysAskRemoved: ['production_deploy'] });
+    expect((await row()).reason).toBe('A merge to main starts a production deploy.');
+    const { id } = mergeTriggerFor(project.id, 'main')!;
+    updateTrigger(project.id, id, { enabled: false });
+    expect((await row()).state).toBe('missing');
+    expect((await row()).reason).toMatch(/turned off/);
+    deleteTrigger(project.id, id);
+    expect((await row()).reason).toMatch(/^No trigger/);
+  });
+
+  it('logs are ready once the host reads the app, also while it prints nothing', async () => {
+    const project = await make('fresh');
+    expect((await fresh(project)).logs).toMatchObject({ state: 'missing', start: null });
+    const id = runApp(project);
+    expect((await fresh(project)).logs).toMatchObject({ state: 'missing' });
+    const read = (lines: object[]) =>
+      storeOutput({
+        ...{ project, instance: getInstance(id)!, mask: (line: string) => line, now: Date.now() },
+        batch: { instanceId: id, service: 'web', lines: lines as never, cut: false },
+      });
+    read([]);
+    expect((await fresh(project)).logs).toMatchObject({
+      state: 'ready',
+      reason: expect.stringMatching(/printed nothing yet/),
+    });
+    read([{ at: '2026-12-30T10:00:00.000000001Z', stream: 'stdout', text: 'hello' }]);
+    flushLogWriteQueue();
+    expect((await fresh(project)).logs!.reason).toMatch(/last log line arrived/);
+  });
+
+  it('uptime and usage are ready while figures arrive', async () => {
+    const project = await make('fresh');
+    const id = runApp(project);
+    expect((await fresh(project)).infrastructure).toMatchObject({ state: 'missing' });
+    noteAppState(getInstance(id)!, Date.now());
+    noteUsage(
+      getInstance(id)!,
+      { instanceId: id, cpus: 0.1, memoryMib: 100, diskMib: null },
+      Date.now(),
+    );
+    expect((await fresh(project)).infrastructure).toMatchObject({ state: 'ready', start: null });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect((await fresh(project)).infrastructure).toMatchObject({ state: 'missing' });
+  });
+
+  it('session replay is ready once the recorder in the app has reported', async () => {
+    const project = await make('fresh');
+    const row = async () => (await fresh(project)).session_replay!;
+    expect(await row()).toMatchObject({ state: 'missing', start: { unattended: true } });
+    const { token } = mintRumClient(project.id, 'web');
+    expect((await row()).reason).toMatch(/no recorder has reported/);
+    await request.get('/api/replays/config').set('X-RUM-Token', token).expect(200);
+    expect(await row()).toMatchObject({ state: 'ready', start: null });
   });
 });
 
@@ -401,7 +476,7 @@ describe('the registry', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const project = await make('fresh');
     const first = await status(project);
-    expect(first.items).toHaveLength(10);
+    expect(first.items).toHaveLength(12);
     expect(first.items[1]).toMatchObject({ state: 'failing', start: null });
     await status(project);
     expect(check).toHaveBeenCalledTimes(2);

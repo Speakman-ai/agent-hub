@@ -124,6 +124,7 @@ describe('buildLogsKickoffPrompt', () => {
           createdAt: 1,
           rotatedAt: null,
           revokedAt: null,
+          builtIn: false,
           lastIngestAt: null,
         },
       ],

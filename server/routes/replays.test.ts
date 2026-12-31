@@ -1553,6 +1553,118 @@ describe('POST /api/replays/:id/events (chunked append)', () => {
     expect(meta.body.meta).toEqual({ trigger: 'error' });
   });
 
+  describe('a chunk that says which event it begins with', () => {
+    const send = (from: number | string, events: object[], id = ID) =>
+      supertest(app).post(`/api/replays/${id}/events?from=${from}`).send({ events });
+    const step = (n: number, at = 1100) => ({ type: 3, timestamp: at + n, data: { n } });
+    const read = async () =>
+      (
+        await supertest(app).get(`/api/replays/${ID}/events?limit=5000`).expect(200)
+      ).body.events.map((e: { type: number; data?: { n?: number } }) => e.data?.n ?? e.type);
+
+    it('adds only what is not stored yet, and refuses one with events missing before it', async () => {
+      await send(1, [META, SNAPSHOT]).expect(409);
+      await send('x', [META, SNAPSHOT]).expect(400);
+      expect(stmts.getSessionReplay.get(ID)).toBeUndefined();
+      await send(0, [META, SNAPSHOT]).expect(201);
+      expect((await send(0, [META, SNAPSHOT]).expect(200)).body.eventCount).toBe(2);
+      await send(3, [step(11)]).expect(409);
+      await Promise.all([send(2, [step(10)]), send(2, [step(10), step(11)])]);
+      expect(await read()).toEqual([4, 2, 10, 11]);
+    });
+
+    it.each([
+      ['in the order they were sent', false],
+      ['the other way round', true],
+    ])('comes out the same when overlapping chunks arrive %s', async (_name, reversed) => {
+      await send(0, [META, SNAPSHOT]).expect(201);
+      const chunks = [[step(10)], [step(10), step(11), step(12)]];
+      for (const events of reversed ? chunks.reverse() : chunks) await send(2, events).expect(200);
+      expect(await read()).toEqual([4, 2, 10, 11, 12]);
+    });
+
+    it('is acknowledged again near the limit of events, and refused beyond it', async () => {
+      const many = (from: number, count: number) =>
+        Array.from({ length: count }, (_, n) => step(from + n, 1000));
+      await send(0, [META, SNAPSHOT, ...many(2, 7998)]).expect(201);
+      await send(8000, many(8000, 8000)).expect(200);
+      expect((await send(8000, many(8000, 8000)).expect(200)).body.eventCount).toBe(16_000);
+      // Part of it is stored, and the rest fits.
+      const more = await send(12_000, many(12_000, 8000)).expect(200);
+      expect(more.body.eventCount).toBe(20_000);
+      await send(12_000, many(12_000, 8000)).expect(200);
+      await send(20_000, [step(20_000)]).expect(413);
+    });
+
+    it('is acknowledged again by a replay that is as large or as long as one gets', async () => {
+      const full = (column: string, value: number) =>
+        vi
+          .spyOn(stmts.getSessionReplay, 'get')
+          .mockImplementation((id: unknown) => ({ ...original(id), [column]: value }));
+      const original = stmts.getSessionReplay.get.bind(stmts.getSessionReplay) as (
+        id: unknown,
+      ) => object;
+      await send(0, [META, SNAPSHOT, step(10)]).expect(201);
+      for (const [column, value] of [
+        ['uncompressed_size', 1e9],
+        ['duration_ms', 1e9],
+      ] as const) {
+        const row = full(column, value);
+        await send(0, [META, SNAPSHOT, step(10)]).expect(200);
+        await send(2, [step(10)]).expect(200);
+        await send(3, [step(11)]).expect(413);
+        row.mockRestore();
+      }
+      expect(await read()).toEqual([4, 2, 10]);
+    });
+
+    it('goes by what was received where the length limit cut events off', async () => {
+      const late = 16 * 60_000;
+      await send(0, [META, SNAPSHOT]).expect(201);
+      await send(2, [step(10), step(11, late), step(12, late)]).expect(413);
+      // Its answer was lost. Nothing more of it is stored, and nothing is missing.
+      await send(2, [step(10), step(11, late), step(12, late)]).expect(200);
+      expect(await read()).toEqual([4, 2, 10]);
+    });
+
+    it('goes by what was received where an opening chunk was cut to its latest snapshot', async () => {
+      const late = 60 * 60_000;
+      const again = [
+        { ...META, timestamp: late },
+        { ...SNAPSHOT, timestamp: late },
+      ];
+      await send(0, [META, SNAPSHOT, ...again]).expect(201);
+      expect(await read()).toEqual([4, 2]);
+      await send(4, [step(10, late)]).expect(200);
+      await send(0, [META, SNAPSHOT, ...again, step(10, late)]).expect(200);
+      expect(await read()).toEqual([4, 2, 10]);
+    });
+
+    it('goes on after chunks that did not say it, and counts what a limit cut off those', async () => {
+      const plain = (events: object[]) =>
+        supertest(app).post(`/api/replays/${ID}/events`).send({ events });
+      await send(0, [META, SNAPSHOT]).expect(201);
+      await plain([step(10)]).expect(200);
+      await send(3, [step(11)]).expect(200);
+      await send(3, [step(11), step(12)]).expect(200);
+      expect(await read()).toEqual([4, 2, 10, 11, 12]);
+      await plain([step(13), step(14, 16 * 60_000)]).expect(413);
+      await send(7, [step(15)]).expect(200);
+      expect(await read()).toEqual([4, 2, 10, 11, 12, 13, 15]);
+    });
+
+    it('is appended whole without a number, as before', async () => {
+      await send(0, [META, SNAPSHOT]).expect(201);
+      for (let n = 0; n < 2; n++) {
+        await supertest(app)
+          .post(`/api/replays/${ID}/events`)
+          .send({ events: [INCREMENTAL] })
+          .expect(200);
+      }
+      expect(await read()).toEqual([4, 2, 3, 3]);
+    });
+  });
+
   it('rejects a first chunk with no full snapshot (400, stores nothing)', async () => {
     const res = await supertest(app)
       .post(`/api/replays/${ID}/events`)

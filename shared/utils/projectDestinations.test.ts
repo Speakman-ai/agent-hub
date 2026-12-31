@@ -95,6 +95,11 @@ describe('projectDestinationGroups', () => {
     ]);
   });
 
+  it('has Infrastructure for a self-running project without turning a module on', () => {
+    expect(keys({ gitHost: 'agenthub' })).not.toContain('infra');
+    expect(keys({ gitHost: 'agenthub', autonomy: { enabled: false } })).toContain('infra');
+  });
+
   it('has Costs only for a project created with the self-running option', () => {
     expect(keys({ gitHost: 'agenthub' })).not.toContain('costs');
     const selfRunning = { gitHost: 'agenthub', autonomy: { enabled: false } };

@@ -18,6 +18,7 @@ import InfraResourceBrowser, { type InfraResourceWire } from './InfraResourceBro
 import InfraFleetDashboard from './InfraFleetDashboard';
 import InfraMetricChart from './InfraMetricChart';
 import InfraServiceNotes from './InfraServiceNotes';
+import ProductionHealthPanel from './ProductionHealthPanel';
 import { notesPackFor, type InfraServicePackWire } from '@shared/utils/infraPacks';
 import { api, type InfraSetupBlockerWire, type InfraSetupDraftWire } from '../../utils/api';
 
@@ -152,7 +153,16 @@ function MonitoringStatusCard({
   );
 }
 
-export default function InfrastructurePage({
+/** The app of a self-running project runs on Agent Hub's hosts, so no AWS account is asked. */
+export default function InfrastructurePage(props: InfrastructurePageProps): React.ReactElement {
+  return props.project?.autonomy ? (
+    <ProductionHealthPanel projectId={props.projectId} projectName={props.projectName} />
+  ) : (
+    <AwsInfrastructurePage {...props} />
+  );
+}
+
+function AwsInfrastructurePage({
   projectId,
   projectName,
   project,

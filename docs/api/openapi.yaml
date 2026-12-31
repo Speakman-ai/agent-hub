@@ -7035,6 +7035,7 @@ components:
             - finalize
             - dev_server
             - qa
+            - replay
         status:
           type: string
           enum:
@@ -15924,6 +15925,9 @@ components:
         revokedAt:
           type: integer
           nullable: true
+        builtIn:
+          type: boolean
+          description: Agent Hub writes to it itself, such as the output of a self-running project's production app. It has no token, and rotate, revoke and delete answer 409.
         lastIngestAt:
           type: integer
           nullable: true
@@ -15939,6 +15943,7 @@ components:
         - createdAt
         - rotatedAt
         - revokedAt
+        - builtIn
         - lastIngestAt
       description: A project log source. Never carries token material.
     LogSourceWithToken:
@@ -15972,6 +15977,8 @@ components:
         revokedAt:
           type: integer
           nullable: true
+        builtIn:
+          type: boolean
         lastIngestAt:
           type: integer
           nullable: true
@@ -15990,6 +15997,7 @@ components:
         - createdAt
         - rotatedAt
         - revokedAt
+        - builtIn
         - lastIngestAt
         - token
       description: A log source plus its freshly minted plaintext ingest token.
@@ -40230,10 +40238,15 @@ paths:
                         allOf:
                           - $ref: "#/components/schemas/SetupRecord"
                           - nullable: true
+                      replay:
+                        allOf:
+                          - $ref: "#/components/schemas/SetupRecord"
+                          - nullable: true
                     required:
                       - finalize
                       - dev_server
                       - qa
+                      - replay
                 required:
                   - projectId
                   - records
@@ -40326,7 +40339,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/DevServerWizardErrorResponse"
         "409":
-          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`. Nothing was started and the stored record did not change."
+          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`, `replay_address_not_public`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:
@@ -45954,7 +45967,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/FinalizeWizardErrorResponse"
         "409":
-          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`. Nothing was started and the stored record did not change."
+          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`, `replay_address_not_public`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:
@@ -60576,6 +60589,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LogSourceErrorResponse"
+        "409":
+          description: A built-in source, which goes away with the project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSourceErrorResponse"
   /api/projects/{projectId}/log-sources/{sourceId}/rotate:
     post:
       tags:
@@ -60616,6 +60635,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LogSourceErrorResponse"
+        "409":
+          description: A built-in source, which has no token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSourceErrorResponse"
   /api/projects/{projectId}/log-sources/{sourceId}/revoke:
     post:
       tags:
@@ -60652,6 +60677,12 @@ paths:
                 $ref: "#/components/schemas/LogSourceErrorResponse"
         "404":
           description: Project or source not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogSourceErrorResponse"
+        "409":
+          description: A built-in source, which has no token.
           content:
             application/json:
               schema:
@@ -74176,6 +74207,161 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/production/health:
+    get:
+      tags:
+        - Environments
+      summary: Uptime, restarts and use of a production app
+      description: Measured on Agent Hub's own production hosts. No AWS account is asked.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The figures.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    nullable: true
+                    enum:
+                      - building
+                      - starting
+                      - live
+                      - unhealthy
+                      - stopped
+                      - null
+                    description: Null while nothing was started.
+                  stopping:
+                    type: boolean
+                  detail:
+                    type: string
+                    nullable: true
+                  commit:
+                    type: string
+                    nullable: true
+                  liveSince:
+                    type: number
+                    nullable: true
+                    description: Epoch ms.
+                  size:
+                    type: object
+                    nullable: true
+                    properties:
+                      name:
+                        type: string
+                      cpus:
+                        type: number
+                      memoryMib:
+                        type: number
+                      diskGib:
+                        type: number
+                    required:
+                      - name
+                      - cpus
+                      - memoryMib
+                      - diskGib
+                    description: What is reserved for the app.
+                  now:
+                    type: object
+                    nullable: true
+                    properties:
+                      at:
+                        type: number
+                      cpus:
+                        type: number
+                      memoryMib:
+                        type: number
+                      diskMib:
+                        type: number
+                        nullable: true
+                    required:
+                      - at
+                      - cpus
+                      - memoryMib
+                      - diskMib
+                    description: What all its containers use together. Null when it does not run or its host sent nothing for five minutes.
+                  day:
+                    type: object
+                    properties:
+                      uptime:
+                        type: number
+                        nullable: true
+                        description: Part of 1 of the minutes in which it was up. Null when nothing was seen. Time a person had it stopped, or its host was not in contact, does not count.
+                      restarts:
+                        type: integer
+                        description: Containers that ended and were restarted.
+                    required:
+                      - uptime
+                      - restarts
+                  week:
+                    type: object
+                    properties:
+                      uptime:
+                        type: number
+                        nullable: true
+                        description: Part of 1 of the minutes in which it was up. Null when nothing was seen. Time a person had it stopped, or its host was not in contact, does not count.
+                      restarts:
+                        type: integer
+                        description: Containers that ended and were restarted.
+                    required:
+                      - uptime
+                      - restarts
+                  history:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at:
+                          type: number
+                        up:
+                          type: boolean
+                        cpus:
+                          type: number
+                          nullable: true
+                        memoryMib:
+                          type: number
+                          nullable: true
+                        diskMib:
+                          type: number
+                          nullable: true
+                      required:
+                        - at
+                        - up
+                        - cpus
+                        - memoryMib
+                        - diskMib
+                    description: The last 24 hours in steps of ten minutes, oldest first.
+                required:
+                  - state
+                  - stopping
+                  - detail
+                  - commit
+                  - liveSince
+                  - size
+                  - now
+                  - day
+                  - week
+                  - history
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/production/start:
     post:
       tags:
@@ -83182,7 +83368,7 @@ paths:
                 required:
                   - error
         "409":
-          description: "QA is recorded as not applying (`qa_not_applicable`). Undo that first. With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`. Nothing was started and the stored record did not change."
+          description: "QA is recorded as not applying (`qa_not_applicable`). Undo that first. With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`, `replay_address_not_public`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:
@@ -84228,6 +84414,15 @@ paths:
           name: id
           in: path
         - schema:
+            type: integer
+            nullable: true
+            minimum: 0
+            description: Which event of the recording this chunk begins with, counted from 0. Events that are stored already are left out, so a recorder can send again what it heard no answer to, with more behind it, and chunks may arrive in any order. Left out, every chunk is appended whole.
+          required: false
+          description: Which event of the recording this chunk begins with, counted from 0. Events that are stored already are left out, so a recorder can send again what it heard no answer to, with more behind it, and chunks may arrive in any order. Left out, every chunk is appended whole.
+          name: from
+          in: query
+        - schema:
             type: string
             description: Optional per-project RUM ingest token. When present it must be valid, and must match the project of any already-attributed capture.
           required: false
@@ -84331,7 +84526,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ReplayIngestErrorResponse"
         "409":
-          description: Replay is finalized (triage-linked to a support ticket or card) and cannot accept more events.
+          description: Replay is finalized (triage-linked to a support ticket or card) and cannot accept more events, or events before `from` are not stored.
           content:
             application/json:
               schema:
@@ -85235,6 +85430,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RumWizardErrorResponse"
+        "409":
+          description: An unattended setup named the session of another run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RumWizardErrorResponse"
         "500":
           description: Stage or commit failed.
           content:
@@ -85272,7 +85473,10 @@ paths:
                 maskAllText:
                   type: boolean
                   description: Masking policy for the injected recorder, chosen per target app at setup time. `false` (default) masks password + PII fields only and records other inputs/text verbatim — the right default for instrumenting third-party apps. `true` masks ALL text and inputs (only structure/layout/timing recorded). Baked into the recorder init the wizard writes; it is NOT Agent Hub's own self-recording setting.
-              description: Optional masking policy for the injected recorder.
+                unattended:
+                  type: boolean
+                  description: "`true` starts a session that asks nothing, decides from the repository and ends with a setup record. Only on a project created with the self-running option, for an Admin or Owner in person."
+              description: Optional masking policy for the injected recorder. An unattended session always masks all text and inputs.
       responses:
         "201":
           description: Wizard session spawned.
@@ -85288,6 +85492,12 @@ paths:
                 $ref: "#/components/schemas/RumWizardErrorResponse"
         "404":
           description: Project not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RumWizardErrorResponse"
+        "409":
+          description: "With `unattended`: the project was created without the option (`autonomy_only_at_creation`), it is off (`autonomy_off`), automatic work is held (such as `project_paused` or `model_spend_cap`), or something is missing or in the way: `setup_in_progress`, `no_repository`, `no_agent`, `autonomy_owner_not_admin`, `finalize_not_set_up`, `dev_server_not_set_up`, `browser_tools_off`, `qa_not_applicable`, `replay_address_not_public`. Nothing was started and the stored record did not change."
           content:
             application/json:
               schema:

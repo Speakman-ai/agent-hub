@@ -49,6 +49,11 @@ export class FakeProductionDocker implements ProductionDocker {
   finishes = new Map<string, number>();
   onRun: (argv: string[]) => void = () => {};
   logOutput = (container: string): string => `output of ${container}`;
+  /** What each service printed, for whoever asks by container id. */
+  printed: Array<{ service: string; at: string; stream: 'stdout' | 'stderr'; text: string }> = [];
+  /** `docker stats` of every running container. */
+  stats = { cpu: '12.50%', memory: '100MiB / 512MiB' };
+  size = '2.1MB (virtual 190MB)';
   private next = 1;
 
   constructor(private readonly now: () => number) {}
@@ -67,6 +72,27 @@ export class FakeProductionDocker implements ProductionDocker {
 
   end(c: FakeContainer, exitCode = 1, oom = false): void {
     Object.assign(c, { running: false, exitCode, oom, finishedAt: this.now() });
+  }
+
+  /** Docker's time format, with a number of its own for each line. */
+  print(service: string, text: string, stream: 'stdout' | 'stderr' = 'stdout'): void {
+    const nth = String(this.printed.length + 1).padStart(6, '0');
+    const at = new Date(this.now()).toISOString().replace('Z', `${nth}Z`);
+    this.printed.push({ service, at, stream, text });
+  }
+
+  private readPrinted(c: FakeContainer, argv: string[]) {
+    const since = flagValues(argv, '--since')[0] ?? '';
+    const tail = Number(flagValues(argv, '--tail')[0]);
+    const lines = this.printed
+      .filter((l) => l.service === c.labels['agent-hub.app.service'] && l.at >= since)
+      .slice(-tail);
+    const of = (stream: string) =>
+      lines
+        .filter((l) => l.stream === stream)
+        .map((l) => `${l.at} ${l.text}\n`)
+        .join('');
+    return { ok: true, stdout: of('stdout'), stderr: of('stderr') };
   }
 
   private begin(c: FakeContainer): void {
@@ -95,6 +121,20 @@ export class FakeProductionDocker implements ProductionDocker {
       label!.includes('=')
         ? labels[label!.split('=')[0]!] === label!.split('=')[1]
         : label! in labels;
+    if (what === 'ps' && argv.includes('--format')) {
+      const all = this.containers.filter((c) => matches(c.labels));
+      const app = (c: FakeContainer) => c.labels['agent-hub.app.instance'];
+      const row = (c: FakeContainer) =>
+        argv.includes('--size')
+          ? [app(c), this.size]
+          : [c.id, app(c), c.labels['agent-hub.app.service'], c.running ? 'running' : 'exited'];
+      return ok(all.map((c) => `${row(c).join('\t')}\n`).join(''));
+    }
+    if (what === 'stats') {
+      const { cpu, memory } = this.stats;
+      const asked = this.containers.filter((c) => argv.includes(c.id));
+      return ok(asked.map((c) => `${c.id}\t${cpu}\t${memory}\n`).join(''));
+    }
     if (what === 'ps') {
       return ok(
         this.containers
@@ -159,6 +199,8 @@ export class FakeProductionDocker implements ProductionDocker {
       this.begin(this.containers.find((c) => c.name === argv[2])!);
       return ok();
     }
+    const byId = what === 'logs' && this.containers.find((c) => c.id === argv.at(-1));
+    if (byId) return this.readPrinted(byId, argv);
     if (what === 'logs') return ok(`${this.logOutput(argv.at(-1)!)}\n`);
     if (what === 'rm') {
       this.containers = this.containers.filter((c) => !argv.includes(c.id));

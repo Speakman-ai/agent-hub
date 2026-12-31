@@ -934,6 +934,23 @@ export function purgeProjectLogRecords(projectId: string): number {
   return run(projectId);
 }
 
+/** What is stored of a deleted project's logs, so that a project with its id starts empty. */
+export function deleteProjectLogs(projectId: string): void {
+  purgeProjectLogRecords(projectId);
+  const db = getLogsDb();
+  db.transaction(() => {
+    for (const table of ['log_issue_rates', 'log_issue_releases']) {
+      db.prepare(
+        `DELETE FROM ${table} WHERE issue_id IN (SELECT id FROM log_issues WHERE project_id = ?)`,
+      ).run(projectId);
+    }
+    for (const table of ['log_issue_fix_claims', 'log_issue_analyze_claims']) {
+      db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+    }
+    db.prepare('DELETE FROM log_issues WHERE project_id = ?').run(projectId);
+  })();
+}
+
 /**
  * Quota reaper: for a single project, evict the oldest records until its
  * stored bytes drop to or below the resolved quota. Bounded per call by

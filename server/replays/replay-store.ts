@@ -46,6 +46,12 @@ export interface ReplayEvent {
 export interface ReplayBlob {
   events: ReplayEvent[];
   meta: Record<string, unknown> | null;
+  /**
+   * How many events of the recording were received, for one that says where its batches
+   * begin (`AppendReplayInput.from`). More than `events` holds when a limit cut some off.
+   * In the blob and not on the row, so that it is written together with the events.
+   */
+  received?: number;
 }
 
 const REPLAY_CONTENT_TYPE = 'application/gzip';
@@ -88,8 +94,10 @@ export function computeDurationMs(events: ReplayEvent[]): number {
 export async function encodeReplayBlob(
   events: ReplayEvent[],
   meta: Record<string, unknown> | null | undefined,
+  received?: number,
 ): Promise<{ buffer: Buffer; uncompressedSize: number }> {
-  const json = JSON.stringify({ events, meta: meta ?? null } satisfies ReplayBlob);
+  const blob: ReplayBlob = { events, meta: meta ?? null, ...(received != null && { received }) };
+  const json = JSON.stringify(blob);
   const raw = Buffer.from(json, 'utf-8');
   return { buffer: await gzipAsync(raw), uncompressedSize: raw.length };
 }
@@ -101,6 +109,7 @@ export async function decodeReplayBlob(buf: Buffer): Promise<ReplayBlob> {
   return {
     events: Array.isArray(parsed.events) ? parsed.events : [],
     meta: parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : null,
+    ...(Number.isInteger(parsed.received) && { received: parsed.received }),
   };
 }
 
@@ -142,6 +151,8 @@ export interface StoreReplayInput {
   projectId?: string | null;
   supportTicketId?: string | null;
   cardId?: string | null;
+  /** See `ReplayBlob.received`. */
+  received?: number;
 }
 
 export interface ReplayStoreDeps {
@@ -163,7 +174,7 @@ export async function storeReplay(
   const { stmts, config } = deps;
   const id = input.id ?? uuidv4();
   const meta = input.meta ?? null;
-  const { buffer, uncompressedSize } = await encodeReplayBlob(input.events, meta);
+  const { buffer, uncompressedSize } = await encodeReplayBlob(input.events, meta, input.received);
 
   const store = getArtifactStore(config);
   const key = buildReplayKey(id);
@@ -325,6 +336,21 @@ export interface AppendReplayInput {
    * one-shot's per-project ownership.
    */
   projectId?: string | null;
+  /**
+   * Which event of the recording this batch begins with, counted from 0. Events the replay
+   * has already are left out, so a recorder can send again what it heard no answer to, and
+   * more with it, in any order of arrival. A batch that begins after the next event is
+   * refused. Left out: every batch is appended whole.
+   */
+  from?: number;
+}
+
+/** A batch begins after events that are not stored (`AppendReplayInput.from`). */
+export class ReplayEventsMissingError extends Error {
+  constructor(from: number, received: number) {
+    super(`events ${received} to ${from - 1} are missing before this batch`);
+    this.name = 'ReplayEventsMissingError';
+  }
 }
 
 export interface AppendReplayOptions {
@@ -479,6 +505,7 @@ async function appendReplayEventsUnlocked(
   const incomingProjectId = input.projectId ?? null;
 
   if (!existing) {
+    if (input.from) throw new ReplayEventsMissingError(input.from, 0);
     if (
       options.requireSnapshotOnFirstChunk &&
       !input.events.some((e) => e.type === RRWEB_FULL_SNAPSHOT)
@@ -505,6 +532,7 @@ async function appendReplayEventsUnlocked(
       events,
       meta: input.meta ?? null,
       projectId: incomingProjectId,
+      ...(input.from != null && { received: input.events.length }),
     });
     return { row, created: true, durationCapped: false };
   }
@@ -523,20 +551,36 @@ async function appendReplayEventsUnlocked(
   // failure) must cost O(1) per rejected append — the old order paid a full
   // decode of a possibly-hundreds-of-MB blob just to refuse the merge.
   const byteCap = options.totalUncompressedByteCap ?? Infinity;
-  if (existing.uncompressed_size >= byteCap) {
-    throw new ReplayByteCapError(existing.uncompressed_size, byteCap);
-  }
   const durationCap = options.maxDurationMs ?? Infinity;
-  if (existing.duration_ms >= durationCap) {
-    throw new ReplayDurationCapError(existing.duration_ms, durationCap);
-  }
-  if (existing.event_count + input.events.length > totalEventCap) {
-    throw new ReplayEventCapError(existing.event_count + input.events.length, totalEventCap);
-  }
+  const requireRoom = (count: number): void => {
+    if (existing.uncompressed_size >= byteCap) {
+      throw new ReplayByteCapError(existing.uncompressed_size, byteCap);
+    }
+    if (existing.duration_ms >= durationCap) {
+      throw new ReplayDurationCapError(existing.duration_ms, durationCap);
+    }
+    if (existing.event_count + count > totalEventCap) {
+      throw new ReplayEventCapError(existing.event_count + count, totalEventCap);
+    }
+  };
+  // With `from`, what is stored already has to be known first: it is acknowledged, and
+  // not refused for want of room. Such a recorder begins a new replay after a refusal, so
+  // a full one is decoded for it once and not at every flush.
+  if (input.from == null) requireRoom(input.events.length);
 
   const store = getArtifactStoreForLocation(existing, config);
   const prev = await decodeReplayBlob(await store.getBuffer(existing.storage_key));
   let batch = input.events;
+  // Batches of both kinds can follow each other in one replay.
+  let received = prev.received == null ? undefined : prev.received + input.events.length;
+  if (input.from != null) {
+    const had = prev.received ?? prev.events.length;
+    if (input.from > had) throw new ReplayEventsMissingError(input.from, had);
+    batch = batch.slice(had - input.from);
+    if (batch.length === 0) return { row: existing, created: false, durationCapped: false };
+    requireRoom(batch.length);
+    received = had + batch.length;
+  }
   let durationCapped = false;
   if (Number.isFinite(durationCap) && prev.events.length > 0) {
     const split = splitAtDurationCap(prev.events[0].timestamp, batch, durationCap);
@@ -553,7 +597,7 @@ async function appendReplayEventsUnlocked(
   }
 
   const meta = prev.meta ?? input.meta ?? null;
-  const { buffer, uncompressedSize } = await encodeReplayBlob(mergedEvents, meta);
+  const { buffer, uncompressedSize } = await encodeReplayBlob(mergedEvents, meta, received);
 
   // CAS-before-blob, a DB-level backstop UNDER the per-id lock. The lock already
   // makes `linkReplay` mutually exclusive with this whole critical section, so

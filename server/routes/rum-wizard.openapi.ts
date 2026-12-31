@@ -3,6 +3,7 @@
  */
 
 import { z, registerPath, registerComponent } from '../openapi/registry.js';
+import { UNATTENDED_START_CONFLICT, UnattendedSetupBody } from './setup-records.openapi.js';
 
 const jsonContent = <T extends z.ZodTypeAny>(schema: T) => ({
   'application/json': { schema },
@@ -196,6 +197,7 @@ registerPath({
       'Payload invalid: empty/invalid files list, a listed path missing from the worktree or not a regular file, nothing to commit, or no worktree-bearing session found.',
     ),
     404: errorResponse('Project not found.'),
+    409: errorResponse('An unattended setup named the session of another run.'),
     500: errorResponse('Stage or commit failed.'),
   },
 });
@@ -225,8 +227,12 @@ registerPath({
               description:
                 "Masking policy for the injected recorder, chosen per target app at setup time. `false` (default) masks password + PII fields only and records other inputs/text verbatim — the right default for instrumenting third-party apps. `true` masks ALL text and inputs (only structure/layout/timing recorded). Baked into the recorder init the wizard writes; it is NOT Agent Hub's own self-recording setting.",
             }),
+            ...UnattendedSetupBody.shape,
           })
-          .openapi({ description: 'Optional masking policy for the injected recorder.' }),
+          .openapi({
+            description:
+              'Optional masking policy for the injected recorder. An unattended session always masks all text and inputs.',
+          }),
       ),
     },
   },
@@ -237,6 +243,7 @@ registerPath({
     },
     400: errorResponse('Project has no cwd configured, or no agents to host the wizard.'),
     404: errorResponse('Project not found.'),
+    409: errorResponse(UNATTENDED_START_CONFLICT),
     500: errorResponse('Wizard agent could not be resolved.'),
   },
 });

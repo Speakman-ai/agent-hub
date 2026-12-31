@@ -54,7 +54,7 @@ An app a person started by hand gets a deployment of its own at the first deploy
 
 ## One at a time
 
-A deploy is over when its window is. `requestProductionDeploy({ project, commit })` in `server/preview/production-release.ts` starts one for work no person asked for. It keeps the newest commit when another deploy is under way, so three merges during a deploy make one further deploy, of the last one. That is stored, and waits through a restart and a pause. A commit that arrives during a pause is refused, like every other deploy trigger. A deploy that has begun is finished also when a pause comes. A deploy trigger on a branch that names the hosted environment uses it.
+A deploy is over when its window is. `requestProductionDeploy({ project, commit })` in `server/preview/production-release.ts` starts one for work no person asked for. It keeps the newest commit when another deploy is under way, so three merges during a deploy make one further deploy, of the last one. That is stored, and waits through a restart and a pause. A commit that arrives during a pause is refused, like every other deploy trigger. A deploy that has begun is finished also when a pause comes. A deploy trigger on a branch that names the hosted environment uses it, and every self-running project has [one for merges](production-wiring.md#deploy-on-merge) from its creation.
 
 ## After a restart of the Hub
 

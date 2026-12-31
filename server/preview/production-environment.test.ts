@@ -15,6 +15,7 @@ import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
 import { getDb, initDb } from '../db.js';
+import * as checkpoint from '../db-checkpoint.js';
 import {
   MIGRATION_SERVICE,
   createProductionHost,
@@ -22,10 +23,21 @@ import {
   runProductionHostJob,
   type ProductionHost,
 } from '../finalize/runner-agent-production.js';
+import { lastWholeLines } from '../finalize/production-job-wire.js';
+import { createProductionObserver } from '../finalize/runner-agent-production-observe.js';
 import { httpTransport, registerAgent, type HttpAgentTransport } from '../finalize/runner-agent.js';
 import { enqueueRunnerJob, readRunnerJobLogs } from '../finalize/runner-queue.js';
 import createRunnerRoutes from '../finalize/runner-routes.js';
 import { LocalDirBundleStore } from '../finalize/worktree-bundle.js';
+import { listLogSources } from '../logs/log-sources-store.js';
+import {
+  closeLogsDb,
+  getLogsDb,
+  initLogsDb,
+  queryLogRecords,
+  setLogsDbPathForTests,
+} from '../logs/logs-db.js';
+import { flushLogWriteQueue, resetLogWriteQueueForTests } from '../logs/log-write-queue.js';
 import { openOrgDatabases } from '../org-databases.js';
 import { getActiveOrgId, getOrgsDb, initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import { pausedAutonomy } from '../project-autonomy.js';
@@ -58,7 +70,7 @@ import {
 } from './production-environment.js';
 import { createEnvironmentReaper } from './environment-reaper.js';
 import { APP_PORT_RANGE } from './production-app-ports.js';
-import { getInstance, patchInstance } from './production-environment-store.js';
+import { getInstance, loadRedactionValues, patchInstance } from './production-environment-store.js';
 import { purgeProjectMail, saveSender, senderToken } from './production-email-store.js';
 import { redactProductionOutput } from './production-redaction.js';
 import {
@@ -72,8 +84,13 @@ import {
   listProductionHosts,
   onProductionPoolChange,
 } from './production-host-pool.js';
+import { lastFiguresAt, readProductionHealth } from './production-health-history.js';
+import { productionLogSourceId } from './production-output.js';
 import { createProductionHostScaler, type ProductionPoolCloud } from './production-host-scaler.js';
 import { planProductionApp } from './production-app-plan.js';
+
+// So that a test can say that the log store is behind.
+vi.mock('../db-checkpoint.js', async (original) => ({ ...(await original<object>()) }));
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -187,11 +204,15 @@ beforeEach(async () => {
         recordResult: (id, result) => supervisor.recordResult(id, result),
         recordOutput: (id, frames) => supervisor.recordOutput(id, frames),
         recordReport: (host, report) => supervisor.recordReport(host, report),
+        recordAppOutput: (host, batch) => supervisor.recordAppOutput(host, batch),
+        recordUsage: (host, apps) => supervisor.recordUsage(host, apps),
       },
     }),
   );
   await new Promise<void>((r) => {
     server = app.listen(0, '127.0.0.1', () => r());
+    // Some tests keep this thread busy for longer than an idle connection is kept.
+    server.keepAliveTimeout = 60_000;
   });
   hubUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -377,7 +398,8 @@ describe('the address the edge gets', () => {
     await hostsWork();
     await hostsWork();
     expect(getInstance(id)).toMatchObject({ state: 'live', edgePort: 20500 });
-  });
+    // The supervisor goes through about twelve thousand rows several times.
+  }, 60_000);
 
   it('is not taken from a report that names a port the app was not given', async () => {
     const id = await goLive();
@@ -1817,5 +1839,378 @@ describe('the database of the app', () => {
     vi.stubEnv('AGENT_HUB_PRODUCTION_DATABASE_INSTANCE', '');
     await goLive();
     expect(getProjectDatabase(getActiveOrgId(), project.id)).toBeNull();
+  });
+});
+
+describe('what the host sees of the app', () => {
+  let look: () => Promise<void>;
+  const lines = () => queryLogRecords({ projectId: project.id, limit: 100 }).records.reverse();
+
+  beforeEach(() => {
+    setLogsDbPathForTests(path.join(dir, 'logs.db'));
+    initLogsDb(dir);
+    resetLogWriteQueueForTests();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetLogWriteQueueForTests();
+    closeLogsDb();
+    setLogsDbPathForTests(null);
+  });
+  const observe = () => {
+    const { docker, hub } = onlyMachine();
+    const observer = createProductionObserver({ docker, transport: hub });
+    look = async () => {
+      await observer.round();
+      flushLogWriteQueue();
+    };
+  };
+
+  it('puts a printed line on the Logs page within a minute, with nothing configured', async () => {
+    const id = await goLive();
+    observe();
+    await look();
+    const { docker } = onlyMachine();
+    docker.print('web', 'hello from the app');
+    const printed = clock;
+    while (!lines().length) {
+      advance(10_000);
+      expect(clock - printed).toBeLessThanOrEqual(MINUTE);
+      await look();
+    }
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        ...{ body: 'hello from the app', service_name: 'web', environment: 'production' },
+        ...{ source_id: productionLogSourceId(project.id), severity_number: 0 },
+        attributes_json: expect.stringContaining(id),
+      }),
+    ]);
+    expect(Math.abs(lines()[0]!.time_unix_nano / 1e6 - printed)).toBeLessThan(2);
+    expect(listLogSources(project.id)).toEqual([
+      expect.objectContaining({
+        ...{ name: 'Production app', builtIn: true, tokenPrefix: null, status: 'active' },
+      }),
+    ]);
+  });
+
+  it('masks secrets of the app and what the project redacts, and reads levels', async () => {
+    await goLive();
+    observe();
+    const { docker } = onlyMachine();
+    docker.print('web', `token is ${SECRET}`);
+    docker.print('web', 'signed in with Bearer abcdefghijklmnopqrstuvwxyz012345', 'stderr');
+    docker.print('web', '{"level":50,"msg":"boom"}');
+    docker.print('web', 'TypeError: x is not a function', 'stderr');
+    await look();
+    const [secret, bearer, json, thrown] = lines();
+    expect(secret!.body).not.toContain(SECRET);
+    expect(bearer!.body).not.toContain('abcdefghijklmnopqrstuvwxyz012345');
+    expect(bearer!.severity_number).toBe(0);
+    expect(json!.severity_number).toBe(17);
+    expect(thrown!.severity_number).toBe(17);
+  });
+
+  it('stores no part of a secret at the end of what a line may hold', async () => {
+    const id = await goLive();
+    const { hub } = onlyMachine();
+    const send = (n: number, text: string) =>
+      hub.postProductionOutput({
+        ...{ instanceId: id, service: 'web', cut: false },
+        lines: [{ at: `2026-12-01T00:00:00.00000000${n}Z`, stream: 'stdout', text }],
+      });
+    const limit = 16 * 1024;
+    await send(1, 'x'.repeat(limit - SECRET.length) + SECRET);
+    await send(2, 'x'.repeat(limit - SECRET.length + 1) + SECRET);
+    const [whole, tooLong] = lines();
+    expect(whole!.body).toMatch(/x\*\*\*$/);
+    expect(tooLong!.body).toBe('(A line longer than 16 KB was left out.)');
+  });
+
+  it('cuts kept logs at the end of a line, so that no half secret stays', () => {
+    const text = `${'a'.repeat(50)} ${SECRET}\n${'b'.repeat(90)}\n`;
+    for (let max = 1; max <= text.length; max++) {
+      const kept = lastWholeLines(text, max);
+      expect(text.endsWith(kept)).toBe(true);
+      expect(kept === text || !kept.includes(SECRET.slice(-3))).toBe(true);
+    }
+    expect(lastWholeLines(text, 91)).toBe(`${'b'.repeat(90)}\n`);
+  });
+
+  it('masks what the running version was given after the setting was changed or deleted', async () => {
+    let settings = { env: { TOKEN: SECRET } as Record<string, string>, redactValues: [SECRET] };
+    newHub({ secrets: () => settings });
+    const id = await goLive();
+    observe();
+    settings = { env: {}, redactValues: [] };
+    onlyMachine().docker.print('web', `token is ${SECRET}`);
+    await look();
+    settings = { env: { TOKEN: 'another-secret' }, redactValues: ['another-secret'] };
+    onlyMachine().docker.print('web', `still ${SECRET}`);
+    await look();
+    expect(lines().map((l) => l.body)).toEqual(['token is ***', 'still ***']);
+
+    // Kept logs, and a version started again without a build, go by the same values.
+    const { docker } = onlyMachine();
+    docker.logOutput = () => `crashed with ${SECRET}`;
+    docker.crashing.add('web');
+    docker.end(docker.service('web'));
+    for (let n = 0; n < 8; n++) {
+      advance(2 * MINUTE);
+      await hostsWork();
+    }
+    expect(getInstance(id)!.logs).toContain('crashed with ***');
+    stopProductionInstance(id);
+    await hostsWork();
+    await hostsWork();
+    const again = started({ restart: {} });
+    expect(loadRedactionValues(again)).toContain(SECRET);
+    // Only encrypted.
+    const row = getOrgsDb().prepare('SELECT * FROM production_instances WHERE id = ?').get(again);
+    expect(JSON.stringify(row)).not.toContain(SECRET);
+  });
+
+  it('masks the variables of a version from before its secrets were kept', async () => {
+    let settings = { env: { TOKEN: SECRET } as Record<string, string>, redactValues: [SECRET] };
+    newHub({ secrets: () => settings });
+    await goLive();
+    getOrgsDb().prepare('UPDATE production_instances SET redaction_ciphertext = NULL').run();
+    settings = { env: {}, redactValues: [] };
+    observe();
+    onlyMachine().docker.print('web', `token is ${SECRET}`);
+    await look();
+    expect(lines()[0]!.body).toBe('token is ***');
+  });
+
+  it('keeps no line while the secrets to mask cannot be read, and takes it later', async () => {
+    await goLive();
+    const db = getOrgsDb();
+    const kept = db.prepare('SELECT redaction_ciphertext FROM production_instances').pluck().get();
+    const store = (value: unknown) =>
+      db.prepare('UPDATE production_instances SET redaction_ciphertext = ?').run(value);
+    store('v1:not:readable');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    observe();
+    onlyMachine().docker.print('web', `token is ${SECRET}`);
+    await expect(look()).rejects.toThrow('503');
+    expect(lines()).toEqual([]);
+    store(kept);
+    await look();
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('takes a line once the log store has room, and stores none twice', async () => {
+    await goLive();
+    observe();
+    await look();
+    const pressed = vi.spyOn(checkpoint, 'isWalUnderPressureLabel').mockReturnValue(true);
+    onlyMachine().docker.print('web', 'one');
+    await look();
+    expect(lines()).toEqual([]);
+    pressed.mockRestore();
+    await look();
+    await look();
+    expect(lines().map((l) => l.body)).toEqual(['one']);
+  });
+
+  it.each([
+    ['the lines', 'BEFORE INSERT ON log_records'],
+    ['where it got to', 'BEFORE UPDATE ON production_log_cursors'],
+  ])('loses and repeats no line when writing %s fails', async (_name, when) => {
+    await goLive();
+    observe();
+    await look();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getLogsDb().exec(`CREATE TRIGGER broken ${when} BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    onlyMachine().docker.print('web', 'one');
+    onlyMachine().docker.print('web', 'two');
+    await expect(look()).rejects.toThrow('503');
+    expect(lines()).toEqual([]);
+    getLogsDb().exec('DROP TRIGGER broken');
+    await look();
+    expect(lines().map((l) => l.body)).toEqual(['one', 'two']);
+  });
+
+  it('has a line on disk before the host hears so, also when the Hub ends right then', async () => {
+    await goLive();
+    observe();
+    const { docker, hub } = onlyMachine();
+    docker.print('web', 'one');
+    await createProductionObserver({ docker, transport: hub }).round();
+    // What was only in memory is gone, and so is what the agent remembered.
+    resetLogWriteQueueForTests();
+    closeLogsDb();
+    initLogsDb(dir);
+    newHub();
+    observe();
+    docker.print('web', 'two');
+    await look();
+    expect(lines().map((l) => l.body)).toEqual(['one', 'two']);
+  });
+
+  it('says that output is missing when there was too much of it', async () => {
+    await goLive();
+    observe();
+    for (let i = 0; i < 2100; i++) onlyMachine().docker.print('web', `line ${i}`);
+    await look();
+    flushLogWriteQueue();
+    const all = queryLogRecords({ projectId: project.id, text: 'missing' }).records;
+    expect(all[0]!.body).toMatch(/^Some output of web before this line is missing/);
+  });
+
+  it('is taken from the host the app is on, and only from a production host', async () => {
+    const id = await goLive();
+    const { hub } = onlyMachine();
+    const line = { at: '2026-12-01T00:00:00.000000001Z', stream: 'stdout' as const, text: 'x' };
+    const batch = { instanceId: id, service: 'web', lines: [line], cut: false };
+    expect(supervisor.recordAppOutput('i-another', batch)).toBe(line.at);
+    flushLogWriteQueue();
+    expect(lines()).toEqual([]);
+    const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, []);
+    await expect(httpTransport(hubUrl, token).postProductionOutput(batch)).rejects.toThrow('403');
+    await expect(httpTransport(hubUrl, token).postProductionUsage([])).rejects.toThrow('403');
+    await expect(hub.postProductionOutput({ nope: 1 } as never)).rejects.toThrow('400');
+    await expect(hub.postProductionUsage('nope' as never)).rejects.toThrow('400');
+  });
+
+  it('counts uptime, restarts and use of the version visitors get', async () => {
+    const id = await goLive();
+    observe();
+    await look();
+    const health = () => readProductionHealth(project.id, clock);
+    expect(health()).toMatchObject({
+      ...{ state: 'live', commit: getInstance(id)!.commitSha, day: { uptime: 1, restarts: 0 } },
+      size: { name: 'small', cpus: 0.5, memoryMib: 1024, diskGib: 10 },
+      now: { cpus: 0.25, memoryMib: 200, diskMib: expect.any(Number) },
+    });
+    const { docker } = onlyMachine();
+    const minutes = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        advance(MINUTE);
+        await hostsWork();
+      }
+    };
+    await minutes(8);
+    docker.end(docker.service('web'));
+    advance(MINUTE);
+    await hostsWork();
+    expect(health().day.restarts).toBe(1);
+    await minutes(1);
+    const day = health().day;
+    expect(day.uptime).toBeGreaterThan(0.7);
+    expect(day.uptime).toBeLessThan(1);
+    expect(health().history.some((p) => !p.up)).toBe(true);
+    // Its host has measured nothing since.
+    expect(health().now).toBeNull();
+  });
+
+  it('counts a restart also while another container of the app begins to count anew', async () => {
+    const id = await goLive();
+    const { docker } = onlyMachine();
+    const restarts = () => readProductionHealth(project.id, clock).day.restarts;
+    const ends = async (service: string) => {
+      docker.end(docker.service(service));
+      await hostsWork();
+      advance(10_000);
+      await hostsWork();
+    };
+    await ends('web');
+    await ends('web');
+    expect(restarts()).toBe(2);
+    // Long enough for "web" to be stable, whose count ends in the same look that sees "db" end.
+    advance(11 * MINUTE);
+    docker.end(docker.service('db'));
+    await hostsWork();
+    expect(getInstance(id)!.restarts).toBe(1);
+    expect(restarts()).toBe(3);
+    // Nothing was reported while both happened.
+    advance(11 * MINUTE);
+    await onlyMachine().host.check();
+    docker.end(docker.service('web'));
+    await onlyMachine().host.check();
+    await hostsWork();
+    expect(restarts()).toBe(4);
+  });
+
+  it('counts the restarts of an agent that was started again from 0', async () => {
+    const id = await goLive();
+    const report = (since: number, total: number) =>
+      supervisor.recordReport(getInstance(id)!.hostInstanceId!, {
+        partial: [],
+        apps: [
+          {
+            ...{ instanceId: id, status: 'running', detail: null, address: null },
+            ...{ restarts: 0, restarted: { since, total } },
+          },
+        ],
+      });
+    const restarts = () => readProductionHealth(project.id, clock).day.restarts;
+    report(1, 3);
+    report(1, 3);
+    expect(restarts()).toBe(3);
+    report(2, 0);
+    report(2, 4);
+    expect(restarts()).toBe(7);
+  });
+
+  it('does not count time a person had it stopped, or before it was ever up', async () => {
+    const id = started();
+    await runnerBuilds();
+    advance(MINUTE);
+    await supervisor.tick();
+    expect(readProductionHealth(project.id, clock).day.uptime).toBeNull();
+    await machinesCome();
+    await hostsWork();
+    await hostsWork();
+    expect(readProductionHealth(project.id, clock).day.uptime).toBe(1);
+    stopProductionInstance(id);
+    for (let i = 0; i < 5; i++) {
+      advance(MINUTE);
+      await hostsWork();
+    }
+    expect(readProductionHealth(project.id, clock)).toMatchObject({
+      ...{ state: 'stopped', now: null, day: { uptime: 1 } },
+    });
+  });
+
+  it('takes use that arrives while the app first starts for no sign that it was up', async () => {
+    answers = false;
+    started();
+    await runnerBuilds();
+    await machinesCome();
+    await hostsWork();
+    observe();
+    await look();
+    expect(readProductionHealth(project.id, clock)).toMatchObject({
+      ...{ state: 'starting', now: { cpus: 0.25 }, day: { uptime: null } },
+    });
+    for (let i = 0; i < 3; i++) {
+      advance(10_000);
+      await hostsWork();
+    }
+    advance(MINUTE);
+    answers = true;
+    await hostsWork();
+    await hostsWork();
+    const health = readProductionHealth(project.id, clock);
+    expect(health).toMatchObject({ state: 'live', day: { uptime: 1 } });
+    expect(health.history.every((p) => p.up)).toBe(true);
+  });
+
+  it('keeps a week, and nothing of a deleted project', async () => {
+    await goLive();
+    observe();
+    await look();
+    const db = getOrgsDb();
+    const count = () => db.prepare('SELECT COUNT(*) FROM production_minutes').pluck().get();
+    const weekOld = clock / MINUTE - 7 * 24 * 60;
+    db.prepare(
+      'INSERT INTO production_minutes (org_id, project_id, minute, up) VALUES (?, ?, ?, 0)',
+    ).run(getActiveOrgId(), project.id, weekOld);
+    expect(count()).toBe(2);
+    await supervisor.tick();
+    expect(count()).toBe(1);
+    removeProductionEnvironment(project.id);
+    expect(count()).toBe(0);
+    expect(lastFiguresAt(getActiveOrgId(), project.id)).toBeNull();
   });
 });

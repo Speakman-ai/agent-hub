@@ -26,10 +26,11 @@
  */
 
 import type { LogRecordInput, LogRecordRow } from './logs-db.js';
-import { insertLogRecords } from './logs-db.js';
+import { getLogsDb, insertLogRecords } from './logs-db.js';
 import { publishLogTail } from './log-tail.js';
 import { publishLogIssueActivity, type LogIssueActivity } from './log-issue-activity.js';
 import {
+  MAX_BATCH_RECORDS,
   DEFAULT_WRITE_QUEUE_MAX_RECORDS,
   DEFAULT_WRITE_QUEUE_FLUSH_RECORDS,
   DEFAULT_WRITE_QUEUE_FLUSH_INTERVAL_MS,
@@ -219,6 +220,36 @@ export function enqueueLogRecords(records: LogRecordInput[]): EnqueueResult {
     return { enqueued: 0, dropped: records.length };
   }
   return getLogWriteQueue().enqueue(records);
+}
+
+/**
+ * Store records at once instead of queueing them, for a sender that keeps them until it
+ * hears that they are stored. `alongside` is a write to logs.db that is committed with
+ * them or not at all. False when the store takes nothing now; throws when a write fails,
+ * and then nothing of it is stored.
+ */
+export function writeLogRecordsNow(records: LogRecordInput[], alongside: () => void): boolean {
+  if (isWalUnderPressureLabel(LOGS_CHECKPOINT_LABEL)) return false;
+  const start = Date.now();
+  const written: ReturnType<typeof insertLogRecords>[] = [];
+  getLogsDb().transaction(() => {
+    for (let i = 0; i < records.length; i += MAX_BATCH_RECORDS) {
+      written.push(insertLogRecords(records.slice(i, i + MAX_BATCH_RECORDS), start));
+    }
+    alongside();
+  })();
+  incLogMetric('accepted', records.length);
+  for (const { inserted, records: rows, issues } of written) {
+    recordLogFlush(inserted, Date.now() - start);
+    try {
+      if (rows.length) publishLogTail(rows);
+      if (issues.length) publishLogIssueActivity(issues);
+    } catch (err) {
+      // They are stored. A listener that fails must not have them sent again.
+      console.warn('[log-write-queue] publishing stored records failed:', err);
+    }
+  }
+  return true;
 }
 
 /** Force-drain the shared queue (graceful shutdown + deterministic tests). */

@@ -3,6 +3,7 @@
  *
  *   GET  /api/projects/:projectId/production
  *   GET  /api/projects/:projectId/production/logs
+ *   GET  /api/projects/:projectId/production/health
  *   POST /api/projects/:projectId/production/start
  *   POST /api/projects/:projectId/production/stop
  *
@@ -22,6 +23,7 @@ import {
   replaceUnhealthyInstance,
   startProductionInstance,
 } from '../preview/production-environment.js';
+import { readProductionHealth } from '../preview/production-health-history.js';
 import { publicUrlOf } from '../preview/production-domains.js';
 import { PRODUCTION_APP_SIZES, type ProductionAppSize } from '../preview/production-app-size.js';
 import { requireRole } from '../roles.js';
@@ -113,6 +115,56 @@ registerPath({
   },
 });
 
+const Uptime = z.object({
+  uptime: z.number().nullable().openapi({
+    description:
+      'Part of 1 of the minutes in which it was up. Null when nothing was seen. Time a person had it stopped, or its host was not in contact, does not count.',
+  }),
+  restarts: z.number().int().openapi({ description: 'Containers that ended and were restarted.' }),
+});
+const figure = z.number().nullable();
+const Health = z.object({
+  state: z.enum(PRODUCTION_STATES).nullable().openapi({
+    description: 'Null while nothing was started.',
+  }),
+  stopping: z.boolean(),
+  detail: z.string().nullable(),
+  commit: z.string().nullable(),
+  liveSince: z.number().nullable().openapi({ description: 'Epoch ms.' }),
+  size: z
+    .object({
+      ...{ name: z.string(), cpus: z.number(), memoryMib: z.number(), diskGib: z.number() },
+    })
+    .nullable()
+    .openapi({ description: 'What is reserved for the app.' }),
+  now: z
+    .object({ at: z.number(), cpus: z.number(), memoryMib: z.number(), diskMib: figure })
+    .nullable()
+    .openapi({
+      description:
+        'What all its containers use together. Null when it does not run or its host sent nothing for five minutes.',
+    }),
+  day: Uptime,
+  week: Uptime,
+  history: z
+    .array(
+      z.object({
+        ...{ at: z.number(), up: z.boolean(), cpus: figure, memoryMib: figure, diskMib: figure },
+      }),
+    )
+    .openapi({ description: 'The last 24 hours in steps of ten minutes, oldest first.' }),
+});
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/production/health',
+  tags: ['Environments'],
+  summary: 'Uptime, restarts and use of a production app',
+  description: "Measured on Agent Hub's own production hosts. No AWS account is asked.",
+  request: { params: Params },
+  responses: { 200: { description: 'The figures.', content: json(Health) }, 404: notHere },
+});
+
 registerPath({
   method: 'post',
   path: '/api/projects/{projectId}/production/start',
@@ -186,6 +238,11 @@ export default function createProductionEnvironmentRoutes(
   router.get(`${BASE}/logs`, requireRole('Admin'), (req: Request, res: Response) => {
     const project = selfRunning(req, res);
     if (project) res.json({ logs: getProductionEnvironment(project.id)?.logs ?? null });
+  });
+
+  router.get(`${BASE}/health`, (req: Request, res: Response) => {
+    const project = selfRunning(req, res);
+    if (project) res.json(readProductionHealth(project.id));
   });
 
   router.post(`${BASE}/start`, requireRole('Admin'), (req: Request, res: Response) => {

@@ -1,5 +1,5 @@
 /**
- * Unattended setup over HTTP: the start the three wizard routes share, and
+ * Unattended setup over HTTP: the start the wizard routes share, and
  *
  *   GET /api/projects/:projectId/setup-records
  *

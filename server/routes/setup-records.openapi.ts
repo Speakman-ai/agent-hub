@@ -92,6 +92,7 @@ registerPath({
             finalize: SetupRecordSchema.nullable(),
             dev_server: SetupRecordSchema.nullable(),
             qa: SetupRecordSchema.nullable(),
+            replay: SetupRecordSchema.nullable(),
           }),
         }),
       ),

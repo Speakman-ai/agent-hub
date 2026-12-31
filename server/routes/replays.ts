@@ -15,6 +15,7 @@ import {
   ReplayByteCapError,
   ReplayDurationCapError,
   ReplayFinalizedError,
+  ReplayEventsMissingError,
   ReplayNeedsSnapshotError,
   ReplayAttributionMismatchError,
   ReplaySegmentedLayoutError,
@@ -613,6 +614,12 @@ export default function createReplayRoutes(deps: RouteDeps): Router {
     async (req: Request, res: Response) => {
       try {
         const id = String(req.params.id);
+        const rawFrom = req.query.from;
+        if (rawFrom !== undefined && !SEGMENT_INDEX_RE.test(String(rawFrom))) {
+          return res
+            .status(400)
+            .json({ error: 'from must be the number of an event, counted from 0' });
+        }
         const decoded = decodeReplayBatchBody(req.body as Buffer);
         if (!decoded.ok) {
           return res.status(decoded.status).json({ error: decoded.error });
@@ -643,6 +650,7 @@ export default function createReplayRoutes(deps: RouteDeps): Router {
               events: parsed.value.events,
               meta: parsed.value.meta ?? null,
               projectId: attributedProjectId,
+              ...(rawFrom !== undefined && { from: Number(rawFrom) }),
             },
             {
               totalEventCap: MAX_EVENTS,
@@ -659,7 +667,7 @@ export default function createReplayRoutes(deps: RouteDeps): Router {
           if (err instanceof ReplayAttributionMismatchError) {
             return res.status(403).json({ error: err.message });
           }
-          if (err instanceof ReplayFinalizedError) {
+          if (err instanceof ReplayFinalizedError || err instanceof ReplayEventsMissingError) {
             return res.status(409).json({ error: err.message });
           }
           if (err instanceof ReplayEventCapError) {

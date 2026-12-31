@@ -71,6 +71,16 @@ export default function createLogSourceRoutes({ findProject }: RouteDeps): Route
     return { ok: true };
   }
 
+  /** False after the refusal of a change to a built-in source was sent. */
+  function mayChangeToken(req: Request, res: Response): boolean {
+    const source = getLogSource(req.params.projectId as string, req.params.sourceId as string);
+    if (!source?.builtIn) return true;
+    res.status(409).json({
+      error: 'This source is built in. It has no token, and goes away with the project.',
+    });
+    return false;
+  }
+
   function actorId(req: Request): string | null {
     return (req as AuthenticatedRequest).authUserId ?? null;
   }
@@ -159,6 +169,7 @@ export default function createLogSourceRoutes({ findProject }: RouteDeps): Route
     requireRole('Admin'),
     (req: Request, res: Response) => {
       if (!requireVisibleProject(req, res).ok) return;
+      if (!mayChangeToken(req, res)) return;
       const removed = deleteLogSource(
         req.params.projectId as string,
         req.params.sourceId as string,
@@ -176,6 +187,7 @@ export default function createLogSourceRoutes({ findProject }: RouteDeps): Route
     requireRole('Admin'),
     (req: Request, res: Response) => {
       if (!requireVisibleProject(req, res).ok) return;
+      if (!mayChangeToken(req, res)) return;
       const rotated = rotateLogSourceToken(
         req.params.projectId as string,
         req.params.sourceId as string,
@@ -193,6 +205,7 @@ export default function createLogSourceRoutes({ findProject }: RouteDeps): Route
     requireRole('Admin'),
     (req: Request, res: Response) => {
       if (!requireVisibleProject(req, res).ok) return;
+      if (!mayChangeToken(req, res)) return;
       const revoked = revokeLogSourceToken(
         req.params.projectId as string,
         req.params.sourceId as string,

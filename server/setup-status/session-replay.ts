@@ -1,6 +1,8 @@
 /**
- * Session replay. Ready: the project has a live recording key and a stored
- * recording. Missing: one of the two is not there. Never failing, as for logs.
+ * Session replay. Ready: a recorder in the app has reported with the project's key, or
+ * a recording is stored. A recorder sends one only when something fails, so an app that
+ * works has none. Missing: no key, or nothing has reported with it. Never failing: an
+ * app without visitors is silent too.
  */
 import { withDbHandle } from '../db.js';
 import { listRumSessionsByProject } from '../replays/rum-session-store.js';
@@ -12,7 +14,8 @@ import {
 } from '../setup-status-registry.js';
 
 function checkSessionReplay({ project, org }: SetupCheckContext): SetupCheckResult {
-  if (withDbHandle(org, () => listRumClients(project.id)).length === 0) {
+  const keys = withDbHandle(org, () => listRumClients(project.id));
+  if (keys.length === 0) {
     return { state: 'missing', reason: 'The project has no key for recording sessions.' };
   }
   const last = [
@@ -30,9 +33,21 @@ function checkSessionReplay({ project, org }: SetupCheckContext): SetupCheckResu
     .filter((at) => !!at)
     .sort()
     .at(-1);
-  return last
-    ? { state: 'ready', reason: `The last recording arrived on ${last.slice(0, 10)}.` }
-    : { state: 'missing', reason: 'There is a recording key, but no recording is stored.' };
+  if (last)
+    return { state: 'ready', reason: `The last recording arrived on ${last.slice(0, 10)}.` };
+  const seen = keys
+    .flatMap((k) => k.lastUsedAt ?? [])
+    .sort()
+    .at(-1);
+  return seen
+    ? {
+        state: 'ready',
+        reason: `The recorder last reported on ${seen.slice(0, 10)}. It sends a recording when something fails.`,
+      }
+    : {
+        state: 'missing',
+        reason: 'There is a recording key, but no recorder has reported with it.',
+      };
 }
 
 registerSetupItem({
@@ -41,4 +56,5 @@ registerSetupItem({
   order: 80,
   check: checkSessionReplay,
   setupPath: 'rum/setup-wizard',
+  kind: 'replay',
 });

@@ -132,6 +132,16 @@ export function revokeRumClient(projectId: string, clientId: string): boolean {
   return result.changes > 0;
 }
 
+/** The project a live key belongs to, without counting it as used. */
+export function findRumClientProject(token: string): string | null {
+  if (!TOKEN_REGEX.test(token)) return null;
+  const row = getStmts().getRumClientByPrefixHash.get(
+    token.slice(0, PREFIX_LENGTH),
+    hashToken(token),
+  ) as RumClientRow | undefined;
+  return row && !row.revoked_at ? row.project_id : null;
+}
+
 /**
  * Verify a presented `X-RUM-Token`. Returns the owning project + client id on
  * success, or null for a malformed / unknown / revoked token. On success,

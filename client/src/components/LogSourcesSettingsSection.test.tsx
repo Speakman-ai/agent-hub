@@ -133,6 +133,17 @@ describe('LogSourcesSettingsSection', () => {
     expect(screen.queryByTestId('logs-fresh-token')).not.toBeInTheDocument();
   });
 
+  it('offers no token actions on a built-in source', async () => {
+    (api.getLogSources as any).mockResolvedValue({
+      sources: [{ ...activeSource, tokenPrefix: null, builtIn: true }],
+    });
+    render(<LogSourcesSettingsSection projects={projects} />);
+    await screen.findByText(/Built in, from the production hosts/);
+    for (const id of ['logs-rotate', 'logs-revoke', 'logs-delete']) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+  });
+
   it('confirms before rotating and requires confirmation to proceed', async () => {
     (api.rotateLogSource as any).mockResolvedValue({
       ...activeSource,

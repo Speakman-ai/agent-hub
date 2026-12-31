@@ -10,6 +10,7 @@ const SKILLS: Record<SetupKind, string> = {
   finalize: 'finalize-setup',
   dev_server: 'dev-server-setup',
   qa: 'qa-setup',
+  replay: 'rum-setup',
 };
 
 const GOALS: Record<SetupKind, string> = {
@@ -18,6 +19,8 @@ const GOALS: Record<SetupKind, string> = {
   dev_server:
     "Save the project's dev server config with `dev-server/setup-apply`, and show that this session's preview starts and renders the app.",
   qa: 'Get the project to pass the QA readiness check, with a seed and test accounts where it needs them. Agent Hub turns Finalize QA on in advisory mode itself once this work is merged.',
+  replay:
+    'Add the session replay recorder to the app, so that a recording of what a visitor saw reaches this project when the app fails in their browser. `recording` below has the address, the key and the test hosts; `scan` is the scan of the project.',
 };
 
 const COMMIT_RULES: Record<SetupKind, string> = {
@@ -26,12 +29,15 @@ const COMMIT_RULES: Record<SetupKind, string> = {
   dev_server:
     'Commit repository changes only after the preview is ready and renders. Change nothing when the config alone is enough.',
   qa: 'The readiness check only sees committed work, so commit before each check. Agent Hub ships nothing from a run that stops.',
+  replay:
+    'Commit with `rum/setup-apply` only after the app installs, builds, passes its tests and renders as before.',
 };
 
 const EXAMPLE_CHECK: Record<SetupKind, { what: string; how: string; result: string }> = {
   finalize: { what: 'Unit tests', how: 'npm test', result: 'exit 0, 14 passed' },
   dev_server: { what: 'The app renders', how: 'preview screenshot of /', result: 'The task list' },
   qa: { what: 'QA can test the app', how: 'readiness check', result: 'Testable' },
+  replay: { what: 'The app builds with the recorder', how: 'npm run build', result: 'exit 0' },
 };
 
 const block = (value: object) =>

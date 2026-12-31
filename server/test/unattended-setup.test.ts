@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from 'crypto';
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -33,6 +33,10 @@ import { readQaSetupRow, recordQaNotApplicable } from '../qa-setup-turn-on.js';
 import { buildDevServerKickoffPrompt } from '../routes/dev-server-wizard.js';
 import { buildKickoffPrompt } from '../routes/finalize-wizard.js';
 import { buildQaSetupKickoffPrompt } from '../routes/qa-setup-wizard.js';
+import { buildRumKickoffPrompt } from '../routes/rum-wizard.js';
+import { listRumClients } from '../rum-clients-store.js';
+import { recordingEndpoint } from '../replay-setup.js';
+import config from '../config.js';
 import { getSessionOwner } from '../session-ownership.js';
 import { routeSkillsFromMessage } from '../skill-router.js';
 import type { Project, RouteDeps, SessionRow } from '../types.js';
@@ -47,6 +51,9 @@ import {
   type UnattendedSetupDeps,
   type UnattendedSetupSweepSeams,
 } from '../unattended-setup.js';
+import Database from 'better-sqlite3';
+import { widenInListCheck } from '../sqlite-widen-check.js';
+import { SETUP_RECORD_SCHEMA } from '../unattended-setup-schema.js';
 import { createUser } from '../users-store.js';
 import { abortApprovalsForSession, requestHostApproval } from '../approval-requests.js';
 import {
@@ -76,6 +83,7 @@ const ROUTES: Record<SetupKind, string> = {
   finalize: 'finalize/setup-wizard',
   dev_server: 'dev-server/setup-wizard',
   qa: 'qa-setup/wizard',
+  replay: 'rum/setup-wizard',
 };
 const DEV_SERVER = { startCommand: 'npm run dev', portMap: [{ internalPort: 3000, label: 'web' }] };
 const CI = `version: 2
@@ -122,7 +130,15 @@ beforeAll(async () => {
   user = person('User');
 }, 60_000);
 
+const setPublicUrl = (value: string | null) =>
+  Object.defineProperty(config, 'publicUrl', { value, writable: true, configurable: true });
+const RUM_DRAFT = {
+  ...{ webRoot: '.', framework: 'react', cspHits: [], entryCandidates: [] },
+  plan: { targetFile: 'src/main.tsx', injectionStyle: 'module-init' },
+} as never;
+
 beforeEach(() => {
+  setPublicUrl('https://hub.example.com');
   chat.mockReset().mockResolvedValue(undefined);
   stopPreview.mockReset().mockResolvedValue(1);
   previewStatus = null;
@@ -311,6 +327,7 @@ describe('a project created without the self-running option', () => {
         finalize: () => buildKickoffPrompt(p.id, p.cwd, draft, sessionId),
         dev_server: () => buildDevServerKickoffPrompt(p.id, p.cwd, draft, sessionId),
         qa: () => buildQaSetupKickoffPrompt(p.project, draft),
+        replay: () => buildRumKickoffPrompt(p.id, p.cwd, draft, sessionId),
       }[kind]();
       expect(chat).toHaveBeenCalledTimes(1);
       expect(chat.mock.calls[0]![1]).toEqual({
@@ -322,7 +339,7 @@ describe('a project created without the self-running option', () => {
       expect(prompt).not.toMatch(/unattended/i);
       expect(getSessionOwner(sessionId)).toBe(admin.id);
       expect(res.body.session.dev_server_wizard_project_id ?? null).toBe(
-        kind === 'finalize' ? null : p.id,
+        kind === 'finalize' || kind === 'replay' ? null : p.id,
       );
       expect(getDb().prepare('SELECT * FROM setup_records WHERE project_id = ?').all(p.id)).toEqual(
         [],
@@ -346,12 +363,14 @@ describe('a project created without the self-running option', () => {
     const qa = buildQaSetupKickoffPrompt({ id: 'p', name: 'P' }, {
       readiness: { level: null, outOfDate: false, canTurnOn: false, gap: null },
     } as never);
+    const replay = buildRumKickoffPrompt('p', '/repo', RUM_DRAFT, 's');
     const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
-    expect([finalize, devServer, qa].map(hash)).toMatchInlineSnapshot(`
+    expect([finalize, devServer, qa, replay].map(hash)).toMatchInlineSnapshot(`
       [
         "f21a07a3e24938fc",
         "fc9fd8eee8faf0db",
         "9a31a4b3ec5c9dee",
+        "a3b809cdfc038733",
       ]
     `);
     expect(finalize.match(/\bask\b/gi)!.length).toBeGreaterThan(4);
@@ -423,7 +442,12 @@ describe('who may start it, and when', () => {
     expect(await code(bare, 'qa')).toBe('finalize_not_set_up');
     const noServer = await makeProject();
     expect(await code(noServer, 'qa')).toBe('dev_server_not_set_up');
-    expect(await records(noServer)).toEqual({ finalize: null, dev_server: null, qa: null });
+    expect(await records(noServer)).toEqual({
+      finalize: null,
+      dev_server: null,
+      qa: null,
+      replay: null,
+    });
 
     const withServer = await makeProject({ devServer: DEV_SERVER });
     recordQaNotApplicable(deps, {
@@ -469,11 +493,14 @@ describe('the first message', () => {
     const p = await makeProject({ devServer: DEV_SERVER });
     const { body } = await start(p, kind).expect(201);
     const message = chat.mock.calls[0]![1].content as string;
-    const skills = ['finalize-setup', 'dev-server-setup', 'qa-setup', 'agent-hub-kanban'].map(
-      (id) => ({ id, name: id }),
-    );
+    const skills = [
+      ...['finalize-setup', 'dev-server-setup', 'qa-setup', 'rum-setup', 'agent-hub-kanban'],
+    ].map((id) => ({ id, name: id }));
     expect(routeSkillsFromMessage({ message, skills } as never).map((m) => m.skillId)).toEqual([
-      { finalize: 'finalize-setup', dev_server: 'dev-server-setup', qa: 'qa-setup' }[kind],
+      {
+        ...{ finalize: 'finalize-setup', dev_server: 'dev-server-setup', qa: 'qa-setup' },
+        replay: 'rum-setup',
+      }[kind],
     ]);
     expect(message).toContain('**Unattended run.**');
     expect(message).toContain('section "When unattended"');
@@ -1085,6 +1112,148 @@ describe('a QA setup', () => {
       .expect(409);
     expect(res.body.code).toBe('unattended_setup');
     expect(readQaSetupRow(p.id)).toBeNull();
+  });
+});
+
+describe('a replay setup', () => {
+  const RECORDER = readFileSync(
+    path.join(import.meta.dirname, '../default-skills/rum-setup/references/replay-recorder.ts'),
+    'utf8',
+  );
+  /** What the first message gives the agent. */
+  const recording = () => {
+    const message = chat.mock.calls.at(-1)![1].content as string;
+    const found = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(message)![1]!);
+    return found.recording as { endpoint: string; key: string; testHosts: string[] };
+  };
+  const files = ({ endpoint, key } = recording(), recorder = RECORDER) => ({
+    'src/replay-recorder.ts': recorder,
+    'src/main.tsx': `void startReplayRecorder({ record, endpoint: '${endpoint}', key: '${key}' });`,
+  });
+
+  it('goes through Finalize with the key and address the Hub gave it, and asks nothing', async () => {
+    const p = await makeProject({ ci: CI });
+    const run = await started(p, 'replay');
+    expect(recording()).toEqual({
+      endpoint: 'https://hub.example.com/api/replays',
+      key: expect.stringMatching(/^rum_/),
+      testHosts: expect.arrayContaining(['hub.example.com']),
+    });
+    expect(session(run)).toMatchObject({
+      name: '[RUM Setup] Shop',
+      dev_server_wizard_project_id: null,
+    });
+    const sha = commit(run.tree, files());
+    const transcript = complete('replay');
+    expect(transcript).not.toContain('agenthub:ask');
+    await endTurn(run, transcript);
+    expect((await records(p)).replay).toMatchObject({ status: 'finalizing', commit: sha });
+    finalizeRun(p, run, 'pushed');
+    expect((await records(p)).replay).toMatchObject({ status: 'complete', reason: null });
+    // A later run leaves the key of a shipped recorder alone.
+    await start(p, 'replay').expect(201);
+    expect(listRumClients(p.id)).toHaveLength(2);
+  });
+
+  it('commits through the setup route, to its own session only', async () => {
+    const p = await makeProject({ ci: CI });
+    const run = await started(p, 'replay');
+    const written = files();
+    for (const [name, content] of Object.entries(written)) {
+      mkdirSync(path.dirname(path.join(run.tree, name)), { recursive: true });
+      writeFileSync(path.join(run.tree, name), content);
+    }
+    const apply = (session_id: string) =>
+      request
+        .post(`/api/projects/${p.id}/rum/setup-apply`)
+        .set({ ...owner.headers, 'x-agent-hub-session-id': run.id })
+        .send({ session_id, files: Object.keys(written) });
+    expect((await apply('another').expect(409)).body.code).toBe('unattended_setup');
+    await apply(run.id).expect(200);
+    await endTurn(run, complete('replay'));
+    expect((await records(p)).replay!.status).toBe('finalizing');
+  });
+
+  it('stops with a reason, and its key ends with the next run', async () => {
+    const p = await makeProject({ ci: CI });
+    const run = await started(p, 'replay');
+    const { key } = recording();
+    await endTurn(
+      run,
+      says({ kind: 'replay', outcome: 'stopped', reason: 'not_applicable', detail: 'An API.' }),
+    );
+    expect((await records(p)).replay).toMatchObject({
+      status: 'stopped',
+      reason: 'not_applicable',
+    });
+    await start(p, 'replay').expect(201);
+    expect(listRumClients(p.id)).toHaveLength(1);
+    await request.post('/api/replays').set('X-RUM-Token', key).send({}).expect(401);
+  });
+
+  it('ends when it asks a question', async () => {
+    const p = await makeProject({ ci: CI });
+    const run = await started(p, 'replay');
+    commit(run.tree, files());
+    await endTurn(run, complete('replay'), { asked: ['Which file?'] });
+    expect((await records(p)).replay).toMatchObject({
+      ...{ status: 'stopped', reason: 'asked_a_question', detail: 'Which file?' },
+    });
+  });
+
+  it.each([
+    ['no key', () => files({ ...recording(), key: 'rum_none' }), /No recording key/],
+    [
+      'another address',
+      () => files({ ...recording(), endpoint: 'https://elsewhere.example.net/api/replays' }),
+      /does not send recordings to https:\/\/hub\.example\.com/,
+    ],
+    [
+      'readable text',
+      () => files(recording(), RECORDER.replace("maskTextSelector: '*',", '')),
+      /does not mask all text/,
+    ],
+  ])('does not take "complete" on trust with %s', async (_name, made, detail) => {
+    const p = await makeProject({ ci: CI });
+    const run = await started(p, 'replay');
+    commit(run.tree, made());
+    await endTurn(run, complete('replay'));
+    expect((await records(p)).replay).toMatchObject({
+      ...{ status: 'stopped', reason: 'not_verified', detail: expect.stringMatching(detail) },
+    });
+  });
+
+  it('does not start where the browsers of visitors cannot reach the Hub', async () => {
+    const p = await makeProject({ ci: CI });
+    for (const url of [
+      ...[null, 'http://hub.example.com', 'https://localhost:3051', 'https://10.0.0.4'],
+      ...['https://hub', 'https://hub.internal', 'https://[::1]'],
+    ]) {
+      setPublicUrl(url);
+      expect(recordingEndpoint()).toBeNull();
+    }
+    expect((await start(p, 'replay').expect(409)).body.code).toBe('replay_address_not_public');
+    expect(sessionsOf(p)).toEqual([]);
+    expect(listRumClients(p.id)).toEqual([]);
+    setPublicUrl('https://example.com/hub/');
+    expect(recordingEndpoint()).toBe('https://example.com/hub/api/replays');
+  });
+
+  it('is allowed in an install whose table is older than this kind', () => {
+    const old = new Database(':memory:');
+    old.exec(SETUP_RECORD_SCHEMA.replace(",'replay'", ''));
+    const insert = (kind: string) =>
+      old
+        .prepare(
+          `INSERT INTO setup_records (project_id, kind, session_id, agent_id, status, started_at)
+           VALUES ('p', ?, 's', 'a', 'running', 1)`,
+        )
+        .run(kind);
+    insert('qa');
+    expect(() => insert('replay')).toThrow(/CHECK/);
+    widenInListCheck(old, { table: 'setup_records', column: 'kind', values: SETUP_KINDS });
+    insert('replay');
+    expect(old.prepare('SELECT COUNT(*) FROM setup_records').pluck().get()).toBe(2);
   });
 });
 

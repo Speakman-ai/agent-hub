@@ -1,5 +1,5 @@
 /**
- * The "When unattended" sections of the three setup skills: only an unattended run
+ * The "When unattended" sections of the setup skills: only an unattended run
  * uses them, they cover the points where the walkthrough asks, and they name
  * reasons the setup record accepts.
  */
@@ -45,6 +45,16 @@ const POINTS = {
     'Step 4, passwords',
     'Step 5, main screens',
     'Step 7, turn QA on',
+  ],
+  'rum-setup': [
+    'Step 1, target file',
+    'Step 1, already instrumented',
+    'Step 2, which recorder',
+    'Step 2, masking',
+    'Step 3, CSP',
+    'Step 4, verify',
+    'Step 4, commit',
+    'Finalize, close-card',
   ],
 };
 

@@ -51,7 +51,14 @@ import {
 import type { ReleaseDigestRunner } from '../release-digest.js';
 import { secondaryHubReason } from '../second-hub.js';
 import { automaticWorkOwner, automaticWorkRefusal } from '../project-autonomy.js';
-import { requestProductionDeploy } from '../preview/production-release.js';
+import {
+  requestProductionDeploy,
+  undeclaredHostedEnvironment,
+} from '../preview/production-release.js';
+import {
+  ensureMergeTrigger as defaultEnsureMergeTrigger,
+  mergeTriggerMayBeMissing,
+} from './production-merge-trigger.js';
 
 type CheckoutResult = { worktreePath: string; resolvedRef: string };
 
@@ -119,6 +126,8 @@ export interface DeployTriggerHookDeps {
   triggerDeployment?: typeof defaultTriggerDeployment;
   /** Test seam — defaults to {@link defaultFindMatchingTriggers}. */
   findMatchingTriggers?: typeof defaultFindMatchingTriggers;
+  /** Test seam. */
+  ensureMergeTrigger?: typeof defaultEnsureMergeTrigger;
   /** Test seam — defaults to {@link defaultIsEnvironmentDeployable}. */
   isEnvironmentDeployable?: typeof defaultIsEnvironmentDeployable;
   /** Orchestrator overrides (runner backend, clock, env, …) for tests. */
@@ -185,17 +194,30 @@ export function maybeRunDeployTriggers(
         .map((ref) => ref.slice('refs/heads/'.length)),
     ),
   ];
-  const envToBranch = new Map<string, string>();
-  for (const branch of branches) {
-    for (const trigger of findMatching(project.id, event, branch)) {
-      if (!envToBranch.has(trigger.environment_name)) {
-        envToBranch.set(trigger.environment_name, branch);
+  const matched = (): Map<string, string> => {
+    const envToBranch = new Map<string, string>();
+    for (const branch of branches) {
+      for (const trigger of findMatching(project.id, event, branch)) {
+        if (!envToBranch.has(trigger.environment_name)) {
+          envToBranch.set(trigger.environment_name, branch);
+        }
       }
     }
-  }
-  if (envToBranch.size === 0) return Promise.resolve();
-  if (automaticWorkRefusal(project, 'deploy', `${event} trigger`)) return Promise.resolve();
+    return envToBranch;
+  };
+  const held = (): boolean => !!automaticWorkRefusal(project, 'deploy', `${event} trigger`);
 
+  if (event === 'merge' && mergeTriggerMayBeMissing(project, branches)) {
+    // Asked now: a merge that arrives during a pause is not deployed after it.
+    if (held()) return Promise.resolve();
+    return enqueue(project.id, async () => {
+      await (deps.ensureMergeTrigger ?? defaultEnsureMergeTrigger)(project);
+      const envs = matched();
+      if (envs.size > 0) await runTriggeredDeployments(project, event, envs, deps);
+    });
+  }
+  const envToBranch = matched();
+  if (envToBranch.size === 0 || held()) return Promise.resolve();
   return enqueue(project.id, () => runTriggeredDeployments(project, event, envToBranch, deps));
 }
 
@@ -251,12 +273,16 @@ async function runTriggeredDeployments(
       continue;
     }
 
-    const declared = [...config.environments.keys()];
+    // The hosted app of a self-running project needs no entry under `environments`.
+    const environmentOf = (env: string) =>
+      config.environments.get(env) ?? undeclaredHostedEnvironment(config, env, project);
     // The config checkout is reused by the first environment that actually
     // deploys; a spare that no environment consumes is cleaned up at the end.
     let spare: CheckoutResult | null = configCheckout;
     for (const env of envs) {
       // environments-config: absent from deploy.yaml OR operator-paused ⇒ skip.
+      const environment = environmentOf(env);
+      const declared = [...config.environments.keys(), ...(environment ? [env] : [])];
       if (!isDeployable(project.id, env, declared)) {
         log(
           `[deploy-trigger] ${project.id} ${event}/${branch}: env "${env}" not deployable — skipped`,
@@ -281,7 +307,7 @@ async function runTriggeredDeployments(
         return;
       }
 
-      if (config.environments.get(env)?.hosting) {
+      if (environment?.hosting) {
         await cleanupCheckout(checkout);
         const asked = requestProductionDeploy({
           project,

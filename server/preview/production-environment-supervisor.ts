@@ -26,7 +26,9 @@ import {
   MAX_APP_LOG_CHARS,
   productionImageTag,
   type ProductionAppReport,
+  type ProductionAppUsage,
   type ProductionJobResult,
+  type ProductionOutputBatch,
 } from '../finalize/production-job-wire.js';
 import type { RunnerJobWireSpec } from '../finalize/runner-backend-remote.js';
 import { reconcileFleetCapacity } from '../finalize/runner-fleet-scaler.js';
@@ -83,6 +85,7 @@ import {
   getInstance,
   getInstanceByJob,
   keptLogs,
+  listCurrentInstances,
   listOpenInstances,
   listOpenInstancesOn,
   listStoredArchives,
@@ -95,6 +98,12 @@ import {
   type ProductionInstancePatch,
 } from './production-environment-store.js';
 import { nextAppPort, takeAppPort } from './production-domains-store.js';
+import { noteAppState, noteRestarts, noteUsage } from './production-health-history.js';
+import {
+  forgetOutputCursors,
+  outputCursor,
+  storeOutput as storeAppOutput,
+} from './production-output.js';
 import {
   getProductionSlot,
   listProductionHosts,
@@ -681,6 +690,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
 
   function end(i: ProductionInstance): void {
     change(i, { endedAt: now(), address: null, port: null, edgeHost: null });
+    forgetOutputCursors(i.id);
     releaseProductionSlot({ projectId: i.projectId, orgId: i.orgId, slot: i.slot }, now());
     log(`${i.projectId} ${i.id}: gone`);
   }
@@ -797,6 +807,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     stopOrphans();
     releaseStoppedMigrations();
     await Promise.all(listOpenInstances().map((i) => step(i.id)));
+    for (const i of listCurrentInstances()) noteAppState(i, now());
     await sendNotices();
     await removeOldArchives();
   }
@@ -960,6 +971,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       for (const app of report.apps) {
         const i = wanted(app.instanceId);
         if (!i || !APP_STATUSES.includes(app.status)) continue;
+        if (app.restarted) noteRestarts(i, app.restarted, at);
         change(i, {
           reportedStatus: app.status,
           reportedDetail: app.detail && masked(i, app.detail).slice(0, 2000),
@@ -969,6 +981,10 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           // Any other port would be one it was not given.
           edgeHost: app.edge && app.edge.port === i.edgePort ? app.edge.host : null,
           restarts: app.restarts,
+          ...(app.restarted && {
+            restartedSince: app.restarted.since,
+            restartedTotal: app.restarted.total,
+          }),
           silent: app.silent ? 1 : 0,
           checkStatus: app.check?.status ?? null,
           checkError: app.check?.error ? masked(i, app.check.error).slice(0, 500) : null,
@@ -994,6 +1010,33 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       }
       void tick();
       return remove;
+    },
+
+    /**
+     * New output of an app, for the project's Logs page. Answers with the time of the
+     * last line the Hub has. Lines of an app nobody asks about any more are dropped.
+     */
+    recordAppOutput(hostInstanceId: string, batch: ProductionOutputBatch): string | null {
+      const i = getInstance(batch.instanceId);
+      const unwanted = batch.lines.at(-1)?.at ?? null;
+      if (!i || i.endedAt !== null || i.purge || i.hostInstanceId !== hostInstanceId) {
+        return unwanted;
+      }
+      const project = inOrgOf(i, () => deps.findProject(i.projectId));
+      // Its organization cannot be opened now: the host keeps the lines and asks again.
+      if (!project) return outputCursor(i.id, batch.service) ?? null;
+      // Throws while the secrets cannot be read.
+      const mask = batch.lines.length ? productionRedactor(i, redaction) : (line: string) => line;
+      return storeAppOutput({ project, instance: i, batch, mask, now: now() });
+    },
+
+    recordUsage(hostInstanceId: string, apps: readonly ProductionAppUsage[]): void {
+      for (const usage of apps) {
+        const i = getInstance(usage.instanceId);
+        if (i && i.endedAt === null && !i.purge && i.hostInstanceId === hostInstanceId) {
+          noteUsage(i, usage, now());
+        }
+      }
     },
   };
 }
