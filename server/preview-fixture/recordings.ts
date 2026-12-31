@@ -2,11 +2,14 @@
  * Recordings that arrive the way the recorder of an app sends them, with the project's key:
  *
  *   self-running-setup-ready   one page that failed (Replays) and one continuous visit
- *                              (Sessions). Their addresses carry the word SECRET, as from
- *                              a recorder older than its cleaning of addresses, so the Hub
- *                              has to take it out.
+ *                              (Sessions). Their addresses and a hidden input carry the
+ *                              word SECRET, and their text can be read, as from a recorder
+ *                              older than its masking, so the Hub has to do it.
+ *                              A second visit, to /sign-up, has readable words where rrweb
+ *                              does not mask them by itself, and gets a style in its
+ *                              second part.
  *   harbor-ledger              one page that failed, in an ordinary project, whose
- *                              addresses the Hub leaves as they are.
+ *                              addresses and text the Hub leaves as they are.
  *
  * Uploaded over the network and not written to the database, because the cleaning is a
  * part of the upload. Nothing here looks at a recording.
@@ -19,6 +22,7 @@ const SELF_RUNNING = 'self-running-setup-ready';
 const ORDINARY = 'harbor-ledger';
 /** Of the key, which says that the upload was done. */
 const KEY_NAME = 'Recordings of the test data';
+const SIGN_UP_KEY_NAME = 'Sign-up visit of the test data';
 
 const RECORDED_AGO_MS = 5 * 60_000;
 const PAGE = { width: 960, height: 600 };
@@ -114,6 +118,7 @@ export function failedPage(at: number) {
       ),
     ]),
     element('form', { class: 'card', action: '/search?t=SECRET', method: 'post' }, [
+      element('input', { type: 'hidden', name: 'csrf', value: 'SECRET' }),
       element('button', { type: 'submit' }, [text('Search')]),
     ]),
     element('div', { class: 'banner' }),
@@ -176,6 +181,44 @@ export function visitParts(at: number) {
   ];
 }
 
+/**
+ * The parts of a visit whose words the Hub has to mask: ShadowWord, LabelWord, HolderWord,
+ * ButtonWord, CheckboxWord and CommentWord. The second part turns the blue header red.
+ */
+export function signUpParts(at: number) {
+  const { text, element, page } = nodes();
+  const row = (...children: RecordedNode[]) => element('div', { class: 'card' }, children);
+  const card = row(
+    element('x-greeting', {}, [text('ShadowWord', { isShadow: true })], { isShadowHost: true }),
+  );
+  const form = element('form', { class: 'column', action: '/sign-up', method: 'post' }, [
+    row(element('span', { 'aria-label': 'LabelWord' }, [text('Your details')])),
+    row(element('input', { type: 'text', placeholder: 'HolderWord' })),
+    row(element('input', { type: 'checkbox', value: 'CheckboxWord', checked: true })),
+    row(element('input', { type: 'submit', value: 'ButtonWord' })),
+    text('CommentWord', { type: 5 }),
+  ]);
+  const root = page('Corner Shop sign-up', STYLES, [
+    element('header', { class: 'top' }, [text('Corner Shop sign-up')]),
+    element('main', { class: 'columns' }, [element('div', { class: 'column' }, [card]), form]),
+  ]);
+  const html = (root.childNodes as RecordedNode[])[1]!;
+  const head = (html.childNodes as RecordedNode[])[0]!;
+  const style = element('style', { id: 'later' }, [
+    text('.top{background:#b91c1c}', { isStyle: true }),
+  ]);
+  return [
+    [
+      ...opening(at, 'https://shop.example.com/sign-up', root),
+      ...[500, 2500, 4500].flatMap((after) => mouseMoves(at + after, card.id)),
+    ],
+    [
+      change(at + 7000, { adds: addsOf(head.id, style) }),
+      ...[7500, 9500, 11_500].flatMap((after) => mouseMoves(at + after, card.id)),
+    ],
+  ];
+}
+
 export function ordinaryPage(at: number) {
   const { text, element, page } = nodes();
   const card = element('div', { class: 'card' }, [
@@ -193,34 +236,53 @@ export function ordinaryPage(at: number) {
   ];
 }
 
-/** Once: a container that restarts has them. */
+/** Once for each key: a container that restarts has them. */
+async function upload(
+  request: HubRequest,
+  projectId: string,
+  keyName: string,
+  url: string,
+  uploads: Array<[path: string, events: object[]]>,
+): Promise<void> {
+  if (!findProject(projectId)) return;
+  if (listRumClients(projectId).some((client) => client.name === keyName)) return;
+  const { token } = mintRumClient(projectId, keyName);
+  for (const [path, events] of uploads) {
+    // Not as JSON: a part of a visit is read as the bytes that arrive.
+    const body = { ndjson: JSON.stringify({ events, meta: { url } }) };
+    const res = await request('POST', path, body, { 'X-RUM-Token': token });
+    if (res.status !== 201) {
+      throw new Error(
+        `Preview fixture: uploading a recording failed with ${res.status}: ${JSON.stringify(res.body)}`,
+      );
+    }
+  }
+}
+
+const segmentsOf = (visit: string, view: string, parts: object[][]) =>
+  parts.map((events, index): [string, object[]] => [
+    `/api/replays/sessions/${SELF_RUNNING}-${visit}/views/${view}/segments/${index}`,
+    events,
+  ]);
+
 export async function seedRecordings(request: HubRequest, now = Date.now()): Promise<void> {
   const at = now - RECORDED_AGO_MS;
-  const upload = async (
-    projectId: string,
-    url: string,
-    uploads: Array<[path: string, events: object[]]>,
-  ) => {
-    if (!findProject(projectId)) return;
-    if (listRumClients(projectId).some((client) => client.name === KEY_NAME)) return;
-    const { token } = mintRumClient(projectId, KEY_NAME);
-    for (const [path, events] of uploads) {
-      // Not as JSON: a part of a visit is read as the bytes that arrive.
-      const body = { ndjson: JSON.stringify({ events, meta: { url } }) };
-      const res = await request('POST', path, body, { 'X-RUM-Token': token });
-      if (res.status !== 201) {
-        throw new Error(
-          `Preview fixture: uploading a recording failed with ${res.status}: ${JSON.stringify(res.body)}`,
-        );
-      }
-    }
-  };
-  await upload(SELF_RUNNING, 'https://shop.example.com/account', [
+  await upload(request, SELF_RUNNING, KEY_NAME, 'https://shop.example.com/account', [
     ['/api/replays', failedPage(at)],
-    ...visitParts(at).map((events, index): [string, object[]] => [
-      `/api/replays/sessions/${SELF_RUNNING}-visit/views/account/segments/${index}`,
-      events,
-    ]),
+    ...segmentsOf('visit', 'account', visitParts(at)),
   ]);
-  await upload(ORDINARY, 'https://ledger.example.com/list', [['/api/replays', ordinaryPage(at)]]);
+  await upload(request, ORDINARY, KEY_NAME, 'https://ledger.example.com/list', [
+    ['/api/replays', ordinaryPage(at)],
+  ]);
+}
+
+export async function seedSignUpVisit(request: HubRequest, now = Date.now()): Promise<void> {
+  const parts = signUpParts(now - RECORDED_AGO_MS);
+  await upload(
+    request,
+    SELF_RUNNING,
+    SIGN_UP_KEY_NAME,
+    'https://shop.example.com/sign-up',
+    segmentsOf('sign-up', 'sign-up', parts),
+  );
 }

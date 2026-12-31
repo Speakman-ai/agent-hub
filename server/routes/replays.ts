@@ -43,7 +43,7 @@ import { verifyRumToken } from '../rum-clients-store.js';
 import { resolveReplayPolicy, resolveIngestQuota } from '../replays/replay-config.js';
 import { activeRetention, computeRetainedUntil, toSqliteUtc } from '../replays/replay-retention.js';
 import { resolveUploadsDir } from '../uploads-dir.js';
-import { withoutUrlSecrets } from '../default-skills/rum-setup/references/replay-recorder.js';
+import { createEventCleaner } from '../default-skills/rum-setup/references/replay-recorder.js';
 
 /**
  * Public, rate-limited session-replay ingest endpoint, plus authenticated read
@@ -343,12 +343,13 @@ export default function createReplayRoutes(deps: RouteDeps): Router {
     );
 
   /**
-   * The recorder of a self-running project takes secrets out of addresses in the browser.
-   * It is a copy in the app's repo, so an older one may not do all of it: do it here again.
+   * The recorder of a self-running project masks text and values and takes secrets out of
+   * addresses in the browser. It is a copy in the app's repo, so an older one may not do all
+   * of it: do it here again.
    * Recordings of every other project are stored as they arrive.
    */
   const eventsToStore = (projectId: string | null, events: ReplayEvent[]): ReplayEvent[] =>
-    projectId && findProject(projectId)?.autonomy ? events.map(withoutUrlSecrets) : events;
+    projectId && findProject(projectId)?.autonomy ? events.map(createEventCleaner()) : events;
 
   /**
    * Fetch a replay row only if the caller is authorized to read it; otherwise

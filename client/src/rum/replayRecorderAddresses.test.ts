@@ -23,7 +23,8 @@ beforeAll(async () => {
     target: ts.ScriptTarget.ES2022,
   });
   const url = `data:text/javascript,${encodeURIComponent(js)}`;
-  ({ withoutUrlSecrets: clean } = await import(/* @vite-ignore */ url));
+  const { createEventCleaner } = await import(/* @vite-ignore */ url);
+  clean = createEventCleaner();
 });
 afterEach(() => {
   stop?.();

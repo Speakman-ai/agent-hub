@@ -43,11 +43,12 @@ it('uploads recordings with secrets, once, that the Hub cleans only in the self-
   const read = async (id: string) => (await request.get(`/api/replays/${id}/events`)).body.events;
   const failed = await read(ids[0]!);
   expect(failed).toHaveLength(failedPage(at).length);
-  expect(JSON.stringify(failed)).not.toContain('SECRET');
+  expect(JSON.stringify(failed)).not.toMatch(/SECRET|Corner|Search|Added|Product/);
   const text = JSON.stringify(failed);
   for (const kept of [
     ...['"/reset"', '"https://a.example/x"', '"/i.png 1x, /i@2x.png 2x"', '"/search"', '/bg.png'],
     ...['"href":"#icon"', '"/i.png 1x"', '"/orders/1042"', 'data:image/png;base64,iVBOR'],
+    ...['"textContent":"****** ****"', '"name":"csrf","value":"******"'],
     ...['.top{background:#1d4ed8', 'border:1px solid #ccc'],
   ]) {
     expect(text).toContain(kept);

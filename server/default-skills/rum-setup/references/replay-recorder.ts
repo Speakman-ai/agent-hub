@@ -3,9 +3,31 @@
  * to Agent Hub when something fails. When continuous recording is turned on for the
  * project in Agent Hub, it sends the whole visit instead.
  *
- * All text and every input value is masked before it leaves the browser, and every
- * address in it loses its query and fragment. Requests carry no cookie of any site.
- * Visitors whose browser sends Global Privacy Control or Do Not Track are not recorded.
+ * Before anything is kept or sent, in the first picture of the page and in every change:
+ *
+ * Never recorded: the value of an input of any type, hidden ones and buttons included, or
+ * any other `value` attribute (only how long it is); comments; code in attributes; the
+ * document in a `srcdoc`; the query, fragment and password of an address.
+ *
+ * Masked, a star for each character but spaces: all text of the page, in frames and shadow
+ * roots too, and every attribute that is not in the lists below, such as `title`, `alt`,
+ * `aria-label`, `placeholder`, `content` and most `data-` attributes.
+ *
+ * Recorded as it is, since a replay does not look or work like the page without it. Do not
+ * put anything private there:
+ * - names of elements and attributes, `id`, `class`, `name` and the rest of
+ *   `RECORDED_ATTRIBUTES`, and a `data-` attribute whose value is one of `STATES`
+ * - styles, with the text in them (`content: "..."`)
+ * - the rest of an address: its host and path, and the recipient of a `mailto:` or `tel:`.
+ *   A password whose `@` or `:` is percent-encoded counts as a part of the path
+ * - which boxes are checked, and which options an app marks with `selected`
+ * - images by their address, and those embedded in the page
+ * - where the visitor points, clicks and scrolls, and what is selected, but not its text
+ *
+ * An event the app itself adds with rrweb's `addCustomEvent` only has its addresses cleaned.
+ *
+ * Requests carry no cookie of any site. Visitors whose browser sends Global Privacy Control
+ * or Do Not Track are not recorded.
  *
  * The key is public. It can only add recordings to this project.
  */
@@ -31,8 +53,9 @@ const FULL_SNAPSHOT = 2;
 const INCREMENTAL = 3;
 const META = 4;
 const CUSTOM = 5;
-/** Of a node, not of an event. */
-const COMMENT = 5;
+/** Of nodes, not of events. */
+const TEXT_NODE = 3;
+const COMMENT_NODE = 5;
 const MINUTE = 60_000;
 const KEPT_MS = 3 * MINUTE;
 const BETWEEN_ERRORS_MS = 30_000;
@@ -85,29 +108,74 @@ const isRefusal = (status: number): boolean =>
 // When in doubt the replay loses something, not the visitor.
 //
 // The price: an image or font whose address needs its query (a resized or signed one) may
-// be missing in the replay, and labels can end early. Styles are recorded as text and stay.
+// be missing in the replay.
 //
 // What stays: a bare `#name` that points into the same page (SVG `use`, `usemap`, CSS
 // `url(#name)`), colors, embedded `data:` images, fonts and media (an SVG only
 // when it links to nothing outside of it that could be cut), and paths.
 
 /**
- * Attributes that hold one address: the HTML specification's index of attributes, then
- * obsolete HTML that browsers still read, SVG and XML, and rrweb's name for the address of
- * a frame it cannot look into. Every other attribute is text that may hold some.
+ * Attributes that hold one address and that a replay uses. The last is rrweb's name for the
+ * address of a frame it cannot look into.
  */
 const URL_ATTRIBUTES = new Set(
-  (
-    'action cite data formaction href itemid poster src usemap ' +
-    'background classid codebase dynsrc icon longdesc lowsrc manifest profile ' +
-    'xlink:href xml:base rr_src'
-  ).split(' '),
+  'action background formaction href poster src usemap xlink:href xml:base rr_src'.split(' '),
 );
 /** Attributes that hold several addresses, with spaces between them. */
-const URL_LIST_ATTRIBUTES = new Set('archive imagesrcset itemtype ping srcset'.split(' '));
+const URL_LIST_ATTRIBUTES = new Set(['imagesrcset', 'srcset']);
+/**
+ * All other attributes that are recorded, in lower case: how a page is laid out, drawn and
+ * what state it is in. What is missing here is masked, so when in doubt leave it out.
+ */
+const RECORDED_ATTRIBUTES = new Set(
+  // Structure and state. Without `name` radio buttons and slots do not find each other.
+  (
+    'id class name for form slot part exportparts is style _csstext type role dir lang hidden ' +
+    'tabindex open popover inert disabled readonly required multiple checked selected ' +
+    'indeterminate contenteditable draggable ' +
+    'aria-atomic aria-busy aria-checked aria-current aria-disabled aria-expanded ' +
+    'aria-haspopup aria-hidden aria-invalid aria-live aria-modal aria-multiline ' +
+    'aria-multiselectable aria-orientation aria-pressed aria-readonly aria-required ' +
+    'aria-selected aria-sort ' +
+    'data-align data-orientation data-side data-size data-slot data-state data-theme data-variant ' +
+    // Tables, lists and sizes, old ways to style included.
+    'width height size cols rows wrap colspan rowspan span start reversed align valign bgcolor ' +
+    'color face border bordercolor cellpadding cellspacing nowrap hspace vspace clear compact ' +
+    'noshade frame rules frameborder marginwidth marginheight scrolling ' +
+    // How styles, images, frames and media load.
+    'rel as media sizes charset http-equiv crossorigin referrerpolicy loading sandbox controls ' +
+    'autoplay loop muted playsinline preload shape coords ' +
+    // SVG.
+    'xmlns xmlns:xlink xml:space version viewbox preserveaspectratio d points pathlength ' +
+    'x y x1 x2 y1 y2 cx cy r rx ry fx fy fr dx dy z rotate transform transform-origin offset ' +
+    'gradientunits gradienttransform spreadmethod patternunits patterncontentunits ' +
+    'patterntransform maskunits maskcontentunits clippathunits filterunits primitiveunits ' +
+    'markerunits markerwidth markerheight refx refy orient textlength lengthadjust startoffset ' +
+    'in in2 result operator mode values stddeviation basefrequency numoctaves seed stitchtiles ' +
+    'scale xchannelselector ychannelselector radius order kernelmatrix divisor bias targetx ' +
+    'targety edgemode preservealpha surfacescale specularconstant specularexponent ' +
+    'diffuseconstant limitingconeangle azimuth elevation pointsatx pointsaty pointsatz ' +
+    'tablevalues slope intercept amplitude exponent k1 k2 k3 k4 ' +
+    'attributename attributetype begin dur end repeatcount repeatdur calcmode keytimes ' +
+    'keysplines keypoints additive accumulate ' +
+    'fill-opacity fill-rule stroke-width stroke-opacity stroke-linecap stroke-linejoin ' +
+    'stroke-miterlimit stroke-dasharray stroke-dashoffset opacity display visibility overflow ' +
+    'clip clip-rule stop-color stop-opacity flood-color flood-opacity lighting-color ' +
+    'color-interpolation color-interpolation-filters font-family font-size font-size-adjust ' +
+    'font-stretch font-style font-variant font-weight letter-spacing word-spacing text-anchor ' +
+    'text-decoration text-rendering dominant-baseline alignment-baseline baseline-shift ' +
+    'writing-mode direction unicode-bidi shape-rendering image-rendering vector-effect ' +
+    'paint-order pointer-events ' +
+    // What rrweb adds.
+    'rr_width rr_height rr_open_mode rr_mediastate'
+  ).split(' '),
+);
+/** What a `data-` attribute may say, since styles often depend on it. */
+const STATES =
+  /^(?:|true|false|on|off|open|opened|closed|active|inactive|checked|unchecked|indeterminate|mixed|selected|visible|hidden|enabled|disabled|expanded|collapsed|loading|loaded|entering|entered|exiting|exited|top|right|bottom|left|center|start|end|horizontal|vertical|light|dark|auto|none)$/i;
 const PAGE_REFERENCE_ATTRIBUTES = new Set(['href', 'usemap', 'xlink:href']);
 const STYLE_ATTRIBUTES = /^(?:fill|stroke|filter|clip-path|mask|cursor|marker(?:-\w+)?)$/;
-/** Code and whole documents, which a replay does not use: it has the frame's own nodes. */
+/** Code and whole documents. A replay does not use them: it has the frame's own nodes. */
 const DROPPED_ATTRIBUTES = /^(?:on\w+|srcdoc)$/;
 
 /** Text without any of these has nothing to remove. Nearly all text ends here. */
@@ -140,8 +208,6 @@ const SVG_HARMLESS =
 const SVG_UNREADABLE = /<!|<\s*(?:\w+:)?script|[^\t\n\r\x20-￿]/i;
 /** The whole text is one address. */
 const ONLY_URL = /^\s*(?:[a-z][a-z0-9+.-]*:[\\/]|\.{0,2}\/|\?)\S*\s*$/i;
-/** `<meta http-equiv="refresh" content="5; url=/next?token=abc">`: what precedes the address. */
-const REFRESH = /^\s*[\d.]+(?=[\s;,])[\s;,]*(?:url\s*=\s*)?["']?/i;
 
 const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[^]))/gi;
 /** What an escape may stand for in a value, outside of `url(...)` and strings. */
@@ -332,19 +398,40 @@ const cleanDeclaration = (property: string, value: string): string => {
   return clean.startsWith(before) ? clean.slice(before.length) : '';
 };
 
+// Text and values
+//
+// Nothing here looks at what a text says. rrweb masks most text itself, but not the value of
+// hidden inputs and buttons, not what is directly in a shadow root, and no attribute. So all
+// of it is masked here again, and what rrweb has masked stays as it is.
+
+/** No other type than text is expected, so nothing of it is kept. `null` says it was removed. */
+const maskWith =
+  (mask: (text: string) => string) =>
+  (value: unknown): unknown =>
+    typeof value === 'string' ? mask(value) : value == null ? value : '';
+/** As rrweb masks text. The spaces keep the lines of a paragraph where they are. */
+const starWords = (text: string): string => text.replace(/\S/g, '*');
+const maskText = maskWith(starWords);
+/** As rrweb masks inputs. */
+const maskValue = maskWith((text) => '*'.repeat(text.length));
+
 const cleanAttribute = (name: string, value: string): string => {
   const lower = name.toLowerCase();
   if (DROPPED_ATTRIBUTES.test(lower)) return '';
   // Before the quick check, which reads less carefully than a browser reads an address.
   if (PAGE_REFERENCE_ATTRIBUTES.has(lower)) return cleanUrlOrReference(value);
   if (URL_ATTRIBUTES.has(lower)) return cleanUrl(value);
+  const isRecorded =
+    RECORDED_ATTRIBUTES.has(lower) ||
+    URL_LIST_ATTRIBUTES.has(lower) ||
+    STYLE_ATTRIBUTES.test(lower) ||
+    (lower.startsWith('data-') && STATES.test(value));
+  if (!isRecorded) return starWords(value);
   if (!MAY_HOLD_SECRET.test(value)) return value;
   if (lower === 'style' || lower === '_csstext') return cleanCss(value, lower === 'style');
   if (STYLE_ATTRIBUTES.test(lower)) return cleanDeclaration(lower, value);
   if (URL_LIST_ATTRIBUTES.has(lower)) return cleanUrlList(value);
   if (lower === 'class') return cleanClass(value);
-  const refresh = lower === 'content' && REFRESH.exec(value)?.[0];
-  if (refresh) return refresh + cleanText(cutUrl(value.slice(refresh.length)));
   return cleanText(value);
 };
 
@@ -359,8 +446,8 @@ const cleaned = (value: string, clean: (value: string) => string): string => {
 
 /**
  * The value with its members changed, without those whose name is doubtful: broken markup
- * can make a piece of an address the name of an attribute. A copy when any did change: rrweb still uses the
- * objects it hands out.
+ * can make a piece of an address the name of an attribute. A copy when any did change:
+ * rrweb still uses the objects it hands out.
  */
 const mapped = <T>(value: T, change: (member: any, key: string) => unknown): T => {
   if (!value || typeof value !== 'object') return value;
@@ -385,40 +472,73 @@ const cleanAll = (value: unknown, clean: (value: string) => string): unknown =>
     : mapped(value, (member) => cleanAll(member, clean));
 
 const cleanAttributes = (attributes: unknown): unknown =>
-  mapped(attributes, (value, name) =>
-    typeof value === 'string'
-      ? cleaned(value, (text) => cleanAttribute(name, text))
-      : // Changed styles come as an object of properties.
-        mapped(value, (style, property) =>
-          cleanAll(style, (css) => cleanDeclaration(property, css)),
-        ),
-  );
+  mapped(attributes, (value, name) => {
+    // Of any element: a change does not say whether it is of an input.
+    if (name.toLowerCase() === 'value') return maskValue(value);
+    if (typeof value === 'string') return cleaned(value, (text) => cleanAttribute(name, text));
+    if (!value || typeof value !== 'object') return value;
+    // Changed styles come as an object of properties.
+    if (name !== 'style') return '';
+    return mapped(value, (style, property) =>
+      cleanAll(style, (css) => cleanDeclaration(property, css)),
+    );
+  });
 
 /** Of everything that has no meaning known here, and so of whatever rrweb may add. */
 const cleanRest = (value: unknown): unknown => cleanAll(value, cleanText);
 
+/**
+ * The numbers of the style elements seen so far. Their text is CSS and stays, but rrweb
+ * hands out what is added to one later as plain text, with the number of its parent.
+ */
+type StyleIds = Set<unknown>;
+
 /** Documents of frames and shadow roots are children like any other. */
-const cleanNode = (node: any): unknown =>
-  mapped(node, (value, key) => {
+const cleanNode = (node: any, styles: StyleIds, isInStyle = false): unknown => {
+  const isStyleElement = String(node?.tagName).toLowerCase() === 'style';
+  if (isStyleElement) styles.add(node.id);
+  return mapped(node, (value, key) => {
     if (key === 'attributes') return cleanAttributes(value);
-    if (key === 'childNodes') return mapped(value, cleanNode);
+    if (key === 'childNodes') {
+      return mapped(value, (child) => cleanNode(child, styles, isStyleElement && !child?.isShadow));
+    }
     if (key === 'systemId') return cleanAll(value, cleanUrl);
+    if (key !== 'textContent') return cleanRest(value);
     // Nobody sees a comment in a replay.
-    if (key === 'textContent' && node.type === COMMENT) return '';
-    return key === 'textContent' && node.isStyle ? cleanAll(value, cleanCss) : cleanRest(value);
+    if (node.type === COMMENT_NODE) return '';
+    const isCss = node.type === TEXT_NODE && (isInStyle || node.isStyle === true);
+    return isCss && typeof value === 'string' ? cleaned(value, cleanCss) : maskText(value);
+  });
+};
+
+const cleanAdded = (added: any, styles: StyleIds): unknown =>
+  mapped(added, (value, key) => {
+    if (key !== 'node') return cleanRest(value);
+    const isInStyle = value?.type === TEXT_NODE && !value.isShadow && styles.has(added.parentId);
+    const node = cleanNode(value, styles, isInStyle) as object;
+    // rrweb's own mark. Agent Hub cleans each part of a visit again without the ones before.
+    return isInStyle ? { ...node, isStyle: true } : node;
   });
 
-const cleanMutation = (data: unknown): unknown =>
-  mapped(data, (list, kind) =>
-    kind === 'adds' || kind === 'attributes'
-      ? mapped(list, (change) =>
-          mapped(change, (value, key) => {
-            if (key === 'node') return cleanNode(value);
-            return key === 'attributes' ? cleanAttributes(value) : cleanRest(value);
-          }),
-        )
-      : cleanRest(list),
-  );
+const cleanMutation = (data: unknown, styles: StyleIds): unknown =>
+  mapped(data, (list, kind) => {
+    if (kind === 'adds') return mapped(list, (added) => cleanAdded(added, styles));
+    if (kind === 'attributes') {
+      return mapped(list, (change) =>
+        mapped(change, (value, key) =>
+          key === 'attributes' ? cleanAttributes(value) : cleanRest(value),
+        ),
+      );
+    }
+    if (kind !== 'texts') return cleanRest(list);
+    return mapped(list, (change) =>
+      mapped(change, (value, key) => (key === 'value' ? maskText(value) : cleanRest(value))),
+    );
+  });
+
+/** What was entered, or set by a script. rrweb leaves that of hidden inputs and boxes as it is. */
+const cleanInput = (data: unknown): unknown =>
+  mapped(data, (value, key) => (key === 'text' ? maskValue(value) : cleanRest(value)));
 
 const cleanStyleChange = (data: unknown): unknown =>
   mapped(data, (set, name) =>
@@ -431,37 +551,48 @@ const cleanStyleChange = (data: unknown): unknown =>
       : cleanRest(set),
   );
 
-const cleanData = (type: number, data: any): unknown => {
+const cleanData = (type: number, data: any, styles: StyleIds): unknown => {
   if (type === FULL_SNAPSHOT) {
-    return mapped(data, (value, key) => (key === 'node' ? cleanNode(value) : cleanRest(value)));
+    // It names every node again.
+    styles.clear();
+    return mapped(data, (value, key) =>
+      key === 'node' ? cleanNode(value, styles) : cleanRest(value),
+    );
   }
   if (type === META) return cleanAll(data, cleanUrl);
   if (type !== INCREMENTAL) return cleanRest(data);
-  if (data?.source === MUTATION) return cleanMutation(data);
+  if (data?.source === MUTATION) return cleanMutation(data, styles);
+  if (data?.source === INPUT) return cleanInput(data);
   if (data?.source === STYLE_DECLARATION) return cleanStyleChange(data);
   return ONLY_CSS.has(data?.source) ? cleanAll(data, cleanCss) : cleanRest(data);
 };
 
 /** Sources of rrweb's incremental events. */
 const MUTATION = 0;
+const INPUT = 5;
 const STYLE_DECLARATION = 13;
 /** Style sheet rules, fonts and adopted style sheets. */
 const ONLY_CSS = new Set([8, 10, 15]);
 
 /**
- * The event without what addresses can carry. Kinds this recorder does not turn on
- * (custom events, and plugins such as console or network) are cleaned as text too.
+ * Makes a function that returns an event without what the head of this file says is not
+ * recorded. One for each recording, since it remembers which elements hold styles; without
+ * that it masks more. Kinds this recorder does not turn on (custom events, and plugins such
+ * as console or network) only have their addresses cleaned.
  * Never throws: an event that cannot be cleaned becomes an empty one.
  */
-export function withoutUrlSecrets<T extends { type: number; data?: unknown }>(event: T): T {
-  try {
-    return mapped(event, (value, key) =>
-      key === 'data' ? cleanData(event.type, value) : cleanRest(value),
-    );
-  } catch {
-    // Still an event, since parts of a recording are numbered by their events.
-    return { ...event, type: CUSTOM, data: { tag: 'not-recorded', payload: {} } };
-  }
+export function createEventCleaner(): <T extends { type: number; data?: unknown }>(event: T) => T {
+  const styles: StyleIds = new Set();
+  return (event) => {
+    try {
+      return mapped(event, (value, key) =>
+        key === 'data' ? cleanData(event.type, value, styles) : cleanRest(value),
+      );
+    } catch {
+      // Still an event, since parts of a recording are numbered by their events.
+      return { ...event, type: CUSTOM, data: { tag: 'not-recorded', payload: {} } };
+    }
+  };
 }
 
 /** Resolves with a function that stops recording. Never rejects and never throws. */
@@ -507,6 +638,7 @@ export async function startReplayRecorder(options: ReplayOptions): Promise<() =>
   /** Not sent, or sent and not confirmed. */
   let kept: ReplayEvent[] = [];
   let stopRecording: (() => void) | undefined;
+  const clean = createEventCleaner();
   let stopped = false;
 
   const snapshotNow = () => {
@@ -723,13 +855,14 @@ export async function startReplayRecorder(options: ReplayOptions): Promise<() =>
         ) {
           return stop();
         }
-        const event = withoutUrlSecrets(recorded);
+        const event = clean(recorded);
         kept.push(event);
         if (policy.continuous) addToVisit(event);
         else if (event.type === FULL_SNAPSHOT || kept.length > MAX_EVENTS) keepLastMinutes();
       },
       // The parts of a visit build on one snapshot. More of them only make it larger.
       ...(policy.continuous ? {} : { checkoutEveryNms: MINUTE }),
+      // Not relied on: `clean` masks all of it again, with what rrweb leaves out.
       maskAllInputs: true,
       maskTextSelector: '*',
     });

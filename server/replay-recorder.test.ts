@@ -20,7 +20,9 @@ const endpoint = 'https://hub.example.com/api/replays';
 const key = `rum_${'k'.repeat(43)}`;
 
 let start: (options: object) => Promise<() => void>;
-let clean: <T extends { type: number; data?: unknown }>(event: T) => T;
+type Clean = <T extends { type: number; data?: unknown }>(event: T) => T;
+let createEventCleaner: () => Clean;
+let clean: Clean;
 let listeners: Map<string, (event?: object) => void>;
 let emit: (event: object) => void;
 let recordOptions: Record<string, unknown> | null;
@@ -32,12 +34,13 @@ const stopRecording = vi.fn();
 const realFetch = globalThis.fetch;
 
 beforeAll(async () => {
-  ({ startReplayRecorder: start, withoutUrlSecrets: clean } = await import(
+  ({ startReplayRecorder: start, createEventCleaner } = await import(
     /* @vite-ignore */ pathToFileURL(FILE).href
   ));
 });
 
 beforeEach(() => {
+  clean = createEventCleaner();
   vi.useFakeTimers();
   listeners = new Map();
   recordOptions = null;
@@ -176,29 +179,174 @@ const resetPage = () => [
   },
 ];
 
-describe('addresses in a recording', () => {
-  /** What is sent of an attribute, which is the same in a snapshot and in a change. */
-  const attribute = (name: string, value: unknown) => {
-    const attributes = { [name]: value };
-    const element = { type: 2, id: 2, tagName: 'a', attributes, childNodes: [] };
-    const mutation = (part: object) => ({
-      type: 3,
-      data: { source: 0, texts: [], removes: [], adds: [], attributes: [], ...part },
-    });
-    const root = { type: 0, id: 1, childNodes: [element] };
-    const snapshotted = clean({ type: 2, data: { node: root } }).data.node;
-    const changed = clean(mutation({ attributes: [{ id: 2, attributes }] })) as any;
-    const added = clean(mutation({ adds: [{ parentId: 1, nextId: null, node: element }] })) as any;
-    const all = [
-      snapshotted.childNodes[0]!.attributes[name],
-      changed.data.attributes[0].attributes[name],
-      added.data.adds[0].node.attributes[name],
-    ];
-    expect(all[1]).toEqual(all[0]);
-    expect(all[2]).toEqual(all[0]);
-    return all[0];
-  };
+/** What rrweb leaves unmasked with all masking turned on. */
+const unmaskedForm = () => [
+  {
+    type: 3,
+    timestamp: Date.now(),
+    data: {
+      ...{ source: 0, texts: [], removes: [] },
+      adds: [
+        {
+          ...{ parentId: 2, nextId: null },
+          node: {
+            ...{ type: 2, id: 9, tagName: 'input', childNodes: [] },
+            attributes: { type: 'hidden', value: 'secret', title: 'secret' },
+          },
+        },
+        {
+          ...{ parentId: 2, nextId: null },
+          node: { type: 3, id: 10, textContent: 'secret', isShadow: true },
+        },
+      ],
+      attributes: [{ id: 9, attributes: { value: 'secret' } }],
+    },
+  },
+  {
+    type: 3,
+    timestamp: Date.now(),
+    data: { source: 5, id: 9, text: 'secret', isChecked: false },
+  },
+];
 
+/** What is sent of an attribute, which is the same in a snapshot and in a change. */
+const attribute = (name: string, value: unknown) => {
+  const attributes = { [name]: value };
+  const element = { type: 2, id: 2, tagName: 'a', attributes, childNodes: [] };
+  const mutation = (part: object) => ({
+    type: 3,
+    data: { source: 0, texts: [], removes: [], adds: [], attributes: [], ...part },
+  });
+  const root = { type: 0, id: 1, childNodes: [element] };
+  const snapshotted = clean({ type: 2, data: { node: root } }).data.node;
+  const changed = clean(mutation({ attributes: [{ id: 2, attributes }] })) as any;
+  const added = clean(mutation({ adds: [{ parentId: 1, nextId: null, node: element }] })) as any;
+  const all = [
+    snapshotted.childNodes[0]!.attributes[name],
+    changed.data.attributes[0].attributes[name],
+    added.data.adds[0].node.attributes[name],
+  ];
+  expect(all[1]).toEqual(all[0]);
+  expect(all[2]).toEqual(all[0]);
+  return all[0];
+};
+
+describe('text and values in a recording', () => {
+  const mutation = (part: object) => ({ type: 3, data: { source: 0, ...part } });
+  const snapshotOf = (node: object) => ({ type: 2, data: { node } });
+  const cleanMutation = (part: object) => clean(mutation(part)).data as any;
+
+  it.each([
+    ...['title', 'alt', 'aria-label', 'aria-description', 'placeholder', 'label', 'summary'],
+    ...['content', 'data-email', 'data-props', 'data-src', 'hx-get', 'nonce', 'cite', 'data'],
+    ...['ping', 'profile', 'rr_dataURL', 'text', 'x-of-an-app', 'xlink:title', 'ALT'],
+  ])('are masked in %s, whatever they say', (name) => {
+    expect(attribute(name, 'Jane Doe, 42')).toBe('**** **** **');
+    expect(attribute(name, 'https://a.example/x?q')).toBe('*'.repeat(21));
+    if (!name.startsWith('data-')) expect(attribute(name, 'open')).toBe('****');
+  });
+
+  it.each(['value', 'VALUE'])('are masked in %s of every element', (name) => {
+    expect(attribute(name, 'tok en')).toBe('******');
+    expect(attribute(name, 'true')).toBe('****');
+    for (const odd of [42, true, { a: 'secret' }, ['secret']])
+      expect(attribute(name, odd)).toBe('');
+    // Removed by the page.
+    expect(attribute(name, null)).toBe(null);
+  });
+
+  it.each([
+    ['class', 'card md:w-1/2'],
+    ['id', 'user-7'],
+    ['name', 'csrf'],
+    ['type', 'hidden'],
+    ['aria-expanded', 'false'],
+    ['data-state', 'open'],
+    ['data-active', 'true'],
+    ['data-v-7ba5bd90', ''],
+    ['viewBox', '0 0 24 24'],
+    ['d', 'M4 12l5 5L20 6'],
+    ['stroke-width', '2'],
+    ['rr_width', '10px'],
+    ['rr_mediaState', 'paused'],
+    ['checked', ''],
+  ])('leave what the page looks like: %s="%s"', (name, value) => {
+    expect(attribute(name, value)).toBe(value);
+  });
+
+  it('take no object for an attribute but changed styles', () => {
+    expect(attribute('title', { a: 'secret' })).toBe('');
+    expect(attribute('id', ['secret'])).toBe('');
+  });
+
+  it.each(['secret', 'on', 'https://a.example/x?secret'])('are masked in input: %s', (text) => {
+    const event = { type: 3, data: { source: 5, id: 1, text, isChecked: true } };
+    expect(clean(event).data).toEqual({ ...event.data, text: '*'.repeat(text.length) });
+  });
+
+  it('are masked in every kind of node but styles, at any depth', () => {
+    const text = (more: object = {}) => ({ type: 3, id: 9, textContent: 'a secret', ...more });
+    const element = (tagName: string, childNodes: object[], more: object = {}) => ({
+      ...{ type: 2, id: 5, tagName, attributes: {}, childNodes },
+      ...more,
+    });
+    const nodes = [
+      element('p', [text()]),
+      element('x-card', [text({ isShadow: true })], { isShadowHost: true }),
+      element('iframe', [{ type: 0, id: 6, childNodes: [element('body', [text()])] }]),
+      element('style', [text({ isShadow: true })]),
+      element('script', [text()]),
+      { type: 4, id: 7, textContent: 'a secret' },
+      { type: 5, id: 7, textContent: 'a secret' },
+      { type: 42, id: 7, textContent: 'a secret', isStyle: true },
+      { textContent: 'a secret' },
+      { type: 3, textContent: { a: 'secret' } },
+    ];
+    for (const node of nodes) {
+      expect(JSON.stringify(clean(snapshotOf(node)))).not.toContain('secret');
+      expect(JSON.stringify(cleanMutation({ adds: [{ parentId: 1, node }] }))).not.toContain(
+        'secret',
+      );
+    }
+    const { texts } = cleanMutation({ texts: [{ id: 1, value: 'a secret' }, { value: null }] });
+    expect(texts).toEqual([{ id: 1, value: '* ******' }, { value: null }]);
+  });
+
+  it('leave styles that are added later, and only where they are', () => {
+    const css = '.a{color:red;background:url(/x?secret)}';
+    const cleanedCss = '.a{color:red;background:url(/x)}';
+    const text = (id: number, more: object = {}) => ({ type: 3, id, textContent: css, ...more });
+    const style = (id: number) => ({
+      type: 2,
+      id,
+      tagName: 'style',
+      attributes: {},
+      childNodes: [],
+    });
+    const page = { type: 0, id: 1, childNodes: [{ ...style(2), childNodes: [text(3)] }] };
+    expect((clean(snapshotOf(page)).data.node as any).childNodes[0].childNodes[0].textContent).toBe(
+      cleanedCss,
+    );
+    const adds = [
+      { parentId: 2, node: text(4) },
+      { parentId: 8, node: style(5) },
+      { parentId: 5, node: text(6) },
+      { parentId: 8, node: text(7) },
+      { parentId: 5, node: text(8, { isShadow: true }) },
+    ];
+    const once = clean(mutation({ adds }));
+    const added = (once.data as any).adds.map((add: any) => add.node.textContent);
+    const stars = css.replace(/\S/g, '*');
+    expect(added).toEqual([cleanedCss, undefined, cleanedCss, stars, stars]);
+    // Agent Hub gets the change in a request of its own, without the page before it.
+    expect(createEventCleaner()(once)).toEqual(once);
+    // A new page has numbers of its own.
+    clean(snapshotOf({ type: 0, id: 1, childNodes: [] }));
+    expect(cleanMutation({ adds: [adds[0]] }).adds[0].node.textContent).toBe(stars);
+  });
+});
+
+describe('addresses in a recording', () => {
   it('are cleaned before anything is sent, on a failure and continuously', async () => {
     for (const continuous of [false, true]) {
       fetched.mockClear();
@@ -217,9 +365,8 @@ describe('addresses in a recording', () => {
 
   it.each(
     (
-      'action cite data formaction href itemid poster src usemap background classid codebase ' +
-      'dynsrc icon longdesc lowsrc manifest profile xlink:href xml:base rr_src ping archive ' +
-      'imagesrcset itemtype srcset data-href hx-get title'
+      'action formaction href poster src usemap background xlink:href xml:base rr_src ' +
+      'imagesrcset srcset'
     ).split(' '),
   )('lose query, fragment and password in %s', (name) => {
     expect(attribute(name, 'https://a.example/x?secret')).toBe('https://a.example/x');
@@ -231,16 +378,6 @@ describe('addresses in a recording', () => {
   it.each([
     ['srcset', '/a.png?s=1 1x, /b,c.png?s=2 2x', '/a.png 1x, /b,c.png 2x'],
     ['srcset', '/a.png?s=1, /b.png?s=2 2x', '/a.png, /b.png 2x'],
-    ['ping', '/a?s=1 https://b.example/#s', '/a https://b.example/'],
-    ['content', '5; url=/next?token=1', '5; url=/next'],
-    ['content', "0;URL='/next#secret'", "0;URL='/next"],
-    ['content', '0; url=https://user:SECRET@example.com/', '0; url=https://example.com/'],
-    ['content', "0; url='https://user:SECRET@example.com/'", "0; url='https://example.com/'"],
-    ['content', '0;URL = "//user:SECRET@example.com/a?b"', '0;URL = "//example.com/a'],
-    ['content', '0 https://user:SECRET@example.com/#a', '0 https://example.com/'],
-    ['data-props', '{"next":"/reset#SECRET"}', '{"next":"/reset'],
-    ['data-props', '{"next":"reset#SECRET","color":"#fff"}', '{"next":"reset'],
-    ['data-props', '{"a":"https:\\/\\/u:SECRET@a.example\\/x"}', '{"a":"https:'],
     ['srcdoc', '<a href="/reset#SECRET">reset</a>', ''],
     [
       'style',
@@ -249,10 +386,7 @@ describe('addresses in a recording', () => {
     ],
     ['style', 'background:image-set("a.png\\23 SECRET" 1x)', 'background:image-set("a.png" 1x)'],
     ['_cssText', "@import 'a.css#SECRET';b{color:#fff}", "@import 'a.css';b{color:#fff}"],
-    ['content', 'https://a.example/og?s=1', 'https://a.example/og'],
-    ['title', "go to https://a.example/x?q=O'Brien&s=1 or not", 'go to https://a.example/x'],
     ['onclick', 'open("reset?token=1")', ''],
-    ['data-props', '{"next":"/x#access_token=1","n":2}', '{"next":"/x'],
     ['srcdoc', '<a href="/x?token=1">x</a>', ''],
     ['href', 'mailto:a@b.example?body=secret', 'mailto:a@b.example'],
     ['href', '/a\n?token=\nsecret', '/a'],
@@ -281,17 +415,12 @@ describe('addresses in a recording', () => {
     ['class', 'md:text-[#fff] a [&>*]:p-2 w-1/2'],
     ['_cssText', 'a{color:red}/* rr_split */b{color:#fff}'],
     ['_cssText', '.md\\:w-1\\/2,#a\\#b{--c:#abc;--d: 1px;font:12px/1.5 a}'],
-    ['content', 'width=device-width, initial-scale=1'],
-    ['title', '50% off & more'],
-    ['content', '#123456'],
-    ['alt', 'Yes, ready? '],
-    ['alt', 'Mail a@b.example'],
     ['_cssText', 'a::before{content:"\\2318"}'],
     [
       'src',
       'data:image/svg+xml;utf8,<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" fill="#fff"/>',
     ],
-    ['rr_dataURL', 'data:image/png;base64,iVBORw0KGgo//+8='],
+    ['src', 'data:image/png;base64,iVBORw0KGgo//+8='],
     [
       '_cssText',
       '.a\\?b #c>a[href^="#d"]{color:#fff;fill:url("#e")}@font-face{unicode-range:U+26??}',
@@ -310,8 +439,6 @@ describe('addresses in a recording', () => {
 
   it.each([
     ['the page', 4, { href: 'https://a.example/x?secret', width: 1, height: 1 }],
-    ['text', 3, { source: 0, texts: [{ id: 1, value: 'https://a.example/x?secret' }] }],
-    ['an input', 3, { source: 5, id: 1, text: 'https://a.example/x?secret', isChecked: false }],
     ['a rule', 3, { source: 8, id: 1, adds: [{ rule: 'a{background:url(/x?secret)}', index: 0 }] }],
     [
       'a replaced sheet',
@@ -480,9 +607,6 @@ describe('addresses in a recording', () => {
         check('comment', text, data(2, { node: { type: 5, id: 1, textContent: text } }));
         check('custom', text, data(5, { tag: 'a', payload: [text] }));
       }
-      for (const refresh of ['0;url=', "5; URL = '", '1 ', '0,"']) {
-        check('refresh', refresh + address, attribute('content', refresh + address));
-      }
       for (const name of ['href', 'src', 'action', 'data', 'ping', 'poster', 'srcset', 'rr_src']) {
         check(name, address, attribute(name, address));
         check(name, address, attribute(name, `data:text/html,<a href="${address}">`));
@@ -509,8 +633,6 @@ describe('addresses in a recording', () => {
       attribute('src', url),
       attribute('href', url),
       attribute('poster', url),
-      attribute('data-src', url),
-      attribute('rr_dataURL', url),
       attribute('style', `background:url("${inCss}")`),
       attribute('style', { 'background-image': `url("${inCss}")` }),
       attribute('_cssText', `a{background:image-set("${inCss}" 1x)}`),
@@ -602,8 +724,6 @@ describe('addresses in a recording', () => {
           expect(JSON.stringify(result)).toMatch(/data:,/);
           expect(JSON.stringify(result)).not.toMatch(/svg|SECRET/i);
         }
-        const text = JSON.stringify({ image: form(svg) });
-        expect(attribute('data-props', text)).toBe('{"image":"');
         expect(attribute('class', `a bg-[url(${form(svg).replace(/\s/g, '_')})]`)).toBe('a ');
       }
     }
@@ -643,7 +763,7 @@ describe('addresses in a recording', () => {
   it('cost no copy when there is nothing to remove', () => {
     const event = {
       type: 2,
-      data: { node: { type: 0, childNodes: [{ attributes: { a: '/b' } }] } },
+      data: { node: { type: 0, childNodes: [{ attributes: { href: '/b' } }] } },
     };
     expect(clean(event)).toBe(event);
   });
@@ -678,6 +798,10 @@ describe('addresses in a recording', () => {
           { source: 0, adds: value, attributes: value, texts: value },
           { source: 0, adds: [value], attributes: [value], texts: [value] },
           { source: 8, adds: value },
+          { source: 5, text: value },
+          { source: 0, adds: [{ node: value }], attributes: [{ attributes: value }] },
+          { source: 0, texts: [{ value }], adds: [{ node: { type: 3, textContent: value } }] },
+          { node: { type: 2, tagName: value, attributes: { value }, childNodes: [value] } },
         ];
         for (const data of shapes) expect(() => clean({ type, data })).not.toThrow();
       }
@@ -1158,11 +1282,11 @@ describe('the Hub, asked by the page of an app', () => {
       const { id } = await createProject({ cwd: '/tmp' });
       if (selfRunning) findProject(id as string)!.autonomy = autonomy();
       const { token } = mintRumClient(id as string, 'app');
-      const events = resetPage();
-      const post = (url: string) =>
+      const events = [...resetPage(), ...unmaskedForm()];
+      const post = (url: string, rumKey: object = { 'X-RUM-Token': token }) =>
         request
           .post(url)
-          .set({ 'X-RUM-Token': token, 'Content-Type': 'application/octet-stream' })
+          .set({ ...rumKey, 'Content-Type': 'application/octet-stream' })
           .send(Buffer.from(JSON.stringify({ events })));
       const visit = `visit-${id}-${selfRunning}`;
       const whole = await post('/api/replays');
@@ -1175,9 +1299,14 @@ describe('the Hub, asked by the page of an app', () => {
         `/api/replays/sessions/${visit}/segments/${segment.body.segmentId}/events`,
       ]) {
         const { body } = await request.get(url);
-        expect(body.events).toEqual(selfRunning ? events.map(clean) : events);
+        expect(body.events).toEqual(selfRunning ? events.map(createEventCleaner()) : events);
         expect(JSON.stringify(body).includes('secret')).toBe(!selfRunning);
       }
+      // The recorder of an attended setup has no key, and may record text if a person chose so.
+      const attended = `attended-${visit}`;
+      expect((await post(`/api/replays/${attended}/events?from=0`, {})).status).toBe(201);
+      const { body } = await request.get(`/api/replays/${attended}/events`);
+      expect(body.events).toEqual(events);
     },
   );
 
