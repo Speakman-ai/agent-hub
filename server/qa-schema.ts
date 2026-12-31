@@ -31,7 +31,9 @@
  * drives (`finalize_qa_environments`, not `qa_environments`) and the commit it was
  * booted at; NULL until the run is launched. One round of Finalize
  * QA is a `full` run and, when cases failed, a `failed_only` run in the same
- * environment: the second attempt at them.
+ * environment: the second attempt at them. `agent_error` says why QA itself failed,
+ * when the engine of its agent did, also in the sessions that replaced the first;
+ * the cases it did not get to are then `blocked`.
  *
  * qa_results: one verdict per (run, case). `screenshot_artifact_ids` is a JSON
  * array of artifact ids.
@@ -276,6 +278,7 @@ export const QA_SCHEMA = `
     case_ids    TEXT CHECK (case_ids IS NULL OR json_valid(case_ids)),
     finalize_environment_id TEXT,
     head_sha    TEXT,
+    agent_error TEXT,
     predates_video INTEGER NOT NULL DEFAULT 0 CHECK (predates_video IN (0, 1)),
     started_by  TEXT,
     started_at  TEXT,

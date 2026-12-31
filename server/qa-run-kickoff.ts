@@ -6,6 +6,11 @@ import { qaCaseScreenLabel } from '../shared/utils/qaScreenSize.js';
 import { buildQaEnvironmentsBlock, type QaEnvironmentView } from './qa-environments.js';
 import type { Project, QaCaseRow, QaPlanRow, QaRunRow } from './types.js';
 
+/** For a session that tests what another one tried before it in the same environment. */
+export const SECOND_ATTEMPT_NOTE = `### Second attempt
+
+Another QA session has already tried these cases in this same environment. Form your own verdict from what you see: do not look up its results. What it did is still in the database, so a record may already exist or a list may be longer than a case expects. Work around that with new names and new records. If something it left makes a case impossible to carry out, mark the case \`blocked\` and say what is in the way.`;
+
 type SeedCase = Pick<QaCaseRow, 'id' | 'title' | 'steps' | 'expected'> &
   Partial<Pick<QaCaseRow, 'screen_size'>>;
 

@@ -142,6 +142,7 @@ import {
 } from './preview-fixture/check-proposals.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixturePipelineMetrics } from './preview-fixture/pipeline-metrics.js';
+import { seedFixtureQaEngineFaults } from './preview-fixture/qa-engine-faults.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
@@ -5054,6 +5055,10 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureOldChatQuotes({ request, dataDir: config.dataDir, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
+          await seedFixtureQaEngineFaults({
+            ...{ request, cwd, findProject },
+            projectId: seeded.projectId,
+          });
           if (previewBulkEnabled()) {
             await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
             await seedSelfRunningProjects({ request, dataDir: config.dataDir, broadcast });

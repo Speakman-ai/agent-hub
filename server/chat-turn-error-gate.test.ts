@@ -264,6 +264,64 @@ describe('turn-error gate lifecycle (sessions.last_turn_error)', () => {
   });
 });
 
+describe('a CLI that exits with code 0', () => {
+  const DIAGNOSTIC = '[claude-code:unrecognized_model] {"model":"m","query_source":"sdk"}';
+  const INIT = '{"type":"system","subtype":"init","session_id":"s","model":"m"}';
+  const RESULT = '{"type":"result","subtype":"success","is_error":false,"result":""}';
+  const TEXT = '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}';
+
+  async function run(name: string, stdout: string[]) {
+    const bin = path.join(binDir, `${name}.sh`);
+    const lines = stdout.map((l) => `printf '%s\\n' '${l}'`).join('\n');
+    writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\n${lines}\necho '${DIAGNOSTIC}' >&2\nexit 0\n`);
+    chmodSync(bin, 0o755);
+    const { agentId, sessionId } = seedSession(name);
+    const { handleChat } = createChatHandler(makeDeps(agentId, bin));
+    await handleChat(null, { type: 'chat', agentId, sessionId, content: 'do work' });
+    const replies = () =>
+      (getStmts().getMessages.all(sessionId) as Array<{ role: string; content: string }>)
+        .filter((m) => m.role === 'assistant')
+        .map((m) => m.content);
+    await waitFor(() => replies().length > 0);
+    expect(replies().join()).not.toContain('unrecognized_model');
+    return { replies: replies(), error: getFlag(sessionId) };
+  }
+
+  it.each([
+    ['only a diagnostic line', 'cut-diagnostic', []],
+    ['output that breaks off', 'cut-output', [INIT, '{"type":"user","message":{"content":[{"typ']],
+  ])('and leaves %s has failed', async (_what, name, stdout) => {
+    const { replies, error } = await run(name, stdout);
+    expect(error).toBe('claude-code stopped before it finished the turn.');
+    expect(replies).toEqual([`⚠️ Error: ${error}`]);
+  });
+
+  it('and breaks off after some text has failed, and keeps the text', async () => {
+    expect(await run('cut-text', [INIT, TEXT])).toEqual({
+      replies: ['Done.'],
+      error: 'claude-code stopped before it finished the turn.',
+    });
+  });
+
+  it('while it waits for an answer has not failed', async () => {
+    const ask =
+      'Pick:\\n```agenthub:ask\\n[{\\"question\\":\\"A?\\",\\"header\\":\\"A\\",\\"options\\":[{\\"label\\":\\"x\\"},{\\"label\\":\\"y\\"}]}]\\n```';
+    const { error } = await run('asks', [INIT, TEXT.replace('Done.', ask)]);
+    expect(error).toBeNull();
+  });
+
+  it('after its final result has finished the turn, with or without a text', async () => {
+    expect(await run('full-text', [INIT, TEXT, RESULT])).toEqual({
+      replies: ['Done.'],
+      error: null,
+    });
+    expect(await run('full-empty', [INIT, RESULT])).toEqual({
+      replies: ['(empty response)'],
+      error: null,
+    });
+  });
+});
+
 describe('handleChat _acceptTurn gate', () => {
   function messageCount(sessionId: string): number {
     return (getStmts().getMessages.all(sessionId) as unknown[]).length;

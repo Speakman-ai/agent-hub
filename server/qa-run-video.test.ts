@@ -178,6 +178,26 @@ describe('recording a QA run', () => {
     expect(pages.map((p) => p.screencast.start.mock.calls.length)).toEqual([1, 1, 1, 1]);
   });
 
+  it('goes on with the video when the run goes on in another session', async () => {
+    install();
+    const run = createRunningQaRun();
+    openFakeBrowser(run.sessionId, fakePage());
+    await step(run.sessionId);
+    noteQaVerdict(run.runId, run.cases[0]!, 'pass');
+    const s = getStmts();
+    const next = `${run.sessionId}-again`;
+    s.createSession.run(next, 'proj-qa', 'QA', 'claude-code', 'sonnet', 0, 0, 1);
+    s.setQaRunSession.run(next, run.runId);
+    openFakeBrowser(next, fakePage());
+    await step(next);
+    noteQaVerdict(run.runId, run.cases[1]!, 'fail');
+    cancelQaRun(run.runId);
+    await __waitForQaRunVideosForTests();
+    const video = view(run.runId);
+    expect(video.parts.map((p) => p.index)).toEqual([0, 1]);
+    expect(video.cases.map((c) => c.caseId)).toEqual(run.cases.slice(0, 2));
+  });
+
   it('starts a new file when one gets long, without recording a page twice at once', async () => {
     install({ limits: { tickMs: 10, partMs: 25 } });
     const run = createRunningQaRun();

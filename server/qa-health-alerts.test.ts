@@ -371,6 +371,31 @@ describe('an error inside the Hub', () => {
     expect(inbox('admin').filter((n) => n.readAt === null)).toHaveLength(1);
   });
 
+  it('is told when the engine of the QA agent keeps failing', async () => {
+    fault('The AI engine of the QA agent failed 3 times in a row.', 'qa_agent_failed');
+    await check();
+    expect(inbox('admin')).toMatchObject([{ title: 'QA itself is broken for Shop' }]);
+  });
+
+  it('is told when QA broke after it had confirmed a failure, which does not end it', async () => {
+    const mixed = () =>
+      finalizeRun({ status: 'failed', reasonCode: 'cases_failed', reason: 'x', qaFault: 'boom' });
+    mixed();
+    await check();
+    mixed();
+    await check();
+    expect(inbox('admin')).toMatchObject([
+      {
+        title: 'QA itself is broken for Shop',
+        body: expect.stringContaining('boom'),
+        readAt: null,
+      },
+    ]);
+    finalizeRun({ status: 'failed', reasonCode: 'cases_failed', reason: 'x' });
+    await check();
+    expect(inbox('admin')).toMatchObject([{ readAt: expect.any(String) }]);
+  });
+
   it('leaves an open notice about three untested changes as it is', async () => {
     for (let i = 0; i < 3; i++) finalizeRun({});
     await check();

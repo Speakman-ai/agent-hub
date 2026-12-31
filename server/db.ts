@@ -5142,8 +5142,9 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   } catch (_e) {
     /* column already present */
   }
-  // The Finalize QA environment a run drives, and the commit it was booted at.
-  for (const col of ['finalize_environment_id TEXT', 'head_sha TEXT']) {
+  // The Finalize QA environment a run drives, the commit it was booted at, and why
+  // its agent failed.
+  for (const col of ['finalize_environment_id TEXT', 'head_sha TEXT', 'agent_error TEXT']) {
     try {
       db.exec(`ALTER TABLE qa_runs ADD COLUMN ${col}`);
     } catch (_e) {

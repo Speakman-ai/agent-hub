@@ -156,7 +156,7 @@ export const FinalizeRunComponent = registerComponent(
       }),
       qa_outcome: z.string().nullable().optional().openapi({
         description:
-          "Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,fixRounds,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.",
+          "Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,qaFault?,planId,qaRunId,environmentId,round,fixRounds,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.",
       }),
       test_selection: z.string().nullable().optional().openapi({
         description:

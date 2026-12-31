@@ -31,7 +31,7 @@ import { getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
 import { appendDesignMessage, listDesignMessages, listDesignFiles } from './designs-store.js';
 import { createRunMeter, recordRunSpend } from './project-run-spend.js';
 import { createStreamParser } from './stream-parser.js';
-import { pickProcessErrorMessage } from './process-error-message.js';
+import { pickProcessErrorMessage, stripStderrNoise } from './process-error-message.js';
 import { createCursorChatBounded } from './cursor-create-chat.js';
 import { warmCursorAuthForSpawn } from './cursor-auth-warm.js';
 import { applyAssistantTextChunk, accumulateAssistantStream } from './assistant-stream-buffer.js';
@@ -511,7 +511,7 @@ export async function handleDesignChat(
             return;
           }
 
-          resolve(assembled.trim() || errorOutput.trim() || '(empty response)');
+          resolve(assembled.trim() || stripStderrNoise(errorOutput) || '(empty response)');
         });
 
         // Its own listener, so every way a turn can end is recorded.

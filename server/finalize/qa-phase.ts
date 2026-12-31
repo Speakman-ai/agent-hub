@@ -39,6 +39,7 @@ import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { readPreviewConfigAtSha } from '../preview/pr-environment-runtime-setup.js';
 import { findProjectQaAgent } from '../qa-agent-prompt.js';
 import { waitForQaRun } from '../qa-environment-runs.js';
+import { SECOND_ATTEMPT_NOTE } from '../qa-run-kickoff.js';
 import { launchQaRun, type QaRunLaunchDeps } from '../qa-run-launch.js';
 import { finishQaRunVideos } from '../qa-run-video.js';
 import { isLocalBundledServer } from '../local-mode.js';
@@ -131,10 +132,6 @@ export const PLAN_LIMIT_MS = FINALIZE_QA_DRAFT_TIMEOUT_MS + QA_START_LIMIT_MS;
  * rows, so one look at the rows covers all of them.
  */
 const PROGRESS_INTERVAL_MS = 2_000;
-
-const SECOND_ATTEMPT_NOTE = `### Second attempt
-
-Another QA session has already tried these cases in this same environment. Form your own verdict from what you see: do not look up its results. What it did is still in the database, so a record may already exist or a list may be longer than a case expects. Work around that with new names and new records. If something it left makes a case impossible to carry out, mark the case \`blocked\` and say what is in the way.`;
 
 export type FinalizeQaDeps = QaRunLaunchDeps &
   FinalizeQaPlanDeps &
@@ -247,6 +244,7 @@ type Verdict = Pick<FinalizeQaOutcome, 'status' | 'reasonCode' | 'reason'> &
   Partial<
     Pick<
       FinalizeQaOutcome,
+      | 'qaFault'
       | 'testedHeadSha'
       | 'testedBaseSha'
       | 'planId'
@@ -693,10 +691,11 @@ export function beginFinalizeQa(
       if (earlier) round.carriedOver = true;
       if (earlier && earlier.status !== 'passed') {
         const { status, reasonCode, reason, testedHeadSha, testedBaseSha } = earlier;
-        const { planId, qaRunId, recheckQaRunId, environmentId, cases } = earlier;
+        const { planId, qaRunId, recheckQaRunId, environmentId, cases, qaFault } = earlier;
         return {
           ...verdict(status, reasonCode, reason),
           ...{ testedHeadSha, testedBaseSha, planId, qaRunId, recheckQaRunId, environmentId },
+          ...(qaFault ? { qaFault } : {}),
           ...(cases ? { cases } : {}),
         };
       }

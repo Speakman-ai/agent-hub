@@ -45,6 +45,7 @@ import { resolveEffectiveModel } from '../effective-model.js';
 import { mergeSkillCredentialSpawnEnv } from '../skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
 import { mergeProjectAwsSpawnEnv, withholdProjectAws } from '../project-aws-spawn.js';
+import { stripStderrNoise } from '../process-error-message.js';
 import { createStreamParser } from '../stream-parser.js';
 import { createSpendRecorder, type SpendRecorder, type SpendRun } from '../spend-ledger.js';
 import { getDb } from '../db.js';
@@ -1890,7 +1891,9 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
         if (code !== 0 && !assembled) {
           reject(
             new Error(
-              streamErrorMessage || errorOutput.trim() || `reviewer exited with code ${code}`,
+              streamErrorMessage ||
+                stripStderrNoise(errorOutput) ||
+                `reviewer exited with code ${code}`,
             ),
           );
         } else {

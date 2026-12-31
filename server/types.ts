@@ -2218,6 +2218,8 @@ export interface QaRunRow {
   finalize_environment_id: string | null;
   /** Commit under test, when the run drives a Finalize QA environment. */
   head_sha: string | null;
+  /** Why QA itself failed: the engine of its agent did, in every session tried. */
+  agent_error: string | null;
   /** 1: it was over before runs were recorded, so it cannot have a video. */
   predates_video: 0 | 1;
   session_id: string | null;

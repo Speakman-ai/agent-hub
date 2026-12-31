@@ -8,6 +8,7 @@
 import { StringDecoder } from 'string_decoder';
 import type { SupportedEngine } from './engine-availability.js';
 import { createPlainOutput } from './one-shot-output.js';
+import { dropStderrNoise } from './process-error-message.js';
 import { createRunMeter, recordRunSpend, type RunSpendTarget } from './project-run-spend.js';
 
 /**
@@ -76,7 +77,7 @@ export function createRunOutput(run: {
       if (partialLine || tail) read(`${tail}\n`);
     },
     stdout: () => plain?.stdout() ?? stdout,
-    stderr: () => (plain?.stderr() ?? '') + stderr,
+    stderr: () => dropStderrNoise((plain?.stderr() ?? '') + stderr),
     record(answered) {
       if (!spend) return;
       const usage = meter?.end() ?? { events: [], worked: false };

@@ -16,6 +16,9 @@
 //
 // No child process or full chat pipeline needed to exercise the precedence.
 
+/** Stored as the reply of a turn that ended without one. */
+export const EMPTY_REPLY = '(empty response)';
+
 export interface ProcessErrorInputs {
   stderr: string;
   streamErrorMessage: string;
@@ -31,20 +34,28 @@ export interface ProcessErrorInputs {
 const STDERR_NOISE_PATTERNS: RegExp[] = [
   // Codex prints this on every invocation even when stdin is /dev/null.
   /^Reading additional input from stdin\.\.\.\s*$/,
+  // Claude Code's telemetry, e.g. `[claude-code:unrecognized_model] {"model":…}`:
+  // printed once per run for a model its own list lacks, and the run goes on.
+  /^\[claude-code:[\w-]+\]\s*\{.*\}\s*$/,
 ];
 
-/**
- * Strip known informational noise from a stderr buffer, line-by-line.
- * Returns the remaining (meaningful) content, trimmed.
- */
+/** The buffer without the known noise lines, everything else as it was. */
+export function dropStderrNoise(stderr: string): string {
+  return stderr
+    .split('\n')
+    .filter((line) => !STDERR_NOISE_PATTERNS.some((re) => re.test(line)))
+    .join('\n');
+}
+
+/** What a stderr buffer says apart from the known noise lines, trimmed. */
 export function stripStderrNoise(stderr: string): string {
-  if (!stderr) return '';
-  const kept: string[] = [];
-  for (const line of stderr.split('\n')) {
-    const matchesNoise = STDERR_NOISE_PATTERNS.some((re) => re.test(line));
-    if (!matchesNoise) kept.push(line);
-  }
-  return kept.join('\n').trim();
+  return dropStderrNoise(stderr).trim();
+}
+
+/** The error of a run that exited cleanly without a reply or its final result. */
+export function describeCutOffTurn(engine: string, stderr: string): string {
+  const detail = stripStderrNoise(stderr);
+  return `${engine} stopped before it finished the turn.${detail ? `\n${detail}` : ''}`;
 }
 
 /**

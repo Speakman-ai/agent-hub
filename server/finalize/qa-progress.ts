@@ -207,7 +207,9 @@ export function createFinalizeQaProgressPublisher(
       const run = org.stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
       const progress = run ? loadFinalizeQaProgress(org, run) : null;
       if (!run || !progress) return;
-      const text = JSON.stringify(progress);
+      // A run can go on in another session; whoever watches its browser has to follow.
+      const watched = run.session_id ? watchableQaSession(org, run.session_id) : null;
+      const text = JSON.stringify([progress, watched]);
       if (text === last) return;
       last = text;
       const event: FinalizeQaProgressEvent = {

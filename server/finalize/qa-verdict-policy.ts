@@ -58,7 +58,11 @@ import type {
   FinalizeQaMode,
   FinalizeQaOutcome,
 } from '../../shared/utils/finalizeQa.js';
-import { lacksFinalizeQaLogin, lacksFinalizeQaTestData } from '../../shared/utils/finalizeQa.js';
+import {
+  isFinalizeQaHubFault,
+  lacksFinalizeQaLogin,
+  lacksFinalizeQaTestData,
+} from '../../shared/utils/finalizeQa.js';
 import { upholdsQaDispute, type QaDispute } from './qa-dispute.js';
 
 /** An environment lost to infrastructure is replaced once per round. */
@@ -180,7 +184,10 @@ export interface QaStop {
   reason: string;
 }
 
-export type QaRoundVerdict = Pick<FinalizeQaOutcome, 'status' | 'reasonCode' | 'reason'>;
+export type QaRoundVerdict = Pick<
+  FinalizeQaOutcome,
+  'status' | 'reasonCode' | 'reason' | 'qaFault'
+>;
 
 const MISSING_LISTED = 5;
 
@@ -220,6 +227,10 @@ export function judgeQaRound(
   dataSetup: string | null = null,
 ): QaRoundVerdict {
   const total = cases.length;
+  const qaFault =
+    stop && isFinalizeQaHubFault({ status: 'not_verified', reasonCode: stop.code })
+      ? stop.reason
+      : null;
   const by = (...results: FinalizeQaCaseOutcome['result'][]) =>
     cases.filter((c) => results.includes(c.result));
   const titles = (list: readonly JudgedQaCase[]) => list.map((c) => c.title).join('; ');
@@ -235,6 +246,8 @@ export function judgeQaRound(
       `${bad.length} of ${total} cases failed: ${titles(bad)}.`,
       upheld.length > 0 &&
         `The agent disputed this, and QA tested it again and upheld it: ${titles(upheld)}.`,
+      qaFault &&
+        `An error inside Agent Hub then stopped QA, so the other cases were not fully tested. The error: ${qaFault}`,
       ...login,
       ...missing,
     ];
@@ -242,6 +255,7 @@ export function judgeQaRound(
       status: 'failed',
       reasonCode: 'cases_failed',
       reason: reason.filter(Boolean).join(' '),
+      ...(qaFault ? { qaFault } : {}),
     };
   }
 
@@ -250,7 +264,9 @@ export function judgeQaRound(
   const withdrawn = by('withdrawn');
   if (open.length > 0 || total === 0) {
     const unconfirmed = open.filter(failedUnconfirmed);
-    const blocked = open.filter((c) => c.reasonCode === 'blocked');
+    // A fault in QA blocked its cases, so they have nothing to add to its reason,
+    // which has to read the same each time: the health alert goes by it.
+    const blocked = qaFault ? [] : open.filter((c) => c.reasonCode === 'blocked');
     const why = blocked.find((c) => c.actual)?.actual;
     const reason = [
       stop?.reason,

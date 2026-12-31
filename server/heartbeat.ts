@@ -1,5 +1,6 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import { spawn } from 'child_process';
+import { stripStderrNoise } from './process-error-message.js';
 import { trackChild, killProcessGroup } from './process-groups.js';
 import { existsSync } from 'fs';
 import { db as _db, stmts as _stmts } from './db.js';
@@ -192,13 +193,13 @@ export function runClaude(
       if (options.detailed) {
         resolve({
           stdout: output.trim(),
-          stderr: errorOutput.trim(),
+          stderr: stripStderrNoise(errorOutput),
           code,
         });
       } else if (code !== 0 && !output) {
         reject(new Error(errorOutput || `Exited with code ${code}`));
       } else {
-        resolve(output.trim() || errorOutput.trim() || '(empty response)');
+        resolve(output.trim() || stripStderrNoise(errorOutput) || '(empty response)');
       }
     });
 

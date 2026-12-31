@@ -1374,7 +1374,7 @@ components:
         qa_outcome:
           type: string
           nullable: true
-          description: Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,planId,qaRunId,environmentId,round,fixRounds,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.
+          description: Raw JSON of the QA stage's result (`{status,mode,headSha,testedHeadSha,testedBaseSha,reasonCode,reason,qaFault?,planId,qaRunId,environmentId,round,fixRounds,recordedAt}`, `status` one of `passed`, `failed`, `nothing_to_test`, `not_verified`, `skipped`); `null` when the project has Finalize QA off.
         test_selection:
           type: string
           nullable: true

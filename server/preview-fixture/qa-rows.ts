@@ -17,7 +17,7 @@ import type { QaDispute } from '../finalize/qa-dispute.js';
 import { saveFinalizeQaRound } from '../finalize/qa-history.js';
 import { writeFinalizeQaOutcome } from '../finalize/qa-outcome.js';
 import { loadFinalizeQaProgress } from '../finalize/qa-progress.js';
-import { judgeQaCase, judgeQaRound } from '../finalize/qa-verdict-policy.js';
+import { judgeQaCase, judgeQaRound, type QaStop } from '../finalize/qa-verdict-policy.js';
 import { getActiveOrgId } from '../orgs.js';
 import { qaLoginBlock } from '../qa-logins.js';
 import {
@@ -195,6 +195,8 @@ export function finishFixtureRound(
     disputes?: ReadonlyMap<string, QaDispute>;
     /** This commit was tested before, and only a dispute followed. */
     retest?: boolean;
+    /** Why QA ended before it was through. */
+    stop?: QaStop;
   },
 ): FinalizeQaOutcome {
   const { stmts: s } = currentDbHandle();
@@ -228,7 +230,7 @@ export function finishFixtureRound(
     ),
   );
   const outcome: FinalizeQaOutcome = {
-    ...judgeQaRound(judged),
+    ...judgeQaRound(judged, opts.stop),
     mode: 'advisory',
     headSha: run.headSha,
     testedHeadSha: run.headSha,

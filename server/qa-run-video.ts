@@ -190,6 +190,8 @@ function recordingFor(registryId: string): Recording | null {
   const org = known?.org ?? qaEnvironmentRunDb(sessionId);
   const run = org.stmts.getQaRunBySession.get(sessionId);
   if (!deps || !isActiveQaRun(run) || run.id === known?.runId) return null;
+  const going = byRunId(run.id);
+  if (going && !going.ended) return handOver(going, sessionId);
   const plan = org.stmts.getQaPlan.get(run.plan_id);
   if (!plan) return null;
   // Rows of an earlier process: its agent was woken again after a restart.
@@ -211,6 +213,18 @@ function recordingFor(registryId: string): Recording | null {
     ended: false,
     work: new Set(),
   };
+  recordings.set(sessionId, rec);
+  return rec;
+}
+
+/** The run went on in another QA session, so its video goes on with that one's browser. */
+function handOver(rec: Recording, sessionId: string): Recording {
+  if (rec.active) void finishPart(rec, rec.active);
+  const last = rec.events.actions.at(-1);
+  if (last && last[1] === null) last[1] = Date.now();
+  recordings.delete(rec.sessionId);
+  rec.sessionId = sessionId;
+  rec.busy = 0;
   recordings.set(sessionId, rec);
   return rec;
 }

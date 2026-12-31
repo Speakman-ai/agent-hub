@@ -186,6 +186,11 @@ export interface FinalizeQaOutcome {
   reasonCode: string | null;
   /** The same as a sentence for a person. */
   reason: string | null;
+  /**
+   * With `failed`: QA itself also broke before it was through, and why. The
+   * failures were confirmed before that, so they still count.
+   */
+  qaFault?: string | null;
   planId: string | null;
   /** The QA run that tested every case. */
   qaRunId: string | null;
@@ -205,12 +210,14 @@ export interface FinalizeQaOutcome {
 
 /**
  * Outcome codes that mean Agent Hub itself failed: an exception in the stage,
- * while drafting the cases, or while starting the QA agent.
+ * while drafting the cases, or while starting the QA agent. Or that the engine
+ * of the QA agent kept failing (`qa_agent_failed`).
  */
 const HUB_FAULT_CODES: ReadonlySet<string> = new Set([
   'error',
   'drafting_unexpected',
   'spawn_failed',
+  'qa_agent_failed',
 ]);
 
 /** Whether QA ended over a fault in Agent Hub, which says nothing about the change. */

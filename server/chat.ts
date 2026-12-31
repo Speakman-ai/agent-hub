@@ -432,7 +432,12 @@ import {
   type SessionRules,
 } from './session-rules.js';
 import { buildMuseExecArgs, resolveMuseSpawnModel } from './muse-cli.js';
-import { pickProcessErrorMessage } from './process-error-message.js';
+import {
+  describeCutOffTurn,
+  EMPTY_REPLY,
+  pickProcessErrorMessage,
+  stripStderrNoise,
+} from './process-error-message.js';
 import {
   getSessionWorktreeLockOwner,
   releaseSessionWorktreeLock,
@@ -5644,6 +5649,11 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             sessionId,
             error: err.message,
           });
+          // A failed turn like any other: whoever waits for its end is told.
+          try {
+            stmts.updateSessionLastTurnError.run(err.message, sessionId);
+          } catch {}
+          notifyFinalizeSessionSpawnFailed(sessionId);
           // Env-owned turns insert active_tasks before ensure/auth — clear it
           // or the session stays "busy" forever and the queue never drains.
           try {
@@ -6391,6 +6401,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // The engine reported its final `result`: the turn finished, even if the
       // CLI was signalled afterwards.
       let turnResultSeen = false;
+      // The engine opened the conversation (its `init`), so the turn began.
+      let turnOpened = false;
       // The parsers lift well-formed ask fences out of the text into
       // `ask_user_question` events, so the saved text alone can't show them.
       const userInputKindsThisTurn = new Set<UserInputKind>();
@@ -7041,6 +7053,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         model: model || null,
       });
       const handleEvent = (incoming: StreamEvent, hubRefusal?: string | null): void => {
+        if (incoming.type === 'system') turnOpened = true;
         // A Hub session run on this computer: the Hub starts its cards, so the
         // Hub is asked before one is posted.
         if (
@@ -7639,7 +7652,18 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           return;
         }
 
-        if ((code !== 0 && !assembled) || cliVersionMessage) {
+        // The CLI can also die with exit code 0, mid-output: without the final
+        // `result` every engine sends when it is done. A turn that waits for the
+        // person's answer needs none.
+        const cutOff =
+          code === 0 &&
+          !turnResultSeen &&
+          !streamErrorMessage &&
+          !haltedForUserInput &&
+          openUserInputKinds(assembled).size === 0 &&
+          (turnOpened || (!assembled && errorOutput.trim() !== ''));
+
+        if ((!assembled && (code !== 0 || cutOff)) || cliVersionMessage) {
           // Node reports `-errno` on the close event when spawn fails without
           // an 'error' listener firing first (rare, but guards against edge
           // cases). -2 = ENOENT, -13 = EACCES. Produce a message that points
@@ -7658,6 +7682,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           });
           if (cliVersionMessage) {
             errorMsg = cliVersionMessage;
+          } else if (cutOff) {
+            errorMsg = describeCutOffTurn(engine, errorOutput);
           } else if (code === -2 || code === -13) {
             const configKey =
               engine === 'cursor-agent'
@@ -8000,7 +8026,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const turnEndError = resolveTurnEndError({
           exitCode: code,
           signal,
-          streamErrorMessage,
+          streamErrorMessage: cutOff ? describeCutOffTurn(engine, errorOutput) : streamErrorMessage,
           engine,
         });
         if (turnEndError) {
@@ -8033,7 +8059,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           } catch {}
         }
 
-        const rawFinalContent = assembled || errorOutput.trim() || '(empty response)';
+        const rawFinalContent = assembled || stripStderrNoise(errorOutput) || EMPTY_REPLY;
         let finalContent = rawFinalContent;
         const closeCardDetection = detectCloseCardBlock(rawFinalContent);
         const closeTask = closeCardDetection.task;
@@ -9347,7 +9373,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (!finalContent.trim()) {
           finalContent = continuationContextAdded
             ? 'Loaded requested context for continuation.'
-            : '(empty response)';
+            : EMPTY_REPLY;
         }
 
         const controlFlowPresent =

@@ -23,6 +23,14 @@ describe('stripStderrNoise', () => {
     expect(stripStderrNoise(input)).toBe('some real error line\nanother error');
   });
 
+  it('removes the telemetry Claude Code prints for a model it does not know', () => {
+    const line = '[claude-code:unrecognized_model] {"model":"claude-x","query_source":"sdk"}';
+    expect(stripStderrNoise(`${line}\n`)).toBe('');
+    expect(stripStderrNoise(`${line}\nreal error\n`)).toBe('real error');
+    const input = { stderr: line, streamErrorMessage: 'API Error: 529', exitCode: 1 };
+    expect(pickProcessErrorMessage({ ...input, engine: 'claude-code' })).toBe('API Error: 529');
+  });
+
   it('leaves a stderr without noise untouched (modulo trim)', () => {
     expect(stripStderrNoise('  boom\n')).toBe('boom');
   });

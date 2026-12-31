@@ -10,6 +10,7 @@ import { mergeSkillCredentialSpawnEnv } from './skill-credentials-spawn.js';
 import { mergeProjectSecretsSpawnEnv } from './project-secrets-spawn.js';
 import { mergeProjectAwsSpawnEnv, withholdProjectAws } from './project-aws-spawn.js';
 import { getSessionOwner, getWsAuthUserId, type AuthStampedWs } from './session-ownership.js';
+import { stripStderrNoise } from './process-error-message.js';
 import { createStreamParser } from './stream-parser.js';
 import { createSpendRecorder } from './spend-ledger.js';
 import { getDb } from './db.js';
@@ -903,9 +904,13 @@ ${buildSessionModeTurnNotice(turnModeSettings(modeRow))} Advisors stay read-only
         if (spawnErrored) return;
         const assembled = (finalText || partialFallback).trim();
         if (code !== 0 && !assembled) {
-          reject(new Error(streamErrorMessage || errorOutput.trim() || `Exited with code ${code}`));
+          reject(
+            new Error(
+              streamErrorMessage || stripStderrNoise(errorOutput) || `Exited with code ${code}`,
+            ),
+          );
         } else {
-          resolve(assembled || errorOutput.trim() || '(empty response)');
+          resolve(assembled || stripStderrNoise(errorOutput) || '(empty response)');
         }
       });
       proc.on('error', (err: Error) => {

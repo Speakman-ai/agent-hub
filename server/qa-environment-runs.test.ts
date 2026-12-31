@@ -23,6 +23,7 @@ import {
   updateQaEnvironment,
 } from './qa-environments.js';
 import {
+  QA_ENGINE_RETRIES,
   QA_ENVIRONMENT_RUN_IDLE_MS,
   createQaEnvironmentRunRecovery,
   onQaEnvironmentRunTurnEnd,
@@ -42,6 +43,7 @@ import { qaRunCredentials } from './qa-run-credentials.js';
 import {
   addQaCase,
   approveQaPlan,
+  completeQaRunIfCovered,
   finishQaRun,
   qaRunCaseIds,
   recordQaResult,
@@ -54,7 +56,19 @@ import type { Agent, ChatMessage, Project } from './types.js';
 
 vi.mock('./effective-model.js', () => ({
   resolveAgentSpawnEngineAndModel: () => ({ engine: 'claude-code', model: 'sonnet' }),
+  resolveEffectiveModel: (_cfg: unknown, engine: string) => `${engine}-model`,
 }));
+const availableEngines = vi.hoisted(() => new Set<string>());
+vi.mock('./engine-availability.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./engine-availability.js')>();
+  return {
+    ...actual,
+    probeAllEngineAvailability: async () =>
+      Object.fromEntries(
+        actual.ALL_SUPPORTED_ENGINES.map((e) => [e, { available: availableEngines.has(e) }]),
+      ),
+  };
+});
 const holder = vi.hoisted(() => ({ service: null as unknown }));
 vi.mock('./finalize/qa-environment-setup.js', () => ({
   finalizeQaEnvironments: () => holder.service,
@@ -635,6 +649,149 @@ describe('ending an unattended run', () => {
   });
 });
 
+describe('when the engine of the agent fails', () => {
+  const CHECK_MS = 5_000;
+  const runOf = (id: string) => getStmts().getQaRun.get(id)!;
+  const verdicts = (id: string) =>
+    Object.fromEntries(
+      getStmts()
+        .listQaResultsByRun.all(id)
+        .map((r) => [r.case_id, r.verdict]),
+    );
+  const reply = (sessionId: string, content: string) =>
+    getDb()
+      .prepare("INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, 'assistant', ?)")
+      .run(`m-${Math.random()}`, sessionId, content);
+  /** The turn ends in `error`, and the next check sees it. */
+  async function fail(runId: string, error: string | null) {
+    const sessionId = runOf(runId).session_id!;
+    if (error) getStmts().updateSessionLastTurnError.run(error, sessionId);
+    onQaEnvironmentRunTurnEnd(deps, sessionId);
+    await vi.advanceTimersByTimeAsync(CHECK_MS);
+  }
+  const seeds = () => handleChat.mock.calls.map(([, msg]) => msg.content as string);
+
+  beforeEach(() => {
+    availableEngines.clear();
+    vi.useFakeTimers();
+  });
+
+  it('goes on in a fresh session with the cases that have no result, and can pass', async () => {
+    const { run, sessionId, caseIds } = await launch();
+    getDb()
+      .prepare(
+        `INSERT INTO artifacts (id, session_id, filename, content_type, size, storage_kind, storage_key)
+         VALUES ('shot', ?, 'a.png', 'image/png', 1, 'local', 'k')`,
+      )
+      .run(sessionId);
+    recordQaResult(run.id, caseIds[0]!, { verdict: 'pass', screenshotArtifactIds: ['shot'] });
+    await fail(run.id, "The model's tool call could not be parsed (retry also failed).");
+
+    const next = runOf(run.id).session_id!;
+    expect(next).not.toBe(sessionId);
+    expect(runOf(run.id)).toMatchObject({ status: 'running', finalize_environment_id: ENV });
+    expect(getStmts().getSession.get(next)).toMatchObject({
+      ...{ engine: 'claude-code', model: 'sonnet', session_mode: 'qa', hidden: 1 },
+    });
+    expect(getStmts().getSession.get(sessionId)).toMatchObject({ deleted_at: expect.any(String) });
+    expect(seeds()).toHaveLength(2);
+    expect(seeds()[1]).toContain(caseIds[1]);
+    expect(seeds()[1]).not.toContain(caseIds[0]);
+    // It drives the same environment, and the old result keeps its screenshot.
+    expect(environmentTargetOf(next).ownerSessionId).toBe(ENV);
+    expect(getStmts().getArtifact.get('shot')).toMatchObject({ session_id: next });
+    expect(verdicts(run.id)).toEqual({ [caseIds[0]!]: 'pass' });
+
+    recordQaResult(run.id, caseIds[1]!, { verdict: 'pass' });
+    completeQaRunIfCovered(run.id);
+    expect(runOf(run.id)).toMatchObject({ status: 'passed', agent_error: null });
+  });
+
+  it.each([
+    '[claude-code:unrecognized_model] {"model":"claude-opus-5-6","query_source":"sdk"}',
+    '(empty response)',
+  ])('takes a turn whose only reply is %s for a failure', async (content) => {
+    const { run, sessionId } = await launch();
+    reply(sessionId, content);
+    await fail(run.id, null);
+    expect(runOf(run.id).session_id).not.toBe(sessionId);
+  });
+
+  it('waits while the agent still works, also after an error', async () => {
+    const { run, sessionId } = await launch();
+    const release = agentActivity.begin(sessionId);
+    await fail(run.id, 'API Error: 529');
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(runOf(run.id)).toMatchObject({ status: 'running', session_id: sessionId });
+    release();
+  });
+
+  it('ends as a fault in QA once the retries are used up', async () => {
+    const { run, caseIds } = await launch();
+    recordQaResult(run.id, caseIds[0]!, { verdict: 'pass' });
+    for (let i = 0; i < QA_ENGINE_RETRIES; i++) {
+      await fail(run.id, `boom ${i}`);
+      expect(runOf(run.id).status).toBe('running');
+    }
+    await fail(run.id, 'the last boom');
+    expect(seeds()).toHaveLength(1 + QA_ENGINE_RETRIES);
+    const reason = `The AI engine of the QA agent failed ${QA_ENGINE_RETRIES + 1} times in a row. The last error: the last boom`;
+    expect(runOf(run.id)).toMatchObject({ status: 'failed', agent_error: reason });
+    expect(verdicts(run.id)).toEqual({ [caseIds[0]!]: 'pass', [caseIds[1]!]: 'blocked' });
+  });
+
+  it('counts a fresh session that cannot be started as a failed try', async () => {
+    const { run, sessionId } = await launch();
+    handleChat.mockImplementation(async (_ws, msg) => msg._onUserMessagePersisted?.(false));
+    try {
+      await fail(run.id, 'boom');
+      expect(runOf(run.id)).toMatchObject({ status: 'running', session_id: sessionId });
+      await vi.advanceTimersByTimeAsync(QA_ENGINE_RETRIES * CHECK_MS);
+    } finally {
+      handleChat.mockImplementation(async (_ws, msg) => {
+        msg._onUserMessagePersisted?.(msg._acceptTurn?.({ busy: false }) ?? true);
+      });
+    }
+    expect(runOf(run.id)).toMatchObject({
+      ...{ status: 'failed', session_id: sessionId },
+      agent_error: expect.stringContaining('could not be started'),
+    });
+  });
+
+  it('does not retry when the environment is gone by then', async () => {
+    const { run } = await launch();
+    // Only the runner knows.
+    runner = { state: 'lost', upstream: null, detail: 'Spot reclaim.' };
+    await fail(run.id, 'boom');
+    expect(seeds()).toHaveLength(1);
+    expect(runOf(run.id)).toMatchObject({ status: 'failed', agent_error: null });
+    expect(getStmts().listQaResultsByRun.all(run.id)).toMatchObject([
+      { verdict: 'blocked', actual: expect.stringContaining('Spot reclaim.') },
+      { verdict: 'blocked' },
+    ]);
+  });
+
+  it('uses the fallback engine on the last retry, or at once when this one cannot work', async () => {
+    availableEngines.add('claude-code').add('codex-cli');
+    const engineOf = (id: string) => {
+      const { engine, model } = getStmts().getSession.get(runOf(id).session_id!) as {
+        engine: string;
+        model: string;
+      };
+      return [engine, model];
+    };
+    const { run } = await launch();
+    await fail(run.id, 'boom');
+    expect(engineOf(run.id)).toEqual(['claude-code', 'sonnet']);
+    await fail(run.id, 'boom');
+    expect(engineOf(run.id)).toEqual(['codex-cli', 'codex-cli-model']);
+
+    const other = await launch();
+    await fail(other.run.id, 'Claude AI usage limit reached');
+    expect(engineOf(other.run.id)).toEqual(['codex-cli', 'codex-cli-model']);
+  });
+});
+
 describe('when the active organization changes', () => {
   const inOtherOrg = async (fn: () => void | Promise<void>) => {
     const own = path.dirname(getDb().name);
@@ -741,6 +898,7 @@ it('adds the new columns to a database from before them, keeping its rows', () =
     DROP INDEX idx_qa_runs_finalize_environment;
     ALTER TABLE qa_runs DROP COLUMN finalize_environment_id;
     ALTER TABLE qa_runs DROP COLUMN head_sha;
+    ALTER TABLE qa_runs DROP COLUMN agent_error;
     ALTER TABLE qa_sign_ins DROP COLUMN credentials;
     DROP TABLE qa_run_credentials;
     ALTER TABLE finalize_qa_environments DROP COLUMN ports;
@@ -752,9 +910,9 @@ it('adds the new columns to a database from before them, keeping its rows', () =
   old.close();
   try {
     initDb(oldDir);
-    expect(getDb().prepare('SELECT finalize_environment_id, head_sha FROM qa_runs').all()).toEqual([
-      { finalize_environment_id: null, head_sha: null },
-    ]);
+    expect(
+      getDb().prepare('SELECT finalize_environment_id, head_sha, agent_error FROM qa_runs').all(),
+    ).toEqual([{ finalize_environment_id: null, head_sha: null, agent_error: null }]);
     expect(getDb().prepare('SELECT credentials FROM qa_sign_ins').all()).toEqual([]);
     expect(getDb().prepare('SELECT credentials FROM qa_run_credentials').all()).toEqual([]);
     expect(createQaEnvironmentStore(getDb()).get(ENV)?.ports).toEqual([]);

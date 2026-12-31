@@ -70,7 +70,11 @@ import type {
   QaVerdict,
   SessionRow,
 } from '../types.js';
-import { parseFinalizeQaOutcome, type FinalizeQaSettings } from '../../shared/utils/finalizeQa.js';
+import {
+  isFinalizeQaHubFault,
+  parseFinalizeQaOutcome,
+  type FinalizeQaSettings,
+} from '../../shared/utils/finalizeQa.js';
 import { failStuckFinalizeRunsOnBoot } from './boot-recovery.js';
 import { listQaHistory, loadQaHistoryDetail } from './qa-history.js';
 import { composeDispatchBody } from './fix-dispatch.js';
@@ -1141,6 +1145,40 @@ describe('a failing case is tried again before it counts', () => {
       attempts: [{ actual: 'Broken.' }, { actual: 'Worked.' }],
     });
     await expectNothingLeft();
+  });
+
+  it.each([true, false])(
+    'says QA is broken when its engine keeps failing, recheck %s',
+    async (late) => {
+      const error = 'The AI engine of the QA agent failed 3 times in a row. The last error: boom';
+      qaAgent = (run) => {
+        if (late && !isRecheck(run)) return answer(run, ['fail', 'pass']);
+        getDb().prepare('UPDATE qa_runs SET agent_error = ? WHERE id = ?').run(error, run.id);
+        answer(run, late ? ['blocked'] : ['pass', 'blocked'], error);
+      };
+      await finalize();
+      expect(dispatchFix).not.toHaveBeenCalled();
+      expect(outcome()).toMatchObject({ status: 'not_verified', reasonCode: 'qa_agent_failed' });
+      expect(outcome()!.reason).toContain(error);
+      expect(outcome()!.reason).not.toContain('Could not be tested');
+      expect(isFinalizeQaHubFault(outcome()!)).toBe(true);
+      expect(qaNotes()).toEqual([expect.stringContaining('Finalize QA itself is broken.')]);
+    },
+  );
+
+  it('keeps a confirmed failure and says that QA broke before the other recheck', async () => {
+    const error = 'The AI engine of the QA agent failed 3 times in a row. The last error: boom';
+    qaAgent = (run) => {
+      if (!isRecheck(run)) return answer(run, ['fail', 'fail']);
+      getDb().prepare('UPDATE qa_runs SET agent_error = ? WHERE id = ?').run(error, run.id);
+      answer(run, ['fail', 'blocked']);
+    };
+    await finalize({ qa: { mode: 'required', maxFixRounds: 0 } });
+    expect(outcome()).toMatchObject({
+      ...{ status: 'failed', reasonCode: 'cases_failed', qaFault: error },
+      reason: expect.stringContaining(`An error inside Agent Hub then stopped QA`),
+      cases: [{ result: 'failed' }, { result: 'not_verified', reasonCode: 'recheck_blocked' }],
+    });
   });
 
   it('a failure with no second verdict does not blame the change', async () => {

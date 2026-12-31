@@ -11,7 +11,8 @@
  *               reason. It ends with the next run that passes or fails.
  *   broken      an error inside Agent Hub ended a run. Every project's QA may stop
  *               working then, so the first run is enough. Each cause is one
- *               problem, and all end with the next run that passes or fails.
+ *               problem, and all end with the next run that passes or fails
+ *               without one.
  *
  * Every minute this compares the stored state with `qa_health_alerts`, which has
  * one row per problem, so a restart neither repeats nor forgets one. The row is
@@ -86,10 +87,11 @@ const CUT_SHORT = new Set(['in_progress', 'round_ended', 'not_started']);
 
 /**
  * The newest results that verified nothing, newest first, back to the last pass
- * or failure. Runs that were stopped, skipped, or had nothing to test count
+ * or failure. With `faults` also failures during which QA itself broke, which do
+ * not show that it works. Runs that were stopped, skipped, or had nothing to test count
  * neither way.
  */
-function unverifiedRuns(projectId: string): FinalizeQaOutcome[] {
+function unverifiedRuns(projectId: string, faults = false): FinalizeQaOutcome[] {
   const rows = getDb()
     .prepare(
       `SELECT qa_outcome FROM finalize_runs
@@ -101,6 +103,10 @@ function unverifiedRuns(projectId: string): FinalizeQaOutcome[] {
   const found: FinalizeQaOutcome[] = [];
   for (const row of rows) {
     const o = parseFinalizeQaOutcome(row.qa_outcome);
+    if (faults && o?.status === 'failed' && o.qaFault) {
+      found.push(o);
+      continue;
+    }
     if (o?.status === 'passed' || o?.status === 'failed') break;
     if (o?.status === 'not_verified' && !CUT_SHORT.has(o.reasonCode ?? '')) found.push(o);
   }
@@ -118,8 +124,9 @@ export function unverifiedInARow(projectId: string): string | null {
 /** The errors inside Agent Hub since QA last worked, one per cause, by a key for the cause. */
 function hubFaults(runs: readonly FinalizeQaOutcome[]): Map<string, string> {
   const faults = new Map<string, string>();
-  for (const run of runs.filter(isFinalizeQaHubFault)) {
-    const error = run.reason ?? NO_REASON;
+  for (const run of runs) {
+    if (!run.qaFault && !isFinalizeQaHubFault(run)) continue;
+    const error = run.qaFault ?? run.reason ?? NO_REASON;
     // The same error names another run, port or file each time.
     const cause = error.replace(/\b(?=[\w-]*\d)[\w-]+\b/g, '#');
     const key = createHash('sha256').update(cause).digest('hex').slice(0, 16);
@@ -138,7 +145,7 @@ const isRunOver = (runId: string | null): boolean => {
 
 function problemsOf(project: Project): Problem[] {
   const reason = unverifiedInARow(project.id);
-  const faults = hubFaults(unverifiedRuns(project.id));
+  const faults = hubFaults(unverifiedRuns(project.id, true));
   return [
     ...refusedQaLogins(project.id).map(
       (login): Problem => ({

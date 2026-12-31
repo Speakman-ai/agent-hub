@@ -43,7 +43,7 @@ export interface QaRoundFacts {
   /** Null for one that ended without a result. */
   outcome: Pick<
     FinalizeQaOutcome,
-    'status' | 'reasonCode' | 'testedHeadSha' | 'cases' | 'qaRunId'
+    'status' | 'reasonCode' | 'testedHeadSha' | 'cases' | 'qaRunId' | 'qaFault'
   > | null;
   followUp: FinalizeQaFollowUp | null;
   /** The same commit was tested again, after a dispute. */
@@ -201,7 +201,8 @@ export function qaChangeFacts(change: QaChangeRounds): QaChangeFacts {
     if (!outcome || wasKept(outcome)) continue;
     const head = outcome.testedHeadSha;
     const cases = outcome.cases ?? [];
-    if (isFinalizeQaHubFault(outcome)) facts.health.push({ at: r.at, works: false });
+    if (outcome.qaFault || isFinalizeQaHubFault(outcome))
+      facts.health.push({ at: r.at, works: false });
     else if (cases.length > 0 || outcome.status === 'failed') {
       facts.health.push({ at: r.at, works: true });
     }

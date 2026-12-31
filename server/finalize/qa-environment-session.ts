@@ -203,8 +203,11 @@ export async function runHeldQaRun(args: {
   try {
     const { run: ended } = await unlessAborted(use.waitForRun(qaRunId, { signal }), signal);
     const cancelled = ended.status === 'cancelled';
-    const reason = 'The QA run was cancelled.';
-    return { qaRunId, stop: cancelled ? { code: 'run_cancelled', reason } : null };
+    if (cancelled) {
+      return { qaRunId, stop: { code: 'run_cancelled', reason: 'The QA run was cancelled.' } };
+    }
+    const fault = ended.agent_error;
+    return { qaRunId, stop: fault ? { code: 'qa_agent_failed', reason: fault } : null };
   } catch (err) {
     if (!signal.aborted) throw err;
     return { qaRunId, stop: interrupted };

@@ -10,6 +10,10 @@
 # in the last `case` below. When the Hub refuses a card it continues the turn
 # with an observation naming it, and the first `case` answers that. "ask which key
 # to use" gets a question.
+#
+# Three phrases make a chat turn go wrong the way the real CLI can: "stop without a
+# reply" exits cleanly with only a diagnostic line, "break off halfway" exits cleanly
+# after a few words, and "reply with a diagnostic" prints that line beside its reply.
 for a in "$@"; do
   if [ "$a" = "--version" ] || [ "$a" = "-v" ]; then
     echo "0.0.0-preview (stand-in agent CLI)"
@@ -35,6 +39,22 @@ refused=$(
   { printf '%s\n' "$prompt"; [ -f "$system" ] && cat "$system"; } |
     sed -n '/^## Session forward card refused/,/^Fix the cause/p'
 )
+
+# Only the chat turn: the title of the session is asked for in `json`.
+diagnostic='[claude-code:unrecognized_model] {"model":"x","query_source":"sdk"}'
+break_after=""
+case " $* " in
+  *" --output-format stream-json "*)
+    case "$prompt" in
+      *"stop without a reply"*)
+        echo "$diagnostic" >&2
+        exit 0
+        ;;
+      *"break off halfway"*) break_after=7 ;;
+      *"reply with a diagnostic"*) echo "$diagnostic" >&2 ;;
+    esac
+    ;;
+esac
 
 # Text below is spliced into JSON strings, so quotes and newlines are escaped.
 # forward <agentId> <name> [cardId]
@@ -167,6 +187,10 @@ for word in $text; do
   reply="$reply$chunk"
   printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}\n' "$chunk"
   sleep 0.05
+  if [ -n "$break_after" ]; then
+    break_after=$((break_after - 1))
+    [ "$break_after" -eq 0 ] && exit 0
+  fi
 done
 reply="${reply% }"
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$reply"
