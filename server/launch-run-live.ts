@@ -147,10 +147,9 @@ const verify: LaunchStep = {
     // Without a check of its own, such as when the option was off for a while, or a
     // person started the app by hand.
     if (platform.hostSaysHealthy(project.id, now)) return done(links);
-    const since = step.reason_at ?? now;
-    return now - since < VERIFY_LIMIT_MS
-      ? wait('verifying', { links })
-      : fail('not_verified', `unverified:${since}`, null, { back: 'deploy', links });
+    const unverified = () =>
+      fail('not_verified', `unverified:${step.started_at}`, null, { back: 'deploy', links });
+    return wait('verifying', { links, limit: { ms: VERIFY_LIMIT_MS, then: unverified } });
   },
 };
 

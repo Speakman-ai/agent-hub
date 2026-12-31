@@ -777,10 +777,16 @@ export interface UnattendedSetupTurn {
 }
 
 let hub: UnattendedSetupDeps | null = null;
+/**
+ * When this Hub came up. A limit is not measured from before: nothing worked on a run
+ * while the Hub was down. A hold is not left out, because it stops no run that has begun.
+ */
+let upSince = 0;
 
 /** Give the turn-end hook and the sweep what the routes get as `deps`. */
 export function initUnattendedSetups(deps: UnattendedSetupDeps): void {
   hub = deps;
+  upSince = Date.now();
 }
 
 /**
@@ -879,7 +885,7 @@ function settleFinalizing(
     }
   }
   if (!latest) {
-    if (now - row.accepted_at! > SETUP_FINALIZE_START_MS) {
+    if (now - Math.max(row.accepted_at!, upSince) > SETUP_FINALIZE_START_MS) {
       stop(deps, org, row, 'finalize_not_started', null, { finalize_status: 'failed' });
     }
     return;
@@ -939,7 +945,7 @@ function sweepRunning(
     if (busy) deps.handleCancel?.(id);
     return;
   }
-  if (now - row.started_at > SETUP_MAX_RUN_MS) {
+  if (now - Math.max(row.started_at, upSince) > SETUP_MAX_RUN_MS) {
     stop(deps, org, row, 'timed_out', null);
     if (busy) deps.handleCancel?.(id);
     return;
@@ -1005,4 +1011,5 @@ export async function sweepUnattendedSetups(
 export function __resetUnattendedSetups(): void {
   idleSince.clear();
   hub = null;
+  upSince = 0;
 }

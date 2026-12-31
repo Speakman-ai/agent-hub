@@ -1151,7 +1151,16 @@ features:
 
   - id: new-project-launch-choice
     name: Launch choice in New Project
-    aliases: [new project, create project, build it with me, launch it for me, self-running option, app size, spend caps]
+    aliases:
+      [
+        new project,
+        create project,
+        build it with me,
+        launch it for me,
+        self-running option,
+        app size,
+        spend caps,
+      ]
     description: Creating a code project asks what to build, where the code lives and its name. On a Hub that can host apps it then asks whether to build it with the person (one build session, as ever) or to launch it for them, with the level, the app size and the spend caps. A daily or monthly model spend cap is required at both levels. This is the only place the self-running option can be chosen; a project created without it never shows it. On a Hub without production hosting, a public address and a database service the step is not there. Mobile has the same step.
     route: /
     steps:
@@ -1184,7 +1193,16 @@ features:
 
   - id: launch-run
     name: Launch of a self-running project
-    aliases: [launch run, launch it for me, idea to launch, first epic, launch plan, launch progress, launch page]
+    aliases:
+      [
+        launch run,
+        launch it for me,
+        idea to launch,
+        first epic,
+        launch plan,
+        launch progress,
+        launch page,
+      ]
     description: Only for a project created in New Project with the self-running option. Instead of one build session the Hub launches it. An agent that nobody answers plans one epic from the description, the Owner approves the plan on a supervised project, and the epic is started. Its first phase makes an app that runs; then checks, dev server and QA are set up while the later phases wait; then the rest is built, a database is made, and the app is deployed and its health checked. Merges deploy by themselves only after that. A pause or a spend cap holds the launch and lifting it goes on. A step that fails three times stops it, with one notice to the Owner, and an Admin can retry it. The Launch page of the project shows all of it, on the web and in the mobile app.
     route: /#/launch:self-running-launch-approval
     steps:
@@ -1195,6 +1213,7 @@ features:
     proof:
       - 'self-running-launch-approval: "First version" has three tickets in two phases and is not started; one request to start it waits for the Owner. After it is allowed the same epic is started'
       - 'self-running-launch-paused and self-running-launch-capped: the epic stays not started. Within half a minute of Resume, or of a higher daily cap, it is started without an approval'
+      - 'self-running-launch-repository-paused and self-running-launch-repository-capped: at "Plan the first epic" for an hour with no repository yet. Launch says that the project is paused, or that the cap is reached, with no Retry. After Resume, or a higher daily cap, the step is In progress and says that the repository is being created; it fails only after about 12 more minutes without a hold'
       - 'self-running-launch-live: one completed epic, the Production app card is Live with its web address and one deploy, verified; Autonomy does not list Production deploy among the actions that wait for a person'
       - 'self-running-launch-deploy: Launch waits at "Deploy to production for the first time" with a request the Owner can answer there'
       - 'self-running-launch-failed: Launch shows "Plan the first epic" as Failed with the question the agent asked and a Retry button. After Retry the step is In progress again'

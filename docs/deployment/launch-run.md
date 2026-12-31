@@ -25,7 +25,7 @@ flowchart TD
 
 **Merges.** The trigger that deploys a merge is not made until the first deploy is verified. Everything merged before is a part of an app.
 
-**Waiting is not failing.** An approval, an epic that is being built, a pause, a cap, or a Hub without production hosting leave the launch waiting for as long as it takes. Only an attempt that failed counts. After three the launch stops, says why, and an Admin or Owner can retry that step. A plan or deploy that a person denied stops it at once.
+**Waiting is not failing.** An approval, an epic that is being built, a pause, a cap, or a Hub without production hosting leave the launch waiting for as long as it takes. Only an attempt that failed counts. The steps that may only take so long (the repository 15 minutes, a planning session 2 hours, the check of an app without a health check of its own 30 minutes) are measured by the runner in `active_ms`: the time the project was not on hold and the Hub was up. A step only names its limit, so it cannot fail for the time a pause took. An error is recorded also during a hold, because it did happen. After three the launch stops, says why, and an Admin or Owner can retry that step. A plan or deploy that a person denied stops it at once.
 
 **What the project is created with.** So that its agents finish without a person: `githubWorkflow.autoMerge` on (a change that passed Finalize is merged) and `acceptanceCasesApproval` `auto` (the Hub approves the acceptance cases of a ticket, where a project has them on). Finalize QA is turned on, in advisory mode, by the QA setup.
 

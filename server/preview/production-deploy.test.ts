@@ -1135,6 +1135,21 @@ describe('a restart of the Hub', () => {
     expect(hub.running()).toEqual([A, B]);
   });
 
+  it('does not count the time it was down against a deploy', async () => {
+    await verifiedA();
+    hub.fate[B] = { state: 'building', edgeHost: null };
+    hub.request(B);
+    await hub.run(10);
+    const { id } = hub.last();
+    hub.advance(DEPLOY_LIMIT_MS);
+    hub.restart();
+    await hub.run(10);
+    expect(getDeployment(id)!.status).toBe('running');
+    delete hub.fate[B];
+    await hub.run(10);
+    expect(getDeployment(id)!.status).toBe('success');
+  });
+
   it('during the build goes on with the same version', async () => {
     await verifiedA();
     hub.fate[B] = { state: 'building', edgeHost: null };

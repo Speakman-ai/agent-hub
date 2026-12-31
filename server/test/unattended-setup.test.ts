@@ -47,6 +47,7 @@ import {
   SETUP_MAX_RUN_MS,
   endUnattendedSetupTurn,
   startUnattendedSetup,
+  initUnattendedSetups,
   sweepUnattendedSetups,
   type UnattendedSetupDeps,
   type UnattendedSetupSweepSeams,
@@ -1298,6 +1299,25 @@ describe('runs nothing else ends', () => {
     );
     expect(await reasonAfter(p)).toBe('timed_out');
     expect(cancel).toHaveBeenCalledWith(run.id);
+  });
+
+  it('counts no time the Hub was down', async () => {
+    const p = await makeProject();
+    const run = await started(p, 'finalize');
+    const q = await makeProject();
+    const accepted = await started(q, 'finalize');
+    commit(accepted.tree, { '.agent-hub/ci.yaml': CI });
+    await endTurn(accepted, complete('finalize'));
+    later(SETUP_MAX_RUN_MS + 1000);
+    initUnattendedSetups(deps);
+    await sweep({ isSessionBusy: (id) => id === run.id });
+    expect(await reasonAfter(p)).toBeNull();
+    expect((await records(q)).finalize).toMatchObject({ status: 'finalizing', reason: null });
+    vi.setSystemTime(Date.now() + SETUP_FINALIZE_START_MS + 1000);
+    expect(await reasonAfter(q)).toBe('finalize_not_started');
+    vi.setSystemTime(Date.now() + SETUP_MAX_RUN_MS);
+    await sweep({ isSessionBusy: (id) => id === run.id });
+    expect(await reasonAfter(p)).toBe('timed_out');
   });
 
   it('wakes a session whose background command ended too late to do so', async () => {

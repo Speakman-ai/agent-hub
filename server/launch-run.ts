@@ -9,8 +9,9 @@
  * something when nothing that was started before is found.
  *
  * Waiting is not failing: an approval, an epic that is being built, a pause or a cap
- * leaves the launch waiting for as long as it takes. An attempt that failed is counted
- * once. After {@link LAUNCH_MAX_ATTEMPTS} the launch stops, says why, and can be retried
+ * leaves the launch waiting for as long as it takes. What may only take so long is
+ * measured here for every step (`countTime`), without the time the project was on hold or
+ * the Hub was down. An attempt that failed is counted once. After {@link LAUNCH_MAX_ATTEMPTS} the launch stops, says why, and can be retried
  * from that step.
  *
  * Projects are loaded for the active organization only, so a launch in another one goes
@@ -66,6 +67,8 @@ export { LAUNCH_RUN_EVENT } from './launch-run-event.js';
 
 export const LAUNCH_RUN_TICK_MS = 15_000;
 const MINUTE = 60_000;
+/** A longer gap between two looks is time this organization was not active. None of it counts. */
+const MAX_GAP_MS = 4 * LAUNCH_RUN_TICK_MS;
 /** Between two attempts, times the number that failed. */
 export const LAUNCH_RETRY_MS = MINUTE;
 /** The owner is told of a wait that lasted this long, so not of one that passes. */
@@ -75,6 +78,7 @@ const STEPS: Record<LaunchStepId, LaunchStep> = { ...EPIC_STEPS, ...LIVE_STEPS }
 
 /** Waits that last because automatic work is held, which is then what to say. */
 const LAST_WHILE_HELD: readonly LaunchWaitCode[] = [
+  'creating_repository',
   'epic_building',
   'epic_finishing',
   'setup_needs_more',
@@ -106,6 +110,27 @@ const notice = (run: LaunchRunRow, what: string, title: string, body: string): s
 export function createLaunchRunner(deps: LaunchRunDeps): { tick: () => Promise<void> } {
   const changed = (projectId: string) => deps.broadcast({ type: LAUNCH_RUN_EVENT, projectId });
 
+  /** When each launch was last looked at with work free to go on, and at which attempt. */
+  const lastLook = new Map<string, { at: number; attempt: string }>();
+
+  /**
+   * Bring the clock of the current step up to date. It runs from one look to the next when
+   * automatic work may go on at both. The last look is not stored, so that after a restart
+   * nothing of the time the Hub was down is counted.
+   */
+  function countTime(run: LaunchRunRow, project: Project, dbName: string): void {
+    const key = `${dbName}:${project.id}`;
+    if (!project.autonomy!.enabled || automaticWorkStop(project)) return void lastLook.delete(key);
+    const at = deps.now();
+    const step = getLaunchStep(project.id, run.step);
+    const attempt = `${step.step}:${step.started_at}`;
+    const last = lastLook.get(key);
+    lastLook.set(key, { at, attempt });
+    const gap = last?.attempt === attempt ? at - last.at : 0;
+    if (gap <= 0 || gap > MAX_GAP_MS) return;
+    patchLaunchStep(project.id, run.step, { active_ms: step.active_ms + gap });
+  }
+
   function contextOf(run: LaunchRunRow, project: Project): StepContext {
     return {
       deps,
@@ -122,9 +147,10 @@ export function createLaunchRunner(deps: LaunchRunDeps): { tick: () => Promise<v
     const { project, step, now } = ctx;
     const seen = await STEPS[step.step].look(ctx);
     assertLaunchIsHere(ctx);
-    if (seen.kind === 'wait' && LAST_WHILE_HELD.includes(seen.code)) {
+    if (seen.kind === 'wait') {
       const stop = automaticWorkStop(project);
-      if (stop) return held(project, stop.reason);
+      if (stop) return LAST_WHILE_HELD.includes(seen.code) ? held(project, stop.reason) : seen;
+      return seen.limit && step.active_ms >= seen.limit.ms ? seen.limit.then() : seen;
     }
     if (seen.kind !== 'act') return seen;
     if (now < step.retry_at) return wait('retry', { detail: step.detail });
@@ -152,7 +178,10 @@ export function createLaunchRunner(deps: LaunchRunDeps): { tick: () => Promise<v
       });
       const next = LAUNCH_STEPS[LAUNCH_STEPS.indexOf(step.step) + 1];
       if (!next) return true;
-      patchLaunchStep(projectId, next, { state: 'running', started_at: now });
+      patchLaunchStep(projectId, next, {
+        ...{ state: 'running', started_at: now },
+        active_ms: 0,
+      });
       patchLaunchRun(projectId, { step: next, state: 'running', told_wait: null });
       return true;
     }
@@ -195,6 +224,7 @@ export function createLaunchRunner(deps: LaunchRunDeps): { tick: () => Promise<v
       attempts,
       counted: out.evidence,
       reason_at: now,
+      active_ms: 0,
       ...(out.data !== undefined && { data: out.data }),
     };
     if (!out.final && attempts < LAUNCH_MAX_ATTEMPTS) {
@@ -280,6 +310,7 @@ export function createLaunchRunner(deps: LaunchRunDeps): { tick: () => Promise<v
       if (!run || run.state === 'failed' || run.state === 'done') return;
       const last = getLaunchStep(projectId, 'verify');
       if (last.state === 'done') return finish(run, project);
+      countTime(run, project, db.name);
       const ctx = contextOf(run, project);
       let out: Outcome;
       try {
@@ -366,6 +397,7 @@ function goBack(
   patchLaunchStep(projectId, from, { state: 'pending', ended_at: null });
   patchLaunchStep(projectId, to, {
     ...{ state: 'running', ended_at: null, deployment_id: null, data: '{}', counted, attempts: 0 },
+    active_ms: 0,
     ...patch,
   });
   patchLaunchRun(projectId, { step: to, state: 'running' });
@@ -389,7 +421,7 @@ export function retryLaunchRun(
     if (run.state !== 'failed') return { ok: false, reason: 'not_failed', state: run.state };
     const fresh = {
       ...{ state: 'running' as const, attempts: 0, retry_at: 0, reason: null, reason_at: null },
-      ...{ started_at: now, ended_at: null },
+      ...{ started_at: now, ended_at: null, active_ms: 0 },
     };
     patchLaunchStep(projectId, run.step, fresh);
     if (run.step === 'production') {

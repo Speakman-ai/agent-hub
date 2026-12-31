@@ -223,6 +223,10 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     return stopProductionInstance(i.id, now());
   }
 
+  const upSince = now();
+  /** How long a deploy has been worked on. Nothing did while the Hub was down. */
+  const underWayMs = (r: ProductionRelease) => now() - Math.max(r.beganAt!, upSince);
+
   const finish = (r: ProductionRelease) => patchRelease(r.deploymentId, { finished: true });
 
   /** Changed steps only, so that open pages hear of each change once. */
@@ -259,7 +263,7 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     if (spare.length) {
       // Left by the deploy before. Its place is free once its host says that it is gone.
       for (const i of spare) stopProductionInstance(i.id, now());
-      if (now() - r.beganAt! < PLACE_LIMIT_MS) return;
+      if (underWayMs(r) < PLACE_LIMIT_MS) return;
       const mayHaveVisitors = spare.some((i) => edgeMaySendTo(getInstance(i.id)!));
       return fail(
         r,
@@ -302,7 +306,7 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     if (result.ok) return setSteps(d, { [RELEASE_STEPS.build]: 'running' });
     // Places of a deleted project with this id, until their hosts say that they are free.
     const full = result.reason === 'production_has_two_instances';
-    if (full && now() - r.beganAt! < PLACE_LIMIT_MS) return;
+    if (full && underWayMs(r) < PLACE_LIMIT_MS) return;
     const room =
       result.reason === 'production_pool_full'
         ? ' A deploy needs room for a second copy of the app until the new version is verified. The app was not stopped to make room.'
@@ -354,7 +358,7 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
       if (silent && now() - i.updatedAt < UNREACHABLE_GRACE_MS) return;
       return fail(r, d, whyGivenUp(r, i), i.logs?.slice(-STEP_OUTPUT_CHARS));
     }
-    if (now() - r.beganAt! >= DEPLOY_LIMIT_MS) {
+    if (underWayMs(r) >= DEPLOY_LIMIT_MS) {
       return fail(
         r,
         d,

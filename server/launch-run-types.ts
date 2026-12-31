@@ -50,9 +50,11 @@ interface Links {
  * How a step stands.
  *
  *   - `wait`: something else has to happen first. `about` names what, when the owner is
- *     told of each separately, such as the session that waits for them
+ *     told of each separately, such as the session that waits for them. `limit`: how long
+ *     it may take. A step never compares times itself: the runner does, and it leaves out
+ *     the time the project was on hold or the Hub was down
  *   - `fail`: the attempt `evidence` names has failed. It is counted once, however often
- *     it is seen. `final`: trying again by itself would change nothing. `back`: the next
+ *     it is seen, and also while the project is on hold: something did go wrong. `final`: trying again by itself would change nothing. `back`: the next
  *     attempt begins at that earlier step
  */
 export type Outcome =
@@ -63,6 +65,12 @@ export type Outcome =
       detail?: string | null;
       about?: string;
       links?: Links;
+      limit?: {
+        /** Of `active_ms`, which begins at zero with each attempt. */
+        ms: number;
+        /** What it comes to then. Never asked while automatic work is held. */
+        then: () => Outcome;
+      };
     }
   | {
       kind: 'fail';

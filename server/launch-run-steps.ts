@@ -86,8 +86,8 @@ export function held(project: Project, reason: string): Outcome {
 
 // --- Plan -------------------------------------------------------------------
 
-/** Since when each planning session has had nothing going on. */
-const idleSince = new Map<string, number>();
+/** Since when each planning session has had nothing going on, also in `active_ms`. */
+const idleSince = new Map<string, { at: number; active: number }>();
 
 const planContext = ({ project, run, deps }: StepContext): LaunchPlanContext => ({
   project,
@@ -110,18 +110,16 @@ function planningEnd(ctx: StepContext, sessionId: string): PlanStepData['ended']
     if (busy) deps.handleCancel?.(sessionId);
     return over(`The session waits for a person: ${needs}.`, null);
   }
-  if (now - (step.reason_at ?? now) > PLANNING_LIMIT_MS) {
-    if (busy) deps.handleCancel?.(sessionId);
-    return over(null, 'It took too long.');
-  }
   const queued = stmts.countQueuedMessages.get(sessionId) as { n?: number } | undefined;
   if (busy || queued?.n || deps.willResume(sessionId)) {
     idleSince.delete(sessionId);
     return null;
   }
-  const since = idleSince.get(sessionId) ?? now;
+  const since = idleSince.get(sessionId) ?? { at: now, active: step.active_ms };
   idleSince.set(sessionId, since);
-  return now - since < PLANNING_IDLE_MS ? null : over(null, session.last_turn_error ?? null);
+  // On hold it is given up without being counted (`judgePlan`), so that a new one can begin.
+  const idle = automaticWorkStop(ctx.project) ? now - since.at : step.active_ms - since.active;
+  return idle < PLANNING_IDLE_MS ? null : over(null, session.last_turn_error ?? null);
 }
 
 /** Judge the plan by the board. */
@@ -139,7 +137,7 @@ function judgePlan(ctx: StepContext, ended: NonNullable<PlanStepData['ended']>):
     // A project on hold refuses its agents a new epic, which is no fault of the plan.
     const stop = asked ? null : automaticWorkStop(ctx.project);
     if (stop) {
-      patchLaunchStep(ctx.project.id, 'plan', { counted: sessionId });
+      patchLaunchStep(ctx.project.id, 'plan', { counted: sessionId, active_ms: 0 });
       return held(ctx.project, stop.reason);
     }
     if (asked) return fail('plan_asked', sessionId, asked);
@@ -158,7 +156,7 @@ async function startPlanning(ctx: StepContext): Promise<Outcome> {
   const epicId = plannedEpic(run);
   const sessionId = createLaunchSession(deps, { project, agent, ownerUserId, epicId });
   // First, so that a turn that ends at once finds its launch.
-  patchLaunchStep(project.id, 'plan', { session_id: sessionId, data: '{}' });
+  patchLaunchStep(project.id, 'plan', { session_id: sessionId, data: '{}', active_ms: 0 });
   const about = planContext(ctx);
   startOutside(() =>
     startLaunchPlanning(deps, {
@@ -172,17 +170,24 @@ async function startPlanning(ctx: StepContext): Promise<Outcome> {
 
 const plan: LaunchStep = {
   async look(ctx) {
-    const { project, step, now } = ctx;
+    const { deps, project, step } = ctx;
     const { session_id: sessionId } = step;
     if (sessionId && step.counted !== sessionId) {
       const ended = planningEnd(ctx, sessionId);
-      return ended ? judgePlan(ctx, ended) : wait('planning', { links: { sessionId } });
+      if (ended) return judgePlan(ctx, ended);
+      const giveUp = () => {
+        if (deps.isSessionBusy(sessionId)) deps.handleCancel?.(sessionId);
+        return judgePlan(ctx, { sessionId, asked: null, error: 'It took too long.' });
+      };
+      return wait('planning', {
+        links: { sessionId },
+        limit: { ms: PLANNING_LIMIT_MS, then: giveUp },
+      });
     }
     const ships = !!project.cwd && (!!project.githubRepo || isAgentHubHosted(project));
     if (!ships || !(await defaultBranchCommit(project))) {
-      return now - step.started_at! < REPOSITORY_LIMIT_MS
-        ? wait('creating_repository')
-        : fail('no_repository', `none:${step.started_at}`, null, { final: true });
+      const none = () => fail('no_repository', `none:${step.started_at}`, null, { final: true });
+      return wait('creating_repository', { limit: { ms: REPOSITORY_LIMIT_MS, then: none } });
     }
     return act(() => startPlanning(ctx));
   },

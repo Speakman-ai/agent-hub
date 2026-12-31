@@ -53,6 +53,11 @@ export interface LaunchStepRow {
   retry_at: number;
   /** Since when `reason` is what it is. */
   reason_at: number | null;
+  /**
+   * How long the attempt has been under way while the Hub was up and automatic work was
+   * not held. The only time a limit may be measured in (`limit` of an `Outcome`).
+   */
+  active_ms: number;
   started_at: number | null;
   ended_at: number | null;
 }
@@ -87,6 +92,7 @@ export const LAUNCH_RUN_SCHEMA = `
     data          TEXT NOT NULL DEFAULT '{}',
     retry_at      INTEGER NOT NULL DEFAULT 0,
     reason_at     INTEGER,
+    active_ms     INTEGER NOT NULL DEFAULT 0,
     started_at    INTEGER,
     ended_at      INTEGER,
     PRIMARY KEY (project_id, step)

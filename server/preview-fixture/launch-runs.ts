@@ -9,7 +9,10 @@
  *   - `failed`: stopped because the planning agent asked a question three times. The Hub
  *     delivers the notice;
  *   - `paused` and `capped`: planned, with the start of the epic next, which a pause and
- *     a spend cap hold.
+ *     a spend cap hold;
+ *   - `no-repository`: at its first step for an hour, with a repository that nothing was
+ *     committed to. A pause or a cap has held it for all but the first minutes. The caller
+ *     brings both.
  *
  * Only the past is written here. From there on the Hub drives them as it does any launch.
  */
@@ -40,7 +43,14 @@ import { automaticWorkOwner } from '../project-autonomy.js';
 import type { Project } from '../types.js';
 import { LAUNCH_FAILURES, LAUNCH_STEPS, type LaunchStepId } from '../../shared/utils/launchRun.js';
 
-export type SeedLaunch = 'approval' | 'deploy-approval' | 'live' | 'failed' | 'paused' | 'capped';
+export type SeedLaunch =
+  | 'approval'
+  | 'deploy-approval'
+  | 'live'
+  | 'failed'
+  | 'paused'
+  | 'capped'
+  | 'no-repository';
 
 export const LAUNCH_EPIC = 'First version';
 const DESCRIPTION =
@@ -132,15 +142,20 @@ export async function seedLaunchRun(args: {
   const { id } = project;
   if (getLaunchRun(id)) return;
   const built = kind === 'live' || kind === 'deploy-approval';
-  const planned = kind === 'failed' ? null : await planEpic(send, project, built);
+  const unplanned = kind === 'failed' || kind === 'no-repository';
+  const planned = unplanned ? null : await planEpic(send, project, built);
 
   // In one go: the Hub looks at launches every few seconds.
   getDb().transaction(() => {
     createLaunchRun(project, {
       description: DESCRIPTION,
       createdBy: automaticWorkOwner(project),
-      now: now - 90 * MINUTE,
+      now: now - (kind === 'no-repository' ? 60 : 90) * MINUTE,
     });
+    if (kind === 'no-repository') {
+      patchLaunchStep(id, 'plan', { active_ms: 3 * MINUTE });
+      return;
+    }
     if (!planned) {
       const question = 'Should people pay a deposit for a tool?';
       const at = now - 5 * MINUTE;

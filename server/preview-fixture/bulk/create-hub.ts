@@ -55,6 +55,12 @@ export function createCheckout(folder: string, name: string): void {
   );
 }
 
+/** A repository nothing was committed to, so it has no default branch to read. */
+export function createEmptyRepository(folder: string): void {
+  mkdirSync(folder, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: folder, stdio: 'pipe' });
+}
+
 /**
  * Returns null when there is a database already: a container that restarts keeps
  * its data. After a failure nothing is left, so that the next start tries again.

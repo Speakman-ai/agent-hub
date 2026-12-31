@@ -99,6 +99,20 @@ it('starts the epic of the paused one once it is resumed', async () => {
   expect(epicsOf(p)).toHaveLength(1);
 });
 
+it('has one without a repository, which a pause held for longer than it may take', async () => {
+  const p = await seed('no-repository', { paused: true });
+  const wire = () => launchRunWire(p.id, { mayRetry: true })!;
+  await tick();
+  expect(wire()).toMatchObject({
+    ...{ state: 'waiting', canRetry: false },
+    waitingOn: { step: 'plan', code: 'held' },
+  });
+  p.autonomy!.paused = false;
+  await tick();
+  expect(wire()).toMatchObject({ state: 'running', waitingOn: { code: 'creating_repository' } });
+  expect(getStmts().getKanbanBoard.get(p.id)).toBeUndefined();
+});
+
 it('has one that waits for its first deploy to be allowed', async () => {
   const id = 'launch-seed-deploy-approval';
   const deployment = createDeployment({

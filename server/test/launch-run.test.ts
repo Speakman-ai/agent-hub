@@ -29,19 +29,23 @@ import { LAUNCH_EPIC_LIMITS } from '../launch-plan-prompt.js';
 import { LAUNCH_SETUP_HOLD } from '../launch-run-epic.js';
 import {
   PLANNING_IDLE_MS,
+  PLANNING_LIMIT_MS,
   REPOSITORY_LIMIT_MS,
   __resetLaunchPlanning,
 } from '../launch-run-steps.js';
 import { createLaunchRun, getLaunchRun, getLaunchStep } from '../launch-run-store.js';
+import { VERIFY_LIMIT_MS } from '../launch-run-live.js';
 import type { LaunchPlatform } from '../launch-run-platform.js';
 import type { LaunchRunDeps } from '../launch-run-types.js';
 import {
   LAUNCH_RETRY_MS,
+  LAUNCH_RUN_TICK_MS,
   LAUNCH_TELL_AFTER_MS,
   createLaunchRunner,
   launchRunWire,
   retryLaunchRun,
 } from '../launch-run.js';
+import { createSpendRecorder } from '../spend-ledger.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { automaticWorkRefusal, registerAutomaticWorkCheck } from '../project-autonomy.js';
@@ -282,6 +286,10 @@ class World {
     await this.runner.tick();
     await this.turn;
   };
+  /** The Hub is up for this long, and looks as often as it does. */
+  async pass(ms: number): Promise<void> {
+    for (let left = ms; left > 0; left -= LAUNCH_RUN_TICK_MS) await this.tick(LAUNCH_RUN_TICK_MS);
+  }
   /** Past any wait between two attempts. */
   tickLater = () => this.tick(3 * LAUNCH_RETRY_MS);
 
@@ -740,9 +748,9 @@ describe('a plan that cannot be used', () => {
     expect(w.run.step).toBe('plan');
     w.busy.clear();
     await w.tick();
-    await w.tick(PLANNING_IDLE_MS - 1);
+    await w.pass(PLANNING_IDLE_MS - LAUNCH_RUN_TICK_MS);
     expect(w.run.step).toBe('plan');
-    await w.tick(1);
+    await w.pass(LAUNCH_RUN_TICK_MS);
     expect(w.run.step).toBe('first_phase');
   });
 });
@@ -813,9 +821,16 @@ describe('a step that fails', () => {
     w.project.githubRepo = undefined as never;
     await w.tick();
     expect(w.wire().waitingOn).toMatchObject({ code: 'creating_repository' });
-    await w.tick(REPOSITORY_LIMIT_MS);
+    await w.pass(REPOSITORY_LIMIT_MS - 60_000);
+    expect(w.run.state).toBe('running');
+    await w.pass(60_000);
     expect(w.step('plan')).toMatchObject({ state: 'failed', reason: 'no_repository' });
     expect(w.planned).toHaveLength(0);
+    expect(w.notices.map((n) => n.title)).toEqual(['The launch of Allotments stopped']);
+    // A retry has the whole time again.
+    retryLaunchRun(w.id, clock);
+    await w.pass(REPOSITORY_LIMIT_MS - 60_000);
+    expect(w.run.state).toBe('running');
   });
 });
 
@@ -960,6 +975,165 @@ describe('waiting', () => {
     expect(w.databasesMade).toBe(0);
     w.hosting = null;
     await w.goTo('done');
+  });
+});
+
+describe('a step that may only take so long', () => {
+  const MINUTE = 60_000;
+  type Hold = [name: string, on: (w: World) => () => void, detail: string];
+  const HOLDS: Hold[] = [
+    [
+      'a pause',
+      (w) => {
+        Object.assign(w.project.autonomy!, { paused: true, pausedReason: 'Holiday' });
+        return () => void (w.project.autonomy!.paused = false);
+      },
+      'The project is paused: Holiday',
+    ],
+    [
+      'the model spend cap',
+      (w) => {
+        w.project.autonomy!.modelSpend = { dailyUsd: 5, monthlyUsd: null };
+        // On the day of the clock the cap uses, which is the real one.
+        createSpendRecorder(getDb(), {
+          ...{ turnId: randomUUID(), projectId: w.id, sessionId: 's', agentId: `${w.id}-dev` },
+          ...{ engine: 'claude-code', model: null },
+        }).onEvent({
+          ...{ type: 'result', text: '', durationMs: null, costUsd: 5, numTurns: 1 },
+          isError: false,
+        });
+        return () => void (w.project.autonomy!.modelSpend = { dailyUsd: 50, monthlyUsd: null });
+      },
+      'model spend cap',
+    ],
+    [
+      'an owner who is gone',
+      (w) => {
+        w.project.autonomy!.ownerUserId = 'removed-account';
+        return () => void (w.project.autonomy!.ownerUserId = owner);
+      },
+      'account',
+    ],
+  ];
+
+  it.each(HOLDS)('waits for its repository through %s', async (_name, hold, detail) => {
+    const w = await world();
+    w.project.githubRepo = undefined as never;
+    await w.pass(3 * MINUTE);
+    const lift = hold(w);
+    await w.pass(REPOSITORY_LIMIT_MS + 5 * MINUTE);
+    expect(w.wire()).toMatchObject({
+      ...{ state: 'waiting', canRetry: false },
+      waitingOn: { step: 'plan', code: 'held', detail: expect.stringContaining(detail) },
+    });
+    lift();
+    await w.pass(MINUTE);
+    expect(w.wire()).toMatchObject({
+      state: 'running',
+      waitingOn: { code: 'creating_repository' },
+    });
+    expect(w.step('plan').attempts).toBe(0);
+    w.project.githubRepo = 'acme/allotments';
+    await w.goTo('first_phase');
+    expect(w.notices).toEqual([]);
+  });
+
+  it('still fails, and says so once, when the rest of its time runs out after a pause', async () => {
+    const w = await world();
+    w.project.githubRepo = undefined as never;
+    await w.pass(10 * MINUTE);
+    w.project.autonomy!.paused = true;
+    await w.pass(REPOSITORY_LIMIT_MS);
+    w.project.autonomy!.paused = false;
+    await w.pass(4 * MINUTE);
+    expect(w.run.state).toBe('running');
+    await w.pass(2 * MINUTE);
+    expect(w.step('plan')).toMatchObject({ state: 'failed', reason: 'no_repository' });
+    expect(w.notices).toHaveLength(1);
+  });
+
+  it('is not over because the Hub was down, or the option off', async () => {
+    const w = await world();
+    w.project.githubRepo = undefined as never;
+    await w.pass(3 * MINUTE);
+    clock += DAY;
+    w.restart();
+    await w.pass(MINUTE);
+    expect(w.wire().waitingOn).toMatchObject({ code: 'creating_repository' });
+    w.project.autonomy!.enabled = false;
+    await w.pass(REPOSITORY_LIMIT_MS);
+    w.project.autonomy!.enabled = true;
+    await w.pass(MINUTE);
+    expect(w.run.state).toBe('running');
+    // What was used before the Hub went down is still used.
+    await w.pass(REPOSITORY_LIMIT_MS - 4 * MINUTE);
+    expect(w.step('plan')).toMatchObject({ state: 'failed', reason: 'no_repository' });
+  });
+
+  it.each([
+    ['a short outage', 45_000, true],
+    ['a long outage', DAY, true],
+    // Another organization was active, and the Hub stayed up.
+    ['a long time without a look', DAY, false],
+  ])('keeps the last seconds it has left over %s', async (_name, gap, restarts) => {
+    const w = await world();
+    w.project.githubRepo = undefined as never;
+    await w.tick();
+    await w.pass(REPOSITORY_LIMIT_MS - 30_000);
+    clock += gap;
+    if (restarts) w.restart();
+    await w.tick();
+    await w.tick(LAUNCH_RUN_TICK_MS);
+    expect(w.run.state).toBe('running');
+    await w.tick(LAUNCH_RUN_TICK_MS);
+    expect(w.step('plan')).toMatchObject({ state: 'failed', reason: 'no_repository' });
+  });
+
+  it('lets a planning session go on through a pause, and gives it up after its own time', async () => {
+    const w = await world();
+    const cancel = vi.fn();
+    w.deps.handleCancel = cancel as never;
+    w.planner = [(s) => void w.busy.add(s)];
+    w.restart();
+    await w.pass(MINUTE);
+    w.project.autonomy!.paused = true;
+    await w.pass(PLANNING_LIMIT_MS + MINUTE);
+    expect(w.wire().waitingOn).toMatchObject({ code: 'planning' });
+    w.project.autonomy!.paused = false;
+    await w.pass(PLANNING_LIMIT_MS - 5 * MINUTE);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(w.step('plan').attempts).toBe(0);
+    await w.pass(5 * MINUTE);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(w.step('plan')).toMatchObject({ attempts: 1, detail: expect.stringContaining('long') });
+  });
+
+  it('checks the live app through a pause, and only then finds that it could not', async () => {
+    const w = await (await world()).goTo('deploy');
+    w.deployment('success');
+    await w.pass(MINUTE);
+    expect(w.wire().waitingOn).toMatchObject({ step: 'verify', code: 'verifying' });
+    w.project.autonomy!.paused = true;
+    await w.pass(VERIFY_LIMIT_MS + MINUTE);
+    w.project.autonomy!.paused = false;
+    await w.pass(MINUTE);
+    expect(w.step('verify')).toMatchObject({ state: 'running', attempts: 0 });
+    await w.pass(VERIFY_LIMIT_MS);
+    expect(w.step('verify')).toMatchObject({ attempts: 1 });
+  });
+
+  it('records what did go wrong also while the project is paused', async () => {
+    const w = await (await world()).goTo('deploy');
+    w.project.autonomy!.paused = true;
+    w.deployment('error', 'The build failed.');
+    await w.tick();
+    expect(w.step('deploy')).toMatchObject({ attempts: 1, reason: 'retry' });
+    await w.pass(DAY / 24);
+    expect(w.step('deploy')).toMatchObject({ attempts: 1, reason: 'held' });
+    expect(w.deploys).toHaveLength(1);
+    w.project.autonomy!.paused = false;
+    await w.goTo('done');
+    expect(w.deploys).toHaveLength(2);
   });
 });
 

@@ -5138,6 +5138,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   } catch (_e) {
     /* column already present */
   }
+  try {
+    db.exec('ALTER TABLE launch_run_steps ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0');
+  } catch (_e) {
+    /* column already present */
+  }
   db.exec(QA_RUN_VIDEO_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.

@@ -56,9 +56,10 @@
  *     restore test, being created and failed (`production-database.ts`);
  *   - one with goals, one whose goals file is malformed, and one made from a
  *     description (`project-goals.ts`);
- *   - eight that are being launched or were: three waiting for the plan to be approved (to
+ *   - ten that are being launched or were: three waiting for the plan to be approved (to
  *     allow, to deny, and to change the level of), one waiting for its first deploy to be
- *     allowed, live, stopped, paused and at its spend cap (`launch-runs.ts`);
+ *     allowed, live, stopped, paused and at its spend cap, and two whose repository
+ *     was still being created when a pause or the spend cap came (`launch-runs.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -114,7 +115,7 @@ import {
   seedProjectCosts,
   type SeedCosts,
 } from './project-costs.js';
-import { createCheckout } from './bulk/create-hub.js';
+import { createCheckout, createEmptyRepository } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { PRODUCTION_DEPLOY, asksPersonFor, describeAlwaysAsk } from '../always-ask-kinds.js';
 import { findProject, saveProjects } from '../project-model.js';
@@ -733,6 +734,25 @@ const PROJECTS: Array<{
     spent: { usd: 5, when: 'today' },
     launch: 'capped',
   },
+  {
+    id: 'self-running-launch-repository-paused',
+    name: 'Self-running (launch paused, no repository yet)',
+    color: '#8B5CF6',
+    icon: '🌒',
+    reason: 'Paused in the test data.',
+    epics: [],
+    launch: 'no-repository',
+  },
+  {
+    id: 'self-running-launch-repository-capped',
+    name: 'Self-running (launch at its cap, no repository yet)',
+    color: '#F59E0B',
+    icon: '🥉',
+    epics: [],
+    dailyCap: 5,
+    spent: { usd: 5, when: 'today' },
+    launch: 'no-repository',
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-launch-failed',
@@ -918,7 +938,8 @@ export async function seedSelfRunningProjects(opts: {
     let project = (await send<Listed[]>('GET', '/api/projects')).find((p) => p.id === id);
     if (!project) {
       const cwd = path.join(opts.dataDir, 'fixture-checkouts', id);
-      if (!existsSync(path.join(cwd, '.git'))) createCheckout(cwd, name);
+      if (seed.launch === 'no-repository') createEmptyRepository(cwd);
+      else if (!existsSync(path.join(cwd, '.git'))) createCheckout(cwd, name);
       project = await send<Listed>('POST', '/api/projects', {
         ...{ id, name, color, icon, cwd },
         // The stand-in agent runs nothing, so there is nothing to install.
