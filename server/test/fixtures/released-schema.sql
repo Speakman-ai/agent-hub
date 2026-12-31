@@ -1,4 +1,4 @@
--- Schema of release 2.31.350. Written by the release workflow; do not edit.
+-- Schema of release 2.31.351. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
@@ -925,7 +925,8 @@ CREATE TABLE tool_errors (
     agent_id TEXT,
     tags TEXT NOT NULL DEFAULT '[]',
     metadata TEXT NOT NULL DEFAULT '{}',
-    raw_line TEXT NOT NULL
+    raw_line TEXT NOT NULL,
+    reported_by TEXT NOT NULL DEFAULT 'hub'
   );
 CREATE TABLE finalize_metrics (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1826,7 +1827,7 @@ CREATE TABLE correction_checks (
     created_by    TEXT,
     created_at    INTEGER NOT NULL,
     shipped_at    INTEGER,
-    trigger_kind  TEXT CHECK (trigger_kind IS NULL OR trigger_kind IN ('qa_failure', 'review_category', 'chat_correction', 'escaped_defect')),
+    trigger_kind  TEXT CHECK (trigger_kind IS NULL OR trigger_kind IN ('qa_failure', 'review_category', 'chat_correction', 'escaped_defect', 'tool_error')),
     check_kind    TEXT CHECK (check_kind IS NULL OR check_kind IN ('lint_rule', 'type', 'test', 'qa_case')),
     title         TEXT,
     mistake       TEXT,
@@ -2504,7 +2505,10 @@ CREATE TABLE deployment_health_checks (
     url TEXT NOT NULL,
     expected_status INTEGER NOT NULL,
     start_timeout_seconds INTEGER NOT NULL,
+    -- The setting it is watched with. How long an app a person started had been up by
+    -- then is observed_seconds, which is history and never a window.
     window_seconds INTEGER NOT NULL,
+    observed_seconds INTEGER,
     state TEXT NOT NULL DEFAULT 'checking'
       CHECK(state IN ('checking', 'verified', 'unhealthy', 'stopped')),
     -- JSON HealthProgress (deploy-health.ts), and JSON list of the latest polls.
@@ -2689,6 +2693,7 @@ CREATE TABLE qa_cases (
     screen_size TEXT NOT NULL DEFAULT 'desktop',
     origin TEXT CHECK (origin IS NULL OR origin IN ('approved', 'diff')),
     escaped_defect_id TEXT,
+    missing_data TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -2703,6 +2708,7 @@ CREATE TABLE qa_runs (
     case_ids    TEXT CHECK (case_ids IS NULL OR json_valid(case_ids)),
     finalize_environment_id TEXT,
     head_sha    TEXT,
+    agent_error TEXT,
     predates_video INTEGER NOT NULL DEFAULT 0 CHECK (predates_video IN (0, 1)),
     started_by  TEXT,
     started_at  TEXT,
