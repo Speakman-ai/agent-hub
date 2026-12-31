@@ -81,7 +81,8 @@ function clean(value: unknown, max: number): string {
   return text.length > max ? `${text.slice(0, max).trimEnd()} [cut]` : text;
 }
 
-const oneLine = (value: unknown, max: number): string =>
+/** Redacted and capped, without line breaks or backticks. */
+export const oneLine = (value: unknown, max: number): string =>
   clean(value, max * 2)
     .replace(/\s+/g, ' ')
     .replace(/`/g, "'")

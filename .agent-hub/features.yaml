@@ -563,6 +563,40 @@ features:
       - mobile/src/components/OptionPicker.tsx
       - mobile/src/hooks/useSignalEvents.ts
 
+  - id: escaped-defects
+    name: Escaped defects
+    aliases: [escaped defect, suspected cause, defect cause, what broke production]
+    description: >-
+      When something breaks in production, the Hub links it to the merged card that probably caused it. A defect is a
+      signal card, a rollback or a revert within 14 days of the merge. The card of the defect shows "Suspected cause" and the merged card shows "Escaped defect", each with
+      how it was matched and how sure that is. A link also tells the next QA draft for the feature what escaped, and proposes one acceptance case on the card of the
+      defect when the merged card had approved cases.
+    route: /projects/seaside-shop/board
+    steps:
+      - 'In project Seaside Shop open Board and click "Log issue: PaymentError: Card was charged twice"'
+      - Under "Suspected cause", below the description, click "Take card payments"
+      - 'In Done open "Show the basket total" and "Remember the last search"'
+      - Press Confirm, Remove or Change cause under a link
+      - 'API: GET /api/projects/seaside-shop/escaped-defects (`since`, `until`, `minConfidence`, `agentId`, `includeRemoved=true`), and /api/projects/seaside-shop/board/cards/<id>/escaped-defects for one card'
+    proof:
+      - '"Log issue: PaymentError: Card was charged twice" names "Take card payments" with "High confidence: it was in the release and changed the same file."'
+      - 'Its acceptance cases are a Draft with one case "Does not happen again: ..."'
+      - '"Show the basket total" names the escaped defect "Take the basket total out again" with "Revert. Certain: its pull request was reverted."'
+      - '"Take the basket total out again" needs no cases, so it shows "Proposed acceptance case" with Add to acceptance cases and Dismiss; adding makes its list a draft to approve'
+      - '"Remember the last search" has a crossed out link that says Removed and has a Restore button'
+      - After Change cause the new card is confirmed and the old link stays as removed
+      - 'An agent (global API key or session header) gets 403 `person_only` for the changes, and may read'
+      - A preview links nothing by itself, so a new signal, rollback or revert there adds no link
+    paths:
+      - server/signals/escaped-defect*.ts
+      - server/routes/escaped-defects*.ts
+      - server/finalize/qa-escaped-defects.ts
+      - server/preview-fixture/escaped-defects*.ts
+      - shared/utils/escapedDefects.ts
+      - shared/hooks/useEscapedDefects.ts
+      - client/src/components/EscapedDefectsCard*.tsx
+      - mobile/src/components/EscapedDefectsCard*.tsx
+
   - id: support-tickets
     name: Support tickets (Customer Issues)
     aliases:

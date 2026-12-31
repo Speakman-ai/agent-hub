@@ -8,14 +8,26 @@
  * called then, for when its card, pull request and session are gone.
  * `recorded_at` (epoch ms) is that of the round's outcome.
  *
- * `finalize_qa_misses`: the changes a person marked as missed by QA, by the
- * first run of the family. `marked_at` is epoch ms.
+ * `finalize_qa_misses`: what QA missed, by `source`. `person`: a change someone
+ * marked, `family_run_id` being the first run of its family. `escaped_defect`: a
+ * production defect traced to a merged card (`qa-escaped-defects.ts`);
+ * `family_run_id` is then the id of the `escaped_defects` link, since a card may
+ * have had no run or several, and one run may have several defects. Such a row
+ * names no entry of the QA history. `feature_ids` and `files` say which later
+ * changes it concerns. `marked_at` is epoch ms.
  *
  * No foreign keys: the records outlive what they are about.
  *
  * Leaf module (no runtime imports) so `db.ts` can apply it. Needs
  * `finalize_runs.qa_outcome` and `qa_runs.finalize_environment_id`.
  */
+/** Columns added to finalize_qa_misses after it first shipped, for the db.ts migration. */
+export const FINALIZE_QA_MISS_ADDED_COLUMNS = [
+  "source TEXT NOT NULL DEFAULT 'person' CHECK (source IN ('person', 'escaped_defect'))",
+  "feature_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(feature_ids))",
+  "files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(files))",
+];
+
 export const FINALIZE_QA_HISTORY_SCHEMA = `
   CREATE TABLE IF NOT EXISTS finalize_qa_rounds (
     run_id      TEXT NOT NULL,
@@ -30,7 +42,8 @@ export const FINALIZE_QA_HISTORY_SCHEMA = `
     project_id        TEXT NOT NULL,
     note              TEXT NOT NULL DEFAULT '',
     marked_by_user_id TEXT,
-    marked_at         INTEGER NOT NULL
+    marked_at         INTEGER NOT NULL,
+    ${FINALIZE_QA_MISS_ADDED_COLUMNS.join(',\n    ')}
   );
   CREATE INDEX IF NOT EXISTS idx_finalize_runs_qa
     ON finalize_runs(project_id, started_at) WHERE qa_outcome IS NOT NULL;

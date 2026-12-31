@@ -47,6 +47,7 @@ import { parseCiConfig } from '../finalize/ci-config.js';
 import { expandJobInstances } from '../finalize/ci-config-jobs.js';
 import { isKnownHubUserId, prActorLabel } from './author-user.js';
 import { NativePrError } from './errors.js';
+import { reportDefect } from '../signals/escaped-defect-events.js';
 import {
   inspectMergeBaseDrift,
   MERGE_CHECKS_RUNNING,
@@ -991,6 +992,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       action: 'merged',
     });
     handleCardOnMerge({ stmts, broadcast }, project.id, updated ?? row, args.actor);
+    reportDefect({ kind: 'merge', projectId: project.id, mergedSha: args.mergedSha });
 
     fireBaseBranchMoved(project, row.number, row.base_branch, args.mergedSha, 'merge');
 
@@ -1550,6 +1552,10 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
         projectId: project.id,
         prNumber: number,
         action: 'reverted',
+      });
+      reportDefect({
+        ...{ kind: 'revert', projectId: project.id },
+        ...{ prNumber: number, revertSha: result.revertSha },
       });
 
       fireBaseBranchMoved(project, number, row.base_branch, result.revertSha, 'revert');

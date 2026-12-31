@@ -47,6 +47,7 @@ import {
   type EarlierCard,
   type SignalEvidence,
 } from './signal-card-body.js';
+import { reportDefect } from './escaped-defect-events.js';
 import { SIGNALS_UPDATED_EVENT, startWaitingSignalSessions } from './signal-sessions.js';
 import {
   cardsFiledSince,
@@ -153,8 +154,14 @@ export async function fileSignalCard(
     .immediate();
 
   const filed = outcome === 'filed' || outcome === 'refiled';
-  const filedCardId = filed ? currentSignal(projectId, source, sourceId)?.card_id : null;
-  if (filedCardId) onFiled?.(filedCardId);
+  const filedSignal = filed ? currentSignal(projectId, source, sourceId) : null;
+  if (filedSignal?.card_id) onFiled?.(filedSignal.card_id);
+  if (filedSignal) {
+    reportDefect({
+      ...{ kind: 'signal_card', projectId, signalId: filedSignal.id },
+      ...{ cameBack: outcome === 'refiled', evidence: input.evidence },
+    });
+  }
   if (outcome !== 'held') deps.broadcast({ type: 'kanban_update', projectId });
   if (filed) announceCard(deps, currentSignal(projectId, source, sourceId));
   deps.broadcast({ type: SIGNALS_UPDATED_EVENT, projectId });

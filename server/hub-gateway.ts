@@ -1131,6 +1131,8 @@ export function agentFinalizeReadRoute(
 }
 
 const ACCEPTANCE_DECISION_RE = /\/acceptance-cases\/(?:approve|not-needed)\/?$/i;
+const ESCAPED_DEFECT_LINK_RE =
+  /\/escaped-defects\/[^/]+(?:\/(?:confirm|cause|proposed-case))?\/?$/i;
 const ACCEPTANCE_CASES_RE = /\/acceptance-cases\/?$/i;
 const SESSION_PATCH_RE = /^\/api\/sessions\/[^/]+\/?$/i;
 
@@ -2423,6 +2425,12 @@ export function createHubGatewayMiddleware(
     if (ACCEPTANCE_DECISION_RE.test(pathname) && isAgentCaller(req)) {
       return res.status(403).json({
         error: 'Only a person can approve acceptance cases or decide that none are needed.',
+        code: 'person_only',
+      });
+    }
+    if (req.method !== 'GET' && ESCAPED_DEFECT_LINK_RE.test(pathname) && isAgentCaller(req)) {
+      return res.status(403).json({
+        error: 'Only a person can decide what caused a defect.',
         code: 'person_only',
       });
     }

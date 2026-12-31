@@ -140,6 +140,7 @@ import {
   markSupportTicketsReleasedToProd,
   ticketsOfReleaseItem,
 } from '../support-tickets-store.js';
+import { reportDefect } from '../signals/escaped-defect-events.js';
 import { serializeSupportTicketForBroadcast } from '../support-ticket-serialization.js';
 import {
   addRelease,
@@ -1117,8 +1118,12 @@ export async function runDeployment(
     }
   }
 
-  updateDeploymentStatus(deploymentId, 'running');
+  const started = updateDeploymentStatus(deploymentId, 'running');
   emitDeploymentUpdate(deps, projectId, deploymentId);
+  // Not before: one that was never approved rolled nothing back.
+  if (started?.trigger === 'rollback') {
+    reportDefect({ kind: 'rollback', projectId, deploymentId });
+  }
 
   // Everything from the `running` transition through acquiring the lease is
   // wrapped so ANY failure (secret decrypt/audit, backend resolution, or the

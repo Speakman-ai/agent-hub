@@ -38,6 +38,7 @@ vi.mock('../utils/api', () => ({ api }));
 for (const name of [
   'ProjectViewTabs',
   'AcceptanceCasesCard',
+  'EscapedDefectsCard',
   'KanbanColumnsModal',
   'LinkedTodosPanel',
   'HubChatBacklinks',

@@ -80,6 +80,7 @@ import {
 import AcceptanceCaseBadge from '../components/AcceptanceCaseBadge';
 import SignalSourceBadge from '../components/SignalSourceBadge';
 import AcceptanceCasesCard from '../components/AcceptanceCasesCard';
+import EscapedDefectsCard from '../components/EscapedDefectsCard';
 import KanbanColumnsModal from '../components/KanbanColumnsModal';
 import LinkedTodosPanel from '../components/LinkedTodosPanel';
 import HubChatBacklinks from '../components/HubChatBacklinks';
@@ -1614,6 +1615,13 @@ export default function KanbanScreen({ route, navigation }: any) {
               placeholder="Card description..."
               placeholderTextColor={colors.gray600}
               multiline
+            />
+
+            <EscapedDefectsCard
+              key={`defects-${selectedCard.id}`}
+              projectId={projectId}
+              cardId={selectedCard.id}
+              onOpenCard={(card) => void handleOpenDetail(card)}
             />
 
             <AcceptanceCasesCard

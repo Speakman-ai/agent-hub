@@ -12,7 +12,8 @@
  *
  *   list approved or not needed          release the turn
  *   no list, a stale one, a failed draft draft it (`card-case-drafting.ts`)
- *   a draft, approval `auto`             approve it and release
+ *   a draft with only proposed cases     draft the rest first
+ *   a draft, approval `auto`             approve it, without proposed cases, and release
  *   a draft, approval `person`           ask the owner, and stop
  *   drafting failed, `person`            ask the owner, and stop
  *   drafting failed twice, `auto`        say so, and release without cases
@@ -43,8 +44,10 @@ import {
   approveAcceptanceCases,
   bindAcceptanceCasesToRequest,
   getAcceptanceCases,
+  isProposalOnlyDraft,
   markAcceptanceCasesNotNeeded,
   onAcceptanceCasesChanged,
+  setAsideProposedCases,
   type AcceptanceCaseDraftClaim,
   type AcceptanceCaseTarget,
 } from './card-acceptance-cases.js';
@@ -312,7 +315,10 @@ async function step(sessionId: string): Promise<boolean> {
   }
 
   const auto = caseApprovalOf(session.acceptance_case_approval) === 'auto';
-  if (list.state === 'draft') {
+  if (auto && list.state === 'draft' && setAsideProposedCases(d, target)) return true;
+  // A case proposed for an escaped defect says nothing about the rest of the card.
+  const undrafted = isProposalOnlyDraft(target);
+  if (list.state === 'draft' && !undrafted) {
     if (!auto) {
       ask(sessionId, list.cases.length > 0 ? 'cases' : 'nothing_to_test');
       return false;

@@ -7422,6 +7422,181 @@ components:
             - machineName
             - userId
       description: "Where the epic's worker sessions run: the cloud, a desktop machine, or this computer for a project with no Hub."
+    EscapedDefectLink:
+      type: object
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+        defect:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum:
+                - signal_card
+                - rollback
+                - revert
+              description: "`signal_card`: a card the Hub filed from a production signal. `rollback`: a rollback a person started. `revert`: a reverted pull request."
+            id:
+              type: string
+              description: The signal, the rollback deployment, or the revert commit.
+            title:
+              type: string
+            firstSeenAt:
+              type: string
+            cardId:
+              type: string
+              nullable: true
+              description: The card that stands for the defect. Null for a rollback.
+            cardTitle:
+              type: string
+              nullable: true
+            cardShortId:
+              type: integer
+              nullable: true
+          required:
+            - kind
+            - id
+            - title
+            - firstSeenAt
+            - cardId
+            - cardTitle
+            - cardShortId
+        cause:
+          type: object
+          properties:
+            cardId:
+              type: string
+            cardTitle:
+              type: string
+              nullable: true
+              description: Null for a deleted card.
+            cardShortId:
+              type: integer
+              nullable: true
+            prUrl:
+              type: string
+              nullable: true
+            finalizeRunId:
+              type: string
+              nullable: true
+            sessionId:
+              type: string
+              nullable: true
+              description: The session that built it.
+            agentId:
+              type: string
+              nullable: true
+              description: The agent that built it.
+            mergedAt:
+              type: string
+              nullable: true
+              description: Null when a person named a card whose merge the Hub did not see.
+          required:
+            - cardId
+            - cardTitle
+            - cardShortId
+            - prUrl
+            - finalizeRunId
+            - sessionId
+            - agentId
+            - mergedAt
+        matchedBy:
+          type: string
+          enum:
+            - revert
+            - rollback
+            - release_path
+            - release_feature
+            - release
+            - path
+            - feature
+            - person
+        confidence:
+          type: string
+          enum:
+            - certain
+            - high
+            - medium
+            - low
+          description: "`certain`: the defect names the change. `high`: few cards of the release at fault fit. `medium` and `low`: more cards fit, or the release is not known."
+        state:
+          type: string
+          enum:
+            - unconfirmed
+            - confirmed
+            - removed
+          description: "`confirmed` and `removed` were decided by a person. A removed link is kept so that it is not made again."
+        decidedByName:
+          type: string
+          nullable: true
+        decidedAt:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+      required:
+        - id
+        - projectId
+        - defect
+        - cause
+        - matchedBy
+        - confidence
+        - state
+        - decidedByName
+        - decidedAt
+        - createdAt
+      description: A production defect and the merged card that probably caused it.
+    EscapedDefectPage:
+      type: object
+      properties:
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/EscapedDefectLink"
+        nextCursor:
+          type: string
+          nullable: true
+      required:
+        - links
+        - nextCursor
+    CardEscapedDefects:
+      type: object
+      properties:
+        suspectedCauses:
+          type: array
+          items:
+            $ref: "#/components/schemas/EscapedDefectLink"
+          description: The card stands for a defect; the merged cards that may have caused it.
+        escapedDefects:
+          type: array
+          items:
+            $ref: "#/components/schemas/EscapedDefectLink"
+          description: The defects traced to this merged card.
+        proposedCase:
+          type: object
+          nullable: true
+          properties:
+            linkId:
+              type: string
+            title:
+              type: string
+            steps:
+              type: string
+            expected:
+              type: string
+          required:
+            - linkId
+            - title
+            - steps
+            - expected
+          description: An acceptance case proposed for the defect of this card. It waits here because the card's list was already decided when it was proposed.
+      required:
+        - suspectedCauses
+        - escapedDefects
+        - proposedCase
     FeatureMapError:
       type: object
       properties:
@@ -40403,6 +40578,450 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/escaped-defects:
+    get:
+      summary: List a project's escaped defects
+      description: The links between production defects and the merged cards that probably caused them, the defect seen last first. Links a person removed are left out unless `includeRemoved` is `true`.
+      tags: &a5
+        - Escaped defects
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            format: date-time
+            description: Defects first seen at or after this time.
+          required: false
+          description: Defects first seen at or after this time.
+          name: since
+          in: query
+        - schema:
+            type: string
+            format: date-time
+            description: Defects first seen at or before this time.
+          required: false
+          description: Defects first seen at or before this time.
+          name: until
+          in: query
+        - schema:
+            type: string
+            enum:
+              - certain
+              - high
+              - medium
+              - low
+            description: At least this sure. A link a person confirmed always counts.
+          required: false
+          description: At least this sure. A link a person confirmed always counts.
+          name: minConfidence
+          in: query
+        - schema:
+            type: string
+            minLength: 1
+            description: Only causes this agent built.
+          required: false
+          description: Only causes this agent built.
+          name: agentId
+          in: query
+        - schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+          required: false
+          name: includeRemoved
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: string
+          required: false
+          name: cursor
+          in: query
+      responses:
+        "200":
+          description: One page of links.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EscapedDefectPage"
+        "400":
+          description: Invalid query
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/escaped-defects:
+    get:
+      summary: Read a card's escaped defects
+      description: "Both sides: what may have caused it, and what it may have caused."
+      tags: *a5
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+      responses:
+        "200":
+          description: The links, removed ones included.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CardEscapedDefects"
+        "404":
+          description: Project or card not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/escaped-defects/{linkId}/confirm:
+    post:
+      summary: Confirm the cause of an escaped defect
+      description: Also brings back a removed link.
+      tags: *a5
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: linkId
+          in: path
+      responses:
+        "200":
+          description: The confirmed link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EscapedDefectLink"
+        "403":
+          description: "`code` `person_only`: an agent asked. Only a person can decide this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project, card or link not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/escaped-defects/{linkId}/cause:
+    put:
+      summary: Name another card as the cause of an escaped defect
+      description: The old link is kept as removed. The answer is the link to the named card.
+      tags: *a5
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: linkId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                causeCardId:
+                  type: string
+                  minLength: 1
+                  description: A card of the same project.
+              required:
+                - causeCardId
+      responses:
+        "200":
+          description: The link to the named card, confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EscapedDefectLink"
+        "400":
+          description: Invalid body, or not a card that can be the cause
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "`code` `person_only`: an agent asked. Only a person can decide this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project, card or link not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/escaped-defects/{linkId}:
+    delete:
+      summary: Remove a link to an escaped defect
+      description: The card did not cause the defect. The link is not made again.
+      tags: *a5
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: linkId
+          in: path
+      responses:
+        "200":
+          description: The link, now removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EscapedDefectLink"
+        "403":
+          description: "`code` `person_only`: an agent asked. Only a person can decide this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project, card or link not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/board/cards/{cardId}/escaped-defects/{linkId}/proposed-case:
+    post:
+      summary: Add the proposed case of an escaped defect to the acceptance cases
+      description: For a `proposedCase` that waits on the card. As with any edit, an approved list becomes `stale` and has to be approved again, and a `not_needed` one becomes a `draft`.
+      tags: *a5
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: linkId
+          in: path
+      responses:
+        "200":
+          description: The links of the card as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CardEscapedDefects"
+        "403":
+          description: "`code` `person_only`: an agent asked. Only a person can decide this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project, card or link not found, or no proposed case waits on the card
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: The cases are being drafted, or the list is full
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    delete:
+      summary: Turn down the proposed case of an escaped defect
+      tags: *a5
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: cardId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: linkId
+          in: path
+      responses:
+        "200":
+          description: The links of the card as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CardEscapedDefects"
+        "403":
+          description: "`code` `person_only`: an agent asked. Only a person can decide this."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Project, card or link not found, or no proposed case waits on the card
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/features:
     get:
       tags:
@@ -50756,7 +51375,7 @@ paths:
                         - nullable: true
                   minItems: 1
                   description: Row-major matrix of cell values to write.
-                  example: &a5
+                  example: &a6
                     - - Name
                       - Score
                     - - Alice
@@ -50891,7 +51510,7 @@ paths:
                         - nullable: true
                   minItems: 1
                   description: Row-major matrix of cell values to write.
-                  example: *a5
+                  example: *a6
                 valueInputOption:
                   type: string
                   enum:
@@ -58443,7 +59062,7 @@ paths:
         - Log Ingest
       summary: OTLP/HTTP logs ingest
       description: "OpenTelemetry OTLP/HTTP logs endpoint. Accepts `application/json` and binary `application/x-protobuf` `ExportLogsServiceRequest` bodies, each optionally gzip-compressed (`Content-Encoding: gzip` or a raw gzip-framed body). Requests are capped at 1 MiB on the wire; batches at 1,000 records; single records at 256 KiB. Rejected records are reported via `partialSuccess` — the HTTP status stays 200 so the source app is never blocked. Fields (severity, timestamps, resource, attributes, scope, trace_id, span_id) are preserved and redacted before persistence."
-      security: &a6
+      security: &a7
         - logIngestToken: []
       requestBody:
         content:
@@ -58506,7 +59125,7 @@ paths:
         - Log Ingest
       summary: Agent Hub JSON log batch ingest
       description: "Simple JSON batch endpoint mapped to the same canonical OTel LogRecord model. Body is `{ resource?, records: [...] }`, optionally gzip-compressed. Same 1 MiB request / 1,000-record batch / 256 KiB record caps, source-token auth, and pre-persistence redaction as the OTLP endpoint."
-      security: *a6
+      security: *a7
       requestBody:
         content:
           application/json:
@@ -59601,7 +60220,7 @@ paths:
                 $ref: "#/components/schemas/LogsWizardErrorResponse"
   /api/mail-sink/v1/messages:
     post:
-      tags: &a7
+      tags: &a8
         - Environments
       summary: Keep a transactional mail of a test environment
       description: For pull request and QA environments, with the token they are given.
@@ -59678,7 +60297,7 @@ paths:
                   - code
   /api/mail-sink/v1/subscribers:
     post:
-      tags: *a7
+      tags: *a8
       summary: Add someone to the announcement list of a test environment
       description: For pull request and QA environments, with the token they are given.
       requestBody:
@@ -59739,7 +60358,7 @@ paths:
                   - code
   /api/mail-sink/v1/subscribers/{email}:
     delete:
-      tags: *a7
+      tags: *a8
       summary: Take someone off the announcement list of a test environment
       description: For pull request and QA environments, with the token they are given.
       parameters:
@@ -59781,7 +60400,7 @@ paths:
                   - code
   /api/mail-sink/v1/announcements:
     post:
-      tags: *a7
+      tags: *a8
       summary: Keep an announcement of a test environment
       description: For pull request and QA environments, with the token they are given.
       requestBody:
@@ -63873,7 +64492,7 @@ paths:
                 $ref: "#/components/schemas/OrgTodosErrorResponse"
   /api/orgs:
     get:
-      tags: &a8
+      tags: &a9
         - Legacy Server Connections
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List saved Server connections
@@ -63931,7 +64550,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Create a Server connection (Owner)
       requestBody:
@@ -64010,7 +64629,7 @@ paths:
                   - error
   /api/orgs/{id}:
     get:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Get a Server connection
       parameters:
@@ -64071,7 +64690,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Update a Server connection
       parameters:
@@ -64151,7 +64770,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Delete a Server connection (target Owner)
       parameters:
@@ -64218,7 +64837,7 @@ paths:
                   - error
   /api/orgs/{id}/members:
     get:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List Server members (target Admin or Owner)
       parameters:
@@ -64308,7 +64927,7 @@ paths:
                   - error
   /api/orgs/{id}/switch:
     post:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate an existing Server partition (target member)
       parameters:
@@ -64395,7 +65014,7 @@ paths:
                   - error
   /api/org/switch:
     post:
-      tags: *a8
+      tags: *a9
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate a Server partition using a body ID
       requestBody:
@@ -64488,7 +65107,7 @@ paths:
                   - error
   /api/servers:
     get:
-      tags: &a9
+      tags: &a10
         - Servers
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List saved Server connections
@@ -64546,7 +65165,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Create a Server connection (Owner)
       requestBody:
@@ -64628,7 +65247,7 @@ paths:
                   - error
   /api/servers/{id}:
     get:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Get a Server connection
       parameters:
@@ -64689,7 +65308,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Update a Server connection
       parameters:
@@ -64772,7 +65391,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Delete a Server connection (target Owner)
       parameters:
@@ -64839,7 +65458,7 @@ paths:
                   - error
   /api/servers/{id}/members:
     get:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: List Server members (target Admin or Owner)
       parameters:
@@ -64929,7 +65548,7 @@ paths:
                   - error
   /api/servers/{id}/switch:
     post:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate an existing Server partition (target member)
       parameters:
@@ -65016,7 +65635,7 @@ paths:
                   - error
   /api/server/switch:
     post:
-      tags: *a9
+      tags: *a10
       description: Existing Server connection/data partition. Preserves legacy IDs, membership roles, JWT context and storage. Does not create or move projects.
       summary: Activate a Server partition using a body ID
       requestBody:
@@ -78604,7 +79223,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/environments:
     get:
-      tags: &a10
+      tags: &a11
         - QA
       summary: List the project's QA environments
       parameters:
@@ -78653,7 +79272,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a10
+      tags: *a11
       summary: Create a QA environment
       parameters:
         - schema:
@@ -78826,7 +79445,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/environments/{environmentId}:
     patch:
-      tags: *a10
+      tags: *a11
       summary: Update a QA environment
       parameters:
         - schema:
@@ -78970,7 +79589,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a10
+      tags: *a11
       summary: Delete a QA environment and its test accounts
       parameters:
         - schema:
@@ -79189,7 +79808,7 @@ paths:
                   - code
   /api/projects/{projectId}/qa/history:
     get:
-      tags: &a11
+      tags: &a12
         - QA
       summary: List what Finalize QA tested
       description: Newest first, one entry per change. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
@@ -79324,7 +79943,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/history-link:
     get:
-      tags: *a11
+      tags: *a12
       summary: Find the entry a QA link points at
       description: "For `/projects/<id>/qa?plan=&run=` links, as pull request notes have them. `removed_plan`: a plan of the removed QA module. `not_found` also covers entries the caller may not read."
       parameters:
@@ -79388,7 +80007,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/history/{entryId}:
     get:
-      tags: *a11
+      tags: *a12
       summary: Read one QA result with its rounds
       description: Rounds are newest first, each as in a `finalize_qa_round` timeline message. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -79443,7 +80062,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/evidence:
     get:
-      tags: *a11
+      tags: *a12
       summary: What QA saw in the round a QA run belongs to
       description: The same report as `GET /api/sessions/{sessionId}/finalize-qa?qaRunId=`, without needing the session. Only for QA runs of Finalize. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -79477,7 +80096,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/screenshots/{artifactId}:
     get:
-      tags: *a11
+      tags: *a12
       summary: Download a screenshot of a QA run
       description: Only images attached to a result of a QA run of Finalize. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -79528,7 +80147,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/run-environments/{environmentId}/log:
     get:
-      tags: *a11
+      tags: *a12
       summary: Start log of an environment QA tested in
       description: What the app printed while it was brought up, known passwords removed. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -79583,7 +80202,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/report:
     get:
-      tags: *a11
+      tags: *a12
       summary: How well Finalize QA works
       description: Computed from the same entries as the history, over the ones the caller may read. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -79633,7 +80252,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/history/{entryId}/missed:
     put:
-      tags: *a11
+      tags: *a12
       summary: Mark that QA missed a problem in a change
       description: Counts as a miss in the report. Repeating it replaces the note. Who may read the entry may mark it. Readable by the owner of the finalized session, the owner of a QA session that tested it, and Admins; when the finalized session is gone, also by whoever started the run.
       parameters:
@@ -79709,7 +80328,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a11
+      tags: *a12
       summary: Undo "QA missed this"
       parameters:
         - schema:
@@ -79753,7 +80372,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness:
     get:
-      tags: &a12
+      tags: &a13
         - QA
       summary: Read how ready a project is for Finalize QA
       description: The newest finished check of the default branch, or with `sessionId` of that session's own commit. A session's result counts for the project once its work is merged.
@@ -79816,7 +80435,7 @@ paths:
                 required:
                   - error
     post:
-      tags: *a12
+      tags: *a13
       summary: Start a QA readiness check
       description: "Boots the QA environment and has the QA agent sign in and open the main screens. It takes minutes and runs in the background: read the state, or listen for `qa_update` events with action `readiness_updated`. A project has one check at a time; a second request joins it (200, `joined: true`), so compare `headSha` and `sessionId`."
       parameters:
@@ -79927,7 +80546,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness/cancel:
     post:
-      tags: *a12
+      tags: *a13
       summary: Cancel the running QA readiness check
       parameters:
         - schema:
@@ -79975,7 +80594,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/readiness/{checkId}/screenshots/{artifactId}:
     get:
-      tags: *a12
+      tags: *a13
       summary: Read a screenshot of a QA readiness check
       parameters:
         - schema:
@@ -80029,7 +80648,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/video:
     get:
-      tags: &a13
+      tags: &a14
         - QA
       summary: Read the video of a QA run
       description: "Readable by whoever may read the screenshots of the run: the owner of its session, readers of the session whose Finalize run it tested (when that session is gone, whoever started the run, and Admins), and for a readiness check everyone in the project. A `qa_update` event with action `video_updated` is sent when `state` changes."
@@ -80064,7 +80683,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/runs/{runId}/video/parts/{index}:
     get:
-      tags: *a13
+      tags: *a14
       summary: Download a file of a QA run video
       description: Supports a single byte range.
       parameters:
@@ -80142,7 +80761,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}:
     get:
-      tags: &a14
+      tags: &a15
         - QA
       summary: Get a run with its results
       parameters:
@@ -80192,7 +80811,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/finish:
     post:
-      tags: *a14
+      tags: *a15
       summary: Finish a running run; passed/failed is derived from the verdicts
       parameters:
         - schema:
@@ -80236,7 +80855,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/results:
     post:
-      tags: *a14
+      tags: *a15
       summary: Record or replace the verdict for one case in a running run
       description: Once every in-scope case has a result the run finishes on its own, passed when all verdicts are `pass`, and the run session gets a chat summary. 409 `out_of_scope` for a case outside the run; 409 `wrong_screen_size` for a case tested before its turn while the browser had another case's screen size; 400 `artifact_not_owned` when a screenshot id was not uploaded by the run session; 400 `invalid_blocked_reason` for a `blockedReason` without its description, or with another verdict.
       parameters:
@@ -80343,7 +80962,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa/plans/{planId}/runs/{runId}/sign-ins:
     post:
-      tags: *a14
+      tags: *a15
       summary: Report whether a test account could sign in during a Finalize QA run
       description: "The report is checked against what the browser recorded. 409 `login_retry`: the login answered with an error of its own, so wait and try again before it counts. 409 `login_was_refused`: `broken` was reported, but the app refused the account. A refusal is kept for the project, and Admins are notified once, until the account signs in or is changed."
       parameters:
@@ -80436,7 +81055,7 @@ paths:
                 $ref: "#/components/schemas/QaErrorResponse"
   /api/projects/{projectId}/qa-setup:
     get:
-      tags: &a15
+      tags: &a16
         - QA
       summary: Read what guided QA setup recorded for a project
       parameters:
@@ -80466,7 +81085,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a15
+      tags: *a16
       summary: Forget what guided QA setup recorded
       description: Undoes "QA does not apply", or cancels a turn-on that waits for a merge. Admin.
       parameters:
@@ -80510,7 +81129,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/offer:
     get:
-      tags: *a15
+      tags: *a16
       summary: Read whether to offer QA setup for a newly added project
       description: Null for people who may not start it, for projects without a web interface, and for projects that were not just added. An app without code is offered it once its dev-server preview first became ready. Scans the repository on the first call.
       parameters:
@@ -80551,7 +81170,7 @@ paths:
                 required:
                   - error
     delete:
-      tags: *a15
+      tags: *a16
       summary: Dismiss the offer of QA setup for good
       description: Setup can still be started from settings. Admin.
       parameters:
@@ -80606,7 +81225,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/link:
     get:
-      tags: *a15
+      tags: *a16
       summary: Read whether to offer guided QA setup in session timelines
       parameters:
         - schema:
@@ -80635,7 +81254,7 @@ paths:
                 required:
                   - error
     put:
-      tags: *a15
+      tags: *a16
       summary: Hide or show the offer of guided QA setup in session timelines
       description: For everyone in the project. Admin.
       parameters:
@@ -80704,7 +81323,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/draft:
     get:
-      tags: *a15
+      tags: *a16
       summary: Read what a QA setup session would start from
       description: Scans the repository and the saved settings. Admin.
       parameters:
@@ -80766,7 +81385,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/wizard:
     post:
-      tags: *a15
+      tags: *a16
       summary: Start the guided QA setup session
       description: Opens a worktree session with the `qa-setup` skill and the draft in its first message. Admin.
       parameters:
@@ -80861,7 +81480,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/accounts:
     post:
-      tags: *a15
+      tags: *a16
       summary: Save test accounts for the QA environment
       description: Adds or updates logins of the project’s Finalize QA environment. The answer never holds a password. Admin; adding a secret to the dev server follows the rules of its commands.
       parameters:
@@ -81019,7 +81638,7 @@ paths:
                   - error
   /api/projects/{projectId}/qa-setup/complete:
     post:
-      tags: *a15
+      tags: *a16
       summary: End the guided QA setup session
       description: "Refused until the readiness check passed at the session’s commit, unless QA does not apply. With `turnOn`, QA is turned on once that commit is on the default branch: at once when it is, else after the merge. Admin; the caller must own the session."
       parameters:
@@ -84896,7 +85515,7 @@ paths:
                   - error
   /api/projects/{projectId}/signals:
     get:
-      tags: &a16
+      tags: &a17
         - Production signals
       summary: List the production signals of a project, last seen first
       description: One row per problem the Hub filed a card for or held back, with its current card and session. The WebSocket event `signals_updated` with the `projectId` says that the list changed.
@@ -84972,7 +85591,7 @@ paths:
                   - error
   /api/projects/{projectId}/signals/owners:
     get:
-      tags: *a16
+      tags: *a17
       summary: List who may own the sessions started from signals
       parameters:
         - schema:

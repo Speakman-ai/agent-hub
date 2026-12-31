@@ -687,6 +687,23 @@ describe('project routes', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('does not let an agent decide what caused an escaped defect', async () => {
+      const app = makeApp({ agentCaller: true });
+      const link = '/api/projects/local-a/board/cards/c1/escaped-defects/l1';
+      for (const call of [
+        request(app).post(`${link}/confirm`),
+        request(app).put(`${link}/cause`).send({ causeCardId: 'c2' }),
+        request(app).delete(link),
+        request(app).post(`${link}/proposed-case`),
+        request(app).delete(`${link}/proposed-case`),
+      ]) {
+        const res = await call;
+        expect(res.status).toBe(403);
+        expect(res.body.code).toBe('person_only');
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('tells the Hub whether the window or an agent sent a call, whatever the caller claims', async () => {
       fakeHubs({ [HUB_A]: { 'POST /api/projects/acme/board/phases/p1/run': () => json({}) } });
       const run = (app: express.Express) =>

@@ -139,12 +139,15 @@ import { dropOutdatedQaRunCredentials, QA_LOGIN_SCHEMA } from './qa-login-schema
 import { QA_OLD_DATA_REMOVAL_SCHEMA, removeOldQaData } from './qa-old-data-removal.js';
 import { QA_READINESS_SCHEMA } from './qa-readiness-schema.js';
 import { migrateQaRunsPredatesVideo, QA_RUN_VIDEO_SCHEMA } from './qa-run-video-schema.js';
-import { FINALIZE_QA_HISTORY_SCHEMA } from './finalize/qa-history-schema.js';
+import {
+  FINALIZE_QA_HISTORY_SCHEMA,
+  FINALIZE_QA_MISS_ADDED_COLUMNS,
+} from './finalize/qa-history-schema.js';
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { outsideOrg, pinnedOrg, runInOrg } from './org-context.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
-import { SIGNAL_CARDS_SCHEMA } from './signals/signal-cards-schema.js';
+import { ESCAPED_DEFECTS_SCHEMA, SIGNAL_CARDS_SCHEMA } from './signals/signal-cards-schema.js';
 import { CARD_SOURCE_TYPES } from './source-provenance.js';
 import {
   getRumEventsDbIfPresent,
@@ -5109,6 +5112,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   db.exec(DEPLOYMENT_SCHEMA);
 
   db.exec(SIGNAL_CARDS_SCHEMA);
+  db.exec(ESCAPED_DEFECTS_SCHEMA);
 
   // QA: plans, cases, runs, results. Plan status transitions live in
   // qa-status.ts; the DDL is shared with its tests via qa-schema.ts.
@@ -5131,6 +5135,13 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     }
   }
   db.exec(FINALIZE_QA_HISTORY_SCHEMA);
+  for (const col of FINALIZE_QA_MISS_ADDED_COLUMNS) {
+    try {
+      db.exec(`ALTER TABLE finalize_qa_misses ADD COLUMN ${col}`);
+    } catch (_e) {
+      /* column already present */
+    }
+  }
   migrateQaRunsPredatesVideo(db);
   // Whether the entry is a deployed server or the disposable Finalize environments.
   try {

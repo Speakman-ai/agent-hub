@@ -168,6 +168,28 @@ describe('a new log issue', () => {
     expect(chat).not.toHaveBeenCalled();
   });
 
+  it('names the file of the app the error came from', async () => {
+    const { errors } = await setup();
+    const from = async (type: string, ...stack: string[]) => {
+      const attributes = { 'exception.type': type, 'exception.stacktrace': stack.join('\n') };
+      await errors(1, { attributes });
+      return file.mock.calls.at(-1)![1].evidence.path;
+    };
+    expect(
+      await from(
+        'NodeError',
+        'NodeError: x at 10:30',
+        '    at run (node:internal/process:9:1)',
+        '    at call (/app/node_modules/lib/index.js:3:9)',
+        '    at pay (/app/src/checkout/pay.ts:41:7)',
+      ),
+    ).toBe('/app/src/checkout/pay.ts');
+    expect(await from('PyError', 'Traceback', '  File "shop/pay.py", line 4, in pay')).toBe(
+      'shop/pay.py',
+    );
+    expect(await from('BareError', 'BareError: no frames')).toBeNull();
+  });
+
   it('calls the core once, not for each record or batch', async () => {
     const { errors } = await setup();
     for (let i = 0; i < 10; i++) await errors(30);

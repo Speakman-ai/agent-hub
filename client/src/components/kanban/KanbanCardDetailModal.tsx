@@ -16,6 +16,7 @@ import { hasUnresolvedBlockers } from '../../utils/blockers';
 import { cardMachineWait } from '@shared/utils/epicRunTarget';
 import { MarkdownContent } from '../MarkdownRenderer';
 import AcceptanceCasesCard from '../AcceptanceCasesCard';
+import EscapedDefectsCard from '../EscapedDefectsCard';
 import ReplayPlayerModal from '../ReplayPlayerModal';
 import LinkedTodosPanel from './LinkedTodosPanel';
 import HubChatBacklinks from '../HubChatBacklinks';
@@ -232,11 +233,19 @@ export default function KanbanCardDetailModal({
                     )}
                   </div>
                   {!isCreating && projectId && selectedCard.id ? (
-                    <AcceptanceCasesCard
-                      key={selectedCard.id}
-                      variant="card"
-                      source={{ projectId, cardId: selectedCard.id }}
-                    />
+                    <>
+                      <EscapedDefectsCard
+                        key={`defects-${selectedCard.id}`}
+                        projectId={projectId}
+                        cardId={selectedCard.id}
+                        onOpenCard={openDetail}
+                      />
+                      <AcceptanceCasesCard
+                        key={selectedCard.id}
+                        variant="card"
+                        source={{ projectId, cardId: selectedCard.id }}
+                      />
+                    </>
                   ) : null}
                 </div>
                 {/* Sidebar: metadata */}

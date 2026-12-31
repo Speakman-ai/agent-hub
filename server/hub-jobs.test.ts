@@ -75,6 +75,7 @@ describe('jobs in a second Hub', () => {
       'scheduled-security-scan',
       'docker-leftover-sweep',
       'signal-cards',
+      'escaped-defects',
     ] as const) {
       expect(HUB_JOBS[name].secondHub, name).toBe('live-only');
     }
@@ -385,6 +386,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'production-databases',
     'production-email',
     'mail-retention',
+    'escaped-defects',
   ],
   'carries on work that had already started, which a pause lets finish': [
     'deployment-recovery',

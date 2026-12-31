@@ -17,6 +17,7 @@ import { maybeDispatchWikiDocOnMerge } from './wiki-doc-session.js';
 import { recordGithubPrMerge } from './github-pr-merges.js';
 import { closeResolvePrCardsOnMerge } from './resolve-card-on-merge.js';
 import { requestDefaultBranchPoll } from './git-host/default-branch-poll-request.js';
+import { reportDefect } from './signals/escaped-defect-events.js';
 import { parseLocalShipUrl } from './finalize/local-repo-ship.js';
 
 export interface GithubCardOnMergeDeps {
@@ -156,6 +157,8 @@ export function handleGithubCardOnMerge(
     cardTitle: card?.title,
     mergedBy: args.mergedBy,
   });
+
+  reportDefect({ kind: 'merge', projectId });
 
   maybeDispatchWikiDocOnMerge({
     projectId,

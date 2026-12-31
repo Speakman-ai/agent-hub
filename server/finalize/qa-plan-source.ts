@@ -43,6 +43,7 @@ import type {
 } from '../types.js';
 import { sleepUnlessAborted } from './abortable-sleep.js';
 import { runChain } from './late-finding-follow-up.js';
+import { escapedDefectNotes } from './qa-escaped-defects.js';
 import { parseQaCasesAnswer, QA_CASES_TAG, type QaCasesAnswer } from './qa-plan-block.js';
 import { nothingToTestByRule, readQaChange, type QaChange, type RunGit } from './qa-plan-change.js';
 import { buildFinalizeQaDraftSeed } from './qa-plan-seed.js';
@@ -575,6 +576,7 @@ async function decide(
             sourcePath: req.sourcePath,
             environments: listQaEnvironments(req.project.id),
             existing,
+            escaped: escapedDefectNotes(org.db, req.project.id, change),
           }),
         },
         signal,

@@ -133,6 +133,7 @@ import { seedFixtureCaseGate } from './preview-fixture/case-gate.js';
 import { seedFixtureInfraRules } from './preview-fixture/infra-alerts.js';
 import { seedFixtureSignals } from './preview-fixture/signals.js';
 import { seedFixtureSignalsOwnerLeft } from './preview-fixture/signals-owner-left.js';
+import { seedFixtureEscapedDefects } from './preview-fixture/escaped-defects.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
@@ -399,6 +400,7 @@ import createNotificationsRoutes from './routes/notifications.js';
 import createQaRunRoutes from './routes/qa-runs.js';
 import createCardAcceptanceCaseRoutes from './routes/card-acceptance-cases.js';
 import createSignalCardRoutes from './routes/signal-cards.js';
+import createEscapedDefectRoutes from './routes/escaped-defects.js';
 import { SIGNAL_SESSIONS_CRON, sweepWaitingSignalSessions } from './signals/signal-sessions.js';
 import createQaGoneRoutes from './routes/qa-gone.js';
 import createQaHistoryRoutes from './routes/qa-history.js';
@@ -800,6 +802,7 @@ import {
 import { initLogsDb } from './logs/logs-db.js';
 import { startLogWriteQueue, flushLogWriteQueue } from './logs/log-write-queue.js';
 import { startLogIssueSignals } from './logs/log-issue-signal.js';
+import { ESCAPED_DEFECT_SWEEP_CRON, startEscapedDefectLinks } from './signals/escaped-defects.js';
 import { runLogRetentionReaper, LOG_RETENTION_REAPER_CRON } from './logs/log-retention-reaper.js';
 import {
   countUnreadNotifications,
@@ -3447,6 +3450,7 @@ app.use(
 app.use(createBoardRoutes(routeDeps));
 app.use(createCardAcceptanceCaseRoutes(routeDeps));
 app.use(createSignalCardRoutes(routeDeps));
+app.use(createEscapedDefectRoutes(routeDeps));
 app.use(createConfigRoutes(routeDeps));
 app.use(createSessionRoutes(routeDeps));
 app.use(createSessionDiscardRoutes(routeDeps));
@@ -5023,6 +5027,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           seedFixtureInfraRules(seeded.projectId);
           await seedFixtureSignals({ request, cwd, deps: routeDeps });
           await seedFixtureSignalsOwnerLeft({ request, cwd, deps: routeDeps });
+          await seedFixtureEscapedDefects({ request, dataDir: config.dataDir, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {
@@ -5274,6 +5279,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         { name: 'signal-cards' },
       );
       runHubJob('signal-cards', () => startLogIssueSignals(routeDeps));
+      runHubJob('escaped-defects', () => {
+        const links = startEscapedDefectLinks(routeDeps);
+        scheduleHubJob('escaped-defects', ESCAPED_DEFECT_SWEEP_CRON, () => void links.sweep(), {
+          name: 'escaped-defects',
+        });
+      });
       scheduleHubJob(
         'unattended-setups',
         UNATTENDED_SETUP_SWEEP_CRON,

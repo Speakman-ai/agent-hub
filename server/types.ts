@@ -2194,6 +2194,8 @@ export interface QaCaseRow {
   screen_size: string;
   /** Where a case of a Finalize plan comes from; null on older ones and other kinds. */
   origin: FinalizeQaCaseOrigin | null;
+  /** In a card's list: the escaped defect the Hub proposed the case for. */
+  escaped_defect_id: string | null;
   created_at: string;
   updated_at: string;
 }

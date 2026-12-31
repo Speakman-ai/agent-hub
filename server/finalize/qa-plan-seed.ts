@@ -15,6 +15,7 @@ const FILE_LIST_CHARS = 8_000;
 const FEATURES_CHARS = 10_000;
 const EXISTING_CASES_CHARS = 16_000;
 const EXISTING_FIELD_CHARS = 1_000;
+const ESCAPED_NOTE_CHARS = 800;
 
 /** A fence longer than any run of backticks in `body`, so `body` cannot close it. */
 export function dataBlock(body: string, info = 'text'): string {
@@ -59,6 +60,18 @@ function featureList(features: readonly FeatureEntry[]): string[] {
     '',
     dataBlock(kept.join('\n\n')),
     ...(left > 0 ? ['', `${left} more matching feature(s) are not shown.`] : []),
+  ];
+}
+
+function escapedList(notes: readonly string[]): string[] {
+  if (notes.length === 0) return [];
+  return [
+    '',
+    '### Defects that got past QA here',
+    '',
+    'Earlier changes to what this change touches passed QA, and these problems were then found in production. Some were traced here with little confidence, as each says. Look for what those cases left out. When this change can bring one of them back, write a case that would catch it.',
+    '',
+    dataBlock(notes.map((note) => `- ${clipQaText(note, ESCAPED_NOTE_CHARS)}`).join('\n')),
   ];
 }
 
@@ -113,6 +126,8 @@ export function buildFinalizeQaDraftSeed(args: {
   environments: readonly QaEnvironmentView[];
   /** Cases that run anyway. Only what they leave out is asked for. */
   existing?: readonly ExistingCase[];
+  /** What escaped before from the features the change touches (`escapedDefectNotes`). */
+  escaped?: readonly string[];
 }): string {
   const { context, change, maxCases, existing = [] } = args;
   const { card } = context;
@@ -162,6 +177,7 @@ export function buildFinalizeQaDraftSeed(args: {
   lines.push(
     `To read more, use git in the change's worktree, for example \`git -C ${shellQuote(args.sourcePath)} show ${change.headSha}:<path>\`. Your own folder is another checkout and may not contain the change. If that fails, work from what is shown here.`,
     ...featureList(change.features),
+    ...escapedList(args.escaped ?? []),
     ...existingCaseList(existing),
   );
   if (envBlock) lines.push('', envBlock);

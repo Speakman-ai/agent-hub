@@ -123,13 +123,22 @@ function stackOf(record: LogRecordRow): string {
   }
 }
 
+/** The first file of the app in the newest stack, for tracing the error to a change. */
+function fileOf(records: readonly LogRecordRow[]): string | null {
+  for (const record of records) {
+    for (const frame of stackOf(record).split('\n')) {
+      const file =
+        /(?:^|[\s(@"'])(?:file:\/\/)?((?:\.{0,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[a-z]{1,5})"?(?::\d+|, line \d+)/i.exec(
+          frame,
+        )?.[1];
+      if (file && !file.includes('node_modules/')) return file.replace(/^\.\//, '');
+    }
+  }
+  return null;
+}
+
 /** The latest records with different text: time, level and message, and the top of the stack. */
-function samplesOf(issue: LogIssueRow): string[] {
-  const { records } = queryLogRecords({
-    projectId: issue.project_id,
-    fingerprint: issue.fingerprint,
-    limit: SAMPLE_RECORDS,
-  });
+function samplesOf(records: readonly LogRecordRow[]): string[] {
   const byText = new Map<string, LogRecordRow>();
   for (const record of records) {
     const text = record.body ?? '';
@@ -149,6 +158,11 @@ const spikeText = ({ recent, usual }: Spike): string =>
 function evidenceOf(issue: LogIssueRow, reason: DueIssue['reason']): SignalEvidence {
   const message = issue.message_template || issue.title;
   const latest = getIssueReleases(issue.id)[0];
+  const { records } = queryLogRecords({
+    projectId: issue.project_id,
+    fingerprint: issue.fingerprint,
+    limit: SAMPLE_RECORDS,
+  });
   return {
     whatHappened: [
       ...(reason === 'returned' ? ['It came back after the issue was resolved.'] : []),
@@ -163,7 +177,8 @@ function evidenceOf(issue: LogIssueRow, reason: DueIssue['reason']): SignalEvide
     count: issue.event_count,
     environment: issue.environment,
     release: latest?.release || latest?.commit_sha || null,
-    samples: samplesOf(issue),
+    samples: samplesOf(records),
+    path: fileOf(records),
   };
 }
 

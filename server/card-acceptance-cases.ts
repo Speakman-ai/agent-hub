@@ -19,6 +19,8 @@
  *                                        draft that says there is nothing to test)
  *   none | drafting | not_needed -> draft, approved -> stale
  *                                        editAcceptanceCases
+ *   none -> draft                        proposeAcceptanceCase
+ *   as an edit                           addProposedCaseToList
  *   approved | not_needed -> stale       a changed card description (a trigger)
  * Leaving approved or not_needed clears who decided it, except for drafting: the
  * decision (and `approved_at`) holds until the new draft is submitted, and with it
@@ -30,6 +32,7 @@
  */
 import { randomUUID } from 'crypto';
 import {
+  ACCEPTANCE_CASE_LIMITS,
   acceptanceCaseSummary,
   type AcceptanceCase,
   type AcceptanceCaseList,
@@ -406,6 +409,170 @@ function writeCases(planId: string, inputs: readonly AcceptanceCaseInput[]): boo
   return changed;
 }
 
+const inputOf = (row: QaCaseRow): AcceptanceCaseInput => ({
+  id: row.id,
+  title: row.title,
+  steps: row.steps,
+  expected: row.expected,
+});
+
+/** The cases the Hub proposed for an escaped defect. */
+const proposedRows = (planId: string): QaCaseRow[] =>
+  getStmts()
+    .listQaCasesByPlan.all(planId)
+    .filter((row) => row.escaped_defect_id !== null);
+
+/** Put a proposed case at the end of the list. False when the list is full. */
+function appendProposed(
+  planId: string,
+  proposed: Omit<AcceptanceCaseInput, 'id'>,
+  escapedDefectId: string,
+): boolean {
+  const before = getStmts().listQaCasesByPlan.all(planId);
+  if (before.length >= ACCEPTANCE_CASE_LIMITS.cases) return false;
+  writeCases(planId, [...before.map(inputOf), proposed]);
+  const known = new Set(before.map((row) => row.id));
+  const added = getStmts()
+    .listQaCasesByPlan.all(planId)
+    .find((row) => !known.has(row.id))!;
+  getDb()
+    .prepare('UPDATE qa_cases SET escaped_defect_id = ? WHERE id = ?')
+    .run(escapedDefectId, added.id);
+  return true;
+}
+
+/**
+ * Add a case the Hub proposes for an escaped defect to a card's draft, making one
+ * when the card has no list. While a first draft is written it joins the cases of
+ * that draft. A list someone decided about, also one that is stale or drafted
+ * again, is left alone: false.
+ *
+ * It waits for a person. A session's own draft keeps it, and a session whose list
+ * the Hub approves sets it aside first (`setAsideProposedCases`).
+ */
+export function proposeAcceptanceCase(
+  deps: AcceptanceCaseDeps,
+  target: { projectId: string; cardId: string },
+  proposed: Omit<AcceptanceCaseInput, 'id'>,
+  escapedDefectId: string,
+): boolean {
+  let added = false;
+  change(deps, target, (plan) => {
+    const state = stateOf(plan);
+    if (plan && state === 'drafting' && !plan.decided_by && !plan.stale_at) {
+      // The revision is the claim of the session that drafts, so it stays.
+      added = appendProposed(plan.id, proposed, escapedDefectId);
+      return;
+    }
+    if (state !== 'none' && state !== 'draft') return;
+    const planId = planForList(target, plan, null, null);
+    added = appendProposed(planId, proposed, escapedDefectId);
+    if (!added) return;
+    writePlan(planId, {
+      ...UNDECIDED,
+      ...NOT_STALE,
+      case_state: 'draft',
+      no_cases_reason: null,
+      draft_error: null,
+    });
+  });
+  return added;
+}
+
+/**
+ * A person takes a proposed case into the list, whatever was decided about it. As
+ * with any edit, an approved list is then stale and one that was not needed a draft.
+ */
+export function addProposedCaseToList(
+  deps: AcceptanceCaseDeps,
+  target: { projectId: string; cardId: string },
+  proposed: Omit<AcceptanceCaseInput, 'id'>,
+  escapedDefectId: string,
+): AcceptanceCaseList {
+  return change(deps, target, (plan) => {
+    const state = stateOf(plan);
+    if (state === 'drafting') {
+      throw illegal(state, 'The cases are being drafted. Add this one when that is done');
+    }
+    const planId = planForList(target, plan, null, null);
+    if (!appendProposed(planId, proposed, escapedDefectId)) {
+      throw illegal(state, `A list has at most ${ACCEPTANCE_CASE_LIMITS.cases} cases`);
+    }
+    const decided = state === 'approved' || state === 'stale';
+    writePlan(planId, {
+      ...UNDECIDED,
+      case_state: decided ? 'stale' : 'draft',
+      no_cases_reason: null,
+      draft_error: null,
+      ...(state === 'approved' ? { stale_at: now(), stale_reason: 'cases_edited' } : {}),
+      ...(decided ? {} : NOT_STALE),
+    });
+  });
+}
+
+/** Whether the draft has nothing but proposed cases, so nobody drafted the change itself yet. */
+export function isProposalOnlyDraft(target: AcceptanceCaseTarget): boolean {
+  const plan = planOf(target);
+  if (plan?.case_state !== 'draft' || plan.drafting_session_id) return false;
+  const cases = getStmts().listQaCasesByPlan.all(plan.id);
+  return cases.length > 0 && cases.every((row) => row.escaped_defect_id !== null);
+}
+
+/**
+ * Take the proposed cases out of a draft the Hub is about to approve: only a person
+ * may approve them. Each waits on the card again (`escaped_defects.proposed_as`), and
+ * a comment says so. False without any.
+ */
+export function setAsideProposedCases(
+  deps: AcceptanceCaseDeps,
+  target: AcceptanceCaseTarget,
+): boolean {
+  if (target.cardId === null) return false;
+  let found = false;
+  change(deps, target, (plan) => {
+    if (plan?.case_state !== 'draft') return;
+    const proposed = proposedRows(plan.id);
+    if (proposed.length === 0) return;
+    found = true;
+    const s = getStmts();
+    const rest = s.listQaCasesByPlan.all(plan.id).filter((row) => row.escaped_defect_id === null);
+    const wait = getDb().prepare(
+      `UPDATE escaped_defects SET proposed_as = 'pending', proposed_case = ? WHERE id = ?`,
+    );
+    for (const row of proposed) {
+      const { id: _id, ...content } = inputOf(row);
+      const kept = { ...content, featureId: row.feature_id, covers: row.covers };
+      wait.run(JSON.stringify(kept), row.escaped_defect_id);
+      s.createKanbanCardComment.run(
+        randomUUID(),
+        target.cardId,
+        'Agent Hub',
+        proposedCaseComment(
+          row,
+          'The session approves its cases by itself, so this one is not in its list. A person can add it under "Suspected cause" on this card.',
+        ),
+      );
+    }
+    if (rest.length === 0 && !plan.no_cases_reason) return void s.deleteQaPlan.run(plan.id);
+    writeCases(plan.id, rest.map(inputOf));
+    writePlan(plan.id, {});
+  });
+  return found;
+}
+
+/** A proposed case that cannot go into the list. `why` says so. */
+export function proposedCaseComment(
+  proposed: Pick<AcceptanceCaseInput, 'title' | 'steps' | 'expected'>,
+  why: string,
+): string {
+  return [
+    `Proposed acceptance case for an escaped defect. ${why}`,
+    `**${proposed.title}**`,
+    `Steps:\n\n${proposed.steps}`,
+    `Expected: ${proposed.expected}`,
+  ].join('\n\n');
+}
+
 export interface EditAcceptanceCasesInput {
   cases: AcceptanceCaseInput[];
   expectedRevision?: number;
@@ -595,7 +762,10 @@ export function isAcceptanceCaseDraftWanted(claim: AcceptanceCaseDraftClaim): bo
   }
 }
 
-/** Store what the drafting session wrote, replacing the cases there were. */
+/**
+ * Store what the drafting session wrote, replacing the cases there were. Cases the
+ * Hub proposed for an escaped defect stay, after the new ones.
+ */
 export function submitAcceptanceCaseDraft(
   deps: AcceptanceCaseDeps,
   claim: AcceptanceCaseDraftClaim,
@@ -609,12 +779,13 @@ export function submitAcceptanceCaseDraft(
   const target = claimedTarget(claim);
   return change(deps, target, (plan) => {
     const drafter = plan?.drafting_session_id;
-    writeCases(claim.planId, cases);
+    const proposed = proposedRows(claim.planId);
+    writeCases(claim.planId, [...cases, ...proposed.map(inputOf)]);
     writePlan(claim.planId, {
       ...UNDECIDED,
       ...NOT_STALE,
       case_state: 'draft',
-      no_cases_reason: reason,
+      no_cases_reason: proposed.length > 0 ? null : reason,
       draft_error: null,
       // A session's own list is found by its session, so it keeps that one.
       ...(target.cardId !== null && drafter && getStmts().getSession.get(drafter)

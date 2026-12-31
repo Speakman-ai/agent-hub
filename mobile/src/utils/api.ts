@@ -2,6 +2,11 @@ import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import {
+  escapedDefectsPath,
+  type CardEscapedDefects,
+  type EscapedDefectLink,
+} from '@shared/utils/escapedDefects';
+import {
   acceptanceCasesPath,
   type AcceptanceCaseEdit,
   type AcceptanceCaseSource,
@@ -400,6 +405,46 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  getCardEscapedDefects: (projectId: string, cardId: string): Promise<CardEscapedDefects> =>
+    fetchJSON(escapedDefectsPath(projectId, cardId)),
+  confirmEscapedDefect: (
+    projectId: string,
+    cardId: string,
+    linkId: string,
+  ): Promise<EscapedDefectLink> =>
+    fetchJSON(`${escapedDefectsPath(projectId, cardId)}/${linkId}/confirm`, { method: 'POST' }),
+  changeEscapedDefectCause: (
+    projectId: string,
+    cardId: string,
+    linkId: string,
+    causeCardId: string,
+  ): Promise<EscapedDefectLink> =>
+    fetchJSON(`${escapedDefectsPath(projectId, cardId)}/${linkId}/cause`, {
+      method: 'PUT',
+      body: JSON.stringify({ causeCardId }),
+    }),
+  addProposedDefectCase: (
+    projectId: string,
+    cardId: string,
+    linkId: string,
+  ): Promise<CardEscapedDefects> =>
+    fetchJSON(`${escapedDefectsPath(projectId, cardId)}/${linkId}/proposed-case`, {
+      method: 'POST',
+    }),
+  dismissProposedDefectCase: (
+    projectId: string,
+    cardId: string,
+    linkId: string,
+  ): Promise<CardEscapedDefects> =>
+    fetchJSON(`${escapedDefectsPath(projectId, cardId)}/${linkId}/proposed-case`, {
+      method: 'DELETE',
+    }),
+  removeEscapedDefect: (
+    projectId: string,
+    cardId: string,
+    linkId: string,
+  ): Promise<EscapedDefectLink> =>
+    fetchJSON(`${escapedDefectsPath(projectId, cardId)}/${linkId}`, { method: 'DELETE' }),
   setSessionEngine: (sessionId: any, engine: any) =>
     fetchJSON(`/sessions/${sessionId}/engine`, {
       method: 'PUT',

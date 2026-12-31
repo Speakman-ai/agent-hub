@@ -18,6 +18,7 @@ import {
   getAcceptanceCases,
   loadAcceptanceCaseSummaries,
   markAcceptanceCasesNotNeeded,
+  proposeAcceptanceCase,
 } from './card-acceptance-cases.js';
 import {
   acceptanceCaseDraftFinished,
@@ -255,6 +256,52 @@ afterEach(async () => {
   getDb().exec("UPDATE session_case_gates SET status = 'dropped' WHERE status = 'holding'");
   configureSessionCaseGate(null);
   setCaseApprovalDefaultLookup(null);
+});
+
+describe('a case the Hub proposed for an escaped defect', () => {
+  const propose = (cardId: string) =>
+    proposeAcceptanceCase(
+      {},
+      { projectId: PROJECT, cardId },
+      { ...CASE, title: 'Does not happen again' },
+      'link-1',
+    );
+  const comments = (cardId: string) =>
+    (getStmts().getKanbanCardComments.all(cardId) as Array<{ content: string }>).filter((c) =>
+      c.content.includes('Does not happen again'),
+    );
+
+  it('waits for the owner next to the cases drafted for the card', async () => {
+    const id = newSession();
+    const cardId = newCard(id);
+    expect(propose(cardId)).toBe(true);
+    await heldForPerson(id);
+    expect(drafts()).toBe(1);
+    expect(list(id).cases.map((c) => c.title)).toEqual(['Pay', 'Does not happen again']);
+    approveAcceptanceCases({ broadcast }, target(id), { approver: owner });
+    await until(() => expect(builds()).toHaveLength(1));
+  });
+
+  it('stays when there is nothing else to test', async () => {
+    answers = ['nothing'];
+    const id = newSession();
+    propose(newCard(id));
+    await heldForPerson(id);
+    expect(list(id)).toMatchObject({ state: 'draft', noCasesReason: null });
+    expect(list(id).cases).toHaveLength(1);
+  });
+
+  it('is never approved by the Hub: it goes into a comment', async () => {
+    const id = newSession({ approval: 'auto' });
+    const cardId = newCard(id);
+    propose(cardId);
+    await send(id);
+    await until(() => expect(builds()).toHaveLength(1));
+    expect(drafts()).toBe(1);
+    expect(list(id)).toMatchObject({ state: 'approved', decision: { by: 'auto' } });
+    expect(list(id).cases.map((c) => c.title)).toEqual(['Pay']);
+    expect(comments(cardId)).toHaveLength(1);
+  });
 });
 
 describe('turns the gate leaves alone', () => {

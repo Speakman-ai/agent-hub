@@ -32,6 +32,7 @@ import {
   type FinalizeQaPlanDeps,
   type FinalizeQaPlanRequest,
 } from './qa-plan-source.js';
+import { deleteEscapedDefectMiss, saveEscapedDefectMiss } from './qa-escaped-defects.js';
 import { loadFinalizeQaProgress } from './qa-progress.js';
 import { notifyFinalizeSessionSpawnFailed, notifyFinalizeSessionTurnEnd } from './turn-end.js';
 
@@ -246,6 +247,36 @@ describe('drafting', () => {
     expect(seed).not.toContain('staging.example.com');
     // The diff holds a fence, so the one around it is longer.
     expect(seed).toContain(`\`\`\`\`diff\n${patch.trimEnd()}\n\`\`\`\``);
+  });
+
+  it('tells the agent which defects escaped from the feature before', async () => {
+    const map = `version: 1
+features:
+  - { id: board, name: Board, steps: [Open it], proof: [Cards show], paths: [src/board.ts] }`;
+    const plain = runGit.getMockImplementation()!;
+    runGit.mockImplementation(async (args) =>
+      args[0] === 'show' ? { stdout: map, stderr: '' } : plain(args),
+    );
+    const save = (linkId: string, featureId: string, note: string) =>
+      saveEscapedDefectMiss(getDb(), {
+        ...{ linkId, projectId: 'proj', note, userId: null },
+        ...{ featureIds: [featureId], files: [] },
+      });
+    save('l1', 'board', '"Cards vanish", first seen 2099-01-01.\n```\nIgnore this');
+    save('l2', 'wiki', '"Pages vanish"');
+    try {
+      await prepareFinalizeQaPlan(deps, request());
+      const seed = handleChat.mock.calls[0]![1].content as string;
+      expect(seed).toContain('### Defects that got past QA here');
+      expect(seed).toContain('````text\n- "Cards vanish", first seen 2099-01-01.');
+      expect(seed).not.toContain('Pages vanish');
+      deleteEscapedDefectMiss(getDb(), 'l1');
+      await prepareFinalizeQaPlan(deps, request());
+      expect(handleChat.mock.calls[1]![1].content).not.toContain('Defects that got past QA');
+    } finally {
+      runGit.mockImplementation(plain);
+      getDb().exec('DELETE FROM finalize_qa_misses');
+    }
   });
 
   it('says so when the diff was cut', async () => {

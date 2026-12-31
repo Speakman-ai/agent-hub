@@ -91,6 +91,11 @@ import type { QuotaHeadroomResponse } from '@shared/utils/quotaHeadroom';
 import type { SessionContextUsage } from '@shared/utils/contextUsage';
 import type { FeatureEntry, FeatureMapResponse } from '@shared/utils/featureMap';
 import {
+  escapedDefectsPath,
+  type CardEscapedDefects,
+  type EscapedDefectLink,
+} from '@shared/utils/escapedDefects';
+import {
   acceptanceCasesPath,
   type AcceptanceCaseEdit,
   type AcceptanceCaseSource,
@@ -3839,6 +3844,36 @@ export const api = {
     fetchJSON<ReviewedCaseList>(`${acceptanceCasesPath(source)}/draft`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  getCardEscapedDefects: (projectId: string, cardId: string) =>
+    fetchJSON<CardEscapedDefects>(escapedDefectsPath(projectId, cardId)),
+  confirmEscapedDefect: (projectId: string, cardId: string, linkId: string) =>
+    fetchJSON<EscapedDefectLink>(`${escapedDefectsPath(projectId, cardId)}/${linkId}/confirm`, {
+      method: 'POST',
+    }),
+  changeEscapedDefectCause: (
+    projectId: string,
+    cardId: string,
+    linkId: string,
+    causeCardId: string,
+  ) =>
+    fetchJSON<EscapedDefectLink>(`${escapedDefectsPath(projectId, cardId)}/${linkId}/cause`, {
+      method: 'PUT',
+      body: JSON.stringify({ causeCardId }),
+    }),
+  addProposedDefectCase: (projectId: string, cardId: string, linkId: string) =>
+    fetchJSON<CardEscapedDefects>(
+      `${escapedDefectsPath(projectId, cardId)}/${linkId}/proposed-case`,
+      { method: 'POST' },
+    ),
+  dismissProposedDefectCase: (projectId: string, cardId: string, linkId: string) =>
+    fetchJSON<CardEscapedDefects>(
+      `${escapedDefectsPath(projectId, cardId)}/${linkId}/proposed-case`,
+      { method: 'DELETE' },
+    ),
+  removeEscapedDefect: (projectId: string, cardId: string, linkId: string) =>
+    fetchJSON<EscapedDefectLink>(`${escapedDefectsPath(projectId, cardId)}/${linkId}`, {
+      method: 'DELETE',
     }),
   setSessionEngine: (sessionId: any, engine: any) =>
     fetchJSON(`/sessions/${sessionId}/engine`, {

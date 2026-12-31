@@ -49,6 +49,16 @@ export interface DefaultBranchHistory {
   headSha: string;
 }
 
+/** One shipped commit undone at one point of the branch. */
+export interface BranchRevert {
+  /** First-parent commit that brought the revert in. */
+  integrationSha: string;
+  /** The commit undone. */
+  targetSha: string;
+  /** Committer time (epoch seconds) of the integration commit. */
+  at: number;
+}
+
 export interface GitWalk {
   /** Committer time (epoch seconds) of the integration commit of each counted rollback. */
   revertTimes: number[];
@@ -150,8 +160,15 @@ export function revertedTitle(subject: string): string | null {
  * whose merge message repeats the revert, a squash body listing it) collapse
  * into one; distinct targets in one PR stay distinct. Each rollback is dated
  * by its integration commit.
+ *
+ * `scope` limits which reverts are looked for: those not yet in `after`, or
+ * those committed since a time.
  */
-export async function walkDefaultBranch(repoPath: string, ref: string): Promise<GitWalk> {
+export async function findBranchReverts(
+  repoPath: string,
+  ref: string,
+  scope: { after?: string; sinceSeconds?: number } = {},
+): Promise<BranchRevert[]> {
   const mainline = (await git(repoPath, ['rev-list', '--first-parent', ref, '--']))
     .split('\n')
     .filter(Boolean);
@@ -165,7 +182,8 @@ export async function walkDefaultBranch(repoPath: string, ref: string): Promise<
     '--grep=^Revert "',
     '--grep=This reverts commit [0-9a-f]{7,40}',
     `--format=%H${FIELD}%s${FIELD}%b${RECORD}`,
-    ref,
+    ...(scope.sinceSeconds === undefined ? [] : [`--since=@${scope.sinceSeconds}`]),
+    scope.after ? `${scope.after}..${ref}` : ref,
     '--',
   ]);
 
@@ -177,9 +195,10 @@ export async function walkDefaultBranch(repoPath: string, ref: string): Promise<
       for (const line of out.split('\n')) {
         const [sha, subject] = line.split(FIELD);
         if (!sha || subject === undefined) continue;
-        const list = bySubject.get(subject) ?? [];
-        list.push(sha);
-        bySubject.set(subject, list);
+        // A squash merge appends the pull request number to the title.
+        for (const key of new Set([subject, subject.replace(/ \(#\d+\)$/, '')])) {
+          bySubject.set(key, [...(bySubject.get(key) ?? []), sha]);
+        }
       }
     }
     return bySubject.get(title) ?? [];
@@ -233,9 +252,9 @@ export async function walkDefaultBranch(repoPath: string, ref: string): Promise<
   }
 
   const times = new Map<string, number>();
-  const revertTimes: number[] = [];
+  const reverts: BranchRevert[] = [];
   for (const key of rollbacks) {
-    const integration = key.slice(0, key.indexOf(' '));
+    const [integration = '', targetSha = ''] = key.split(' ');
     let t = times.get(integration);
     if (t === undefined) {
       t = Number.parseInt(
@@ -244,8 +263,14 @@ export async function walkDefaultBranch(repoPath: string, ref: string): Promise<
       );
       times.set(integration, t);
     }
-    if (Number.isFinite(t)) revertTimes.push(t);
+    if (Number.isFinite(t)) reverts.push({ integrationSha: integration, targetSha, at: t });
   }
+  return reverts;
+}
+
+/** Every counted rollback and merge of the branch, for the stats. */
+export async function walkDefaultBranch(repoPath: string, ref: string): Promise<GitWalk> {
+  const revertTimes = (await findBranchReverts(repoPath, ref)).map((revert) => revert.at);
 
   const merges = await git(repoPath, [
     'log',
