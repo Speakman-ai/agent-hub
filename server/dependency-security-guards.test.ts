@@ -1,7 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import sanitizeHtml from 'sanitize-html';
@@ -498,16 +507,19 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // inside the same parent ranges, so this too is a plain re-resolve. The
     // floors are raised to the stricter GHSA-2883 constraint; it subsumes the
     // GHSA-5p4m fix on each line.
+    //
+    // GHSA-2xrw-5p2q-h55j (uncontrolled resource consumption) is patched per
+    // line again, on 3.15.3 and 4.3.3, both in range of the same parents.
     {
       pkg: 'js-yaml',
-      min: '3.15.2',
-      advisory: ['GHSA-5p4m-2wfm-xmqj', 'GHSA-2883-xcg3-v3hh'],
+      min: '3.15.3',
+      advisory: ['GHSA-5p4m-2wfm-xmqj', 'GHSA-2883-xcg3-v3hh', 'GHSA-2xrw-5p2q-h55j'],
       line: '3.x',
     },
     {
       pkg: 'js-yaml',
-      min: '4.3.2',
-      advisory: ['GHSA-5p4m-2wfm-xmqj', 'GHSA-2883-xcg3-v3hh'],
+      min: '4.3.3',
+      advisory: ['GHSA-5p4m-2wfm-xmqj', 'GHSA-2883-xcg3-v3hh', 'GHSA-2xrw-5p2q-h55j'],
       line: '4.x',
     },
     // Five advisories against mermaid:
@@ -800,8 +812,26 @@ describe('dependency security guards (high-severity advisory floors)', () => {
     // responses. Patched per line: 8.23.0 and the 7.5.14 backport. The server
     // depends on ws directly; mobile's 7.x copy (metro, react-native dev
     // middleware) and 8.x copy (@expo/cli) re-resolved inside their ranges.
-    { pkg: 'ws', min: '8.23.0', advisory: 'GHSA-37g9-w4hg-h9qr', line: '8.x' },
-    { pkg: 'ws', min: '7.5.14', advisory: 'GHSA-37g9-w4hg-h9qr', line: '7.x' },
+    //
+    // Four more DoS advisories, patched on both lines. The last patch on each
+    // line subsumes the rest:
+    //   GHSA-rx28-c24h-x234  retained backing buffers (8.23.2 / 7.5.15)
+    //   GHSA-w7p6-25gg-jppr  uncaught TypeError parsing frames (8.23.2 / 7.5.15)
+    //   GHSA-8862-65x6-997w  decompression not aborted past the payload limit
+    //                        (8.23.4 / 7.5.16)
+    //   GHSA-25qv-j4h4-x525  event loop blocked parsing frames (8.23.4 / 7.5.16)
+    ...(['8.23.4', '7.5.16'] as const).map((min) => ({
+      pkg: 'ws',
+      min,
+      advisory: [
+        'GHSA-37g9-w4hg-h9qr',
+        'GHSA-rx28-c24h-x234',
+        'GHSA-w7p6-25gg-jppr',
+        'GHSA-8862-65x6-997w',
+        'GHSA-25qv-j4h4-x525',
+      ],
+      line: `${min.split('.')[0]}.x`,
+    })),
 
     // GHSA-ghv9-86vm-4v8m: command injection on Windows when spawning batch
     // files. Patched in 7.1.0; every parent declares `^7.0.x`, so the root,
@@ -810,21 +840,33 @@ describe('dependency security guards (high-severity advisory floors)', () => {
 
     // GHSA-3g3m-2fjr-6pw4 (an AbortSignal that fires after the timeout no
     // longer stops the walk) and GHSA-qxr8-q827-836c (`ignore` patterns skip the
-    // braceExpandMax limit) are both fixed on glob 14.0.6. The server and mobile
-    // `glob` overrides lift archiver-utils / rimraf (`^10`) and the Expo
-    // packages (`^13`) onto 14: its API is a superset of 10 and 13 (same named
-    // exports, `sync` included), and globSync over this repo returns identical
-    // results on 10.5.0, 13.0.7 and 14.0.7. Root glob 7 predates the affected
-    // rewrite.
+    // braceExpandMax limit) are both fixed on glob 14.0.6. Four more `ignore`
+    // bypasses followed, two of them fixed only on 15:
+    //   GHSA-hp5p-9wvv-f553  absolute ignore dropped when root has braces (14.0.8)
+    //   GHSA-c2rc-mfgr-7g6v  absolute ignore dropped on a backslash root (14.0.9)
+    //   GHSA-ph72-6qx5-m2gq  unescaped names in includeChildMatches (15.0.5)
+    //   GHSA-w4g8-mp59-hhc3  childrenIgnored() skipped on literal prefixes (15.0.14)
+    // The server `glob` override lifts archiver-utils / rimraf (`^10`) onto 15.
+    // glob 15 removed the stream API, which neither calls: archiver-utils uses
+    // `glob.sync`, rimraf 5 uses `glob` and `globSync`, both exercised below.
+    // Mobile has no glob copy; its override applies if an Expo package brings
+    // one back. Root glob 7 predates the affected rewrite.
     {
       pkg: 'glob',
-      min: '14.0.6',
-      advisory: ['GHSA-3g3m-2fjr-6pw4', 'GHSA-qxr8-q827-836c'],
+      min: '15.0.14',
+      advisory: [
+        'GHSA-3g3m-2fjr-6pw4',
+        'GHSA-qxr8-q827-836c',
+        'GHSA-hp5p-9wvv-f553',
+        'GHSA-c2rc-mfgr-7g6v',
+        'GHSA-ph72-6qx5-m2gq',
+        'GHSA-w4g8-mp59-hhc3',
+      ],
       only: ['server', 'mobile'],
     },
     // GHSA-g3hv-75wg-m249 (globparts amplification DoS, 11.0.1) and
     // GHSA-c859-jr93-m5j4 (escape() output not matching the literal, 11.0.8).
-    // glob 14 declares `^11.0.5`; the mobile `minimatch@>=10.0.0` override
+    // glob 15 declares `^11.0.31`; the mobile `minimatch@>=10.0.0` override
     // lifts @expo/fingerprint's `^10` copy, which only calls `match()` without
     // `partial`, where 10 and 11 agree. The root `minimatch@>=9.0.0` override
     // does the same for app-builder-lib, @electron/universal and
@@ -1572,6 +1614,33 @@ describe('sanitize-html checks schemes on multi-colon attribute names (GHSA-8g6g
   });
 });
 
+describe('glob 15 under the packages that declare glob ^10', () => {
+  const require = createRequire(import.meta.url);
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'glob-guard-'));
+    mkdirSync(join(dir, 'sub'));
+    for (const file of ['a.txt', 'b.log', 'sub/c.txt']) writeFileSync(join(dir, file), file);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('archiver-utils file.expand() still matches through glob.sync', () => {
+    const { expand } = require('archiver-utils/file.js');
+    expect(expand({ cwd: dir }, ['**/*.txt', '!a.txt'])).toEqual(['sub/c.txt']);
+    expect(expand({ cwd: dir }, '**/*.txt').sort()).toEqual(['a.txt', 'sub/c.txt']);
+  });
+
+  it('rimraf removes only matching files with its glob option, async and sync', async () => {
+    const { rimraf } = require('rimraf');
+    await rimraf('*.txt', { glob: { cwd: dir } });
+    expect(readdirSync(dir).sort()).toEqual(['b.log', 'sub']);
+    rimraf.sync('**/*.txt', { glob: { cwd: dir } });
+    expect(readdirSync(join(dir, 'sub'))).toEqual([]);
+    expect(existsSync(join(dir, 'b.log'))).toBe(true);
+  });
+});
+
 describe('override-backed advisory floors', () => {
   const OVERRIDE_FLOORS: Array<{
     manifest: (typeof LOCKFILES)[number]['name'];
@@ -1580,6 +1649,18 @@ describe('override-backed advisory floors', () => {
     advisory: string;
     parentRange: string;
   }> = [
+    ...(
+      [
+        ['server', '^10.0.0'],
+        ['mobile', '^13.0.0'],
+      ] as const
+    ).map(([manifest, parentRange]) => ({
+      manifest,
+      pkg: 'glob',
+      min: '15.0.14',
+      advisory: 'GHSA-w4g8-mp59-hhc3',
+      parentRange,
+    })),
     {
       manifest: 'server',
       pkg: 'qs',
@@ -1775,7 +1856,7 @@ describe('unpatched advisories (containment guards)', () => {
     // GHSA-c859-jr93-m5j4 (minimatch.escape() output not matching the literal)
     // is fixed only in minimatch 11.0.8, so it shares these entries; nothing in
     // this repo calls minimatch.escape(). Server and mobile have since moved to
-    // glob 14 / minimatch 11 (floors above). Root stays here: forcing 11 under
+    // glob 15 / minimatch 11 (floors above). Root stays here: forcing 11 under
     // app-builder-lib changes `Minimatch.match(path, partial)` results for
     // dotfile paths (`**/node_modules/**` vs `.git`), and that call decides
     // which directories electron-builder descends into when packaging.
@@ -1823,9 +1904,9 @@ describe('unpatched advisories (containment guards)', () => {
       advisory: ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'],
       vulnerableRange: '< 11.0.1',
       // glob's copy is on 11.x (floor above); readdir-glob (archiver) keeps a
-      // 5.x copy under its own `^5`. The instance backup only calls
-      // archive.file() with fixed paths, never archive.glob() / directory(), so
-      // no pattern reaches that matcher.
+      // 5.x copy under its own `^5`. The instance backup calls archive.glob()
+      // only with a hardcoded pattern and ignore list, so no caller-supplied
+      // pattern reaches that matcher.
       dependents: ['glob', 'readdir-glob'],
       why: 'readdir-glob declares minimatch ^5 and the fix is only on 11; no request data is ever used as a pattern',
     },

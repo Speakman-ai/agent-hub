@@ -87,8 +87,10 @@ COPY --from=build /app/server/node_modules/playwright-core /opt/playwright-core
 RUN node /opt/playwright-core/cli.js install --with-deps --no-shell chromium \
  && rm -rf /var/lib/apt/lists/*
 
-# `node` writes the database to /data and git metadata to /app.
-RUN install -d -o node -g node /app /data
+# `node` writes the database to /data and git metadata to /app. The instance
+# backup looks for agent workspaces beside the data folder, and the fixture puts
+# some there (preview-fixture/agent-workspaces.ts).
+RUN install -d -o node -g node /app /data /workspaces
 WORKDIR /app
 
 COPY --chown=node:node --from=build /app/node_modules ./node_modules

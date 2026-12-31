@@ -128,6 +128,7 @@ import {
   reconcileRumLifecycle,
 } from './replays/rum-lifecycle-reconciler.js';
 import config, { defaultModelForEngine, refreshShellPath } from './config.js';
+import { seedFixtureAgentWorkspaces } from './preview-fixture/agent-workspaces.js';
 import { seedBulkAccounts } from './preview-fixture/bulk/accounts.js';
 import { seedFixtureCaseGate } from './preview-fixture/case-gate.js';
 import { seedFixtureInfraRules } from './preview-fixture/infra-alerts.js';
@@ -5030,6 +5031,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           const seeded = await seedPreviewFixture({ request, cwd });
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId, broadcast });
+          seedFixtureAgentWorkspaces({ dataDir: config.dataDir, projectId: seeded.projectId });
           seedFixtureForwardCards(seeded.projectId);
           seedFixtureAcceptanceCases(seeded.projectId);
           await seedFixtureCaseGate({ request, cwd });
