@@ -143,7 +143,9 @@ registerPath({
     400: err('Unknown kind.'),
     403: forbidden,
     404: err('No such environment in this organization.'),
-    409: err('Its project no longer exists, so only its time limit can end it.'),
+    409: err(
+      'Its project no longer exists, so only its time limit can end it. Or it is a version of a production app that may still get visitors.',
+    ),
     500: err('It could not be stopped.'),
   },
 });

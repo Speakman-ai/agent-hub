@@ -1,12 +1,12 @@
 /**
  * Custom domain. Not needed: nobody has asked for one, since every app has its
  * built-in address. Ready: it is live. Missing: its DNS record or certificate is not
- * there yet, or a person has to allow it. Failing: the last check of a live one found
+ * there yet, a person has to allow it, or the project got no built-in address. Failing: the last check of a live one found
  * something wrong, or the Hub stopped trying.
  */
 import { orgIdOfHandle } from '../org-databases.js';
 import { latestRequest, listDomains } from '../preview/production-domains-store.js';
-import { publicUrlOf } from '../preview/production-domains.js';
+import { NO_ADDRESS, addressIsMissing, publicUrlOf } from '../preview/production-domains.js';
 import {
   registerSetupItem,
   type SetupCheckContext,
@@ -32,6 +32,7 @@ function checkCustomDomain({ project, org }: SetupCheckContext): SetupCheckResul
       reason: `${request.askedBy} asked to use ${request.hostname}. A person has to allow it.`,
     };
   }
+  if (addressIsMissing(key)) return { state: 'missing', reason: NO_ADDRESS };
   const url = publicUrlOf(project.id, orgId);
   return {
     state: 'not_needed',

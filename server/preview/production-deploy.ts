@@ -15,7 +15,11 @@
  * Every step reads from the database where it is and can be repeated, so a restart goes
  * on there. The one instance visitors are meant to get is `current_instance_id`, and
  * nothing here stops that one. A version the edge may still send visitors to is stopped
- * only after the edge confirmed that it does not.
+ * only after the edge confirmed that it does not (`stopProductionInstance`).
+ *
+ * Everything that moves an app's visitors is a step here, and `look` takes the steps of
+ * one project one after another. So a deploy and its own switch back never wait for the
+ * edge at the same time. Should another switch come in between, the later one stands.
  *
  * Hosts report, people stop things and commits arrive while a step waits for git, the
  * edge or the network. So nothing read before an `await` is acted on after it: what a
@@ -65,12 +69,14 @@ import {
   moveProductionTraffic,
   type MoveTrafficResult,
 } from './production-edge.js';
+import { edgeMaySendTo } from './production-edge-routes.js';
 import { edgeSetup } from './production-edge-settings.js';
 import {
   PRODUCTION_ENVIRONMENT,
   listProductionInstances,
   startProductionInstance,
   stopProductionInstance,
+  takeDownProductionInstance,
 } from './production-environment.js';
 import {
   getCurrentInstanceId,
@@ -202,11 +208,14 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
   const isUp = (i: ProductionInstance | null): i is ProductionInstance =>
     runs(i) && i.state === 'live' && !i.silent && reportIsFresh(i, now());
 
-  /** Stop a version visitors are not meant to get. */
-  function stopSpare(projectId: string, instanceId: string | null): void {
-    if (instanceId && currentId(projectId) !== instanceId) {
-      stopProductionInstance(instanceId, now());
-    }
+  /**
+   * Stop a version visitors are not meant to get. False while the edge may still send
+   * them there: ask again at the next look.
+   */
+  function stopSpare(projectId: string, instanceId: string | null): boolean {
+    const i = instanceId ? getInstance(instanceId) : null;
+    if (!runs(i) || currentId(projectId) === i.id) return true;
+    return stopProductionInstance(i.id, now());
   }
 
   const finish = (r: ProductionRelease) => patchRelease(r.deploymentId, { finished: true });
@@ -246,10 +255,13 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
       // Left by the deploy before. Its place is free once its host says that it is gone.
       for (const i of spare) stopProductionInstance(i.id, now());
       if (now() - r.beganAt! < PLACE_LIMIT_MS) return;
+      const mayHaveVisitors = spare.some((i) => edgeMaySendTo(getInstance(i.id)!));
       return fail(
         r,
         d,
-        'An earlier version did not leave its host, so there is no place for this one.',
+        mayHaveVisitors
+          ? 'The production edge has not confirmed that no visitors go to an earlier version. So that one was not stopped, and there is no place for this one.'
+          : 'An earlier version did not leave its host, so there is no place for this one.',
       );
     }
     if (r.fromRef && r.commits === null) {
@@ -401,6 +413,14 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     if (moved.ok) return complete(r, d, instanceId, ranges);
     // Seen as unhealthy at the next look.
     if (moved.reason === 'instance_not_live') return;
+    if (moved.reason === 'superseded') {
+      // Ended without a switch back, which would undo the later one (`settleGivenUp`).
+      return fail(
+        r,
+        d,
+        'Another switch of the app came in between, so this version did not get the visitors. They stay where that switch sent them.',
+      );
+    }
     const before = r.previousInstanceId ? getInstance(r.previousInstanceId) : null;
     // With nothing to go back to, the edge is asked again.
     if (!runs(before) || before.state !== 'live') return;
@@ -501,7 +521,20 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     if (target.state !== 'live') return;
     if (r.switchStartedAt === null) patchRelease(d.id, { switchStartedAt: now() });
     const moved = await sendVisitorsTo(target.id);
-    if (!moved.ok || getDeployment(d.id)?.status !== 'running') return;
+    if (getDeployment(d.id)?.status !== 'running') return;
+    if (!moved.ok) {
+      const current = currentId(r.projectId);
+      const other = current && current !== r.previousInstanceId && current !== target.id;
+      // Away from the version that failed is what counts, and somebody saw to that.
+      if (moved.reason === 'superseded' && other) {
+        return fail(
+          r,
+          d,
+          'Another switch of the app came in between. Visitors stay where that switch sent them.',
+        );
+      }
+      return;
+    }
     await complete(r, d, target.id, { release: null, health: null });
   }
 
@@ -512,8 +545,8 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     const drained = now() - (r.switchedAt ?? 0) >= DRAIN_MS;
     if (r.kind === 'switch_back') {
       // The version that failed has no reason to stay for a window.
-      if (drained) stopSpare(r.projectId, r.previousInstanceId);
-      if (drained && check?.state !== 'checking') finish(r);
+      const stopped = drained && stopSpare(r.projectId, r.previousInstanceId);
+      if (stopped && check?.state !== 'checking') finish(r);
       return;
     }
     if (check?.state === 'checking') return;
@@ -523,8 +556,7 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
       return;
     }
     if (!drained) return;
-    stopSpare(r.projectId, r.previousInstanceId);
-    finish(r);
+    if (stopSpare(r.projectId, r.previousInstanceId)) finish(r);
   }
 
   /** Failed or cancelled: make sure nobody is sent to the new version, then take it down. */
@@ -532,13 +564,19 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
     if (r.kind !== 'deploy' || !r.instanceId) return finish(r);
     if (r.switchStartedAt !== null && r.undoneAt === null) {
       const before = r.previousInstanceId ? getInstance(r.previousInstanceId) : null;
-      if (runs(before)) {
+      const current = currentId(r.projectId);
+      const switchedSince = current !== r.instanceId && current !== r.previousInstanceId;
+      if (switchedSince) {
+        // Not this deploy's to undo. Its version goes once the edge sends nobody there.
+        const own = getInstance(r.instanceId);
+        if (runs(own) && edgeMaySendTo(own)) return;
+      } else if (runs(before)) {
         // Tried until the edge confirms: it may have made the switch without saying so.
         const since = r.undoStartedAt ?? now();
         if (r.undoStartedAt === null) patchRelease(r.deploymentId, { undoStartedAt: since });
         if (!(await sendVisitorsTo(before.id)).ok) return;
         if (edgeSetup().state !== 'off' && !edgeReportedSince(since)) return;
-      } else if (currentId(r.projectId) === r.instanceId) {
+      } else if (current === r.instanceId) {
         // Nothing else could answer, so it stays.
         return finish(r);
       }
@@ -546,8 +584,7 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
       patchRelease(r.deploymentId, { undoneAt: r.undoneAt });
     }
     if (r.undoneAt !== null && now() - r.undoneAt < DRAIN_MS) return;
-    stopSpare(r.projectId, r.instanceId);
-    finish(r);
+    if (stopSpare(r.projectId, r.instanceId)) finish(r);
   }
 
   const settle = (r: ProductionRelease): Promise<void> | void =>
@@ -707,7 +744,7 @@ export function stopProductionApp(projectId: string, broadcast: BroadcastFn): bo
     stopped = true;
   }
   for (const i of listProductionInstances(projectId)) {
-    stopped = stopProductionInstance(i.id) || stopped;
+    stopped = takeDownProductionInstance(i.id) || stopped;
   }
   return stopped;
 }

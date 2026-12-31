@@ -68,7 +68,7 @@ A deploy is over when its window is. `requestProductionDeploy({ project, commit 
 | In the window                 | The rest of the window is watched                                                         |
 | Recorded and not begun        | It fails and says so. A queued commit is started again by itself; a person starts it anew |
 
-Which version visitors are meant to get is one value per app (`current_instance_id`). Nothing here stops that version.
+Which version visitors are meant to get is one value per app (`current_instance_id`). Nothing here stops that version, or one the edge may still send visitors to. The steps of one app are taken one after another, so a deploy and its switch back never overlap. A deploy that finds another switch came in between fails, and leaves the visitors where that one sent them.
 
 ## Checking it with a real app
 

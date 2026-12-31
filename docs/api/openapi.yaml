@@ -71708,10 +71708,11 @@ paths:
                     required:
                       - url
                       - redirectsTo
-                    description: The built-in address. Null while this Hub gives apps none.
+                    description: The built-in address. Null while this Hub gives apps none, or this project got none.
                   problem:
                     type: string
                     nullable: true
+                    description: Why the address is missing or may not work, for people.
                   domains:
                     type: array
                     items:
@@ -71939,10 +71940,11 @@ paths:
                     required:
                       - url
                       - redirectsTo
-                    description: The built-in address. Null while this Hub gives apps none.
+                    description: The built-in address. Null while this Hub gives apps none, or this project got none.
                   problem:
                     type: string
                     nullable: true
+                    description: Why the address is missing or may not work, for people.
                   domains:
                     type: array
                     items:
@@ -72131,10 +72133,11 @@ paths:
                     required:
                       - url
                       - redirectsTo
-                    description: The built-in address. Null while this Hub gives apps none.
+                    description: The built-in address. Null while this Hub gives apps none, or this project got none.
                   problem:
                     type: string
                     nullable: true
+                    description: Why the address is missing or may not work, for people.
                   domains:
                     type: array
                     items:
@@ -72393,10 +72396,11 @@ paths:
                     required:
                       - url
                       - redirectsTo
-                    description: The built-in address. Null while this Hub gives apps none.
+                    description: The built-in address. Null while this Hub gives apps none, or this project got none.
                   problem:
                     type: string
                     nullable: true
+                    description: Why the address is missing or may not work, for people.
                   domains:
                     type: array
                     items:
@@ -72585,10 +72589,11 @@ paths:
                     required:
                       - url
                       - redirectsTo
-                    description: The built-in address. Null while this Hub gives apps none.
+                    description: The built-in address. Null while this Hub gives apps none, or this project got none.
                   problem:
                     type: string
                     nullable: true
+                    description: Why the address is missing or may not work, for people.
                   domains:
                     type: array
                     items:
@@ -72841,10 +72846,11 @@ paths:
                     required:
                       - url
                       - redirectsTo
-                    description: The built-in address. Null while this Hub gives apps none.
+                    description: The built-in address. Null while this Hub gives apps none, or this project got none.
                   problem:
                     type: string
                     nullable: true
+                    description: Why the address is missing or may not work, for people.
                   domains:
                     type: array
                     items:
@@ -74138,7 +74144,7 @@ paths:
                   publicUrl:
                     type: string
                     nullable: true
-                    description: Where people reach the app. Null while this Hub gives apps no addresses.
+                    description: Where people reach the app. Null while it has no address.
                 required:
                   - environment
                   - canRestart
@@ -74471,7 +74477,7 @@ paths:
                   publicUrl:
                     type: string
                     nullable: true
-                    description: Where people reach the app. Null while this Hub gives apps no addresses.
+                    description: Where people reach the app. Null while it has no address.
                 required:
                   - environment
                   - canRestart
@@ -74616,7 +74622,7 @@ paths:
                   publicUrl:
                     type: string
                     nullable: true
-                    description: Where people reach the app. Null while this Hub gives apps no addresses.
+                    description: Where people reach the app. Null while it has no address.
                 required:
                   - environment
                   - canRestart
@@ -85600,7 +85606,7 @@ paths:
                 required:
                   - error
         "409":
-          description: Its project no longer exists, so only its time limit can end it.
+          description: Its project no longer exists, so only its time limit can end it. Or it is a version of a production app that may still get visitors.
           content:
             application/json:
               schema:

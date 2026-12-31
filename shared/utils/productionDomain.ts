@@ -58,7 +58,7 @@ export interface DomainRequestWire {
 }
 
 export interface ProductionDomainResponse {
-  /** The built-in address. Null while this Hub has no public addresses for apps. */
+  /** The built-in address. Null while this Hub has none for apps, or this project got none. */
   address: { url: string; redirectsTo: string | null } | null;
   /** Why the address may not work or cannot be given, for people. */
   problem: string | null;

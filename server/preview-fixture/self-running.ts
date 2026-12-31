@@ -66,6 +66,7 @@ import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 import type { BroadcastFn, KanbanEpicRow } from '../types.js';
 import {
   askedBefore,
+  OTHER_ORGANIZATION,
   inOtherOrganization,
   seedProductionDeploy,
   seedRequestToSend,
@@ -83,6 +84,7 @@ import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
   seedProductionDomain,
+  seedTakenAddresses,
   seedProductionEnvironment,
   COMMIT as PRODUCTION_COMMIT,
 } from './production-environment.js';
@@ -616,6 +618,23 @@ const PROJECTS: Array<{
     epics: [],
     asksToSend: 'session-gone',
   },
+  // Their addresses belong to projects of the second organization (`seedTakenAddresses`).
+  {
+    id: 'self-running-address-taken',
+    name: 'Self-running (web address taken)',
+    color: '#0EA5E9',
+    icon: '🌐',
+    level: 'supervised',
+    epics: [],
+  },
+  {
+    id: 'self-running-no-address',
+    name: 'Self-running (no web address)',
+    color: '#64748B',
+    icon: '🚫',
+    level: 'supervised',
+    epics: [],
+  },
 ];
 
 /** In the second organization, so it is not in the project list. */
@@ -738,6 +757,8 @@ export async function seedSelfRunningProjects(opts: {
 
   // Ordinary projects. Before the others, whose notices should be the newest.
   await seedTicketReleases({ send, dataDir: opts.dataDir });
+
+  seedTakenAddresses(OTHER_ORGANIZATION.id);
 
   for (const seed of PROJECTS) {
     const { id, name, color, icon, level, members, reason, epics, off } = seed;

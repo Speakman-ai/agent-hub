@@ -81,7 +81,7 @@ const Body = z.object({
   environment: Environment.nullable().openapi({ description: 'Null while nothing was started.' }),
   canRestart: z.boolean().openapi({ description: 'Whether `last` has a version to start.' }),
   publicUrl: z.string().nullable().openapi({
-    description: 'Where people reach the app. Null while this Hub gives apps no addresses.',
+    description: 'Where people reach the app. Null while it has no address.',
   }),
 });
 

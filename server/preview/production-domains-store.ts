@@ -91,27 +91,34 @@ const RESERVED = new Set([
   ...['static', 'assets', 'localhost', 'wpad', 'autoconfig', 'autodiscover', 'isatap'],
 ]);
 
+/** Each of the hashed ones can be another project's own id, so there are several. */
+const LABEL_CANDIDATES = 20;
+
+const usableLabel = (label: string): boolean =>
+  label.length <= 63 &&
+  LABEL.test(label) &&
+  // `xn--` and the like have a meaning of their own.
+  label.slice(2, 4) !== '--' &&
+  !RESERVED.has(label);
+
 /**
- * The DNS label for a project id. An id that is one already is used as it is; any
- * other gets a short hash, so two that look alike once cleaned stay apart.
+ * The DNS labels a project can have, best first and always the same ones. Its id comes
+ * first where it is a label already. The others end in a short hash, so two ids that
+ * look alike once cleaned stay apart.
  */
-export function addressLabel({ orgId, projectId }: ProjectKey, taken: boolean): string {
-  const usable =
-    projectId.length <= 63 &&
-    LABEL.test(projectId) &&
-    // `xn--` and the like have a meaning of their own.
-    projectId.slice(2, 4) !== '--' &&
-    !RESERVED.has(projectId);
-  if (usable && !taken) return projectId;
+export function addressLabels({ orgId, projectId }: ProjectKey): string[] {
   const clean = projectId
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .slice(0, 50)
     .replace(/^-+|-+$/g, '');
-  const hash = createHash('sha256')
-    .update(JSON.stringify([orgId, projectId]))
-    .digest('hex');
-  return `${clean || 'app'}-${hash.slice(0, 8)}`;
+  const hashed = Array.from({ length: LABEL_CANDIDATES }, (_, n) => {
+    const hash = createHash('sha256')
+      .update(JSON.stringify([orgId, projectId, ...(n ? [n] : [])]))
+      .digest('hex');
+    return `${clean || 'app'}-${hash.slice(0, 8)}`;
+  });
+  return [projectId, ...hashed].filter(usableLabel);
 }
 
 export function getAddressLabel(key: ProjectKey): string | null {
@@ -126,22 +133,46 @@ export const listAddresses = (): Array<ProjectKey & { label: string }> =>
     .prepare('SELECT org_id AS orgId, project_id AS projectId, label FROM production_addresses')
     .all() as Array<ProjectKey & { label: string }>;
 
-/** The project's label, given to it the first time and kept from then on. */
+export class NoAddressLeftError extends Error {
+  constructor({ projectId }: ProjectKey) {
+    super(`Every address ${projectId} could have belongs to another project.`);
+  }
+}
+
+/**
+ * The project's label, given to it the first time and kept from then on. Throws
+ * {@link NoAddressLeftError} when other projects have all it could get.
+ */
 export function ensureAddressLabel(key: ProjectKey, now = Date.now()): string {
   const db = getOrgsDb();
   return db
     .transaction(() => {
       const known = getAddressLabel(key);
       if (known) return known;
-      const isTaken = db.prepare('SELECT 1 FROM production_addresses WHERE label = ?');
-      const first = addressLabel(key, false);
-      const label = isTaken.get(first) ? addressLabel(key, true) : first;
-      db.prepare(
-        'INSERT INTO production_addresses (org_id, project_id, label, created_at) VALUES (?, ?, ?, ?)',
-      ).run(key.orgId, key.projectId, label, now);
+      const take = db.prepare(
+        `INSERT INTO production_addresses (org_id, project_id, label, created_at)
+         VALUES (?, ?, ?, ?) ON CONFLICT(label) DO NOTHING`,
+      );
+      const label = addressLabels(key).find(
+        (l) => take.run(key.orgId, key.projectId, l, now).changes === 1,
+      );
+      if (!label) throw new NoAddressLeftError(key);
       return label;
     })
     .immediate();
+}
+
+/**
+ * For callers that can go on without an address. `syncAddresses` tries again every
+ * minute.
+ */
+export function addressLabelOrNull(key: ProjectKey, now = Date.now()): string | null {
+  try {
+    return ensureAddressLabel(key, now);
+  } catch (err) {
+    console.error(`[production-domains] no address for ${key.projectId} yet:`, err);
+    return null;
+  }
 }
 
 // Custom domains
@@ -431,6 +462,9 @@ export function purgeProjectDomains(key: ProjectKey): void {
 
 export type EdgeStateKey =
   | 'applied_version'
+  /** Where that version and those handed out since send visitors (`production-edge-routes.ts`). */
+  | 'applied_routes'
+  | 'offered_routes'
   | 'last_seen_at'
   | 'refused_version'
   | 'refused_error'

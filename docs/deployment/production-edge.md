@@ -37,7 +37,7 @@ If the disk is lost, Caddy asks for everything again. That is one certificate fo
 
 ### Built-in
 
-Every self-running project has `https://<project>.<apps base>` from its creation, with nothing to set up. The project id is used as it is when it is a DNS label. An id that is not one, that is reserved (`www`, `mail`, `admin` and so on) or that another organization's project has already, gets a cleaned form with a short hash. A project keeps its name until it is deleted.
+Every self-running project has `https://<project>.<apps base>` from its creation, with nothing to set up. The project id is used as it is when it is a DNS label. An id that is not one, that is reserved (`www`, `mail`, `admin` and so on) or that another organization's project has already, gets a cleaned form with a short hash. That form can be another project's id too, so there are 20 of them, always tried in the same order. A project keeps its name until it is deleted. One that could get none says so under **Web address** and in the setup status, and the Hub tries again every minute.
 
 An app that is down, being built, stopped or not started yet gets a plain page with status 503. An address nobody has gets a 404 page. Neither says anything about the Hub.
 
@@ -96,7 +96,8 @@ No address of the visitor, no other header and no cookie is written. Addresses a
 
 ## For code that builds on it
 
-- `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back, and wait for `edgeReportedSince` when the move before was not confirmed. [Deploys](production-deploy.md) do all of that.
+- `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it: the configuration the edge named as loaded sends this app to that instance. An edge that does not say so within 30 seconds is a failure, and visitors are where they were. When a later switch of the same app comes in between, the earlier call ends as `superseded`: that one stands, so undo nothing. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back, and wait for `edgeReportedSince` when the move before was not confirmed. [Deploys](production-deploy.md) do all of that.
+- `stopProductionInstance` in `production-environment.ts` refuses while the edge may still send visitors to the instance (`edgeMaySendTo` in `production-edge-routes.ts`): the configuration it named last does, or one it was handed since. `takeDownProductionInstance` does not ask. It is for stopping the whole app.
 - `setDomainRecords(domainId, source, records)` in `production-domains-store.ts` shows more DNS records on a domain and looks them up with its own.
 - `publicUrlOf(projectId)` and `readProductionDomain` in `production-domains.ts` say where an app is reached.
 - With [email](production-mail.md) turned on, `/_mail/unsubscribe/*` on every address of an app goes to the mail relay instead of the app.

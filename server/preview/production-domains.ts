@@ -52,7 +52,7 @@ import {
   deleteDomain,
   deleteRequest,
   endRequest,
-  ensureAddressLabel,
+  addressLabelOrNull,
   getAddressLabel,
   getDomain,
   getRequest,
@@ -215,7 +215,7 @@ function applyChange(
         for (const d of domains) if (d.hostname === hostname) deleteDomain(d.id);
         return { ok: true } as const;
       }
-      ensureAddressLabel(key, now);
+      if (!addressLabelOrNull(key, now)) return refuse('production_address_missing', NO_ADDRESS);
       // A live one keeps serving until the new one does.
       for (const d of domains) if (d.state !== 'live') deleteDomain(d.id);
       const names = namesFor(hostname).filter((n) => {
@@ -365,12 +365,7 @@ export function initDomainChangeApproval(): () => void {
  */
 export function reserveAddress(project: Project): void {
   if (!project.autonomy) return;
-  try {
-    ensureAddressLabel({ orgId: getActiveOrgId(), projectId: project.id });
-    changed();
-  } catch (err) {
-    console.error(`[production-domains] no address for ${project.id} yet:`, err);
-  }
+  if (addressLabelOrNull({ orgId: getActiveOrgId(), projectId: project.id })) changed();
 }
 
 /** Everything of a deleted project, and what it asked. */
@@ -403,9 +398,11 @@ export async function checkDomain(id: string, deps = realDeps(), now = Date.now)
     const before = getDomain(id);
     if (!before || domainHasEnded(before.state)) return;
     const { settings } = setup;
+    const label = addressLabelOrNull(before);
+    if (!label) return;
     const edge = {
       ...settings,
-      target: `${ensureAddressLabel(before)}.${settings.appsBase}`,
+      target: `${label}.${settings.appsBase}`,
       authority: authorityOf(settings.acme.directory),
     };
     const verdicts = await Promise.all(
@@ -541,7 +538,14 @@ export function servedNames(key: ProjectKey): {
   };
 }
 
-/** Where people reach the app, or null while this Hub gives apps no addresses. */
+export const NO_ADDRESS =
+  'This project has no web address yet. Agent Hub tries to give it one every minute.';
+
+/** This Hub gives apps addresses, and this project got none. */
+export const addressIsMissing = (key: ProjectKey): boolean =>
+  publicEdge() !== null && getAddressLabel(key) === null;
+
+/** Where people reach the app, or null while it has no address. */
 export function publicUrlOf(projectId: string, orgId = getActiveOrgId()): string | null {
   const edge = publicEdge();
   const key = { orgId, projectId };
@@ -600,7 +604,9 @@ export function readProductionDomain(
         : 'Public addresses for production apps are not set up on this Hub.';
     return { address: null, problem, domains: [], ...shown };
   }
-  const target = `${ensureAddressLabel(key)}.${edge.appsBase}`;
+  const label = addressLabelOrNull(key);
+  if (!label) return { address: null, problem: NO_ADDRESS, domains: [], ...shown };
+  const target = `${label}.${edge.appsBase}`;
   const { primary } = servedNames(key);
   return {
     address: { url: `https://${target}`, redirectsTo: primary && `https://${primary}` },

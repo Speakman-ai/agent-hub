@@ -5,9 +5,10 @@
  * that the hosts belong to the live Hub. Their web addresses are the same: domains can
  * be added and removed, and nothing looks at DNS.
  */
-import { getActiveOrgId } from '../orgs.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { planProductionApp } from '../preview/production-app-plan.js';
 import {
+  addressLabels,
   insertDomain,
   listDomains,
   patchDomain,
@@ -91,6 +92,29 @@ export const DOMAIN_SEEDS: Record<string, SeedDomain> = {
 };
 /** Its agent asked for a domain, which waits for the Owner (`self-running.ts`). */
 export const ASKS_FOR_DOMAIN = { projectId: 'self-running-settings', hostname: 'example.net' };
+
+/** Projects whose first addresses, by number, other projects have. */
+export const TAKEN_ADDRESSES: Record<string, number> = {
+  // Its id and the first name with a hash.
+  'self-running-address-taken': 2,
+  // Every one, so it has none. The check that would give it one runs on the live Hub only.
+  'self-running-no-address': Infinity,
+};
+
+/**
+ * Give addresses to projects of `ownerOrgId`, which need not exist. Before the projects
+ * in {@link TAKEN_ADDRESSES} are created, because that is when they get theirs.
+ */
+export function seedTakenAddresses(ownerOrgId: string, now = Date.now()): void {
+  const take = getOrgsDb().prepare(
+    `INSERT OR IGNORE INTO production_addresses (org_id, project_id, label, created_at)
+     VALUES (?, ?, ?, ?)`,
+  );
+  for (const [projectId, count] of Object.entries(TAKEN_ADDRESSES)) {
+    const labels = addressLabels({ orgId: getActiveOrgId(), projectId });
+    for (const label of labels.slice(0, count)) take.run(ownerOrgId, label, label, now);
+  }
+}
 
 export function seedProductionDomain(projectId: string, now = Date.now()): void {
   const edge: PublicEdge = {

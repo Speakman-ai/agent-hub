@@ -27,9 +27,11 @@ import { SETUP_STATUS_CACHE_MS, readSetupStatus } from './project-setup-status.j
 import { recordQaNotApplicable } from './qa-setup-turn-on.js';
 import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import { mintRumClient } from './rum-clients-store.js';
-import { getActiveOrgId } from './orgs.js';
+import { getActiveOrgId, getOrgsDb } from './orgs.js';
+import { EDGE_ENV } from './test/production-edge.js';
 import {
   deleteDomain,
+  ensureAddressLabel,
   insertDomain,
   insertRequest,
   patchDomain,
@@ -183,6 +185,23 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       state: 'missing',
       reason: 'Dev asked to use example.com. A person has to allow it.',
     });
+  });
+
+  it('says that the built-in address is missing on a Hub that gives apps one', async () => {
+    const project = await make('fresh');
+    const key = { orgId: getActiveOrgId(), projectId: project.id };
+    getOrgsDb().prepare('DELETE FROM production_addresses').run();
+    for (const [name, value] of Object.entries(EDGE_ENV)) vi.stubEnv(name, value);
+    try {
+      expect((await fresh(project)).custom_domain).toMatchObject({
+        state: 'missing',
+        reason: expect.stringMatching(/no web address yet/),
+      });
+      ensureAddressLabel(key);
+      expect((await fresh(project)).custom_domain!.state).toBe('not_needed');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([

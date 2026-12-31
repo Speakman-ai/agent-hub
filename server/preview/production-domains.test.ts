@@ -1,7 +1,11 @@
 /** A custom domain from its first DNS check to its removal. Resolver and certificates are fakes. */
 import '../test/setup.js';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getActiveOrgId } from '../orgs.js';
+import { Worker } from 'node:worker_threads';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
+import { startProductionInstance } from './production-environment.js';
 import { autonomy } from '../test/autonomy.js';
 import { fakeDns, runningApp, setUpEdgeHub } from '../test/production-edge.js';
 import type { Project } from '../types.js';
@@ -17,7 +21,8 @@ import {
   type DomainCheckDeps,
 } from './production-domains.js';
 import {
-  addressLabel,
+  addressLabelOrNull,
+  addressLabels,
   ensureAddressLabel,
   listDomainRecords,
   listDomains,
@@ -25,7 +30,7 @@ import {
   setDomainRecords,
 } from './production-domains-store.js';
 import { edgeSetup } from './production-edge-settings.js';
-import { currentEdgeConfig } from './production-edge.js';
+import { currentEdgeConfig, syncAddresses } from './production-edge.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -330,7 +335,7 @@ describe('checkAddress', () => {
 
 describe('the built-in address', () => {
   it('is the project id where that is a DNS label, and otherwise one made from it', () => {
-    const label = (projectId: string, orgId = 'o') => addressLabel({ orgId, projectId }, false);
+    const label = (projectId: string, orgId = 'o') => addressLabels({ orgId, projectId })[0]!;
     expect(label('my-shop-2')).toBe('my-shop-2');
     for (const id of ['www', 'My_Shop', '-shop', 'xn--shop', 'é', 'a.b', 'x'.repeat(80), 'admin']) {
       expect(label(id), id).toMatch(/^[a-z0-9][a-z0-9-]{0,54}-[0-9a-f]{8}$/);
@@ -344,6 +349,95 @@ describe('the built-in address', () => {
     expect(mine).toBe('shop');
     expect(theirs).toMatch(/^shop-[0-9a-f]{8}$/);
     expect(ensureAddressLabel({ orgId: 'another-org', projectId: 'shop' })).toBe(theirs);
+  });
+
+  describe('when other projects have the names it would get', () => {
+    const shopOfB = { orgId: 'org-b', projectId: 'shop' };
+    /** Projects of the first organization whose ids are `shop`'s names in the other one. */
+    const occupy = (names: string[]) => {
+      for (const id of names) expect(ensureAddressLabel(key(id))).toBe(id);
+    };
+    beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
+
+    it('gets the next one, the same after a crash, and keeps it', () => {
+      const [, fallback, next] = addressLabels(shopOfB);
+      expect(fallback).toBe('shop-7efb6ded');
+      occupy([fallback!]);
+      expect(ensureAddressLabel(shopOfB)).toBe(next);
+      getOrgsDb().prepare("DELETE FROM production_addresses WHERE org_id = 'org-b'").run();
+      expect(ensureAddressLabel(shopOfB)).toBe(next);
+      // A better one that comes free later changes nothing.
+      getOrgsDb().prepare('DELETE FROM production_addresses WHERE label = ?').run(fallback);
+      expect(ensureAddressLabel(shopOfB)).toBe(next);
+    });
+
+    it('is given one by the next sync, and holds up no other project', () => {
+      occupy(addressLabels(shopOfB).slice(1));
+      const [last] = addressLabels(shopOfB).slice(-1);
+      const projects = [project, { ...project, id: 'later' }];
+      const sync = () =>
+        syncAddresses([getActiveOrgId(), 'org-b'], (org) => (org === 'org-b' ? projects : []));
+      sync();
+      expect(publicUrlOf('shop', 'org-b')).toBeNull();
+      expect(publicUrlOf('later', 'org-b')).toBe('https://later.example-apps.com');
+      getOrgsDb().prepare('DELETE FROM production_addresses WHERE label = ?').run(last);
+      sync();
+      expect(publicUrlOf('shop', 'org-b')).toBe(`https://${last}.example-apps.com`);
+    });
+
+    it('says that the address is missing instead of failing when there is none left', () => {
+      occupy(addressLabels(shopOfB).slice(1));
+      expect(() => ensureAddressLabel(shopOfB)).toThrow(/Every address shop could have/);
+      expect(addressLabelOrNull(shopOfB)).toBeNull();
+      expect(readProductionDomain(project, null, true, 'org-b')).toMatchObject({
+        address: null,
+        problem: expect.stringMatching(/no web address yet/),
+      });
+      expect(
+        changeDomain({
+          ...{ project, action: 'set', hostname: 'example.net', orgId: 'org-b' },
+          by: { person: true, userId: 'u' },
+        }),
+      ).toMatchObject({ ok: false, code: 'production_address_missing' });
+      expect(listDomains(shopOfB)).toEqual([]);
+      // Refused for the pool, which is off here, and not by an error.
+      const start = startProductionInstance({
+        ...{ project, orgId: 'org-b' },
+        by: { kind: 'person', userId: 'u' },
+      });
+      expect(start).toMatchObject({ ok: false });
+    });
+
+    it('does not get one that is being given away at the same moment', async () => {
+      const wanted = { orgId: getActiveOrgId(), projectId: 'race' };
+      // Another connection has written the label and not committed it yet.
+      const rival = new Worker(
+        `const { workerData, parentPort } = require('worker_threads');
+         const db = require(workerData.driver)(workerData.file);
+         db.exec('BEGIN IMMEDIATE');
+         db.prepare("INSERT INTO production_addresses VALUES ('org-b', 'race', 'race', 1)").run();
+         parentPort.postMessage('written');
+         setTimeout(() => { db.exec('COMMIT'); db.close(); }, 150);`,
+        {
+          eval: true,
+          workerData: {
+            file: getOrgsDb().name,
+            driver: createRequire(import.meta.url).resolve('better-sqlite3'),
+          },
+        },
+      );
+      await once(rival, 'message');
+      expect(ensureAddressLabel(wanted)).toBe(addressLabels(wanted)[1]);
+      await once(rival, 'exit');
+    });
+  });
+
+  it('is never a reserved name or one that is no label, whichever is taken', () => {
+    for (const projectId of ['www', 'xn--shop', '-', 'x'.repeat(80), 'ab--cd']) {
+      const labels = addressLabels({ orgId: 'o', projectId });
+      expect(new Set(labels).size).toBe(20);
+      for (const l of labels) expect(l).toMatch(/^(?!..--)[a-z0-9][a-z0-9-]{0,54}-[0-9a-f]{8}$/);
+    }
   });
 });
 

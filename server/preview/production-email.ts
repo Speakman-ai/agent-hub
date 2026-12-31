@@ -50,7 +50,7 @@ import {
 } from '../../shared/utils/productionEmail.js';
 import type { ProductionAppPlan } from './production-app-plan.js';
 import {
-  ensureAddressLabel,
+  addressLabelOrNull,
   getAddressLabel,
   listDomainRecords,
   listDomains,
@@ -123,7 +123,8 @@ export function ensureMailSender(
   const key = { orgId, projectId: project.id };
   const name = project.name || project.id;
   if (getSender(key)?.name === name) return;
-  ensureAddressLabel(key, now);
+  // Without one the relay is not told of the app, and the app is built all the same.
+  addressLabelOrNull(key, now);
   saveSender(key, name, newMailToken(), now);
   mailChanged();
 }

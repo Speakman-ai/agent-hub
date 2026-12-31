@@ -22,12 +22,21 @@ import {
   servedNames,
 } from './production-domains.js';
 import {
-  ensureAddressLabel,
+  addressLabelOrNull,
   getEdgeState,
   listAddresses,
   setEdgeState,
 } from './production-domains-store.js';
 import { buildEdgeConfig, edgeConfigVersion, type EdgeApp } from './production-edge-config.js';
+import {
+  edgeSendsTo,
+  noteApplied,
+  noteOffered,
+  noteRefused,
+  routeKey,
+  upstreamOf,
+  type EdgeRoutes,
+} from './production-edge-routes.js';
 import { edgeSetup, publicEdge } from './production-edge-settings.js';
 import { unsubscribeUpstream } from './production-email-settings.js';
 import { clearPoolNotice, raisePoolNotice } from './production-host-pool.js';
@@ -39,6 +48,8 @@ export const EDGE_HOLD_MS = 25 * SECOND;
 const LOOK_EVERY_MS = 2 * SECOND;
 /** The edge asks again as soon as it was answered. */
 export const EDGE_SILENCE_MS = 5 * 60 * SECOND;
+/** An edge that has not confirmed a switch by then has failed to make it. */
+export const EDGE_CONFIRM_MS = 30 * SECOND;
 
 const SILENT_NOTICE = 'edge_silent';
 const REFUSED_NOTICE = 'edge_refused';
@@ -46,24 +57,30 @@ const REFUSED_NOTICE = 'edge_refused';
 export interface EdgeConfig {
   version: string;
   body: string;
+  /** Where `body` sends the visitors of each app. */
+  routes: EdgeRoutes;
 }
 
 /**
  * Every project that has an address, of all organizations, also before its app is
  * started for the first time. One that does not run gets the status page.
  */
-function edgeApps(): EdgeApp[] {
-  return listAddresses().map(({ label, ...key }) => {
+function edgeApps(): { apps: EdgeApp[]; routes: EdgeRoutes } {
+  const routes: EdgeRoutes = {};
+  const apps = listAddresses().map(({ label, ...key }) => {
     const current = getCurrentInstanceId(key.orgId, key.projectId);
     const i = current ? getInstance(current) : null;
     const runs = i && i.endedAt === null && i.stopRequestedAt === null;
+    const upstream = runs ? upstreamOf(i) : null;
+    if (upstream) routes[routeKey(key)] = { instanceId: i!.id, upstream };
     return {
       ...key,
       label,
-      upstream: runs && i.edgeHost && i.edgePort ? { host: i.edgeHost, port: i.edgePort } : null,
+      upstream: upstream ? { host: i!.edgeHost!, port: i!.edgePort! } : null,
       ...servedNames(key),
     };
   });
+  return { apps, routes };
 }
 
 function hubSecrets(): { salt: string; fingerprints: string[] } {
@@ -77,6 +94,7 @@ export function currentEdgeConfig(): EdgeConfig | null {
   const setup = edgeSetup();
   if (setup.state !== 'ready') return null;
   const { appsBase, acme, route53, limits } = setup.settings;
+  const { apps, routes } = edgeApps();
   const body = JSON.stringify(
     buildEdgeConfig({
       appsBase,
@@ -84,11 +102,11 @@ export function currentEdgeConfig(): EdgeConfig | null {
       route53,
       limits,
       hubSecrets: hubSecrets(),
-      apps: edgeApps(),
+      apps,
       unsubscribe: unsubscribeUpstream(),
     }),
   );
-  return { version: edgeConfigVersion(body), body };
+  return { version: edgeConfigVersion(body), body, routes };
 }
 
 const waiting = new Set<() => void>();
@@ -128,8 +146,7 @@ export async function nextEdgeConfig(
 ): Promise<EdgeConfig | null> {
   setEdgeState('last_seen_at', String((opts.now ?? Date.now)()));
   if (loaded) {
-    const isNew = getEdgeState('applied_version') !== loaded;
-    if (isNew) setEdgeState('applied_version', loaded);
+    const isNew = noteApplied(loaded, currentEdgeConfig);
     // An edge that refused one goes on naming the one before, which settles nothing
     // unless that is what the Hub wants again.
     if (
@@ -151,13 +168,17 @@ export async function nextEdgeConfig(
     opts.holdMs ?? EDGE_HOLD_MS,
     opts.signal,
   );
-  return next !== null && (next as EdgeConfig).version !== loaded ? next : null;
+  const answer = next as EdgeConfig | null;
+  if (answer === null || answer.version === loaded) return null;
+  noteOffered({ version: answer.version, routes: answer.routes });
+  return answer;
 }
 
 /** The edge could not load a configuration and goes on with the one before. */
 export function recordRefusedConfig(version: string, error: string, now = Date.now()): void {
   setEdgeState('refused_version', version);
   setEdgeState('refused_error', error.slice(0, 2000));
+  noteRefused(version);
   raisePoolNotice(
     REFUSED_NOTICE,
     'The production edge refused its configuration',
@@ -168,10 +189,17 @@ export function recordRefusedConfig(version: string, error: string, now = Date.n
 }
 
 export type MoveTrafficResult =
+  /** The edge confirmed a configuration that sends this app's visitors to the instance. */
   | { ok: true }
   | {
       ok: false;
-      reason: 'instance_not_live' | 'edge_not_set_up' | 'edge_refused' | 'edge_not_confirmed';
+      reason:
+        | 'instance_not_live'
+        | 'edge_not_set_up'
+        | 'edge_refused'
+        | 'edge_not_confirmed'
+        /** A later switch of the same app took the place of this one. Do not undo that one. */
+        | 'superseded';
       message: string;
     };
 
@@ -181,7 +209,12 @@ export type MoveTrafficResult =
  * open finish on the instance they are on, so stop that one a while later. Calling it
  * with the earlier instance moves them back.
  *
- * After any failure but `instance_not_live` the new instance is still the one the Hub
+ * Of two calls for one app the later one counts, so a switch back never waits for the
+ * switch it undoes. The earlier one ends as `superseded`, and its caller must neither
+ * undo anything nor take its instance for the one visitors get.
+ *
+ * An edge that confirms nothing within {@link EDGE_CONFIRM_MS} leaves visitors where
+ * they are. After that and after `edge_refused` the new instance is still the one the Hub
  * wants, and the edge gets it when it can. Call it with the earlier instance to undo.
  */
 export async function moveProductionTraffic(
@@ -195,28 +228,33 @@ export async function moveProductionTraffic(
   if (!makeProductionInstanceCurrent(instanceId)) {
     return fail('instance_not_live', 'The instance is not live, so visitors stay where they are.');
   }
+  // An earlier call for this app that still waits is over now.
+  edgeChanged();
   const wanted = currentEdgeConfig();
   if (!wanted) return fail('edge_not_set_up', 'This Hub has no production edge.');
-  const i = getInstance(instanceId)!;
-  if (!i.edgeHost) {
+  const { orgId, projectId, edgeHost } = getInstance(instanceId)!;
+  if (!edgeHost) {
     return fail('edge_not_confirmed', 'The host has not said yet where the edge finds the app.');
   }
-  edgeChanged();
-  // Another app's change can overtake this one; any later version has both.
-  const applied = () => {
-    const now = currentEdgeConfig();
-    const version = getEdgeState('applied_version');
-    return version === wanted.version || version === now?.version;
-  };
   const refused = () =>
     [wanted.version, currentEdgeConfig()?.version].includes(
       getEdgeState('refused_version') ?? undefined,
     );
-  await until(() => applied() || refused(), opts.timeoutMs ?? 30 * SECOND, opts.signal);
-  if (applied()) return { ok: true };
-  return refused()
-    ? fail('edge_refused', `The edge refused: ${getEdgeState('refused_error')}`)
-    : fail('edge_not_confirmed', 'The edge has not confirmed the change.');
+  const outcome = (): MoveTrafficResult | null => {
+    if (getCurrentInstanceId(orgId, projectId) !== instanceId) {
+      return fail('superseded', 'Another switch of this app took the place of this one.');
+    }
+    const i = getInstance(instanceId);
+    if (!i || i.endedAt !== null || i.stopRequestedAt !== null) {
+      return fail('instance_not_live', 'The instance was stopped during the switch.');
+    }
+    if (edgeSendsTo(i)) return { ok: true };
+    return refused()
+      ? fail('edge_refused', `The edge refused: ${getEdgeState('refused_error')}`)
+      : null;
+  };
+  await until(() => outcome() !== null, opts.timeoutMs ?? EDGE_CONFIRM_MS, opts.signal);
+  return outcome() ?? fail('edge_not_confirmed', 'The edge has not confirmed the change.');
 }
 
 /**
@@ -279,7 +317,7 @@ export function syncAddresses(
   for (const orgId of orgIds) {
     try {
       for (const p of projectsIn(orgId)) {
-        if (p.autonomy) ensureAddressLabel({ orgId, projectId: p.id });
+        if (p.autonomy) addressLabelOrNull({ orgId, projectId: p.id });
       }
     } catch (err) {
       console.error(`[production-edge] reading the projects of ${orgId} failed:`, err);

@@ -24,6 +24,9 @@ import {
   createPrEnvironmentStore,
   type PrEnvironmentRuntime,
 } from '../preview/pr-environments.js';
+import { setEdgeState } from '../preview/production-domains-store.js';
+import { getInstance, insertInstance } from '../preview/production-environment-store.js';
+import { EDGE_ENV, runningApp } from '../test/production-edge.js';
 import type { ManagedEnvironmentRunner } from '../preview/pr-environment-runner.js';
 import type { Project } from '../types.js';
 import createRunningEnvironmentsRoutes from './running-environments.js';
@@ -338,6 +341,31 @@ describe('stopping', () => {
     expect(qaRow(id)).toMatchObject({ status: 'stopped', stopReason: 'stopped_by_admin' });
     await vi.waitFor(() => expect(qaRow(id).cleanup).toBe('done'));
   };
+
+  it('no version of a production app that may still get visitors', async () => {
+    for (const [name, value] of Object.entries(EDGE_ENV)) vi.stubEnv(name, value);
+    try {
+      runningApp('shop', 20001);
+      const id = 'spare';
+      insertInstance({
+        ...{ id, orgId: getActiveOrgId(), projectId: 'shop', slot: 'next', size: 'small' },
+        ...{ commitSha: SHA, imageId: id, copyPlanOf: null, startedBy: null, now: 1 },
+      });
+      const routes = (instanceId: string) =>
+        JSON.stringify({ [`${getActiveOrgId()}/shop`]: { instanceId, upstream: '10.0.0.1:1' } });
+      setEdgeState('applied_version', 'abc');
+      setEdgeState('applied_routes', routes(id));
+      const stop = () => app().http.post(`${URL}/production/${id}/stop`);
+      const refused = await stop();
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/may still send visitors/);
+      expect(getInstance(id)!.stopRequestedAt).toBeNull();
+      setEdgeState('applied_routes', routes('run-shop'));
+      expect((await stop()).body).toEqual({ stopped: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('one that waits for a slot', async () => {
     live = [{ orgId: getActiveOrgId(), projectId: 'shop' }];

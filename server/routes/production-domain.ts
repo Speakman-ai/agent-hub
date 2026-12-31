@@ -55,8 +55,13 @@ const Body = z.object({
       redirectsTo: z.string().nullable(),
     })
     .nullable()
-    .openapi({ description: 'The built-in address. Null while this Hub gives apps none.' }),
-  problem: z.string().nullable(),
+    .openapi({
+      description:
+        'The built-in address. Null while this Hub gives apps none, or this project got none.',
+    }),
+  problem: z.string().nullable().openapi({
+    description: 'Why the address is missing or may not work, for people.',
+  }),
   domains: z
     .array(
       z.object({

@@ -22,7 +22,7 @@ import { maybeRunDeployTriggers } from '../deploy/deploy-trigger-hook.js';
 import { getDeployment, getDeploymentEnvironment } from '../deploy/deployment-store.js';
 import { ensureMergeTriggerFor } from '../deploy/production-merge-trigger.js';
 import { mapBroadcastToNotification } from '../notification-fanout.js';
-import { getOrgsDb } from '../orgs.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { getOrCreateBoard } from '../routes/board.js';
 import {
@@ -39,6 +39,7 @@ import {
   productionDeployRange,
 } from '../../shared/utils/productionDeploy.js';
 import { withDeploymentHealth } from '../deploy/deploy-health-store.js';
+import { addressLabels, getAddressLabel } from './production-domains-store.js';
 import { endMigration, reserveMigration } from './production-database-store.js';
 import {
   DEPLOY_LIMIT_MS,
@@ -46,7 +47,12 @@ import {
   SWITCH_BACK_WITHIN_MS,
   stopProductionApp,
 } from './production-deploy.js';
-import { getInstance, patchInstance } from './production-environment-store.js';
+import {
+  getCurrentInstanceId,
+  getInstance,
+  patchInstance,
+  setCurrentInstanceId,
+} from './production-environment-store.js';
 import { RELEASE_STEPS, requestProductionDeploy } from './production-release.js';
 import { getQueuedDeploy, getRelease, patchRelease } from './production-release-store.js';
 
@@ -1134,6 +1140,117 @@ describe('an edge that does not confirm the switch', () => {
     await hub.run(5);
     expect(hub.last().status).toBe('success');
   });
+});
+
+describe('a switch that another one took the place of', () => {
+  const superseded = async () =>
+    ({ ok: false, reason: 'superseded', message: 'Another switch took its place.' }) as const;
+  const orgId = () => getActiveOrgId();
+
+  it('ends the deploy without moving the visitors or stopping what they are on', async () => {
+    await verifiedA();
+    const a = hub.instanceOf(hub.last().id).id;
+    const asked: string[] = [];
+    const { moveProductionTraffic } = await import('./production-edge.js');
+    hub.restart({
+      moveTraffic: async (id) => {
+        asked.push(id);
+        if (id === a) return moveProductionTraffic(id);
+        // Somebody sends them back to A while this one waits.
+        const mine = moveProductionTraffic(id);
+        await moveProductionTraffic(a);
+        return mine;
+      },
+    });
+    hub.request(B);
+    await hub.run(10);
+    const b = hub.last();
+    expect(b).toMatchObject({ ref: B, status: 'error' });
+    expect(b.error).toContain('Another switch of the app came in between');
+    expect(hub.live()).toBe(A);
+    expect(edge.upstream).toBe('10.0.153.7:20001');
+    await vi.waitFor(async () => {
+      await hub.run(10);
+      expect(hub.running()).toEqual([A]);
+    });
+    expect(asked.filter((id) => id !== a)).toHaveLength(1);
+  });
+
+  it('leaves a third version alone, and its own until the edge sends nobody there', async () => {
+    await verifiedA();
+    const a = hub.instanceOf(hub.last().id).id;
+    const moves: string[] = [];
+    hub.restart({
+      moveTraffic: async (id) => {
+        moves.push(id);
+        // The edge has loaded B, and the Hub was told to send visitors elsewhere.
+        const { moveProductionTraffic } = await import('./production-edge.js');
+        await moveProductionTraffic(id);
+        edge.connected = false;
+        setCurrentInstanceId(orgId(), PROJECT, 'third');
+        return superseded();
+      },
+    });
+    hub.request(B);
+    await hub.run(100);
+    expect(hub.last()).toMatchObject({ ref: B, status: 'error' });
+    expect(moves).toHaveLength(1);
+    expect(getCurrentInstanceId(orgId(), PROJECT)).toBe('third');
+    expect(hub.running()).toEqual([A, B]);
+    expect(getInstance(a)!.stopRequestedAt).toBeNull();
+    edge.connected = true;
+    await vi.waitFor(async () => {
+      await hub.run(10);
+      expect(hub.running()).toEqual([A]);
+    });
+  });
+
+  it('is asked again by the switch back while visitors are meant for the failed version', async () => {
+    await verifiedA();
+    hub.request(B);
+    await hub.run(20);
+    const { moveProductionTraffic } = await import('./production-edge.js');
+    let left = 2;
+    hub.restart({ moveTraffic: (id) => (left-- > 0 ? superseded() : moveProductionTraffic(id)) });
+    hub.fate[B] = DOWN;
+    await hub.run(40);
+    expect(left).toBeLessThan(0);
+    expect(hub.live()).toBe(A);
+    expect(edge.upstream).toBe('10.0.153.7:20001');
+  });
+});
+
+it('keeps the old version while the edge still sends visitors there, whatever a switch said', async () => {
+  await verifiedA();
+  edge.connected = false;
+  // As a wrong success would be.
+  hub.restart({
+    moveTraffic: async (id) => {
+      setCurrentInstanceId(getActiveOrgId(), PROJECT, id);
+      return { ok: true };
+    },
+  });
+  hub.request(B);
+  await hub.run(400);
+  expect(deploymentHealth(hub.last().id)?.state).toBe('verified');
+  expect(edge.upstream).toBe('10.0.153.7:20001');
+  expect(hub.running()).toEqual([A, B]);
+  edge.connected = true;
+  await vi.waitFor(async () => {
+    await hub.run(5);
+    expect(hub.running()).toEqual([B]);
+  });
+});
+
+it('starts an app also while every address it could have is taken', () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const key = { orgId: getActiveOrgId(), projectId: PROJECT };
+  getOrgsDb().prepare('DELETE FROM production_addresses').run();
+  const take = getOrgsDb().prepare("INSERT INTO production_addresses VALUES ('other', ?, ?, 1)");
+  for (const label of addressLabels(key)) take.run(label, label);
+  hub.startByHand(A);
+  expect(hub.live()).toBe(A);
+  expect(getAddressLabel(key)).toBeNull();
 });
 
 describe('who has to allow it', () => {

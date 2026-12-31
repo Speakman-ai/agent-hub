@@ -7,7 +7,8 @@
  *   - {@link makeProductionInstanceCurrent}: which one visitors are meant to get. A
  *     caller that has to know when they do uses `moveProductionTraffic`
  *     (`production-edge.ts`) instead
- *   - {@link stopProductionInstance}
+ *   - {@link stopProductionInstance}: stop one that visitors do not get
+ *   - {@link takeDownProductionInstance}: stop one all the same, with the whole app
  *
  * Nothing here replaces a running version with another one. A caller starts the new
  * instance, waits until it is `live`, makes it current and stops the old one. An
@@ -41,7 +42,8 @@ import {
 } from './production-environment-store.js';
 import { noteDatabaseInUse } from './production-database.js';
 import { forgetProjectDomains } from './production-domains.js';
-import { ensureAddressLabel } from './production-domains-store.js';
+import { addressLabelOrNull } from './production-domains-store.js';
+import { edgeMaySendTo } from './production-edge-routes.js';
 import {
   releaseProductionSlot,
   reserveProductionSlot,
@@ -171,7 +173,8 @@ export function startProductionInstance(args: {
     );
   }
 
-  ensureAddressLabel({ orgId, projectId: project.id }, now);
+  // Without one the app starts all the same, and is reached once it has one.
+  addressLabelOrNull({ orgId, projectId: project.id }, now);
   const id = args.id ?? randomUUID();
   insertInstance({
     id,
@@ -197,10 +200,22 @@ export function startProductionInstance(args: {
 }
 
 /**
- * Take an instance off its host. Its place is given back once the host says that it
- * is gone. False when it had ended or was being stopped already.
+ * Take an instance off its host that visitors do not get any more. False when it had
+ * ended or was being stopped already, and while the edge may still send visitors to it,
+ * whatever the caller was told of a switch. Ask again later then.
  */
 export function stopProductionInstance(instanceId: string, now = Date.now()): boolean {
+  const instance = getInstance(instanceId);
+  if (!instance || edgeMaySendTo(instance)) return false;
+  return takeDownProductionInstance(instanceId, now);
+}
+
+/**
+ * Take an instance off its host, also with visitors on it: for a person who stops or
+ * replaces the app, and for a project that is gone. Its place is given back once the
+ * host says that it is gone. False when it had ended or was being stopped already.
+ */
+export function takeDownProductionInstance(instanceId: string, now = Date.now()): boolean {
   const instance = getInstance(instanceId);
   if (!instance || instance.endedAt !== null || instance.stopRequestedAt !== null) return false;
   patchInstance(
@@ -228,7 +243,7 @@ export function makeProductionInstanceCurrent(instanceId: string): boolean {
 export function replaceUnhealthyInstance(oldId: string, newId: string): void {
   const next = getInstance(newId)!;
   setCurrentInstanceId(next.orgId, next.projectId, newId);
-  stopProductionInstance(oldId);
+  takeDownProductionInstance(oldId);
 }
 
 function currentInstance(orgId: string, projectId: string): ProductionInstance | null {
@@ -311,7 +326,7 @@ export function removeProductionEnvironment(
   now = Date.now(),
 ): void {
   for (const i of listOpenInstances()) {
-    if (i.orgId === orgId && i.projectId === projectId) stopProductionInstance(i.id, now);
+    if (i.orgId === orgId && i.projectId === projectId) takeDownProductionInstance(i.id, now);
   }
   purgeEnvironment(orgId, projectId);
   forgetProjectDomains({ orgId, projectId });

@@ -59,7 +59,7 @@ export type SeedSend =
   | 'after-switch'
   | 'other-organization';
 
-const OTHER_ORGANIZATION = { id: 'second-organization', name: 'Second organization' };
+export const OTHER_ORGANIZATION = { id: 'second-organization', name: 'Second organization' };
 
 /** Through the switch route, so nothing may be running yet: a turn would go on in the wrong one. */
 export async function inOtherOrganization<T>(send: Send, work: () => T | Promise<T>): Promise<T> {

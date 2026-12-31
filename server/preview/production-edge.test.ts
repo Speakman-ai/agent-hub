@@ -11,8 +11,10 @@ import { autonomy } from '../test/autonomy.js';
 import { fakeDns, runningApp, setUpEdgeHub } from '../test/production-edge.js';
 import type { Project } from '../types.js';
 import { changeDomain, checkDomain, reserveAddress } from './production-domains.js';
+import { stopProductionInstance, takeDownProductionInstance } from './production-environment.js';
 import {
   getCurrentInstanceId,
+  getInstance,
   insertInstance,
   patchInstance,
 } from './production-environment-store.js';
@@ -292,6 +294,123 @@ describe('moveProductionTraffic', () => {
     expect(await moveProductionTraffic('new', { timeoutMs: 50 })).toMatchObject({
       reason: 'edge_not_confirmed',
     });
+  });
+});
+
+describe('two switches of one app', () => {
+  /** The edge asks by hand here, so that a test decides when it confirms. */
+  const loadNext = async (loaded?: string) => versionOf(await ask(loaded));
+  const confirm = (version: string) => ask(version).then(() => undefined);
+
+  it('tells the first that the second took its place, whichever the edge confirms', async () => {
+    const old = runningApp('shop', 20001);
+    second('new', 20002);
+    const first = await loadNext();
+    await confirm(first);
+    const toNew = moveProductionTraffic('new');
+    const back = moveProductionTraffic(old);
+    // The edge never had the new one, and names the old one: a success for one of them.
+    await confirm(first);
+    expect(await toNew).toMatchObject({ ok: false, reason: 'superseded' });
+    expect(await back).toEqual({ ok: true });
+    expect(getCurrentInstanceId(getActiveOrgId(), 'shop')).toBe(old);
+    expect(stopProductionInstance(old)).toBe(false);
+  });
+
+  it('both succeed when the second comes after the first was applied', async () => {
+    const old = runningApp('shop', 20001);
+    second('new', 20002);
+    const e = edge();
+    const order: string[] = [];
+    const move = (id: string) => moveProductionTraffic(id).then((r) => (order.push(id), r));
+    expect(await move('new')).toEqual({ ok: true });
+    expect(await move(old)).toEqual({ ok: true });
+    expect(order).toEqual(['new', old]);
+    await e.stop();
+  });
+
+  it('does not take the version from before a lost one for a confirmation', async () => {
+    const old = runningApp('shop', 20001);
+    second('new', 20002);
+    const first = await loadNext();
+    await confirm(first);
+    const lost = moveProductionTraffic('new', { timeoutMs: 100 });
+    // Handed out, perhaps loaded, and not a word since.
+    await loadNext(first);
+    expect(await lost).toMatchObject({ reason: 'edge_not_confirmed' });
+    expect(await moveProductionTraffic(old, { timeoutMs: 100 })).toMatchObject({
+      reason: 'edge_not_confirmed',
+    });
+    expect(stopProductionInstance('new')).toBe(false);
+    await confirm(first);
+    expect(await moveProductionTraffic(old)).toEqual({ ok: true });
+    expect(stopProductionInstance('new')).toBe(true);
+  });
+
+  it('confirms it with a version that came from the change of another app', async () => {
+    runningApp('shop', 20001);
+    second('new', 20002);
+    const other = runningApp('blog', 20003);
+    await confirm(await loadNext());
+    const moved = moveProductionTraffic('new');
+    patchInstance(other, { edgePort: 20004 });
+    const both = await loadNext();
+    patchInstance(other, { edgePort: 20005 });
+    await confirm(both);
+    expect(await moved).toEqual({ ok: true });
+  });
+
+  it('ends at once when the instance is stopped meanwhile', async () => {
+    runningApp('shop', 20001);
+    second('new', 20002);
+    const moved = moveProductionTraffic('new');
+    takeDownProductionInstance('new');
+    expect(await moved).toMatchObject({ reason: 'instance_not_live' });
+  });
+});
+
+describe('stopping an instance', () => {
+  it('waits for the edge to say that no visitors go there', async () => {
+    const old = runningApp('shop', 20001);
+    second('new', 20002);
+    const e = edge();
+    await expect.poll(() => getEdgeState('applied_routes')).toContain('20001');
+    expect(stopProductionInstance(old)).toBe(false);
+    expect(getInstance(old)!.stopRequestedAt).toBeNull();
+    // Its host does not name the address for a moment. The edge goes on using it.
+    patchInstance(old, { edgeHost: null });
+    expect(stopProductionInstance(old)).toBe(false);
+    patchInstance(old, { edgeHost: '10.0.153.7' });
+    await expect.poll(() => getEdgeState('applied_routes')).toContain('20001');
+    expect(await moveProductionTraffic('new')).toEqual({ ok: true });
+    expect(stopProductionInstance('new')).toBe(false);
+    expect(stopProductionInstance(old)).toBe(true);
+    await e.stop();
+  });
+
+  it('is refused while nobody knows what the version of the edge says', async () => {
+    const id = runningApp('shop', 20001);
+    setEdgeState('applied_version', 'f00');
+    expect(stopProductionInstance(id)).toBe(false);
+    second('new', 20002);
+    expect(stopProductionInstance('new')).toBe(false);
+    // As stored by a Hub from before routes were: known again when the edge asks next.
+    const { version } = currentEdgeConfig()!;
+    setEdgeState('applied_version', version);
+    await ask(version);
+    expect(stopProductionInstance('new')).toBe(true);
+    expect(stopProductionInstance(id)).toBe(false);
+  });
+
+  it('can be done all the same with the whole app, and on a Hub without an edge', async () => {
+    const id = runningApp('shop', 20001);
+    await ask(versionOf(await ask()));
+    second('new', 20002);
+    patchInstance('new', { edgePort: 20001, edgeHost: '10.0.153.7' });
+    expect(stopProductionInstance('new')).toBe(false);
+    expect(takeDownProductionInstance(id)).toBe(true);
+    vi.unstubAllEnvs();
+    expect(stopProductionInstance('new')).toBe(true);
   });
 });
 

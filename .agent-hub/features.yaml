@@ -1304,7 +1304,8 @@ features:
 
   - id: production-health
     name: Uptime and use of the production app
-    aliases: [production uptime, restarts, app cpu, app memory, app disk, self-running infrastructure]
+    aliases:
+      [production uptime, restarts, app cpu, app memory, app disk, self-running infrastructure]
     description: >-
       The Infrastructure page of a project created with the self-running option (web and mobile). It shows the state of
       the production app, its uptime over 24 hours and 7 days, restarts, and CPU, memory and disk against what is
@@ -1357,6 +1358,8 @@ features:
       - 'self-running-settings has no domain and says that an agent asked to use example.net; allowing it in the inbox as the Owner adds it within a minute, denying it adds nothing'
       - 'Adding shop.example.com there as the Owner works at once and shows a CNAME record to the built-in address; "co.uk" or "localhost" is refused with a reason, and so is anything under example-apps.com'
       - 'Check now in the QA environment answers that only the Hub with the production edge checks domains, because a preview has none'
+      - '"Self-running (web address taken)": its id and its first fallback self-running-address-taken-f094511d.example-apps.com belong to projects of another organization, so its built-in address is https://self-running-address-taken-fd96fe40.example-apps.com, also after a reload'
+      - '"Self-running (no web address)": every address it could get belongs to other projects. The Web address tab says "This project has no web address yet. Agent Hub tries to give it one every minute." with no address and no domain form, and Custom domain in its Setup tab is Missing with the same text'
       - 'The Production app card on the Deployments page links to the address'
       - 'Signed in as the User the fields are disabled; Harbor Ledger has no Web address tab and GET /api/projects/harbor-ledger/production/domain returns 404'
       - 'PUT /api/projects/self-running-active/production/domain with an X-Agent-Hub-Session-Id header (an agent) returns 202 and changes no domain'

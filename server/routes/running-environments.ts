@@ -16,6 +16,7 @@ import { createQaEnvironmentStore, type QaEnvironment } from '../finalize/qa-env
 import { getActiveOrgId, getAllOrgs, getOrg } from '../orgs.js';
 import { getCurrentInstanceId, getInstance } from '../preview/production-environment-store.js';
 import { stopProductionApp } from '../preview/production-deploy.js';
+import { edgeMaySendTo } from '../preview/production-edge-routes.js';
 import { stopProductionInstance } from '../preview/production-environment.js';
 import { createPrEnvironmentStore } from '../preview/pr-environments.js';
 import { readEnvironmentSweep, readRunningEnvironments } from '../preview/running-environments.js';
@@ -131,6 +132,13 @@ export default function createRunningEnvironmentsRoutes(
         if (instance?.orgId !== getActiveOrgId()) return notFound();
         // The one visitors get stands for the app, a second one only for itself.
         const isApp = getCurrentInstanceId(instance.orgId, instance.projectId) === id;
+        if (!isApp && edgeMaySendTo(instance)) {
+          res.status(409).json({
+            error:
+              'The production edge may still send visitors to this version. Try again in a minute, or stop the app.',
+          });
+          return;
+        }
         res.json({
           stopped: isApp
             ? stopProductionApp(instance.projectId, deps.broadcast)
