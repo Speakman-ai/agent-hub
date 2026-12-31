@@ -6,6 +6,7 @@
 export const PROJECT_SETTINGS_SECTIONS = [
   { key: 'session-setup', label: 'Session setup' },
   { key: 'autonomy', label: 'Autonomy' },
+  { key: 'goals', label: 'Goals' },
   { key: 'setup', label: 'Setup' },
   { key: 'database', label: 'Database' },
   { key: 'domain', label: 'Web address' },
@@ -28,6 +29,7 @@ export const DEFAULT_PROJECT_SETTINGS_SECTION: ProjectSettingsSection = 'session
 /** Only on a project created with the self-running option; on any other nothing may hint at them. */
 const SELF_RUNNING_SECTIONS: readonly string[] = [
   'autonomy',
+  'goals',
   'setup',
   'database',
   'domain',

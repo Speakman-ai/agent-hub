@@ -1621,6 +1621,20 @@ describe('ProjectsSection: project settings sections', () => {
     expect(linked.getByTestId('project-settings-section-session-setup')).toBeTruthy();
   });
 
+  it('has no Goals section on a project created without the option, also from a link', () => {
+    const linked = render(
+      <ProjectsSection
+        projects={projects}
+        projectId="p1"
+        section="goals"
+        onSectionChange={vi.fn()}
+      />,
+    );
+    expect(linked.queryByTestId('project-settings-tab-goals')).toBeNull();
+    expect(linked.queryByTestId('project-goals')).toBeNull();
+    expect(linked.getByTestId('project-settings-section-session-setup')).toBeTruthy();
+  });
+
   it('has no Autonomy section on a project created without the option, also from a link', () => {
     const linked = render(
       <ProjectsSection
@@ -1644,6 +1658,7 @@ describe('ProjectsSection: project settings sections', () => {
     );
     expect(view.getByTestId('project-settings-tab-autonomy')).toBeTruthy();
     expect(view.getByTestId('project-settings-tab-setup')).toBeTruthy();
+    expect(view.getByTestId('project-settings-tab-goals')).toBeTruthy();
   });
 
   it('saves commands without touching ReAct budgets', async () => {

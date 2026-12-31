@@ -22,6 +22,12 @@ import type {
 } from '../types.js';
 import { resolveShouldAutoMerge } from '../auto-merge.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
+import {
+  goalsRefuseAutomatedMerge,
+  goalsRefuseGithubHead,
+  personMergesGoals,
+} from '../project-goals-merge.js';
+import type { GhRunner } from '../github-auto-merge.js';
 import { bareRepoPath, hostedRepoExists } from '../native-pr/host.js';
 import { revParse } from '../native-pr/git-read.js';
 import { isRetryableMergeBlock } from '../native-pr/merge-block.js';
@@ -119,13 +125,18 @@ async function autoMergeFinalizedPr(
   if (!routeDeps) return { kind: 'skipped' };
   const deps = routeDeps;
   if (!resolveShouldAutoMerge(override, project.githubWorkflow)) return { kind: 'skipped' };
+  // Resolve the GitHub token lazily — only when the dispatcher actually
+  // runs `gh` (the github.com branch). Native Hub PRs merge in-process and
+  // need no GitHub credentials; a Hub-hosted project without a GitHub repo
+  // configured must not fail token resolution before reaching that path.
+  const runGh: GhRunner = async (args) => {
+    const token = await resolveOrgOwnerGithubToken(deps.config, project.githubRepo ?? null);
+    const env = autoGitChildEnv(token);
+    return execFileAsync('gh', args, { cwd, env, timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
+  };
   // The settings can change during the up to one hour GitHub's checks take.
   const currentProject = (): Project => deps.findProject?.(project.id) ?? project;
   try {
-    // Resolve the GitHub token lazily — only when the dispatcher actually
-    // runs `gh` (the github.com branch). Native Hub PRs merge in-process and
-    // need no GitHub credentials; a Hub-hosted project without a GitHub repo
-    // configured must not fail token resolution before reaching that path.
     const outcome = await autoMergeReadyPr({
       prUrl,
       project,
@@ -137,13 +148,14 @@ async function autoMergeFinalizedPr(
       landGuard: (land) =>
         headPushRefusal(deps.stmts, project.id, land?.headSha) ??
         qaRefusesAutomatedMerge(deps.stmts, currentProject(), land.headSha),
+      landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, currentProject(), land),
       guardGithubHead: () => qaRequiredForPr(deps.stmts, currentProject(), prUrl),
+      githubHeadCheck: () =>
+        personMergesGoals(currentProject())
+          ? (headSha) => goalsRefuseGithubHead(deps.stmts, currentProject(), prUrl, headSha, runGh)
+          : null,
       title,
-      runGh: async (args) => {
-        const token = await resolveOrgOwnerGithubToken(deps.config, project.githubRepo ?? null);
-        const env = autoGitChildEnv(token);
-        return execFileAsync('gh', args, { cwd, env, timeout: 15_000, maxBuffer: 1024 * 1024 });
-      },
+      runGh,
     });
     console.log(`[finalize-automation] ${outcome.note}`);
     // A local merge has no PR on any host; the same card side effects apply.

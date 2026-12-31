@@ -377,6 +377,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'disk-space',
     'qa-health-alerts',
     'spend-limit-notices',
+    'goal-measures',
     'qa-video-sweep',
     'stored-desktop-cleanup',
     'embedding-maintenance',

@@ -3687,6 +3687,28 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       PRIMARY KEY (project_id, month_start)
     );
   `);
+  // The measures of self-running projects over time, and the goals files people saved
+  // (project-goals-store.ts).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS goal_measure_values (
+      project_id TEXT NOT NULL,
+      measure_key TEXT NOT NULL,
+      day TEXT NOT NULL,
+      value REAL NOT NULL,
+      read_at TEXT NOT NULL,
+      entered_by TEXT,
+      PRIMARY KEY (project_id, measure_key, day)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS project_goal_edits (
+      project_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      user_id TEXT,
+      blob TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_goal_edits_project
+      ON project_goal_edits(project_id);
+  `);
   // The epic manager's outbox: events, ready cards, and the kickoff brief
   // waiting to wake the manager. A row is deleted only once its wake was
   // delivered, so a failed send or a restart loses nothing.

@@ -20,6 +20,7 @@
  */
 import type { Project } from '../types.js';
 import { parseNativePrUrl } from '../native-pr/url.js';
+import type { LandCheck } from '../native-pr/merge.js';
 import {
   mergeIntoLocalRepo,
   parseLocalShipUrl,
@@ -44,6 +45,7 @@ export interface NativePrMerger {
     actor: string;
     armOnMergeChecks?: boolean;
     landGuard?: (land: { headSha: string }) => string | null;
+    landCheck?: LandCheck;
   }): Promise<
     | { ok: true; mergedSha: string }
     | { ok: false; status: number; error: string; mergeable?: false }
@@ -87,6 +89,13 @@ export async function autoMergeReadyPr(args: {
    * then judges the live head and pins the merge to it.
    */
   guardGithubHead?: () => boolean;
+  /** Native and local merges: asked before `landGuard` about the commits about to be merged. */
+  landCheck?: LandCheck;
+  /**
+   * GitHub PRs: the same question, answered from GitHub about the live head after the
+   * checks wait. Null when there is nothing to ask. One that is asked pins the merge.
+   */
+  githubHeadCheck?: () => ((headSha: string) => Promise<string | null>) | null;
   /** Commit title for a local merge (no PR carries one). */
   title?: string | null;
 }): Promise<AutoMergeReadyPrResult> {
@@ -103,6 +112,7 @@ export async function autoMergeReadyPr(args: {
       method: method === '--merge' ? 'merge' : 'squash',
       actor: AUTO_MERGE_ACTOR,
       landGuard: args.landGuard,
+      landCheck: args.landCheck,
     });
     if (!result.merged) throw new Error(result.note);
     return {
@@ -130,6 +140,7 @@ export async function autoMergeReadyPr(args: {
       // session's automation level and turn-error gates.
       armOnMergeChecks: false,
       landGuard: args.landGuard,
+      landCheck: args.landCheck,
     });
     if (!result.ok) {
       throw new Error(
@@ -146,7 +157,9 @@ export async function autoMergeReadyPr(args: {
   const outcome = await mergeOrEnableGithubAutoMerge(prUrl, runGh, method, {
     headGuard: () => {
       const { landGuard } = args;
-      return landGuard && args.guardGithubHead?.() ? (headSha) => landGuard({ headSha }) : null;
+      const check = args.githubHeadCheck?.() ?? null;
+      if (!check && !(landGuard && args.guardGithubHead?.())) return null;
+      return async (headSha) => (await check?.(headSha)) ?? landGuard?.({ headSha }) ?? null;
     },
   });
   return {

@@ -59,9 +59,11 @@ import ProjectMembersSection from './ProjectMembersSection';
 import ProjectAutonomySection from './ProjectAutonomySection';
 import ProductionDomainSection from './ProductionDomainSection';
 import ProductionEmailSection from './ProductionEmailSection';
+import ProjectGoalsSection from './ProjectGoalsSection';
 import ProjectSetupStatus from './ProjectSetupStatus';
 import ProductionDatabaseSection from './ProductionDatabaseSection';
 import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
+import { GOALS_COPY } from '@shared/utils/projectGoals';
 import { PRODUCTION_DATABASE_COPY } from '@shared/utils/productionDatabase';
 import { DOMAIN_COPY } from '@shared/utils/productionDomain';
 import { EMAIL_COPY } from '@shared/utils/productionEmail';
@@ -955,6 +957,7 @@ function ProjectReactBudgetsEditor({ project, showToast, onProjectsChange }: any
 const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   'session-setup': 'Commands, startup steps and defaults for new sessions in this project.',
   autonomy: 'What agents may do in this project without a person, and what stops them.',
+  goals: GOALS_COPY.hint,
   setup: SETUP_STATUS_COPY.hint,
   database: PRODUCTION_DATABASE_COPY.hint,
   domain: DOMAIN_COPY.intro,
@@ -1231,6 +1234,15 @@ export function ProjectsSection({
             project={p}
             revision={projects}
             onProjectsChange={onProjectsChange}
+          />
+        );
+      case 'goals':
+        return (
+          <ProjectGoalsSection
+            key={p.id}
+            project={p}
+            revision={projects}
+            onSessionStarted={onSessionStarted}
           />
         );
       case 'setup':

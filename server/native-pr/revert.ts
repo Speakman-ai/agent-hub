@@ -30,6 +30,7 @@ import { execGit } from '../git-exec.js';
 import { actorForTrailer } from '../commit-message-redaction.js';
 import { checkCommitMessage } from './commit-message-check.js';
 import { git, revParse } from './git-read.js';
+import type { LandCheck } from './merge.js';
 
 const GIT_TIMEOUT_MS = 60_000;
 /** Same ceiling git-read.ts uses for diff output. */
@@ -43,6 +44,8 @@ export interface RevertArgs {
   prNumber: number;
   /** Recorded in the commit message trailer (userId or username). */
   actor: string;
+  /** As for a merge: asked about the base and the revert commit before the base moves. */
+  checkLand?: LandCheck;
 }
 
 export type RevertResult =
@@ -239,6 +242,9 @@ async function tryRevertOnce(args: RevertArgs): Promise<RevertResult> {
       { timeout: GIT_TIMEOUT_MS, env: { ...process.env, ...COMMITTER_ENV } },
     );
     const revertSha = commitOut.trim();
+
+    const unfit = (await args.checkLand?.({ repoPath, baseSha, headSha: revertSha })) ?? null;
+    if (unfit) return { ok: false, reason: 'refused', detail: unfit };
 
     // CAS: refuse to clobber a base that moved while we built the revert.
     try {

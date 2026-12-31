@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import type { Project, RouteDeps } from '../types.js';
@@ -328,6 +328,89 @@ describe('PR Actions route', () => {
       vi.doUnmock('../github-oauth.js');
       vi.doUnmock('./pr-list.js');
       vi.doUnmock('../github-card-on-merge.js');
+    });
+  });
+
+  describe('goals of a supervised self-running project on GitHub', () => {
+    const prUrl = 'https://github.com/owner/repo/pull/42';
+    const agent = { 'X-Agent-Hub-Session-Id': 's1' };
+    const writes: Array<{ endpoint: string; body?: Record<string, unknown> }> = [];
+    let changed: string;
+
+    async function app(level = 'supervised') {
+      writes.length = 0;
+      vi.doMock('../github-oauth.js', () => ({
+        githubUserApiRequest: vi.fn(
+          async (args: { endpoint: string; method?: string; body?: Record<string, unknown> }) => {
+            if (args.method) writes.push(args);
+            if (args.endpoint.includes('/compare/')) {
+              return { files: [{ filename: changed, sha: 'blob', status: 'modified' }] };
+            }
+            return { head: { ref: 'work', sha: 'head1' }, base: { ref: 'main' } };
+          },
+        ),
+      }));
+      vi.doMock('./pr-list.js', () => ({
+        resolveUserToken: vi.fn(async () => 'token-1'),
+        parseRepoFullName: () => ({ owner: 'owner', repo: 'repo' }),
+      }));
+      vi.doMock('../github-card-on-merge.js', () => ({ handleGithubCardOnMerge: vi.fn() }));
+      vi.doMock('../pr-auto-merge.js', () => ({
+        setGithubPrAutoMerge: vi.fn(async ({ enabled }) => ({ enabled, mergeMethod: 'squash' })),
+      }));
+      // The first project of the repository is an ordinary one.
+      const projects = [
+        { id: 'plain', githubRepo: 'owner/repo' },
+        { id: 'p1', githubRepo: 'owner/repo', autonomy: { enabled: true, level } },
+      ];
+      return buildApp({
+        getProjects: vi.fn(() => projects) as never,
+        stmts: { listFinalizeRunsByPushedHeadSha: { all: () => [] } } as never,
+      });
+    }
+    const merges = () => writes.filter((w) => w.endpoint.endsWith('/merge'));
+
+    afterEach(() => {
+      for (const mod of ['../github-oauth.js', './pr-list.js']) vi.doUnmock(mod);
+      for (const mod of ['../github-card-on-merge.js', '../pr-auto-merge.js']) vi.doUnmock(mod);
+    });
+
+    it("does not merge an agent's change of the goals, and lets a person", async () => {
+      changed = '.agent-hub/goals.md';
+      const hub = await app();
+      const refused = await request(hub).post('/api/pr/merge').set(agent).send({ prUrl });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatch(/changes the project goals/);
+      expect(merges()).toEqual([]);
+      await request(hub).post('/api/pr/merge').send({ prUrl }).expect(200);
+      expect(merges()[0]!.body).toEqual({ merge_method: 'squash' });
+      const free = await app('self_running');
+      await request(free).post('/api/pr/merge').set(agent).send({ prUrl }).expect(200);
+    });
+
+    it('merges any other change of an agent only at the commit it checked', async () => {
+      changed = 'src/app.ts';
+      await request(await app())
+        .post('/api/pr/merge')
+        .set(agent)
+        .send({ prUrl })
+        .expect(200);
+      expect(merges()[0]!.body).toEqual({ merge_method: 'squash', sha: 'head1' });
+    });
+
+    it('lets only a person turn on auto-merge, and anyone turn it off', async () => {
+      const hub = await app();
+      const send = (enabled: boolean, headers = {}) =>
+        request(hub).post('/api/pr/auto-merge').set(headers).send({ prUrl, enabled });
+      expect((await send(true, agent)).status).toBe(403);
+      expect((await send(false, agent)).status).toBe(200);
+      expect((await send(true)).status).toBe(200);
+      const free = await app('self_running');
+      const res = await request(free)
+        .post('/api/pr/auto-merge')
+        .set(agent)
+        .send({ prUrl, enabled: true });
+      expect(res.status).toBe(200);
     });
   });
 });

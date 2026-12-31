@@ -7,6 +7,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'fs';
 import os from 'os';
@@ -251,6 +252,21 @@ describe('turn snapshots', () => {
       sha: null,
       branch: null,
     });
+  });
+
+  it('sees an edit of the same size made in the second the file was indexed', async () => {
+    const second = Math.floor(Date.now() / 1000) - 10;
+    const file = path.join(repo, 'src/edit.ts');
+    // The change time cannot be set, and would give the edit away.
+    sh('config', 'core.trustctime', 'false');
+    utimesSync(file, second, second);
+    sh('update-index', '--refresh');
+    utimesSync(path.join(repo, '.git', 'index'), second, second);
+    await recordTurnStart(repo, 's1', 't1');
+    write('src/edit.ts', 'changed\n');
+    utimesSync(file, second, second);
+    await recordTurnEnd(repo, 's1', 't1');
+    expect((await readTurn(repo, 's1', 't1'))?.files.map((f) => f.path)).toEqual(['src/edit.ts']);
   });
 
   it('reports paths relative to a folder that is a subfolder of the repository', async () => {

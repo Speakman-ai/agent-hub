@@ -33,7 +33,7 @@ export interface AutoMergeOutcome {
 }
 
 /** Why the commit about to merge must not, or null. */
-export type HeadGuard = (headSha: string) => string | null;
+export type HeadGuard = (headSha: string) => string | null | Promise<string | null>;
 
 export interface AutoMergeCheckWaitOptions {
   /**
@@ -272,7 +272,7 @@ export async function mergeOrEnableGithubAutoMerge(
 
   const guard = waitOptions.headGuard?.() ?? null;
   if (guard) {
-    const refused = guard(headSha);
+    const refused = await guard(headSha);
     if (refused) throw new Error(refused);
     await mergePinnedHead(prUrl, runGh, method, headSha);
     return {

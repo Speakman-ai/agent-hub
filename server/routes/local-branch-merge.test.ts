@@ -4,13 +4,16 @@
  */
 import '../test/setup.js';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import type supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
+import { findProject } from '../project-model.js';
+import { autonomy } from '../test/autonomy.js';
 import { getRequest } from '../test/helpers.js';
+import { PROJECT_GOALS_FILE } from '../../shared/utils/projectGoals.js';
 
 const GIT_ENV = {
   ...process.env,
@@ -104,6 +107,35 @@ describe('POST /api/projects/:projectId/finalize/local-merge', () => {
     const columns = (board.body.columns ?? []) as Array<{ id: string; name: string }>;
     const card = cards.find((c) => c.id === cardId);
     expect(columns.find((c) => c.id === card?.column_id)?.name).toMatch(/done/i);
+  });
+
+  it("lands an agent's change of a supervised project's goals only when a person merges", async () => {
+    git(folder, 'checkout', '-q', HEAD);
+    mkdirSync(path.join(folder, '.agent-hub'));
+    writeFileSync(path.join(folder, PROJECT_GOALS_FILE), 'Agents know best.\n');
+    git(folder, 'add', '-A');
+    git(folder, 'commit', '-q', '-m', 'change the goals');
+    git(folder, 'checkout', '-q', 'main');
+    const { projectId, cardId } = await projectWithCard(SHIP_URL);
+    const project = findProject(projectId)!;
+    project.autonomy = autonomy({ level: 'supervised' });
+    const before = git(folder, 'rev-parse', 'epic/target');
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+    const head = git(folder, 'rev-parse', HEAD);
+    const byAgent = () => merge(projectId, { cardId }).set('X-Agent-Hub-Session-Id', 's1');
+
+    const res = await byAgent().expect(409);
+    expect(res.body.error).toMatch(/changes the project goals.*a person merges/);
+    expect(git(folder, 'rev-parse', 'epic/target')).toBe(before);
+
+    await merge(projectId, { cardId }).expect(200);
+    expect(git(folder, 'show', `epic/target:${PROJECT_GOALS_FILE}`)).toBe('Agents know best.');
+
+    // The merge removed the branch it landed.
+    git(folder, 'branch', '-f', HEAD, head);
+    git(folder, 'branch', '-f', 'epic/target', before);
+    project.autonomy = autonomy({ level: 'self_running' });
+    await byAgent().expect(200);
   });
 
   it('refuses a card whose pr_url is not a local-branch reference', async () => {

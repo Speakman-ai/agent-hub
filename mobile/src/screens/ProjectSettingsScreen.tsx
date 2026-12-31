@@ -19,6 +19,7 @@ import ProjectDefaultAutomationSection from '../components/settings/ProjectDefau
 import ProjectAutonomySection from '../components/settings/ProjectAutonomySection';
 import ProductionDomainSection from '../components/settings/ProductionDomainSection';
 import ProductionEmailSection from '../components/settings/ProductionEmailSection';
+import ProjectGoalsSection from '../components/settings/ProjectGoalsSection';
 import ProjectSetupStatus from '../components/settings/ProjectSetupStatus';
 import ProductionDatabaseSection from '../components/settings/ProductionDatabaseSection';
 import ProjectEmailLogoSection from '../components/settings/ProjectEmailLogoSection';
@@ -164,6 +165,14 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
             project={project}
             revision={projects}
             onProjectsChange={refreshProjects}
+          />
+        ) : null}
+        {project.autonomy ? (
+          <ProjectGoalsSection
+            key={project.id}
+            project={project}
+            revision={projects}
+            onSessionStarted={openStartedSession}
           />
         ) : null}
         {project.autonomy ? (

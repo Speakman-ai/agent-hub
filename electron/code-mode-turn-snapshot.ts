@@ -136,7 +136,7 @@ export async function snapshotTree(
       folder,
       await gitText(folder, ['rev-parse', '--git-path', 'index'], { signal }),
     );
-    await fsp.copyFile(realIndex, index).catch(() => {});
+    await copyIndex(realIndex, index);
     const env = { GIT_INDEX_FILE: index };
     await clearIndexFlags(folder, env, signal);
     await git(folder, ['add', '--all', '--', '.'], { env, signal });
@@ -147,6 +147,23 @@ export async function snapshotTree(
     return { tree, rawTree };
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Copy the index with the time of the original, in whole seconds. Git reads a file
+ * again when it is not older than the index, because an edit that keeps the size can
+ * share the second of the cached one. The time of the copy itself would hide such an
+ * edit. A repository without an index has nothing to copy.
+ */
+async function copyIndex(from: string, to: string): Promise<void> {
+  try {
+    const seconds = Math.floor((await fsp.stat(from)).mtimeMs / 1000);
+    await fsp.copyFile(from, to);
+    await fsp.utimes(to, seconds, seconds);
+  } catch {
+    // Without the stat cache git hashes every file.
+    await fsp.rm(to, { force: true });
   }
 }
 

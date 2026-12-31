@@ -41,6 +41,7 @@ describe('tryAutoMergeArmedNativePr', () => {
       mergeMethod: 'squash',
       actor: NATIVE_AUTO_MERGE_ACTOR,
       landGuard: expect.any(Function),
+      landCheck: expect.any(Function),
     });
   });
 
@@ -61,6 +62,26 @@ describe('tryAutoMergeArmedNativePr', () => {
     expect(await refusalFor([run(null), run(pass)])).toBeNull();
     // Not a Finalize head, so it never had a QA stage.
     expect(await refusalFor([])).toBeNull();
+  });
+
+  it('asks whether the head changes the goals, on a supervised project', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const reasonOn = async (level: string) => {
+      const d = deps(
+        { number: 7, status: 'open', auto_merge: 1, base_branch: 'main' },
+        async (a: any) => {
+          const error = await a.landCheck({ repoPath: '/nowhere', baseSha: 'b1', headSha: 'h1' });
+          return error ? { ok: false, status: 409, error } : { ok: true, mergedSha: 'abc' };
+        },
+      );
+      Object.assign(d.stmts, { listFinalizeRunsByPushedHeadSha: { all: () => [] } });
+      const own = { ...project, autonomy: { enabled: true, level } };
+      return (await tryAutoMergeArmedNativePr(d, { project: own, number: 7 })).reason ?? null;
+    };
+    // There is no repository to read here.
+    expect(await reasonOn('supervised')).toMatch(/changes the project goals/);
+    expect(await reasonOn('self_running')).toBeNull();
+    vi.restoreAllMocks();
   });
 
   it('stays unmerged (with the block reason) when merge is not yet allowed', async () => {

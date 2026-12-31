@@ -13,6 +13,8 @@ const PR = 'https://github.com/acme/repo/pull/42';
 let liveHead = OLD;
 let onChecksRead = () => {};
 const gh: string[][] = [];
+/** What `gh api` answers, by endpoint. */
+let answers: Record<string, unknown> = {};
 vi.mock('child_process', async (importActual) => ({
   ...(await importActual<typeof import('child_process')>()),
   execFile: (cmd: string, args: string[], _opts: unknown, done: (e: null, r: unknown) => void) => {
@@ -23,7 +25,8 @@ vi.mock('child_process', async (importActual) => ({
     ];
     const view = JSON.stringify({ headRefOid: liveHead, statusCheckRollup });
     if (args[1] === 'view') onChecksRead();
-    done(null, { stdout: args[1] === 'view' ? view : '{}', stderr: '' });
+    const answer = JSON.stringify(answers[args.at(-1)!] ?? {});
+    done(null, { stdout: args[1] === 'view' ? view : answer, stderr: '' });
   },
 }));
 vi.mock('../auto-git.js', async (importActual) => ({
@@ -68,6 +71,7 @@ const parked = {
   qa_outcome: qa('passed', OLD),
 } as unknown as FinalizeRunRow;
 let published: FinalizeRunRow[] = [];
+let project: Record<string, unknown>;
 
 async function autoPush(): Promise<string[][]> {
   const done = autoPushReadyFinalizeRun({ sessionId: 's1', runId: 'run1' });
@@ -79,10 +83,11 @@ async function autoPush(): Promise<string[][]> {
 beforeEach(() => {
   vi.useFakeTimers();
   gh.length = 0;
+  answers = {};
   liveHead = OLD;
   onChecksRead = () => {};
   published = [];
-  const project = { id: 'p1', gitHost: 'github', finalizeQa: { mode: 'required' } };
+  project = { id: 'p1', gitHost: 'github', finalizeQa: { mode: 'required' } };
   setFinalizeAutomationRouteDeps({
     stmts: {
       getSession: {
@@ -132,5 +137,39 @@ describe('auto-merge of a GitHub PR with required QA', () => {
       } as FinalizeRunRow);
     };
     expect(await autoPush()).toEqual([]);
+  });
+});
+
+describe('auto-merge of a GitHub PR of a supervised self-running project', () => {
+  beforeEach(() => {
+    project.finalizeQa = undefined;
+    project.autonomy = { enabled: true, level: 'supervised' };
+  });
+  const write = (args: string[]) => args.includes('PUT') || args[1] === 'merge';
+
+  it('waits for a person when it cannot tell whether the goals change', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect((await autoPush()).filter(write)).toEqual([]);
+    project.autonomy = { enabled: true, level: 'self_running' };
+    published = [];
+    expect((await autoPush()).filter(write)).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it('compares with the branch the PR goes into, and pins the merge to the head', async () => {
+    answers = {
+      'repos/acme/repo/pulls/42': { head: { sha: OLD }, base: { ref: 'release' } },
+      [`repos/acme/repo/compare/release...${OLD}`]: { files: [] },
+    };
+    const [merge, ...more] = (await autoPush()).filter(write);
+    expect(merge).toContain(`sha=${OLD}`);
+    expect(more).toEqual([]);
+
+    answers[`repos/acme/repo/compare/release...${OLD}`] = {
+      files: [{ filename: '.agent-hub/goals.md', sha: 'x', status: 'modified' }],
+    };
+    published = [];
+    gh.length = 0;
+    expect((await autoPush()).filter(write)).toEqual([]);
   });
 });

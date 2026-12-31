@@ -159,25 +159,40 @@ function globsFrom(value: unknown, key: string): string[] {
   throw new Error(`${key} must be a string or a list of strings`);
 }
 
-/** Parses Cursor/Claude-style frontmatter. Never throws. */
-export function parseRuleFrontmatter(text: string): ParsedFrontmatter {
+/**
+ * The YAML between the opening and closing `---` lines and the text after them.
+ * `yamlText` is null when the text starts without frontmatter or never ends it;
+ * `error` says so in the second case.
+ */
+export function splitFrontmatter(text: string): {
+  yamlText: string | null;
+  body: string;
+  error: string | null;
+} {
   const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  const empty = { description: null, globs: [], alwaysApply: false };
   const opening = /^---[ \t]*\n/.exec(normalized);
-  if (!opening) {
-    return { ...empty, body: normalized.trim(), parseError: null };
-  }
+  if (!opening) return { yamlText: null, body: normalized.trim(), error: null };
   const afterOpen = normalized.slice(opening[0].length);
   const closing = /^---[ \t]*$/m.exec(afterOpen);
   if (!closing) {
     return {
-      ...empty,
+      yamlText: null,
       body: normalized.trim(),
-      parseError: 'Frontmatter starts with --- but has no closing --- line',
+      error: 'Frontmatter starts with --- but has no closing --- line',
     };
   }
-  const yamlText = afterOpen.slice(0, closing.index);
-  const body = afterOpen.slice(closing.index + closing[0].length).trim();
+  return {
+    yamlText: afterOpen.slice(0, closing.index),
+    body: afterOpen.slice(closing.index + closing[0].length).trim(),
+    error: null,
+  };
+}
+
+/** Parses Cursor/Claude-style frontmatter. Never throws. */
+export function parseRuleFrontmatter(text: string): ParsedFrontmatter {
+  const empty = { description: null, globs: [], alwaysApply: false };
+  const { yamlText, body, error } = splitFrontmatter(text);
+  if (yamlText === null) return { ...empty, body, parseError: error };
   try {
     const data: unknown = parseFrontmatterYaml(yamlText);
     if (data === null || data === undefined) return { ...empty, body, parseError: null };

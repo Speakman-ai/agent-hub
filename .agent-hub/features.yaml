@@ -1195,6 +1195,36 @@ features:
       - server/routes/replays*.ts
       - server/preview-fixture/recordings.ts
 
+  - id: project-goals
+    name: Goals of a self-running project
+    aliases: [goals, product goals, measures, goals.md, what the product is for]
+    description: Only on a project created with the self-running option. Its repository has .agent-hub/goals.md, written from the description when the project is created, with who the product is for, what it must do, what it must not become and up to five measures. Project settings have a Goals section (web, a tab beside Autonomy; mobile, under Autonomy) with the text and, per measure, its source, its current value and when it was read or entered. A measure that cannot be read says why. An Admin or Owner edits the goals there; saving commits the file in a session, and the goals change once Finalize has merged it. Editing again before that continues the same session. A file that cannot be parsed shows the reason and Repair the file. Numbers of a measure read from "A number a person enters" are typed in the section and take effect at once. Agents change the file in their own session; on a supervised project automation does not merge that, a person presses Merge.
+    route: /#/project-settings%3Aself-running-goals%3Agoals
+    steps:
+      - Select a project created with the option in the top bar, then open Settings, Project Configuration and the Goals tab (mobile, scroll to Goals)
+      - Press Edit goals, change a part or a measure and press Save in a session; the session opens, and its Code view shows the change
+      - Type a number under a measure a person enters and press Save number
+      - GET /api/projects/<id>/goals returns the same
+    proof:
+      - '"Self-running (goals)" (self-running-goals) shows Visits "3 visits", Errors "7.5%", Requests for help "2 tickets" and Deploys that went well "75%", each with "Read <date> <time> UTC". The error rate covers 24 hours, so it reads "Not readable" once the environment is a day old'
+      - '"Traders on the waiting list" in the same project reads "No number yet" until a number is saved, then for example "37 traders" with "Entered <date> <time> UTC by <name>"'
+      - '"Allotment Swap" (allotment-swap) was created from the description "Allotment Swap is for neighbours who rent an allotment garden and grow more than they can eat. They offer spare vegetables with a photo, and someone close by picks a time to collect them. It must not become a shop: no prices and no payments." and the answers web app, auth, database and magic link. Its first sentence is under Who it is for, all of it under What it must do, the last sentence under What it must not become, with four measures that have nothing to read yet except Requests for help, "0 tickets"'
+      - '"Self-running (malformed goals)" (self-running-goals-malformed) shows "The goals file could not be parsed:" with a reason and Repair the file, and its other tabs work'
+      - 'In "Self-running (goals)", adding a sentence to What it must do and saving opens the session "Edit the project goals", whose changes are that sentence in .agent-hub/goals.md. The Goals tab still shows the old text and "Your last edit is in a session and not merged yet."'
+      - 'Signed in as the User, there is no edit button and no number field, and it reads "Only an Admin or Owner can edit the goals."'
+      - 'The ordinary project Harbor Ledger has no Goals tab, also at /#/project-settings%3Aharbor-ledger%3Agoals, and GET /api/projects/harbor-ledger/goals returns 404'
+      - 'PUT /api/projects/self-running-goals/goals with an X-Agent-Hub-Session-Id header (an agent) returns 403 goals_require_person'
+    paths:
+      - shared/utils/projectGoals.ts
+      - shared/hooks/useProjectGoals.ts
+      - client/src/components/ProjectGoalsSection.tsx
+      - mobile/src/components/settings/ProjectGoalsSection.tsx
+      - server/project-goals*.ts
+      - server/goal-measure-registry.ts
+      - server/goal-measures/*.ts
+      - server/routes/project-goals*.ts
+      - server/preview-fixture/project-goals.ts
+
   - id: project-setup-status
     name: Setup status of a self-running project
     aliases: [setup list, setup status, what is set up, what is missing, what is left]

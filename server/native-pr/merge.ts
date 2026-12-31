@@ -20,6 +20,12 @@ import { git, mergeTree, revParse } from './git-read.js';
 
 export type MergeMethod = 'squash' | 'merge';
 
+export type LandCheck = (land: {
+  repoPath: string;
+  baseSha: string;
+  headSha: string;
+}) => Promise<string | null>;
+
 export interface MergeArgs {
   repoPath: string;
   baseBranch: string;
@@ -35,6 +41,12 @@ export interface MergeArgs {
   expectedHeadSha?: string | null;
   /** Delete the head branch after merging (default true, GitHub-style). */
   deleteHeadBranch?: boolean;
+  /**
+   * Asked about the exact commits that are about to be merged, for a condition
+   * that has to read them. A reason refuses the merge. Runs before `beforeLand`,
+   * so that one stays the last word.
+   */
+  checkLand?: LandCheck;
   /**
    * Called right before the base ref moves; a non-null reason refuses the
    * merge. Lets a caller re-check a condition that can change while the
@@ -148,6 +160,8 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
   if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
   const mergedSha = await commitTree(repoPath, tree.treeOid, parents, checked.message);
 
+  const unfit = (await args.checkLand?.({ repoPath, baseSha, headSha })) ?? null;
+  if (unfit) return { ok: false, reason: 'refused', detail: unfit };
   const refused = args.beforeLand?.({ headSha }) ?? null;
   if (refused) return { ok: false, reason: 'refused', detail: refused };
   try {

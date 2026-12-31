@@ -54,6 +54,9 @@ vi.mock('../components/settings/ProjectDefaultAutomationSection', () => ({ defau
 vi.mock('../components/settings/ProjectAutonomySection', () => ({
   default: () => <div data-testid="autonomy" />,
 }));
+vi.mock('../components/settings/ProjectGoalsSection', () => ({
+  default: () => <div data-testid="project-goals" />,
+}));
 vi.mock('../components/settings/ProjectSetupStatus', () => ({
   default: () => <div data-testid="setup-status" />,
 }));
@@ -162,6 +165,7 @@ describe('ProjectSettingsScreen, Autonomy', () => {
       );
       await flush();
       expect(container.querySelectorAll('[data-testid="autonomy"]')).toHaveLength(count);
+      expect(container.querySelectorAll('[data-testid="project-goals"]')).toHaveLength(count);
       expect(container.querySelectorAll('[data-testid="setup-status"]')).toHaveLength(count);
       expect(container.querySelectorAll('[data-testid="production-domain"]')).toHaveLength(count);
       expect(container.querySelectorAll('[data-testid="production-email"]')).toHaveLength(count);

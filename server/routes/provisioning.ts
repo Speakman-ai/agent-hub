@@ -37,6 +37,7 @@ import { resolveProjectSkillsDir } from '../project-model.js';
 import { reserveAddress } from '../preview/production-domains.js';
 import { wireProduction } from '../preview/production-wiring.js';
 import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
+import { seedGoalsOnScaffold } from '../project-goals-file.js';
 import { autonomyPersonRefusal, spendCapRefusal } from './project-autonomy.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
 import { getTemplate } from '../provisioning/templates.js';
@@ -526,6 +527,8 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       executor: executorFactory(deps),
       stmts,
     });
+
+    seedGoalsOnScaffold(jobId, project, path.join(dataDir, 'workspace'), payload);
 
     // Subscribe to the job so we can auto-bake `prEnv.devServer` defaults
     // into the project as soon as the template tree lands on disk. The

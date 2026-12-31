@@ -33,7 +33,7 @@ import path from 'path';
 import { execGit } from '../git-exec.js';
 import type { Project } from '../types.js';
 import { isLocalOnlyProject } from '../project-mode.js';
-import { mergePullRequest } from '../native-pr/merge.js';
+import { mergePullRequest, type LandCheck } from '../native-pr/merge.js';
 import { localShipUrl, parseLocalShipUrl } from '../../shared/utils/localShipRef.js';
 
 export {
@@ -425,6 +425,8 @@ export async function mergeIntoLocalRepo(args: {
   actor: string;
   /** Re-checked right before the base moves; a reason refuses the merge. */
   landGuard?: (land: { headSha: string }) => string | null;
+  /** Asked before `landGuard` about the commits about to be merged. */
+  landCheck?: LandCheck;
   /** Runs while every working tree's index is locked (tests drive races here). */
   whileLocked?: () => void;
   /** Runs right before the base ref moves (tests drive races here). */
@@ -452,6 +454,7 @@ export async function mergeIntoLocalRepo(args: {
     prBody: '',
     method: args.method ?? 'squash',
     actor: args.actor,
+    checkLand: args.landCheck,
     ...(args.landGuard ? { beforeLand: args.landGuard } : {}),
     // Cleaned up below, only once the base is confirmed to hold the merge.
     deleteHeadBranch: false,

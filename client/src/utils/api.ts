@@ -1,4 +1,5 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
+import type { GoalsEdit, ProjectGoalsWire } from '@shared/utils/projectGoals';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
@@ -1014,6 +1015,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(unattended ? { unattended: true } : {}),
     }),
+  getProjectGoals: (projectId: string): Promise<ProjectGoalsWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/goals`),
+  saveProjectGoals: (projectId: string, edit: GoalsEdit) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/goals`, {
+      method: 'PUT',
+      body: JSON.stringify(edit),
+    }),
+  enterGoalValue: (projectId: string, measureId: string, value: number) =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/goals/measures/${encodeURIComponent(measureId)}/value`,
+      { method: 'PUT', body: JSON.stringify({ value }) },
+    ),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
   getProjectAutonomy: (projectId: string) =>

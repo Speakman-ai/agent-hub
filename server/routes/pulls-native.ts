@@ -33,6 +33,8 @@ import { tryAutoMergeArmedNativePr } from '../native-pr/auto-merge-armed.js';
 import { zonedWallTimeToUtcMs, ZonedTimeError } from '../native-pr/zoned-time.js';
 import { maybeRunPrAutoReview } from '../native-pr/auto-review.js';
 import { resolveNativePrAuthorUserId } from '../native-pr/author-user.js';
+import { isPersonStart } from '../person-caller.js';
+import { goalsRefuseAutomatedMerge } from '../project-goals-merge.js';
 import { resolveCardSessionId } from '../kanban-caller-session.js';
 import config from '../config.js';
 import { getAuthRecord } from '../auth-store.js';
@@ -1194,6 +1196,9 @@ export default function createPullsNativeRoutes(deps: RouteDeps): Router {
           project: ctx.project,
           number: ctx.number,
           actor: areq.authUser ?? areq.authUserId ?? 'user',
+          ...(!isPersonStart(req) && {
+            landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, ctx.project, land),
+          }),
         });
         if (!result.ok) return res.status(result.status).json({ error: result.error });
         const pr = deps.stmts.getPullRequestByNumber.get(ctx.project.id, ctx.number);

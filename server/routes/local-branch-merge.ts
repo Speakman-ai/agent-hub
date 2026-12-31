@@ -15,6 +15,8 @@ import { Router, Request, Response } from 'express';
 import type { FinalizeRunRow, KanbanCardRow, RouteDeps } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { requireRole } from '../roles.js';
+import { isPersonStart } from '../person-caller.js';
+import { goalsRefuseAutomatedMerge } from '../project-goals-merge.js';
 import { getOrCreateBoard } from './board.js';
 import { handleGithubCardOnMerge } from '../github-card-on-merge.js';
 import { isLocalOnlyProject } from '../project-mode.js';
@@ -95,6 +97,9 @@ export default function createLocalBranchMergeRoutes(deps: RouteDeps): Router {
         title,
         actor,
         fastForwardCheckout: true,
+        ...(!isPersonStart(req) && {
+          landCheck: (land) => goalsRefuseAutomatedMerge(stmts, project, land),
+        }),
       });
       if (!result.merged) return res.status(409).json({ error: result.note });
 

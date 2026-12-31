@@ -67478,6 +67478,17 @@ paths:
                     type: string
                 required:
                   - error
+        "403":
+          description: An agent asked to arm it on a supervised self-running project. A person has to, because the pull request could change the project goals.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
         "404":
           description: A native PR URL (`/projects/<id>/pulls/<n>`) naming a project that does not exist or that the caller cannot view.
           content:
@@ -76057,6 +76068,792 @@ paths:
                 type: object
                 properties:
                   error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/goals:
+    get:
+      tags:
+        - Projects
+      summary: The goals of a self-running project and the current value of each measure
+      description: The parsed `.agent-hub/goals.md` of the default branch. A file that does not parse is a 200 with `document.parseError`. Answers can be 15 seconds old. No outside service is called.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The goals document, and the current value of each measure with its read time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  canEdit:
+                    type: boolean
+                    description: "Whether this caller may use the PUT routes: an Admin or Owner, as a person."
+                  document:
+                    type: object
+                    nullable: true
+                    properties:
+                      version:
+                        type: string
+                        nullable: true
+                        description: Changes whenever the file does. Null while there is no file.
+                      goals:
+                        type: object
+                        nullable: true
+                        properties:
+                          audience:
+                            type: string
+                            maxLength: 20000
+                            description: Who the product is for.
+                          must:
+                            type: string
+                            maxLength: 20000
+                            description: What it must do.
+                          mustNot:
+                            type: string
+                            maxLength: 20000
+                            description: What it must not become. Empty when nothing was ruled out.
+                          measures:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: string
+                                  description: Stable while the name changes. Entered numbers belong to it.
+                                  example: visits
+                                name:
+                                  type: string
+                                  maxLength: 80
+                                source:
+                                  type: string
+                                  description: A key of `sources`.
+                                  example: uptime
+                                unit:
+                                  type: string
+                                  nullable: true
+                                  maxLength: 30
+                                  description: What an entered number counts. Null for every other source.
+                              required:
+                                - id
+                                - name
+                                - source
+                                - unit
+                            maxItems: 5
+                          notes:
+                            type: string
+                            maxLength: 20000
+                            description: The text under the frontmatter.
+                        required:
+                          - audience
+                          - must
+                          - mustNot
+                          - measures
+                          - notes
+                        description: Null when there is no file or it could not be parsed.
+                      parseError:
+                        type: string
+                        nullable: true
+                      raw:
+                        type: string
+                        nullable: true
+                        description: The text of a file that could not be parsed.
+                    required:
+                      - version
+                      - goals
+                      - parseError
+                      - raw
+                    description: The goals document on the default branch. Null when the repository cannot be read.
+                  measures:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: Stable while the name changes. Entered numbers belong to it.
+                          example: visits
+                        name:
+                          type: string
+                          maxLength: 80
+                        source:
+                          type: string
+                          description: A key of `sources`.
+                          example: uptime
+                        unit:
+                          type: string
+                          nullable: true
+                          maxLength: 30
+                          description: What an entered number counts. Null for every other source.
+                        sourceLabel:
+                          type: string
+                          nullable: true
+                          description: Null when no such source is registered.
+                        sourceDescription:
+                          type: string
+                          nullable: true
+                        valueUnit:
+                          type: string
+                          description: "`percent` (0 to 100), `usd`, or the word after the number."
+                        value:
+                          type: number
+                          nullable: true
+                          description: The current value. Null when it cannot be read now, with the `reason`.
+                        readAt:
+                          type: string
+                          nullable: true
+                          description: ISO time the value was read, or entered by a person.
+                        reason:
+                          type: string
+                          nullable: true
+                        entered:
+                          type: boolean
+                          description: Whether a person enters its numbers.
+                        enteredBy:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - name
+                        - source
+                        - unit
+                        - sourceLabel
+                        - sourceDescription
+                        - valueUnit
+                        - value
+                        - readAt
+                        - reason
+                        - entered
+                        - enteredBy
+                    description: The measures of the goals document, each with its current value.
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        label:
+                          type: string
+                        description:
+                          type: string
+                      required:
+                        - key
+                        - label
+                        - description
+                    description: What a measure can be read from. More can be added.
+                  pending:
+                    type: object
+                    nullable: true
+                    properties:
+                      sessionId:
+                        type: string
+                      agentId:
+                        type: string
+                      open:
+                        type: boolean
+                        description: Another edit goes into the same session. False while an agent or Finalize works on it.
+                      document:
+                        type: object
+                        properties:
+                          version:
+                            type: string
+                            nullable: true
+                            description: Changes whenever the file does. Null while there is no file.
+                          goals:
+                            type: object
+                            nullable: true
+                            properties:
+                              audience:
+                                type: string
+                                maxLength: 20000
+                                description: Who the product is for.
+                              must:
+                                type: string
+                                maxLength: 20000
+                                description: What it must do.
+                              mustNot:
+                                type: string
+                                maxLength: 20000
+                                description: What it must not become. Empty when nothing was ruled out.
+                              measures:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    id:
+                                      type: string
+                                      description: Stable while the name changes. Entered numbers belong to it.
+                                      example: visits
+                                    name:
+                                      type: string
+                                      maxLength: 80
+                                    source:
+                                      type: string
+                                      description: A key of `sources`.
+                                      example: uptime
+                                    unit:
+                                      type: string
+                                      nullable: true
+                                      maxLength: 30
+                                      description: What an entered number counts. Null for every other source.
+                                  required:
+                                    - id
+                                    - name
+                                    - source
+                                    - unit
+                                maxItems: 5
+                              notes:
+                                type: string
+                                maxLength: 20000
+                                description: The text under the frontmatter.
+                            required:
+                              - audience
+                              - must
+                              - mustNot
+                              - measures
+                              - notes
+                            description: Null when there is no file or it could not be parsed.
+                          parseError:
+                            type: string
+                            nullable: true
+                          raw:
+                            type: string
+                            nullable: true
+                            description: The text of a file that could not be parsed.
+                        required:
+                          - version
+                          - goals
+                          - parseError
+                          - raw
+                    required:
+                      - sessionId
+                      - agentId
+                      - open
+                      - document
+                    description: The caller's last edit, while it is not merged.
+                required:
+                  - projectId
+                  - canEdit
+                  - document
+                  - measures
+                  - sources
+                  - pending
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      tags:
+        - Projects
+      summary: Edit the goals of a self-running project
+      description: "Commits the file in a session of the caller, a new one or the one of their last edit that is not merged. Finalize ships it; the goals change once it is merged. `version` is that of the document the edit started from: `pending.document` when there is one, else `document`."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version:
+                  type: string
+                  nullable: true
+                  description: Changes whenever the file does. Null while there is no file.
+                goals:
+                  type: object
+                  properties:
+                    audience:
+                      type: string
+                      maxLength: 20000
+                      description: Who the product is for.
+                    must:
+                      type: string
+                      maxLength: 20000
+                      description: What it must do.
+                    mustNot:
+                      type: string
+                      maxLength: 20000
+                      description: What it must not become. Empty when nothing was ruled out.
+                    measures:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            description: Stable while the name changes. Entered numbers belong to it.
+                            example: visits
+                          name:
+                            type: string
+                            maxLength: 80
+                          source:
+                            type: string
+                            description: A key of `sources`.
+                            example: uptime
+                          unit:
+                            type: string
+                            nullable: true
+                            maxLength: 30
+                            description: What an entered number counts. Null for every other source.
+                        required:
+                          - id
+                          - name
+                          - source
+                          - unit
+                      maxItems: 5
+                    notes:
+                      type: string
+                      maxLength: 20000
+                      description: The text under the frontmatter.
+                  required:
+                    - audience
+                    - must
+                    - mustNot
+                    - measures
+                    - notes
+                content:
+                  type: string
+                  description: The whole file instead of `goals`, to repair one that does not parse.
+              required:
+                - version
+              additionalProperties: false
+      responses:
+        "201":
+          description: Committed in `session`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      agent_id:
+                        type: string
+                    required:
+                      - id
+                      - agent_id
+                    additionalProperties:
+                      nullable: true
+                required:
+                  - session
+        "400":
+          description: The goals do not fit (`goals_invalid`), or nothing changed (`nothing_changed`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not a person (`goals_require_person`), or below the Admin role (`goals_require_admin`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "`goals_changed`: edited from an older version. `goals_edit_under_way`: the last edit is in Finalize. `no_repository`, `no_agent` or `no_worktree`: no session can hold the change."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/goals/measures/{measureId}/value:
+    put:
+      tags:
+        - Projects
+      summary: Enter the number of a measure
+      description: For a measure whose source is `entered_number`. Agents cannot enter one.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: measureId
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                value:
+                  type: number
+              required:
+                - value
+              additionalProperties: false
+      responses:
+        "200":
+          description: The goals with the new value.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  canEdit:
+                    type: boolean
+                    description: "Whether this caller may use the PUT routes: an Admin or Owner, as a person."
+                  document:
+                    type: object
+                    nullable: true
+                    properties:
+                      version:
+                        type: string
+                        nullable: true
+                        description: Changes whenever the file does. Null while there is no file.
+                      goals:
+                        type: object
+                        nullable: true
+                        properties:
+                          audience:
+                            type: string
+                            maxLength: 20000
+                            description: Who the product is for.
+                          must:
+                            type: string
+                            maxLength: 20000
+                            description: What it must do.
+                          mustNot:
+                            type: string
+                            maxLength: 20000
+                            description: What it must not become. Empty when nothing was ruled out.
+                          measures:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id:
+                                  type: string
+                                  description: Stable while the name changes. Entered numbers belong to it.
+                                  example: visits
+                                name:
+                                  type: string
+                                  maxLength: 80
+                                source:
+                                  type: string
+                                  description: A key of `sources`.
+                                  example: uptime
+                                unit:
+                                  type: string
+                                  nullable: true
+                                  maxLength: 30
+                                  description: What an entered number counts. Null for every other source.
+                              required:
+                                - id
+                                - name
+                                - source
+                                - unit
+                            maxItems: 5
+                          notes:
+                            type: string
+                            maxLength: 20000
+                            description: The text under the frontmatter.
+                        required:
+                          - audience
+                          - must
+                          - mustNot
+                          - measures
+                          - notes
+                        description: Null when there is no file or it could not be parsed.
+                      parseError:
+                        type: string
+                        nullable: true
+                      raw:
+                        type: string
+                        nullable: true
+                        description: The text of a file that could not be parsed.
+                    required:
+                      - version
+                      - goals
+                      - parseError
+                      - raw
+                    description: The goals document on the default branch. Null when the repository cannot be read.
+                  measures:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          description: Stable while the name changes. Entered numbers belong to it.
+                          example: visits
+                        name:
+                          type: string
+                          maxLength: 80
+                        source:
+                          type: string
+                          description: A key of `sources`.
+                          example: uptime
+                        unit:
+                          type: string
+                          nullable: true
+                          maxLength: 30
+                          description: What an entered number counts. Null for every other source.
+                        sourceLabel:
+                          type: string
+                          nullable: true
+                          description: Null when no such source is registered.
+                        sourceDescription:
+                          type: string
+                          nullable: true
+                        valueUnit:
+                          type: string
+                          description: "`percent` (0 to 100), `usd`, or the word after the number."
+                        value:
+                          type: number
+                          nullable: true
+                          description: The current value. Null when it cannot be read now, with the `reason`.
+                        readAt:
+                          type: string
+                          nullable: true
+                          description: ISO time the value was read, or entered by a person.
+                        reason:
+                          type: string
+                          nullable: true
+                        entered:
+                          type: boolean
+                          description: Whether a person enters its numbers.
+                        enteredBy:
+                          type: string
+                          nullable: true
+                      required:
+                        - id
+                        - name
+                        - source
+                        - unit
+                        - sourceLabel
+                        - sourceDescription
+                        - valueUnit
+                        - value
+                        - readAt
+                        - reason
+                        - entered
+                        - enteredBy
+                    description: The measures of the goals document, each with its current value.
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        label:
+                          type: string
+                        description:
+                          type: string
+                      required:
+                        - key
+                        - label
+                        - description
+                    description: What a measure can be read from. More can be added.
+                  pending:
+                    type: object
+                    nullable: true
+                    properties:
+                      sessionId:
+                        type: string
+                      agentId:
+                        type: string
+                      open:
+                        type: boolean
+                        description: Another edit goes into the same session. False while an agent or Finalize works on it.
+                      document:
+                        type: object
+                        properties:
+                          version:
+                            type: string
+                            nullable: true
+                            description: Changes whenever the file does. Null while there is no file.
+                          goals:
+                            type: object
+                            nullable: true
+                            properties:
+                              audience:
+                                type: string
+                                maxLength: 20000
+                                description: Who the product is for.
+                              must:
+                                type: string
+                                maxLength: 20000
+                                description: What it must do.
+                              mustNot:
+                                type: string
+                                maxLength: 20000
+                                description: What it must not become. Empty when nothing was ruled out.
+                              measures:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    id:
+                                      type: string
+                                      description: Stable while the name changes. Entered numbers belong to it.
+                                      example: visits
+                                    name:
+                                      type: string
+                                      maxLength: 80
+                                    source:
+                                      type: string
+                                      description: A key of `sources`.
+                                      example: uptime
+                                    unit:
+                                      type: string
+                                      nullable: true
+                                      maxLength: 30
+                                      description: What an entered number counts. Null for every other source.
+                                  required:
+                                    - id
+                                    - name
+                                    - source
+                                    - unit
+                                maxItems: 5
+                              notes:
+                                type: string
+                                maxLength: 20000
+                                description: The text under the frontmatter.
+                            required:
+                              - audience
+                              - must
+                              - mustNot
+                              - measures
+                              - notes
+                            description: Null when there is no file or it could not be parsed.
+                          parseError:
+                            type: string
+                            nullable: true
+                          raw:
+                            type: string
+                            nullable: true
+                            description: The text of a file that could not be parsed.
+                        required:
+                          - version
+                          - goals
+                          - parseError
+                          - raw
+                    required:
+                      - sessionId
+                      - agentId
+                      - open
+                      - document
+                    description: The caller's last edit, while it is not merged.
+                required:
+                  - projectId
+                  - canEdit
+                  - document
+                  - measures
+                  - sources
+                  - pending
+        "400":
+          description: Not a number.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not a person (`goals_require_person`), or below the Admin role (`goals_require_admin`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option. Or the goals have no such measure.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Agent Hub reads the measure itself (`measure_not_entered`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
                     type: string
                 required:
                   - error

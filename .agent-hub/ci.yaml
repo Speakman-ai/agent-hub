@@ -354,6 +354,7 @@ jobs:
           preview-fixture/
           deploy/repo-preview-stack.test.ts
           preview/agent-hub-preview-config.test.ts
+          project-goals.test.ts
           project-setup-status.test.ts
           routes/production-database.test.ts
           routes/project-stats-pipeline.test.ts

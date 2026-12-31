@@ -112,7 +112,7 @@ async function ciEmptyStateNote(repoPath: string, sha: string): Promise<string |
   }
   return 'Checks have not started yet for the head commit.';
 }
-import { mergeLandedInBase, mergePullRequest, type MergeMethod } from './merge.js';
+import { mergeLandedInBase, mergePullRequest, type LandCheck, type MergeMethod } from './merge.js';
 import { updatePullRequestBranch } from './update-branch.js';
 import { tryAutoMergeArmedNativePr } from './auto-merge-armed.js';
 import { revertPullRequest } from './revert.js';
@@ -344,7 +344,8 @@ export interface NativePrService {
    * keeps a merge blocked on running merge checks from arming PR-level
    * auto-merge; Finalize automation passes it so its own retry, which keeps
    * the session gates, finishes the merge instead. `landGuard` runs right
-   * before the base ref moves; a reason refuses the merge with a 409.
+   * before the base ref moves; a reason refuses the merge with a 409. So does
+   * one from `landCheck`, which may read the commits about to be merged.
    */
   merge(args: {
     project: Project;
@@ -353,6 +354,7 @@ export interface NativePrService {
     actor: string;
     armOnMergeChecks?: boolean;
     landGuard?: (land: { headSha: string }) => string | null;
+    landCheck?: LandCheck;
   }): Promise<
     | { ok: true; mergedSha: string }
     | { ok: false; status: number; error: string; mergeable?: false }
@@ -383,6 +385,7 @@ export interface NativePrService {
     project: Project;
     number: number;
     actor: string;
+    landCheck?: LandCheck;
   }): Promise<{ ok: true; revertSha: string } | { ok: false; status: number; error: string }>;
   close(args: { project: Project; number: number }): { row: PullRequestRow };
   /**
@@ -1136,7 +1139,15 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
   };
 
   const mergeOpenPr = async (
-    { project, number, mergeMethod, actor, armOnMergeChecks = true, landGuard }: MergeArgs,
+    {
+      project,
+      number,
+      mergeMethod,
+      actor,
+      armOnMergeChecks = true,
+      landGuard,
+      landCheck,
+    }: MergeArgs,
     repoPath: string,
   ): Promise<MergeOutcome> => {
     // A merge of this PR that died between update-ref and markMerged left
@@ -1193,6 +1204,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       // GitHub's "automatically delete head branches" — on unless the
       // project opted out in Git hosting settings.
       deleteHeadBranch,
+      checkLand: landCheck,
       beforeLand: landGuard,
       // Durable before update-ref: a restart before markMerged leaves this
       // row for reconcileIntent instead of an open PR whose head is in base.
@@ -1543,7 +1555,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       return { ok: true as const, headSha: result.headSha };
     },
 
-    async revert({ project, number, actor }) {
+    async revert({ project, number, actor, landCheck }) {
       const repoPath = requireHostedRepo(project);
       const row = requirePr(stmts, project, number);
       if (row.status !== 'merged' || !row.merged_sha) {
@@ -1567,6 +1579,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
         mergedSha: row.merged_sha,
         prNumber: row.number,
         actor,
+        checkLand: landCheck,
       });
 
       if (!result.ok) {

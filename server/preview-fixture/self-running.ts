@@ -54,6 +54,8 @@
  *   - one whose live production app has a deploy that waits for approval;
  *   - four of the ones above with a production database: ready, full with a failed
  *     restore test, being created and failed (`production-database.ts`);
+ *   - one with goals, one whose goals file is malformed, and one made from a
+ *     description (`project-goals.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -74,6 +76,12 @@ import {
   type SeedDeploy,
   type SeedSend,
 } from './always-ask.js';
+import {
+  commitGoals,
+  seedDescribedProject,
+  seedGoalMeasures,
+  type SeedGoals,
+} from './project-goals.js';
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { seedLostDomainMail, seedProductionEmail } from './production-email.js';
@@ -229,6 +237,8 @@ const PROJECTS: Array<{
   asksToSend?: SeedSend;
   /** Its repository is hosted here, which work that ships through Finalize needs. */
   hosted?: true;
+  /** The goals file it has. */
+  goals?: SeedGoals;
   /** What its Setup list shows. */
   setup?: SeedSetup;
   /** An unattended setup of it is in Finalize. */
@@ -616,6 +626,28 @@ const PROJECTS: Array<{
     members: [BULK_USERS.admin.id, BULK_USERS.user.id],
     epics: [],
   },
+  {
+    id: 'self-running-goals',
+    name: 'Self-running (goals)',
+    color: '#22C55E',
+    icon: '🎯',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    goals: 'readable',
+  },
+  {
+    id: 'self-running-goals-malformed',
+    name: 'Self-running (malformed goals)',
+    color: '#EF4444',
+    icon: '🧩',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    goals: 'malformed',
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-undelivered-deploy',
@@ -883,12 +915,14 @@ export async function seedSelfRunningProjects(opts: {
         // A dev server setup starts only in a project that has its checks.
         commitSetupFiles(findProject(id)!.cwd!, 'ready');
       }
+      if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
     }
     if (seed.setup) {
       await send('POST', `${base}/qa/agent`);
       await seedSetupStatus(id, seed.setup);
     }
+    if (seed.goals === 'readable') seedGoalMeasures(id);
     if (seed.setupInFinalize) {
       await seedSetupInFinalize({
         ...{ projectId: id, agentId, kind: seed.setupInFinalize },
@@ -979,6 +1013,7 @@ export async function seedSelfRunningProjects(opts: {
       agentId: ordinary.agents[0]!.id,
     });
   }
+  await seedDescribedProject(send);
   await seedRecordings(opts.request);
   await seedSignUpVisit(opts.request);
   await seedOffersPage(opts.request);

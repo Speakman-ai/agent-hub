@@ -89,6 +89,7 @@ export const HUB_JOBS = {
   'disk-space': job('live-only', 'watches the disks and folders of the whole machine'),
   'qa-health-alerts': job('safe', 'in-app inbox'),
   'spend-limit-notices': job('safe', 'in-app inbox'),
+  'goal-measures': job('live-only', 'keeps the daily values of what the live Hub measures'),
   'qa-environment-run-recovery': job('own-records', 'ends QA runs, wakes sessions'),
   'qa-video-sweep': job('safe', 'videos in the data folder'),
   'stored-desktop-cleanup': job('own-records', 'deletes stored desktops listed in the database'),

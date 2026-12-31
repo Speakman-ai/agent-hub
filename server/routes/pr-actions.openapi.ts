@@ -67,6 +67,11 @@ registerPath({
         'Missing/invalid `enabled`, invalid merge method, invalid PR URL, a native (Agent Hub-hosted) PR, or a native PR URL naming a project not hosted on Agent Hub.',
       content: { 'application/json': { schema: ErrorResponse } },
     },
+    403: {
+      description:
+        'An agent asked to arm it on a supervised self-running project. A person has to, because the pull request could change the project goals.',
+      content: { 'application/json': { schema: ErrorResponse } },
+    },
     404: {
       description:
         'A native PR URL (`/projects/<id>/pulls/<n>`) naming a project that does not exist or that the caller cannot view.',

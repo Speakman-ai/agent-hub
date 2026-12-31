@@ -15,6 +15,12 @@
 
 import { Router, Request, Response } from 'express';
 import type { Project, RouteDeps } from '../types.js';
+import { isPersonStart } from '../person-caller.js';
+import {
+  goalsGithubMerge,
+  goalsRefuseAutomatedMerge,
+  personMergesGoals,
+} from '../project-goals-merge.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { githubUserApiRequest } from '../github-oauth.js';
 import { resolveUserToken } from './pr-list.js';
@@ -66,14 +72,12 @@ function parsePrUrl(prUrl: string | null | undefined): ParsedPR | null {
   return { owner: match[1], repo: match[2], number: match[3] };
 }
 
-function resolveGithubProjectForPr(deps: RouteDeps, pr: ParsedPR): Project | null {
+function githubProjectsForPr(deps: RouteDeps, pr: ParsedPR): Project[] {
   const ownerRepo = `${pr.owner}/${pr.repo}`.toLowerCase();
-  return (
-    deps.getProjects().find((project) => {
-      const parsed = parseRepoFullName(project.githubRepo);
-      return parsed ? `${parsed.owner}/${parsed.repo}`.toLowerCase() === ownerRepo : false;
-    }) ?? null
-  );
+  return deps.getProjects().filter((project) => {
+    const parsed = parseRepoFullName(project.githubRepo);
+    return parsed ? `${parsed.owner}/${parsed.repo}`.toLowerCase() === ownerRepo : false;
+  });
 }
 
 function markGithubCardMerged(
@@ -191,6 +195,9 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
           number: native.ref.number,
           mergeMethod,
           actor: nativeActor(req),
+          ...(!isPersonStart(req) && {
+            landCheck: (land) => goalsRefuseAutomatedMerge(deps.stmts, native.project, land),
+          }),
         });
         if (!result.ok) {
           return res.status(result.status).json({
@@ -210,11 +217,24 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
     if (!pr) {
       return res.status(400).json({ error: 'Invalid PR URL' });
     }
-    const project = resolveGithubProjectForPr(deps, pr);
+    const projects = githubProjectsForPr(deps, pr);
+    const project = projects[0] ?? null;
 
     const userToken = await resolveUserToken(req, config);
     if (!userToken) {
       return respondGitHubNotConnected(res);
+    }
+
+    const goals = isPersonStart(req)
+      ? null
+      : await goalsGithubMerge(
+          deps.stmts,
+          projects,
+          { repo: `${pr.owner}/${pr.repo}`, number: pr.number },
+          (endpoint) => githubUserApiRequest({ accessToken: userToken, endpoint }),
+        );
+    if (goals?.refusal) {
+      return res.status(409).json({ error: `Merge refused: ${goals.refusal}.` });
     }
 
     try {
@@ -222,7 +242,7 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
         accessToken: userToken,
         endpoint: `/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/merge`,
         method: 'PUT',
-        body: { merge_method: mergeMethod },
+        body: { merge_method: mergeMethod, ...(goals?.headSha && { sha: goals.headSha }) },
       });
       const prData = await fetchGithubPrMetadata(userToken, pr);
       try {
@@ -292,6 +312,13 @@ export default function createPrActionRoutes(deps: RouteDeps): Router {
     const pr = parsePrUrl(prUrl);
     if (!pr) {
       return res.status(400).json({ error: 'Invalid PR URL' });
+    }
+    // GitHub would merge whatever the branch holds by then, so no check made now can cover it.
+    if (enabled && !isPersonStart(req) && githubProjectsForPr(deps, pr).some(personMergesGoals)) {
+      return res.status(403).json({
+        error:
+          'On a supervised project a person turns on auto-merge, because the pull request could change the project goals.',
+      });
     }
 
     const userToken = await resolveUserToken(req, config);

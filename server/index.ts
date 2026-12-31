@@ -428,6 +428,8 @@ import { observeBroadcastForQaSetupOffer } from './qa-setup-offer.js';
 import createQaSetupWizardRoutes from './routes/qa-setup-wizard.js';
 import createSetupRecordRoutes from './routes/setup-records.js';
 import createProductionDatabaseRoutes from './routes/production-database.js';
+import createProjectGoalsRoutes from './routes/project-goals.js';
+import { GOAL_MEASURES_CRON, recordGoalMeasures } from './project-goals.js';
 import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
 import {
   UNATTENDED_SETUP_SWEEP_CRON,
@@ -3712,6 +3714,7 @@ app.use(createQaReadinessRoutes(routeDeps));
 app.use(createQaSetupWizardRoutes(routeDeps));
 app.use(createSetupRecordRoutes(routeDeps));
 app.use(createProjectSetupStatusRoutes(routeDeps));
+app.use(createProjectGoalsRoutes(routeDeps));
 app.use(createProductionDatabaseRoutes(routeDeps));
 initUnattendedSetups(routeDeps);
 app.use(createCorrectionCheckRoutes(routeDeps));
@@ -5319,6 +5322,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         SPEND_LIMIT_NOTICES_CRON,
         () => void spendLimitNotices.check(),
         { name: 'spend-limit-notices' },
+      );
+      scheduleHubJob(
+        'goal-measures',
+        GOAL_MEASURES_CRON,
+        () => void recordGoalMeasures(getProjects()),
+        { name: 'goal-measures' },
       );
       scheduleHubJob(
         'signal-cards',
