@@ -108,6 +108,16 @@ export function spendCapRefusal(
   );
 }
 
+/** A launch starts spending at once, so it needs a model spend cap at either level. */
+export const launchCapRefusal = (autonomy: ProjectAutonomy): AutonomyRefusal | null =>
+  hasModelSpendCap(autonomy)
+    ? null
+    : refusal(
+        400,
+        AUTONOMY_ERROR.spendCapRequired,
+        'Launching a project needs a daily or monthly model spend cap. Set autonomy.modelSpend.dailyUsd or autonomy.modelSpend.monthlyUsd.',
+      );
+
 /**
  * Why this caller may not make this change, beyond {@link autonomyWriteRefusal}:
  * one that can loosen a limit needs proof that a person sent it. A person's bare

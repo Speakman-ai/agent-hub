@@ -65,6 +65,8 @@ const DEPLOYMENT = {
   updated_at: '2026-06-25 12:00:02',
   health: HEALTH,
 };
+/** An older deployment than the one the page would choose. */
+const FIRST = { ...DEPLOYMENT, id: 'dep-0', environment: 'first-one', trigger: 'push' };
 const app: any = { projects: [{ id: 'p1', name: 'Shop' }] };
 vi.mock('../context/AppContext', () => ({ useApp: () => app }));
 vi.mock('../utils/api', () => ({
@@ -74,7 +76,10 @@ vi.mock('../utils/api', () => ({
     }),
     getProjectBranches: async () => null,
     listDeployments: async () => ({ deployments: [DEPLOYMENT] }),
-    getDeployment: async () => ({ deployment: DEPLOYMENT, steps: [] }),
+    getDeployment: async (_project: string, id: string) => {
+      if (id === 'dep-gone') throw new Error('not found');
+      return { deployment: id === 'dep-0' ? FIRST : DEPLOYMENT, steps: [] };
+    },
   },
 }));
 
@@ -115,5 +120,27 @@ describe('DeploymentsScreen health check', () => {
       projectId: 'p1',
       cardId: 'card-9',
     });
+  });
+});
+
+describe('DeploymentsScreen opened at a deployment', () => {
+  it.each([
+    ['dep-0', 'first-one'],
+    ['dep-gone', 'production'],
+    [undefined, 'production'],
+  ])('for %s shows the one of %s', async (deploymentId, environment) => {
+    let tree!: ReturnType<typeof create>;
+    await act(async () => {
+      tree = create(
+        <DeploymentsScreen
+          route={{ params: { projectId: 'p1', deploymentId } }}
+          navigation={{ navigate: vi.fn() }}
+        />,
+      );
+    });
+    const shown = tree.root.findAll(
+      (n: any) => n.type === 'Text' && [n.props.children].flat().includes(' / '),
+    );
+    expect(shown.map((n: any) => n.props.children[0])).toEqual([environment]);
   });
 });

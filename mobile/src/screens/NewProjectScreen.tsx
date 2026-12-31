@@ -1,7 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLaunchOptions } from '@shared/hooks/useLaunchRun';
 import AdaptiveQuestionnaire from '../components/AdaptiveQuestionnaire';
+import LaunchRunView from '../components/LaunchRunView';
+import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
 import { isCompleteProject } from '../utils/newProjectProvisioning';
@@ -15,6 +25,7 @@ export default function NewProjectScreen({ navigation }: any) {
     setActiveSessionId,
     subscribeInitialBuild,
   } = useApp();
+  const launchOptions = useLaunchOptions(api.getLaunchOptions);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdProject, setCreatedProject] = useState<any>(null);
@@ -90,6 +101,7 @@ export default function NewProjectScreen({ navigation }: any) {
         id: projectId,
         name: payload.name === 'idk' ? projectId : payload.name,
         hostOnAgentHub,
+        launched: !!payload.autonomy,
         provisioning,
         jobId: result.jobId,
         wsUrl: result.wsUrl,
@@ -143,6 +155,24 @@ export default function NewProjectScreen({ navigation }: any) {
       setSubmitting(false);
     }
   };
+
+  if (createdProject?.launched) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+        <ProjectScreenHeader
+          title="Project created"
+          project={createdProject}
+          onBack={() => navigation.goBack()}
+        />
+        <ScrollView contentContainerStyle={styles.launchBody} testID="new-project-launch">
+          <LaunchRunView
+            project={{ id: createdProject.id, name: createdProject.name, autonomy: true }}
+            navigation={navigation}
+          />
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
 
   if (createdProject) {
     return (
@@ -210,6 +240,7 @@ export default function NewProjectScreen({ navigation }: any) {
         onSubmit={handleSubmit}
         onClose={() => navigation.goBack()}
         submitting={submitting}
+        launchOptions={launchOptions}
       />
     </SafeAreaView>
   );
@@ -241,6 +272,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.gray900,
   },
   submittingText: { color: colors.gray300, fontSize: 12 },
+  launchBody: { padding: 16, paddingBottom: 32, gap: 12 },
   successBody: {
     margin: 16,
     padding: 20,

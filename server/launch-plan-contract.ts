@@ -4,6 +4,7 @@
  */
 import { hostedDeployYamlExample } from './deploy/deploy-config.js';
 import { registerLaunchPlanItem } from './launch-plan-items.js';
+import { launchAppSize } from './launch-run-store.js';
 import { productionComposeRules } from './preview/production-app-plan.js';
 import {
   DEFAULT_PRODUCTION_APP_SIZE,
@@ -31,8 +32,9 @@ registerLaunchPlanItem({
   kind: 'requirement',
   title: 'The compose file and deploy.yaml, in the first phase',
   order: 20,
-  text: ({ publicUrl }) => {
-    const { cpus, memoryMib } = PRODUCTION_APP_SIZES[DEFAULT_PRODUCTION_APP_SIZE];
+  text: ({ project, publicUrl }) => {
+    const size = launchAppSize(project.id) ?? DEFAULT_PRODUCTION_APP_SIZE;
+    const { cpus, memoryMib } = PRODUCTION_APP_SIZES[size];
     return [
       'Production builds and runs the compose file that `preview` in `.agent-hub/deploy.yaml` names. A file like this one has to be in the repository:',
       '',

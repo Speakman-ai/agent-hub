@@ -4,6 +4,8 @@ import NewProjectAdaptiveFlow, {
   inferWithGithub,
   inferWithToolchain,
 } from './NewProjectAdaptiveFlow';
+import { AUTONOMY_STATE, LAUNCH_OPTIONS, launchAt } from '@shared/test/launchRun';
+import { api } from '../utils/api';
 import { ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY } from '@shared/utils/adaptiveQuestionnaire';
 
 describe('inferWithGithub', () => {
@@ -78,6 +80,7 @@ describe('NewProjectAdaptiveFlow', () => {
         {...(opts.extraProps || {})}
       />,
     );
+    if (opts.atLaunchStep) await act(async () => {});
     // step 0 — project-type picker. Choose the code path so we drop into
     // the existing adaptive questionnaire.
     fireEvent.click(screen.getByTestId('ptp-code' as any) as any);
@@ -97,6 +100,12 @@ describe('NewProjectAdaptiveFlow', () => {
     fireEvent.change(screen.getByTestId('aq-name-input' as any), { target: { value: 'my-proj' } });
     fireEvent.click(screen.getByTestId('aq-visibility-private' as any) as any);
     fireEvent.click(screen.getByTestId('aq-continue' as any) as any);
+    // a Hub that can host apps asks how it should be built
+    if (opts.atLaunchStep) {
+      opts.atLaunchStep();
+      fireEvent.click(screen.getByTestId('aq-continue' as any) as any);
+    }
+    if (opts.stopAtReview) return { onClose, onProjectCreated };
     // step 4 — review → submit
     await act(async () => {
       fireEvent.click(screen.getByTestId('aq-submit' as any) as any);
@@ -309,6 +318,112 @@ describe('NewProjectAdaptiveFlow', () => {
     expect(screen.queryByTestId('ps-phase-wire-lint')).not.toBeInTheDocument();
     expect(screen.queryByText('Wire tests')).not.toBeInTheDocument();
     expect(screen.queryByText('Wire lint')).not.toBeInTheDocument();
+  });
+
+  describe('launch it for me', () => {
+    const press = (id: string) => fireEvent.click(screen.getByTestId(id));
+    const offer = { loadLaunchOptions: async () => LAUNCH_OPTIONS };
+    const next = () => screen.getByTestId('aq-continue');
+    const onlyNow = () =>
+      expect(screen.getByTestId('launch-only-now')).toHaveTextContent('cannot be made later');
+
+    it('is not offered on a Hub that cannot host apps', async () => {
+      await runThroughQuestionnaire({
+        extraProps: { loadLaunchOptions: async () => ({ ...LAUNCH_OPTIONS, available: false }) },
+      });
+      expect(screen.queryByTestId('launch-choice')).toBeNull();
+      expect(provision.mock.calls[0][0]).not.toHaveProperty('autonomy');
+    });
+
+    it('cannot go on without a model spend cap, and says that one is needed', async () => {
+      await runThroughQuestionnaire({
+        extraProps: offer,
+        stopAtReview: true,
+        atLaunchStep: () => {
+          onlyNow();
+          expect(next()).toBeDisabled();
+          press('launch-mode-launch');
+          onlyNow();
+          for (const level of ['supervised', 'self_running']) {
+            press(`launch-level-${level}`);
+            expect(next()).toBeDisabled();
+          }
+          expect(screen.getByTestId('launch-caps-problem')).toHaveTextContent(/spend cap/);
+          expect(screen.getByTestId('launch-asks')).toHaveTextContent('Production deploy');
+          press('launch-size-large');
+          fireEvent.change(screen.getByTestId('launch-cap-daily'), { target: { value: '20' } });
+          expect(screen.queryByTestId('launch-caps-problem')).toBeNull();
+          expect(next()).toBeEnabled();
+        },
+      });
+      expect(screen.getByTestId('aq-review-built-by')).toHaveTextContent('Agents, Self-running');
+      await act(async () => press('aq-submit'));
+      expect(provision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          autonomy: { level: 'self_running', modelSpend: { dailyUsd: 20, monthlyUsd: null } },
+          appSize: 'large',
+        }),
+      );
+    });
+
+    it('shows the launch on the Project ready screen, and leads into the project', async () => {
+      vi.spyOn(api, 'getLaunchRun').mockResolvedValue(
+        launchAt('plan', { wait: 'creating_repository' }),
+      );
+      vi.spyOn(api, 'getProjectAutonomy').mockResolvedValue(AUTONOMY_STATE);
+      const { onProjectCreated } = await runThroughQuestionnaire({
+        extraProps: { ...offer, buildHandoffTimeoutMs: 5 },
+        atLaunchStep: () => {
+          press('launch-mode-launch');
+          fireEvent.change(screen.getByTestId('launch-cap-monthly'), { target: { value: '99' } });
+        },
+      });
+      await act(async () => subscribeHandlers.onEvent({ type: 'done' }));
+      expect(screen.getByTestId('project-landing')).toHaveTextContent('Project ready');
+      expect(await screen.findByTestId('launch-step-plan')).toHaveTextContent('In progress');
+      expect(screen.queryByTestId('pl-next-steps')).toBeNull();
+      expect(screen.queryByTestId('pl-repo-none')).toBeNull();
+      expect(screen.queryByTestId('ps-opening-build')).toBeNull();
+      press('launch-link-plan-session');
+      expect(onProjectCreated).toHaveBeenLastCalledWith({
+        ...{ projectId: 'proj-1', action: 'launch-link' },
+        link: expect.objectContaining({ kind: 'session', id: 'plan-session' }),
+      });
+      press('pl-close');
+      expect(onProjectCreated).toHaveBeenLastCalledWith({ projectId: 'proj-1', action: 'launch' });
+    });
+
+    it('shows what the server says when it refuses', async () => {
+      provision.mockRejectedValueOnce(new Error('Launching a project needs a cap.'));
+      await runThroughQuestionnaire({
+        extraProps: offer,
+        atLaunchStep: () => {
+          press('launch-mode-launch');
+          fireEvent.change(screen.getByTestId('launch-cap-daily'), { target: { value: '5' } });
+        },
+      });
+      expect(screen.getByTestId('ps-failure')).toHaveTextContent('needs a cap');
+    });
+
+    it('changes nothing for a project a person builds', async () => {
+      const { onProjectCreated } = await runThroughQuestionnaire({
+        extraProps: offer,
+        stopAtReview: true,
+        atLaunchStep: () => press('launch-mode-build'),
+      });
+      expect(screen.getAllByTestId(/^aq-review-/)).toHaveLength(4);
+      await act(async () => press('aq-submit'));
+      const sent = provision.mock.calls[0][0];
+      expect(sent).not.toHaveProperty('autonomy');
+      expect(sent).not.toHaveProperty('appSize');
+      act(() => subscribeHandlers.onEvent({ type: 'done' }));
+      expect(screen.getByTestId('ps-overall')).toHaveTextContent('Project ready');
+      expect(screen.queryByTestId('project-landing')).toBeNull();
+      fireInitialBuild();
+      expect(onProjectCreated).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'session', sessionId: 'sess-build-1' }),
+      );
+    });
   });
 
   it('retry re-invokes provision and wipes previous events', async () => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactTestRenderer } from 'react-test-renderer';
+import { LAUNCH_OPTIONS } from '@shared/test/launchRun';
 
 // Vitest inherits NODE_ENV=production in Agent Hub's test runner. Load the
 // development React renderer explicitly so hooks can be flushed interactively.
@@ -141,5 +142,59 @@ describe('mobile AdaptiveQuestionnaire', () => {
     expect(submit.props.disabled).toBe(true);
     press(renderer, 'aq-submit');
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  describe('launch it for me', () => {
+    const atIdentity = { ...reviewDraft, step: 2 };
+    const disabled = (renderer: ReactTestRenderer) =>
+      renderer.root.findByProps({ testID: 'aq-continue' }).props.disabled;
+
+    it('is asked after the questions and needs a model spend cap at either level', async () => {
+      const onSubmit = vi.fn();
+      const props = { onSubmit, initial: atIdentity, launchOptions: LAUNCH_OPTIONS };
+      const renderer = await renderQuestionnaire(props);
+      press(renderer, 'aq-continue');
+      const onlyNow = renderer.root.findByProps({ testID: 'launch-only-now' });
+      expect(String(onlyNow.props.children)).toContain('cannot be made later');
+      expect(disabled(renderer)).toBe(true);
+      press(renderer, 'launch-mode-launch');
+      for (const level of ['supervised', 'self_running']) {
+        press(renderer, `launch-level-${level}`);
+        expect(disabled(renderer)).toBe(true);
+      }
+      expect(renderer.root.findAllByProps({ testID: 'launch-caps-problem' })).not.toHaveLength(0);
+      press(renderer, 'launch-size-large');
+      changeText(renderer, 'launch-cap-daily', '20');
+      expect(disabled(renderer)).toBe(false);
+      press(renderer, 'aq-continue');
+      press(renderer, 'aq-submit');
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          autonomy: { level: 'self_running', modelSpend: { dailyUsd: 20, monthlyUsd: null } },
+          appSize: 'large',
+        }),
+      );
+    });
+
+    it('adds nothing when a person builds it, or when the Hub offers none', async () => {
+      const sent: any[] = [];
+      for (const launchOptions of [LAUNCH_OPTIONS, null]) {
+        const onSubmit = vi.fn();
+        const renderer = await renderQuestionnaire({
+          onSubmit,
+          launchOptions,
+          initial: atIdentity,
+        });
+        press(renderer, 'aq-continue');
+        if (launchOptions) {
+          press(renderer, 'launch-mode-build');
+          press(renderer, 'aq-continue');
+        }
+        press(renderer, 'aq-submit');
+        sent.push(onSubmit.mock.calls[0]![0]);
+      }
+      expect(sent[0]).toEqual(sent[1]);
+      expect(sent[0]).not.toHaveProperty('autonomy');
+    });
   });
 });

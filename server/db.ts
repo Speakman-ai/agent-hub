@@ -5133,6 +5133,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // Installs whose CHECK predates newer kinds of setup.
   widenInListCheck(db, { table: 'setup_records', column: 'kind', values: SETUP_KINDS });
   db.exec(LAUNCH_RUN_SCHEMA);
+  try {
+    db.exec('ALTER TABLE launch_runs ADD COLUMN app_size TEXT');
+  } catch (_e) {
+    /* column already present */
+  }
   db.exec(QA_RUN_VIDEO_SCHEMA);
   // Share links / password for PR environment ingress, and the PR comment
   // that carries the environment URL.

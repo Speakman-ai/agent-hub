@@ -1149,24 +1149,63 @@ features:
       - server/routes/deployments.ts
       - server/deploy/**
 
+  - id: new-project-launch-choice
+    name: Launch choice in New Project
+    aliases: [new project, create project, build it with me, launch it for me, self-running option, app size, spend caps]
+    description: Creating a code project asks what to build, where the code lives and its name. On a Hub that can host apps it then asks whether to build it with the person (one build session, as ever) or to launch it for them, with the level, the app size and the spend caps. A daily or monthly model spend cap is required at both levels. This is the only place the self-running option can be chosen; a project created without it never shows it. On a Hub without production hosting, a public address and a database service the step is not there. Mobile has the same step.
+    route: /
+    steps:
+      - 'Open the project menu at the top left, click Add project, then New project, and choose "Create new code project"'
+      - Enter a description, choose Agent Hub hosting, enter a name and choose a visibility
+      - 'Choose "Launch it for me", keep Supervised, enter an amount under Per day, and click Continue and Create Project'
+    proof:
+      - The step says that the choice cannot be made later, also before anything is chosen
+      - 'With "Launch it for me" and no daily or monthly cap Continue is disabled and the step says that a cap is needed'
+      - 'After "Launch it for me" the Project ready screen shows the steps of the launch, and the project has a Launch page and no "[Build]" session'
+      - 'After "Build it with me" the build session opens, and the project has no Launch page and no Autonomy settings'
+      - 'GET /api/launch-options says whether this Hub offers it, with the sizes; POST /api/projects/provision with autonomy and no model cap returns 400 autonomy_model_spend_cap_required'
+    paths:
+      - client/src/components/NewProjectAdaptiveFlow.tsx
+      - client/src/components/AdaptiveQuestionnaire.tsx
+      - client/src/components/LaunchChoiceStep.tsx
+      - client/src/components/ProjectLandingHandoff.tsx
+      - mobile/src/screens/NewProjectScreen.tsx
+      - mobile/src/components/AdaptiveQuestionnaire.tsx
+      - mobile/src/components/LaunchChoiceStep.tsx
+      - shared/utils/adaptiveQuestionnaire.ts
+      - shared/utils/launchChoice.ts
+      - server/launch-options.ts
+      - server/routes/launch-options.ts
+      - server/routes/provisioning.ts
+
   - id: launch-run
     name: Launch of a self-running project
-    aliases: [launch run, launch it for me, idea to launch, first epic, launch plan]
-    description: Only for a project created in New Project with the self-running option. Instead of one build session the Hub launches it. An agent that nobody answers plans one epic from the description, the Owner approves the plan on a supervised project, and the epic is started. Its first phase makes an app that runs; then checks, dev server and QA are set up while the later phases wait; then the rest is built, a database is made, and the app is deployed and its health checked. Merges deploy by themselves only after that. A pause or a spend cap holds the launch and lifting it goes on. A step that fails three times stops it, with one notice to the Owner, and an Admin can retry it. There is no page for it yet; the epic, approvals, inbox and Deployments show what it does.
-    route: /#/epics
+    aliases: [launch run, launch it for me, idea to launch, first epic, launch plan, launch progress, launch page]
+    description: Only for a project created in New Project with the self-running option. Instead of one build session the Hub launches it. An agent that nobody answers plans one epic from the description, the Owner approves the plan on a supervised project, and the epic is started. Its first phase makes an app that runs; then checks, dev server and QA are set up while the later phases wait; then the rest is built, a database is made, and the app is deployed and its health checked. Merges deploy by themselves only after that. A pause or a spend cap holds the launch and lifting it goes on. A step that fails three times stops it, with one notice to the Owner, and an Admin can retry it. The Launch page of the project shows all of it, on the web and in the mobile app.
+    route: /#/launch:self-running-launch-approval
     steps:
-      - 'Select "Self-running (launch, plan to approve)" in the top bar, open Epics and open "First version"'
-      - 'Open the request "start epic First version" in the inbox and allow it'
+      - 'Select "Self-running (launch, plan to approve)" in the top bar and open Launch from the project pages'
+      - 'Click Allow once under "Approve the plan". Within half a minute, without a reload, that step is Done and the epic is started'
+      - 'On a phone, open the drawer, the project and Launch'
       - 'GET /api/projects/<id>/launch-run returns every step with its state, reason and links, and what the launch waits for'
     proof:
       - 'self-running-launch-approval: "First version" has three tickets in two phases and is not started; one request to start it waits for the Owner. After it is allowed the same epic is started'
       - 'self-running-launch-paused and self-running-launch-capped: the epic stays not started. Within half a minute of Resume, or of a higher daily cap, it is started without an approval'
       - 'self-running-launch-live: one completed epic, the Production app card is Live with its web address and one deploy, verified; Autonomy does not list Production deploy among the actions that wait for a person'
+      - 'self-running-launch-deploy: Launch waits at "Deploy to production for the first time" with a request the Owner can answer there'
+      - 'self-running-launch-failed: Launch shows "Plan the first epic" as Failed with the question the agent asked and a Retry button. After Retry the step is In progress again'
+      - 'self-running-launch-live: Launch shows every step as Done or Not needed, the web address, and links to the epic, the planning session and the deployment'
+      - 'self-running-launch-paused: Launch says that the project is paused, with Resume'
+      - 'The ordinary project Harbor Ledger has no Launch among its project pages'
       - 'self-running-launch-failed: the inbox has one item "The launch of Self-running (launch stopped) stopped" with the question the planning agent asked'
       - 'GET /launch-run and POST /launch-run/retry on the ordinary project Harbor Ledger return 409 autonomy_only_at_creation; retry on a launch that did not fail returns 409 launch_not_failed'
       - 'A new project without the option gets one session "[Build] <name> - initial version" and no launch'
     paths:
-      - shared/utils/launchRun.ts
+      - shared/utils/launchRun*.ts
+      - shared/hooks/useLaunchRun.ts
+      - client/src/components/LaunchRunView.tsx
+      - mobile/src/components/LaunchRunView.tsx
+      - mobile/src/screens/LaunchRunScreen.tsx
       - server/launch-*.ts
       - server/unattended-turn.ts
       - server/routes/launch-run*.ts

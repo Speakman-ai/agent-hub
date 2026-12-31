@@ -1,6 +1,7 @@
 import '../test/setup.js';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { getDb, getStmts } from '../db.js';
+import { createDeployment, updateDeploymentStatus } from '../deploy/deployment-store.js';
 import { epicStart, pendingEpicStartApproval } from '../epic-plan-approval.js';
 import { __resetApprovalWaitersForTests } from '../approval-requests.js';
 import { getEpicManager } from '../epic-manager.js';
@@ -96,6 +97,22 @@ it('starts the epic of the paused one once it is resumed', async () => {
   await tick();
   expect(epicStart(epicId!)).toMatchObject({ approved_by: null, agent_started: 1 });
   expect(epicsOf(p)).toHaveLength(1);
+});
+
+it('has one that waits for its first deploy to be allowed', async () => {
+  const id = 'launch-seed-deploy-approval';
+  const deployment = createDeployment({
+    ...{ projectId: id, environment: 'production', ref: 'b'.repeat(40), trigger: 'push' },
+    triggeredBy: owner,
+  });
+  updateDeploymentStatus(deployment.id, 'awaiting_approval');
+  const p = await seed('deploy-approval');
+  await tick();
+  expect(launchRunWire(id, { mayRetry: true })).toMatchObject({
+    state: 'waiting',
+    waitingOn: { step: 'deploy', code: 'deploy_approval', links: { deploymentId: deployment.id } },
+  });
+  expect(epicStart(getLaunchRun(p.id)!.epic_id!)).toMatchObject({ agent_started: 1 });
 });
 
 it('has a finished one, and a stopped one that tells its owner once', async () => {

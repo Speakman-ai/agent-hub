@@ -319,6 +319,9 @@ import { isHubHostedProject } from './components/github/githubRepoIdentity';
 import type { FinalizeQaSetupPage } from '@shared/utils/finalizeQaSettings';
 import FinalizeSettingsSection from './components/FinalizeSettingsSection';
 import ProjectStatsView from './components/ProjectStatsView';
+import LaunchRunView, { LAUNCH_RUN_WS_EVENT } from './components/LaunchRunView';
+import { LAUNCH_RUN_EVENT } from '@shared/utils/launchRun';
+import { LAUNCH_VIEW_COPY, type LaunchStepLink } from '@shared/utils/launchRunView';
 import ProjectCostsPage from './components/ProjectCostsPage';
 import DevServerSection from './components/DevServerSection';
 import RumSettingsSection from './components/RumSettingsSection';
@@ -1083,6 +1086,10 @@ function HubApp({
   const { status: googleStatus } = useGoogleStatus(0, hubScope);
   const googleCalendarNavVisible = shouldShowCalendarNav(googleStatus);
   const googleGmailNavVisible = shouldShowGmailNav(googleStatus);
+  // The deployment a link opens the page at, until the page or its project is left.
+  const [openDeployment, setOpenDeployment] = useState<{ projectId: string; id: string } | null>(
+    null,
+  );
   const [deploymentsProjectId, setDeploymentsProjectId] = useState<any>(
     initialNavigation.view === 'deployments' ? initialNavigation.projectId || null : null,
   );
@@ -3704,6 +3711,9 @@ function HubApp({
         case 'preview-defaults-detected':
           window.dispatchEvent(new CustomEvent('preview-defaults-ws', { detail: data }));
           break;
+        case LAUNCH_RUN_EVENT:
+          window.dispatchEvent(new CustomEvent(LAUNCH_RUN_WS_EVENT, { detail: data }));
+          break;
         case 'initial_build_started':
           window.dispatchEvent(new CustomEvent('initial-build-ws', { detail: data }));
           break;
@@ -5448,6 +5458,14 @@ function HubApp({
     return () => window.removeEventListener('agenthub:open-view', onOpenView);
   }, []);
 
+  useEffect(() => {
+    setOpenDeployment((open) =>
+      open && (currentView !== 'deployments' || open.projectId !== deploymentsProjectId)
+        ? null
+        : open,
+    );
+  }, [currentView, deploymentsProjectId]);
+
   const openNotificationSettings = useCallback(() => {
     setCurrentView('settings:notifications');
     setSidebarOpen(false);
@@ -5753,6 +5771,10 @@ function HubApp({
 
   const costsProject = currentView.startsWith('costs:')
     ? projects.find((p: any) => p.id === currentView.slice('costs:'.length) && p.autonomy)
+    : null;
+
+  const launchProject = currentView.startsWith('launch:')
+    ? projects.find((p: any) => p.id === currentView.slice('launch:'.length) && p.hasLaunch)
     : null;
 
   const devServerScopedProjects = useMemo(() => {
@@ -8406,6 +8428,18 @@ function HubApp({
     setSidebarOpen(false);
   };
 
+  const openLaunchLink = (projectId: string, { kind, id }: LaunchStepLink) => {
+    if (kind === 'epic') return navigateTo(`epic:${projectId}:${id}`);
+    if (kind === 'deployment') {
+      setOpenDeployment({ projectId, id });
+      return navigateTo('deployments', projectId);
+    }
+    api
+      .getSession(id)
+      .then((session: any) => focusAgentSession(session.agent_id, id))
+      .catch(() => showToast(LAUNCH_VIEW_COPY.sessionGone, 'error'));
+  };
+
   // Links inside global Settings and the project menu pages. A setup wizard
   // there opens the session it started with `chat` and that session.
   const navigateFromSettings = (view: string, extra?: any) => {
@@ -9373,6 +9407,23 @@ function HubApp({
                     }
                   />
                 </div>
+              ) : launchProject ? (
+                <div className="flex-1 overflow-y-auto p-4 md:p-6">
+                  <div className="mx-auto max-w-3xl space-y-4">
+                    <h2 className="text-lg font-semibold text-white">{LAUNCH_VIEW_COPY.title}</h2>
+                    <LaunchRunView
+                      key={launchProject.id}
+                      project={launchProject}
+                      revision={projects}
+                      onProjectsChange={refreshProjects}
+                      onOpenLink={(link) => openLaunchLink(launchProject.id, link)}
+                      onOpenCosts={() => navigateTo(`costs:${launchProject.id}`)}
+                      onOpenCapSettings={() =>
+                        navigateTo(`project-settings:${launchProject.id}:autonomy`)
+                      }
+                    />
+                  </div>
+                </div>
               ) : currentView.startsWith('devserver:') ? (
                 <div className="flex-1 overflow-y-auto p-4 md:p-6">
                   <div className="max-w-4xl mx-auto">
@@ -9754,6 +9805,11 @@ function HubApp({
                       <DeploymentsPage
                         embedded
                         projectId={deploymentsProjectId}
+                        openDeploymentId={
+                          openDeployment?.projectId === deploymentsProjectId
+                            ? openDeployment?.id
+                            : null
+                        }
                         selfRunning={Boolean(project?.autonomy)}
                         onNotify={(message: any, type: any = 'info') =>
                           showToast(message, type, 8000)
@@ -11230,6 +11286,8 @@ function HubApp({
             <NewProjectAdaptiveFlow
               onClose={() => setCurrentView(newProjectWizardReturnRef.current)}
               onOpenFolder={openFolderAvailable ? handleOpenFolder : undefined}
+              projects={projects}
+              onProjectsChange={refreshProjects}
               onProjectCreated={(payload: any) => {
                 if (payload?.action === 'import') {
                   setCurrentView('import-project-wizard');
@@ -11239,6 +11297,22 @@ function HubApp({
                 refreshAgents();
                 if (payload?.action === 'session' && payload.sessionId) {
                   focusAgentSession(payload.agentId, payload.sessionId);
+                  return;
+                }
+                if (payload?.action === 'launch') {
+                  navigateTo(`launch:${payload.projectId}`);
+                  return;
+                }
+                if (payload?.action === 'launch-link') {
+                  openLaunchLink(payload.projectId, payload.link);
+                  return;
+                }
+                if (payload?.action === 'view') {
+                  navigateTo(
+                    payload.view === 'autonomy'
+                      ? `project-settings:${payload.projectId}:autonomy`
+                      : `${payload.view}:${payload.projectId}`,
+                  );
                   return;
                 }
                 if (payload?.action === 'task' && payload.projectId) {

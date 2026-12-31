@@ -107,6 +107,15 @@ describe('projectDestinationGroups', () => {
     expect(webDestinationView(entry(selfRunning, 'costs'), 'p1')).toBe('costs:p1');
   });
 
+  it('has Launch only for a project with a launch', () => {
+    expect(keys({ gitHost: 'agenthub' })).not.toContain('launch');
+    // Created with the option from a folder, so never launched.
+    expect(keys({ gitHost: 'agenthub', autonomy: { enabled: true } })).not.toContain('launch');
+    const launched = { gitHost: 'agenthub', autonomy: { enabled: true }, hasLaunch: true };
+    expect(webDestinationView(entry(launched, 'launch'), 'p1')).toBe('launch:p1');
+    expect(entry(launched, 'launch').screen).toBe('LaunchRun');
+  });
+
   it('drops the Board entry for callers that render the view switch', () => {
     expect(keys({}, { omit: ['board'] })).not.toContain('board');
     expect(keys({}, { omit: ['board'] })).toContain('wiki');

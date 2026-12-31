@@ -247,6 +247,8 @@ export default function DeploymentsPage({
   onOpenSession,
   embedded = false,
   selfRunning = false,
+  /** A deployment to show first, instead of the newest one. */
+  openDeploymentId = null,
 }: any) {
   const [config, setConfig] = useState<any>(null);
   const [branchData, setBranchData] = useState<any>(null);
@@ -266,6 +268,8 @@ export default function DeploymentsPage({
   const [recipientsLoading, setRecipientsLoading] = useState(false);
   const [recipientsError, setRecipientsError] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  /** The deployment a link asked for, until it is shown or another one is chosen. */
+  const wantedIdRef = useRef<string | null>(null);
 
   const isAdmin = hasRole('Admin');
 
@@ -288,6 +292,7 @@ export default function DeploymentsPage({
   const selectDeployment = useCallback(
     async (deployment: any) => {
       if (!deployment?.id) return;
+      wantedIdRef.current = null;
       selectedIdRef.current = deployment.id;
       setSelected({ deployment, steps: [], approvals: [], releaseItems: [] });
       try {
@@ -310,10 +315,12 @@ export default function DeploymentsPage({
         setError(null);
       }
       try {
-        const [res, branches, releaseHistory] = await Promise.all([
+        const wanted = wantedIdRef.current;
+        const [res, branches, releaseHistory, opened] = await Promise.all([
           api.getDeployConfig(projectId),
           loadDeployBranches(projectId),
           loadReleaseVersionDeployments(projectId),
+          wanted ? api.getDeployment(projectId, wanted).catch(() => null) : null,
         ]);
         setConfig(res);
         setBranchData(branches);
@@ -328,6 +335,13 @@ export default function DeploymentsPage({
           }
           return next;
         });
+        if (wanted && wantedIdRef.current === wanted) {
+          wantedIdRef.current = null;
+          if (opened?.deployment) {
+            selectedIdRef.current = wanted;
+            setSelected(opened);
+          }
+        }
         const preferred = preferredDeploymentFromConfig(res);
         if (preferred && !selectedIdRef.current) {
           selectDeployment(preferred);
@@ -372,13 +386,14 @@ export default function DeploymentsPage({
   }, [notify, onOpenSession, projectId, setupStarting]);
 
   useEffect(() => {
+    wantedIdRef.current = openDeploymentId;
     selectedIdRef.current = null;
     setSelected(null);
     setRefByEnv(new Map());
     setBranchData(null);
     setEvents([]);
     load();
-  }, [load]);
+  }, [load, openDeploymentId]);
 
   const applySnapshot = useCallback((snapshot: any) => {
     const deployment = snapshot?.deployment;
@@ -388,7 +403,8 @@ export default function DeploymentsPage({
       const withoutCurrent = prev.filter((item) => item?.id !== deployment.id);
       return deployment.status === 'success' ? [deployment, ...withoutCurrent] : withoutCurrent;
     });
-    if (!selectedIdRef.current || selectedIdRef.current === deployment.id) {
+    const nothingChosen = !selectedIdRef.current && !wantedIdRef.current;
+    if (nothingChosen || selectedIdRef.current === deployment.id) {
       selectedIdRef.current = deployment.id;
       setSelected((prev: any) => ({
         deployment,

@@ -19,6 +19,7 @@
 import { currentDbHandle } from './db.js';
 import { startEpicAsAgent } from './epic-session-planning.js';
 import { defaultBranchCommit } from './finalize/qa-setup.js';
+import { openLaunchApproval } from './launch-run-approval.js';
 import { LAUNCH_RUN_EVENT } from './launch-run-event.js';
 import { LIVE_STEPS, databaseStepData } from './launch-run-live.js';
 import { LaunchInterrupted, assertLaunchIsHere, launchIsHere } from './launch-run-org.js';
@@ -438,6 +439,7 @@ export function launchRunWire(
         ? {
             ...{ step: run.step, from: launchWait(code).from, ...current.reason! },
             ...{ since: iso(row.reason_at ?? run.created_at)!, links: current.links },
+            approvalId: openLaunchApproval(code, run.epic_id, row.deployment_id),
           }
         : null,
     epicId: run.epic_id,

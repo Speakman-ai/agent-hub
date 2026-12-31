@@ -1,6 +1,8 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import type { GoalsEdit, ProjectGoalsWire } from '@shared/utils/projectGoals';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
+import type { LaunchOptionsWire } from '@shared/utils/launchChoice';
+import type { LaunchRunWire } from '@shared/utils/launchRun';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
 import {
@@ -645,6 +647,11 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/goals/measures/${encodeURIComponent(measureId)}/value`,
       { method: 'PUT', body: JSON.stringify({ value }) },
     ),
+  getLaunchOptions: (): Promise<LaunchOptionsWire> => fetchJSON('/launch-options'),
+  getLaunchRun: (projectId: string): Promise<LaunchRunWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/launch-run`),
+  retryLaunchRun: (projectId: string): Promise<LaunchRunWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/launch-run/retry`, { method: 'POST' }),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
   getProjectAutonomy: (projectId: string) =>
@@ -1978,6 +1985,8 @@ export const api = {
   listMyApprovals: (
     params: { status?: ApprovalWire['status']; sessionId?: string } = {},
   ): Promise<{ approvals: ApprovalWire[] }> => fetchJSON(`/me/approvals${infraQuery(params)}`),
+  getApproval: (approvalId: string): Promise<ApprovalWire> =>
+    fetchJSON(`/me/approvals/${encodeURIComponent(approvalId)}`),
   answerApproval: (
     approvalId: string,
     decision: ApprovalDecision,

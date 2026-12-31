@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { ArrowLeft, Check, HelpCircle } from 'lucide-react';
 import {
   IDK,
-  STEP_IDS,
   STEP_LABELS,
   HOSTING_OPTIONS,
   ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY,
@@ -12,10 +11,18 @@ import {
   advance,
   goBack,
   visibleSteps,
+  currentStepId,
   currentVisibleStep,
+  withLaunchOffer,
   toProvisioningPayload,
 } from '@shared/utils/adaptiveQuestionnaire';
+import {
+  LAUNCH_REVIEW_SUBTITLE,
+  launchReviewRows,
+  type LaunchChoice,
+} from '@shared/utils/launchChoice';
 import { api } from '../utils/api';
+import LaunchChoiceStep from './LaunchChoiceStep';
 
 /**
  * Adaptive Questionnaire.
@@ -33,9 +40,17 @@ import { api } from '../utils/api';
  *   Called when the user hits Back on step 1 or closes the wizard.
  * @param {object} [props.initial]
  *   Optional initial draft override (for tests / deep-linking).
+ * @param {object | null} [props.launchOptions]
+ *   What a launch may be (`useLaunchOptions`). Without it the launch step is not there.
  */
-export default function AdaptiveQuestionnaire({ onSubmit, onClose, initial }: any) {
-  const [draft, setDraft] = useState(() => ({ ...initialDraft(), ...(initial || {}) }));
+export default function AdaptiveQuestionnaire({
+  onSubmit,
+  onClose,
+  initial,
+  launchOptions = null,
+}: any) {
+  const [stored, setDraft] = useState(() => ({ ...initialDraft(), ...(initial || {}) }));
+  const draft = useMemo(() => withLaunchOffer(stored, launchOptions), [stored, launchOptions]);
   const hasRestoredRef = useRef(false);
 
   // ---- Draft persistence (sessionStorage) ----
@@ -67,7 +82,7 @@ export default function AdaptiveQuestionnaire({ onSubmit, onClose, initial }: an
   }, [draft]);
 
   // ---- Derived state ----
-  const stepId = STEP_IDS[draft.step];
+  const stepId = currentStepId(draft);
   const visible = useMemo(() => visibleSteps(draft), [draft]);
   const currentIdx = currentVisibleStep(draft);
   const totalSteps = visible.length;
@@ -75,16 +90,25 @@ export default function AdaptiveQuestionnaire({ onSubmit, onClose, initial }: an
 
   const handleNext = useCallback(() => {
     if (!canContinue(draft)) return;
-    setDraft((d: any) => advance(d));
-  }, [draft]);
+    setDraft((d: any) => advance(withLaunchOffer(d, launchOptions)));
+  }, [draft, launchOptions]);
 
   const handleBack = useCallback(() => {
     if (stepId === 'description') {
       if (onClose) onClose();
       return;
     }
-    setDraft((d: any) => goBack(d));
-  }, [stepId, onClose]);
+    setDraft((d: any) => goBack(withLaunchOffer(d, launchOptions)));
+  }, [stepId, onClose, launchOptions]);
+
+  const updateLaunch = useCallback(
+    (patch: Partial<LaunchChoice>) =>
+      setDraft((d: any) => {
+        const offered = withLaunchOffer(d, launchOptions);
+        return { ...offered, launch: { ...offered.launch, ...patch } };
+      }),
+    [launchOptions],
+  );
 
   const handleSubmit = useCallback(() => {
     if (!onSubmit) return;
@@ -164,6 +188,13 @@ export default function AdaptiveQuestionnaire({ onSubmit, onClose, initial }: an
             <HostingStep draft={draft} setDraft={setDraft} onIdk={() => pickIdk('hosting')} />
           )}
           {stepId === 'identity' && <IdentityStep draft={draft} setDraft={setDraft} />}
+          {stepId === 'launch' && (
+            <LaunchChoiceStep
+              choice={draft.launch}
+              options={launchOptions}
+              onChange={updateLaunch}
+            />
+          )}
           {stepId === 'review' && <ReviewStep draft={draft} suggesting={suggesting} />}
         </div>
       </div>
@@ -467,17 +498,23 @@ function IdentityStep({ draft, setDraft }: any) {
 
 function ReviewStep({ draft, suggesting = false }: any) {
   const payload = toProvisioningPayload(draft);
+  const launchRows = payload.autonomy ? launchReviewRows(draft.launch) : [];
   const rows = [
     ['What', payload.description],
     ['Hosting', payload.hostOnAgentHub ? 'Agent Hub' : 'GitHub only'],
     ['Name', formatValue(payload.name)],
     ['Visibility', formatValue(payload.visibility)],
+    ...launchRows,
   ];
   return (
     <div>
       <StepTitle
         title="Review & confirm"
-        subtitle="The first build session will choose the stack, write the app, tests, Docker setup, and preview from the description."
+        subtitle={
+          launchRows.length > 0
+            ? LAUNCH_REVIEW_SUBTITLE
+            : 'The first build session will choose the stack, write the app, tests, Docker setup, and preview from the description.'
+        }
       />
       {suggesting && (
         <p className="mb-3 text-xs text-indigo-300" data-testid="aq-suggesting">

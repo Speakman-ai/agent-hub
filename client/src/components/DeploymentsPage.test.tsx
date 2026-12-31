@@ -223,6 +223,39 @@ beforeEach(() => {
   (api.fetchProjectEmailLogoObjectUrl as any).mockResolvedValue(null);
 });
 
+describe('a link to one deployment', () => {
+  const FIRST = deployment({ id: 'dep-first', environment: 'first-one', ref: 'sha-first' });
+  const page = (openDeploymentId?: string | null) => (
+    <DeploymentsPage projectId="proj-1" openDeploymentId={openDeploymentId} />
+  );
+  beforeEach(() => {
+    (api.getDeployment as any).mockImplementation(async (_project: string, id: string) => {
+      if (id === FIRST.id) return snapshot(FIRST);
+      if (id === 'dep-1') return snapshot();
+      throw new Error('not found');
+    });
+  });
+
+  it('shows that one although newer ones exist, and keeps it while others change', async () => {
+    const { rerender } = render(page(FIRST.id));
+    // Before the page has loaded, a running deployment reports.
+    const newer = { projectId: 'proj-1', ...snapshot(deployment({ id: 'dep-9' })) };
+    act(
+      () => void window.dispatchEvent(new CustomEvent('agenthub-deployment-ws', { detail: newer })),
+    );
+    expect(await screen.findByText(/^first-one \//)).toBeInTheDocument();
+    expect(api.getDeployment).not.toHaveBeenCalledWith('proj-1', 'dep-1');
+    rerender(page(null));
+    expect(await screen.findByText(/^dev \//)).toBeInTheDocument();
+    expect(screen.queryByText(/^first-one \//)).toBeNull();
+  });
+
+  it('falls back to the newest one when it is gone', async () => {
+    render(page('dep-deleted'));
+    expect(await screen.findByText(/^dev \//)).toBeInTheDocument();
+  });
+});
+
 describe('DeploymentsPage', () => {
   it('renders environment cards with live ref and last deploy state', async () => {
     render(<DeploymentsPage projectId="proj-1" onNotify={() => {}} />);

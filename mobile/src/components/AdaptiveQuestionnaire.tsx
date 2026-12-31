@@ -3,19 +3,26 @@ import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 
 import {
   HOSTING_OPTIONS,
   IDK,
-  STEP_IDS,
   STEP_LABELS,
   advance,
   canContinue,
+  currentStepId,
   currentVisibleStep,
   goBack,
   initialDraft,
   isDescriptionValid,
   toProvisioningPayload,
   visibleSteps,
+  withLaunchOffer,
 } from '@shared/utils/adaptiveQuestionnaire';
+import {
+  LAUNCH_REVIEW_SUBTITLE,
+  launchReviewRows,
+  type LaunchOptionsWire,
+} from '@shared/utils/launchChoice';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
+import LaunchChoiceStep from './LaunchChoiceStep';
 
 type Draft = Record<string, any>;
 
@@ -38,6 +45,8 @@ type AdaptiveQuestionnaireProps = {
   onClose: () => void;
   submitting?: boolean;
   initial?: Partial<Draft>;
+  /** What a launch may be. Without it the launch step is not there. */
+  launchOptions?: LaunchOptionsWire | null;
 };
 
 export default function AdaptiveQuestionnaire({
@@ -45,8 +54,13 @@ export default function AdaptiveQuestionnaire({
   onClose,
   submitting = false,
   initial,
+  launchOptions = null,
 }: AdaptiveQuestionnaireProps) {
-  const [draft, setDraft] = useState<Draft>(() => ({ ...initialDraft(), ...(initial || {}) }));
+  const [stored, setDraft] = useState<Draft>(() => ({ ...initialDraft(), ...(initial || {}) }));
+  const draft: Draft = useMemo(
+    () => withLaunchOffer(stored, launchOptions),
+    [stored, launchOptions],
+  );
   const [suggesting, setSuggesting] = useState(false);
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
   const [suggestionAttempt, setSuggestionAttempt] = useState(0);
@@ -54,7 +68,7 @@ export default function AdaptiveQuestionnaire({
     needsName: boolean;
   } | null>(null);
   const submitInFlightRef = useRef(false);
-  const stepId = STEP_IDS[draft.step];
+  const stepId = currentStepId(draft);
   const visible = useMemo(() => visibleSteps(draft), [draft]);
   const currentIdx = currentVisibleStep(draft);
   const isLast = stepId === 'review';
@@ -118,11 +132,13 @@ export default function AdaptiveQuestionnaire({
   const update = (patch: Draft) => setDraft((current: Draft) => ({ ...current, ...patch }));
   const pickIdk = (field: string) => update({ [field]: IDK });
   const handleNext = () => {
-    if (canContinue(draft)) setDraft((current: Draft) => advance(current));
+    if (canContinue(draft)) {
+      setDraft((current: Draft) => advance(withLaunchOffer(current, launchOptions)));
+    }
   };
   const handleBack = () => {
     if (stepId === 'description') onClose();
-    else setDraft((current: Draft) => goBack(current));
+    else setDraft((current: Draft) => goBack(withLaunchOffer(current, launchOptions)));
   };
   const handleSubmit = () => {
     if (submitting || submitInFlightRef.current) return;
@@ -178,6 +194,18 @@ export default function AdaptiveQuestionnaire({
           <HostingStep draft={draft} update={update} onIdk={() => pickIdk('hosting')} />
         )}
         {stepId === 'identity' && <IdentityStep draft={draft} update={update} />}
+        {stepId === 'launch' && launchOptions && (
+          <LaunchChoiceStep
+            choice={draft.launch}
+            options={launchOptions}
+            onChange={(patch) =>
+              setDraft((current: Draft) => {
+                const offered = withLaunchOffer(current, launchOptions);
+                return { ...offered, launch: { ...offered.launch, ...patch } };
+              })
+            }
+          />
+        )}
         {stepId === 'review' && (
           <ReviewStep
             draft={draft}
@@ -387,18 +415,24 @@ function ReviewStep({
   suggestionError: string | null;
   onRetrySuggestions: () => void;
 }) {
-  const payload = toProvisioningPayload(draft);
+  const payload: Draft = toProvisioningPayload(draft);
+  const launchRows = payload.autonomy ? launchReviewRows(draft.launch) : [];
   const rows = [
     ['What', payload.description],
     ['Hosting', payload.hostOnAgentHub ? 'Agent Hub' : 'GitHub only'],
     ['Name', formatValue(payload.name)],
     ['Visibility', formatValue(payload.visibility)],
+    ...launchRows,
   ];
   return (
     <View>
       <StepTitle
         title="Review & confirm"
-        subtitle="The first build session will choose the stack and write the app from the description."
+        subtitle={
+          launchRows.length > 0
+            ? LAUNCH_REVIEW_SUBTITLE
+            : 'The first build session will choose the stack and write the app from the description.'
+        }
       />
       {suggesting ? (
         <Text style={styles.suggestionText}>Filling in your idk answers with AI…</Text>

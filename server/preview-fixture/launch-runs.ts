@@ -3,6 +3,8 @@
  *
  *   - `approval`: supervised, planned, and waiting for the Owner to approve the plan. The
  *     Hub raises that request itself, also after a restart;
+ *   - `deploy-approval`: built, with its first production deploy waiting for the Owner. The
+ *     caller makes that deployment first;
  *   - `live`: self-running, done, with nothing that ever waited for a person;
  *   - `failed`: stopped because the planning agent asked a question three times. The Hub
  *     delivers the notice;
@@ -38,7 +40,7 @@ import { automaticWorkOwner } from '../project-autonomy.js';
 import type { Project } from '../types.js';
 import { LAUNCH_FAILURES, LAUNCH_STEPS, type LaunchStepId } from '../../shared/utils/launchRun.js';
 
-export type SeedLaunch = 'approval' | 'live' | 'failed' | 'paused' | 'capped';
+export type SeedLaunch = 'approval' | 'deploy-approval' | 'live' | 'failed' | 'paused' | 'capped';
 
 export const LAUNCH_EPIC = 'First version';
 const DESCRIPTION =
@@ -129,7 +131,8 @@ export async function seedLaunchRun(args: {
   const { send, project, kind, agentId, live, now = Date.now() } = args;
   const { id } = project;
   if (getLaunchRun(id)) return;
-  const planned = kind === 'failed' ? null : await planEpic(send, project, kind === 'live');
+  const built = kind === 'live' || kind === 'deploy-approval';
+  const planned = kind === 'failed' ? null : await planEpic(send, project, built);
 
   // In one go: the Hub looks at launches every few seconds.
   getDb().transaction(() => {
@@ -157,7 +160,13 @@ export async function seedLaunchRun(args: {
     }
     const { epicId, sessionId } = planned;
     const next: LaunchStepId | null =
-      kind === 'live' ? null : kind === 'approval' ? 'approve_plan' : 'start_epic';
+      kind === 'live'
+        ? null
+        : kind === 'deploy-approval'
+          ? 'deploy'
+          : kind === 'approval'
+            ? 'approve_plan'
+            : 'start_epic';
     const over = next ? LAUNCH_STEPS.slice(0, LAUNCH_STEPS.indexOf(next)) : LAUNCH_STEPS;
     const deploymentId = kind === 'live' ? deployFirst(project, live, now) : null;
     for (const step of over) {
@@ -167,6 +176,15 @@ export async function seedLaunchRun(args: {
         ...(step === 'plan' && { session_id: sessionId }),
         ...((step === 'deploy' || step === 'verify') && { deployment_id: deploymentId }),
       });
+    }
+    if (kind === 'deploy-approval') {
+      recordEpicStart(project, epicId, { agent: { agentId, sessionId } });
+      const own = getDb()
+        .prepare('SELECT MAX(rowid) FROM deployments WHERE project_id = ?')
+        .pluck()
+        .get(id) as number | null;
+      if (own === null) throw new Error(`Preview fixture: ${id} has no deployment to wait for`);
+      patchLaunchStep(id, 'deploy', { data: JSON.stringify({ after: own - 1 }) });
     }
     if (next) {
       patchLaunchStep(id, next, { state: 'running', started_at: now });

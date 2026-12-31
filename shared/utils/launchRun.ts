@@ -5,6 +5,9 @@
  * for people and are kept here for web, mobile and the server.
  */
 
+/** WebSocket event with `projectId`: a launch changed. */
+export const LAUNCH_RUN_EVENT = 'launch_run_updated';
+
 /** In the order they are done. */
 export const LAUNCH_STEPS = [
   'plan',
@@ -178,6 +181,8 @@ export interface LaunchWaitingOn extends LaunchReason {
   /** ISO time. */
   since: string;
   links: LaunchLinks;
+  /** The approval request that is open for it. The person it was sent to can answer it. */
+  approvalId: string | null;
 }
 
 export interface LaunchRunWire {

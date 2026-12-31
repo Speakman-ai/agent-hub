@@ -22,9 +22,16 @@ export function useAutonomyStatus(
   return { ...loaded, status: autonomyStatus(loaded.state) };
 }
 
-type Loaded = ReturnType<typeof useAutonomyStatus>;
+type Loaded = ReturnType<typeof useAutonomyStatus> & { testIdPrefix?: string };
 
-export function AutonomyPauseButton({ status, state, busy, pause }: Loaded) {
+export function AutonomyPauseButton({
+  status,
+  state,
+  busy,
+  pause,
+  showLabel = false,
+  testIdPrefix = 'topbar-autonomy',
+}: Loaded & { showLabel?: boolean }) {
   if (!status || status.kind === 'paused') return null;
   return (
     <button
@@ -33,11 +40,11 @@ export function AutonomyPauseButton({ status, state, busy, pause }: Loaded) {
       disabled={busy || !state?.canChange}
       title={state?.canChange ? 'Pause automatic work in this project' : AUTONOMY_COPY.readOnly}
       aria-label="Pause automatic work"
-      data-testid="topbar-autonomy-pause"
+      data-testid={`${testIdPrefix}-pause`}
       className="electron-no-drag inline-flex shrink-0 items-center gap-1 rounded p-1 text-xs text-gh-muted hover:bg-gh-overlay hover:text-gh-fg disabled:cursor-not-allowed disabled:opacity-50"
     >
       <Pause size={15} />
-      <span className="hidden xl:inline">Pause</span>
+      <span className={showLabel ? undefined : 'hidden xl:inline'}>Pause</span>
     </button>
   );
 }
@@ -54,6 +61,7 @@ export function AutonomyStatusStrip({
   resume,
   takeOver,
   onOpenSettings,
+  testIdPrefix = 'topbar-autonomy',
 }: Loaded & { onOpenSettings?: () => void }) {
   const held: Exclude<AutonomyStatus, { kind: 'running' }> | null =
     status && status.kind !== 'running' ? status : null;
@@ -61,7 +69,7 @@ export function AutonomyStatusStrip({
   return (
     <div
       role="status"
-      data-testid="topbar-autonomy-status"
+      data-testid={`${testIdPrefix}-status`}
       className="flex shrink-0 items-center gap-3 border-b border-amber-500/40 bg-amber-950/60 px-3 py-1 text-xs text-amber-200"
     >
       <span className="min-w-0 flex-1 break-words">
@@ -74,7 +82,7 @@ export function AutonomyStatusStrip({
           onClick={() => void resume()}
           disabled={busy || !state?.canChange}
           title={state?.canChange ? undefined : AUTONOMY_COPY.readOnly}
-          data-testid="topbar-autonomy-resume"
+          data-testid={`${testIdPrefix}-resume`}
           className={STRIP_BUTTON}
         >
           Resume
@@ -85,7 +93,7 @@ export function AutonomyStatusStrip({
           type="button"
           onClick={() => void takeOver()}
           disabled={busy}
-          data-testid="topbar-autonomy-take-over"
+          data-testid={`${testIdPrefix}-take-over`}
           className={STRIP_BUTTON}
         >
           {AUTONOMY_COPY.takeOver}
@@ -95,7 +103,7 @@ export function AutonomyStatusStrip({
         <button
           type="button"
           onClick={onOpenSettings}
-          data-testid="topbar-autonomy-caps"
+          data-testid={`${testIdPrefix}-caps`}
           className={STRIP_BUTTON}
         >
           {state?.canChange ? 'Change cap' : 'View caps'}

@@ -22,7 +22,12 @@ import {
   type LaunchPlanContext,
 } from '../launch-plan-items.js';
 import { launchPlatform } from '../launch-run-platform.js';
-import { getLaunchRun, patchLaunchRun, patchLaunchStep } from '../launch-run-store.js';
+import {
+  getLaunchRun,
+  launchAppSize,
+  patchLaunchRun,
+  patchLaunchStep,
+} from '../launch-run-store.js';
 import { createMembership } from '../memberships-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import {
@@ -76,12 +81,13 @@ afterEach(() => {
 });
 
 /** New Project, from a description. */
-async function provision(autonomy?: object): Promise<Project> {
+async function provision(autonomy?: object, more: object = {}): Promise<Project> {
   const res = await request
     .post('/api/projects/provision')
     .set(as.Owner)
     .send({
       ...{ description: 'Neighbours swap vegetables.', visibility: 'shared', autonomy },
+      ...more,
       name: `lr-${randomUUID().slice(0, 8)}`,
     })
     .expect(201);
@@ -89,7 +95,7 @@ async function provision(autonomy?: object): Promise<Project> {
   project.visibility = 'shared';
   return project;
 }
-const SUPERVISED = { level: 'supervised' };
+const SUPERVISED = { level: 'supervised', modelSpend: { dailyUsd: 20 } };
 /** A project made from a folder that exists, with the option but without a description. */
 async function fromFolder(): Promise<{ id: string }> {
   const id = `lr-${randomUUID().slice(0, 8)}`;
@@ -137,6 +143,50 @@ describe('creating a project', () => {
     }
   });
 
+  it('is refused without a model spend cap at either level, and makes nothing', async () => {
+    for (const autonomy of [
+      { level: 'supervised' },
+      { level: 'supervised', totalSpend: { monthlyUsd: 50 } },
+      { level: 'self_running', modelSpend: { dailyUsd: null } },
+    ]) {
+      const name = `lr-${randomUUID().slice(0, 8)}`;
+      const { body } = await request
+        .post('/api/projects/provision')
+        .set(as.Owner)
+        .send({ description: 'D', name, autonomy })
+        .expect(400);
+      expect(body.code).toBe('autonomy_model_spend_cap_required');
+      expect(deps.findProject(name)).toBeFalsy();
+    }
+  });
+
+  it('keeps the chosen app size for the plan and the first deploy', async () => {
+    const project = await provision(SUPERVISED, { appSize: 'medium' });
+    expect(launchAppSize(project.id)).toBe('medium');
+    const item = launchPlanItems({ project, description: 'D', publicUrl: null });
+    expect(item.find((i) => i.id === 'deploy_config')!.text({ project } as never)).toContain(
+      '1 CPU cores and 2048 MiB',
+    );
+    expect(launchAppSize((await provision(SUPERVISED)).id)).toBeNull();
+    await request
+      .post('/api/projects/provision')
+      .set(as.Owner)
+      .send({ description: 'D', autonomy: SUPERVISED, appSize: 'huge' })
+      .expect(400);
+  });
+
+  it('is marked in the project list only when it has a launch', async () => {
+    const launched = await provision(SUPERVISED);
+    const plain = await provision();
+    const folder = await fromFolder();
+    const { body } = await request.get('/api/projects').set(as.Owner).expect(200);
+    const listed = (id: string) => body.find((p: { id: string }) => p.id === id);
+    expect(listed(launched.id).hasLaunch).toBe(true);
+    for (const { id } of [plain, folder]) expect(listed(id)).not.toHaveProperty('hasLaunch');
+    const one = await request.get(`/api/projects/${launched.id}`).set(as.Owner).expect(200);
+    expect(one.body.hasLaunch).toBe(true);
+  });
+
   it('from an existing folder records none, also with the option', async () => {
     const { id } = await fromFolder();
     expect(getLaunchRun(id)).toBeNull();
@@ -181,6 +231,30 @@ describe('the routes', () => {
     expect(body).toMatchObject({ state: 'running', canRetry: false });
     expect(body.steps[0]).toMatchObject({ state: 'running', failedAttempts: 0 });
     expect((await retry(as.Admin).expect(409)).body.code).toBe('launch_not_failed');
+  });
+
+  it('name the open request of the step it waits for', async () => {
+    const project = await provision(SUPERVISED);
+    const { id } = createDeployment({
+      ...{ projectId: project.id, environment: 'production', ref: 'main', trigger: 'push' },
+    } as Parameters<typeof createDeployment>[0]);
+    const read = async () =>
+      (await request.get(url(project)).set(as.User).expect(200)).body.waitingOn;
+    patchLaunchRun(project.id, { step: 'deploy', state: 'waiting' });
+    patchLaunchStep(project.id, 'deploy', {
+      ...{ state: 'waiting', reason: 'deploy_approval', deployment_id: id },
+    });
+    expect(await read()).toMatchObject({ code: 'deploy_approval', approvalId: null });
+    const now = Date.now();
+    const approval = insertApprovalRequest({
+      ...{ sessionId: '', userId: null, agentId: 'a', projectId: project.id, profileId: null },
+      ...{ action: 'deploy', target: 'main', domain: null, details: '' },
+      ...{ requestedAt: now, expiresAt: now + 60_000 },
+      waiting: { type: DEPLOYMENT_WAITING_TYPE, ref: id },
+    });
+    expect((await read()).approvalId).toBe(approval.id);
+    settleApprovalRequest(approval.id, { status: 'allowed', resolution: 'allow_once' });
+    expect((await read()).approvalId).toBeNull();
   });
 
   it('start no launch', async () => {

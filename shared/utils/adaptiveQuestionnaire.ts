@@ -3,19 +3,29 @@
  * have an "idk" hatch that means defer to agent/default.
  */
 
+import {
+  initialLaunchChoice,
+  launchChoiceProblem,
+  launchPayload,
+  type LaunchOptionsWire,
+} from './launchChoice.js';
 import { DEFAULT_PROJECT_ICON, resolveProjectIcon } from './project-icons.js';
 
 /** Sentinel value stored in the draft when the user picks "idk". */
 export const IDK = 'idk';
 
-/** Ordered step identifiers — used for both progress strip + navigation. */
-export const STEP_IDS = ['description', 'hosting', 'identity', 'review'];
+/**
+ * Step identifiers. A stored draft points into this list, so new ones go to the end;
+ * {@link visibleSteps} has the order they are shown in.
+ */
+export const STEP_IDS = ['description', 'hosting', 'identity', 'review', 'launch'];
 
 /** Human labels for the journey strip / step indicator. */
 export const STEP_LABELS = {
   description: 'What',
   hosting: 'Hosting',
   identity: 'Name',
+  launch: 'Launch',
   review: 'Review',
 } as Record<string, any>;
 
@@ -157,6 +167,9 @@ export function initialDraft() {
     icon: DEFAULT_PROJECT_ICON,
     generationModel: null,
     visibility: null,
+    launch: initialLaunchChoice(),
+    /** Whether the launch step is shown. The wizard sets it from what the Hub offers. */
+    launchOffered: false,
   };
 }
 
@@ -180,18 +193,44 @@ export function isIdk(value: any) {
 
 /**
  * Returns the ordered list of step IDs that are *actually* shown for a given
- * draft. The description-first wizard has no conditional skips.
+ * draft. The launch step exists only on a Hub that can host apps.
  */
-export function visibleSteps(_draft?: any) {
-  return STEP_IDS.slice();
+export function visibleSteps(draft?: any) {
+  return [
+    ...['description', 'hosting', 'identity'],
+    ...(draft?.launchOffered ? ['launch'] : []),
+    'review',
+  ];
+}
+
+/**
+ * The draft as the wizard shows it, given what the Hub offers (null: no launch). The
+ * offer can arrive late or a stored draft be older than it, so a review without an
+ * answer to the launch step leads back to that step.
+ */
+export function withLaunchOffer(draft: any, options: LaunchOptionsWire | null): any {
+  if (!options) return draft.launchOffered ? { ...draft, launchOffered: false } : draft;
+  const launch = { ...initialLaunchChoice(), ...draft.launch };
+  const known = options.sizes.some((s) => s.name === launch.size);
+  const unanswered = STEP_IDS[draft.step] === 'review' && !launch.mode;
+  return {
+    ...draft,
+    launchOffered: true,
+    launch: { ...launch, size: known ? launch.size : options.defaultSize },
+    ...(unanswered && { step: STEP_IDS.indexOf('launch') }),
+  };
+}
+
+/** The step a draft is at. One that was at the launch step when that went away is at the review. */
+export function currentStepId(draft: any): string {
+  const id = STEP_IDS[draft.step] ?? STEP_IDS[0]!;
+  return visibleSteps(draft).includes(id) ? id : 'review';
 }
 
 /** Compute the (0-based) visible step index from the raw draft.step pointer. */
 export function currentVisibleStep(draft: any) {
   const visible = visibleSteps(draft);
-  const id = STEP_IDS[draft.step] ?? STEP_IDS[0];
-  const idx = visible.indexOf(id);
-  return idx === -1 ? 0 : idx;
+  return visible.indexOf(currentStepId(draft));
 }
 
 /**
@@ -200,7 +239,7 @@ export function currentVisibleStep(draft: any) {
  * the idk sentinel.
  */
 export function canContinue(draft: any) {
-  const stepId = STEP_IDS[draft.step];
+  const stepId = currentStepId(draft);
   switch (stepId) {
     case 'description':
       return isDescriptionValid(draft.description);
@@ -211,6 +250,8 @@ export function canContinue(draft: any) {
         (draft.name === IDK || (typeof draft.name === 'string' && draft.name.trim().length > 0)) &&
         draft.visibility !== null
       );
+    case 'launch':
+      return launchChoiceProblem(draft.launch) === null;
     case 'review':
       return true;
     default:
@@ -256,6 +297,7 @@ export function toProvisioningPayload(draft: any) {
     // idk → Hub hosting (the recommended default).
     hostOnAgentHub: draft.hosting !== 'github',
     generationModel: draft.generationModel || null,
+    ...(draft.launchOffered ? launchPayload(draft.launch) : {}),
   };
 }
 

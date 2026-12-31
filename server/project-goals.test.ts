@@ -762,7 +762,9 @@ describe('New Project', () => {
   }
 
   it('commits goals made of the description in the first commit', async () => {
-    const workspace = await provision({ autonomy: { level: 'supervised' } });
+    const workspace = await provision({
+      autonomy: { level: 'supervised', modelSpend: { dailyUsd: 20 } },
+    });
     expect(git(workspace, 'rev-list', '--count', 'HEAD')).toBe('1');
     const text = git(workspace, 'show', `HEAD:${PROJECT_GOALS_FILE}`);
     expect(parseGoalsFile(text).goals).toMatchObject({

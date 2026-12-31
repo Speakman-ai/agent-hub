@@ -14,6 +14,7 @@ import path from 'path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../config.js';
+import { createLaunchRun, deleteLaunchRun } from '../launch-run-store.js';
 import { getDb, initDb } from '../db.js';
 import * as checkpoint from '../db-checkpoint.js';
 import {
@@ -1585,6 +1586,13 @@ describe('the database of the app', () => {
     expect(now).not.toBe(password);
     const text = `postgresql://app:${password}@db and ${now}`;
     expect(redactProductionOutput(getInstance(old)!, text)).toBe('postgresql://app:***@db and ***');
+  });
+
+  it('starts at the size the launch was created with, unless a person names another', () => {
+    createLaunchRun(project, { description: 'D', createdBy: null, appSize: 'medium' });
+    expect(getInstance(started())!.size).toBe('medium');
+    expect(getInstance(started({ size: 'small' }))!.size).toBe('small');
+    deleteLaunchRun(project.id);
   });
 
   it('is migrated by one version at a time, also when both are queued for different hosts', async () => {

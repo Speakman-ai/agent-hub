@@ -1,4 +1,5 @@
 import { Compass, ExternalLink, KanbanSquare, Sparkles } from 'lucide-react';
+import LaunchRunView from './LaunchRunView';
 
 /**
  * ProjectLandingHandoff — the final screen of the New Project flow.
@@ -9,6 +10,9 @@ import { Compass, ExternalLink, KanbanSquare, Sparkles } from 'lucide-react';
  *   • Header summary   — project name + repo link
  *   • Summary          — description + hosting
  *   • Next steps       — starter CTAs (open kanban, browse skills, etc.)
+ *
+ * For a project that is launched, `launch` holds the props of <LaunchRunView />,
+ * which takes the place of the next steps.
  *
  * The component is deliberately **presentational** — all outbound routing
  * funnels through two optional callbacks:
@@ -30,6 +34,8 @@ export default function ProjectLandingHandoff({
   onOpenProject,
   onOpenStarterTask,
   onClose,
+  launch,
+  problem,
 }: any) {
   const hostingLabel = payload?.hostOnAgentHub === false ? 'GitHub only' : 'Agent Hub';
   const description = typeof payload?.description === 'string' ? payload.description.trim() : '';
@@ -61,12 +67,26 @@ export default function ProjectLandingHandoff({
 
       <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto w-full max-w-2xl space-y-4">
-          <SummarySection repoUrl={repoUrl} description={description} hostingLabel={hostingLabel} />
-
-          <NextStepsPanel
-            onOpenProject={() => onOpenProject?.({ projectId, repoUrl })}
-            onOpenStarterTask={(task: any) => onOpenStarterTask?.({ projectId, task })}
+          <SummarySection
+            repoUrl={repoUrl}
+            description={description}
+            hostingLabel={hostingLabel}
+            launched={!!launch}
           />
+
+          {problem && (
+            <p role="alert" className="break-words text-sm text-amber-300" data-testid="pl-problem">
+              {problem}
+            </p>
+          )}
+          {launch ? (
+            <LaunchRunView project={{ id: projectId, autonomy: true }} {...launch} />
+          ) : (
+            <NextStepsPanel
+              onOpenProject={() => onOpenProject?.({ projectId, repoUrl })}
+              onOpenStarterTask={(task: any) => onOpenStarterTask?.({ projectId, task })}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -75,7 +95,7 @@ export default function ProjectLandingHandoff({
 
 /* Summary */
 
-function SummarySection({ repoUrl, description, hostingLabel }: any) {
+function SummarySection({ repoUrl, description, hostingLabel, launched }: any) {
   return (
     <section
       aria-label="Project summary"
@@ -100,7 +120,7 @@ function SummarySection({ repoUrl, description, hostingLabel }: any) {
               <ExternalLink size={12} aria-hidden="true" />
             </a>
           </SummaryRow>
-        ) : (
+        ) : launched ? null : (
           <SummaryRow label="Repo">
             <span className="text-gray-500" data-testid="pl-repo-none">
               Local only — no remote created

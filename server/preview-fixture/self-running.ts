@@ -56,9 +56,9 @@
  *     restore test, being created and failed (`production-database.ts`);
  *   - one with goals, one whose goals file is malformed, and one made from a
  *     description (`project-goals.ts`);
- *   - seven that are being launched or were: three waiting for the plan to be approved (to
- *     allow, to deny, and to change the level of), live, stopped, paused and at its
- *     spend cap (`launch-runs.ts`);
+ *   - eight that are being launched or were: three waiting for the plan to be approved (to
+ *     allow, to deny, and to change the level of), one waiting for its first deploy to be
+ *     allowed, live, stopped, paused and at its spend cap (`launch-runs.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -684,6 +684,15 @@ const PROJECTS: Array<{
     level: 'supervised',
     epics: [],
     launch: 'approval',
+  },
+  {
+    id: 'self-running-launch-deploy',
+    name: 'Self-running (launch, deploy to allow)',
+    color: '#0EA5E9',
+    icon: '🚦',
+    epics: [],
+    deploy: 'merge',
+    launch: 'deploy-approval',
   },
   {
     id: 'self-running-launch-live',

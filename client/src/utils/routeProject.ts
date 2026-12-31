@@ -13,6 +13,7 @@ const PROJECT_ROUTE_HEADS = new Set([
   'runners',
   'stats',
   'costs',
+  'launch',
   'devserver',
   'aws',
   'infra',

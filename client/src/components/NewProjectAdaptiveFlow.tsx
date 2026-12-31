@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Code2, FolderGit2, FolderOpen, Kanban, X } from 'lucide-react';
 import AdaptiveQuestionnaire from './AdaptiveQuestionnaire';
+import ProjectLandingHandoff from './ProjectLandingHandoff';
 import ProvisioningStatus from './ProvisioningStatus';
 import {
   provisionProject as defaultProvision,
@@ -12,6 +13,10 @@ import {
 } from '../utils/workflowProjectClient';
 import { DEFAULT_PROJECT_ICON } from '@shared/utils/project-icons';
 import { palette } from '@shared/designTokens';
+import { useLaunchOptions } from '@shared/hooks/useLaunchRun';
+import type { LaunchStepLink } from '@shared/utils/launchRunView';
+import { api } from '../utils/api';
+
 /**
  * NewProjectAdaptiveFlow — stitches the project-type picker, the
  * questionnaire, the live provisioning status view, and the workflow
@@ -30,7 +35,9 @@ import { palette } from '@shared/designTokens';
  *   2. `provisioning` — render <ProvisioningStatus /> with the event
  *      buffer reduced in real time. When the first build session starts,
  *      we signal `onProjectCreated({ action: 'session', sessionId, … })`
- *      so the host opens that chat — no landing / next-steps picker.
+ *      so the host opens that chat — no landing / next-steps picker. A
+ *      project that is launched has no such session: its Project ready
+ *      screen, <ProjectLandingHandoff />, shows the launch.
  *   3. `workflow-form` — render <WorkflowProjectForm /> for non-code
  *      projects. On submit we POST `/api/projects` with `mode:'workflow'`
  *      and signal `onProjectCreated({projectId, action:'task'})` so the
@@ -51,6 +58,10 @@ export default function NewProjectAdaptiveFlow({
   provision = defaultProvision,
   subscribe = defaultSubscribe,
   createWorkflowProject = defaultCreateWorkflowProject,
+  loadLaunchOptions = api.getLaunchOptions,
+  /** The project list and its reload, for the launch shown at the end. */
+  projects,
+  onProjectsChange,
   /** Provisioning watchdog window (ms) — how long the stream can stay
    * silent before we synthesize a terminal failure. Override via prop for
    * E2E tests; subscribe() also honours VITE_PROVISIONING_WATCHDOG_MS. */
@@ -63,6 +74,8 @@ export default function NewProjectAdaptiveFlow({
   /** Test hook: skip the type picker and start at the named view. */
   initialView = 'type-picker',
 }: any) {
+  const launchOptions = useLaunchOptions(loadLaunchOptions);
+  const [launched, setLaunched] = useState(false);
   const [view, setView] = useState(initialView);
   const [events, setEvents] = useState<any[]>([]);
   const [withGithub, setWithGithub] = useState(true);
@@ -129,6 +142,7 @@ export default function NewProjectAdaptiveFlow({
       setBuildHandoffTimedOut(false);
       setWithGithub(inferWithGithub(payload));
       setWithToolchain(inferWithToolchain(payload));
+      setLaunched(!!payload.autonomy);
       setView('provisioning');
       currentPayloadRef.current = payload;
       try {
@@ -214,13 +228,13 @@ export default function NewProjectAdaptiveFlow({
   // otherwise missed — reveal a manual escape so the user is never stuck on
   // "Opening the first build session…".
   useEffect(() => {
-    if (!terminalDone || provisioningFailed) return;
+    if (!terminalDone || provisioningFailed || launched) return;
     if (openedBuildSessionRef.current) return;
     const timer = setTimeout(() => {
       if (!openedBuildSessionRef.current) setBuildHandoffTimedOut(true);
     }, buildHandoffTimeoutMs);
     return () => clearTimeout(timer);
-  }, [terminalDone, provisioningFailed, buildHandoffTimeoutMs]);
+  }, [terminalDone, provisioningFailed, launched, buildHandoffTimeoutMs]);
 
   const handlePickType = useCallback(
     (type: any) => {
@@ -275,7 +289,36 @@ export default function NewProjectAdaptiveFlow({
     // Back from step 1 of the questionnaire returns the user to the
     // type picker — keeps the picker reachable without a viewport-level
     // close button on the questionnaire.
-    return <AdaptiveQuestionnaire onSubmit={start} onClose={() => setView('type-picker')} />;
+    return (
+      <AdaptiveQuestionnaire
+        onSubmit={start}
+        onClose={() => setView('type-picker')}
+        launchOptions={launchOptions}
+      />
+    );
+  }
+
+  if (launched && terminalDone && !provisioningFailed && createdProjectId) {
+    const payload = currentPayloadRef.current;
+    const leave = (to: Record<string, unknown>) =>
+      onProjectCreated?.({ projectId: createdProjectId, ...to });
+    return (
+      <ProjectLandingHandoff
+        projectId={createdProjectId}
+        projectName={projects?.find((p: any) => p.id === createdProjectId)?.name ?? payload.name}
+        repoUrl={terminalDone.repoUrl}
+        payload={payload}
+        problem={terminalDone.error?.message}
+        onClose={() => leave({ action: 'launch' })}
+        launch={{
+          revision: projects,
+          onProjectsChange,
+          onOpenLink: (link: LaunchStepLink) => leave({ action: 'launch-link', link }),
+          onOpenCosts: () => leave({ action: 'view', view: 'costs' }),
+          onOpenCapSettings: () => leave({ action: 'view', view: 'autonomy' }),
+        }}
+      />
+    );
   }
 
   return (

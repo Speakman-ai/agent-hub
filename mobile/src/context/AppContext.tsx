@@ -113,6 +113,8 @@ import {
 import { NOTIFICATION_WS_EVENTS } from '../utils/notificationInboxStore';
 import { APPROVAL_WS_EVENTS } from '@shared/utils/approvals';
 import { approvalEvents } from '../utils/approvalEvents';
+import { LAUNCH_RUN_EVENT } from '@shared/utils/launchRun';
+import { launchRunEvents } from '../utils/launchRunEvents';
 import { caseListEvents } from '../utils/caseListEvents';
 import { finalizeQaEvents } from '../utils/finalizeQaEvents';
 import {
@@ -679,6 +681,10 @@ export function AppProvider({ children }: any) {
       }
       if (APPROVAL_WS_EVENTS.has(data.type)) {
         approvalEvents.emit(data);
+        return;
+      }
+      if (data.type === LAUNCH_RUN_EVENT) {
+        launchRunEvents.emit(data);
         return;
       }
       qaHistoryEvents.offer(data);

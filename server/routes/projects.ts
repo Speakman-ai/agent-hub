@@ -152,6 +152,7 @@ import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { parseBaseDriftPatch } from '../finalize/base-drift-policy.js';
 import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
 import { isAgentCaller } from './approvals.js';
+import { hasLaunch } from '../launch-run-store.js';
 import { SECURITY_RUN_CATEGORIES } from '../security-audit/scan-types.js';
 import { MAX_AI_TRIAGE_MAX_PER_RUN } from '../security-audit/ai-triage.js';
 import {
@@ -1209,6 +1210,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     const userId = (req as AuthenticatedRequest).authUserId ?? null;
     const enriched = projects.map((p) => ({
       ...p,
+      ...(hasLaunch(p) && { hasLaunch: true }),
       defaultSessionMode: getProjectDefaultSessionMode(stmts, userId, p),
       agents: p.agents.map((a) => {
         const sessions = stmts.getSessions.all(a.id) as Array<{ id: string; updated_at: string }>;
@@ -1671,6 +1673,7 @@ export default function createProjectRoutes(deps: RouteDeps): Router {
     const userId = (req as AuthenticatedRequest).authUserId ?? null;
     res.json({
       ...project,
+      ...(hasLaunch(project) && { hasLaunch: true }),
       defaultSessionMode: getProjectDefaultSessionMode(stmts, userId, project),
     });
   };

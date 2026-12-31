@@ -54,9 +54,9 @@ Each step works out from what is stored how it stands: the epic linked to the pl
 
 The tests use scripted agents and a simulated platform. This is the same with real ones. It costs model runs and hosting, and needs a person, a Hub whose operator has turned on the production hosts, the public addresses and the database service, and an Owner with a signed-in engine.
 
-1. In New Project choose **Create new code project**, host it on Agent Hub, and describe an app in one paragraph, for example: "A page where the neighbours of one street lend each other tools. Someone lists a drill, and someone else asks for it for the weekend." Turn on the self-running option at level **supervised** with a daily model spend cap you accept, such as 50 USD. Until New Project has the option, send `"autonomy": {"level": "supervised", "modelSpend": {"dailyUsd": 50}}` with `POST /api/projects/provision`, signed in as a person.
+1. In New Project choose **Create new code project**, host it on Agent Hub, and describe an app in one paragraph, for example: "A page where the neighbours of one street lend each other tools. Someone lists a drill, and someone else asks for it for the weekend." Choose **Launch it for me** at level **supervised** with a daily model spend cap you accept, such as 50 USD. Where the step is missing, `GET /api/launch-options` tells an Admin what this Hub lacks to host apps.
 2. Note the time. From here on do nothing the inbox does not ask for.
-3. `GET /api/projects/<id>/launch-run` shows the steps. The session `[Launch] <name>: first epic` appears, and no `[Build]` session. Within about half an hour the inbox has one request to start the epic.
+3. The **Launch** page of the project (`GET /api/projects/<id>/launch-run`) shows the steps. The session `[Launch] <name>: first epic` appears, and no `[Build]` session. Within about half an hour the inbox has one request to start the epic.
 4. Read the epic. Its first phase has the test command, the compose file and `deploy.yaml`, and its tickets name `launch:runnable_app` and `launch:deploy_config`. Allow the request. It is the only approval of the plan.
 5. When the first phase is merged, look at the board: no ticket of the second phase starts until `[Finalize Setup]`, `[Dev Server Setup]` and `[QA Setup]` have ended. Then they do, and their Finalize runs show the project's own checks.
 6. During the build look at Deployments after a few merges: no production deploy, and no trigger for `production`.
@@ -65,6 +65,6 @@ The tests use scripted agents and a simulated platform. This is the same with re
 9. The deploy is **verified** after its window, the inbox says that the app is live, and its address opens the app in a private window.
 10. Merge one more small change. It starts a production deploy.
 11. Create a second project the same way at level **self-running**, and take **Production deploy** off the list of actions that always wait for a person right after it is made. It has to reach its address with no request at all.
-12. Create a third one, and press **Pause** while its first phase is built. Nothing starts until **Resume**. Then archive the session of a setup while it runs, three times. The launch stops, one item in the inbox says why, and `POST /api/projects/<id>/launch-run/retry` goes on from there.
+12. Create a third one, and press **Pause** while its first phase is built. Nothing starts until **Resume**. Then archive the session of a setup while it runs, three times. The launch stops, one item in the inbox says why, and **Retry** on the Launch page goes on from there.
 
 It passes when steps 4 and 8 were the only things anybody did in the first project, and nobody did anything in the second.

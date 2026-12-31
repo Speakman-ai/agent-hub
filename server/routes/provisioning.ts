@@ -35,11 +35,16 @@ import {
 import { kickoffInitialBuild } from '../provisioning/initial-build.js';
 import { resolveProjectSkillsDir } from '../project-model.js';
 import { reserveAddress } from '../preview/production-domains.js';
+import {
+  isProductionAppSize,
+  PRODUCTION_APP_SIZES,
+  type ProductionAppSize,
+} from '../preview/production-app-size.js';
 import { wireProduction } from '../preview/production-wiring.js';
 import { AutonomyCreateSchema, autonomyForNewProject } from '../project-autonomy.js';
 import { createLaunchRun, launchProjectSettings } from '../launch-run-store.js';
 import { seedGoalsOnScaffold } from '../project-goals-file.js';
-import { autonomyPersonRefusal, spendCapRefusal } from './project-autonomy.js';
+import { autonomyPersonRefusal, launchCapRefusal } from './project-autonomy.js';
 import { resolveTemplateId, isKnownTemplateId } from '../provisioning/stack-defaults.js';
 import { getTemplate } from '../provisioning/templates.js';
 import { trackQaSetupOffer } from '../qa-setup-offer-store.js';
@@ -47,6 +52,8 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
+
+const APP_SIZES = Object.keys(PRODUCTION_APP_SIZES) as [ProductionAppSize, ...ProductionAppSize[]];
 
 registerPath({
   method: 'post',
@@ -109,7 +116,11 @@ registerPath({
               }),
               autonomy: AutonomyCreateSchema.nullable().optional().openapi({
                 description:
-                  'Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.',
+                  'Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`. A model spend cap is required at every level, else `400` with `autonomy_model_spend_cap_required`.',
+              }),
+              appSize: z.enum(APP_SIZES).nullable().optional().openapi({
+                description:
+                  'What the app of a self-running project may use. `GET /api/launch-options` lists the sizes. Default `small`. Ignored without `autonomy`.',
               }),
             })
             .passthrough(),
@@ -127,7 +138,10 @@ registerPath({
         },
       },
     },
-    400: { description: 'Missing description, or an invalid `autonomy`.' },
+    400: {
+      description:
+        'Missing description, an invalid `autonomy` or `appSize`, or no model spend cap.',
+    },
     403: {
       description: 'An agent asked for the self-running option (`autonomy_requires_person`).',
     },
@@ -455,8 +469,13 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       (req as AuthenticatedRequest).authUserId ?? null,
     );
     if (autonomy) {
-      const refused = autonomyPersonRefusal(req) ?? spendCapRefusal(autonomy, autonomy);
+      const refused = autonomyPersonRefusal(req) ?? launchCapRefusal(autonomy);
       if (refused) return res.status(refused.status).json(refused.body);
+    }
+
+    const appSize = payload.appSize ?? null;
+    if (appSize !== null && !isProductionAppSize(appSize)) {
+      return res.status(400).json({ error: `appSize must be one of ${APP_SIZES.join(', ')}` });
     }
 
     // Optimistically create the project row so the user has a landing target.
@@ -519,6 +538,7 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
     createLaunchRun(project, {
       description: rawDescription,
       createdBy: (req as AuthenticatedRequest).authUserId ?? null,
+      appSize,
     });
     trackQaSetupOffer(projectId, 'waiting_for_app');
     broadcast({ type: 'projects_updated', reason: 'provisioning-started' });

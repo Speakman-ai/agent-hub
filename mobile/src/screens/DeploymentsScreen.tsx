@@ -176,6 +176,8 @@ export default function DeploymentsScreen({ route, navigation }: any) {
   const { projects, lastDeploymentEvent, lastDeploymentHealthEvent, lastReleaseNotificationEvent } =
     useApp();
   const projectId = route?.params?.projectId || projects?.[0]?.id;
+  /** A deployment to show first, instead of the newest one. */
+  const openDeploymentId: string | null = route?.params?.deploymentId ?? null;
   const project = route?.params?.project || projects?.find((p: any) => p.id === projectId);
   const [config, setConfig] = useState<any>(null);
   const [branchData, setBranchData] = useState<any>(null);
@@ -195,6 +197,8 @@ export default function DeploymentsScreen({ route, navigation }: any) {
   const [recipientsLoading, setRecipientsLoading] = useState(false);
   const [recipientsError, setRecipientsError] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  /** The deployment a link asked for, until it is shown or another one is chosen. */
+  const wantedIdRef = useRef<string | null>(null);
 
   const isAdmin = isAdminPlus();
 
@@ -205,6 +209,7 @@ export default function DeploymentsScreen({ route, navigation }: any) {
   const selectDeployment = useCallback(
     async (deployment: any) => {
       if (!projectId || !deployment?.id) return;
+      wantedIdRef.current = null;
       selectedIdRef.current = deployment.id;
       setSelected({ deployment, steps: [], approvals: [], releaseItems: [] });
       try {
@@ -228,10 +233,12 @@ export default function DeploymentsScreen({ route, navigation }: any) {
         setError(null);
       }
       try {
-        const [res, branches, releaseHistory] = await Promise.all([
+        const wanted = wantedIdRef.current;
+        const [res, branches, releaseHistory, opened] = await Promise.all([
           api.getDeployConfig(projectId),
           loadDeployBranches(projectId),
           loadReleaseVersionDeployments(() => api.listDeployments(projectId, { limit: 100 })),
+          wanted ? api.getDeployment(projectId, wanted).catch(() => null) : null,
         ]);
         setConfig(res);
         setBranchData(branches);
@@ -246,6 +253,13 @@ export default function DeploymentsScreen({ route, navigation }: any) {
           }
           return next;
         });
+        if (wanted && wantedIdRef.current === wanted) {
+          wantedIdRef.current = null;
+          if (opened?.deployment) {
+            selectedIdRef.current = wanted;
+            setSelected(opened);
+          }
+        }
         const preferred = preferredDeploymentFromConfig(res);
         if (preferred && !selectedIdRef.current) {
           selectDeployment(preferred);
@@ -287,13 +301,14 @@ export default function DeploymentsScreen({ route, navigation }: any) {
   }, [projectId, setupStarting]);
 
   useEffect(() => {
+    wantedIdRef.current = openDeploymentId;
     selectedIdRef.current = null;
     setSelected(null);
     setRefByEnv(new Map());
     setBranchData(null);
     setEvents([]);
     load();
-  }, [load]);
+  }, [load, openDeploymentId]);
 
   const applySnapshot = useCallback((snapshot: any) => {
     const deployment = snapshot?.deployment;
@@ -303,7 +318,8 @@ export default function DeploymentsScreen({ route, navigation }: any) {
       const withoutCurrent = prev.filter((item) => item?.id !== deployment.id);
       return deployment.status === 'success' ? [deployment, ...withoutCurrent] : withoutCurrent;
     });
-    if (!selectedIdRef.current || selectedIdRef.current === deployment.id) {
+    const nothingChosen = !selectedIdRef.current && !wantedIdRef.current;
+    if (nothingChosen || selectedIdRef.current === deployment.id) {
       selectedIdRef.current = deployment.id;
       setSelected((prev: any) => ({
         deployment,

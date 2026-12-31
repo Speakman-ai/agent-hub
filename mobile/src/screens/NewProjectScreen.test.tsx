@@ -19,12 +19,18 @@ const testState = vi.hoisted(() => ({
     setActiveSessionId: vi.fn(),
     subscribeInitialBuild: vi.fn(),
   },
-  api: { provisionProject: vi.fn(), getProject: vi.fn() },
+  api: {
+    provisionProject: vi.fn(),
+    getProject: vi.fn(),
+    getLaunchOptions: vi.fn(async () => ({ available: false })),
+  },
+  payload: { name: 'widget', hostOnAgentHub: false } as Record<string, unknown>,
   initialBuildCb: null as null | ((data: any) => void),
 }));
 
 vi.mock('react-native', () => ({
   ActivityIndicator: nativeHost('ActivityIndicator'),
+  ScrollView: nativeHost('ScrollView'),
   StyleSheet: { create: (styles: any) => styles },
   Text: nativeHost('Text'),
   TouchableOpacity: nativeHost('TouchableOpacity'),
@@ -39,8 +45,13 @@ vi.mock('../components/AdaptiveQuestionnaire', () => ({
   default: ({ onSubmit }: any) =>
     React.createElement('TouchableOpacity', {
       testID: 'submit-questionnaire',
-      onPress: () => onSubmit({ name: 'widget', hostOnAgentHub: false }),
+      onPress: () => onSubmit(testState.payload),
     }),
+}));
+
+vi.mock('../components/ProjectScreenHeader', () => ({ default: () => null }));
+vi.mock('../components/LaunchRunView', () => ({
+  default: ({ project }: any) => React.createElement('LaunchRunView', { project }),
 }));
 
 const { default: NewProjectScreen } = await import('./NewProjectScreen');
@@ -132,5 +143,24 @@ describe('NewProjectScreen first-build handoff', () => {
 
     expect(testState.app.setActiveSessionId).not.toHaveBeenCalled();
     expect(navigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it('shows the launch of a launched project, and nothing of one for any other', async () => {
+    testState.app.subscribeInitialBuild.mockReset().mockReturnValue(() => {});
+    testState.api.provisionProject
+      .mockReset()
+      .mockResolvedValue({ projectId: 'widget', jobId: 'job-1', wsUrl: 'ws://x' });
+    testState.api.getProject.mockReset().mockResolvedValue({ id: 'widget', name: 'widget' });
+    const launchesShown = async (payload: Record<string, unknown>) => {
+      testState.payload = payload;
+      const renderer = await renderScreen({ goBack: vi.fn(), navigate: vi.fn() });
+      await TestRenderer.act(async () => {
+        renderer.root.findByProps({ testID: 'submit-questionnaire' }).props.onPress();
+      });
+      return renderer.root.findAll((n) => (n.type as unknown) === 'LaunchRunView');
+    };
+    const [view] = await launchesShown({ name: 'widget', autonomy: { level: 'supervised' } });
+    expect(view!.props.project).toMatchObject({ id: 'widget', autonomy: true });
+    expect(await launchesShown({ name: 'widget' })).toHaveLength(0);
   });
 });

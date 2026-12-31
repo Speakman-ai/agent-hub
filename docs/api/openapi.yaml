@@ -14905,6 +14905,10 @@ components:
                 - sessionId
                 - epicId
                 - deploymentId
+            approvalId:
+              type: string
+              nullable: true
+              description: The approval request that is open for it, for `POST /api/me/approvals/{approvalId}/answer`. Only the person it was sent to can answer. Null when it waits for something else.
           required:
             - step
             - from
@@ -14913,6 +14917,7 @@ components:
             - detail
             - since
             - links
+            - approvalId
           description: What it waits for or is busy with. Null once it ended.
         epicId:
           type: string
@@ -58119,6 +58124,69 @@ paths:
                     type: string
                 required:
                   - error
+  /api/launch-options:
+    get:
+      tags:
+        - Projects
+      summary: What New Project may offer for launching an app
+      description: Whether this Hub can host the app of a self-running project, the sizes for `appSize`, and the actions such a project always asks a person about. The option exists only when a project is created.
+      responses:
+        "200":
+          description: The options.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available:
+                    type: boolean
+                    description: Whether a launch can end in a live app here. New Project hides it otherwise.
+                  reason:
+                    type: string
+                    nullable: true
+                    description: What is missing when it is not available. For an Admin or Owner only.
+                  sizes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        cpus:
+                          type: number
+                        memoryMib:
+                          type: number
+                        diskGib:
+                          type: number
+                      required:
+                        - name
+                        - cpus
+                        - memoryMib
+                        - diskGib
+                    description: Smallest first.
+                  defaultSize:
+                    type: string
+                  alwaysAsk:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                        label:
+                          type: string
+                        description:
+                          type: string
+                      required:
+                        - kind
+                        - label
+                        - description
+                required:
+                  - available
+                  - reason
+                  - sizes
+                  - defaultSize
+                  - alwaysAsk
   /api/projects/{projectId}/launch-run:
     get:
       tags:
@@ -82296,7 +82364,16 @@ paths:
                       additionalProperties: false
                       description: Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`.
                   additionalProperties: false
-                  description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`.
+                  description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`. A model spend cap is required at every level, else `400` with `autonomy_model_spend_cap_required`.
+                appSize:
+                  type: string
+                  nullable: true
+                  enum:
+                    - small
+                    - medium
+                    - large
+                    - null
+                  description: What the app of a self-running project may use. `GET /api/launch-options` lists the sizes. Default `small`. Ignored without `autonomy`.
               required:
                 - description
               additionalProperties:
@@ -82320,7 +82397,7 @@ paths:
                   - wsUrl
                   - projectId
         "400":
-          description: Missing description, or an invalid `autonomy`.
+          description: Missing description, an invalid `autonomy` or `appSize`, or no model spend cap.
         "403":
           description: An agent asked for the self-running option (`autonomy_requires_person`).
         "500":

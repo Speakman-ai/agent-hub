@@ -2,7 +2,7 @@
  * Every project page, grouped the way the sidebar (web, desktop) and drawer
  * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
- *   - Planning  Board, Epics, QA, Stats, Costs, Notes
+ *   - Planning  Launch, Board, Epics, QA, Stats, Costs, Notes
  *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
@@ -27,6 +27,8 @@ export interface ProjectDestinationProject {
   infraEnabled?: boolean | null;
   /** Present only on a project created with the self-running option. */
   autonomy?: unknown;
+  /** Present only on one whose launch the Hub runs or ran. */
+  hasLaunch?: boolean;
   agents?: Array<{ role?: string | null }> | null;
   remoteLink?: { hubUrl?: string | null; gateway?: boolean | null } | null;
 }
@@ -115,6 +117,13 @@ export function projectDestinationGroups(
         key: 'planning',
         label: 'Planning',
         entries: [
+          !!project?.hasLaunch && {
+            key: 'launch',
+            label: 'Launch',
+            icon: 'Rocket',
+            screen: 'LaunchRun',
+            web: prefixed('launch'),
+          },
           {
             key: 'board',
             label: 'Board',

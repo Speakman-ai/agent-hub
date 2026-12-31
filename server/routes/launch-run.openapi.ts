@@ -63,6 +63,10 @@ const LaunchRun = registerComponent(
           ...reasonFields,
           since: z.string(),
           links: Links,
+          approvalId: z.string().nullable().openapi({
+            description:
+              'The approval request that is open for it, for `POST /api/me/approvals/{approvalId}/answer`. Only the person it was sent to can answer. Null when it waits for something else.',
+          }),
         })
         .nullable()
         .openapi({ description: 'What it waits for or is busy with. Null once it ended.' }),

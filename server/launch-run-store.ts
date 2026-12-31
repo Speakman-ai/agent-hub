@@ -5,6 +5,7 @@
 import { randomUUID } from 'crypto';
 import { getDb } from './db.js';
 import type { LaunchRunRow, LaunchStepRow } from './launch-run-schema.js';
+import { isProductionAppSize, type ProductionAppSize } from './preview/production-app-size.js';
 import type { Project } from './types.js';
 import { LAUNCH_STEPS, type LaunchStepId } from '../shared/utils/launchRun.js';
 
@@ -25,7 +26,12 @@ export const launchProjectSettings = (): Pick<
  */
 export function createLaunchRun(
   project: Project,
-  input: { description: string; createdBy: string | null; now?: number },
+  input: {
+    description: string;
+    createdBy: string | null;
+    appSize?: ProductionAppSize | null;
+    now?: number;
+  },
 ): boolean {
   const description = input.description.trim();
   if (!project.autonomy || !description) return false;
@@ -34,10 +40,17 @@ export function createLaunchRun(
   return db.transaction(() => {
     const made = db
       .prepare(
-        `INSERT INTO launch_runs (project_id, id, state, step, description, created_by, created_at)
-         VALUES (?, ?, 'running', 'plan', ?, ?, ?) ON CONFLICT(project_id) DO NOTHING`,
+        `INSERT INTO launch_runs (project_id, id, state, step, description, created_by, app_size, created_at)
+         VALUES (?, ?, 'running', 'plan', ?, ?, ?, ?) ON CONFLICT(project_id) DO NOTHING`,
       )
-      .run(project.id, randomUUID(), description, input.createdBy, now).changes;
+      .run(
+        project.id,
+        randomUUID(),
+        description,
+        input.createdBy,
+        input.appSize ?? null,
+        now,
+      ).changes;
     if (!made) return false;
     const step = db.prepare('INSERT INTO launch_run_steps (project_id, step) VALUES (?, ?)');
     for (const id of LAUNCH_STEPS) step.run(project.id, id);
@@ -50,6 +63,16 @@ export const getLaunchRun = (projectId: string): LaunchRunRow | null =>
   (getDb().prepare('SELECT * FROM launch_runs WHERE project_id = ?').get(projectId) as
     | LaunchRunRow
     | undefined) ?? null;
+
+/** Whether the project was created with a launch, over or not. */
+export const hasLaunch = (project: Project): boolean =>
+  !!project.autonomy && getLaunchRun(project.id) !== null;
+
+/** The size the app of a launched project starts with, when one was chosen. */
+export function launchAppSize(projectId: string): ProductionAppSize | null {
+  const size = getLaunchRun(projectId)?.app_size;
+  return isProductionAppSize(size) ? size : null;
+}
 
 /** Launches with something left to do: a step, or a notice that is not delivered. */
 export const listOpenLaunchRuns = (): LaunchRunRow[] =>

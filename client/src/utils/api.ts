@@ -1,6 +1,8 @@
 import type { SetupStatusWire } from '@shared/utils/setupStatus';
 import type { GoalsEdit, ProjectGoalsWire } from '@shared/utils/projectGoals';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
+import type { LaunchOptionsWire } from '@shared/utils/launchChoice';
+import type { LaunchRunWire } from '@shared/utils/launchRun';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
@@ -1027,6 +1029,11 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/goals/measures/${encodeURIComponent(measureId)}/value`,
       { method: 'PUT', body: JSON.stringify({ value }) },
     ),
+  getLaunchOptions: (): Promise<LaunchOptionsWire> => fetchJSON('/launch-options'),
+  getLaunchRun: (projectId: string): Promise<LaunchRunWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/launch-run`),
+  retryLaunchRun: (projectId: string): Promise<LaunchRunWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/launch-run/retry`, { method: 'POST' }),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
   getProjectAutonomy: (projectId: string) =>
@@ -1583,6 +1590,8 @@ export const api = {
   // Approvals the signed-in user's agents asked for, and the rules "Always allow" saved.
   listMyApprovals: (params: { status?: ApprovalWire['status']; sessionId?: string } = {}) =>
     fetchJSON<{ approvals: ApprovalWire[] }>(`/me/approvals${infraQuery(params)}`),
+  getApproval: (approvalId: string): Promise<ApprovalWire> =>
+    fetchJSON(`/me/approvals/${encodeURIComponent(approvalId)}`),
   answerApproval: (approvalId: string, decision: ApprovalDecision) =>
     fetchJSON<{ approval: ApprovalWire; ruleId: string | null }>(
       `/me/approvals/${encodeURIComponent(approvalId)}/answer`,

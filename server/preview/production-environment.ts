@@ -21,6 +21,7 @@ import { randomUUID } from 'crypto';
 import config from '../config.js';
 import { resolveBundleStore, resolveRunnerBackendKind } from '../finalize/runner-backend.js';
 import { getActiveOrgId, getOrgsDb } from '../orgs.js';
+import { launchAppSize } from '../launch-run-store.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
 import type { Project } from '../types.js';
 import type {
@@ -83,7 +84,7 @@ export function onProductionEnvironmentChange(fn: () => void): void {
 }
 
 /** Whether this Hub can build images and hand them to a production host. */
-function buildsPossible(): boolean {
+export function buildsPossible(): boolean {
   return (
     resolveRunnerBackendKind() === 'remote' && !!config.artifactsBucket && !!resolveBundleStore()
   );
@@ -161,7 +162,8 @@ export function startProductionInstance(args: {
       'Two versions of this app are on the hosts already. Wait until one of them has stopped.',
     );
   }
-  const size = source?.size ?? args.size ?? DEFAULT_PRODUCTION_APP_SIZE;
+  const size =
+    source?.size ?? args.size ?? launchAppSize(project.id) ?? DEFAULT_PRODUCTION_APP_SIZE;
   // Before the check of what builds need, whose reason would hide that hosting is off.
   const place = reserveProductionSlot({ project, orgId, slot, size, now });
   if (!place.ok) return place;

@@ -130,6 +130,8 @@ class World {
   setups: SetupKind[] = [];
   rows: Partial<Record<SetupKind, SetupStatusItem['state']>> = {};
   deploys: string[] = [];
+  /** What an open page that follows the events is shown. */
+  shown: LaunchRunWire[] = [];
   notices: Array<{ title: string; body: string; to: string[] }> = [];
   hosting: string | null = null;
   database = { state: 'none' as 'none' | 'waiting' | 'ready' | 'failed', failures: 0 };
@@ -154,7 +156,11 @@ class World {
     this.deps = {
       ...(routeDeps as RouteDeps & LaunchRunDeps),
       now: () => clock,
-      broadcast: () => {},
+      broadcast: (event) => {
+        if (event.type !== 'launch_run_updated') return;
+        expect(event).toEqual({ type: 'launch_run_updated', projectId: this.id });
+        this.shown.push(this.wire());
+      },
       isSessionBusy: (id) => this.busy.has(id),
       willResume: () => false,
       projectViewers: () => [],
@@ -488,6 +494,7 @@ describe('from the description to the live app', () => {
     });
     const approval = pendingEpicStartApproval(w.epicId!)!;
     expect(getApprovalRequest(approval)).toMatchObject({ userId: owner, target: 'First version' });
+    expect(w.wire().waitingOn!.approvalId).toBe(approval);
     await w.tick(DAY);
     expect(pendingEpicStartApproval(w.epicId!)).toBe(approval);
     expect(epicStart(w.epicId!)).toBeNull();
@@ -497,6 +504,21 @@ describe('from the description to the live app', () => {
     expect(w.epics()).toHaveLength(1);
     const asked = getStmts() && requestsOf(w);
     expect(asked).toHaveLength(1);
+  });
+
+  it('tells open pages of every step as it changes', async () => {
+    const w = await (await world({ level: 'supervised' })).goTo('approve_plan');
+    const last = () => w.shown.at(-1)!;
+    expect(last()).toEqual(w.wire());
+    await w.goTo('done');
+    expect(last()).toMatchObject({ state: 'done', liveUrl: expect.stringContaining('https://') });
+    // Each step was the current one, or over, in what some page was shown.
+    for (const [i, id] of LAUNCH_STEPS.entries()) {
+      expect(
+        w.shown.some((run) => run.steps[i]!.state !== 'pending' && run.state !== 'done'),
+        id,
+      ).toBe(true);
+    }
   });
 
   it('tells the planning agent what the platform asks of the app', async () => {

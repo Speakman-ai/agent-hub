@@ -21,6 +21,8 @@ export interface LaunchRunRow {
   description: string;
   /** Who created it, for installs without sign-in, where automatic work has no owner. */
   created_by: string | null;
+  /** The size its app starts with, as chosen in New Project. Null: the default. */
+  app_size: string | null;
   epic_id: string | null;
   /** The setups run once this many phases of the epic are over. */
   setup_after_phases: number;
@@ -63,6 +65,7 @@ export const LAUNCH_RUN_SCHEMA = `
     step               TEXT NOT NULL,
     description        TEXT NOT NULL,
     created_by         TEXT,
+    app_size           TEXT,
     epic_id            TEXT,
     setup_after_phases INTEGER NOT NULL DEFAULT 1,
     told_wait          TEXT,
