@@ -1,4 +1,4 @@
--- Schema of release 2.31.347. Written by the release workflow; do not edit.
+-- Schema of release 2.31.348. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
@@ -13,7 +13,7 @@ CREATE TABLE sessions (
       title_source TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    , engine TEXT NOT NULL DEFAULT 'claude-code', model TEXT NOT NULL DEFAULT 'claude-opus-4-6', engine_session_id TEXT, use_worktree INTEGER NOT NULL DEFAULT 1, worktree_path TEXT, worktree_branch TEXT, git_worktree_detected INTEGER DEFAULT NULL, resolve_pr_head_branch TEXT DEFAULT NULL, worktree_checkout_branch TEXT DEFAULT NULL, pr_base_branch TEXT DEFAULT NULL, pr_base_pending_from TEXT DEFAULT NULL, pr_base_pending_to_sha TEXT DEFAULT NULL, pr_base_pending_fork_sha TEXT DEFAULT NULL, pr_base_pending_head_sha TEXT DEFAULT NULL, pr_base_target_changed INTEGER NOT NULL DEFAULT 0, changes_ready TEXT DEFAULT NULL, code_changed_at TEXT DEFAULT NULL, stale_pr_notified_at TEXT DEFAULT NULL, cron_id INTEGER, ask_mode INTEGER NOT NULL DEFAULT 0, react_loop_enabled INTEGER NOT NULL DEFAULT 1, computer_tool_enabled INTEGER, session_mode TEXT NOT NULL DEFAULT 'chat', conversation_reset_pending INTEGER NOT NULL DEFAULT 0, conversation_generation INTEGER NOT NULL DEFAULT 0, session_env_adapter TEXT, reasoning_effort TEXT DEFAULT NULL, pending_skill_context TEXT DEFAULT NULL, auto_ship_on_complete INTEGER NOT NULL DEFAULT 0, finalize_automation TEXT NOT NULL DEFAULT 'manual', last_turn_error TEXT DEFAULT NULL, failover_exhausted_engines TEXT DEFAULT NULL, deleted_at TEXT DEFAULT NULL, wiki_hybrid_rag_consumed INTEGER NOT NULL DEFAULT 0, web_search_calls_used INTEGER NOT NULL DEFAULT 0, code_rag_consumed INTEGER NOT NULL DEFAULT 0, wiki_hybrid_rag_budget_version INTEGER NOT NULL DEFAULT 0, orchestration_phase TEXT DEFAULT NULL, orchestration_meta TEXT DEFAULT NULL, state TEXT DEFAULT NULL, owner_user_id TEXT DEFAULT NULL, max_turns INTEGER NOT NULL DEFAULT 10, linked_design_id TEXT DEFAULT NULL, resume_attempts INTEGER NOT NULL DEFAULT 0, linked_epic_id TEXT DEFAULT NULL, linked_spec_item_id TEXT DEFAULT NULL, spike_card_id TEXT DEFAULT NULL, epic_planning INTEGER DEFAULT NULL, autopilot_session_config TEXT DEFAULT NULL, discarded_at TEXT DEFAULT NULL, sidebar_parent_id TEXT DEFAULT NULL, fork_from_engine_session_id TEXT DEFAULT NULL, sidebar_seq INTEGER DEFAULT NULL, spawned_from_session_id TEXT DEFAULT NULL, worker_card_id TEXT DEFAULT NULL, hidden INTEGER NOT NULL DEFAULT 0, simple_chat INTEGER NOT NULL DEFAULT 0, runner_kind TEXT DEFAULT NULL, runner_machine_id TEXT DEFAULT NULL, runner_machine_name TEXT DEFAULT NULL, runner_branch TEXT DEFAULT NULL, runner_worktree_name TEXT DEFAULT NULL, runner_history_pending INTEGER NOT NULL DEFAULT 0, finalize_automation_set_by TEXT DEFAULT NULL, session_mode_set_by TEXT DEFAULT NULL, dev_server_wizard_project_id TEXT DEFAULT NULL, pinned_at TEXT DEFAULT NULL);
+    , engine TEXT NOT NULL DEFAULT 'claude-code', model TEXT NOT NULL DEFAULT 'claude-opus-4-6', engine_session_id TEXT, use_worktree INTEGER NOT NULL DEFAULT 1, worktree_path TEXT, worktree_branch TEXT, git_worktree_detected INTEGER DEFAULT NULL, resolve_pr_head_branch TEXT DEFAULT NULL, worktree_checkout_branch TEXT DEFAULT NULL, pr_base_branch TEXT DEFAULT NULL, pr_base_pending_from TEXT DEFAULT NULL, pr_base_pending_to_sha TEXT DEFAULT NULL, pr_base_pending_fork_sha TEXT DEFAULT NULL, pr_base_pending_head_sha TEXT DEFAULT NULL, pr_base_target_changed INTEGER NOT NULL DEFAULT 0, changes_ready TEXT DEFAULT NULL, code_changed_at TEXT DEFAULT NULL, stale_pr_notified_at TEXT DEFAULT NULL, cron_id INTEGER, ask_mode INTEGER NOT NULL DEFAULT 0, react_loop_enabled INTEGER NOT NULL DEFAULT 1, computer_tool_enabled INTEGER, session_mode TEXT NOT NULL DEFAULT 'chat', conversation_reset_pending INTEGER NOT NULL DEFAULT 0, conversation_generation INTEGER NOT NULL DEFAULT 0, session_env_adapter TEXT, reasoning_effort TEXT DEFAULT NULL, pending_skill_context TEXT DEFAULT NULL, auto_ship_on_complete INTEGER NOT NULL DEFAULT 0, finalize_automation TEXT NOT NULL DEFAULT 'manual', acceptance_case_approval TEXT NOT NULL DEFAULT 'person', last_turn_error TEXT DEFAULT NULL, failover_exhausted_engines TEXT DEFAULT NULL, deleted_at TEXT DEFAULT NULL, wiki_hybrid_rag_consumed INTEGER NOT NULL DEFAULT 0, web_search_calls_used INTEGER NOT NULL DEFAULT 0, code_rag_consumed INTEGER NOT NULL DEFAULT 0, wiki_hybrid_rag_budget_version INTEGER NOT NULL DEFAULT 0, orchestration_phase TEXT DEFAULT NULL, orchestration_meta TEXT DEFAULT NULL, state TEXT DEFAULT NULL, owner_user_id TEXT DEFAULT NULL, max_turns INTEGER NOT NULL DEFAULT 10, linked_design_id TEXT DEFAULT NULL, resume_attempts INTEGER NOT NULL DEFAULT 0, linked_epic_id TEXT DEFAULT NULL, linked_spec_item_id TEXT DEFAULT NULL, spike_card_id TEXT DEFAULT NULL, epic_planning INTEGER DEFAULT NULL, autopilot_session_config TEXT DEFAULT NULL, discarded_at TEXT DEFAULT NULL, sidebar_parent_id TEXT DEFAULT NULL, fork_from_engine_session_id TEXT DEFAULT NULL, sidebar_seq INTEGER DEFAULT NULL, spawned_from_session_id TEXT DEFAULT NULL, worker_card_id TEXT DEFAULT NULL, hidden INTEGER NOT NULL DEFAULT 0, simple_chat INTEGER NOT NULL DEFAULT 0, runner_kind TEXT DEFAULT NULL, runner_machine_id TEXT DEFAULT NULL, runner_machine_name TEXT DEFAULT NULL, runner_branch TEXT DEFAULT NULL, runner_worktree_name TEXT DEFAULT NULL, runner_history_pending INTEGER NOT NULL DEFAULT 0, finalize_automation_set_by TEXT DEFAULT NULL, session_mode_set_by TEXT DEFAULT NULL, dev_server_wizard_project_id TEXT DEFAULT NULL, pinned_at TEXT DEFAULT NULL);
 CREATE TABLE messages (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -441,7 +441,7 @@ CREATE TABLE message_queue (
       -- when the session frees but must NOT render as a human-editable queued
       -- message. Drain still processes it; the client-facing queue hides it.
       internal INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')), desktop_turn_source TEXT DEFAULT NULL, desktop_sent_from TEXT DEFAULT NULL, turn_kind TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), desktop_turn_source TEXT DEFAULT NULL, desktop_sent_from TEXT DEFAULT NULL, turn_kind TEXT DEFAULT NULL, sent_by_person INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
     );
 CREATE TABLE checkpoints (
@@ -504,7 +504,7 @@ CREATE TABLE kanban_cards (
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -616,6 +616,11 @@ CREATE TABLE support_tickets (
       ai_summary TEXT,
       ai_investigation TEXT,
       ai_investigated_at TEXT,
+      -- What the investigation judged the ticket to be, on its own merits
+      -- (SUPPORT_TICKET_VERDICTS), and the earlier ticket it repeats. NULL when
+      -- it did not say, or said something else.
+      ai_verdict TEXT,
+      ai_duplicate_of TEXT,
       replay_ref TEXT,
       -- Operator-supplied reason a ticket was marked 'wont_do' (NULL otherwise).
       -- See migration block below for existing installs.
@@ -690,6 +695,14 @@ CREATE TABLE support_ticket_attachments (
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (support_ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
     );
+CREATE TABLE support_ticket_card_links (
+      support_ticket_id TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      linked_at TEXT,
+      unlinked_at TEXT,
+      PRIMARY KEY (support_ticket_id, card_id),
+      FOREIGN KEY (support_ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
+    );
 CREATE TABLE wiki_pages (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,
@@ -700,6 +713,7 @@ CREATE TABLE wiki_pages (
       updated_by TEXT NOT NULL DEFAULT 'user',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      version INTEGER NOT NULL DEFAULT 1,
       UNIQUE(project_id, slug)
     );
 CREATE TABLE wiki_files (
@@ -804,6 +818,7 @@ CREATE TABLE finalize_runs (
       pr_url TEXT,
       validated_head_sha TEXT,
       validated_base_sha TEXT,
+      clean_merge_rounds INTEGER,
       mode TEXT NOT NULL DEFAULT 'full'
     , loop_round INTEGER NOT NULL DEFAULT 0, flake_recovered_jobs TEXT, qa_outcome TEXT, phase_changed_at INTEGER, inherited_failures TEXT, test_selection TEXT, pushed_automation_level TEXT, pushed_by_automation INTEGER, pushed_seq INTEGER, pushed_head_sha TEXT, runner_machine_id TEXT, runner_machine_name TEXT, phase_detail TEXT, local_approval_run_id TEXT, reviewer_diff_only TEXT);
 CREATE TABLE finalize_push_locks (
@@ -858,7 +873,8 @@ CREATE TABLE finalize_review_findings (
       body TEXT NOT NULL,
       still_raised INTEGER,
       created_at INTEGER NOT NULL,
-      thread_id TEXT
+      thread_id TEXT,
+      deferred_card_id TEXT
     );
 CREATE TABLE finalize_finding_replies (
       id TEXT PRIMARY KEY,
@@ -920,6 +936,29 @@ CREATE TABLE finalize_metrics (
     run_id TEXT,
     observed_at INTEGER NOT NULL
   , agent_id TEXT, engine TEXT, model TEXT, session_id TEXT, card_labels TEXT, final_status TEXT, fix_round_count INTEGER, reviewer_verdict TEXT, failure_reason TEXT);
+CREATE TABLE model_spend_turns (
+    turn_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    epic_id TEXT,
+    session_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    model TEXT,
+    -- What the engine reported. NULL: it reported none.
+    cost_usd REAL,
+    -- Tokens times list price, only when cost_usd is NULL.
+    estimated_usd REAL,
+    -- Excludes cached input when cached_input_tokens is known, else includes it.
+    input_tokens INTEGER,
+    cached_input_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    output_tokens INTEGER,
+    -- Codex reports a thread's running totals; the next run subtracts these.
+    thread_id TEXT,
+    thread_totals TEXT,
+    recorded_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+CREATE TABLE model_spend_backfill (done_at TEXT NOT NULL);
 CREATE TABLE reflector_runs (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
@@ -1143,6 +1182,13 @@ CREATE TABLE security_scan_card_pending (
     finding_id TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, kind, finding_id)
+  );
+CREATE TABLE security_scan_autofix_handed (
+    project_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    handed_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, finding_id)
   );
 CREATE TABLE release_notification_settings (
     project_id TEXT PRIMARY KEY,
@@ -1491,6 +1537,50 @@ CREATE TABLE epic_manager_offers (
       attempts INTEGER NOT NULL DEFAULT 0,
       stalled_at INTEGER
     , delivered_at INTEGER, offer_generation INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE epic_worker_briefs (
+      card_id TEXT PRIMARY KEY REFERENCES kanban_cards(id) ON DELETE CASCADE,
+      brief TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+CREATE TABLE epic_plan_approvals (
+      epic_id TEXT PRIMARY KEY REFERENCES kanban_epics(id) ON DELETE CASCADE,
+      approved_by TEXT,
+      approved_at TEXT,
+      agent_started INTEGER NOT NULL DEFAULT 0,
+      agent_id TEXT,
+      agent_session_id TEXT
+    );
+CREATE TABLE spend_limit_notices (
+      project_id TEXT NOT NULL,
+      limit_name TEXT NOT NULL,
+      window TEXT NOT NULL,
+      window_start TEXT NOT NULL,
+      percent INTEGER NOT NULL,
+      source_key TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      settled_users TEXT NOT NULL DEFAULT '[]',
+      told_at TEXT,
+      PRIMARY KEY (project_id, limit_name, window, window_start, percent)
+    );
+CREATE TABLE spend_limit_checks (
+      project_id TEXT NOT NULL,
+      limit_name TEXT NOT NULL,
+      window TEXT NOT NULL,
+      window_start TEXT NOT NULL,
+      cap_usd REAL,
+      PRIMARY KEY (project_id, limit_name, window)
+    );
+CREATE TABLE project_cost_resets (
+      project_id TEXT PRIMARY KEY,
+      at INTEGER NOT NULL
+    );
+CREATE TABLE total_cap_stops (
+      project_id TEXT NOT NULL,
+      month_start TEXT NOT NULL,
+      cap_usd REAL NOT NULL,
+      PRIMARY KEY (project_id, month_start)
+    );
 CREATE TABLE epic_manager_wake_queue (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       epic_id TEXT NOT NULL,
@@ -1799,6 +1889,17 @@ CREATE TABLE user_project_settings (
       default_finalize_automation TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (user_id, project_id)
+    );
+CREATE TABLE wiki_page_versions (
+      page_id TEXT NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      content TEXT NOT NULL,
+      category TEXT NOT NULL,
+      saved_by TEXT NOT NULL,
+      saved_at TEXT NOT NULL,
+      PRIMARY KEY (page_id, version)
     );
 CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(
         title, content, slug UNINDEXED, project_id UNINDEXED,
@@ -2159,6 +2260,30 @@ CREATE TABLE qa_setup_previews (
     has_app     INTEGER NOT NULL DEFAULT 0,
     since       INTEGER NOT NULL
   );
+CREATE TABLE setup_records (
+    project_id       TEXT NOT NULL,
+    kind             TEXT NOT NULL CHECK (kind IN ('finalize','dev_server','qa')),
+    session_id       TEXT NOT NULL,
+    agent_id         TEXT NOT NULL,
+    status           TEXT NOT NULL
+                     CHECK (status IN ('running','finalizing','complete','stopped')),
+    reason           TEXT,
+    detail           TEXT,
+    decisions        TEXT NOT NULL DEFAULT '[]',
+    undecided        TEXT NOT NULL DEFAULT '[]',
+    verified         TEXT NOT NULL DEFAULT '[]',
+    commit_sha       TEXT,
+    branch           TEXT,
+    finalize_status  TEXT NOT NULL DEFAULT 'not_started',
+    finalize_run_id  TEXT,
+    finalize_reason  TEXT,
+    pr_url           TEXT,
+    undo             TEXT,
+    started_at       INTEGER NOT NULL,
+    accepted_at      INTEGER,
+    ended_at         INTEGER,
+    PRIMARY KEY (project_id, kind)
+  );
 CREATE TABLE qa_run_videos (
     run_id     TEXT PRIMARY KEY,
     plan_id    TEXT NOT NULL,
@@ -2252,7 +2377,8 @@ CREATE TABLE deployments (
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK(status IN ('pending', 'awaiting_approval', 'running', 'success', 'error', 'cancelled')),
     -- How the deploy was triggered. No CHECK: new sources (schedule, webhook, …)
-    -- can be added without a migration. Known v1 values: manual, push, rollback.
+    -- can be added without a migration. Known v1 values: manual, push, rollback,
+    -- schedule, release_gate, auto_rollback (deploy-health-watch.ts).
     trigger TEXT NOT NULL DEFAULT 'manual',
     -- User id that triggered the deploy (NULL for system/push-driven runs).
     triggered_by TEXT,
@@ -2337,6 +2463,81 @@ CREATE TABLE deployment_release_items (
     UNIQUE (deployment_id, card_id),
     FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
   );
+CREATE TABLE deployment_health_checks (
+    deployment_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    url TEXT NOT NULL,
+    expected_status INTEGER NOT NULL,
+    start_timeout_seconds INTEGER NOT NULL,
+    window_seconds INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'checking'
+      CHECK(state IN ('checking', 'verified', 'unhealthy', 'stopped')),
+    -- JSON HealthProgress (deploy-health.ts), and JSON list of the latest polls.
+    progress TEXT NOT NULL,
+    polls TEXT NOT NULL DEFAULT '[]',
+    -- The deployment is itself a rollback, started by a person or the Hub.
+    is_rollback INTEGER NOT NULL CHECK(is_rollback IN (0, 1)),
+    -- The last verified deployment when this one went live: where to go back to.
+    from_deployment_id TEXT,
+    from_ref TEXT,
+    -- JSON ReleaseRangeLinks (release-range.ts) of the commits since from_ref.
+    range_links TEXT,
+    -- Tail of the output of the deploy steps.
+    deploy_log TEXT,
+    rollback_deployment_id TEXT UNIQUE,
+    rollback_attempts INTEGER NOT NULL DEFAULT 0,
+    rollback_error TEXT,
+    -- none: there was nothing to go back to. stopped: no longer needed.
+    rollback_result TEXT
+      CHECK(rollback_result IS NULL OR rollback_result IN ('none', 'verified', 'failed', 'stopped')),
+    card_id TEXT,
+    -- Failed tries to file the card since the rollback ended.
+    card_attempts INTEGER NOT NULL DEFAULT 0,
+    told_unhealthy INTEGER NOT NULL DEFAULT 0 CHECK(told_unhealthy IN (0, 1)),
+    -- The card has the outcome, or the owner was told it because there is no card.
+    told_rollback INTEGER NOT NULL DEFAULT 0 CHECK(told_rollback IN (0, 1)),
+    -- Nothing is left to do about this check.
+    finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0, 1)),
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    settled_at TEXT,
+    CHECK(rollback_deployment_id IS NULL OR (is_rollback = 0 AND state = 'unhealthy')),
+    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
+  );
+CREATE TABLE production_releases (
+    deployment_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('deploy', 'switch_back', 'started')),
+    -- The version visitors get. Written before it is started, so a restart in
+    -- between starts no second one.
+    instance_id TEXT,
+    -- What they had until then. Written before the traffic is moved.
+    previous_instance_id TEXT,
+    from_ref TEXT,
+    commits INTEGER,
+    migration TEXT NOT NULL DEFAULT 'none'
+      CHECK(migration IN ('none', 'done', 'failed', 'unknown')),
+    -- host: the production host asks the app. url: the environment's health block.
+    watched_by TEXT NOT NULL CHECK(watched_by IN ('host', 'url')),
+    -- Epoch ms. began_at: it may start. switch_started_at: the edge was asked to move
+    -- the traffic. switched_at: it did. undo_started_at, undone_at: the same for moving
+    -- it back when the deploy was given up in between.
+    began_at INTEGER,
+    switch_started_at INTEGER,
+    switched_at INTEGER,
+    undo_started_at INTEGER,
+    undone_at INTEGER,
+    -- Neither version has to be kept or taken down for it any more.
+    finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0, 1)),
+    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
+  );
+CREATE TABLE production_deploy_queue (
+    project_id TEXT PRIMARY KEY,
+    commit_sha TEXT NOT NULL,
+    meta TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    requested_at INTEGER NOT NULL
+  );
 CREATE TABLE release_notification_outbox (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -2361,6 +2562,56 @@ CREATE TABLE release_notification_outbox (
     FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE,
     FOREIGN KEY (release_item_id) REFERENCES deployment_release_items(id) ON DELETE SET NULL
   );
+CREATE TABLE signal_cards (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('log_issue', 'bug_report', 'infra_alert')),
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    is_current INTEGER NOT NULL DEFAULT 1,
+    card_id TEXT REFERENCES kanban_cards(id) ON DELETE SET NULL,
+    previous_card_id TEXT REFERENCES kanban_cards(id) ON DELETE SET NULL,
+    filed_at INTEGER,
+    card_moved_at INTEGER,
+    session_pending INTEGER NOT NULL DEFAULT 0,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    held_reason TEXT,
+    held_detail TEXT,
+    last_comment_at INTEGER,
+    resolved_at INTEGER,
+    resolve_comment_at INTEGER
+  );
+CREATE TABLE escaped_defects (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    defect_kind TEXT NOT NULL CHECK (defect_kind IN ('signal_card', 'rollback', 'revert')),
+    defect_id TEXT NOT NULL,
+    defect_card_id TEXT,
+    defect_title TEXT NOT NULL,
+    defect_seen_at INTEGER NOT NULL,
+    evidence TEXT NOT NULL CHECK (json_valid(evidence)),
+    cause_card_id TEXT NOT NULL,
+    cause_pr_url TEXT,
+    cause_run_id TEXT,
+    cause_session_id TEXT,
+    cause_agent_id TEXT,
+    cause_merged_at INTEGER,
+    cause_files TEXT CHECK (cause_files IS NULL OR json_valid(cause_files)),
+    cause_features TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(cause_features)),
+    matched_by TEXT NOT NULL CHECK (matched_by IN ('revert', 'rollback', 'release_path', 'release_feature', 'release', 'path', 'feature', 'person')),
+    confidence TEXT NOT NULL CHECK (confidence IN ('certain', 'high', 'medium', 'low')),
+    state TEXT NOT NULL DEFAULT 'unconfirmed' CHECK (state IN ('unconfirmed', 'confirmed', 'removed')),
+    decided_by_user_id TEXT,
+    decided_at INTEGER,
+    proposed_case TEXT CHECK (proposed_case IS NULL OR json_valid(proposed_case)),
+    proposed_as TEXT CHECK (proposed_as IS NULL
+      OR proposed_as IN ('case', 'pending', 'dismissed', 'comment')),
+    created_at INTEGER NOT NULL,
+    UNIQUE (project_id, defect_kind, defect_id, cause_card_id)
+  );
 CREATE TABLE qa_plans (
     id                 TEXT PRIMARY KEY,
     project_id         TEXT NOT NULL,
@@ -2375,9 +2626,21 @@ CREATE TABLE qa_plans (
     approval_seq       INTEGER NOT NULL DEFAULT 0,
     created_by         TEXT,
     kind               TEXT NOT NULL DEFAULT 'manual'
-                       CHECK (kind IN ('manual', 'release_sweep', 'finalize', 'readiness')),
+                       CHECK (kind IN ('manual', 'release_sweep', 'finalize', 'readiness', 'card')),
     created_at         TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    case_state TEXT CHECK (case_state IS NULL OR case_state IN ('drafting', 'draft', 'approved', 'stale', 'not_needed')),
+    case_revision INTEGER NOT NULL DEFAULT 0,
+    decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('user', 'auto')),
+    decided_by_user_id TEXT,
+    decided_at TEXT,
+    stale_at TEXT,
+    stale_reason TEXT,
+    no_cases_reason TEXT,
+    drafting_session_id TEXT,
+    draft_error TEXT,
+    request_key TEXT
   );
 CREATE TABLE qa_cases (
     id         TEXT PRIMARY KEY,
@@ -2390,6 +2653,8 @@ CREATE TABLE qa_cases (
     feature_id TEXT,
     covers     TEXT,
     screen_size TEXT NOT NULL DEFAULT 'desktop',
+    origin TEXT CHECK (origin IS NULL OR origin IN ('approved', 'diff')),
+    escaped_defect_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -2475,7 +2740,21 @@ CREATE TABLE finalize_qa_misses (
     project_id        TEXT NOT NULL,
     note              TEXT NOT NULL DEFAULT '',
     marked_by_user_id TEXT,
-    marked_at         INTEGER NOT NULL
+    marked_at         INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'person' CHECK (source IN ('person', 'escaped_defect')),
+    feature_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(feature_ids)),
+    files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(files))
+  );
+CREATE TABLE session_case_gates (
+    session_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('holding', 'released', 'dropped', 'passed')),
+    held_message_id TEXT,
+    held_flags TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    asked TEXT,
+    waived_key TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
   );
 CREATE TABLE deployment_env_runtime_config (
     id TEXT PRIMARY KEY,
@@ -2712,6 +2991,8 @@ CREATE INDEX idx_support_ticket_comments_ticket
       ON support_ticket_comments(support_ticket_id);
 CREATE INDEX idx_support_ticket_attachments_ticket
       ON support_ticket_attachments(support_ticket_id);
+CREATE INDEX idx_support_ticket_card_links_card
+      ON support_ticket_card_links(card_id);
 CREATE INDEX idx_wiki_project ON wiki_pages(project_id);
 CREATE INDEX idx_wiki_category ON wiki_pages(project_id, category);
 CREATE INDEX idx_wiki_files_project ON wiki_files(project_id, folder);
@@ -2753,6 +3034,12 @@ CREATE INDEX idx_finalize_metrics_project_metric_time
     ON finalize_metrics(project_id, metric_name, observed_at);
 CREATE INDEX idx_finalize_metrics_run
     ON finalize_metrics(run_id) WHERE run_id IS NOT NULL;
+CREATE INDEX idx_model_spend_project
+    ON model_spend_turns(project_id, recorded_at);
+CREATE INDEX idx_model_spend_epic
+    ON model_spend_turns(epic_id, recorded_at) WHERE epic_id IS NOT NULL;
+CREATE INDEX idx_model_spend_session
+    ON model_spend_turns(session_id);
 CREATE TRIGGER finalize_outcome_follow_run
       AFTER UPDATE OF status, failure_reason, reviewer_verdict ON finalize_runs
       WHEN NEW.ended_at IS NOT NULL
@@ -3037,6 +3324,99 @@ CREATE TRIGGER trg_sessions_detach_spawned_ad
       UPDATE sessions SET spawned_from_session_id = NULL
        WHERE spawned_from_session_id = OLD.id;
     END;
+CREATE TRIGGER trg_model_spend_session_epic_au
+  AFTER UPDATE OF linked_epic_id, worker_card_id ON sessions
+  WHEN NEW.linked_epic_id IS NOT NULL OR NEW.worker_card_id IS NOT NULL
+  BEGIN 
+  UPDATE model_spend_turns
+     SET epic_id = joining.epic_id
+    FROM (SELECT ids.id, COALESCE(
+  (SELECT id FROM kanban_epics WHERE manager_session_id = ids.id
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT c.epic_id FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+    WHERE s.id = ids.id),
+  (SELECT epic_id FROM kanban_cards WHERE session_id = ids.id AND epic_id IS NOT NULL
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT linked_epic_id FROM sessions WHERE id = ids.id)
+) AS epic_id
+            FROM (SELECT NEW.id AS id) ids
+           WHERE NOT EXISTS (SELECT 1 FROM model_spend_turns t
+                              WHERE t.session_id = ids.id AND t.epic_id IS NOT NULL)) joining
+   WHERE model_spend_turns.session_id = joining.id AND model_spend_turns.epic_id IS NULL; END;
+CREATE TRIGGER trg_model_spend_epic_manager_ai
+  AFTER INSERT ON kanban_epics WHEN NEW.manager_session_id IS NOT NULL
+  BEGIN 
+  UPDATE model_spend_turns
+     SET epic_id = joining.epic_id
+    FROM (SELECT ids.id, COALESCE(
+  (SELECT id FROM kanban_epics WHERE manager_session_id = ids.id
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT c.epic_id FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+    WHERE s.id = ids.id),
+  (SELECT epic_id FROM kanban_cards WHERE session_id = ids.id AND epic_id IS NOT NULL
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT linked_epic_id FROM sessions WHERE id = ids.id)
+) AS epic_id
+            FROM (SELECT NEW.manager_session_id AS id) ids
+           WHERE NOT EXISTS (SELECT 1 FROM model_spend_turns t
+                              WHERE t.session_id = ids.id AND t.epic_id IS NOT NULL)) joining
+   WHERE model_spend_turns.session_id = joining.id AND model_spend_turns.epic_id IS NULL; END;
+CREATE TRIGGER trg_model_spend_epic_manager_au
+  AFTER UPDATE OF manager_session_id ON kanban_epics WHEN NEW.manager_session_id IS NOT NULL
+  BEGIN 
+  UPDATE model_spend_turns
+     SET epic_id = joining.epic_id
+    FROM (SELECT ids.id, COALESCE(
+  (SELECT id FROM kanban_epics WHERE manager_session_id = ids.id
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT c.epic_id FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+    WHERE s.id = ids.id),
+  (SELECT epic_id FROM kanban_cards WHERE session_id = ids.id AND epic_id IS NOT NULL
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT linked_epic_id FROM sessions WHERE id = ids.id)
+) AS epic_id
+            FROM (SELECT NEW.manager_session_id AS id) ids
+           WHERE NOT EXISTS (SELECT 1 FROM model_spend_turns t
+                              WHERE t.session_id = ids.id AND t.epic_id IS NOT NULL)) joining
+   WHERE model_spend_turns.session_id = joining.id AND model_spend_turns.epic_id IS NULL; END;
+CREATE TRIGGER trg_model_spend_card_epic_ai
+  AFTER INSERT ON kanban_cards WHEN NEW.epic_id IS NOT NULL AND NEW.session_id IS NOT NULL
+  BEGIN 
+  UPDATE model_spend_turns
+     SET epic_id = joining.epic_id
+    FROM (SELECT ids.id, COALESCE(
+  (SELECT id FROM kanban_epics WHERE manager_session_id = ids.id
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT c.epic_id FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+    WHERE s.id = ids.id),
+  (SELECT epic_id FROM kanban_cards WHERE session_id = ids.id AND epic_id IS NOT NULL
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT linked_epic_id FROM sessions WHERE id = ids.id)
+) AS epic_id
+            FROM (SELECT NEW.session_id AS id) ids
+           WHERE NOT EXISTS (SELECT 1 FROM model_spend_turns t
+                              WHERE t.session_id = ids.id AND t.epic_id IS NOT NULL)) joining
+   WHERE model_spend_turns.session_id = joining.id AND model_spend_turns.epic_id IS NULL; END;
+CREATE TRIGGER trg_model_spend_card_epic_au
+  AFTER UPDATE OF epic_id, session_id ON kanban_cards
+  WHEN NEW.epic_id IS NOT NULL
+    AND (NEW.epic_id IS NOT OLD.epic_id OR NEW.session_id IS NOT OLD.session_id)
+  BEGIN 
+  UPDATE model_spend_turns
+     SET epic_id = joining.epic_id
+    FROM (SELECT ids.id, COALESCE(
+  (SELECT id FROM kanban_epics WHERE manager_session_id = ids.id
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT c.epic_id FROM sessions s JOIN kanban_cards c ON c.id = s.worker_card_id
+    WHERE s.id = ids.id),
+  (SELECT epic_id FROM kanban_cards WHERE session_id = ids.id AND epic_id IS NOT NULL
+    ORDER BY updated_at DESC LIMIT 1),
+  (SELECT linked_epic_id FROM sessions WHERE id = ids.id)
+) AS epic_id
+            FROM (SELECT NEW.session_id AS id UNION SELECT id FROM sessions WHERE worker_card_id = NEW.id) ids
+           WHERE NOT EXISTS (SELECT 1 FROM model_spend_turns t
+                              WHERE t.session_id = ids.id AND t.epic_id IS NOT NULL)) joining
+   WHERE model_spend_turns.session_id = joining.id AND model_spend_turns.epic_id IS NULL; END;
 CREATE TRIGGER trg_messages_hub_channel_unread_ai
     AFTER INSERT ON messages
     WHEN NEW.role = 'assistant'
@@ -3204,6 +3584,19 @@ CREATE INDEX idx_design_messages_design ON design_messages(design_id, created_at
 CREATE INDEX idx_design_projects_design ON design_projects(design_id);
 CREATE INDEX idx_provisioning_jobs_project
       ON provisioning_jobs(project_id);
+CREATE TRIGGER trg_wiki_pages_keep_version
+    AFTER UPDATE OF title, slug, content, category ON wiki_pages
+    WHEN OLD.title IS NOT NEW.title OR OLD.slug IS NOT NEW.slug
+      OR OLD.content IS NOT NEW.content OR OLD.category IS NOT NEW.category
+    BEGIN
+      INSERT OR REPLACE INTO wiki_page_versions
+        (page_id, version, title, slug, content, category, saved_by, saved_at)
+      VALUES (OLD.id, OLD.version, OLD.title, OLD.slug, OLD.content, OLD.category,
+              OLD.updated_by, OLD.updated_at);
+      UPDATE wiki_pages SET version = OLD.version + 1 WHERE id = NEW.id;
+      DELETE FROM wiki_page_versions
+      WHERE page_id = OLD.id AND version <= OLD.version - 50;
+    END;
 CREATE INDEX idx_wiki_embeddings_project ON wiki_embeddings(project_id);
 CREATE INDEX idx_code_chunks_project ON code_chunks(project_id);
 CREATE INDEX idx_code_chunks_file ON code_chunks(project_id, file_path);
@@ -3244,6 +3637,7 @@ CREATE UNIQUE INDEX idx_qa_readiness_checks_running
     ON qa_readiness_checks(project_id) WHERE status = 'running';
 CREATE INDEX idx_qa_readiness_checks_project
     ON qa_readiness_checks(project_id, created_at DESC);
+CREATE INDEX setup_records_session ON setup_records(session_id);
 CREATE INDEX idx_qa_run_videos_live
     ON qa_run_videos(created_at) WHERE expired_at IS NULL;
 CREATE INDEX idx_qa_run_video_parts_open
@@ -3268,12 +3662,56 @@ CREATE INDEX idx_deployment_release_items_card
     ON deployment_release_items(card_id);
 CREATE INDEX idx_deployment_release_items_ticket
     ON deployment_release_items(support_ticket_id);
+CREATE INDEX idx_deployment_health_checks_open
+    ON deployment_health_checks(started_at) WHERE finished = 0;
+CREATE INDEX idx_deployment_health_checks_env
+    ON deployment_health_checks(project_id, environment, state);
+CREATE TRIGGER deployment_health_checks_one_rollback
+    BEFORE UPDATE OF rollback_deployment_id ON deployment_health_checks
+    WHEN OLD.rollback_deployment_id IS NOT NULL
+      AND NEW.rollback_deployment_id IS NOT OLD.rollback_deployment_id
+    BEGIN
+      SELECT RAISE(ABORT, 'a failed deployment gets one automatic rollback');
+    END;
+CREATE INDEX idx_production_releases_open
+    ON production_releases(project_id) WHERE finished = 0;
+CREATE INDEX idx_production_releases_instance
+    ON production_releases(instance_id);
 CREATE INDEX idx_release_notification_outbox_project_status
     ON release_notification_outbox(project_id, status, created_at ASC);
 CREATE INDEX idx_release_notification_outbox_deployment
     ON release_notification_outbox(deployment_id);
 CREATE INDEX idx_release_notification_outbox_ticket
     ON release_notification_outbox(support_ticket_id);
+CREATE UNIQUE INDEX idx_signal_cards_current
+    ON signal_cards(project_id, source, source_id) WHERE is_current = 1;
+CREATE INDEX idx_signal_cards_list
+    ON signal_cards(project_id, last_seen_at, id) WHERE is_current = 1;
+CREATE INDEX idx_signal_cards_filed ON signal_cards(project_id, filed_at);
+CREATE INDEX idx_signal_cards_card ON signal_cards(card_id);
+CREATE INDEX idx_signal_cards_previous ON signal_cards(previous_card_id);
+CREATE INDEX idx_signal_cards_session ON signal_cards(session_id);
+CREATE INDEX idx_signal_cards_pending
+    ON signal_cards(project_id, filed_at) WHERE session_pending = 1;
+CREATE TRIGGER trg_signal_cards_card_moved
+  AFTER UPDATE OF column_id ON kanban_cards
+  FOR EACH ROW WHEN NEW.column_id <> OLD.column_id
+  BEGIN
+    UPDATE signal_cards SET card_moved_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE card_id = NEW.id;
+    UPDATE signal_cards SET held_reason = NULL, held_detail = NULL
+     WHERE card_id = NEW.id AND held_reason IN ('card_cancelled', 'daily_limit');
+  END;
+CREATE TRIGGER trg_signal_cards_card_deleted
+  BEFORE DELETE ON kanban_cards
+  FOR EACH ROW
+  BEGIN
+    UPDATE signal_cards SET card_moved_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE card_id = OLD.id;
+  END;
+CREATE INDEX idx_escaped_defects_seen
+    ON escaped_defects(project_id, defect_seen_at, id);
+CREATE INDEX idx_escaped_defects_cause ON escaped_defects(cause_card_id);
+CREATE INDEX idx_escaped_defects_card
+    ON escaped_defects(defect_card_id) WHERE defect_card_id IS NOT NULL;
 CREATE INDEX idx_qa_plans_project_status ON qa_plans(project_id, status);
 CREATE INDEX idx_qa_plans_epic ON qa_plans(epic_id) WHERE epic_id IS NOT NULL;
 CREATE INDEX idx_qa_plans_card ON qa_plans(card_id) WHERE card_id IS NOT NULL;
@@ -3292,6 +3730,63 @@ CREATE INDEX idx_finalize_runs_retry_of
     ON finalize_runs(retry_of_run_id) WHERE retry_of_run_id IS NOT NULL;
 CREATE INDEX idx_qa_runs_finalize_environment
     ON qa_runs(finalize_environment_id) WHERE finalize_environment_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_qa_plans_card_cases
+    ON qa_plans(card_id) WHERE kind = 'card' AND card_id IS NOT NULL;
+CREATE INDEX idx_qa_plans_session
+    ON qa_plans(session_id) WHERE session_id IS NOT NULL;
+CREATE TRIGGER kanban_cards_stale_acceptance_cases
+  AFTER UPDATE OF description ON kanban_cards
+  FOR EACH ROW WHEN COALESCE(NEW.description, '') <> COALESCE(OLD.description, '')
+  BEGIN
+    UPDATE qa_plans
+       SET case_state = CASE case_state WHEN 'drafting' THEN 'drafting' ELSE 'stale' END,
+           stale_reason = 'description_changed',
+           stale_at = datetime('now'), approved_at = NULL,
+           decided_by = NULL, decided_by_user_id = NULL, decided_at = NULL,
+           case_revision = case_revision + (case_state <> 'drafting'),
+           updated_at = datetime('now')
+     WHERE kind = 'card' AND card_id = NEW.id
+       AND (case_state IN ('approved', 'not_needed')
+            OR (case_state = 'drafting' AND decided_by IS NOT NULL));
+  END;
+CREATE TRIGGER kanban_cards_take_acceptance_cases_on_insert
+  AFTER INSERT ON kanban_cards
+  FOR EACH ROW WHEN NEW.session_id IS NOT NULL
+  BEGIN
+    DELETE FROM qa_plans
+     WHERE kind = 'card' AND card_id = NEW.id AND case_state IS NULL
+       AND EXISTS (SELECT 1 FROM qa_plans
+                    WHERE kind = 'card' AND card_id IS NULL AND session_id = NEW.session_id
+                      AND case_state IS NOT NULL);
+    UPDATE qa_plans
+       SET card_id = NEW.id
+     WHERE id = (SELECT id FROM qa_plans
+                  WHERE kind = 'card' AND card_id IS NULL AND session_id = NEW.session_id
+                    AND project_id = (SELECT project_id FROM kanban_boards WHERE id = NEW.board_id)
+                  ORDER BY updated_at DESC, rowid DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM qa_plans WHERE kind = 'card' AND card_id = NEW.id)
+       AND NOT EXISTS (SELECT 1 FROM kanban_cards
+                        WHERE session_id = NEW.session_id AND id <> NEW.id);
+  END;
+CREATE TRIGGER kanban_cards_take_acceptance_cases_on_link
+  AFTER UPDATE OF session_id ON kanban_cards
+  FOR EACH ROW WHEN NEW.session_id IS NOT NULL
+  BEGIN
+    DELETE FROM qa_plans
+     WHERE kind = 'card' AND card_id = NEW.id AND case_state IS NULL
+       AND EXISTS (SELECT 1 FROM qa_plans
+                    WHERE kind = 'card' AND card_id IS NULL AND session_id = NEW.session_id
+                      AND case_state IS NOT NULL);
+    UPDATE qa_plans
+       SET card_id = NEW.id
+     WHERE id = (SELECT id FROM qa_plans
+                  WHERE kind = 'card' AND card_id IS NULL AND session_id = NEW.session_id
+                    AND project_id = (SELECT project_id FROM kanban_boards WHERE id = NEW.board_id)
+                  ORDER BY updated_at DESC, rowid DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM qa_plans WHERE kind = 'card' AND card_id = NEW.id)
+       AND NOT EXISTS (SELECT 1 FROM kanban_cards
+                        WHERE session_id = NEW.session_id AND id <> NEW.id);
+  END;
 CREATE INDEX idx_deployment_env_runtime_config_project
     ON deployment_env_runtime_config(project_id);
 CREATE INDEX idx_deployment_env_secrets_env
