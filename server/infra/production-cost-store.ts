@@ -2,6 +2,17 @@
  * What AWS billed per day for the machines and the database service that public
  * apps share. Written by the Cost Explorer sync from the `AgentHubCost` tag, read
  * without any call to AWS.
+ *
+ * For a day and part there is, whatever the amount:
+ *   - no figure: no row, because AWS named no amount for the tag. That is not a
+ *     zero: the tag may not be active, or not be on the hosts yet;
+ *   - a figure that is still growing: fetched within {@link SETTLED_AFTER_MS} of the
+ *     day's end;
+ *   - a settled figure. Zero and less are figures like any other: credits can cover
+ *     a day, and refunds are negative.
+ * Each sync replaces its whole window, so a later answer takes the place of an
+ * earlier one, also when it is zero. Cost Explorer has an `Estimated` flag, but AWS
+ * does not document when it turns false, so the age of a figure decides.
  */
 import { getInfraDb, isInfraDbInitialized } from './infra-db.js';
 
@@ -55,7 +66,7 @@ export function replaceProductionCosts(
 }
 
 /**
- * The figures of days in [startDay, endDay) that no longer change much, read by the
+ * The settled figures of days in [startDay, endDay), zero and negative ones too, read by the
  * project set as the source now (`productionCostProjectId`). None without one.
  */
 export function settledProductionCosts(
@@ -67,7 +78,7 @@ export function settledProductionCosts(
   const rows = getInfraDb()
     .prepare(
       `SELECT day, part, amount_usd AS amountUsd, fetched_at AS fetchedAt
-         FROM production_cost_daily WHERE source_project_id = ? AND day >= ? AND day < ? AND amount_usd > 0 ORDER BY day`,
+         FROM production_cost_daily WHERE source_project_id = ? AND day >= ? AND day < ? ORDER BY day`,
     )
     .all(sourceProjectId, startDay, endDay) as Array<ProductionCostRow & { fetchedAt: number }>;
   return rows

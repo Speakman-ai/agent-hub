@@ -217,6 +217,61 @@ describe('what a day is estimated from', () => {
   });
 });
 
+describe('a bill of zero or less', () => {
+  const now = day(10) + 12 * HOUR_MS;
+
+  it('of zero makes the day free, for the machines and the database', () => {
+    place('a', JUNE);
+    place('b', JUNE, null, { size: 'large' });
+    database('a', JUNE, 1);
+    bill(1, 7, { hosting: 12, database: 4 }, now);
+    bill(3, 3, { hosting: 0, database: 0 }, now);
+    const costs = projectCosts(project('a'), new Date(now));
+    expect(costs.days[2]).toMatchObject({
+      ...{ hostingUsd: 0, databaseUsd: 0, totalUsd: 0 },
+      ...{ hostingBasis: 'aws_bill', databaseBasis: 'aws_bill' },
+    });
+    expect(costs.hosting).toMatchObject({ billedDays: 7, rateDays: 3 });
+    const settled = ['a', 'b'].map((id) => projectCostTotal(id, JUNE, day(8), now).hostingUsd);
+    expect(settled[0]! + settled[1]!).toBeCloseTo(6 * 12, 6);
+    // Free days do not make the days AWS has not billed yet cheaper.
+    expect(costs.hosting.usdPerHour).toBeCloseTo(0.5, 6);
+  });
+
+  it("that is negative is split like a cost, and is the operator's on a day without apps", () => {
+    place('a', day(2));
+    place('b', day(2), null, { size: 'medium' });
+    bill(1, 1, { hosting: -30 }, now);
+    bill(2, 3, { hosting: 6 }, now);
+    bill(4, 4, { hosting: -21 }, now);
+    const total = (id: string) => projectCostTotal(id, JUNE, day(5), now).hostingUsd;
+    expect(projectCostDays('a', day(4), day(5), now)[0]!.hostingUsd).toBeCloseTo(-7, 6);
+    expect(total('a')).toBeCloseTo((6 + 6 - 21) / 3, 6);
+    expect(total('a') + total('b')).toBeCloseTo(6 + 6 - 21, 6);
+  });
+
+  it('replaces the estimate, and no figure is not a zero', () => {
+    place('a', JUNE);
+    const third = () => projectCostDays('a', day(3), day(4), now)[0]!;
+    const byRate = { hostingBasis: 'configured_rate', hostingUsd: expect.closeTo(24 * 0.21, 6) };
+    // Fetched while the day was still growing.
+    bill(3, 3, { hosting: 0 }, day(4) + HOUR_MS);
+    expect(third()).toMatchObject(byRate);
+    bill(3, 3, { hosting: 0 }, now);
+    expect(third()).toMatchObject({ hostingBasis: 'aws_bill', hostingUsd: 0 });
+    bill(3, 3, {}, now);
+    expect(third()).toMatchObject(byRate);
+  });
+
+  it('on every recent day leaves the configured rate for the days after', () => {
+    place('a', JUNE);
+    bill(1, 7, { hosting: -1 }, now);
+    const costs = projectCosts(project('a'), new Date(now));
+    expect(costs.hosting).toMatchObject({ rateBasis: 'configured_rate', usdPerHour: 0.21 });
+    expect(costs.monthToDate.hostingUsd).toBeCloseTo(-7 + 2.5 * 24 * 0.21, 6);
+  });
+});
+
 describe('when the AWS source is changed', () => {
   it('uses nothing the old one read: only the configured rate without one', () => {
     const now = new Date(day(10) + 12 * HOUR_MS);

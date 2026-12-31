@@ -103,7 +103,7 @@ export default function ProjectCostsPage({
     );
   }
 
-  const { bars, maxUsd } = costBars(costs.days);
+  const { bars, maxUsd, belowZero } = costBars(costs.days);
   const percent = costCapPercent(costs);
   const modelEstimate = costModelEstimateText(costs);
   return (
@@ -182,23 +182,44 @@ export default function ProjectCostsPage({
 
       <Section title={COSTS_COPY.perDay} testId="costs-days">
         <div className="flex h-36 items-end gap-[2px]" role="img" aria-label="Costs per day">
-          {bars.map(({ day, parts }) => (
+          {bars.map(({ day, parts, credits }) => (
             <div
               key={day.day}
-              className="flex h-full min-w-[2px] flex-1 flex-col-reverse rounded-sm bg-gray-700/20"
+              className="flex h-full min-w-[2px] flex-1 flex-col rounded-sm bg-gray-700/20"
               title={costDayText(day)}
               data-testid="costs-day"
             >
-              {COST_PARTS.map(({ key }) => (
+              <div
+                className="flex flex-col-reverse"
+                style={{ height: `${(1 - belowZero) * 100}%` }}
+              >
+                {COST_PARTS.map(({ key }) => (
+                  <div
+                    key={key}
+                    className={PART_COLOR[key]}
+                    style={{ height: `${parts[key] * 100}%` }}
+                  />
+                ))}
+              </div>
+              {belowZero > 0 && (
                 <div
-                  key={key}
-                  className={PART_COLOR[key]}
-                  style={{ height: `${parts[key] * 100}%` }}
-                />
-              ))}
+                  className="border-t border-gray-500"
+                  style={{ height: `${belowZero * 100}%` }}
+                  data-testid="costs-day-credits"
+                >
+                  {COST_PARTS.map(({ key }) => (
+                    <div
+                      key={key}
+                      className={PART_COLOR[key]}
+                      style={{ height: `${credits[key] * 100}%` }}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>
+        {belowZero > 0 && <p className="text-xs text-gray-500">{COSTS_COPY.credits}</p>}
         <div className="flex justify-between text-xs text-gray-500">
           <span>{costs.days[0]?.day}</span>
           <span>Highest day {formatUsd(maxUsd)}</span>

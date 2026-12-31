@@ -21,6 +21,7 @@ import {
   productionCostDays,
   utcDay,
   type CostOwner,
+  type ProductionCostDay,
 } from './production-costs.js';
 import { deleteTotalCapStops, totalCapReached } from './total-cap-stop.js';
 import type { Project } from './types.js';
@@ -88,6 +89,8 @@ export interface ProjectCostTotal extends CostAmounts {
   estimatedUsd: number;
   /** Those runs. */
   estimatedRuns: number;
+  /** The days hosting and database are the sum of. */
+  productionDays: ProductionCostDay[];
 }
 
 /** The sum over the same days as {@link projectCostDays}. */
@@ -100,7 +103,8 @@ export function projectCostTotal(
   const start = Date.parse(utcDay(from));
   const model = countedModelSpend(getDb(), projectId, sqlTime(start), sqlTime(to));
   let [hostingUsd, databaseUsd] = [0, 0];
-  for (const day of productionCostDays(costOwner(projectId), start, to, now)) {
+  const productionDays = productionCostDays(costOwner(projectId), start, to, now);
+  for (const day of productionDays) {
     hostingUsd += day.hosting.usd;
     databaseUsd += day.database.usd;
   }
@@ -108,6 +112,7 @@ export function projectCostTotal(
     ...amounts(model.usd, hostingUsd, databaseUsd),
     estimatedUsd: model.estimatedUsd + hostingUsd + databaseUsd,
     estimatedRuns: model.estimatedRuns,
+    productionDays,
   };
 }
 
@@ -196,7 +201,7 @@ export function projectCosts(project: Project, at = new Date()): ProjectCostsWir
     month: utcDay(now).slice(0, 7),
     asOf: at.toISOString(),
     capUsd,
-    capReached: totalCapReached(project.id, new Date(from).toISOString(), capUsd, month.totalUsd),
+    capReached: totalCapReached(project.id, new Date(from).toISOString(), capUsd, month),
     capActive: project.autonomy?.enabled === true,
     monthToDate: amounts(month.modelUsd, month.hostingUsd, month.databaseUsd),
     forecast: amounts(

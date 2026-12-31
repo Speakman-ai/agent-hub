@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { COSTS, COSTS_SECTIONS, COSTS_SHOWN } from '@shared/test/projectCosts';
+import { COSTS, COSTS_SECTIONS, COSTS_SHOWN, COSTS_WITH_CREDIT } from '@shared/test/projectCosts';
 
 process.env.NODE_ENV = 'development';
 
@@ -55,11 +55,19 @@ describe('ProjectCostsScreen', () => {
       for (const shown of words) expect(text(id)).toContain(shown);
     }
     expect(all('costs-day')).toHaveLength(2);
+    expect(all('costs-day-credits')).toHaveLength(0);
     act(() => all('costs-cap-settings')[0].props.onPress());
     expect(navigation.navigate).toHaveBeenCalledWith('ProjectSettings', {
       projectId: 'p1',
       project: shop,
     });
+  });
+
+  it('draws a credit below the line', async () => {
+    api.getProjectCosts.mockResolvedValue(COSTS_WITH_CREDIT);
+    const { all, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
+    expect(text('costs-days')).toContain('Below the line: credits and refunds.');
+    expect(all('costs-day-credits')[0].children[1].props.style.height).toBe('100%');
   });
 
   it('shows and loads nothing for a project created without the option', async () => {

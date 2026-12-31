@@ -25,6 +25,7 @@ import {
   estimateSubject,
   reachedEarlierText,
 } from '../shared/utils/projectAutonomy.js';
+import { formatUsd } from '../shared/utils/infraSpend.js';
 import type { Project } from './types.js';
 
 type Db = Database.Database;
@@ -192,6 +193,11 @@ export interface ProjectLimitSource {
   current: (project: Project, now: Date) => ProjectLimitStatus[];
   /** The window before `current`, over its whole length, against the cap it had. */
   ended: (project: Project, current: ProjectLimitStatus, capUsd: number) => ProjectLimitStatus;
+  /**
+   * Whether a stop in this window ended because the cost turned out lower, also when
+   * the cap was reached again since. Absent: it cannot.
+   */
+  cleared?: (project: Project, current: ProjectLimitStatus) => boolean;
 }
 
 const limitSources = new Map<string, ProjectLimitSource>();
@@ -213,6 +219,12 @@ export function endedProjectLimit(
   return limitSources.get(current.limit)?.ended(project, current, capUsd) ?? null;
 }
 
+/** A stop in this window ended without a person. `current.reached` tells whether another one holds. */
+export function projectLimitCleared(project: Project, current: ProjectLimitStatus): boolean {
+  if (current.capUsd === null) return false;
+  return limitSources.get(current.limit)?.cleared?.(project, current) ?? false;
+}
+
 registerProjectLimit('model_spend', { current: modelSpendLimits, ended: endedModelSpendLimit });
 
 /** The reached cap that holds the project longest, or null. Reads only windows that have a cap. */
@@ -232,7 +244,6 @@ export function reachedModelSpendLimit(
   return null;
 }
 
-const usd = (amount: number) => `$${amount.toFixed(2)}`;
 const utcTime = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 
 export const limitWindowName = (status: ProjectLimitStatus) =>
@@ -240,16 +251,19 @@ export const limitWindowName = (status: ProjectLimitStatus) =>
 
 /** "$5.10 of $5.00 is used", and how much of it nobody measured. */
 export function describeLimitUse(status: ProjectLimitStatus, verb: 'is' | 'was' = 'is'): string {
-  const used = `${usd(status.spentUsd)} of ${usd(status.capUsd ?? 0)} ${verb} used`;
+  const used = `${formatUsd(status.spentUsd)} of ${formatUsd(status.capUsd ?? 0)} ${verb} used`;
   const estimatedFor = estimateSubject(status);
   const earlier = reachedEarlierText(status);
   if (!estimatedFor) return `${used}.${earlier}`;
-  return `${used}, of which ${usd(status.estimatedUsd)} ${verb} an estimate for ${estimatedFor}.${earlier}`;
+  return `${used}, of which ${formatUsd(status.estimatedUsd)} ${verb} an estimate for ${estimatedFor}.${earlier}`;
 }
 
 export function describeLimitStop(status: ProjectLimitStatus): string {
-  const live = status.limit === 'total_spend' ? ' The live app keeps running.' : '';
-  return `Running turns finish. No automatic work starts before ${utcTime(status.resetsAt)} unless a person raises the cap.${live}`;
+  const [orBill, live] =
+    status.limit === 'total_spend'
+      ? [' or the AWS bill turns out lower than estimated', ' The live app keeps running.']
+      : ['', ''];
+  return `Running turns finish. No automatic work starts before ${utcTime(status.resetsAt)} unless a person raises the cap${orBill}.${live}`;
 }
 
 registerAutomaticWorkCheck(

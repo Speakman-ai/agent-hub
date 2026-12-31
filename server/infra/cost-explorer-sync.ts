@@ -302,7 +302,8 @@ export function parseProductionCostPage(page: GetCostAndUsageCommandOutput): Pro
     for (const group of result.Groups ?? []) {
       const part = parts.find(([, value]) => group.Keys?.[0] === `${PRODUCTION_COST_TAG}$${value}`);
       const metric = group.Metrics?.[COST_EXPLORER_METRIC];
-      const amountUsd = Number(metric?.Amount);
+      // `Number('')` is 0, and a missing amount is not a bill of zero.
+      const amountUsd = metric?.Amount?.trim() ? Number(metric.Amount) : NaN;
       // The caps are in dollars, so a bill in another currency is left out.
       if (!part || !Number.isFinite(amountUsd) || (metric?.Unit ?? 'USD') !== 'USD') continue;
       rows.push({ day, part: part[0], amountUsd });

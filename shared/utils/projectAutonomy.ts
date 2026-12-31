@@ -113,7 +113,8 @@ export function estimateSubject(
   const count = limit.estimatedRuns === 1 ? '1 run' : `${limit.estimatedRuns} runs`;
   const runs = limit.estimatedRuns > 0 ? `${count} ${unreported}` : null;
   if (limit.limit !== 'total_spend') return runs;
-  if (limit.estimatedUsd <= 0) return null;
+  // Below zero with credits on the AWS bill, which is an estimate too.
+  if (limit.estimatedUsd === 0) return null;
   return runs ? `hosting, the database and ${runs}` : 'hosting and the database';
 }
 

@@ -109,9 +109,10 @@ export const COSTS_COPY = {
   forecastHint:
     'Hosting and database at what they cost now until the month ends, plus model spend at the daily average of the last 7 days.',
   perDay: 'Per day',
+  credits: 'Below the line: credits and refunds.',
   estimatesTitle: 'How hosting and database are estimated',
   split:
-    'Apps share the machines and one database service. The whole cost of a day is split between the apps that were on them: machines by reserved size and hours, the database service by storage and hours. An app that is alone carries all of it, idle room included.',
+    'Apps share the machines and one database service. The whole cost of a day is split between the apps that were on them: machines by reserved size and hours, the database service by storage and hours. An app that is alone carries all of it, idle room included. Credits and refunds are split the same way, so a day can cost nothing or less.',
   epics: 'Model spend per epic',
   outsideEpics: 'Outside any epic',
   outsideEpicsHint: 'Chats, turn summaries, Slack replies and other work that belongs to no epic.',
@@ -137,7 +138,7 @@ export function costCapText(costs: ProjectCostsWire): string {
   if (costs.capUsd === null) {
     return 'No monthly total cap is set, so this figure never stops automatic work.';
   }
-  const percent = Math.floor((costs.monthToDate.totalUsd / costs.capUsd) * 100 + 1e-6);
+  const percent = Math.max(0, Math.floor((costs.monthToDate.totalUsd / costs.capUsd) * 100 + 1e-6));
   const used = `${spent} of the ${formatUsd(costs.capUsd)} monthly total cap used (${percent}%).`;
   if (!costs.capActive) return `${used} The self-running option is off, so the cap stops nothing.`;
   const earlier = reachedEarlierText({
@@ -146,13 +147,15 @@ export function costCapText(costs: ProjectCostsWire): string {
     capUsd: costs.capUsd,
   });
   return costs.capReached
-    ? `${used}${earlier} Automatic work is stopped until the month ends or a person raises the cap. The live app keeps running.`
+    ? `${used}${earlier} Automatic work is stopped until the month ends, a person raises the cap or the AWS bill turns out lower than estimated. The live app keeps running.`
     : used;
 }
 
 /** How full the cap bar is, 0 to 100. Null without a cap. */
 export const costCapPercent = (costs: ProjectCostsWire): number | null =>
-  costs.capUsd === null ? null : Math.min(100, (costs.monthToDate.totalUsd / costs.capUsd) * 100);
+  costs.capUsd === null
+    ? null
+    : Math.max(0, Math.min(100, (costs.monthToDate.totalUsd / costs.capUsd) * 100));
 
 /** Null when every run reported its cost. */
 export function costModelEstimateText({ model }: ProjectCostsWire): string | null {
@@ -203,22 +206,40 @@ export function costDayText(day: CostDay): string {
 
 export interface CostBar {
   day: CostDay;
-  /** Heights of the stacked parts, 0 to 1 of the dearest day. */
+  /** Heights of the stacked costs, 0 to 1 of the chart's part above zero. */
   parts: Record<CostPartKey, number>;
+  /** Heights of the stacked credits, 0 to 1 of the part below zero. */
+  credits: Record<CostPartKey, number>;
 }
 
-export function costBars(costDays: readonly CostDay[]): { bars: CostBar[]; maxUsd: number } {
-  const maxUsd = Math.max(0, ...costDays.map((d) => d.totalUsd));
-  const height = (usd: number) => (maxUsd > 0 ? Math.max(0, usd) / maxUsd : 0);
+export interface CostChart {
+  bars: CostBar[];
+  /** The dearest day. */
+  maxUsd: number;
+  /** How much of the chart's height is below zero, 0 to 1. 0 without credits. */
+  belowZero: number;
+}
+
+export function costBars(costDays: readonly CostDay[]): CostChart {
+  const stack = (day: CostDay, sign: 1 | -1) =>
+    COST_PARTS.reduce((sum, { key }) => sum + Math.max(0, sign * day[key]), 0);
+  const highest = (sign: 1 | -1) => Math.max(0, ...costDays.map((day) => stack(day, sign)));
+  const [above, below] = [highest(1), highest(-1)];
+  const heights = (day: CostDay, sign: 1 | -1, max: number) => {
+    const height = (usd: number) => (max > 0 ? Math.max(0, sign * usd) / max : 0);
+    return {
+      modelUsd: height(day.modelUsd),
+      hostingUsd: height(day.hostingUsd),
+      databaseUsd: height(day.databaseUsd),
+    };
+  };
   return {
-    maxUsd,
+    maxUsd: costDays.length ? Math.max(...costDays.map((d) => d.totalUsd)) : 0,
+    belowZero: below > 0 ? below / (above + below) : 0,
     bars: costDays.map((day) => ({
       day,
-      parts: {
-        modelUsd: height(day.modelUsd),
-        hostingUsd: height(day.hostingUsd),
-        databaseUsd: height(day.databaseUsd),
-      },
+      parts: heights(day, 1, above),
+      credits: heights(day, -1, below),
     })),
   };
 }

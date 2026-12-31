@@ -3673,11 +3673,17 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       at INTEGER NOT NULL
     );
     -- Months in which a project reached its total cap, and the highest cap it
-    -- reached: the stop holds although the figure falls (total-cap-stop.ts).
+    -- reached: the stop holds although the figure falls, unless the AWS bill makes
+    -- it fall (total-cap-stop.ts). held_costs: JSON of what the month counts for
+    -- while it holds. holds: 0 once the bill ended the stop. cleared_at: epoch ms at
+    -- which it first did, kept when the cap is reached again.
     CREATE TABLE IF NOT EXISTS total_cap_stops (
       project_id TEXT NOT NULL,
       month_start TEXT NOT NULL,
       cap_usd REAL NOT NULL,
+      held_costs TEXT,
+      holds INTEGER NOT NULL DEFAULT 1,
+      cleared_at INTEGER,
       PRIMARY KEY (project_id, month_start)
     );
   `);

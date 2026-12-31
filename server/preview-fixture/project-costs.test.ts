@@ -62,6 +62,9 @@ it('shows what the feature map says, and a second run changes nothing', () => {
   expect(month.hosting.billedDays).toBeGreaterThan(0);
   expect(month.hosting.rateDays).toBeGreaterThan(0);
   expect(month.monthToDate.databaseUsd).toBeGreaterThan(0);
+  const billedAt = month.days.filter((d) => d.hostingBasis === 'aws_bill').map((d) => d.hostingUsd);
+  expect(billedAt.filter((usd) => usd === 0)).toHaveLength(1);
+  expect(billedAt.filter((usd) => usd < 0)).toHaveLength(1);
   expect(month.model.estimatedRuns).toBe(1);
   expect(month.deploys).toHaveLength(2);
   expect(read('month')).toEqual(month);

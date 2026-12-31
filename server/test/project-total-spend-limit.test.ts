@@ -3,7 +3,10 @@ import type supertest from 'supertest';
 import { randomUUID } from 'crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAgent, createProject, getRequest } from './helpers.js';
+import config from '../config.js';
 import { getDb } from '../db.js';
+import { getInfraDb, isInfraDbInitialized } from '../infra/infra-db.js';
+import { replaceProductionCosts } from '../infra/production-cost-store.js';
 import { createMembership } from '../memberships-store.js';
 import { handleBroadcastForNotifications } from '../notification-fanout.js';
 import { listNotifications } from '../notifications-store.js';
@@ -33,6 +36,8 @@ beforeEach(() => {
 afterEach(() => {
   getOrgsDb().prepare('DELETE FROM production_pool_reservations').run();
   getOrgsDb().prepare('DELETE FROM production_pool_placements').run();
+  config.productionCostProjectId = null;
+  if (isInfraDbInitialized()) getInfraDb().prepare('DELETE FROM production_cost_daily').run();
   vi.useRealTimers();
 });
 
@@ -79,6 +84,19 @@ function hosted(projectId: string, since: string, cpus = 0.5) {
     )
     .run(randomUUID(), getActiveOrgId(), projectId, cpus, Date.parse(since));
   recordPlacements(Date.now());
+}
+
+/** What AWS reports now for the machines, on each day from `first` to `last` of May. */
+function billed(first: number, last: number, usd: number) {
+  config.productionCostProjectId = 'aws';
+  const day = (n: number) => `2026-05-${String(n).padStart(2, '0')}`;
+  const days = Array.from({ length: last - first + 1 }, (_, i) => day(first + i));
+  replaceProductionCosts(
+    'aws',
+    { startDay: day(first), endDay: day(last + 1) },
+    days.map((d) => ({ day: d, part: 'hosting', amountUsd: usd })),
+    Date.now(),
+  );
 }
 
 const check = (project: Project) =>
@@ -175,6 +193,111 @@ describe('the monthly total cap', () => {
     await cap(2);
     expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
     vi.setSystemTime(new Date('2026-06-01T00:00:10Z'));
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+  });
+
+  it('is not reached by days AWS billed at zero', async () => {
+    const project = await capped(20);
+    billed(1, 17, 0);
+    // 2.5 days at the rate: $12.60. All 19.5 would be $98.28.
+    hosted(project.id, '2026-05-01T00:00:00Z');
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    const { body } = await request.get(`/api/projects/${project.id}/costs`).expect(200);
+    expect(body).toMatchObject({ capReached: false, hosting: { billedDays: 17, rateDays: 3 } });
+    expect(body.monthToDate.hostingUsd).toBeCloseTo(12.6, 6);
+  });
+
+  it('lets go when AWS billed less than estimated, and says so once', async () => {
+    const project = await capped(50);
+    hosted(project.id, '2026-05-01T00:00:00Z');
+    await check(project);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+
+    // A little less is not enough: $4 for 17 days and 2.5 days at what they cost before.
+    billed(1, 17, 4);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    billed(1, 17, 0);
+    billed(5, 5, -3);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    for (let i = 0; i < 3; i++) await check(project);
+    const below = `${project.name} is below its monthly total spend cap again`;
+    const all = [
+      `${project.name} has used 80% of its monthly total spend cap`,
+      below,
+      `${project.name} reached its monthly total spend cap`,
+    ];
+    expect(titles(project)).toEqual(all);
+    const notice = listNotifications(project.autonomy!.ownerUserId!).items.find(
+      (n) => n.title === below,
+    );
+    expect(notice?.body).toContain('$9.60 of $50.00 is used');
+
+    // Reached again in the same month: stopped, without a second notice.
+    spend(project.id, 45);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    for (let i = 0; i < 2; i++) await check(project);
+    expect(titles(project)).toEqual(all);
+  });
+
+  it('says that AWS billed less although the cap was reached again before the check', async () => {
+    const project = await capped(50);
+    hosted(project.id, '2026-05-01T00:00:00Z');
+    await check(project);
+    billed(1, 17, 0);
+    expect(automaticWorkRefusal(project, 'epic')).toBeNull();
+    spend(project.id, 45);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    for (let i = 0; i < 2; i++) await check(project);
+    const again = `${project.name} reached its monthly total spend cap again`;
+    expect(titles(project).filter((t) => t === again)).toHaveLength(1);
+    expect(titles(project)).toHaveLength(3);
+    const notice = listNotifications(project.autonomy!.ownerUserId!).items.find(
+      (n) => n.title === again,
+    );
+    expect(notice?.body).toMatch(/AWS billed less than.*\$57\.60 of \$50\.00.*No automatic work/);
+  });
+
+  it('is not let go when another app gets its first machine for a day already billed', async () => {
+    const project = await capped(2);
+    hosted(project.id, '2026-05-20T00:00:00Z');
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    // Takes over part of the day, and has no machine yet.
+    getOrgsDb()
+      .prepare(
+        `INSERT INTO production_pool_reservations
+           (id, org_id, project_id, slot, size, cpus, memory_mib, disk_gib, host_id, reserved_at)
+         VALUES ('waiting', ?, 'waiting', 'live', 'medium', 2, 4096, 20, NULL, ?)`,
+      )
+      .run(getActiveOrgId(), Date.now());
+    getOrgsDb()
+      .prepare('UPDATE production_pool_reservations SET released_at = ?')
+      .run(Date.parse('2026-05-21T00:00:00Z'));
+    recordPlacements(Date.now());
+    vi.setSystemTime(new Date('2026-05-23T01:00:00Z'));
+    billed(20, 20, 4.8);
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    getOrgsDb()
+      .prepare("UPDATE production_pool_reservations SET host_id = 'h2' WHERE id = 'waiting'")
+      .run();
+    recordPlacements(Date.now());
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+  });
+
+  it('is not let go by a bill for another day while a larger app takes over the cost', async () => {
+    const project = await capped(2);
+    hosted(project.id, '2026-05-20T00:00:00Z');
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    hosted('larger-app', '2026-05-20T12:00:00Z', 2);
+    billed(1, 17, 0);
+    vi.setSystemTime(new Date('2026-05-20T14:00:00Z'));
+    expect(automaticWorkRefusal(project, 'epic')).toBe('total_spend_cap');
+    // Once AWS billed the day itself, its figure counts.
+    vi.setSystemTime(new Date('2026-05-23T01:00:00Z'));
+    billed(20, 20, 0);
+    billed(21, 22, 0.1);
+    getOrgsDb()
+      .prepare('UPDATE production_pool_reservations SET released_at = ?')
+      .run(Date.parse('2026-05-21T00:00:00Z'));
     expect(automaticWorkRefusal(project, 'epic')).toBeNull();
   });
 

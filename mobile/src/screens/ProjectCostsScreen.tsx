@@ -82,7 +82,7 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
   useVisibleIntervalRefresh(reload, AUTONOMY_REFRESH_MS, { enabled: !!project?.autonomy });
   if (!project?.autonomy) return null;
 
-  const { bars, maxUsd } = costBars(costs?.days ?? []);
+  const { bars, maxUsd, belowZero } = costBars(costs?.days ?? []);
   const percent = costs && costCapPercent(costs);
   const modelEstimate = costs && costModelEstimateText(costs);
   return (
@@ -173,7 +173,7 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
 
             <Section title={COSTS_COPY.perDay} testID="costs-days">
               <View style={styles.chart}>
-                {bars.map(({ day, parts }) => (
+                {bars.map(({ day, parts, credits }) => (
                   <View
                     key={day.day}
                     style={styles.bar}
@@ -181,18 +181,37 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
                     accessible
                     accessibilityLabel={costDayText(day)}
                   >
-                    {COST_PARTS.map(({ key }) => (
+                    <View style={[styles.costs, { height: `${(1 - belowZero) * 100}%` }]}>
+                      {COST_PARTS.map(({ key }) => (
+                        <View
+                          key={key}
+                          style={{
+                            height: `${parts[key] * 100}%`,
+                            backgroundColor: PART_COLOR[key],
+                          }}
+                        />
+                      ))}
+                    </View>
+                    {belowZero > 0 ? (
                       <View
-                        key={key}
-                        style={{
-                          height: `${parts[key] * 100}%`,
-                          backgroundColor: PART_COLOR[key],
-                        }}
-                      />
-                    ))}
+                        style={[styles.credits, { height: `${belowZero * 100}%` }]}
+                        testID="costs-day-credits"
+                      >
+                        {COST_PARTS.map(({ key }) => (
+                          <View
+                            key={key}
+                            style={{
+                              height: `${credits[key] * 100}%`,
+                              backgroundColor: PART_COLOR[key],
+                            }}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                 ))}
               </View>
+              {belowZero > 0 ? <Text style={styles.hint}>{COSTS_COPY.credits}</Text> : null}
               <View style={styles.row}>
                 <Text style={styles.hint}>{costs.days[0]?.day}</Text>
                 <Text style={[styles.hint, styles.textCol, styles.center]}>
@@ -287,7 +306,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.gray700_40,
   },
   chart: { flexDirection: 'row', height: 120, gap: 2 },
-  bar: { flex: 1, flexDirection: 'column-reverse', backgroundColor: colors.gray700_40 },
+  bar: { flex: 1, backgroundColor: colors.gray700_40 },
+  costs: { flexDirection: 'column-reverse' },
+  credits: { borderTopWidth: 1, borderTopColor: colors.gray500 },
   button: {
     alignSelf: 'flex-start',
     paddingHorizontal: 12,

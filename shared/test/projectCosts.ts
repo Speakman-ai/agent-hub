@@ -45,6 +45,18 @@ export const COSTS: ProjectCostsWire = {
   ],
 };
 
+/** The first day's machines were refunded and its database was free. */
+export const COSTS_WITH_CREDIT: ProjectCostsWire = {
+  ...COSTS,
+  days: [
+    {
+      ...{ day: '2026-12-01', modelUsd: 4, hostingUsd: -8, databaseUsd: 0, totalUsd: -4 },
+      ...{ hostingBasis: 'aws_bill', databaseBasis: 'aws_bill' },
+    },
+    COSTS.days[1]!,
+  ],
+};
+
 /** By test id. */
 export const COSTS_SHOWN: Record<string, string> = {
   'costs-month-modelUsd': '$30.00',

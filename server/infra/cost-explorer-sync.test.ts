@@ -774,6 +774,31 @@ describe('the costs of the production machines', () => {
     expect(trend.totalUsd).toBe(9);
   });
 
+  it('keep a zero and a negative amount, and take no amount for no figure', async () => {
+    setInfraCostExplorerEnabled(PROJECT, true, NOW);
+    costProject(PROJECT);
+    const sync = (...results: unknown[]) =>
+      runInfraCostExplorerSync({
+        nowMs: NOW,
+        client: fakeClient([
+          bill,
+          { $metadata: {}, ResultsByTime: results } as unknown as GetCostAndUsageCommandOutput,
+        ]),
+        ignoreCadence: true,
+      });
+    const stored = () => settledProductionCosts(PROJECT, '2026-08-01', '2026-08-08');
+    await sync(tagged('2026-08-01', 'production-pool', '5.1'));
+    await sync(
+      tagged('2026-08-01', 'production-pool', '0'),
+      tagged('2026-08-01', 'production-database', ''),
+      tagged('2026-08-02', 'production-pool', '-2.5'),
+    );
+    expect(stored()).toEqual([
+      { day: '2026-08-01', part: 'hosting', amountUsd: 0 },
+      { day: '2026-08-02', part: 'hosting', amountUsd: -2.5 },
+    ]);
+  });
+
   it('keep what was stored when that request fails, and the rest of the sync', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     setInfraCostExplorerEnabled(PROJECT, true, NOW);

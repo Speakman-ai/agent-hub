@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { COSTS, COSTS_SECTIONS, COSTS_SHOWN } from '@shared/test/projectCosts';
+import { COSTS, COSTS_SECTIONS, COSTS_SHOWN, COSTS_WITH_CREDIT } from '@shared/test/projectCosts';
 
 const api = vi.hoisted(() => ({ getProjectCosts: vi.fn() }));
 vi.mock('../utils/api', () => ({ api }));
@@ -26,9 +26,18 @@ describe('ProjectCostsPage', () => {
       for (const text of words) expect(screen.getByTestId(id)).toHaveTextContent(text);
     }
     expect(screen.getAllByTestId('costs-day')).toHaveLength(2);
+    expect(screen.queryByTestId('costs-day-credits')).toBeNull();
     expect(screen.getByTestId('costs-cap-bar')).toHaveStyle({ width: '85%' });
     fireEvent.click(screen.getByTestId('costs-cap-settings'));
     expect(open).toHaveBeenCalled();
+  });
+
+  it('draws a credit below the line', async () => {
+    api.getProjectCosts.mockResolvedValue(COSTS_WITH_CREDIT);
+    page(shop);
+    await screen.findByText('Below the line: credits and refunds.');
+    const [credited] = screen.getAllByTestId('costs-day-credits');
+    expect(credited!.children[1]).toHaveStyle({ height: '100%' });
   });
 
   it('shows and loads nothing for a project created without the option', () => {

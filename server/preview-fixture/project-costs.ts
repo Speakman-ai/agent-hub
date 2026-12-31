@@ -2,8 +2,11 @@
  * What the Costs page shows, on projects of their own:
  *
  *   - `month`: five weeks of model runs, some for two epics, an app and a database
- *     for the last 20 days, AWS figures for the days that settled, and two deploys;
- *   - `warned` and `capped`: 82% and all of a monthly total cap, spent today.
+ *     for the last 20 days, AWS figures for the days that settled, one of them zero
+ *     and one a credit, and two deploys;
+ *   - `warned` and `capped`: 82% and all of a monthly total cap, spent today;
+ *   - `corrected`: the cap was reached this month on the estimate for a day that AWS
+ *     then billed at zero, so the stop ends and the owner is told by the next check.
  *
  * Rows are written directly: a preview is a second Hub, which has no production
  * hosts and never syncs AWS. `month` and `capped` share one machine.
@@ -24,12 +27,17 @@ import {
   patchDatabase,
 } from '../preview/production-database-store.js';
 import { DAY_MS, HOUR_MS, utcDay } from '../production-costs.js';
+import { monthStart } from '../project-costs.js';
 import { findProject } from '../project-model.js';
+import { SPEND_LIMIT_EVENT } from '../spend-limit-event.js';
 
-export type SeedCosts = 'month' | 'warned' | 'capped';
+export type SeedCosts = 'month' | 'warned' | 'capped' | 'corrected';
 
 export const COST_EPICS = { person: 'Online ordering', agent: 'Faster start page' };
-/** Used by the seeds of `warned` and `capped`. */
+/** Days ago on which AWS billed nothing for the machines, and gave money back. */
+const FREE_DAY = 5;
+const CREDIT_DAY = 6;
+/** Used by the seeds of `warned`, `capped` and `corrected`. */
 export const SEEDED_TOTAL_CAP_USD = 50;
 
 function run(projectId: string, usd: number | null, at: number, epicId: string | null = null) {
@@ -45,18 +53,19 @@ function run(projectId: string, usd: number | null, at: number, epicId: string |
     );
 }
 
-/** A place on the hosts, reserved since `at`. */
-function place(projectId: string, at: number): void {
+/** A place on the hosts, reserved since `at` and until `to`. */
+function place(projectId: string, at: number, to: number | null = null): void {
   const { cpus, memoryMib, diskGib } = PRODUCTION_APP_SIZES.small;
   getOrgsDb()
     .prepare(
       `INSERT OR IGNORE INTO production_pool_reservations
-         (id, org_id, project_id, slot, size, cpus, memory_mib, disk_gib, host_id, reserved_at)
-       VALUES (?, ?, ?, 'live', 'small', ?, ?, ?, ?, ?)`,
+         (id, org_id, project_id, slot, size, cpus, memory_mib, disk_gib, host_id, reserved_at,
+          released_at)
+       VALUES (?, ?, ?, 'live', 'small', ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       ...[`fixture-${projectId}`, getActiveOrgId(), projectId, cpus, memoryMib, diskGib],
-      ...['fixture-costs-host', at],
+      ...['fixture-costs-host', at, to],
     );
   recordPlacements(at);
 }
@@ -71,6 +80,56 @@ function database(projectId: string, at: number): void {
   });
   const bytes = 640 * 1024 ** 2;
   patchDatabase(id, { state: 'ready', readyAt: at, sizeBytes: bytes, storedBytes: bytes });
+}
+
+/** What the cap was reached with: models, and one day of hosting at an estimate. */
+const REACHED = { modelUsd: 12, hostingUsd: 45 };
+
+/**
+ * A stop as it was before the bill of the free day came in. The Hub's own check then
+ * finds the bill. In the first days of a month no day of it has a bill yet, so there
+ * the stop is stored as ended.
+ */
+function correctedStop(projectId: string, now: number): void {
+  const freeDay = Date.parse(utcDay(now - FREE_DAY * DAY_MS));
+  const month = monthStart(new Date(now));
+  const windowStart = new Date(month).toISOString();
+  const billed = freeDay >= month;
+  run(projectId, REACHED.modelUsd, now);
+  if (billed) place(projectId, freeDay, freeDay + DAY_MS);
+  const part = { mostShare: 1, leastShare: 1, poolUsd: REACHED.hostingUsd };
+  getDb()
+    .prepare(
+      `INSERT INTO total_cap_stops
+         (project_id, month_start, cap_usd, held_costs, holds, cleared_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      ...[projectId, windowStart, SEEDED_TOTAL_CAP_USD],
+      JSON.stringify({
+        ...{ modelUsd: REACHED.modelUsd, unexplainedUsd: 0 },
+        parts: billed ? { [`${utcDay(freeDay)} hosting`]: part } : {},
+      }),
+      ...(billed ? [1, null] : [0, now]),
+    );
+  const total = REACHED.modelUsd + REACHED.hostingUsd;
+  const used = `$${total.toFixed(2)} of $${SEEDED_TOTAL_CAP_USD.toFixed(2)} is used, of which $${REACHED.hostingUsd.toFixed(2)} is an estimate for hosting and the database.`;
+  const name = findProject(projectId)!.name;
+  const notice = getDb().prepare(
+    `INSERT INTO spend_limit_notices
+       (project_id, limit_name, window, window_start, percent, source_key, title, body)
+     VALUES (?, 'total_spend', 'month', ?, ?, ?, ?, ?)`,
+  );
+  for (const [percent, title, body] of [
+    [80, 'has used 80% of its monthly total spend cap', used],
+    [
+      100,
+      'reached its monthly total spend cap',
+      `${used} Running turns finish. No automatic work starts before the month ends unless a person raises the cap or the AWS bill turns out lower than estimated. The live app keeps running.`,
+    ],
+  ] as const) {
+    const key = `${SPEND_LIMIT_EVENT}:${randomUUID()}`;
+    notice.run(projectId, windowStart, percent, key, `${name} ${title}`, body);
+  }
 }
 
 /** Once, after the project's epics were made. */
@@ -92,6 +151,7 @@ export function seedProjectCosts(
     .prepare('SELECT 1 FROM model_spend_turns WHERE project_id = ? LIMIT 1')
     .get(projectId);
   if (known) return;
+  if (kind === 'corrected') return correctedStop(projectId, now);
   if (kind !== 'month') {
     run(projectId, SEEDED_TOTAL_CAP_USD * (kind === 'capped' ? 1 : 0.82), now);
     if (kind === 'capped') place(projectId, now - 2 * HOUR_MS);
@@ -128,7 +188,8 @@ export function seedProjectCosts(
     const rows: ProductionCostRow[] = [];
     for (let day = 1; day <= 30; day++) {
       const at = utcDay(now - day * DAY_MS);
-      rows.push({ day: at, part: 'hosting', amountUsd: 4.9 + (day % 3) * 0.1 });
+      const usd = { [FREE_DAY]: 0, [CREDIT_DAY]: -2.4 }[day] ?? 4.9 + (day % 3) * 0.1;
+      rows.push({ day: at, part: 'hosting', amountUsd: usd });
       rows.push({ day: at, part: 'database', amountUsd: 3.4 });
     }
     // The newest are stored too, and not used before they have settled.

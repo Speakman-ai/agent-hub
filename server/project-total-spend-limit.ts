@@ -6,8 +6,8 @@
  * automatic work is refused. The production app is not touched, since what keeps it
  * running never asks the gate. AWS reports a day late or more, so days it has not
  * settled count at an hourly rate and a late report cannot let a project run on.
- * Once reached, the stop stays for the month although the estimate falls
- * (`total-cap-stop.ts`).
+ * Once reached, the stop stays for the month although the estimate falls, unless
+ * it falls because AWS billed less (`total-cap-stop.ts`).
  *
  * Imported at boot. A project without this cap is never held by it.
  */
@@ -20,7 +20,7 @@ import {
   registerProjectLimit,
   type ProjectLimitStatus,
 } from './project-spend-limit.js';
-import { totalCapReached } from './total-cap-stop.js';
+import { totalCapCleared, totalCapReached } from './total-cap-stop.js';
 import { TOTAL_SPEND_CAP } from '../shared/utils/projectAutonomy.js';
 import type { Project } from './types.js';
 
@@ -41,7 +41,7 @@ function monthStatus(
     spentUsd: total.totalUsd,
     estimatedUsd: total.estimatedUsd,
     estimatedRuns: total.estimatedRuns,
-    reached: totalCapReached(project.id, windowStart, capUsd, total.totalUsd),
+    reached: totalCapReached(project.id, windowStart, capUsd, total),
     windowStart,
     resetsAt: end.toISOString(),
   };
@@ -62,6 +62,7 @@ registerProjectLimit('total_spend', {
   current: (project, now) => [totalSpendLimit(project, now)],
   ended: (project, current, capUsd) =>
     monthStatus(project, new Date(Date.parse(current.windowStart) - 1), capUsd, new Date()),
+  cleared: (project, current) => totalCapCleared(project.id, current.windowStart),
 });
 
 registerAutomaticWorkCheck(

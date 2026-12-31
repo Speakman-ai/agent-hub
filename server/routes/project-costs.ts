@@ -49,7 +49,7 @@ const ProjectCostsResponse = z.object({
     .openapi({ description: '`autonomy.totalSpend.monthlyUsd`. Null: no cap.' }),
   capReached: z.boolean().openapi({
     description:
-      'Stays true for the month once reached, also when the estimate falls below the cap, until a person raises or removes it.',
+      'Stays true for the month once reached, also when the estimate falls below the cap, until a person raises or removes it or AWS bills so much less than was estimated that the total is below it.',
   }),
   capActive: z
     .boolean()
@@ -104,7 +104,7 @@ registerPath({
   tags: ['Projects'],
   summary: 'What a self-running project costs this month',
   description:
-    'Only for projects created with the self-running option. Model spend, hosting, database and total for the current UTC month: to date, per day and as a forecast. Hosting and database are estimates: the cost of the shared machines and database service of a day, split between the apps that used them. Model runs that reported no cost count at a high estimate, as they do for the caps. Reads only what the Hub has stored and makes no call to AWS.',
+    'Only for projects created with the self-running option. Model spend, hosting, database and total for the current UTC month: to date, per day and as a forecast. Hosting and database are estimates: the cost of the shared machines and database service of a day, split between the apps that used them. Credits and refunds on the AWS bill are split the same way, so these figures can be zero or negative. Model runs that reported no cost count at a high estimate, as they do for the caps. Reads only what the Hub has stored and makes no call to AWS.',
   request: { params: z.object({ projectId: z.string() }) },
   responses: {
     200: { description: 'The costs.', content: json(ProjectCostsResponse) },

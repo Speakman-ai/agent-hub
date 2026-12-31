@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { COSTS } from '../test/projectCosts.js';
+import { COSTS, COSTS_WITH_CREDIT } from '../test/projectCosts.js';
 import {
   costBars,
+  costCapPercent,
   costCapText,
   costDayText,
   costModelEstimateText,
@@ -16,7 +17,7 @@ describe('the cap', () => {
       monthToDate: { ...COSTS.monthToDate, totalUsd: 50 },
     };
     expect(costCapText(at)).toBe(
-      '$50.00 of the $50.00 monthly total cap used (100%). Automatic work is stopped until the month ends or a person raises the cap. The live app keeps running.',
+      '$50.00 of the $50.00 monthly total cap used (100%). Automatic work is stopped until the month ends, a person raises the cap or the AWS bill turns out lower than estimated. The live app keeps running.',
     );
     expect(costCapText({ ...at, capActive: false })).toContain('the cap stops nothing');
     expect(costCapText({ ...COSTS, capUsd: null })).toContain('No monthly total cap is set');
@@ -41,6 +42,30 @@ it('stacks each day to its share of the dearest one', () => {
   expect(total(1)).toBeCloseTo(1);
   expect(total(0)).toBeCloseTo(18 / 24.5);
   expect(costBars([{ ...COSTS.days[0]!, totalUsd: 0 }]).maxUsd).toBe(0);
+});
+
+describe('with credits on the bill', () => {
+  it('draws them below the line, and the costs of all days to one scale above it', () => {
+    const { bars, maxUsd, belowZero } = costBars(COSTS_WITH_CREDIT.days);
+    expect(maxUsd).toBe(24.5);
+    expect(belowZero).toBeCloseTo(8 / (24.5 + 8));
+    expect(bars[0]!.parts).toEqual({ modelUsd: 4 / 24.5, hostingUsd: 0, databaseUsd: 0 });
+    expect(bars[0]!.credits).toEqual({ modelUsd: 0, hostingUsd: 1, databaseUsd: 0 });
+    expect(costBars(COSTS.days).belowZero).toBe(0);
+    expect(costBars([COSTS_WITH_CREDIT.days[0]!]).maxUsd).toBe(-4);
+  });
+
+  it('words a zero and a credit as from the AWS bill', () => {
+    expect(costDayText(COSTS_WITH_CREDIT.days[0]!)).toBe(
+      '2026-12-01: -$4.00. Model $4.00, hosting -$8.00 (estimated from the AWS bill), database $0.00 (estimated from the AWS bill)',
+    );
+    const below = {
+      ...COSTS,
+      monthToDate: { ...COSTS.monthToDate, hostingUsd: -40, totalUsd: -5 },
+    };
+    expect(costCapText(below)).toBe('-$5.00 of the $50.00 monthly total cap used (0%).');
+    expect(costCapPercent(below)).toBe(0);
+  });
 });
 
 it('calls nothing an estimate that was not used', () => {

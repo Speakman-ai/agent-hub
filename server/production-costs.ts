@@ -13,6 +13,12 @@
  * The cost of a day is what AWS billed once that has settled
  * (`infra/production-cost-store.ts`), and until then the hours at an hourly rate.
  * That rate comes from the latest settled days, or else from the Hub's settings.
+ *
+ * A settled bill of zero makes the day free. A negative one, from credits or a
+ * refund, is split by the same shares, so an app's day, and its month, can be below
+ * zero and the figures still add up to the bill. On a day without apps it is the
+ * operator's, like any cost of such a day.
+ *
  * Nothing here calls AWS.
  */
 import config from './config.js';
@@ -41,9 +47,16 @@ export interface CostOwner {
 }
 
 export interface ProductionPartCost {
+  /** `share` of `poolUsd`. */
   usd: number;
   /** Null when the app used nothing that day. */
   basis: CostBasis | null;
+  /** 0 to 1, of what all apps used. */
+  share: number;
+  /** What the day cost all apps: the bill when `basis` is `aws_bill`, else `rateUsd`. */
+  poolUsd: number;
+  /** What it costs them by the hourly rate, also on a billed day. */
+  rateUsd: number;
 }
 
 export type ProductionCostDay = { day: string } & Record<ProductionCostPart, ProductionPartCost>;
@@ -135,6 +148,8 @@ function rateFor(
   let hours = 0;
   for (const row of settled) {
     if (row.part !== part || Date.parse(row.day) < now - RATE_DAYS * DAY_MS) continue;
+    // A day that credits paid for does not say what an hour costs once they run out.
+    if (row.amountUsd <= 0) continue;
     const from = Date.parse(row.day);
     const { billableHours } = USAGE[part](null, from, from + DAY_MS, now);
     if (billableHours <= 0) continue;
@@ -178,11 +193,15 @@ export function productionCostDays(
     const day = utcDay(start);
     const cost = (part: ProductionCostPart): ProductionPartCost => {
       const { share, billableHours } = USAGE[part](owner, start, start + DAY_MS, now);
-      if (share <= 0) return { usd: 0, basis: null };
+      if (share <= 0) return { usd: 0, basis: null, share: 0, poolUsd: 0, rateUsd: 0 };
       const bill = billed.get(`${day} ${part}`);
-      return bill === undefined
-        ? { usd: share * billableHours * rate[part].usdPerHour, basis: rate[part].basis }
-        : { usd: share * bill, basis: 'aws_bill' };
+      const rateUsd = billableHours * rate[part].usdPerHour;
+      const poolUsd = bill ?? rateUsd;
+      return {
+        usd: share * poolUsd,
+        basis: bill === undefined ? rate[part].basis : 'aws_bill',
+        ...{ share, poolUsd, rateUsd },
+      };
     };
     days.push({ day, hosting: cost('hosting'), database: cost('database') });
   }

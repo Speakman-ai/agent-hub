@@ -11,6 +11,10 @@
  * the inbox knows the notice by: all organizations share one inbox database, and
  * a project id can repeat across them or be used again after a deletion.
  *
+ * A stop can also end because the cost turned out lower than estimated. Who was
+ * told about the stop is told that too, once per window like the rest: reaching the
+ * cap again in the same window stops work again and sends nothing more.
+ *
  * Spend can cross a threshold after the last check of a window. So the first
  * check after a window ended, also when the Hub was down in between, looks at it
  * once more, against the cap the last check saw (`spend_limit_checks`): a cap
@@ -28,6 +32,7 @@ import {
   describeLimitUse,
   endedProjectLimit,
   limitWindowName,
+  projectLimitCleared,
   projectLimits,
   type ProjectLimitStatus,
 } from './project-spend-limit.js';
@@ -37,6 +42,9 @@ import type { Project } from './types.js';
 export const SPEND_LIMIT_NOTICES_CRON = '* * * * *';
 /** Percent of a cap at which its owner is warned. */
 export const SPEND_WARNING_PERCENT = 80;
+
+/** Stored in place of a percent for the notice that a stop ended. */
+const CLEARED = 0;
 
 /** Longer than any window, so a row outlives the window it is about. */
 const KEEP_DAYS = 62;
@@ -73,6 +81,24 @@ function noticeText(
   return {
     title: `${project.name} has used ${SPEND_WARNING_PERCENT}% of its ${cap}`,
     body: `${describeLimitUse(status)} At the cap, automatic work stops until the window ends at ${status.resetsAt.slice(0, 16).replace('T', ' ')} UTC.`,
+  };
+}
+
+function clearedNoticeText(
+  project: Project,
+  status: ProjectLimitStatus,
+): { title: string; body: string } {
+  const cap = `${limitWindowName(status)} ${status.limit.replace(/_/g, ' ')} cap`;
+  const why = 'AWS billed less than was estimated when the cap was reached';
+  if (status.reached) {
+    return {
+      title: `${project.name} reached its ${cap} again`,
+      body: `${why}, so automatic work could start again. Since then the cap was reached once more: ${describeLimitUse(status)} ${describeLimitStop(status)}`,
+    };
+  }
+  return {
+    title: `${project.name} is below its ${cap} again`,
+    body: `${why}. ${describeLimitUse(status)} Automatic work can start again. If the cap is reached once more before ${status.resetsAt.slice(0, 16).replace('T', ' ')} UTC, it stops without another notice.`,
   };
 }
 
@@ -113,24 +139,48 @@ function crossedPercents(status: ProjectLimitStatus): number[] {
 export function createSpendLimitNotices(deps: SpendLimitNoticeDeps): {
   check: () => Promise<void>;
 } {
+  function store(
+    project: Project,
+    status: ProjectLimitStatus,
+    percent: number,
+    { title, body }: { title: string; body: string },
+  ): void {
+    getDb()
+      .prepare(
+        `INSERT INTO spend_limit_notices
+           (project_id, limit_name, window, window_start, percent, source_key, title, body)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      )
+      .run(
+        ...[project.id, status.limit, status.window, status.windowStart, percent],
+        ...[`${SPEND_LIMIT_EVENT}:${randomUUID()}`, title, body],
+      );
+  }
+
   /** Store a notice, with its text as of now, for each threshold newly crossed in the window. */
   function claimWindow(
     project: Project,
     status: ProjectLimitStatus,
     text: typeof noticeText,
   ): void {
-    const insert = getDb().prepare(
-      `INSERT INTO spend_limit_notices
-         (project_id, limit_name, window, window_start, percent, source_key, title, body)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-    );
     for (const percent of crossedPercents(status)) {
-      const { title, body } = text(project, status, percent);
-      insert.run(
-        ...[project.id, status.limit, status.window, status.windowStart, percent],
-        ...[`${SPEND_LIMIT_EVENT}:${randomUUID()}`, title, body],
-      );
+      store(project, status, percent, text(project, status, percent));
     }
+  }
+
+  /**
+   * Only after a notice that the cap was reached: without one there is nothing to take
+   * back. Nor for a window that ended, which ended the stop anyway.
+   */
+  function claimCleared(project: Project, status: ProjectLimitStatus): void {
+    if (!projectLimitCleared(project, status)) return;
+    const told = getDb()
+      .prepare(
+        `SELECT 1 FROM spend_limit_notices
+          WHERE project_id = ? AND limit_name = ? AND window = ? AND window_start = ? AND percent = 100`,
+      )
+      .get(project.id, status.limit, status.window, status.windowStart);
+    if (told) store(project, status, CLEARED, clearedNoticeText(project, status));
   }
 
   function claim(project: Project, now: Date): void {
@@ -154,6 +204,7 @@ export function createSpendLimitNotices(deps: SpendLimitNoticeDeps): {
         if (ended?.windowStart === last.window_start) claimWindow(project, ended, endedNoticeText);
       }
       claimWindow(project, status, noticeText);
+      claimCleared(project, status);
       // Last, so a check that failed above looks at the ended window again.
       if (last?.window_start !== status.windowStart || last.cap_usd !== status.capUsd) {
         saveCheck.run(...key, status.windowStart, status.capUsd);
