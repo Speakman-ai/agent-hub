@@ -17,6 +17,7 @@ import {
   createSessionForwardTracker,
   extractForwardBlocks,
 } from '@shared/utils/extractForwardBlocks';
+import { extractAskBlocks } from '@shared/utils/extractAskBlocks';
 import { extractCredentialRequestBlocks } from './credentialRequests';
 import { extractPollerBlocks } from '@shared/utils/sessionPoller';
 import { isScheduleWakeupTool } from '@shared/utils/scheduledWakeup';
@@ -85,6 +86,24 @@ export function eventsToBlocks(events: any) {
         }
         prose = strippedText;
       }
+    }
+    if (prose.includes('agenthub:ask')) {
+      const { strippedText, asks } = extractAskBlocks(prose);
+      for (const ask of asks) {
+        // A reply that is only a question has no final text to supersede its
+        // partials; the parser's own event for the same question follows.
+        const lifted = list
+          .slice(cursor)
+          .some(
+            ({ event }: any) => event?.type === 'ask_user_question' && event.askId === ask.askId,
+          );
+        if (lifted) continue;
+        blocks.push({
+          kind: 'ask_question',
+          event: { type: 'ask_user_question', askId: ask.askId, questions: ask.questions },
+        });
+      }
+      prose = strippedText;
     }
     let forwards: ReturnType<typeof extractForwardBlocks>['forwards'] = [];
     if (prose.includes('agenthub:forward')) {

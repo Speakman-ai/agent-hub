@@ -9,7 +9,8 @@
 # server's check of a posted card can be tried by hand: send one of the phrases
 # in the last `case` below. When the Hub refuses a card it continues the turn
 # with an observation naming it, and the first `case` answers that. "ask which key
-# to use" gets a question.
+# to use" gets a question. "write a question slowly" and its
+# neighbours stop for a minute halfway through a block.
 #
 # Three phrases make a chat turn go wrong the way the real CLI can: "stop without a
 # reply" exits cleanly with only a diagnostic line, "break off halfway" exits cleanly
@@ -69,6 +70,13 @@ cases() {
 # record <kind> <rest of the setup record>
 record() {
   printf '%s' "Nobody is here to answer, so I stop. <agenthub:setup-record>{\\\"kind\\\":\\\"$1\\\",\\\"outcome\\\":\\\"stopped\\\",$2}</agenthub:setup-record>"
+}
+# A reply with a block that stops halfway for a minute, to see what the chat shows
+# meanwhile. slow <sentence> <fence info> <block body, @pause@ where it stops>
+slow() {
+  printf '%s\\n\\n```%s\\n' "$1" "$2"
+  printf '%s' "$3" | sed 's/"/\\"/g'
+  printf '%s' '\n```'
 }
 dev="agent-hub-dev"
 nobody="no-such-agent"
@@ -160,6 +168,21 @@ else
     *"Draft acceptance cases for a change"*)
       text="$(cases '{\"cases\":[{\"title\":\"The change shows on the page\",\"steps\":\"Open /shop and look at the page.\",\"expected\":\"The page shows what was asked for.\",\"covers\":\"The request\"}]}')"
       ;;
+    *"write a question slowly"*)
+      text="$(slow "I need a decision before I go on." agenthub:ask '{"question":"Which color should the button be?","header":"Color","options":[{"label":"Blue","description":"Matches the @pause@ header."},{"label":"Green","description":"Matches the logo."}]}')"
+      ;;
+    *"write a forward card slowly"*)
+      text="$(slow "This card starts a session for the task." agenthub:forward '{"projectId":"agent-hub","agentId":"agent-hub-dev","name":"Slow card","summary":"Do a small task","prompt":"Do a small @pause@ task for the slow card.","mode":"manual"}')"
+      ;;
+    *"write a credential form slowly"*)
+      text="$(slow "Please sign in so I can go on." agenthub:credential-request '{"requestId":"slow-login","service":"Acme Tracker","purpose":"Sign in to @pause@ read work orders.","fields":[{"key":"username","label":"Username","type":"username"},{"key":"password","label":"Password","type":"password"}]}')"
+      ;;
+    *"write a scheduled check slowly"*)
+      text="$(slow "Here is the check you asked for." agenthub:poller '{"pollerId":"slow-check","task":"Check whether @pause@ new tickets are coming through.","intervalMinutes":30,"durationMinutes":120}')"
+      ;;
+    *"write a config example slowly"*)
+      text="$(slow "Here is an example configuration." json '{ "port": 3000, "logLevel": "info", @pause@ "retries": 3 }')"
+      ;;
     *"forward to unknown agent"*) text="Forwarding it.$(forward "$nobody" "Bad agent card")" ;;
     *"forward without card id"*) text="Forwarding it.$(forward "$dev" "No card id")" ;;
     *"forward a valid task"*) text="Forwarding it.$(forward "$dev" "Valid card")" ;;
@@ -180,9 +203,19 @@ case "$long_reply" in
     ;;
 esac
 
+# Only a chat turn streams; the title run for the same message must not wait.
+pause=0
+case " $* " in
+  *" --output-format stream-json "*) pause="${FAKE_AGENT_PAUSE_SECONDS:-60}" ;;
+esac
+
 set -f
 reply=""
 for word in $text; do
+  if [ "$word" = "@pause@" ]; then
+    sleep "$pause"
+    continue
+  fi
   chunk="$word "
   reply="$reply$chunk"
   printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}\n' "$chunk"

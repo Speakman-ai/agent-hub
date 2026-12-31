@@ -4,6 +4,8 @@ import Markdown from 'react-native-markdown-display';
 import { colors } from '../theme/colors';
 import { resolveAgentDisplayName } from '../utils/agentDisplayName';
 import { stripSuggestedReplies } from '@shared/utils/suggestedReplies';
+import { splitModuleBlocks } from '../utils/moduleBlocks';
+import { ModuleLoading } from './ModuleStatus';
 const ENGINE_BADGES: Record<string, any> = {
   'claude-code': { color: '#8B5CF6', label: 'Claude Code' },
   'cursor-agent': { color: '#10B981', label: 'Cursor Agent' },
@@ -85,6 +87,7 @@ function StreamingMessage({
   hideStatus,
   onInterrupt,
 }: any) {
+  const { text, module } = splitModuleBlocks(stripSuggestedReplies(content ?? ''), { live: true });
   const engineBadge = engine ? ENGINE_BADGES[engine] : null;
   return (
     <View style={styles.container}>
@@ -116,7 +119,8 @@ function StreamingMessage({
             </TouchableOpacity>
           )}
         </View>
-        <Markdown style={markdownStyles as any}>{stripSuggestedReplies(content)}</Markdown>
+        <Markdown style={markdownStyles as any}>{text}</Markdown>
+        {module && <ModuleLoading module={module} />}
       </View>
     </View>
   );

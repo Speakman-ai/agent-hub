@@ -29,6 +29,8 @@ import {
 } from '../utils/coordinationBlocks';
 import { deriveAssistantTailOutcome } from '../utils/assistantTailOutcome';
 import { stripAssistantControlBlocks } from '../utils/controlBlocks';
+import { splitUnfinishedModule } from '@shared/utils/unfinishedModule';
+import { ModuleLoading, ModuleUnfinished } from './ModuleStatus';
 import { extractReviewVerdictContent } from '../utils/finalizeTimeline';
 import { extractAskBlocks } from '@shared/utils/extractAskBlocks';
 import {
@@ -182,7 +184,10 @@ function SessionTail({
   }, [messageId, events, streaming, onEventsLoaded, eventFetchRetry]);
 
   const effectiveEvents = events !== undefined ? events : localEvents;
-  const blocks = useMemo(() => eventsToBlocks(effectiveEvents ?? []), [effectiveEvents]);
+  const blocks = useMemo(
+    () => eventsToBlocks(effectiveEvents ?? [], { streaming: !!streaming }),
+    [effectiveEvents, streaming],
+  );
   const hasEvents = !!effectiveEvents && effectiveEvents.length > 0;
 
   const timelineFetchPending =
@@ -356,10 +361,13 @@ function SessionTail({
     );
   }
 
-  const streamingFallbackReview =
+  const streamingFallback =
     streaming && blocks.length === 0 && message?.content
-      ? extractReviewVerdictContent(stripAssistantControlBlocks(message.content))
+      ? splitUnfinishedModule(message.content, { live: true })
       : null;
+  const streamingFallbackReview = streamingFallback
+    ? extractReviewVerdictContent(stripAssistantControlBlocks(streamingFallback.text))
+    : null;
   const streamingFallbackText = streamingFallbackReview?.prose?.trim() || '';
   const hasBrowserActivity = (effectiveEvents ?? []).some(
     ({ event }: any) => event?.type === 'browser_tool_activity',
@@ -367,6 +375,7 @@ function SessionTail({
   if (
     blocks.length === 0 &&
     !streamingFallbackText &&
+    !streamingFallback?.module &&
     !hasBrowserActivity &&
     (!streaming || message?.content)
   ) {
@@ -418,9 +427,10 @@ function SessionTail({
                 parentSessionActive={parentSessionActive}
                 onOpenSession={onOpenSession}
               />
-            ) : (
+            ) : streamingFallback?.module ? null : (
               <span className="text-xs text-gray-500 italic">Waiting for first event…</span>
             )}
+            {streamingFallback?.module && <ModuleLoading module={streamingFallback.module} />}
           </div>
         )}
 
@@ -472,6 +482,10 @@ function SessionTail({
                     onOpenSession={onOpenSession}
                   />
                 );
+              case 'module_loading':
+                return <ModuleLoading key={`b${i}`} module={block.module} />;
+              case 'module_unfinished':
+                return <ModuleUnfinished key={`b${i}`} module={block.module} />;
               case 'ask_question':
                 if (isStartEpicAsk(block.event)) {
                   return (
@@ -571,7 +585,7 @@ const EXPLORE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 
  * each block kind picks its own sensible default and provides a click-to-
  * expand affordance. Cursor's chat works the same way.
  */
-export function eventsToBlocks(events: any) {
+export function eventsToBlocks(events: any, { streaming = false }: { streaming?: boolean } = {}) {
   const blocks: any[] = [];
   const list = events ?? [];
 
@@ -625,11 +639,13 @@ export function eventsToBlocks(events: any) {
     if (!textBuf) return;
     const rawText = textBuf.final || textBuf.partials;
     let prose = rawText;
+    // Cards follow the text that introduces them, where the loading state stood.
+    const cards: any[] = [];
     if (prose.includes('agenthub:credential-request')) {
       const { strippedText, requests } = extractCredentialRequestBlocks(prose);
       if (requests.length > 0) {
         for (const request of requests) {
-          blocks.push({
+          cards.push({
             kind: 'credential_request',
             event: {
               type: 'credential_request',
@@ -644,7 +660,7 @@ export function eventsToBlocks(events: any) {
       const { strippedText, pollers } = extractPollerBlocks(prose);
       if (pollers.length > 0) {
         for (const proposal of pollers) {
-          blocks.push({ kind: 'session_poller', event: { type: 'session_poller', proposal } });
+          cards.push({ kind: 'session_poller', event: { type: 'session_poller', proposal } });
         }
         prose = strippedText;
       }
@@ -653,7 +669,7 @@ export function eventsToBlocks(events: any) {
       const { strippedText, asks } = extractAskBlocks(prose);
       if (asks.length > 0) {
         for (const ask of asks) {
-          blocks.push({
+          cards.push({
             kind: 'ask_question',
             event: {
               type: 'ask_user_question',
@@ -673,16 +689,26 @@ export function eventsToBlocks(events: any) {
         prose = extracted.strippedText;
       }
     }
+    // Only the text at the end of a running turn can still grow.
+    const live = streaming && cursor === list.length;
+    const unfinished = splitUnfinishedModule(prose, { live });
     // Strip skill/react/close-card tags from prose (not ask — handled above).
-    const text = stripAssistantControlBlocks(prose);
+    const text = stripAssistantControlBlocks(unfinished.text);
     const review = extractReviewVerdictContent(text);
     if (review.prose && review.prose.trim()) blocks.push({ kind: 'text', text: review.prose });
+    blocks.push(...cards);
     for (const forward of forwards) {
       if (forwardTracker.takenByEvent(forward.forwardId, cursor)) continue;
       blocks.push({
         kind: 'session_forward',
         event: { type: 'session_forward', ...forward, unchecked: true },
         occurrence: forwardTracker.occurrence(forward.forwardId),
+      });
+    }
+    if (unfinished.module) {
+      blocks.push({
+        kind: live ? 'module_loading' : 'module_unfinished',
+        module: unfinished.module,
       });
     }
     textBuf = null;
@@ -2248,7 +2274,8 @@ function StoredAssistantBubble({
   // raw `<handoff>...</handoff>` JSON in their content. Delegate blocks get
   // the same treatment: the message-anchored DelegateCard is the persistent
   // visual record even when live WebSocket events never arrived.
-  const disputeParts = extractReviewDisputeBlocks(stripAssistantControlBlocks(message.content));
+  const unfinished = splitUnfinishedModule(message.content ?? '');
+  const disputeParts = extractReviewDisputeBlocks(stripAssistantControlBlocks(unfinished.text));
   const scrubbed = disputeParts.strippedText;
   const { stripped, handoff, handoffMalformed, delegate, delegateMalformed } =
     extractCoordinationBlocks(scrubbed);
@@ -2271,6 +2298,7 @@ function StoredAssistantBubble({
     Boolean(malformedProps) ||
     Boolean(delegate) ||
     Boolean(delegateMalformed) ||
+    Boolean(unfinished.module) ||
     disputeParts.blocks.length > 0;
   if (!hasAssistantBubbleContent) return null;
 
@@ -2292,6 +2320,7 @@ function StoredAssistantBubble({
             <ProseMarkdown text={review.prose} />
           </div>
         ) : null}
+        {unfinished.module && <ModuleUnfinished module={unfinished.module} />}
         {handoff && (
           <HandoffCard
             toAgentId={handoff.toAgent}

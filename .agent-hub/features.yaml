@@ -25,6 +25,8 @@ features:
       - The message appears in the transcript right away
       - The assistant reply streams in token by token without a page reload
       - The session shows in the sidebar under the agent
+      - While the agent is writing a question, session card, secure form or scheduled check, a loading card stands in for it instead of JSON, and the finished card replaces it. After Stop a short note says it was not finished
+      - 'In the preview, these messages make the stand-in agent stop for 60 seconds halfway through a block: "write a question slowly", "write a forward card slowly", "write a credential form slowly", "write a scheduled check slowly", and "write a config example slowly" for an ordinary code block'
       - 'In the QA environment, project Harbor Ledger has sessions of 4,000, 1,300 and 750 messages, one message of 400,000 characters and one session of mixed content (see "Large generated projects")'
     paths:
       - client/src/components/ChatMessage.tsx

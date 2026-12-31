@@ -160,6 +160,57 @@ describe('SessionTail — session forward card', () => {
   });
 });
 
+describe('SessionTail: a card the agent is still writing', () => {
+  const half = 'Pick one.\n\n```agenthub:ask\n{"question":"Which color?","options":[{"la';
+  const partial = (text: string) => [
+    { seq: 1, event: { type: 'assistant_text', text, partial: true } },
+  ];
+  const message = { id: 'm-half', session_id: 's1', role: 'assistant', content: half };
+
+  it('shows a loading state while streaming and a note once the reply stopped', () => {
+    const { rerender, container } = render(
+      <SessionTail message={message} events={partial(half)} streaming />,
+    );
+    expect(screen.getByTestId('module-loading')).toBeInTheDocument();
+    expect(screen.getByText('Pick one.')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/agenthub|question"|[{}]/);
+
+    rerender(<SessionTail message={message} events={partial(half)} streaming={false} />);
+    expect(screen.queryByTestId('module-loading')).toBeNull();
+    expect(screen.getByTestId('module-unfinished')).toBeInTheDocument();
+    expect(screen.getByText('Pick one.')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/agenthub|question"|[{}]/);
+  });
+
+  it('covers text that arrives before the first event, and stored text without events', () => {
+    const { rerender, container } = render(<SessionTail message={message} events={[]} streaming />);
+    expect(screen.getByTestId('module-loading')).toBeInTheDocument();
+    rerender(<SessionTail message={message} events={[]} streaming={false} />);
+    expect(screen.getByTestId('module-unfinished')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/agenthub|[{}]/);
+  });
+
+  it('does not load a block that later events already left behind', () => {
+    const events = [
+      ...partial(half),
+      { seq: 2, event: { type: 'error', message: 'engine stopped' } },
+    ];
+    expect(eventsToBlocks(events, { streaming: true }).map((b: any) => b.kind)).toEqual([
+      'text',
+      'module_unfinished',
+      'error',
+    ]);
+  });
+
+  it('keeps an ordinary JSON block readable while it streams', () => {
+    const { container } = render(
+      <SessionTail message={message} events={partial('Ok.\n\n```json\n{"port": 30')} streaming />,
+    );
+    expect(screen.queryByTestId('module-loading')).toBeNull();
+    expect(container.textContent).toContain('"port"');
+  });
+});
+
 describe('SessionTail — browser_tool_activity UI', () => {
   const wrap = (events: any) => events.map((event: any, i: any) => ({ seq: i, event }));
 
@@ -282,13 +333,13 @@ describe('eventsToBlocks — agenthub:ask recovery', () => {
     ];
 
     const blocks = eventsToBlocks(events);
-    expect(blocks.map((b: any) => b.kind)).toEqual(['credential_request', 'text']);
-    expect(blocks[0].event.request).toMatchObject({
+    expect(blocks.map((b: any) => b.kind)).toEqual(['text', 'credential_request']);
+    expect(blocks[1].event.request).toMatchObject({
       requestId: 'acme-tracker-login',
       service: 'Acme Tracker',
     });
-    expect(blocks[1].text).toBe('Please sign in.');
-    expect(blocks[1].text).not.toContain('agenthub:credential-request');
+    expect(blocks[0].text).toBe('Please sign in.');
+    expect(blocks[0].text).not.toContain('agenthub:credential-request');
   });
 
   it('extracts poller blocks from assistant text', () => {
@@ -308,13 +359,13 @@ describe('eventsToBlocks — agenthub:ask recovery', () => {
         },
       },
     ]);
-    expect(blocks.map((b: any) => b.kind)).toEqual(['session_poller', 'text']);
-    expect(blocks[0].event.proposal).toMatchObject({
+    expect(blocks.map((b: any) => b.kind)).toEqual(['text', 'session_poller']);
+    expect(blocks[1].event.proposal).toMatchObject({
       pollerId: 'dev-tickets',
       intervalMinutes: 30,
       until: 'tomorrow 09:00',
     });
-    expect(blocks[1].text).toBe("Here's the poller.");
+    expect(blocks[0].text).toBe("Here's the poller.");
   });
 
   it('renders a picker for flat fenced envelope (askId + question at top level)', () => {

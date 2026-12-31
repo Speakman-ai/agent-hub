@@ -31,6 +31,8 @@ import { createSelectableMarkdownRules } from '../utils/selectableMarkdownRules'
 import { parsePrCreatedMetadata, shortSha } from '@shared/utils/prMessage';
 import { parseShipRequestedMetadata, shipRequestedCopy } from '@shared/utils/shipRequestedMessage';
 import { stripAskAnswerBlocks } from '@shared/utils/askAnswers';
+import { splitModuleBlocks } from '../utils/moduleBlocks';
+import { ModuleUnfinished } from './ModuleStatus';
 import { extractReviewDisputeBlocks } from '@shared/utils/extractReviewDisputeBlocks';
 import { stripSuggestedReplies } from '@shared/utils/suggestedReplies';
 import ReviewDisputeCard from './ReviewDisputeCard';
@@ -526,13 +528,16 @@ function ChatMessage({
   // For assistant messages, extract any `<handoff>` block so the JSON wall
   // doesn't render as raw text. The block is shown as a HandoffCard instead.
   const assistantBlocks = useMemo<any>(() => {
-    if (isUser) return { stripped: message.content, handoff: null, disputes: [] };
-    const content = stripSuggestedReplies(message.content);
+    if (isUser) return { stripped: message.content, handoff: null, disputes: [], module: null };
+    const { text: content, module } = splitModuleBlocks(
+      stripSuggestedReplies(message.content ?? ''),
+    );
     const { strippedText, blocks } = extractReviewDisputeBlocks(content);
     const hasDispute = blocks.length > 0;
     return {
       ...extractCoordinationBlocks(hasDispute ? strippedText : content),
       disputes: blocks,
+      module,
     };
   }, [isUser, message.content]);
   // Correlate the parsed block to the matching DB row so HandoffCard can
@@ -721,6 +726,7 @@ function ChatMessage({
                 {assistantBlocks.stripped}
               </Markdown>
             ) : null}
+            {assistantBlocks.module && <ModuleUnfinished module={assistantBlocks.module} />}
             {assistantBlocks.handoff && (
               <HandoffCard
                 toAgentId={assistantBlocks.handoff.toAgent}
