@@ -600,7 +600,7 @@ features:
     aliases: [escaped defect, suspected cause, defect cause, what broke production]
     description: >-
       When something breaks in production, the Hub links it to the merged card that probably caused it. A defect is a
-      signal card, a rollback or a revert within 14 days of the merge. The card of the defect shows "Suspected cause" and the merged card shows "Escaped defect", each with
+      signal card, a rollback (started by a person or by a failed health check) or a revert within 14 days of the merge. The card of the defect shows "Suspected cause" and the merged card shows "Escaped defect", each with
       how it was matched and how sure that is. A link also tells the next QA draft for the feature what escaped, and proposes one acceptance case on the card of the
       defect when the merged card had approved cases.
     route: /projects/seaside-shop/board
@@ -616,6 +616,9 @@ features:
       - '"Show the basket total" names the escaped defect "Take the basket total out again" with "Revert. Certain: its pull request was reverted."'
       - '"Take the basket total out again" needs no cases, so it shows "Proposed acceptance case" with Add to acceptance cases and Dismiss; adding makes its list a draft to approve'
       - '"Remember the last search" has a crossed out link that says Removed and has a Restore button'
+      - '"Offer gift wrapping" names the escaped defect "Fix ...: unhealthy after the deploy to production", the card of the failed health check, with "Rollback. High confidence: the release it was in was rolled back."; that card has a Draft with one case'
+      - '"Show the delivery time" names "Take the delivery time out again", whose merge was recorded after its commit; that card has a Draft with one case'
+      - 'In project Harbour Bakery (/projects/harbour-bakery/board), an app the Hub hosts, "Take cake orders" lists "Rollback of production from 1.1.0 to 1.0.0" without a card, because a person started it'
       - After Change cause the new card is confirmed and the old link stays as removed
       - 'An agent (global API key or session header) gets 403 `person_only` for the changes, and may read'
       - A preview links nothing by itself, so a new signal, rollback or revert there adds no link

@@ -1015,6 +1015,15 @@ function resolveDeployOrgId(deps: DeployOrchestratorDeps): string {
 }
 
 /**
+ * A deployment began to run. Not told before: a rollback that was never approved, or
+ * never got its environment, took nothing back.
+ */
+function reportRollback({ id, project_id: projectId, trigger }: DeploymentRow): void {
+  if (trigger !== 'rollback' && trigger !== AUTO_ROLLBACK_TRIGGER) return;
+  reportDefect({ kind: 'rollback', projectId, deploymentId: id });
+}
+
+/**
  * Execute (or resume) a deployment whose row + step rows already exist and whose
  * environment lock is already held by `deploymentId`. Runs steps in order,
  * persists state, broadcasts progress, records the live ref on success, and
@@ -1046,6 +1055,7 @@ export async function runDeployment(
     const running = updateDeploymentStatus(deploymentId, 'running') as DeploymentRow;
     emitDeploymentUpdate(deps, projectId, deploymentId);
     beginRelease(deploymentId, now());
+    reportRollback(running);
     return running;
   }
   const active: ActiveDeploymentRun = activeDeploymentRuns.get(deploymentId) ?? {
@@ -1120,10 +1130,7 @@ export async function runDeployment(
 
   const started = updateDeploymentStatus(deploymentId, 'running');
   emitDeploymentUpdate(deps, projectId, deploymentId);
-  // Not before: one that was never approved rolled nothing back.
-  if (started?.trigger === 'rollback') {
-    reportDefect({ kind: 'rollback', projectId, deploymentId });
-  }
+  if (started) reportRollback(started);
 
   // Everything from the `running` transition through acquiring the lease is
   // wrapped so ANY failure (secret decrypt/audit, backend resolution, or the

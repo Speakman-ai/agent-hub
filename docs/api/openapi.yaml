@@ -7643,7 +7643,7 @@ components:
                 - signal_card
                 - rollback
                 - revert
-              description: "`signal_card`: a card the Hub filed from a production signal. `rollback`: a rollback a person started. `revert`: a reverted pull request."
+              description: "`signal_card`: a card the Hub filed from a production signal. `rollback`: a rollback a person or a failed health check started. `revert`: a reverted pull request."
             id:
               type: string
               description: The signal, the rollback deployment, or the revert commit.
@@ -7654,7 +7654,7 @@ components:
             cardId:
               type: string
               nullable: true
-              description: The card that stands for the defect. Null for a rollback.
+              description: The card that stands for the defect. A rollback has one when a failed health check started it.
             cardTitle:
               type: string
               nullable: true

@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
+import { EventEmitter } from 'events';
 import path from 'path';
 import type supertest from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,18 +19,39 @@ import {
   submitAcceptanceCaseDraft,
 } from '../card-acceptance-cases.js';
 import { parseDeployConfig } from '../deploy/deploy-config.js';
-import { triggerDeployment, type DeployOrchestratorDeps } from '../deploy/deploy-orchestrator.js';
+import {
+  getHealthCheck,
+  patchHealthCheck,
+  startHealthCheck,
+} from '../deploy/deploy-health-store.js';
+import { createDeployHealthWatch } from '../deploy/deploy-health-watch.js';
+import {
+  approveDeployment,
+  cancelDeployment,
+  runDeployment,
+  triggerDeployment,
+  type DeployOrchestratorDeps,
+} from '../deploy/deploy-orchestrator.js';
 import {
   createDeployment,
+  ensureDeploymentEnvironment,
   ensureDeploymentReleaseItem,
+  getDeployment,
+  getDeploymentEnvironment,
+  listDeployments,
+  setEnvironmentCurrentRef,
   updateDeploymentStatus,
 } from '../deploy/deployment-store.js';
-import { getDb, getStmts } from '../db.js';
+import { currentDbHandle, getDb, getStmts } from '../db.js';
 import { escapedDefectNotes } from '../finalize/qa-escaped-defects.js';
+import type { SpawnedStep } from '../finalize/step-runner.js';
 import { runHubJob } from '../hub-jobs.js';
 import { handleGithubCardOnMerge } from '../github-card-on-merge.js';
+import { recordGithubPrMerge } from '../github-pr-merges.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
+import { getActiveOrgId } from '../orgs.js';
 import { findProject } from '../project-model.js';
+import { autonomy } from '../test/autonomy.js';
 import { createAgent, createProject, getRequest } from '../test/helpers.js';
 import type { RouteDeps } from '../types.js';
 import { signalSettings } from '../../shared/utils/signals.js';
@@ -375,21 +397,32 @@ environments:
     steps:
       - run: ./deploy.sh
 `);
+  /** Every step ends at once, as `exitCode` says. */
+  const orchestratorWith = (exitCode: number): DeployOrchestratorDeps => ({
+    broadcast: () => {},
+    findProject,
+    collectReleaseRangeLinks: async () => ({ refs: [], prUrls: [] }),
+    hostSpawnStep: () => {
+      const child = new EventEmitter() as unknown as SpawnedStep & EventEmitter;
+      child.kill = () => true;
+      setImmediate(() => child.emit('close', exitCode));
+      return child;
+    },
+  });
+  const orchestrator = orchestratorWith(1);
+  const evidenceOf = (linkId: string) =>
+    JSON.parse(
+      getDb()
+        .prepare('SELECT evidence FROM escaped_defects WHERE id = ?')
+        .pluck()
+        .get(linkId) as string,
+    ) as Record<string, unknown>;
   const rollBack = async (
     p: Awaited<ReturnType<typeof setup>>,
     source: string,
     ref: string,
     environment = 'production',
   ) => {
-    const orchestrator = {
-      broadcast: () => {},
-      findProject,
-      backend: {
-        acquire: async () => {
-          throw new Error('no runner in this test');
-        },
-      },
-    } as unknown as DeployOrchestratorDeps;
     const deployment = await triggerDeployment(
       {
         ...{ projectId: p.projectId, environment, ref, config, worktreePath: p.cwd },
@@ -418,6 +451,8 @@ environments:
       ...{ kind: 'rollback', id: deployment.id, cardId: null },
       title: 'Rollback of production from v1.2.0 to v1.0.0',
     });
+    expect(evidenceOf(p.list()[0]!.id)).toMatchObject({ rollback: 'manual' });
+    expect(p.qaNotes('checkout')).toHaveLength(1);
   });
 
   it('links every card of a big release, less sure', async () => {
@@ -443,9 +478,148 @@ environments:
     const bad = await p.merge({ files: ['src/checkout/a.ts'] });
     const source = p.deploy('v1.0.0', [], { env: 'gated' });
     p.deploy('v1.1.0', [bad.cardId], { env: 'gated' });
-    expect((await rollBack(p, source, 'v1.0.0', 'gated')).status).toBe('awaiting_approval');
+    const waiting = await rollBack(p, source, 'v1.0.0', 'gated');
+    expect(waiting.status).toBe('awaiting_approval');
     expect(p.list()).toEqual([]);
+    cancelDeployment({ deploymentId: waiting.id }, orchestrator);
+    await links.settled();
+    expect(p.list()).toEqual([]);
+
+    const { id: deploymentId } = await rollBack(p, source, 'v1.0.0', 'gated');
+    const admin = { approverUserId: 'u', approverRole: 'Admin', approvedBy: 'person' as const };
+    await approveDeployment({ deploymentId, ...admin }, orchestrator);
+    await links.settled();
+    expect(p.list().map((l) => l.defect.id)).toEqual([deploymentId]);
   });
+
+  /** A verified release and one after it that is being checked, on an app that answers 500. */
+  async function unhealthy() {
+    const p = await setup();
+    p.project.autonomy = autonomy({ ownerUserId: null, alwaysAskRemoved: ['production_deploy'] });
+    const bad = await p.merge({ title: 'Bad', files: ['src/checkout/a.ts'] });
+    await p.merge({ title: 'Not shipped', files: ['src/checkout/b.ts'] });
+    p.approve(bad.cardId);
+    const good = getDeployment(p.deploy('v1.0.0', [], { daysAgo: 1 }))!;
+    const failed = getDeployment(p.deploy('v1.1.0', [bad.cardId]))!;
+    ensureDeploymentEnvironment(p.projectId, 'production');
+    setEnvironmentCurrentRef(p.projectId, 'production', failed.ref, failed.id);
+    const health = {
+      ...{ url: 'https://shop.example.com/', status: 200 },
+      ...{ startTimeoutSeconds: 30, windowSeconds: 30 },
+    };
+    const check = { health, rangeLinks: null, deployLog: '', now };
+    startHealthCheck({ ...check, deployment: good, from: null });
+    patchHealthCheck(good.id, { state: 'verified', finished: 1 });
+    startHealthCheck({ ...check, deployment: failed, from: good });
+    let clock = now;
+    let checkoutFails = true;
+    const tick = async (exitCode: number, times: number) => {
+      for (let n = 0; n < times; n++) {
+        clock += 10_000;
+        // A new one each time, as after a restart of the Hub.
+        await createDeployHealthWatch({
+          broadcast: () => {},
+          findProject,
+          orchestrator: { ...orchestratorWith(exitCode), now: () => clock },
+          prepareCheckout: async ({ ref }) => {
+            if (checkoutFails) throw new Error('git is away');
+            const worktreePath = mkdtempSync(path.join(os.tmpdir(), 'escaped-defects-'));
+            folders.push(worktreePath);
+            return { worktreePath, resolvedRef: ref };
+          },
+          loadConfig: async () => config,
+          pause: () => {},
+          notify: async (event) => ({ settled: event.notifyUserIds as string[] }),
+          projectViewers: () => [],
+          poll: async () => ({ status: 500, error: null }),
+          now: () => clock,
+          orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+        }).tick();
+        // A rollback runs in the background, and lets go of the environment last.
+        await vi.waitFor(() =>
+          expect(
+            getDeploymentEnvironment(p.projectId, 'production')!.active_deployment_id,
+          ).toBeNull(),
+        );
+      }
+      await links.settled();
+    };
+    const rollbacks = () =>
+      listDeployments(p.projectId).filter((d) => d.trigger === 'auto_rollback');
+    return {
+      ...{ ...p, bad, good, failed, tick, rollbacks },
+      checkoutWorks: () => (checkoutFails = false),
+    };
+  }
+
+  it('links one the health watch started, once, on the card it filed', async () => {
+    const p = await unhealthy();
+    // It could not be started yet, so nothing was rolled back.
+    await p.tick(0, 4);
+    expect(getHealthCheck(p.failed.id)!.rollback_attempts).toBeGreaterThan(0);
+    expect(p.rollbacks()).toEqual([]);
+    expect(p.list()).toEqual([]);
+
+    p.checkoutWorks();
+    await p.tick(0, 8);
+    const [rollback, ...more] = p.rollbacks();
+    expect(more).toEqual([]);
+    expect(rollback).toMatchObject({ status: 'success', source_deployment_id: p.good.id });
+    expect(p.found()).toEqual(['Bad rollback high']);
+    const [link] = p.list();
+    const healthCard = getHealthCheck(p.failed.id)!.card_id!;
+    expect(link!.defect).toMatchObject({
+      ...{ kind: 'rollback', id: rollback!.id, cardId: healthCard },
+      title: 'Automatic rollback of production from v1.1.0 to v1.0.0',
+    });
+    expect(evidenceOf(link!.id)).toMatchObject({ rollback: 'automatic' });
+    expect(events).toHaveLength(1);
+    expect(p.qaNotes('checkout')).toEqual([expect.stringContaining('Automatic rollback of')]);
+    expect((await p.ofCard(healthCard)).suspectedCauses).toEqual([link]);
+    expect(p.cases(healthCard)).toMatchObject({ state: 'draft', cases: [{}] });
+    expect(p.comments(p.bad.cardId)).toEqual([]);
+  });
+
+  it('does not count a release again when a person repeats a rollback that failed', async () => {
+    const p = await unhealthy();
+    p.checkoutWorks();
+    await p.tick(1, 5);
+    expect(p.rollbacks().map((d) => d.status)).toEqual(['error']);
+    expect(p.found()).toEqual(['Bad rollback high']);
+    const again = await rollBack(p, p.good.id, p.good.ref);
+    expect(again).toMatchObject({ trigger: 'rollback', status: 'error' });
+    expect(p.list()).toHaveLength(1);
+
+    // The same card shipped again is another release, and another defect.
+    p.deploy('v1.2.0', [p.bad.cardId]);
+    await rollBack(p, p.good.id, p.good.ref);
+    expect(p.list()).toHaveLength(2);
+  });
+
+  it.each(['rollback', 'auto_rollback'])(
+    'links one of an app on the hosts of the Hub (%s)',
+    async (trigger) => {
+      const p = await setup();
+      const bad = await p.merge({ title: 'Bad', files: ['src/checkout/a.ts'] });
+      const source = p.deploy('v1.0.0', [], { daysAgo: 1 });
+      p.deploy('v1.1.0', [bad.cardId]);
+      const { id } = createDeployment({
+        ...{ projectId: p.projectId, environment: 'production', ref: 'v1.0.0' },
+        ...{ trigger, sourceDeploymentId: source, status: 'pending' },
+      });
+      await links.settled();
+      expect(p.list()).toEqual([]);
+      const hosting = parseDeployConfig(
+        `version: 1\nenvironments:\n  production:\n    hosting: hub\npreview: { compose: compose.yml, service: web, port: 80, health: /up }\n`,
+      ).environments.get('production')!;
+      const ctx = { projectId: p.projectId, environment: 'production', ref: 'v1.0.0' };
+      await runDeployment(id, { ...ctx, worktreePath: '', envConfig: hosting }, orchestrator);
+      await links.settled();
+      expect(p.found()).toEqual(['Bad rollback high']);
+      expect(p.list()[0]!.defect.id).toBe(id);
+      expect(p.qaNotes('checkout')).toHaveLength(1);
+    },
+  );
 });
 
 describe('a revert', () => {
@@ -528,6 +702,94 @@ describe('a revert', () => {
     expect(p.found()).toEqual(['Pay revert certain']);
     expect(p.list()[0]!.defect.cardId).toBe(undo.cardId);
   }, 60_000);
+
+  it('knows the card of a hosted revert whose merge was recorded after its commit', async () => {
+    const p = await hosted();
+    const pay = await p.merge('Pay', () => p.commit('pay', ['src/checkout/pay.ts'], now));
+    const at = (number: number, mergedAt: number) =>
+      getDb()
+        .prepare('UPDATE pull_requests SET merged_at = ? WHERE project_id = ? AND number = ?')
+        .run(mergedAt, p.projectId, number);
+    links.stop();
+    const undo = await p.merge('Revert "Pay"', () => {
+      p.git(['revert', '--no-edit', pay.sha]);
+    });
+    at(pay.number, now - 20 * MINUTE);
+    at(undo.number, Date.now() + 5 * MINUTE);
+    links = startEscapedDefectLinks(routeDeps);
+    await links.sweep();
+    expect(p.found()).toEqual(['Pay revert certain']);
+    expect(p.list()[0]!.defect.cardId).toBe(undo.cardId);
+  }, 60_000);
+
+  /** Two GitHub pull requests on the branch: a change, and its revert ten minutes ago. */
+  async function onGithub() {
+    const p = await setup();
+    const card = async (title: string, number: number) => {
+      const id = await p.newCard(title);
+      const prUrl = `https://github.com/a/b/pull/${number}`;
+      getDb().prepare('UPDATE kanban_cards SET pr_url = ? WHERE id = ?').run(prUrl, id);
+      return { id, prUrl, number };
+    };
+    const pay = await card('Pay', 12);
+    const old = await card('Old', 11);
+    const fix = await card('Undo Pay', 13);
+    p.approve(pay.id);
+    p.approve(old.id);
+    const recorded = ({ prUrl, number }: typeof pay, mergedAt?: number) =>
+      recordGithubPrMerge({ projectId: p.projectId, prUrl, prNumber: number, mergedAt });
+    recorded(old, now - 14 * DAY - 11 * MINUTE);
+    recorded(pay, now - DAY);
+    const oldSha = p.commit('Old (#11)', ['src/search/a.ts'], now - 14 * DAY - 11 * MINUTE);
+    const sha = p.commit('Pay (#12)', ['src/checkout/pay.ts'], now - DAY);
+    const undo = `Undo Pay (#13)\n\nThis reverts commit ${sha}.\nThis reverts commit ${oldSha}.`;
+    p.commit(undo, ['src/checkout/pay.ts'], now - 10 * MINUTE);
+    /** The Hub sees the merge now, which is when it is recorded. */
+    const observe = async () => {
+      handleGithubCardOnMerge(
+        { stmts: getStmts(), broadcast: () => {} },
+        { projectId: p.projectId, prUrl: fix.prUrl, prNumber: 13, mergedBy: 'u' },
+      );
+      await links.settled();
+    };
+    return { ...p, pay, fix, observe };
+  }
+  const proposed = [{ title: 'Does not happen again: Revert of Pay' }];
+
+  it('knows its own card when the merge is observed later, and still blames 14 days only', async () => {
+    const p = await onGithub();
+    await p.observe();
+    expect(p.found()).toEqual(['Pay revert certain']);
+    expect(p.list()[0]!.defect.cardId).toBe(p.fix.id);
+    expect(p.cases(p.fix.id)).toMatchObject({ state: 'draft', cases: proposed });
+    expect(p.comments(p.pay.id)).toEqual([]);
+  });
+
+  it('completes a link that was made before the merge was observed', async () => {
+    const p = await onGithub();
+    await links.sweep();
+    expect(p.list()[0]!.defect.cardId).toBeNull();
+    expect(p.comments(p.pay.id)).toHaveLength(1);
+
+    for (let n = 0; n < 2; n++) {
+      await p.observe();
+      expect(p.found()).toEqual(['Pay revert certain']);
+      expect(p.list()[0]!.defect.cardId).toBe(p.fix.id);
+      expect(p.comments(p.pay.id)).toEqual([]);
+      expect(p.cases(p.fix.id)).toMatchObject({ state: 'draft', cases: proposed });
+      expect(p.cases(p.fix.id).cases).toHaveLength(1);
+    }
+    expect(events).toHaveLength(1);
+  });
+
+  it('proposes no case again that a person already took off the cause', async () => {
+    const p = await onGithub();
+    await links.sweep();
+    getDb().prepare('DELETE FROM kanban_card_comments WHERE card_id = ?').run(p.pay.id);
+    await p.observe();
+    expect(p.list()[0]!.defect.cardId).toBe(p.fix.id);
+    expect(p.cases(p.fix.id).state).toBe('none');
+  });
 
   it('finds one merged elsewhere on the default branch, and only once', async () => {
     const p = await setup();

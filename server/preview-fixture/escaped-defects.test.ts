@@ -5,6 +5,7 @@ import path from 'node:path';
 import type supertest from 'supertest';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { getAcceptanceCases } from '../card-acceptance-cases.js';
+import { getStmts } from '../db.js';
 import { cardEscapedDefects, listEscapedDefects } from '../signals/escaped-defects.js';
 import { getRequest } from '../test/helpers.js';
 import type { RouteDeps } from '../types.js';
@@ -27,10 +28,39 @@ afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
 
 it('leaves a project with a link of each kind to look at, once', async () => {
   const projectId = `shop-${Date.now()}`;
-  const seed = () => seedFixtureEscapedDefects({ request, dataDir, deps, projectId });
+  const hostedProjectId = `bakery-${projectId}`;
+  const seed = () =>
+    seedFixtureEscapedDefects({ request, dataDir, deps, projectId, hostedProjectId });
   expect(await seed()).toBe(true);
   expect(await seed()).toBe(false);
-  const links = listEscapedDefects({ projectId, includeRemoved: true });
+  const [rollback, late, ...links] = listEscapedDefects({ projectId, includeRemoved: true });
+  expect(rollback).toMatchObject({
+    cause: { cardTitle: 'Offer gift wrapping' },
+    defect: {
+      title: expect.stringMatching(/^Automatic rollback of production from /),
+      cardTitle: expect.stringContaining('unhealthy after the deploy to production'),
+    },
+  });
+  expect(late).toMatchObject({
+    ...{ cause: { cardTitle: 'Show the delivery time' }, matchedBy: 'revert' },
+    defect: { cardTitle: 'Take the delivery time out again' },
+  });
+  for (const { defect, cause } of [rollback!, late!]) {
+    expect(getAcceptanceCases({ projectId, cardId: defect.cardId! })).toMatchObject({
+      state: 'draft',
+      cases: [
+        { title: expect.stringContaining(`Does not happen again: ${defect.title}`.slice(0, 60)) },
+      ],
+    });
+    const comments = getStmts().getKanbanCardComments.all(cause.cardId) as { content: string }[];
+    expect(comments.filter((c) => c.content.startsWith('Proposed acceptance case'))).toEqual([]);
+  }
+  expect(listEscapedDefects({ projectId: hostedProjectId })).toMatchObject([
+    {
+      cause: { cardTitle: 'Take cake orders' },
+      defect: { title: 'Rollback of production from 1.1.0 to 1.0.0', cardId: null },
+    },
+  ]);
   expect(
     links.map((l) => [l.cause.cardTitle, l.matchedBy, l.confidence, l.state, l.defect.cardTitle]),
   ).toEqual([

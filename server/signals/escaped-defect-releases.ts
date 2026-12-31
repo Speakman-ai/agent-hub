@@ -81,7 +81,7 @@ export function cardsOfRelease(
 export function cardsRolledBack(
   org: DbHandle,
   rollback: DeploymentRow,
-): { cards: Set<string>; from: DeploymentRow; to: DeploymentRow } | null {
+): { cards: Set<string>; from: ReleaseRow; to: ReleaseRow } | null {
   const seq = org.db
     .prepare('SELECT rowid FROM deployments WHERE id = ?')
     .pluck()
@@ -97,4 +97,24 @@ export function cardsRolledBack(
   const undone = live.filter((d) => d.seq > good.seq && !ROLLBACK_TRIGGERS.has(d.trigger));
   const from = undone.at(-1);
   return from ? { cards: cardsOf(org, undone), from, to: good } : null;
+}
+
+/**
+ * The cards an earlier rollback of the same release was already traced to. The release
+ * is taken back once, however often that is tried: `from` went live before both.
+ */
+export function cardsBlamedBefore(
+  { db }: DbHandle,
+  rollback: DeploymentRow,
+  from: ReleaseRow,
+): Set<string> {
+  const cards = db
+    .prepare(
+      `SELECT e.cause_card_id FROM escaped_defects e JOIN deployments d ON d.id = e.defect_id
+        WHERE e.project_id = ? AND e.defect_kind = 'rollback'
+          AND d.environment = ? AND d.rowid > ? AND d.id <> ?`,
+    )
+    .pluck()
+    .all(rollback.project_id, rollback.environment, from.seq, rollback.id) as string[];
+  return new Set(cards);
 }

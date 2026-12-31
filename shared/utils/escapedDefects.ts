@@ -37,7 +37,7 @@ export interface EscapedDefectLink {
     /** Can hold text of a stranger. */
     title: string;
     firstSeenAt: string;
-    /** The card that stands for the defect. A rollback has none. */
+    /** The card that stands for the defect. A rollback a person started has none. */
     cardId: string | null;
     cardTitle: string | null;
     cardShortId: number | null;

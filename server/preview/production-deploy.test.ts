@@ -32,6 +32,7 @@ import {
   setUpDeployHub,
   simulatedEdge,
 } from '../test/production-deploys.js';
+import { onDefectReport, type DefectReport } from '../signals/escaped-defect-events.js';
 import type { KanbanCardRow, Project } from '../types.js';
 import {
   MIGRATION_RULE,
@@ -433,6 +434,42 @@ describe('switching back', () => {
     await hub.run(10);
     expect(getRelease(hub.last().id)).toMatchObject({ fromRef: A });
     expect(hub.live()).toBe(C);
+  });
+
+  it('is reported as a defect once, and so is one a person asks for once it may run', async () => {
+    const reports: DefectReport[] = [];
+    const stop = onDefectReport((report) => void reports.push(report));
+    try {
+      await verifiedA();
+      const good = hub.last();
+      hub.request(B);
+      await hub.run(20);
+      expect(reports).toEqual([]);
+      hub.fate[B] = DOWN;
+      await hub.run(20);
+      hub.restart();
+      recoverInFlightDeployments(hub.orchestrator());
+      await hub.run(340);
+      const back = hub.last();
+      expect(back).toMatchObject({ trigger: 'auto_rollback', status: 'success' });
+      const report = { kind: 'rollback', projectId: PROJECT };
+      expect(reports).toEqual([{ ...report, deploymentId: back.id }]);
+
+      hub.request(C);
+      await hub.run(340);
+      reports.length = 0;
+      hub.project.autonomy = hub.option({ alwaysAskRemoved: [] });
+      const manual = { trigger: 'rollback', sourceDeploymentId: good.id };
+      const asked = await trigger(A, { ...manual, startedByPerson: false });
+      expect(asked.status).toBe('awaiting_approval');
+      cancelDeployment({ deploymentId: asked.id }, hub.orchestrator());
+      await hub.run(10);
+      expect(reports).toEqual([]);
+      const { id } = await trigger(A, manual);
+      expect(reports).toEqual([{ ...report, deploymentId: id }]);
+    } finally {
+      stop();
+    }
   });
 
   it('still happens when the app stops answering at the end of the window', async () => {

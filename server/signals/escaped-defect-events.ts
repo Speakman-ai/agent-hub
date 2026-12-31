@@ -17,7 +17,7 @@ export type DefectReport = { projectId: string } & (
       cameBack: boolean;
       evidence: SignalEvidence;
     }
-  /** A rollback a person asked for began to run. */
+  /** A rollback began to run: a person asked for it, or the deploy health watch started it. */
   | { kind: 'rollback'; deploymentId: string }
   /** A pull request was reverted from its page. */
   | { kind: 'revert'; prNumber: number; revertSha: string }

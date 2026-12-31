@@ -1,9 +1,9 @@
 /**
  * Links a production defect to the merged card that probably caused it.
  *
- * A defect is a filed signal card, a rollback a person started, or a revert. The
- * places that see one report it (`escaped-defect-events.ts`), and
- * {@link startEscapedDefectLinks} listens in the live Hub only. The suspects are
+ * A defect is a filed signal card, a rollback a person or the deploy health watch
+ * started, or a revert. The places that see one report it (`escaped-defect-events.ts`),
+ * and {@link startEscapedDefectLinks} listens in the live Hub only. The suspects are
  * the cards merged in the 14 days before the defect was first seen:
  *
  *   - revert: the card of the reverted pull request;
@@ -26,17 +26,27 @@ import {
   AcceptanceCaseError,
   addProposedCaseToList,
   cardAcceptanceCaseState,
+  getAcceptanceCases,
   proposeAcceptanceCase,
   proposedCaseComment,
   type AcceptanceCaseInput,
 } from '../card-acceptance-cases.js';
 import { currentDbHandle, withDbHandle, type DbHandle } from '../db.js';
+import { healthCheckRolledBackBy } from '../deploy/deploy-health-store.js';
 import { runInOrg } from '../org-context.js';
 import { currentOrg, findOrgProject, orgBroadcast, stayInOrg } from '../org-work.js';
 import { featuresForPath, loadFeatureMap, type FeatureMap } from '../feature-map.js';
 import { deleteEscapedDefectMiss, saveEscapedDefectMiss } from '../finalize/qa-escaped-defects.js';
-import type { DeploymentRow, KanbanBoardRow, KanbanCardRow, Project, RouteDeps } from '../types.js';
+import type {
+  DeploymentRow,
+  KanbanBoardRow,
+  KanbanCardCommentRow,
+  KanbanCardRow,
+  Project,
+  RouteDeps,
+} from '../types.js';
 import { ACCEPTANCE_CASE_LIMITS } from '../../shared/utils/acceptanceCases.js';
+import { AUTO_ROLLBACK_TRIGGER } from '../../shared/utils/deployHealth.js';
 import { deploymentReleaseLabel } from '../../shared/utils/deploymentReleaseLabel.js';
 import {
   ESCAPED_DEFECT_CONFIDENCE_LABELS,
@@ -69,7 +79,7 @@ import {
   ROLLBACK_LIMITS,
   type DefectHints,
 } from './escaped-defect-match.js';
-import { cardsOfRelease, cardsRolledBack } from './escaped-defect-releases.js';
+import { cardsBlamedBefore, cardsOfRelease, cardsRolledBack } from './escaped-defect-releases.js';
 import {
   cardEscapedDefects,
   getLink,
@@ -103,6 +113,8 @@ interface DefectEvidence extends DefectHints {
   environment?: string;
   release?: string;
   reproSteps?: string[];
+  /** Who started a rollback: a person, or the deploy health watch. */
+  rollback?: 'manual' | 'automatic';
 }
 
 interface Defect {
@@ -200,23 +212,32 @@ async function linkRollback(ctx: Context, deploymentId: string): Promise<void> {
     .get(deploymentId) as DeploymentRow | undefined;
   const undone = rollback && cardsRolledBack(ctx.org, rollback);
   if (!undone) return;
+  const automatic = rollback.trigger === AUTO_ROLLBACK_TRIGGER;
   const release = deploymentReleaseLabel(undone.from).label;
   const defect: Defect = {
     projectId: rollback.project_id,
     kind: 'rollback',
     id: rollback.id,
     title: oneLine(
-      `Rollback of ${rollback.environment} from ${release} to ${deploymentReleaseLabel(undone.to).label}`,
+      `${automatic ? 'Automatic rollback' : 'Rollback'} of ${rollback.environment} from ${release} to ${deploymentReleaseLabel(undone.to).label}`,
       300,
     ),
     // Stored in whole seconds: a merge in the same second still counts.
     seenAt: sqlMs(rollback.created_at) + 999,
-    cardId: null,
-    evidence: { environment: oneLine(rollback.environment, 100), release: oneLine(release, 100) },
+    // The health watch files the card of the failed release before it goes back.
+    cardId: withDbHandle(ctx.org, () => healthCheckRolledBackBy(rollback.id))?.card_id ?? null,
+    evidence: {
+      environment: oneLine(rollback.environment, 100),
+      release: oneLine(release, 100),
+      rollback: automatic ? 'automatic' : 'manual',
+    },
   };
   if (isLinked(ctx, defect)) return;
   const confidence = confidenceFor(undone.cards.size, ROLLBACK_LIMITS);
-  const shipped = suspectsOf(ctx, defect).filter((change) => undone.cards.has(change.cardId));
+  const before = cardsBlamedBefore(ctx.org, rollback, undone.from);
+  const shipped = suspectsOf(ctx, defect).filter(
+    ({ cardId }) => undone.cards.has(cardId) && !before.has(cardId),
+  );
   const [changes, featureMap] = await Promise.all([
     withChangedFiles(ctx.org, ctx.project, shipped),
     featureMapOf(ctx.project),
@@ -236,16 +257,22 @@ async function linkRevert(
 ): Promise<void> {
   const projectId = ctx.project.id;
   const id = { projectId, kind: 'revert' as const, id: revert.sha };
-  if (isLinked(ctx, id)) return;
   const from = revert.seenAt - ESCAPED_DEFECT_WINDOW_MS;
-  const changes = mergedChanges(ctx.org, projectId, from, revert.seenAt);
-  const undone = changes.filter((change) =>
-    revert.targets.some((t) => isChangeOfCommit(change, t)),
-  );
-  if (undone.length === 0) return;
+  // To the end: the merge of the revert itself can be recorded long after its commit.
+  const changes = mergedChanges(ctx.org, projectId, from, Number.MAX_SAFE_INTEGER);
   const own = changes.find((change) =>
     isChangeOfCommit(change, { sha: revert.sha, prNumber: revert.prNumber }),
   );
+  const links = linksOfDefect(ctx.org.db, id);
+  if (links.length > 0) {
+    if (own) nameFix(ctx, links, own.cardId);
+    return;
+  }
+  const undone = changes.filter(
+    (change) =>
+      change.mergedAt <= revert.seenAt && revert.targets.some((t) => isChangeOfCommit(change, t)),
+  );
+  if (undone.length === 0) return;
   const titles = undone.map(
     (change) => (ctx.org.stmts.getKanbanCard.get(change.cardId) as KanbanCardRow).title,
   );
@@ -266,6 +293,38 @@ async function linkRevert(
     withFiles.map((change) => ({ change, matchedBy: 'revert', confidence: 'certain' })),
     featureMap,
   );
+}
+
+/**
+ * The links of a revert that was found before its own merge was recorded get its card.
+ * A case that was kept as a comment on the cause moves there, unless a person dealt
+ * with it: the comment is gone, or the card of the fix has the case.
+ */
+function nameFix(
+  { org, project, broadcast }: Context,
+  links: readonly EscapedDefectRow[],
+  fixId: string,
+): void {
+  if (links.some((l) => l.defect_card_id !== null || l.cause_card_id === fixId)) return;
+  withDbHandle(org, () =>
+    org.db
+      .transaction(() => {
+        for (const { id } of links) updateLink(org.db, id, { defect_card_id: fixId });
+        const kept = links.find((l) => l.proposed_as === 'comment' && l.state !== 'removed');
+        if (!kept) return;
+        const proposed = JSON.parse(kept.proposed_case!) as ProposedCase;
+        const text = proposedCaseComment(proposed, NO_FIX_CARD);
+        const comment = (
+          org.stmts.getKanbanCardComments.all(kept.cause_card_id) as KanbanCardCommentRow[]
+        ).find((c) => c.content === text);
+        const { cases } = getAcceptanceCases({ projectId: project.id, cardId: fixId });
+        if (!comment || cases.some((c) => c.title === proposed.title)) return;
+        org.stmts.deleteKanbanCardComment.run(comment.id);
+        placeCase(org, broadcast, kept, proposed, fixId);
+      })
+      .immediate(),
+  );
+  broadcast({ type: 'kanban_update', projectId: project.id });
 }
 
 /** The reverts a merge brought in, or without a commit all of the last 14 days. */
@@ -456,10 +515,23 @@ function proposeCase(
   if (!hadApprovedCases(org, row.cause_card_id)) return;
   const cause = org.stmts.getKanbanCard.get(row.cause_card_id) as KanbanCardRow | undefined;
   if (!cause) return;
-  const proposed = proposedCase(row, cause, featureMap);
-  const fix = row.defect_card_id
-    ? (org.stmts.getKanbanCard.get(row.defect_card_id) as KanbanCardRow | undefined)
-    : undefined;
+  placeCase(org, broadcast, row, proposedCase(row, cause, featureMap), row.defect_card_id);
+}
+
+type ProposedCase = Omit<AcceptanceCaseInput, 'id'>;
+
+const NO_FIX_CARD =
+  'No card stands for the fix yet, so it is kept here, on the card the defect was traced to.';
+
+/** In the draft of the card of the fix, else as a comment: there, or on the cause without one. */
+function placeCase(
+  org: DbHandle,
+  broadcast: Deps['broadcast'],
+  row: EscapedDefectRow,
+  proposed: ProposedCase,
+  fixId: string | null,
+): void {
+  const fix = fixId ? (org.stmts.getKanbanCard.get(fixId) as KanbanCardRow | undefined) : undefined;
   if (
     fix &&
     proposeAcceptanceCase(
@@ -474,10 +546,10 @@ function proposeCase(
   }
   const why = fix
     ? 'The acceptance cases of this card were already decided, so they were not changed. A person can add this one under "Suspected cause" on this card.'
-    : 'No card stands for the fix yet, so it is kept here, on the card the defect was traced to.';
+    : NO_FIX_CARD;
   org.stmts.createKanbanCardComment.run(
     randomUUID(),
-    (fix ?? cause).id,
+    fix?.id ?? row.cause_card_id,
     'Agent Hub',
     proposedCaseComment(proposed, why),
   );
@@ -501,7 +573,7 @@ function proposedCase(
   row: EscapedDefectRow,
   cause: KanbanCardRow,
   featureMap: FeatureMap | null,
-): Omit<AcceptanceCaseInput, 'id'> {
+): ProposedCase {
   const evidence = JSON.parse(row.evidence) as DefectEvidence;
   const features = JSON.parse(row.cause_features) as string[];
   const feature = featureMap?.features.find((f) => f.id === features[0]) ?? null;
@@ -607,7 +679,7 @@ export function settleProposedCase(
         throw new EscapedDefectError(404, 'No proposed case waits on this card');
       }
       if (choice === 'add') {
-        const proposed = JSON.parse(row.proposed_case!) as Omit<AcceptanceCaseInput, 'id'>;
+        const proposed = JSON.parse(row.proposed_case!) as ProposedCase;
         try {
           addProposedCaseToList(deps, { projectId, cardId }, proposed, row.id);
         } catch (e) {
@@ -744,7 +816,8 @@ export function startEscapedDefectLinks(deps: Deps & Pick<RouteDeps, 'getProject
       });
   };
   const stop = onDefectReport((report) => {
-    const project = deps.findProject(report.projectId);
+    // The health watch rolls back in organizations that are not the active one.
+    const project = findOrgProject(report.projectId);
     if (project) enqueue(project, report.kind, (ctx) => handle(ctx, report));
   });
   const sweep = (): Promise<void> => {

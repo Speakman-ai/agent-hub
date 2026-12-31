@@ -21,7 +21,7 @@ export const EscapedDefectLinkSchema = registerComponent(
       defect: z.object({
         kind: z.enum(ESCAPED_DEFECT_KINDS).openapi({
           description:
-            '`signal_card`: a card the Hub filed from a production signal. `rollback`: a rollback a person started. `revert`: a reverted pull request.',
+            '`signal_card`: a card the Hub filed from a production signal. `rollback`: a rollback a person or a failed health check started. `revert`: a reverted pull request.',
         }),
         id: z.string().openapi({
           description: 'The signal, the rollback deployment, or the revert commit.',
@@ -29,7 +29,8 @@ export const EscapedDefectLinkSchema = registerComponent(
         title: z.string(),
         firstSeenAt: z.string(),
         cardId: z.string().nullable().openapi({
-          description: 'The card that stands for the defect. Null for a rollback.',
+          description:
+            'The card that stands for the defect. A rollback has one when a failed health check started it.',
         }),
         cardTitle: z.string().nullable(),
         cardShortId: z.number().int().nullable(),
