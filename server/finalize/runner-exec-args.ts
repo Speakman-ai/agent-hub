@@ -218,16 +218,40 @@ export function sanitizeVolumeName(containerName: string): string {
   return `${containerName}-graph`.slice(0, 120);
 }
 
-function pushEnvArgs(args: string[], env: NodeJS.ProcessEnv | undefined): void {
-  if (!env) return;
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) continue;
-    args.push('-e', `${key}=${value}`);
-  }
+/** A `docker` command and the environment its client has to run with. */
+export interface DockerInvocation {
+  argv: string[];
+  env: NodeJS.ProcessEnv;
 }
 
-/** Build argv for `docker run -d ... image runner-entrypoint.sh daemon`. */
-export function buildStartJobContainerArgv(opts: JobContainerOptions): string[] {
+/**
+ * Variables the docker client itself acts on: where it finds the daemon, its
+ * configuration and its programs. The container's value must not replace the
+ * client's, so these stay on the command line. None is meant to hold a secret.
+ */
+const DOCKER_CLIENT_ENV =
+  /^(HOME|PATH|USER|LANG|LC_\w+|DOCKER_(HOST|CONTEXT|CONFIG|TLS|TLS_VERIFY|CERT_PATH|API_VERSION|DEFAULT_PLATFORM|CONTENT_TRUST|CONTENT_TRUST_SERVER|CUSTOM_HEADERS|CLI_\w+)|(HTTPS?|NO|ALL|FTP)_PROXY|XDG_\w+|SSH_AUTH_SOCK|SSL_CERT_(FILE|DIR)|GODEBUG|GOMAXPROCS|GOMEMLIMIT|GOGC|GOTRACEBACK|LD_\w+|OTEL_(?!.*HEADERS)\w+)$/i;
+
+/**
+ * Give the container its variables by name only and let docker read the values from
+ * its own environment, so they are on no command line and in no error about one.
+ */
+function pushEnvArgs(args: string[], env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clientEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (DOCKER_CLIENT_ENV.test(key)) {
+      args.push('-e', `${key}=${value}`);
+    } else {
+      args.push('-e', key);
+      clientEnv[key] = value;
+    }
+  }
+  return clientEnv;
+}
+
+/** Build `docker run -d ... image runner-entrypoint.sh daemon`. */
+export function buildStartJobContainer(opts: JobContainerOptions): DockerInvocation {
   const hostMount = opts.workspaceMount ?? resolveHostMountPath(opts.worktreePath);
   const graphVolume = sanitizeVolumeName(opts.containerName);
   const args = ['run', '-d', '--privileged', '--cgroupns=host', '--name', opts.containerName];
@@ -262,7 +286,7 @@ export function buildStartJobContainerArgv(opts: JobContainerOptions): string[] 
   const env = finalizeRunnerEnv(envBase, {
     COMPOSE_PROJECT_NAME: opts.composeProjectName,
   });
-  pushEnvArgs(args, env);
+  const clientEnv = pushEnvArgs(args, env);
 
   // With an init as PID 1 the kill below always lands: PID 1 itself ignores
   // signals from inside its container, and some `timeout`s exec the command.
@@ -273,7 +297,7 @@ export function buildStartJobContainerArgv(opts: JobContainerOptions): string[] 
     args.push('timeout', '-s', 'KILL', String(Math.max(1, Math.ceil(opts.maxLifetimeSeconds))));
   }
   args.push('/usr/local/bin/runner-entrypoint.sh', 'daemon');
-  return ['docker', ...args];
+  return { argv: ['docker', ...args], env: clientEnv };
 }
 
 /** Build argv that creates the graph volume with labels; `docker run -v` cannot label one. */
@@ -306,13 +330,13 @@ export function withJunitDirPrepare(run: string, env: NodeJS.ProcessEnv | undefi
   return `mkdir -p "$${FINALIZE_JUNIT_DIR_ENV}" 2>/dev/null || true\n${run}`;
 }
 
-/** Build argv for `docker exec -u runner ... bash -c <run>`. */
-export function buildExecJobStepArgv(opts: ExecJobStepOptions): string[] {
+/** Build `docker exec -u runner ... bash -c <run>`. */
+export function buildExecJobStep(opts: ExecJobStepOptions): DockerInvocation {
   const args = ['exec', '-i', '-u', RUNNER_USER, '-w', FINALIZE_RUNNER_WORKSPACE];
   const env = finalizeRunnerEnv(opts.env);
-  pushEnvArgs(args, env);
+  const clientEnv = pushEnvArgs(args, env);
   args.push(opts.containerName, ...STEP_SHELL_ARGV, withJunitDirPrepare(opts.run, env));
-  return ['docker', ...args];
+  return { argv: ['docker', ...args], env: clientEnv };
 }
 
 /** Build argv for `docker rm -f -v <name>`. */

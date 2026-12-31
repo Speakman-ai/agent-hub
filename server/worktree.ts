@@ -52,6 +52,7 @@ import { classifyWorktreeFailure } from './worktree-failure-cause.js';
 import { WORKSPACES_ROOT } from './workspaces-root.js';
 import { claimWorkspace, forgetWorkspace, workspaceOwner } from './workspace-ownership.js';
 import { childEnvFromHub } from './child-env.js';
+import { execDocker } from './docker-cli.js';
 import { secondaryHubReason } from './second-hub.js';
 import { isPathInside } from './db-safety.js';
 import { mayChangeRecordedFolder } from './own-folders.js';
@@ -165,8 +166,7 @@ export async function forceRemoveWorkspaceTree(fullPath: string): Promise<boolea
     } else {
       const containerTarget = path.posix.join('/ws', rel.split(path.sep).join('/'));
       try {
-        await execFileP(
-          'docker',
+        await execDocker(
           [
             'run',
             '--rm',

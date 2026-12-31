@@ -349,6 +349,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'finalize-run-recovery',
     'qa-draft-recovery',
     'spend-ledger-backfill',
+    'stored-secret-cleanup',
     'pr-environment-runtime',
     'pr-environment-catch-up',
     'fleet-scaler',

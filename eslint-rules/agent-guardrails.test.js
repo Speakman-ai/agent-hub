@@ -12,6 +12,7 @@ import {
   BLANKET_DISABLE_MESSAGE,
   REAL_CLI_IN_TEST_MESSAGE,
   HARDCODED_CLI_PATH_MESSAGE,
+  RAW_DOCKER_EXEC_MESSAGE,
 } from './agent-guardrails.js';
 import {
   createStrictGuardrailLinter,
@@ -180,6 +181,15 @@ describe('agent guardrails', () => {
     expect(
       (await lint(repoLinter, 'hardcoded-cli-path.ts', 'server/example.test.ts')).map((m) => m[1]),
     ).toEqual(['agent-guardrails/no-real-cli-in-tests']);
+  });
+
+  it('keeps failed docker calls from showing their command line', async () => {
+    const rule = 'agent-guardrails/no-raw-docker-exec';
+    expect(await lint(repoLinter, 'raw-docker-exec.ts', 'server/preview/example.ts')).toEqual([
+      [4, rule, RAW_DOCKER_EXEC_MESSAGE],
+      [5, rule, RAW_DOCKER_EXEC_MESSAGE],
+    ]);
+    expect(await lint(repoLinter, 'raw-docker-exec.ts', 'server/docker-cli.ts')).toEqual([]);
   });
 
   it('applies the new server rules in the strict pass too', async () => {

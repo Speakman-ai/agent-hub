@@ -8,21 +8,22 @@
  * remote runner-agent for parity); this file owns only the runtime that spawns
  * and execs against the local Docker daemon.
  */
-import { execFile, spawn, type ChildProcess } from 'child_process';
-import { promisify } from 'util';
+import { spawn, type ChildProcess } from 'child_process';
 import type { SpawnedStep, SpawnStepArgs, SpawnStepFn } from './step-runner.js';
 import {
   RUNNER_USER,
   buildCreateGraphVolumeArgv,
-  buildExecJobStepArgv,
+  buildExecJobStep,
   buildRemoveGraphVolumeArgv,
-  buildStartJobContainerArgv,
+  buildStartJobContainer,
   buildStopJobContainerArgv,
   finalizeRunnerEnv,
   type ExecJobStepOptions,
   type JobContainerOptions,
 } from './runner-exec-args.js';
 import { withoutHubSettings } from '../child-env.js';
+import { execDocker } from '../docker-cli.js';
+import { envRedactor } from '../secret-env.js';
 
 // Re-export the shared pure builders/env/constants so existing importers
 // (job-runner, tests) keep their `./job-container.js` import path unchanged.
@@ -31,14 +32,13 @@ export {
   FINALIZE_IMAGE_CACHE_PATH,
   finalizeRunnerEnv,
   sanitizeJobContainerName,
-  buildStartJobContainerArgv,
-  buildExecJobStepArgv,
+  buildStartJobContainer,
+  buildExecJobStep,
   buildStopJobContainerArgv,
   buildRemoveGraphVolumeArgv,
 } from './runner-exec-args.js';
 export type { JobContainerOptions, ExecJobStepOptions } from './runner-exec-args.js';
 
-const execFileAsync = promisify(execFile);
 const DOCKERD_READY_TIMEOUT_MS = 120_000;
 // Poll sub-second: a healthy inner dockerd is usually ready in a few seconds, so
 // a 1s gap (plus waiting a full interval before the first check) wasted ~1s of
@@ -51,7 +51,7 @@ async function sleep(ms: number): Promise<void> {
 
 async function isInnerDockerReady(containerName: string): Promise<boolean> {
   try {
-    await execFileAsync('docker', ['exec', '-u', RUNNER_USER, containerName, 'docker', 'info']);
+    await execDocker(['exec', '-u', RUNNER_USER, containerName, 'docker', 'info']);
     return true;
   } catch {
     return false;
@@ -60,13 +60,14 @@ async function isInnerDockerReady(containerName: string): Promise<boolean> {
 
 /** Start a job-scoped DinD runner and wait for inner dockerd. */
 export async function startJobContainer(opts: JobContainerOptions): Promise<void> {
-  const argv = buildStartJobContainerArgv(opts);
+  const { argv, env } = buildStartJobContainer(opts);
+  const redact = envRedactor({ ...env, ...opts.env });
   try {
     if (opts.graphVolumeLabels) {
       const volume = buildCreateGraphVolumeArgv(opts.containerName, opts.graphVolumeLabels);
-      await execFileAsync(volume[0], volume.slice(1));
+      await execDocker(volume.slice(1), { redact });
     }
-    await execFileAsync(argv[0], argv.slice(1));
+    await execDocker(argv.slice(1), { env, redact });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`failed to start job container ${opts.containerName}: ${msg}`);
@@ -102,7 +103,7 @@ function warnUnlessGone(what: string, err: unknown): void {
 export async function stopJobContainer(containerName: string): Promise<void> {
   const argv = buildStopJobContainerArgv(containerName);
   try {
-    await execFileAsync(argv[0], argv.slice(1));
+    await execDocker(argv.slice(1));
   } catch (err) {
     warnUnlessGone(`container ${containerName}`, err);
   }
@@ -111,7 +112,7 @@ export async function stopJobContainer(containerName: string): Promise<void> {
   // that survive a hard kill where this never runs.)
   const volArgv = buildRemoveGraphVolumeArgv(containerName);
   try {
-    await execFileAsync(volArgv[0], volArgv.slice(1));
+    await execDocker(volArgv.slice(1));
   } catch (err) {
     warnUnlessGone(`the graph volume of ${containerName}`, err);
   }
@@ -133,8 +134,9 @@ function wrapChild(child: ChildProcess): SpawnedStep {
 
 /** Spawn a step via `docker exec` into a running job container. */
 export function execJobStep(opts: ExecJobStepOptions): SpawnedStep {
-  const argv = buildExecJobStepArgv(opts);
+  const { argv, env } = buildExecJobStep(opts);
   const child: ChildProcess = spawn(argv[0], argv.slice(1), {
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return wrapChild(child);

@@ -31,6 +31,7 @@ import createProjectStatsRoutes from './routes/project-stats.js';
 import createProjectSpendRoutes from './routes/project-spend.js';
 import createProjectCostsRoutes from './routes/project-costs.js';
 import { backfillSpendLedger } from './spend-ledger.js';
+import { runStoredSecretCleanup } from './stored-secret-cleanup.js';
 import createPullsNativeRoutes from './routes/pulls-native.js';
 import createSessionHandoffRoutes from './routes/session-handoffs.js';
 import createPrEnvironmentShareRoutes from './routes/pr-environment-share.js';
@@ -5077,6 +5078,8 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         (err: unknown) => console.error('[spend] recording past spend failed:', err),
       ),
     );
+
+    void runHubJob('stored-secret-cleanup', () => runStoredSecretCleanup(config));
 
     // Hosted-git notify hooks embed this process's port — refresh on every
     // boot so post-receive notifications reach the current process.

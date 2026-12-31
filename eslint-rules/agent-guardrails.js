@@ -36,17 +36,24 @@ export const HARDCODED_CLI_PATH_MESSAGE =
   'Hardcoded {{bin}} CLI binary ({{value}}). Binary paths come from config so each install can point at its own: ' +
   'use the resolved config value (config.claudeBin, cursorBin, geminiBin, codexBin, grokBin, museBin). New defaults belong in pickBin() in server/config.ts.';
 
+export const RAW_DOCKER_EXEC_MESSAGE =
+  "The error of a failed execFile('docker', ...) holds the whole command line, variables included, and callers show that text in step output, chat and logs. " +
+  'Use execDocker() from server/docker-cli.ts (or runDockerCommand() from server/preview/docker-run.ts): their failures hold the exit code and what Docker printed. ' +
+  'Give a container secret variables by name (-e NAME) with the values in the env of the call.';
+
 const PLUGIN_NAME = 'agent-guardrails';
 const ZERO_DELAY_RULE = `${PLUGIN_NAME}/no-zero-delay-timer`;
 const RESTRICTED_DISABLE_RULE = `${PLUGIN_NAME}/no-guardrail-disable`;
 const REAL_CLI_RULE = `${PLUGIN_NAME}/no-real-cli-in-tests`;
 const CLI_PATH_RULE = `${PLUGIN_NAME}/no-hardcoded-cli-path`;
+const RAW_DOCKER_RULE = `${PLUGIN_NAME}/no-raw-docker-exec`;
 export const GUARDED_RULES = [
   ZERO_DELAY_RULE,
   'no-restricted-imports',
   RESTRICTED_DISABLE_RULE,
   REAL_CLI_RULE,
   CLI_PATH_RULE,
+  RAW_DOCKER_RULE,
 ];
 
 function isTimerCallee(callee) {
@@ -265,6 +272,36 @@ const noHardcodedCliPath = {
   },
 };
 
+// By name, so a promisified `execFileAsync` counts too. `spawn` is fine: its errors
+// do not hold the command in their message.
+const EXEC_FN_RE = /^exec(?:File)?(?:Sync|Async|P|Promise)?$/;
+
+const noRawDockerExec = {
+  meta: {
+    type: 'problem',
+    docs: { description: 'Disallow exec functions on docker, whose errors hold the command line' },
+    schema: [],
+    messages: { rawDocker: RAW_DOCKER_EXEC_MESSAGE },
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const { callee } = node;
+        // `x.exec()` is nearly always a regular expression; `cp.execFile()` is not.
+        const isMember = callee.type === 'MemberExpression';
+        const name = isMember ? callee.property.name : callee.name;
+        if (!EXEC_FN_RE.test(name ?? '') || (isMember && name === 'exec')) return;
+        const first = node.arguments[0];
+        const command =
+          first?.type === 'TemplateLiteral' ? first.quasis[0].value.cooked : staticString(first);
+        if (/^docker(?:\s|$)/.test(command ?? '')) {
+          context.report({ node, messageId: 'rawDocker' });
+        }
+      },
+    };
+  },
+};
+
 // `eslint-disable[-line|-next-line] a, b -- why` or `eslint a: off`.
 const DIRECTIVE_RE = /^\s*(eslint-disable(?:-next-line|-line)?|eslint)(?:\s+([\s\S]*))?$/;
 
@@ -321,6 +358,7 @@ export const agentGuardrailsPlugin = {
     'no-guardrail-disable': noGuardrailDisable,
     'no-real-cli-in-tests': noRealCliInTests,
     'no-hardcoded-cli-path': noHardcodedCliPath,
+    'no-raw-docker-exec': noRawDockerExec,
   },
 };
 
@@ -374,6 +412,12 @@ export const agentGuardrails = [
     ignores: [...SERVER_TEST_FILES, 'server/config.ts'],
     plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
     rules: { [CLI_PATH_RULE]: 'error' },
+  },
+  {
+    files: ['server/**/*.ts'],
+    ignores: [...SERVER_TEST_FILES, 'server/docker-cli.ts'],
+    plugins: { [PLUGIN_NAME]: agentGuardrailsPlugin },
+    rules: { [RAW_DOCKER_RULE]: 'error' },
   },
   {
     files: GUARDRAIL_FILES,

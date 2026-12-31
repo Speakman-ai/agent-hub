@@ -226,6 +226,21 @@ export function listPreviewSecrets(projectId: string): PreviewSecretRow[] {
   return rows.map(rowToPublic);
 }
 
+/** Names of the variables the project marked as secret. Empty when they cannot be read. */
+export function projectSecretNames(projectId: string | null | undefined): Set<string> {
+  if (!projectId) return new Set();
+  try {
+    const names = getDb()
+      .prepare("SELECT key FROM worktree_preview_secrets WHERE project_id = ? AND kind = 'secret'")
+      .pluck()
+      .all(projectId) as string[];
+    return new Set(names);
+  } catch (err) {
+    console.warn(`[project-secrets] names not read: ${(err as Error).message}`);
+    return new Set();
+  }
+}
+
 /**
  * Changes when one of these values does, or is added or removed. It holds no
  * secret: those count by their stored ciphertext, so one that is saved again

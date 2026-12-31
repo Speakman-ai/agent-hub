@@ -8,10 +8,9 @@
  * still held by a runner is cancelled; the runner then removes its container
  * and volume because finalize/runner-routes.ts refuses its upload.
  */
-import { execFile } from 'child_process';
 import { rm } from 'fs/promises';
 import path from 'path';
-import { promisify } from 'util';
+import { execDocker } from '../docker-cli.js';
 import { getOrgsDb } from '../orgs.js';
 import { cancelRunnerJob } from '../finalize/runner-queue.js';
 import { isNoSuchContainerError } from '../finalize/runner-agent-environment.js';
@@ -32,8 +31,6 @@ export interface StoredDesktopCleanupDeps {
   removeDir?: (dir: string) => Promise<void>;
 }
 
-const execFileAsync = promisify(execFile);
-
 function isMissing(err: unknown): boolean {
   return (
     isNoSuchContainerError(err) ||
@@ -49,7 +46,7 @@ export async function cleanUpStoredDesktops(deps: StoredDesktopCleanupDeps): Pro
     .all() as DesktopRow[];
   const objects = db.prepare('SELECT key FROM desktop_home_objects').all() as { key: string }[];
 
-  const docker = deps.docker ?? ((args: string[]) => execFileAsync('docker', args));
+  const docker = deps.docker ?? ((args: string[]) => execDocker(args));
   const cancelJob =
     deps.cancelJob ??
     ((jobId: string) =>

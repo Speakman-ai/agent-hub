@@ -37,6 +37,7 @@ import {
   setRunnerEnvironmentEndpoint,
 } from './runner-queue.js';
 import { getJobChannel, removeJobChannel } from './runner-job-channel.js';
+import { runnerJobRedactor } from './runner-job-redaction.js';
 import {
   detailIsReturnedBeforeStart,
   requeuedNote,
@@ -603,16 +604,18 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
       res.status(204).end();
       return;
     }
+    const redact = runnerJobRedactor(jobId);
     for (const f of frames) {
+      const data = isText(f.data) ? redact(f.data) : f.data;
       appendRunnerJobLog({
         jobId,
         seq: f.seq,
         stepIndex: f.stepIndex,
         stream: f.stream,
-        data: f.data,
+        data,
         now,
       });
-      channel?.onLog(f.stepIndex, f.stream, f.data);
+      channel?.onLog(f.stepIndex, f.stream, data);
     }
     res.status(204).end();
   });
@@ -877,7 +880,7 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
       if (body.status === 'failed' || body.status === 'lost') {
         const detail =
           typeof body.detail === 'string' && body.detail.trim()
-            ? body.detail.slice(0, 2000)
+            ? runnerJobRedactor(jobId)(body.detail).slice(0, 2000)
             : body.status === 'lost'
               ? 'environment stopped running'
               : 'environment failed to start';
@@ -1037,7 +1040,7 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     const detailRaw = body?.detail;
     let detail =
       typeof detailRaw === 'string' && detailRaw.trim()
-        ? detailRaw.slice(0, 2000)
+        ? runnerJobRedactor(jobId)(detailRaw).slice(0, 2000)
         : 'runner agent reported a job error';
     // A stopping agent handing back a job it never started. Agents without the
     // structured flag send only the detail text.

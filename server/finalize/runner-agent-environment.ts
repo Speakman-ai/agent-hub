@@ -13,15 +13,15 @@
  * contact limit. The limit is long enough for a Hub restart. Both are measured
  * on this machine's monotonic clock from the moment the job was taken.
  */
-import { execFile } from 'child_process';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
+import { execDocker } from '../docker-cli.js';
+import { maskedOutput, secretValuesFromEnv } from '../secret-env.js';
 import { sleepUnlessAborted } from './abortable-sleep.js';
 import { newEnvironmentBoot, type EnvironmentBoot } from './environment-boot.js';
 import { saveEnvironmentLayers } from './environment-layer-cache.js';
 import { timePhase } from './job-startup.js';
-import { buildExecJobStepArgv, sanitizeVolumeName } from './runner-exec-args.js';
+import { buildExecJobStep, sanitizeVolumeName } from './runner-exec-args.js';
 import { untilDone } from './until-done.js';
 import { startJobContainer, stopJobContainer } from './job-container.js';
 import {
@@ -50,8 +50,6 @@ import {
   chownWorktreeForJobRunner,
   clearWorktreeDestForRematerialize,
 } from './worktree-job-ownership.js';
-
-const execFileAsync = promisify(execFile);
 
 export type EnvironmentReport =
   | { status: 'ready'; host: string; port: number; boot?: EnvironmentBoot }
@@ -189,19 +187,14 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
     },
     execStep(containerName, run, stepEnv, onLog, signal) {
       return runExecStepChild({
-        argv: buildExecJobStepArgv({ containerName, run, env: stepEnv }),
+        ...buildExecJobStep({ containerName, run, env: stepEnv }),
         onLog,
         signal,
       });
     },
     async isRunning(name) {
       try {
-        const { stdout } = await execFileAsync('docker', [
-          'inspect',
-          '-f',
-          '{{.State.Running}}',
-          name,
-        ]);
+        const { stdout } = await execDocker(['inspect', '-f', '{{.State.Running}}', name]);
         return stdout.trim() === 'true';
       } catch (err) {
         if (isNoSuchContainerError(err)) return null;
@@ -209,7 +202,7 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
       }
     },
     async hostPort(name, containerPort) {
-      const { stdout } = await execFileAsync('docker', ['port', name, String(containerPort)]);
+      const { stdout } = await execDocker(['port', name, String(containerPort)]);
       const port = parseDockerPortOutput(stdout);
       if (!port) throw new Error(`no host port published for ${name}:${containerPort}`);
       return port;
@@ -219,7 +212,7 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
     },
     async volumeExists(name) {
       try {
-        await execFileAsync('docker', ['volume', 'inspect', name], {
+        await execDocker(['volume', 'inspect', name], {
           timeout: DOCKER_CHECK_TIMEOUT_MS,
         });
         return true;
@@ -234,7 +227,8 @@ export function realEnvironmentDockerOps(env: NodeJS.ProcessEnv = process.env): 
 
 /**
  * Adapt `execStep` to the bring-up driver: a per-command deadline, stdout
- * captured for the health probe, and output streamed to the environment log.
+ * captured for the health probe, and output streamed to the environment log
+ * without the secrets the command was given.
  */
 export function createEnvironmentExec(
   docker: Pick<EnvironmentDocker, 'execStep'>,
@@ -252,6 +246,9 @@ export function createEnvironmentExec(
       abort();
     }, opts.deadlineMs);
     let stdout = '';
+    const shown = maskedOutput(secretValuesFromEnv(opts.env), (stream, data) =>
+      onLog(opts.phase, stream, data),
+    );
     try {
       const exitCode = await docker.execStep(
         containerName,
@@ -259,12 +256,13 @@ export function createEnvironmentExec(
         opts.env,
         (stream, data) => {
           if (stream === 'stdout') stdout = (stdout + data).slice(-4096);
-          if (!opts.quiet) onLog(opts.phase, stream, data);
+          if (!opts.quiet) shown.write(stream, data);
         },
         ac.signal,
       );
       return { exitCode, stdout, timedOut };
     } finally {
+      shown.end();
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', abort);
     }

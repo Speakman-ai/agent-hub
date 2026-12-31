@@ -14,7 +14,7 @@ import { spawn } from 'child_process';
 import { readFileSync } from 'fs';
 import path from 'path';
 import {
-  buildExecJobStepArgv,
+  buildExecJobStep,
   sanitizeJobContainerName,
   withJunitDirPrepare,
 } from './runner-exec-args.js';
@@ -34,6 +34,7 @@ import {
   PRODUCTION_BUILD_CAPABILITY,
 } from './runner-fleet-constants.js';
 import { runDockerCommand } from '../preview/docker-run.js';
+import { maskedOutput, secretValuesFromEnv } from '../secret-env.js';
 import {
   createAgentLeftovers,
   createWorkspaceLock,
@@ -530,21 +531,17 @@ export async function runAgentJob(args: {
         }, deadlineMs);
         unref(deadline);
 
+        const shown = maskedOutput(secretValuesFromEnv(d.env), (stream, data) => {
+          buffer.push({ seq: seq++, stepIndex: d.stepIndex, stream, data });
+        });
         let exitCode: number | null;
         try {
-          exitCode = await docker.execStep(
-            containerName,
-            d.run,
-            d.env,
-            (stream, data) => {
-              buffer.push({ seq: seq++, stepIndex: d.stepIndex, stream, data });
-            },
-            ac.signal,
-          );
+          exitCode = await docker.execStep(containerName, d.run, d.env, shown.write, ac.signal);
         } finally {
           currentStep = null;
           clearTimeout(deadline);
           clearInterval(timer);
+          shown.end();
           await flush();
         }
         // The Hub dropped the job mid-step: nobody is waiting on this result,
@@ -660,7 +657,7 @@ export function realDockerOps(): AgentDocker {
         visibility: spec.visibility,
         resourceProfile: spec.resourceProfile,
         // Deploy jobs (minimalEnv) never seed the container from the fleet box's
-        // process.env. The per-step exec (buildExecJobStepArgv) already builds
+        // process.env. The per-step exec (buildExecJobStep) already builds
         // env from only the delivered step env, so the remote path matches the
         // local backend's baseEnvOnly isolation end-to-end.
         baseEnvOnly: spec.minimalEnv,
@@ -669,7 +666,7 @@ export function realDockerOps(): AgentDocker {
     },
     execStep(containerName, run, env, onLog, signal) {
       return runExecStepChild({
-        argv: buildExecJobStepArgv({ containerName, run, env }),
+        ...buildExecJobStep({ containerName, run, env }),
         onLog,
         signal,
       });

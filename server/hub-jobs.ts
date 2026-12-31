@@ -47,6 +47,7 @@ export const HUB_JOBS = {
   'orchestrate-auto-start': job('own-records', 'starts agent turns'),
   'finalize-run-recovery': job('safe', 'database only'),
   'spend-ledger-backfill': job('safe', 'database only'),
+  'stored-secret-cleanup': job('own-records', 'masks stored output, also in the log bucket'),
   'finalize-retrigger': job('own-records', 'starts Finalize runs, which can push and merge'),
   'push-ci-rerun': job('own-records', 'starts check runs'),
   'merge-recovery': job('own-records', 'finishes merges in hosted repositories'),

@@ -20,15 +20,12 @@
  * Active runs (those with `ended_at IS NULL`) and their containers/volumes are
  * never touched. Docker ops are injected.
  */
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execDocker } from '../docker-cli.js';
 import type { OrgDatabase } from '../org-databases.js';
 import { isCopiedDatabase } from '../hub-data-owner.js';
 import { parseDockerCreatedAt } from '../preview/docker-network-reclaim.js';
 
-const execFileAsync = promisify(execFile);
-
-/** Label every finalize runner container carries (set in buildStartJobContainerArgv). */
+/** Label every finalize runner container carries (set in buildStartJobContainer). */
 export const FINALIZE_RUN_ID_LABEL = 'agent-hub.finalize.run_id';
 
 /** Identity of the Hub whose run it is, on containers and graph volumes. */
@@ -158,7 +155,7 @@ export function lookupFinalizeRunState(runId: string, orgs: OrgDatabase[]): Fina
 
 export const defaultFinalizeReaperDocker: FinalizeReaperDocker = {
   async listFinalizeContainers(): Promise<FinalizeContainerInfo[]> {
-    const { stdout } = await execFileAsync('docker', [
+    const { stdout } = await execDocker([
       'ps',
       '-a',
       '--filter',
@@ -174,7 +171,7 @@ export const defaultFinalizeReaperDocker: FinalizeReaperDocker = {
     }));
   },
   async listFinalizeGraphVolumes(): Promise<FinalizeVolumeInfo[]> {
-    const { stdout } = await execFileAsync('docker', [
+    const { stdout } = await execDocker([
       'volume',
       'ls',
       '--filter',
@@ -191,12 +188,12 @@ export const defaultFinalizeReaperDocker: FinalizeReaperDocker = {
       }));
   },
   async removeContainer(name: string): Promise<void> {
-    await execFileAsync('docker', ['rm', '-f', '-v', name]);
+    await execDocker(['rm', '-f', '-v', name]);
   },
   async removeVolume(name: string): Promise<void> {
     // No `-f`: `docker volume rm` rejects an in-use volume, which is exactly the
     // signal we want (an active run's graph volume must be left alone).
-    await execFileAsync('docker', ['volume', 'rm', name]);
+    await execDocker(['volume', 'rm', name]);
   },
 };
 

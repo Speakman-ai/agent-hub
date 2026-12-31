@@ -99,6 +99,7 @@ import {
   type TimelineMessageDeps,
 } from './timeline-message.js';
 import { detailIsSpotReclaim, spotReclaimDetail } from './spot-interruption.js';
+import { envRedactor, maskStartCommandValues, type Redact } from '../secret-env.js';
 import { detailIsHubUnavailable } from './hub-unavailable.js';
 import { detailIsRunnerLost } from './runner-lost.js';
 import type { RunnerJobLossProbe } from './runner-queue.js';
@@ -527,6 +528,8 @@ export interface RunStepsSequenceOptions {
   steps: CiStep[];
   timeoutMinutes: number;
   env?: NodeJS.ProcessEnv;
+  /** Variables of `env` the project marked as secret, whatever they are called. */
+  secretNames?: ReadonlySet<string>;
   /** Prefix for display names (e.g. `e2e / Profiles & Tasks /`). */
   stepNamePrefix?: string;
   /** 1-indexed step indices; when omitted, uses 1..steps.length. */
@@ -625,6 +628,9 @@ export async function runStepsSequence(
     const stepIndex = opts.stepIndices?.[i] ?? i + 1;
     const displayName = opts.stepNamePrefix ? `${opts.stepNamePrefix}${step.name}` : step.name;
     const stepForRun = { ...step, name: displayName };
+    // Everything below stores, sends or logs what it is given.
+    const redactValues = envRedactor({ ...opts.env, ...step.env }, opts.secretNames);
+    const redact: Redact = (text) => redactValues(maskStartCommandValues(text));
     // Cancelled before this step even started — stop the sequence here rather
     // than spawn another child. Return the results so far as a benign success
     // (the orchestrator overrides an aborted run to `cancelled`); never classify
@@ -656,7 +662,7 @@ export async function runStepsSequence(
           {
             index: stepIndex,
             name: displayName,
-            run: step.run,
+            run: redact(step.run),
             exitCode: -1,
             outputTail: tail,
             ...(persistMeta?.jobId ? { jobId: persistMeta.jobId } : {}),
@@ -705,6 +711,7 @@ export async function runStepsSequence(
       deps,
       now,
       spawnStep,
+      redact,
       hardTimeoutMs: stepHardTimeoutMs,
       ...(opts.signal ? { cancelSignal: opts.signal } : {}),
       onDispatched: (at) =>
@@ -779,7 +786,7 @@ export async function runStepsSequence(
     const failedStep = {
       index: stepIndex,
       name: displayName,
-      run: step.run,
+      run: redact(step.run),
       exitCode: runOutcome.result.exitCode,
       outputTail: runOutcome.outputTail,
       ...(runOutcome.kind === 'timeout'
@@ -988,7 +995,7 @@ export async function runStepsSequence(
       try {
         opts.onFailedStepOutput({
           stepIndex,
-          run: step.run,
+          run: redact(step.run),
           lines: runOutcome.logSnapshot.lines.map((l) => l.text),
           truncated: runOutcome.logSnapshot.truncated,
         });
@@ -1112,6 +1119,8 @@ interface RunSingleStepArgs {
   deps: StepRunnerDeps;
   now: () => number;
   spawnStep: SpawnStepFn;
+  /** Takes the step's secrets out of its output before anything keeps it. */
+  redact: Redact;
   hardTimeoutMs: number;
   /**
    * Run-level cancellation signal. When it trips while this step's child is
@@ -1134,7 +1143,8 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
   // Output no longer flows into the session message log, so this function
   // doesn't need sessionId/runId/deps — the caller (runStepsSequence) owns the
   // log-store upload + step-row persistence once the step resolves.
-  const { step, stepIndex, now, spawnStep, hardTimeoutMs } = args;
+  const { step, stepIndex, now, spawnStep, hardTimeoutMs, redact } = args;
+  const shownRun = redact(step.run);
 
   return new Promise<SingleStepOutcome>((resolve) => {
     const startedAt = now();
@@ -1151,7 +1161,8 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
     // feeds the bounded tail + failure excerpt so triage context is preserved
     // in the result regardless of the store.
     const logAcc = new StepLogAccumulator();
-    const emit = (stream: 'stdout' | 'stderr', line: string): void => {
+    const emit = (stream: 'stdout' | 'stderr', raw: string): void => {
+      const line = redact(raw);
       tail.push(line);
       excerpt.push(line);
       logAcc.push(stream, line);
@@ -1169,9 +1180,9 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
     let child: SpawnedStep;
     try {
       // Merge step-level env over the job env so per-step `env:` (e.g.
-      // FINALIZE_WARMUP) reaches the process. spawnStep passes these as
-      // `docker exec -e` args, so secret values never land in the persisted
-      // `run` string.
+      // FINALIZE_WARMUP) reaches the process. spawnStep passes these by
+      // name, so secret values land neither in the persisted `run` string nor
+      // on a command line.
       const stepEnv = step.env ? { ...(args.env ?? {}), ...step.env } : args.env;
       child = spawnStep({
         step,
@@ -1182,7 +1193,7 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
       });
       if (args.onDispatched) child.onDispatched?.(args.onDispatched);
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
+      const detail = redact(err instanceof Error ? err.message : String(err));
       const line = `[spawn-error] ${detail}`;
       emit('stderr', line);
       resolve({
@@ -1191,7 +1202,7 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
         result: {
           index: stepIndex,
           name: step.name,
-          run: step.run,
+          run: shownRun,
           exitCode: -1,
           durationMs: now() - startedAt,
           stdoutLines,
@@ -1341,10 +1352,11 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
     };
 
     const settleAsSpawnError = (
-      detail: string,
+      reason: string,
       opts: { detachOpenOutput?: boolean } = {},
     ): void => {
       if (settled) return;
+      const detail = redact(reason);
       settled = true;
       clearTimeout(timer);
       clearTimeout(postExitTimer);
@@ -1361,7 +1373,7 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
         result: {
           index: stepIndex,
           name: step.name,
-          run: step.run,
+          run: shownRun,
           exitCode: -1,
           durationMs: now() - startedAt,
           stdoutLines,
@@ -1438,7 +1450,7 @@ function runSingleStep(args: RunSingleStepArgs): Promise<SingleStepOutcome> {
       const result: StepResult = {
         index: stepIndex,
         name: step.name,
-        run: step.run,
+        run: shownRun,
         exitCode,
         durationMs,
         stdoutLines,

@@ -66,6 +66,8 @@ import {
 } from './ci-cache.js';
 import { resolveCacheStore } from './ci-cache-s3.js';
 import { logFailuresFromStepOutput } from './log-failures.js';
+import { envRedactor, maskStartCommandValues } from '../secret-env.js';
+import { projectSecretNames } from '../preview/preview-secrets-store.js';
 import type { LogFailureReport } from './log-failures-store.js';
 
 /** Default max parallel job shards (override with FINALIZE_MAX_PARALLEL_JOBS). */
@@ -583,6 +585,7 @@ async function runJobInstance(
     jobAttempt,
   );
 
+  const secretNames = projectSecretNames(opts.projectId);
   const image = resolveRunsOnImage(instance.runsOn);
   let spawnStep: SpawnStepFn = deps.spawnStep ?? defaultSpawnStep;
   const mergedEnv = resolveMergedEnv(instance, opts.env);
@@ -805,7 +808,10 @@ async function runJobInstance(
       });
     } catch (err) {
       const endedAt = now();
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = envRedactor(
+        mergedEnv,
+        secretNames,
+      )(maskStartCommandValues(err instanceof Error ? err.message : String(err)));
       // Log at the source. The retry wrapper only logs between attempts
       // (attempt < maxAttempts), so the FINAL attempt's reason would
       // otherwise be dropped — leaving an `infra_error` with no visible
@@ -920,6 +926,7 @@ async function runJobInstance(
         stepNamePrefix: steps[0]?.namePrefix,
         timeoutMinutes: Math.min(config.timeoutMinutes, timeoutMinutes),
         env: mergedEnv,
+        secretNames,
         persistMeta,
         skipPhaseInit: true,
         emitChecksTimeline: false,

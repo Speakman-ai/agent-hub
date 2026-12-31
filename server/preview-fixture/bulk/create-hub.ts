@@ -11,6 +11,7 @@ import { claimDatabase } from '../../hub-data-owner.js';
 import { createReleasedDatabase } from '../../test/released-database.js';
 import type { Project } from '../../types.js';
 import { BULK_TABLES, writeBulkRows } from './hub-rows.js';
+import { writeOldContainerStart } from './old-container-start.js';
 import { BULK_PROJECTS, BULK_SEED, bulkAgentId } from './projects.js';
 import { createRowWriter, SchemaMismatchError } from './row-writer.js';
 
@@ -64,6 +65,7 @@ export function createBulkHub(opts: {
   seed?: number;
 }): BulkHub | null {
   const { dataDir } = opts;
+  const now = opts.now ?? new Date();
   const file = path.join(dataDir, 'agent-hub.db');
   if (existsSync(file)) return null;
   const checkouts = path.join(dataDir, 'bulk-checkouts');
@@ -71,7 +73,8 @@ export function createBulkHub(opts: {
   try {
     let result: BulkHub | undefined;
     createReleasedDatabase(dataDir, (db) => {
-      result = fillBulkDatabase(db, { now: opts.now ?? new Date(), seed: opts.seed });
+      result = fillBulkDatabase(db, { now, seed: opts.seed });
+      writeOldContainerStart(db, { dataDir, now });
     });
     const projects = BULK_PROJECTS.map((p): Omit<Project, 'ahw'> => {
       const cwd = path.join(checkouts, p.id);
@@ -101,6 +104,7 @@ export function createBulkHub(opts: {
     }
     rmSync(registry, { force: true });
     rmSync(checkouts, { recursive: true, force: true });
+    rmSync(path.join(dataDir, 'artifacts'), { recursive: true, force: true });
     throw err;
   }
 }

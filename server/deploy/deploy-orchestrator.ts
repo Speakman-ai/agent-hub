@@ -82,6 +82,8 @@ import { getActiveOrgId } from '../orgs.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
 import { loadEnvironmentSecretsForDeploy } from './deployment-env-secrets-store.js';
 import { createSecretRedactor } from './secret-redaction.js';
+import { secretValuesFromEnv } from '../secret-env.js';
+import { projectSecretNames } from '../preview/preview-secrets-store.js';
 import { applyGithubSpawnCredentials } from '../spawn-github-credentials.js';
 import { hasAtLeastRole, parseRole } from '../roles.js';
 import {
@@ -920,7 +922,7 @@ function runStep(
     try {
       child = lease.spawnStep({ step: { name: step.name, run: step.run }, index, cwd, env });
     } catch (err) {
-      resolve({ exitCode: -1, tail: [], timedOut: false, spawnError: String(err) });
+      resolve({ exitCode: -1, tail: [], timedOut: false, spawnError: redact(String(err)) });
       return;
     }
     if (active) {
@@ -991,7 +993,7 @@ function runStep(
     };
 
     child.on('error', (err) => {
-      finish({ exitCode: -1, tail, timedOut, spawnError: String(err) });
+      finish({ exitCode: -1, tail, timedOut, spawnError: redact(String(err)) });
     });
     child.on('close', (code) => {
       finish({ exitCode: code ?? -1, tail, timedOut });
@@ -1164,7 +1166,7 @@ export async function runDeployment(
       onRetry: (retry, attempts, detail) => {
         console.warn(
           `[deploy-orchestrator] runner acquire failed for ${projectId}/${environment} ` +
-            `(deployment ${deploymentId}), retrying (${retry}/${attempts - 1}): ${detail}`,
+            `(deployment ${deploymentId}), retrying (${retry}/${attempts - 1}): ${redactOutput(detail)}`,
         );
       },
     });
@@ -1218,7 +1220,10 @@ export async function runDeployment(
     // credential could deploy against the wrong account.
     const envSecrets = loadEnvironmentSecretsForDeploy(projectId, environment, { deploymentId });
     Object.assign(baseEnv, envSecrets.env);
-    redactOutput = createSecretRedactor(envSecrets.redactValues);
+    redactOutput = createSecretRedactor([
+      ...envSecrets.redactValues,
+      ...secretValuesFromEnv(baseEnv, projectSecretNames(projectId)),
+    ]);
 
     if (deployUsesGithubWorkflow(envConfig) && !isValidGhRepoTarget(baseEnv.GH_REPO)) {
       return fail(
@@ -1303,7 +1308,9 @@ export async function runDeployment(
     // the `cancelled` status/error (set by cancelDeployment) and only releases
     // the env lock — it never overwrites it with this generic `error` message.
     return fail(
-      `failed to start deploy runner: ${err instanceof Error ? err.message : String(err)}`,
+      redactOutput(
+        `failed to start deploy runner: ${err instanceof Error ? err.message : String(err)}`,
+      ),
     );
   }
 
@@ -1472,7 +1479,7 @@ export async function runDeployment(
         try {
           lease = await acquireLease();
         } catch (err) {
-          reacquireError = err instanceof Error ? err.message : String(err);
+          reacquireError = redactOutput(err instanceof Error ? err.message : String(err));
           break;
         }
       }

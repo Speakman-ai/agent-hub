@@ -13,7 +13,7 @@ import {
   type RunnerEnvironmentSpec,
 } from './runner-environment.js';
 import { newEnvironmentBoot } from './environment-boot.js';
-import { buildStartJobContainerArgv } from './runner-exec-args.js';
+import { buildStartJobContainer } from './runner-exec-args.js';
 
 const SPEC: RunnerEnvironmentSpec = {
   composeProject: 'pr-42',
@@ -77,8 +77,8 @@ describe('environment compose wiring', () => {
       env: {},
       resourceEnv: {},
     };
-    expect(buildStartJobContainerArgv(base)).not.toContain('-p');
-    const argv = buildStartJobContainerArgv({
+    expect(buildStartJobContainer(base).argv).not.toContain('-p');
+    const { argv } = buildStartJobContainer({
       ...base,
       publish: [{ containerPort: ENVIRONMENT_GATEWAY_PORT, hostIp: '127.0.0.1' }],
     });

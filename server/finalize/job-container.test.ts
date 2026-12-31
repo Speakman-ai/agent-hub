@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildExecJobStepArgv,
+  buildExecJobStep,
   buildRemoveGraphVolumeArgv,
-  buildStartJobContainerArgv,
+  buildStartJobContainer,
   buildStopJobContainerArgv,
   finalizeRunnerEnv,
   sanitizeJobContainerName,
@@ -17,9 +17,9 @@ describe('sanitizeJobContainerName', () => {
   });
 });
 
-describe('buildStartJobContainerArgv', () => {
+describe('buildStartJobContainer', () => {
   it('starts a privileged DinD runner with workspace and graph volume', () => {
-    const argv = buildStartJobContainerArgv({
+    const { argv } = buildStartJobContainer({
       containerName: 'finalize-run1-e2e-core',
       image: 'agent-hub/finalize-runner:ubuntu-24.04',
       worktreePath: '/tmp/wt',
@@ -51,13 +51,13 @@ describe('buildStartJobContainerArgv', () => {
       worktreePath: '/tmp/wt',
       composeProjectName: 'x',
     };
-    expect(buildStartJobContainerArgv(base).slice(-3)).toEqual([
+    expect(buildStartJobContainer(base).argv.slice(-3)).toEqual([
       'img',
       '/usr/local/bin/runner-entrypoint.sh',
       'daemon',
     ]);
-    expect(buildStartJobContainerArgv(base)).not.toContain('--init');
-    expect(buildStartJobContainerArgv({ ...base, maxLifetimeSeconds: 90.2 }).slice(-8)).toEqual([
+    expect(buildStartJobContainer(base).argv).not.toContain('--init');
+    expect(buildStartJobContainer({ ...base, maxLifetimeSeconds: 90.2 }).argv.slice(-8)).toEqual([
       '--init',
       'img',
       'timeout',
@@ -71,7 +71,7 @@ describe('buildStartJobContainerArgv', () => {
 
   it('applies GitHub-parity CPU/memory caps from the resolved profile', () => {
     const GiB = 1024 * 1024 * 1024;
-    const argv = buildStartJobContainerArgv({
+    const { argv } = buildStartJobContainer({
       containerName: 'finalize-run1-e2e-core',
       image: 'agent-hub/finalize-runner:ubuntu-24.04',
       worktreePath: '/tmp/wt',
@@ -90,7 +90,7 @@ describe('buildStartJobContainerArgv', () => {
 
   it('derives the GitHub-parity tier from repo visibility when no env override is set', () => {
     const GiB = 1024 * 1024 * 1024;
-    const argv = buildStartJobContainerArgv({
+    const { argv } = buildStartJobContainer({
       containerName: 'finalize-run1-e2e-core',
       image: 'agent-hub/finalize-runner:ubuntu-24.04',
       worktreePath: '/tmp/wt',
@@ -104,7 +104,7 @@ describe('buildStartJobContainerArgv', () => {
   });
 
   it('lets an explicit env profile win over repo visibility', () => {
-    const argv = buildStartJobContainerArgv({
+    const { argv } = buildStartJobContainer({
       containerName: 'finalize-run1-e2e-core',
       image: 'agent-hub/finalize-runner:ubuntu-24.04',
       worktreePath: '/tmp/wt',
@@ -116,7 +116,7 @@ describe('buildStartJobContainerArgv', () => {
   });
 
   it('omits resource flags when the unconstrained escape hatch is set', () => {
-    const argv = buildStartJobContainerArgv({
+    const { argv } = buildStartJobContainer({
       containerName: 'finalize-run1-e2e-core',
       image: 'agent-hub/finalize-runner:ubuntu-24.04',
       worktreePath: '/tmp/wt',
@@ -134,18 +134,18 @@ describe('buildStartJobContainerArgv', () => {
     try {
       // Default (Finalize): an undefined env falls back to process.env, so the
       // host sentinel leaks into the container.
-      const leaky = buildStartJobContainerArgv({
+      const { argv: leaky } = buildStartJobContainer({
         containerName: 'finalize-run1-e2e-core',
         image: 'agent-hub/finalize-runner:ubuntu-24.04',
         worktreePath: '/tmp/wt',
         composeProjectName: 'finalize-run1-e2e-core',
         resourceEnv: { FINALIZE_RUNNER_RESOURCE_PROFILE: 'unconstrained' },
       });
-      expect(leaky.some((a) => a.startsWith(`${sentinel}=`))).toBe(true);
+      expect(leaky.some((a) => a === sentinel)).toBe(true);
 
       // baseEnvOnly (deploy): the container env is built from ONLY opts.env, so
       // the host/agent process.env never seeds it — even when env is empty.
-      const isolated = buildStartJobContainerArgv({
+      const { argv: isolated } = buildStartJobContainer({
         containerName: 'deploy-1-prod',
         image: 'agent-hub/finalize-runner:ubuntu-24.04',
         worktreePath: '/tmp/wt',
@@ -154,7 +154,7 @@ describe('buildStartJobContainerArgv', () => {
         baseEnvOnly: true,
         resourceEnv: { FINALIZE_RUNNER_RESOURCE_PROFILE: 'unconstrained' },
       });
-      expect(isolated.some((a) => a.startsWith(`${sentinel}=`))).toBe(false);
+      expect(isolated.some((a) => a === sentinel)).toBe(false);
       // Allowlisted basics still pass through — PATH is preserved (and the
       // guaranteed container toolchain dirs are appended, see mergeRunnerPath).
       const pathArg = isolated.find((a) => a.startsWith('PATH='));
@@ -239,9 +239,9 @@ describe('mergeRunnerPath', () => {
   });
 });
 
-describe('buildExecJobStepArgv', () => {
+describe('buildExecJobStep', () => {
   it('execs as runner user with sanitized env', () => {
-    const argv = buildExecJobStepArgv({
+    const { argv, env } = buildExecJobStep({
       containerName: 'finalize-run1-e2e-core',
       run: 'echo hello',
       env: { FOO: 'bar', HOME: '/data' },
@@ -253,7 +253,10 @@ describe('buildExecJobStepArgv', () => {
     expect(argv).toContain('-w');
     expect(argv).toContain('/github/workspace');
     expect(argv).toContain('HOME=/home/runner');
-    expect(argv).toContain('FOO=bar');
+    expect(argv[argv.indexOf('FOO') - 1]).toBe('-e');
+    expect(env.FOO).toBe('bar');
+    // The docker client keeps its own home, where its configuration is.
+    expect(env.HOME).toBe(process.env.HOME);
     expect(argv).not.toContain('HOME=/data');
     expect(argv.slice(-5)).toEqual(['bash', '-euo', 'pipefail', '-c', 'echo hello']);
   });

@@ -26,11 +26,10 @@
  * volumes and checkouts carry the Hub's identity so `environment-reaper.ts` can
  * remove the ones whose record is gone.
  */
-import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'fs/promises';
 import path from 'path';
-import { promisify } from 'util';
+import { execDocker } from '../docker-cli.js';
 import type { Project } from '../types.js';
 import {
   CAPTURED_CONTAINER_LOG_TAIL,
@@ -84,8 +83,6 @@ import {
 } from '../finalize/worktree-bundle.js';
 import { prepareDeploymentCheckout } from '../deploy/deployment-checkout.js';
 import { WORKSPACES_ROOT } from '../workspaces-root.js';
-
-const execFileAsync = promisify(execFile);
 
 /** Image every environment runs in (the GitHub-parity Finalize runner image). */
 export const ENVIRONMENT_RUNS_ON = 'ubuntu-24.04';
@@ -370,7 +367,7 @@ export function realLocalEnvironmentDocker(): LocalEnvironmentDocker {
     start: (opts) => startJobContainer(opts),
     async hasFile(name, file) {
       try {
-        await execFileAsync('docker', ['exec', name, 'test', '-f', file]);
+        await execDocker(['exec', name, 'test', '-f', file]);
         return true;
       } catch (err) {
         // `test -f` exits 1 silently; anything on stderr is docker failing.
@@ -380,8 +377,7 @@ export function realLocalEnvironmentDocker(): LocalEnvironmentDocker {
       }
     },
     async emptyDirAsRoot(dir, image) {
-      await execFileAsync(
-        'docker',
+      await execDocker(
         [
           'run',
           '--rm',

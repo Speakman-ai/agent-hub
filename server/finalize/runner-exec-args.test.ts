@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { buildStartJobContainerArgv, resolveHostMountPath } from './runner-exec-args.js';
+import { buildStartJobContainer, resolveHostMountPath } from './runner-exec-args.js';
 
 describe('resolveHostMountPath', () => {
   afterEach(() => {
@@ -32,7 +32,7 @@ describe('DinD is the only runner mode (SPEC-4)', () => {
   it('never mounts the host docker socket, even with the legacy env var set', () => {
     process.env.FINALIZE_RUNNER_DOCKER_MODE = 'host-socket';
     process.env.FINALIZE_DOCKER_SOCKET = '/custom/docker.sock';
-    const argv = buildStartJobContainerArgv({
+    const { argv } = buildStartJobContainer({
       containerName: 'finalize-run1-checks-default',
       image: 'agent-hub/finalize-runner:ubuntu-24.04',
       worktreePath: '/tmp/wt',
