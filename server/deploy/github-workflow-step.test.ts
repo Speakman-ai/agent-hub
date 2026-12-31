@@ -640,3 +640,85 @@ esac
     }
   });
 });
+
+describe('compileGithubWorkflowRun: which run is watched', () => {
+  // `run list` with createdAt is the snapshot diff; 52 stands for an earlier, failed run.
+  const runStep = (opts: { dispatch: string; snapshot: string; tags?: string; diff?: string }) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'github-which-run-'));
+    try {
+      writeFileSync(
+        path.join(dir, 'gh'),
+        `#!/usr/bin/env bash
+echo "$*" >> "${dir}/calls"
+case "$1 $2" in
+  "workflow run") ${opts.dispatch} ;;
+  "run list") if [[ "$*" == *createdAt* ]]; then echo ${opts.diff ?? '52'}; else ${opts.snapshot}; fi ;;
+  "release list") if [[ "$*" == *createdAt* ]]; then echo v1.0.0; else ${opts.tags ?? "echo '[]'"}; fi ;;
+  "run watch") [ "$3" = 77 ] ;;
+  "run view")
+    if [ "$3" = 77 ]; then C=success; else C=failure; fi
+    if [[ "$*" == *"--json status"* ]]; then echo completed
+    elif [[ "$*" == *"--json conclusion"* ]]; then echo "$C"
+    else echo "{\\"runId\\":\\"$3\\",\\"conclusion\\":\\"$C\\"}"; fi ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      writeFileSync(path.join(dir, 'sleep'), '#!/usr/bin/env bash\nexec /bin/sleep 0.01\n', {
+        mode: 0o755,
+      });
+      const result = spawnSync(
+        'bash',
+        ['-euo', 'pipefail', '-c', compileGithubWorkflowRun({ workflow: 'r.yml', ref: 'main' })],
+        {
+          cwd: dir,
+          env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+          encoding: 'utf8',
+          timeout: 10_000,
+        },
+      );
+      return { ...result, calls: readFileSync(path.join(dir, 'calls'), 'utf8') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const printsUrl = 'echo https://github.com/o/r/actions/runs/77';
+
+  it('watches the run gh printed, even when an earlier run looks new', () => {
+    const result = runStep({ dispatch: printsUrl, snapshot: "echo '[]'" });
+    expect(result.status).toBe(0);
+    expect(result.calls).toContain('run watch 77');
+    expect(result.calls).not.toContain('run watch 52');
+    expect(parseGithubRunMarker(result.stdout.split('\n'))?.runId).toBe('77');
+  });
+
+  it('uses the snapshot diff when gh prints no run URL', () => {
+    const result = runStep({ dispatch: 'true', snapshot: "echo '[52]'", diff: '77' });
+    expect(result.status).toBe(0);
+    expect(result.calls).toContain('inside([52])');
+    expect(result.calls).toContain('run watch 77');
+  });
+
+  it('retries an unreadable run snapshot, then stops without dispatching', () => {
+    const result = runStep({ dispatch: printsUrl, snapshot: 'exit 1' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Nothing was dispatched');
+    expect(result.calls.match(/^run list/gm)).toHaveLength(3);
+    expect(result.calls).not.toContain('workflow run');
+  });
+
+  it('reports no release version when the release snapshot is unreadable', () => {
+    const readable = runStep({ dispatch: printsUrl, snapshot: "echo '[]'" });
+    expect(readable.stdout).toContain(`${GITHUB_RELEASE_VERSION_MARKER}v1.0.0`);
+    const unreadable = runStep({ dispatch: printsUrl, snapshot: "echo '[]'", tags: 'exit 1' });
+    expect(unreadable.status).toBe(0);
+    expect(unreadable.stdout).not.toContain(GITHUB_RELEASE_VERSION_MARKER);
+  });
+
+  it('fails with the output of gh when the dispatch is refused', () => {
+    const result = runStep({ dispatch: 'echo "HTTP 403" >&2; exit 4', snapshot: "echo '[]'" });
+    expect(result.status).toBe(4);
+    expect(result.stdout).toContain('HTTP 403');
+    expect(result.calls).not.toContain('run watch');
+  });
+});

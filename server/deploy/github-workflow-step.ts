@@ -31,9 +31,9 @@
  *
  *   1. dispatches the workflow against the configured branch/tag
  *      (`gh workflow run --ref <ref>`),
- *   2. resolves the resulting run id (newest `workflow_dispatch` run on the ref
- *      that did NOT exist in a pre-dispatch id snapshot — clock-independent and
- *      version-robust, works on older `gh` too),
+ *   2. resolves the resulting run id from the run URL `gh workflow run` prints,
+ *      or, on a `gh` that prints none, as the newest `workflow_dispatch` run on
+ *      the ref that is not in a pre-dispatch id snapshot,
  *   3. watches it to completion (`gh run watch --exit-status`), so the step's
  *      exit code MIRRORS the workflow conclusion (fail-fast still applies),
  *      re-printing the marker below as jobs fail, and
@@ -292,12 +292,16 @@ function githubRunStateLines(): string[] {
 // deploy's new release; two different-env deploys publishing the same new tag
 // within the window share the residual ambiguity "newest-not-in-snapshot" carries.
 //
-// Requires `PRE_RELEASE_TAGS` to be defined (a JSON array) — it is only spliced
+// Requires `PRE_RELEASE_TAGS` to be defined (a JSON array, or empty when the
+// snapshot could not be read, which prints no marker) — it is only spliced
 // into the dispatch path, which snapshots it before dispatch.
 function githubReleaseVersionMarkerLines(): string[] {
   return [
-    `REL_TAG="$(gh release list --limit 100 --json tagName,createdAt \\`,
-    `  --jq "[.[] | select([.tagName] | inside(\${PRE_RELEASE_TAGS}) | not)] | sort_by(.createdAt) | last | .tagName // empty" 2>/dev/null || true)"`,
+    `REL_TAG=""`,
+    `if [ -n "\${PRE_RELEASE_TAGS}" ]; then`,
+    `  REL_TAG="$(gh release list --limit 100 --json tagName,createdAt \\`,
+    `    --jq "[.[] | select([.tagName] | inside(\${PRE_RELEASE_TAGS}) | not)] | sort_by(.createdAt) | last | .tagName // empty" 2>/dev/null || true)"`,
+    `fi`,
     `if [ -n "\${REL_TAG}" ]; then echo "${GITHUB_RELEASE_VERSION_MARKER}\${REL_TAG}"; fi`,
   ];
 }
@@ -357,43 +361,56 @@ export function compileGithubWorkflowRun(spec: GithubWorkflowStepSpec): string {
     .map(([key, value]) => ` -f ${shSingleQuote(`${key}=${value}`)}`)
     .join('');
 
-  // Run-id resolution: snapshot the EXISTING run ids for this workflow+ref
-  // BEFORE dispatch, then poll for a run id that was NOT in that set (newest
-  // first). This is deliberately independent of any wall clock — comparing a
-  // runner-local `date` against GitHub's `createdAt` is wrong under constant
-  // clock skew (a lagging GitHub clock filters out the just-created run and the
-  // step fails while the workflow actually ran). Diffing against a pre-dispatch
-  // id snapshot removes that dependency AND the stale-prior-run ambiguity. It is
-  // also tolerant of older `gh` — no reliance on `gh workflow run` printing the
-  // URL (gh >= 2.87) or the dispatch API returning a run id (newer GitHub only).
+  // Run-id resolution: `gh workflow run` prints the URL of the run it created
+  // (gh >= 2.87), which is exact, so it wins. An older `gh` prints none; for it we
+  // snapshot the EXISTING run ids for this workflow+ref BEFORE dispatch, then poll
+  // for a run id that was NOT in that set (newest first). That diff is independent
+  // of any wall clock on purpose: comparing a runner-local `date` against GitHub's
+  // `createdAt` breaks under clock skew (a lagging GitHub clock filters out the
+  // just-created run and the step fails while the workflow actually ran).
   //
-  // Concurrency assumption: same-(project,environment) deploys are serialized by
-  // the environment lock, so the snapshot reliably isolates THIS deploy's run.
-  // The only residual ambiguity is two deploys in DIFFERENT environments
-  // dispatching the SAME workflow+branch within the poll window — then the
-  // snapshot-diff can pick the sibling's run; "newest" is the best heuristic
-  // available since `gh workflow run` does not return the run id it created.
+  // A snapshot that could not be read must never be treated as empty: every old
+  // run would then count as new, and the step would report an earlier run's result.
+  // So it is retried, and the step stops before dispatching if it stays unreadable.
+  //
+  // Concurrency of the diff: deploys of one (project, environment) are serialized
+  // by the environment lock. Two deploys in DIFFERENT environments dispatching the
+  // SAME workflow+branch within the poll window can still pick each other's run.
   return [
     `set -euo pipefail`,
     `WORKFLOW=${workflowQ}`,
     `REF=${refQ}`,
     `POLL=${poll}`,
     // Snapshot pre-existing run ids (JSON array) so we can identify the new run.
-    `PRE_RUN_IDS="$(gh run list --workflow "\${WORKFLOW}" --branch "\${REF}" --event workflow_dispatch \\`,
-    `  --limit 100 --json databaseId --jq '[.[].databaseId]' 2>/dev/null || echo '[]')"`,
+    `PRE_RUN_IDS=""`,
+    `for ATTEMPT in 1 2 3; do`,
+    `  PRE_RUN_IDS="$(gh run list --workflow "\${WORKFLOW}" --branch "\${REF}" --event workflow_dispatch \\`,
+    `    --limit 100 --json databaseId --jq '[.[].databaseId]')" || PRE_RUN_IDS=""`,
+    `  if [ -n "\${PRE_RUN_IDS}" ]; then break; fi`,
+    `  if [ "\${ATTEMPT}" -lt 3 ]; then sleep 2; fi`,
+    `done`,
+    `if [ -z "\${PRE_RUN_IDS}" ]; then`,
+    `  echo "github_workflow step: could not list existing runs of \${WORKFLOW} on \${REF}, so the new run could not be told apart from an earlier one. Nothing was dispatched; deploy again." >&2`,
+    `  exit 1`,
+    `fi`,
     // Snapshot pre-existing release tags (JSON array) so a successful run can tell
     // whether IT published a new release (vs. reporting a stale pre-existing one).
-    `PRE_RELEASE_TAGS="$(gh release list --limit 100 --json tagName --jq '[.[].tagName]' 2>/dev/null || echo '[]')"`,
+    // Empty means unreadable, and then no version is reported.
+    `PRE_RELEASE_TAGS="$(gh release list --limit 100 --json tagName --jq '[.[].tagName]' 2>/dev/null)" || PRE_RELEASE_TAGS=""`,
     `echo "Dispatching workflow \${WORKFLOW} on \${REF} ..."`,
-    `gh workflow run "\${WORKFLOW}" --ref "\${REF}"${inputFlags}`,
+    `DISPATCH_EXIT=0`,
+    `DISPATCH_OUTPUT="$(gh workflow run "\${WORKFLOW}" --ref "\${REF}"${inputFlags} 2>&1)" || DISPATCH_EXIT=$?`,
+    `if [ -n "\${DISPATCH_OUTPUT}" ]; then echo "\${DISPATCH_OUTPUT}"; fi`,
+    `if [ "\${DISPATCH_EXIT}" -ne 0 ]; then exit "\${DISPATCH_EXIT}"; fi`,
     `RUN_ID=""`,
+    `if [[ "\${DISPATCH_OUTPUT}" =~ /actions/runs/([0-9]+) ]]; then RUN_ID="\${BASH_REMATCH[1]}"; fi`,
     `for _ in $(seq 1 30); do`,
+    `  if [ -n "\${RUN_ID}" ]; then break; fi`,
     // Newest run id that did NOT exist before our dispatch.
     `  RUN_ID="$(gh run list --workflow "\${WORKFLOW}" --branch "\${REF}" --event workflow_dispatch \\`,
     `    --limit 100 --json databaseId,createdAt \\`,
     `    --jq "[.[] | select([.databaseId] | inside(\${PRE_RUN_IDS}) | not)] | sort_by(.createdAt) | last | .databaseId // empty" 2>/dev/null || true)"`,
-    `  if [ -n "\${RUN_ID}" ]; then break; fi`,
-    `  sleep 2`,
+    `  if [ -z "\${RUN_ID}" ]; then sleep 2; fi`,
     `done`,
     `if [ -z "\${RUN_ID}" ]; then`,
     `  echo "github_workflow step: could not resolve a workflow run for \${WORKFLOW} on \${REF} after dispatch" >&2`,
