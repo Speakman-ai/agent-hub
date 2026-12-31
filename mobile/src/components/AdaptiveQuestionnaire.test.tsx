@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactTestRenderer } from 'react-test-renderer';
-import { LAUNCH_OPTIONS } from '@shared/test/launchRun';
+import {
+  LAUNCH_DRAFT_CHOICE,
+  LAUNCH_OFFER,
+  LAUNCH_OPTIONS,
+  deferredLaunchOptions,
+} from '@shared/test/launchRun';
+import { STEP_IDS } from '@shared/utils/adaptiveQuestionnaire';
 
 // Vitest inherits NODE_ENV=production in Agent Hub's test runner. Load the
 // development React renderer explicitly so hooks can be flushed interactively.
@@ -35,6 +41,7 @@ vi.mock('../utils/api', () => ({
 const { default: AdaptiveQuestionnaire, buildSuggestionPatch } =
   await import('./AdaptiveQuestionnaire');
 const { api } = await import('../utils/api');
+const { useLaunchOptions } = await import('@shared/hooks/useLaunchRun');
 
 const suggestProjectSetup = vi.mocked(api.suggestProjectSetup);
 
@@ -151,7 +158,7 @@ describe('mobile AdaptiveQuestionnaire', () => {
 
     it('is asked after the questions and needs a model spend cap at either level', async () => {
       const onSubmit = vi.fn();
-      const props = { onSubmit, initial: atIdentity, launchOptions: LAUNCH_OPTIONS };
+      const props = { onSubmit, initial: atIdentity, launchOffer: LAUNCH_OFFER };
       const renderer = await renderQuestionnaire(props);
       press(renderer, 'aq-continue');
       const onlyNow = renderer.root.findByProps({ testID: 'launch-only-now' });
@@ -178,15 +185,15 @@ describe('mobile AdaptiveQuestionnaire', () => {
 
     it('adds nothing when a person builds it, or when the Hub offers none', async () => {
       const sent: any[] = [];
-      for (const launchOptions of [LAUNCH_OPTIONS, null]) {
+      for (const launchOffer of [LAUNCH_OFFER, undefined]) {
         const onSubmit = vi.fn();
         const renderer = await renderQuestionnaire({
           onSubmit,
-          launchOptions,
+          launchOffer,
           initial: atIdentity,
         });
         press(renderer, 'aq-continue');
-        if (launchOptions) {
+        if (launchOffer) {
           press(renderer, 'launch-mode-build');
           press(renderer, 'aq-continue');
         }
@@ -195,6 +202,97 @@ describe('mobile AdaptiveQuestionnaire', () => {
       }
       expect(sent[0]).toEqual(sent[1]);
       expect(sent[0]).not.toHaveProperty('autonomy');
+    });
+
+    describe('from a draft that was left open', () => {
+      const has = (renderer: ReactTestRenderer, testID: string) =>
+        renderer.root.findAllByProps({ testID }).length > 0;
+      const submitOff = (renderer: ReactTestRenderer) =>
+        renderer.root.findByProps({ testID: 'aq-submit' }).props.disabled;
+      const noticeText = (renderer: ReactTestRenderer) =>
+        String(renderer.root.findAllByProps({ testID: 'launch-notice' })[0]!.props.children);
+
+      async function reopen(step: string, launch: object = LAUNCH_DRAFT_CHOICE) {
+        const { calls, load } = deferredLaunchOptions();
+        const [onSubmit, onClose] = [vi.fn(), vi.fn()];
+        const initial = { ...reviewDraft, step: STEP_IDS.indexOf(step), launch };
+        function Wizard() {
+          const { offer, refresh } = useLaunchOptions(load);
+          return (
+            <AdaptiveQuestionnaire
+              {...{ initial, onSubmit, onClose }}
+              launchOffer={offer}
+              refreshLaunchOffer={refresh}
+            />
+          );
+        }
+        let renderer!: ReactTestRenderer;
+        await TestRenderer.act(async () => {
+          renderer = TestRenderer.create(<Wizard />);
+        });
+        return {
+          ...{ renderer, calls, onSubmit, onClose },
+          answer: (over = {}) =>
+            TestRenderer.act(async () => calls.at(-1)!.resolve({ ...LAUNCH_OPTIONS, ...over })),
+          fail: () => TestRenderer.act(async () => calls.at(-1)!.reject(new Error('502'))),
+        };
+      }
+
+      it('waits at the review for the offer, asks once more, then launches', async () => {
+        const { renderer, calls, onSubmit, answer } = await reopen('review');
+        expect(submitOff(renderer)).toBe(true);
+        expect(noticeText(renderer)).toMatch(/Checking/);
+        press(renderer, 'aq-submit');
+        await answer();
+        press(renderer, 'aq-submit');
+        expect(calls).toHaveLength(2);
+        expect(onSubmit).not.toHaveBeenCalled();
+        await answer();
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+        expect(onSubmit.mock.calls[0]![0]).toMatchObject({
+          ...{ buildMode: 'launch', appSize: 'large' },
+          autonomy: { level: 'self_running', modelSpend: { dailyUsd: 7 } },
+        });
+      });
+
+      it('waits at the launch step for the offer', async () => {
+        const { renderer, answer } = await reopen('launch');
+        expect(disabled(renderer)).toBe(true);
+        expect(has(renderer, 'launch-size-large')).toBe(false);
+        await answer();
+        expect(disabled(renderer)).toBe(false);
+      });
+
+      it('says that the lookup failed and asks again', async () => {
+        const { renderer, fail, answer } = await reopen('review');
+        await fail();
+        expect(noticeText(renderer)).toMatch(/Could not find out/);
+        expect(submitOff(renderer)).toBe(true);
+        press(renderer, 'launch-notice-retry');
+        await answer();
+        expect(submitOff(renderer)).toBe(false);
+      });
+
+      it('asks what to do when launching is gone', async () => {
+        const { renderer, onSubmit, onClose, answer } = await reopen('review');
+        await answer({ available: false, reason: 'Hosting is off.' });
+        expect(noticeText(renderer)).toMatch(/Hosting is off\. .*cannot be launched later/);
+        expect(submitOff(renderer)).toBe(true);
+        press(renderer, 'launch-notice-cancel');
+        expect(onClose).toHaveBeenCalledTimes(1);
+        press(renderer, 'launch-notice-build');
+        press(renderer, 'aq-submit');
+        expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('autonomy');
+      });
+
+      it('does not make a person who builds it wait', async () => {
+        const build = { ...LAUNCH_DRAFT_CHOICE, mode: 'build' };
+        const { renderer, calls, onSubmit } = await reopen('review', build);
+        expect(has(renderer, 'launch-notice')).toBe(false);
+        press(renderer, 'aq-submit');
+        expect(calls).toHaveLength(1);
+        expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('autonomy');
+      });
     });
   });
 });

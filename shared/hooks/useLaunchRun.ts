@@ -1,11 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  canContinue,
+  currentStepId,
+  toProvisioningPayload,
+  withLaunchOffer,
+} from '../utils/adaptiveQuestionnaire.js';
 import {
   APPROVAL_REQUESTED_EVENT,
   APPROVAL_RESOLVED_EVENT,
   type ApprovalDecision,
   type ApprovalWire,
 } from '../utils/approvals.js';
-import type { LaunchOptionsWire } from '../utils/launchChoice.js';
+import {
+  LAUNCH_OFFER_LOADING,
+  launchOfferFrom,
+  wantsLaunch,
+  type LaunchOffer,
+  type LaunchOptionsWire,
+} from '../utils/launchChoice.js';
 import { LAUNCH_RUN_EVENT, type LaunchRunWire } from '../utils/launchRun.js';
 import { useLoaded, useSave, type ListedProject } from './useProjectAutonomy.js';
 
@@ -87,20 +99,67 @@ export function useLaunchRun(
 }
 
 /**
- * What New Project may offer. Null until it is known, when this Hub cannot host apps,
- * and when it does not answer, as an older one: then there is no launch to choose.
+ * What New Project may offer, and how to ask again. `refresh` resolves to the new answer;
+ * meanwhile the offer is `loading`.
  */
-export function useLaunchOptions(load: () => Promise<LaunchOptionsWire>): LaunchOptionsWire | null {
-  const [options, setOptions] = useState<LaunchOptionsWire | null>(null);
-  useEffect(() => {
-    let current = true;
-    load().then(
-      (loaded) => current && setOptions(loaded.available ? loaded : null),
-      () => {},
-    );
-    return () => {
-      current = false;
-    };
+export function useLaunchOptions(load: () => Promise<LaunchOptionsWire>) {
+  const [offer, setOffer] = useState<LaunchOffer>(LAUNCH_OFFER_LOADING);
+  const asked = useRef(0);
+  const refresh = useCallback(async (): Promise<LaunchOffer> => {
+    const nth = ++asked.current;
+    setOffer(LAUNCH_OFFER_LOADING);
+    let answer: LaunchOffer;
+    try {
+      answer = launchOfferFrom(await load());
+    } catch {
+      answer = { state: 'unknown' };
+    }
+    if (nth === asked.current) setOffer(answer);
+    return answer;
   }, [load]);
-  return options;
+  useEffect(() => {
+    void refresh();
+    return () => {
+      asked.current++;
+    };
+  }, [refresh]);
+  return { offer, refresh };
+}
+
+/**
+ * Sends the wizard's draft. An ordinary project goes out at once. For a launch the Hub is
+ * asked again first, because what it offers may have changed since the step was answered;
+ * when it did, nothing is sent and the wizard shows the new offer.
+ */
+export function useDraftSubmit(
+  stored: any,
+  offer: LaunchOffer,
+  refresh: (() => Promise<LaunchOffer>) | undefined,
+  send: (payload: ReturnType<typeof toProvisioningPayload>) => void,
+) {
+  const latest = useRef({ stored, send });
+  latest.current = { stored, send };
+  const pending = useRef<object | null>(null);
+  const cancel = useCallback(() => {
+    pending.current = null;
+  }, []);
+  useEffect(() => cancel, [cancel]);
+
+  const submit = () => {
+    const sendWith = (known: LaunchOffer) => {
+      const draft = withLaunchOffer(latest.current.stored, known);
+      if (currentStepId(draft) !== 'review' || !canContinue(draft, known)) return;
+      latest.current.send(toProvisioningPayload(draft));
+    };
+    if (!refresh || !wantsLaunch(stored.launch)) return sendWith(offer);
+    if (pending.current || !canContinue(withLaunchOffer(stored, offer), offer)) return;
+    const own = {};
+    pending.current = own;
+    void refresh().then((answer) => {
+      if (pending.current !== own) return;
+      pending.current = null;
+      sendWith(answer);
+    });
+  };
+  return { submit, cancel };
 }

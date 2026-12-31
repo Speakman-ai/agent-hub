@@ -1164,6 +1164,9 @@ features:
       - 'After "Launch it for me" the Project ready screen shows the steps of the launch, and the project has a Launch page and no "[Build]" session'
       - 'After "Build it with me" the build session opens, and the project has no Launch page and no Autonomy settings'
       - 'GET /api/launch-options says whether this Hub offers it, with the sizes; POST /api/projects/provision with autonomy and no model cap returns 400 autonomy_model_spend_cap_required'
+      - 'Reload the page at the launch step or the review after choosing "Launch it for me": the wizard comes back there with the same choices, and Create Project is disabled until the Hub has confirmed that it can launch the project'
+      - 'When that lookup fails the wizard says so with Try again; when launching is no longer available it gives the reason and offers "Build it with me instead" or Cancel. It never creates an ordinary project by itself'
+      - 'POST /api/projects/provision with buildMode launch and no autonomy returns 400 autonomy_build_mode_mismatch and creates nothing'
     paths:
       - client/src/components/NewProjectAdaptiveFlow.tsx
       - client/src/components/AdaptiveQuestionnaire.tsx
@@ -1174,6 +1177,7 @@ features:
       - mobile/src/components/LaunchChoiceStep.tsx
       - shared/utils/adaptiveQuestionnaire.ts
       - shared/utils/launchChoice.ts
+      - shared/hooks/useLaunchRun.ts
       - server/launch-options.ts
       - server/routes/launch-options.ts
       - server/routes/provisioning.ts

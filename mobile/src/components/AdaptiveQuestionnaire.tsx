@@ -17,14 +17,20 @@ import {
 } from '@shared/utils/adaptiveQuestionnaire';
 import {
   LAUNCH_REVIEW_SUBTITLE,
+  launchNotice,
   launchReviewRows,
-  type LaunchOptionsWire,
+  type LaunchChoice,
+  type LaunchOffer,
 } from '@shared/utils/launchChoice';
+import { useDraftSubmit } from '@shared/hooks/useLaunchRun';
 import { api } from '../utils/api';
 import { colors } from '../theme/colors';
-import LaunchChoiceStep from './LaunchChoiceStep';
+import LaunchChoiceStep, { LaunchOfferNotice } from './LaunchChoiceStep';
 
 type Draft = Record<string, any>;
+
+/** Outside New Project nothing offers a launch. */
+const NO_LAUNCH: LaunchOffer = { state: 'unavailable', reason: null };
 
 /** Build a safe patch from model output; unsupported values remain idk. */
 export function buildSuggestionPatch(suggestion: any, _draft: Draft, needsName: boolean): Draft {
@@ -45,8 +51,10 @@ type AdaptiveQuestionnaireProps = {
   onClose: () => void;
   submitting?: boolean;
   initial?: Partial<Draft>;
-  /** What a launch may be. Without it the launch step is not there. */
-  launchOptions?: LaunchOptionsWire | null;
+  /** What is known about launching. Without it the launch step is not there. */
+  launchOffer?: LaunchOffer;
+  /** Asks the Hub again: for a retry, and before a launch is created. */
+  refreshLaunchOffer?: () => Promise<LaunchOffer>;
 };
 
 export default function AdaptiveQuestionnaire({
@@ -54,13 +62,11 @@ export default function AdaptiveQuestionnaire({
   onClose,
   submitting = false,
   initial,
-  launchOptions = null,
+  launchOffer = NO_LAUNCH,
+  refreshLaunchOffer,
 }: AdaptiveQuestionnaireProps) {
   const [stored, setDraft] = useState<Draft>(() => ({ ...initialDraft(), ...(initial || {}) }));
-  const draft: Draft = useMemo(
-    () => withLaunchOffer(stored, launchOptions),
-    [stored, launchOptions],
-  );
+  const draft: Draft = useMemo(() => withLaunchOffer(stored, launchOffer), [stored, launchOffer]);
   const [suggesting, setSuggesting] = useState(false);
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
   const [suggestionAttempt, setSuggestionAttempt] = useState(0);
@@ -82,7 +88,7 @@ export default function AdaptiveQuestionnaire({
     // partial response may update one field, but must not cause the effect to
     // request the same suggestion again just because `draft` changed.
     if (suggestionContextRef.current) return;
-    const needsName = draft.name === IDK || !String(draft.name || '').trim();
+    const needsName = stored.name === IDK || !String(stored.name || '').trim();
     if (!needsName) return;
     suggestionContextRef.current = { needsName };
 
@@ -91,12 +97,12 @@ export default function AdaptiveQuestionnaire({
     let cancelled = false;
     api
       .suggestProjectSetup({
-        description: draft.description,
-        model: draft.generationModel || undefined,
+        description: stored.description,
+        model: stored.generationModel || undefined,
       })
       .then((suggestion: any) => {
         if (cancelled) return;
-        const patch = buildSuggestionPatch(suggestion, draft, needsName);
+        const patch = buildSuggestionPatch(suggestion, stored, needsName);
         if (Object.keys(patch).length === 0) {
           setSuggestionError(
             'AI suggestions returned no usable answers. You can retry or continue with idk defaults.',
@@ -123,7 +129,8 @@ export default function AdaptiveQuestionnaire({
     return () => {
       cancelled = true;
     };
-  }, [draft, stepId, suggestionAttempt]);
+    // `stored`, not `draft`: an answer about launching must not cancel the request.
+  }, [stored, stepId, suggestionAttempt]);
 
   useEffect(() => {
     if (!submitting) submitInFlightRef.current = false;
@@ -132,24 +139,47 @@ export default function AdaptiveQuestionnaire({
   const update = (patch: Draft) => setDraft((current: Draft) => ({ ...current, ...patch }));
   const pickIdk = (field: string) => update({ [field]: IDK });
   const handleNext = () => {
-    if (canContinue(draft)) {
-      setDraft((current: Draft) => advance(withLaunchOffer(current, launchOptions)));
+    if (canContinue(draft, launchOffer)) {
+      setDraft((current: Draft) => advance(withLaunchOffer(current, launchOffer)));
     }
   };
   const handleBack = () => {
+    cancelSubmit();
     if (stepId === 'description') onClose();
-    else setDraft((current: Draft) => goBack(withLaunchOffer(current, launchOptions)));
+    else setDraft((current: Draft) => goBack(withLaunchOffer(current, launchOffer)));
   };
+  const { submit, cancel: cancelSubmit } = useDraftSubmit(
+    stored,
+    launchOffer,
+    refreshLaunchOffer,
+    (payload) => {
+      if (submitting || submitInFlightRef.current) return;
+      submitInFlightRef.current = true;
+      try {
+        onSubmit(payload);
+      } catch (err) {
+        submitInFlightRef.current = false;
+        throw err;
+      }
+    },
+  );
   const handleSubmit = () => {
-    if (submitting || submitInFlightRef.current) return;
-    submitInFlightRef.current = true;
-    try {
-      onSubmit(toProvisioningPayload(draft));
-    } catch (err) {
-      submitInFlightRef.current = false;
-      throw err;
-    }
+    if (!submitting && !submitInFlightRef.current) submit();
   };
+  const updateLaunch = (patch: Partial<LaunchChoice>) =>
+    setDraft((current: Draft) => {
+      const offered = withLaunchOffer(current, launchOffer);
+      return { ...offered, launch: { ...offered.launch, ...patch } };
+    });
+  const blocked = !canContinue(draft, launchOffer) || (isLast && submitting);
+  const offerNotice = (
+    <LaunchOfferNotice
+      notice={launchNotice(draft.launch, launchOffer)}
+      onRetry={() => void refreshLaunchOffer?.()}
+      onBuild={() => updateLaunch({ mode: 'build' })}
+      onCancel={onClose}
+    />
+  );
   const retrySuggestions = () => {
     suggestionContextRef.current = null;
     setSuggestionAttempt((attempt) => attempt + 1);
@@ -194,36 +224,32 @@ export default function AdaptiveQuestionnaire({
           <HostingStep draft={draft} update={update} onIdk={() => pickIdk('hosting')} />
         )}
         {stepId === 'identity' && <IdentityStep draft={draft} update={update} />}
-        {stepId === 'launch' && launchOptions && (
+        {stepId === 'launch' && (
           <LaunchChoiceStep
             choice={draft.launch}
-            options={launchOptions}
-            onChange={(patch) =>
-              setDraft((current: Draft) => {
-                const offered = withLaunchOffer(current, launchOptions);
-                return { ...offered, launch: { ...offered.launch, ...patch } };
-              })
-            }
+            options={launchOffer.state === 'available' ? launchOffer.options : null}
+            notice={offerNotice}
+            onChange={updateLaunch}
           />
         )}
         {stepId === 'review' && (
-          <ReviewStep
-            draft={draft}
-            suggesting={suggesting}
-            suggestionError={suggestionError}
-            onRetrySuggestions={retrySuggestions}
-          />
+          <>
+            <ReviewStep
+              draft={draft}
+              suggesting={suggesting}
+              suggestionError={suggestionError}
+              onRetrySuggestions={retrySuggestions}
+            />
+            {offerNotice}
+          </>
         )}
       </ScrollView>
 
       <View style={styles.footer}>
         <TouchableOpacity
-          style={[
-            styles.primaryButton,
-            ((!isLast && !canContinue(draft)) || (isLast && submitting)) && styles.disabledButton,
-          ]}
+          style={[styles.primaryButton, blocked && styles.disabledButton]}
           onPress={isLast ? handleSubmit : handleNext}
-          disabled={(!isLast && !canContinue(draft)) || (isLast && submitting)}
+          disabled={blocked}
           testID={isLast ? 'aq-submit' : 'aq-continue'}
         >
           <Text style={styles.primaryButtonText}>{isLast ? 'Create Project' : 'Continue'}</Text>

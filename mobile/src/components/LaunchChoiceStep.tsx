@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { type ReactNode } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import {
   LAUNCH_CHOICE_COPY,
@@ -8,6 +8,7 @@ import {
   launchSizeLabel,
   launchSizeText,
   type LaunchChoice,
+  type LaunchNotice,
   type LaunchOptionsWire,
 } from '@shared/utils/launchChoice';
 import { colors } from '../theme/colors';
@@ -42,17 +43,64 @@ function Option({
   );
 }
 
+/** Tells a person that the Hub has not confirmed a launch, as on the web. */
+export function LaunchOfferNotice({
+  notice,
+  onRetry,
+  onBuild,
+  onCancel,
+}: {
+  notice: LaunchNotice | null;
+  onRetry: () => void;
+  onBuild: () => void;
+  onCancel: () => void;
+}) {
+  if (!notice) return null;
+  const button = (label: string, onPress: () => void, testID: string) => (
+    <TouchableOpacity
+      onPress={onPress}
+      style={styles.noticeButton}
+      testID={testID}
+      accessibilityRole="button"
+    >
+      <Text style={styles.noticeButtonText}>{label}</Text>
+    </TouchableOpacity>
+  );
+  return (
+    <View style={styles.notice}>
+      <Text
+        style={styles.noticeText}
+        accessibilityRole={notice.retry || notice.decide ? 'alert' : undefined}
+        testID="launch-notice"
+      >
+        {notice.text}
+      </Text>
+      {notice.retry ? button(LAUNCH_CHOICE_COPY.retry, onRetry, 'launch-notice-retry') : null}
+      {notice.decide ? (
+        <>
+          {button(LAUNCH_CHOICE_COPY.buildInstead, onBuild, 'launch-notice-build')}
+          {button(LAUNCH_CHOICE_COPY.cancel, onCancel, 'launch-notice-cancel')}
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 /** Build it with me, or launch it for me, as on the web. */
 export default function LaunchChoiceStep({
   choice,
   options,
+  notice,
   onChange,
 }: {
   choice: LaunchChoice;
-  options: LaunchOptionsWire;
+  /** Null while the Hub has not confirmed a launch. `notice` then takes the place of its settings. */
+  options: LaunchOptionsWire | null;
+  notice: ReactNode;
   onChange: (patch: Partial<LaunchChoice>) => void;
 }) {
   const problem = launchCapsProblem(choice);
+  const sizeGone = !options?.sizes.some(({ name }) => name === choice.size);
   const amount = (field: 'daily' | 'monthly' | 'total', label: string) => (
     <View>
       <Text style={styles.fieldLabel}>{label}</Text>
@@ -86,7 +134,8 @@ export default function LaunchChoiceStep({
         />
       ))}
 
-      {choice.mode === 'launch' ? (
+      {choice.mode === 'launch' && !options ? notice : null}
+      {choice.mode === 'launch' && options ? (
         <>
           <Text style={styles.heading}>{LAUNCH_CHOICE_COPY.levelTitle}</Text>
           {LAUNCH_LEVELS.map(({ level, label, description }) => (
@@ -116,6 +165,11 @@ export default function LaunchChoiceStep({
               testID={`launch-size-${size.name}`}
             />
           ))}
+          {sizeGone ? (
+            <Text style={styles.problem} accessibilityRole="alert" testID="launch-size-problem">
+              {LAUNCH_CHOICE_COPY.sizeGone}
+            </Text>
+          ) : null}
           <Text style={styles.hint}>{LAUNCH_CHOICE_COPY.hostingCost}</Text>
 
           <Text style={styles.heading}>{LAUNCH_CHOICE_COPY.capsTitle}</Text>
@@ -173,4 +227,22 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   problem: { color: colors.red400, fontSize: 12, marginTop: 8 },
+  notice: {
+    marginTop: 14,
+    padding: 12,
+    gap: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.amber400,
+    backgroundColor: colors.amber900_40,
+  },
+  noticeText: { color: colors.gray200, fontSize: 13, lineHeight: 19 },
+  noticeButton: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 6,
+    backgroundColor: colors.gray700,
+  },
+  noticeButtonText: { color: colors.white, fontSize: 12, fontWeight: '600' },
 });

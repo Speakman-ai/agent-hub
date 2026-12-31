@@ -4,9 +4,15 @@ import NewProjectAdaptiveFlow, {
   inferWithGithub,
   inferWithToolchain,
 } from './NewProjectAdaptiveFlow';
-import { AUTONOMY_STATE, LAUNCH_OPTIONS, launchAt } from '@shared/test/launchRun';
+import {
+  AUTONOMY_STATE,
+  LAUNCH_DRAFT_CHOICE,
+  LAUNCH_OPTIONS,
+  deferredLaunchOptions,
+  launchAt,
+} from '@shared/test/launchRun';
 import { api } from '../utils/api';
-import { ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY } from '@shared/utils/adaptiveQuestionnaire';
+import { ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY, STEP_IDS } from '@shared/utils/adaptiveQuestionnaire';
 
 describe('inferWithGithub', () => {
   it('is false for Agent Hub-hosted projects regardless of integrations', () => {
@@ -423,6 +429,121 @@ describe('NewProjectAdaptiveFlow', () => {
       expect(onProjectCreated).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'session', sessionId: 'sess-build-1' }),
       );
+    });
+
+    describe('from a restored draft', () => {
+      const reopen = (step: string, launch: object = LAUNCH_DRAFT_CHOICE) => {
+        sessionStorage.setItem(
+          ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY,
+          JSON.stringify({
+            ...{ v: 2, step: STEP_IDS.indexOf(step), description: 'a shop', hosting: 'agenthub' },
+            ...{ name: 'shop', visibility: 'private', launch, launchOffered: true },
+          }),
+        );
+        const { calls, load } = deferredLaunchOptions();
+        const onClose = vi.fn();
+        render(
+          <NewProjectAdaptiveFlow
+            {...{ provision, subscribe, onClose }}
+            loadLaunchOptions={load}
+            initialView="questionnaire"
+          />,
+        );
+        return {
+          calls,
+          answer: (over = {}) =>
+            act(async () => calls.at(-1)!.resolve({ ...LAUNCH_OPTIONS, ...over })),
+          fail: () => act(async () => calls.at(-1)!.reject(new Error('502'))),
+        };
+      };
+      const launched = expect.objectContaining({
+        ...{ buildMode: 'launch', appSize: 'large' },
+        autonomy: { level: 'self_running', modelSpend: { dailyUsd: 7, monthlyUsd: null } },
+      });
+      const notice = () => screen.getByTestId('launch-notice');
+
+      it('waits at the review for the offer, asks once more, then launches', async () => {
+        const { calls, answer } = reopen('review');
+        expect(screen.getByTestId('aq-submit')).toBeDisabled();
+        expect(notice()).toHaveTextContent(/Checking/);
+        expect(screen.getByTestId('aq-review-built-by')).toHaveTextContent('Self-running');
+        press('aq-submit');
+        await answer();
+        expect(screen.queryByTestId('launch-notice')).toBeNull();
+        press('aq-submit');
+        press('aq-submit');
+        expect(calls).toHaveLength(2);
+        expect(provision).not.toHaveBeenCalled();
+        await answer();
+        expect(provision).toHaveBeenCalledTimes(1);
+        expect(provision).toHaveBeenCalledWith(launched);
+      });
+
+      it('waits at the launch step for the offer, with the choices kept', async () => {
+        const { answer } = reopen('launch');
+        expect(screen.queryByTestId('aq-submit')).toBeNull();
+        expect(next()).toBeDisabled();
+        expect(screen.getByTestId('launch-mode-launch')).toBeChecked();
+        await answer();
+        expect(screen.getByTestId('launch-size-large')).toBeChecked();
+        expect(screen.getByTestId('launch-cap-daily')).toHaveValue('7');
+        expect(next()).toBeEnabled();
+      });
+
+      it('says that the lookup failed and asks again', async () => {
+        const { fail, answer } = reopen('review');
+        await fail();
+        expect(notice()).toHaveTextContent(/Could not find out/);
+        expect(screen.getByTestId('aq-submit')).toBeDisabled();
+        press('launch-notice-retry');
+        await answer();
+        expect(screen.getByTestId('aq-submit')).toBeEnabled();
+      });
+
+      it('asks what to do when launching is gone, and does not decide it', async () => {
+        const { answer } = reopen('review');
+        await answer({ available: false, reason: 'Hosting is off.' });
+        expect(notice()).toHaveTextContent(/Hosting is off\. .*cannot be launched later/);
+        expect(screen.getByTestId('aq-submit')).toBeDisabled();
+        press('launch-notice-build');
+        expect(screen.queryByTestId('launch-notice')).toBeNull();
+        await act(async () => press('aq-submit'));
+        expect(provision.mock.calls[0][0]).not.toHaveProperty('autonomy');
+      });
+
+      it('can be cancelled then, with the draft kept', async () => {
+        const { answer } = reopen('launch');
+        await answer({ available: false });
+        press('launch-notice-cancel');
+        expect(screen.getByTestId('project-type-picker')).toBeInTheDocument();
+        const kept = JSON.parse(sessionStorage.getItem(ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY)!);
+        expect(kept.launch.mode).toBe('launch');
+      });
+
+      it('creates nothing when the offer changed before Create, or the person went back', async () => {
+        const { answer } = reopen('review');
+        await answer();
+        press('aq-submit');
+        await answer({ sizes: LAUNCH_OPTIONS.sizes.slice(0, 1) });
+        expect(screen.getByTestId('launch-size-problem')).toBeInTheDocument();
+        press('launch-size-small');
+        press('aq-continue');
+        press('aq-submit');
+        press('aq-back');
+        await answer();
+        expect(provision).not.toHaveBeenCalled();
+      });
+
+      it('does not make a person who builds it wait', async () => {
+        const { calls } = reopen('review', { ...LAUNCH_DRAFT_CHOICE, mode: 'build' });
+        expect(screen.queryByTestId('launch-notice')).toBeNull();
+        expect(screen.getAllByTestId(/^aq-review-/)).toHaveLength(4);
+        await act(async () => press('aq-submit'));
+        expect(calls).toHaveLength(1);
+        expect(provision).toHaveBeenCalledTimes(1);
+        expect(provision.mock.calls[0][0]).not.toHaveProperty('autonomy');
+        expect(provision.mock.calls[0][0]).not.toHaveProperty('buildMode');
+      });
     });
   });
 

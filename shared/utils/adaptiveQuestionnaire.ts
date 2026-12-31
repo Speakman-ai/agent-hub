@@ -4,10 +4,12 @@
  */
 
 import {
+  LAUNCH_OFFER_LOADING,
   initialLaunchChoice,
-  launchChoiceProblem,
+  launchAnswerProblem,
   launchPayload,
-  type LaunchOptionsWire,
+  wantsLaunch,
+  type LaunchOffer,
 } from './launchChoice.js';
 import { DEFAULT_PROJECT_ICON, resolveProjectIcon } from './project-icons.js';
 
@@ -204,21 +206,28 @@ export function visibleSteps(draft?: any) {
 }
 
 /**
- * The draft as the wizard shows it, given what the Hub offers (null: no launch). The
- * offer can arrive late or a stored draft be older than it, so a review without an
- * answer to the launch step leads back to that step.
+ * The draft as the wizard shows it, given what is known of the Hub's offer. The offer
+ * never changes what the person chose: a chosen launch keeps its step whatever the Hub
+ * says. An offer can arrive late or a stored draft be older than it, so a review whose
+ * launch step has no valid answer leads back to that step.
  */
-export function withLaunchOffer(draft: any, options: LaunchOptionsWire | null): any {
-  if (!options) return draft.launchOffered ? { ...draft, launchOffered: false } : draft;
+export function withLaunchOffer(draft: any, offer: LaunchOffer): any {
   const launch = { ...initialLaunchChoice(), ...draft.launch };
-  const known = options.sizes.some((s) => s.name === launch.size);
-  const unanswered = STEP_IDS[draft.step] === 'review' && !launch.mode;
-  return {
-    ...draft,
-    launchOffered: true,
-    launch: { ...launch, size: known ? launch.size : options.defaultSize },
-    ...(unanswered && { step: STEP_IDS.indexOf('launch') }),
-  };
+  switch (offer.state) {
+    case 'loading':
+    case 'unknown':
+      return { ...draft, launch, launchOffered: wantsLaunch(launch) || !!draft.launchOffered };
+    case 'unavailable':
+      return { ...draft, launch, launchOffered: wantsLaunch(launch) };
+    case 'available': {
+      launch.size ??= offer.options.defaultSize;
+      const open = STEP_IDS[draft.step] === 'review' && launchAnswerProblem(launch, offer);
+      return {
+        ...{ ...draft, launch, launchOffered: true },
+        ...(open && { step: STEP_IDS.indexOf('launch') }),
+      };
+    }
+  }
 }
 
 /** The step a draft is at. One that was at the launch step when that went away is at the review. */
@@ -236,9 +245,10 @@ export function currentVisibleStep(draft: any) {
 /**
  * Can the user advance from the current step? Step 1 requires a valid
  * description; every other step may advance either with a concrete answer or
- * the idk sentinel.
+ * the idk sentinel. A launch needs the Hub's offer as well, and without one it can be
+ * neither chosen nor created.
  */
-export function canContinue(draft: any) {
+export function canContinue(draft: any, offer: LaunchOffer = LAUNCH_OFFER_LOADING) {
   const stepId = currentStepId(draft);
   switch (stepId) {
     case 'description':
@@ -251,9 +261,9 @@ export function canContinue(draft: any) {
         draft.visibility !== null
       );
     case 'launch':
-      return launchChoiceProblem(draft.launch) === null;
+      return launchAnswerProblem(draft.launch, offer) === null;
     case 'review':
-      return true;
+      return !wantsLaunch(draft.launch) || launchAnswerProblem(draft.launch, offer) === null;
     default:
       return false;
   }
@@ -279,8 +289,16 @@ export function goBack(draft: any) {
   return { ...draft, step: STEP_IDS.indexOf(prevId) };
 }
 
-/** Serialize the draft for the provisioning job. */
+/**
+ * Serialize the draft for the provisioning job. Throws rather than turn a chosen launch
+ * into an ordinary project, which could never be launched afterwards.
+ */
 export function toProvisioningPayload(draft: any) {
+  const launch = draft.launchOffered ? launchPayload(draft.launch) : {};
+  const wanted = wantsLaunch(draft.launch);
+  if (wanted && !launch.autonomy) {
+    throw new Error('The launch you chose is missing from the request. Nothing was created.');
+  }
   return {
     version: 2,
     description: draft.description.trim(),
@@ -297,7 +315,9 @@ export function toProvisioningPayload(draft: any) {
     // idk → Hub hosting (the recommended default).
     hostOnAgentHub: draft.hosting !== 'github',
     generationModel: draft.generationModel || null,
-    ...(draft.launchOffered ? launchPayload(draft.launch) : {}),
+    ...launch,
+    // Said apart from `autonomy`, so that the server can tell when that got lost.
+    ...(wanted && { buildMode: 'launch' }),
   };
 }
 

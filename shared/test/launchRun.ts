@@ -1,6 +1,6 @@
 /** One launch per situation, shared by the web and mobile tests of the launch view. */
 import type { ApprovalWire } from '../utils/approvals.js';
-import type { LaunchOptionsWire } from '../utils/launchChoice.js';
+import type { LaunchChoice, LaunchOffer, LaunchOptionsWire } from '../utils/launchChoice.js';
 import {
   LAUNCH_FAILURES,
   LAUNCH_STEPS,
@@ -124,3 +124,20 @@ export const LAUNCH_OPTIONS: LaunchOptionsWire = {
   ],
   alwaysAsk: [{ kind: 'production_deploy', label: 'Production deploy', description: 'Deploys.' }],
 };
+export const LAUNCH_OFFER: LaunchOffer = { state: 'available', options: LAUNCH_OPTIONS };
+
+/** What a person who chose "Launch it for me" left in the wizard. */
+export const LAUNCH_DRAFT_CHOICE: LaunchChoice = {
+  ...{ mode: 'launch', level: 'self_running', size: 'large' },
+  ...{ daily: '7', monthly: '', total: '' },
+};
+
+/** A lookup that answers when the test says so, one answer per call. */
+export function deferredLaunchOptions() {
+  const calls: Array<{ resolve: (o: LaunchOptionsWire) => void; reject: (e: Error) => void }> = [];
+  return {
+    calls,
+    load: () =>
+      new Promise<LaunchOptionsWire>((resolve, reject) => calls.push({ resolve, reject })),
+  };
+}

@@ -54,7 +54,9 @@ import type { AuthenticatedRequest } from '../auth.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
+import { AUTONOMY_ERROR } from '../../shared/utils/projectAutonomy.js';
 
+const BuildModeSchema = z.enum(['build', 'launch']);
 const APP_SIZES = Object.keys(PRODUCTION_APP_SIZES) as [ProductionAppSize, ...ProductionAppSize[]];
 
 registerPath({
@@ -120,6 +122,10 @@ registerPath({
                 description:
                   'Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`. A model spend cap is required at every level, else `400` with `autonomy_model_spend_cap_required`.',
               }),
+              buildMode: BuildModeSchema.optional().openapi({
+                description:
+                  'What the person chose in New Project. When given it must agree with `autonomy` (`launch` with it, `build` without it), else `400` with `autonomy_build_mode_mismatch`: a project created without the option can never get it.',
+              }),
               appSize: z.enum(APP_SIZES).nullable().optional().openapi({
                 description:
                   'What the app of a self-running project may use. `GET /api/launch-options` lists the sizes. Default `small`. Ignored without `autonomy`.',
@@ -142,7 +148,7 @@ registerPath({
     },
     400: {
       description:
-        'Missing description, an invalid `autonomy` or `appSize`, or no model spend cap.',
+        'Missing description, an invalid `autonomy`, `buildMode` or `appSize`, a `buildMode` that contradicts `autonomy`, or no model spend cap.',
     },
     403: {
       description: 'An agent asked for the self-running option (`autonomy_requires_person`).',
@@ -470,6 +476,19 @@ export default function createProvisioningRoutes(deps: RouteDeps): Router {
       autonomyOption.data,
       (req as AuthenticatedRequest).authUserId ?? null,
     );
+    const buildMode = BuildModeSchema.optional().safeParse(payload.buildMode);
+    if (!buildMode.success) {
+      return res.status(400).json({ error: 'buildMode must be build or launch' });
+    }
+    if (buildMode.data && (buildMode.data === 'launch') !== !!autonomy) {
+      return res.status(400).json({
+        error:
+          buildMode.data === 'launch'
+            ? 'The request says to launch the project but has no self-running option. Nothing was created, because the option cannot be added later.'
+            : 'The request says to build the project with a person but has the self-running option. Nothing was created.',
+        code: AUTONOMY_ERROR.buildModeMismatch,
+      });
+    }
     if (autonomy) {
       const refused = autonomyPersonRefusal(req) ?? launchCapRefusal(autonomy);
       if (refused) return res.status(refused.status).json(refused.body);

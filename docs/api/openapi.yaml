@@ -82365,6 +82365,12 @@ paths:
                       description: Model spend plus estimated hosting and database cost at which automatic work stops until the UTC month ends. The live app keeps running. Optional, also for `self_running`, and no substitute for `modelSpend`.
                   additionalProperties: false
                   description: Create the project with the self-running option. This is the only time it can be chosen. The caller becomes its owner; agents get `403`. A model spend cap is required at every level, else `400` with `autonomy_model_spend_cap_required`.
+                buildMode:
+                  type: string
+                  enum:
+                    - build
+                    - launch
+                  description: "What the person chose in New Project. When given it must agree with `autonomy` (`launch` with it, `build` without it), else `400` with `autonomy_build_mode_mismatch`: a project created without the option can never get it."
                 appSize:
                   type: string
                   nullable: true
@@ -82397,7 +82403,7 @@ paths:
                   - wsUrl
                   - projectId
         "400":
-          description: Missing description, an invalid `autonomy` or `appSize`, or no model spend cap.
+          description: Missing description, an invalid `autonomy`, `buildMode` or `appSize`, a `buildMode` that contradicts `autonomy`, or no model spend cap.
         "403":
           description: An agent asked for the self-running option (`autonomy_requires_person`).
         "500":

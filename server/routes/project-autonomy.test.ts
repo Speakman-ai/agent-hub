@@ -343,6 +343,33 @@ describe('New Project provisioning', () => {
       .expect(400);
     expect(uncapped.body.code).toBe('autonomy_model_spend_cap_required');
   });
+
+  it('creates nothing when what the person chose contradicts the option', async () => {
+    setProvisioningExecutorFactory(() => ({ runPhase: async () => ({ status: 'ok' }) }));
+    const capped = { level: 'supervised', modelSpend: { dailyUsd: 5 } };
+    const send = (buildMode: unknown, autonomy?: unknown) => {
+      const name = `mode-${Math.random().toString(36).slice(2)}`;
+      return request
+        .post('/api/projects/provision')
+        .send({ description: 'An app', name, buildMode, autonomy })
+        .then((res) => ({ res, project: findProject(name) }));
+    };
+    for (const [mode, autonomy] of [
+      ['launch', undefined],
+      ['launch', { ...capped, enabled: false }],
+      ['build', capped],
+    ] as const) {
+      const { res, project } = await send(mode, autonomy);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('autonomy_build_mode_mismatch');
+      expect(project).toBeFalsy();
+    }
+    expect((await send('later')).res.status).toBe(400);
+    expect((await send('launch', capped)).project?.autonomy).toBeTruthy();
+    const built = await send('build');
+    expect(built.res.status).toBe(201);
+    expect(built.project).not.toHaveProperty('autonomy');
+  });
 });
 
 describe('who may change it', () => {

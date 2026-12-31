@@ -104,6 +104,8 @@ export interface ProvisioningPayload {
   visibility?: string | null;
   /** The self-running option (`AutonomyCreateSchema`); left out means not chosen. */
   autonomy?: unknown;
+  /** `launch` or `build`: what the person chose, to be checked against `autonomy`. */
+  buildMode?: unknown;
   [key: string]: unknown;
 }
 

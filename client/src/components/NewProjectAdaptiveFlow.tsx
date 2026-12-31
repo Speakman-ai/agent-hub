@@ -74,7 +74,7 @@ export default function NewProjectAdaptiveFlow({
   /** Test hook: skip the type picker and start at the named view. */
   initialView = 'type-picker',
 }: any) {
-  const launchOptions = useLaunchOptions(loadLaunchOptions);
+  const { offer: launchOffer, refresh: refreshLaunchOffer } = useLaunchOptions(loadLaunchOptions);
   const [launched, setLaunched] = useState(false);
   const [view, setView] = useState(initialView);
   const [events, setEvents] = useState<any[]>([]);
@@ -293,7 +293,8 @@ export default function NewProjectAdaptiveFlow({
       <AdaptiveQuestionnaire
         onSubmit={start}
         onClose={() => setView('type-picker')}
-        launchOptions={launchOptions}
+        launchOffer={launchOffer}
+        refreshLaunchOffer={refreshLaunchOffer}
       />
     );
   }

@@ -82,6 +82,7 @@ export const AUTONOMY_ERROR = {
   requiresPerson: 'autonomy_requires_person',
   requiresAdmin: 'autonomy_requires_admin',
   spendCapRequired: 'autonomy_model_spend_cap_required',
+  buildModeMismatch: 'autonomy_build_mode_mismatch',
   ownerSelfOnly: 'autonomy_owner_self_only',
 } as const;
 

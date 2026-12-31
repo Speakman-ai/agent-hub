@@ -18,11 +18,17 @@ import {
 } from '@shared/utils/adaptiveQuestionnaire';
 import {
   LAUNCH_REVIEW_SUBTITLE,
+  launchNotice,
   launchReviewRows,
   type LaunchChoice,
+  type LaunchOffer,
 } from '@shared/utils/launchChoice';
+import { useDraftSubmit } from '@shared/hooks/useLaunchRun';
 import { api } from '../utils/api';
-import LaunchChoiceStep from './LaunchChoiceStep';
+import LaunchChoiceStep, { LaunchOfferNotice } from './LaunchChoiceStep';
+
+/** Outside New Project nothing offers a launch. */
+const NO_LAUNCH: LaunchOffer = { state: 'unavailable', reason: null };
 
 /**
  * Adaptive Questionnaire.
@@ -40,17 +46,20 @@ import LaunchChoiceStep from './LaunchChoiceStep';
  *   Called when the user hits Back on step 1 or closes the wizard.
  * @param {object} [props.initial]
  *   Optional initial draft override (for tests / deep-linking).
- * @param {object | null} [props.launchOptions]
- *   What a launch may be (`useLaunchOptions`). Without it the launch step is not there.
+ * @param {LaunchOffer} [props.launchOffer]
+ *   What is known about launching (`useLaunchOptions`). Without it the launch step is not there.
+ * @param {() => Promise<LaunchOffer>} [props.refreshLaunchOffer]
+ *   Asks the Hub again: for a retry, and before a launch is created.
  */
 export default function AdaptiveQuestionnaire({
   onSubmit,
   onClose,
   initial,
-  launchOptions = null,
+  launchOffer = NO_LAUNCH,
+  refreshLaunchOffer,
 }: any) {
   const [stored, setDraft] = useState(() => ({ ...initialDraft(), ...(initial || {}) }));
-  const draft = useMemo(() => withLaunchOffer(stored, launchOptions), [stored, launchOptions]);
+  const draft = useMemo(() => withLaunchOffer(stored, launchOffer), [stored, launchOffer]);
   const hasRestoredRef = useRef(false);
 
   // ---- Draft persistence (sessionStorage) ----
@@ -89,36 +98,42 @@ export default function AdaptiveQuestionnaire({
   const isLast = stepId === 'review';
 
   const handleNext = useCallback(() => {
-    if (!canContinue(draft)) return;
-    setDraft((d: any) => advance(withLaunchOffer(d, launchOptions)));
-  }, [draft, launchOptions]);
+    if (!canContinue(draft, launchOffer)) return;
+    setDraft((d: any) => advance(withLaunchOffer(d, launchOffer)));
+  }, [draft, launchOffer]);
+
+  const { submit, cancel: cancelSubmit } = useDraftSubmit(
+    stored,
+    launchOffer,
+    refreshLaunchOffer,
+    (payload) => {
+      if (!onSubmit) return;
+      try {
+        sessionStorage.removeItem(ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY);
+      } catch {
+        /* ignore */
+      }
+      onSubmit(payload);
+    },
+  );
 
   const handleBack = useCallback(() => {
+    cancelSubmit();
     if (stepId === 'description') {
       if (onClose) onClose();
       return;
     }
-    setDraft((d: any) => goBack(withLaunchOffer(d, launchOptions)));
-  }, [stepId, onClose, launchOptions]);
+    setDraft((d: any) => goBack(withLaunchOffer(d, launchOffer)));
+  }, [stepId, onClose, launchOffer, cancelSubmit]);
 
   const updateLaunch = useCallback(
     (patch: Partial<LaunchChoice>) =>
       setDraft((d: any) => {
-        const offered = withLaunchOffer(d, launchOptions);
+        const offered = withLaunchOffer(d, launchOffer);
         return { ...offered, launch: { ...offered.launch, ...patch } };
       }),
-    [launchOptions],
+    [launchOffer],
   );
-
-  const handleSubmit = useCallback(() => {
-    if (!onSubmit) return;
-    try {
-      sessionStorage.removeItem(ADAPTIVE_QUESTIONNAIRE_DRAFT_KEY);
-    } catch {
-      /* ignore */
-    }
-    onSubmit(toProvisioningPayload(draft));
-  }, [draft, onSubmit]);
 
   const pickIdk = useCallback((field: any) => {
     setDraft((d: any) => ({ ...d, [field]: IDK }));
@@ -151,6 +166,15 @@ export default function AdaptiveQuestionnaire({
       })
       .finally(() => setSuggesting(false));
   }, [stepId, draft]);
+
+  const offerNotice = (
+    <LaunchOfferNotice
+      notice={launchNotice(draft.launch, launchOffer)}
+      onRetry={() => void refreshLaunchOffer?.()}
+      onBuild={() => updateLaunch({ mode: 'build' })}
+      onCancel={() => onClose?.()}
+    />
+  );
 
   return (
     <div
@@ -191,11 +215,17 @@ export default function AdaptiveQuestionnaire({
           {stepId === 'launch' && (
             <LaunchChoiceStep
               choice={draft.launch}
-              options={launchOptions}
+              options={launchOffer.state === 'available' ? launchOffer.options : null}
+              notice={offerNotice}
               onChange={updateLaunch}
             />
           )}
-          {stepId === 'review' && <ReviewStep draft={draft} suggesting={suggesting} />}
+          {stepId === 'review' && (
+            <>
+              <ReviewStep draft={draft} suggesting={suggesting} />
+              {offerNotice}
+            </>
+          )}
         </div>
       </div>
 
@@ -205,8 +235,9 @@ export default function AdaptiveQuestionnaire({
           {isLast ? (
             <button
               type="button"
-              onClick={handleSubmit}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition-colors"
+              onClick={submit}
+              disabled={!canContinue(draft, launchOffer)}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition-colors disabled:cursor-not-allowed"
               data-testid="aq-submit"
             >
               Create Project
@@ -215,7 +246,7 @@ export default function AdaptiveQuestionnaire({
             <button
               type="button"
               onClick={handleNext}
-              disabled={!canContinue(draft)}
+              disabled={!canContinue(draft, launchOffer)}
               className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition-colors disabled:cursor-not-allowed"
               data-testid="aq-continue"
             >

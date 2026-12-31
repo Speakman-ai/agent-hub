@@ -25,7 +25,9 @@ export default function NewProjectScreen({ navigation }: any) {
     setActiveSessionId,
     subscribeInitialBuild,
   } = useApp();
-  const launchOptions = useLaunchOptions(api.getLaunchOptions);
+  const { offer: launchOffer, refresh: refreshLaunchOffer } = useLaunchOptions(
+    api.getLaunchOptions,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdProject, setCreatedProject] = useState<any>(null);
@@ -240,7 +242,8 @@ export default function NewProjectScreen({ navigation }: any) {
         onSubmit={handleSubmit}
         onClose={() => navigation.goBack()}
         submitting={submitting}
-        launchOptions={launchOptions}
+        launchOffer={launchOffer}
+        refreshLaunchOffer={refreshLaunchOffer}
       />
     </SafeAreaView>
   );

@@ -8,6 +8,7 @@ import {
   launchSizeLabel,
   launchSizeText,
   type LaunchChoice,
+  type LaunchNotice,
   type LaunchOptionsWire,
 } from '@shared/utils/launchChoice';
 
@@ -56,17 +57,62 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
   );
 }
 
+/** Tells a person that the Hub has not confirmed a launch, and what they can do. */
+export function LaunchOfferNotice({
+  notice,
+  onRetry,
+  onBuild,
+  onCancel,
+}: {
+  notice: LaunchNotice | null;
+  onRetry: () => void;
+  onBuild: () => void;
+  onCancel: () => void;
+}) {
+  if (!notice) return null;
+  const button = (label: string, onClick: () => void, testId: string) => (
+    <button
+      type="button"
+      onClick={onClick}
+      data-testid={testId}
+      className="rounded-lg border border-gray-600 bg-gray-800 px-3 py-1.5 text-xs font-medium text-gray-100 hover:bg-gray-700"
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div
+      role={notice.retry || notice.decide ? 'alert' : 'status'}
+      data-testid="launch-notice"
+      className="mt-4 space-y-3 rounded-lg border border-amber-600/50 bg-amber-950/40 p-3 text-sm text-amber-100"
+    >
+      <p>{notice.text}</p>
+      {notice.retry && button(LAUNCH_CHOICE_COPY.retry, onRetry, 'launch-notice-retry')}
+      {notice.decide && (
+        <div className="flex flex-wrap gap-2">
+          {button(LAUNCH_CHOICE_COPY.buildInstead, onBuild, 'launch-notice-build')}
+          {button(LAUNCH_CHOICE_COPY.cancel, onCancel, 'launch-notice-cancel')}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Build it with me, or launch it for me: the one place the self-running option is chosen. */
 export default function LaunchChoiceStep({
   choice,
   options,
+  notice,
   onChange,
 }: {
   choice: LaunchChoice;
-  options: LaunchOptionsWire;
+  /** Null while the Hub has not confirmed a launch. `notice` then takes the place of its settings. */
+  options: LaunchOptionsWire | null;
+  notice: ReactNode;
   onChange: (patch: Partial<LaunchChoice>) => void;
 }) {
   const problem = launchCapsProblem(choice);
+  const sizeGone = !options?.sizes.some(({ name }) => name === choice.size);
   const amount = (field: 'daily' | 'monthly' | 'total', label: string) => (
     <label className="block text-xs text-gray-400">
       {label}
@@ -104,7 +150,8 @@ export default function LaunchChoiceStep({
         ))}
       </div>
 
-      {choice.mode === 'launch' && (
+      {choice.mode === 'launch' && !options && notice}
+      {choice.mode === 'launch' && options && (
         <>
           <Group title={LAUNCH_CHOICE_COPY.levelTitle}>
             <div role="radiogroup" aria-label={LAUNCH_CHOICE_COPY.levelTitle} className="space-y-2">
@@ -142,6 +189,11 @@ export default function LaunchChoiceStep({
                 />
               ))}
             </div>
+            {sizeGone && (
+              <p className="text-xs text-red-400" role="alert" data-testid="launch-size-problem">
+                {LAUNCH_CHOICE_COPY.sizeGone}
+              </p>
+            )}
             <p className="text-xs text-gray-400">{LAUNCH_CHOICE_COPY.hostingCost}</p>
           </Group>
 

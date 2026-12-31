@@ -25,6 +25,21 @@ export interface LaunchOptionsWire {
   alwaysAsk: Array<{ kind: string; label: string; description: string }>;
 }
 
+/** What is known about launching on this Hub. Only `unavailable` is a no. */
+export type LaunchOffer =
+  | { state: 'loading' }
+  | { state: 'available'; options: LaunchOptionsWire }
+  | { state: 'unavailable'; reason: string | null }
+  /** The Hub was asked and gave no answer. */
+  | { state: 'unknown' };
+
+export const LAUNCH_OFFER_LOADING: LaunchOffer = { state: 'loading' };
+
+export const launchOfferFrom = (options: LaunchOptionsWire): LaunchOffer =>
+  options.available
+    ? { state: 'available', options }
+    : { state: 'unavailable', reason: options.reason ?? null };
+
 /** What the step holds. Caps are what was typed. */
 export interface LaunchChoice {
   mode: 'build' | 'launch' | null;
@@ -59,6 +74,20 @@ export const LAUNCH_CHOICE_COPY = {
   hostingCost: 'The live app runs in this Hub’s cloud account and adds to its operator’s bill.',
   asksTitle: 'Agents still ask you first about:',
   ownerNote: 'Agents work with your sign-ins, and approvals and reports go to you.',
+  sizeGone: 'This Hub does not offer the chosen app size any more. Choose another.',
+  checking: 'Checking whether this Hub can launch the project. Your choices are kept.',
+  checkFailed:
+    'Could not find out whether this Hub can launch the project. Nothing was created and your choices are kept.',
+  /** For a person who was never shown the step, because the Hub has not answered. */
+  notAsked:
+    'This Hub has not said whether it can launch projects for you. A project created now is built with you in a session and cannot be launched later.',
+  unavailable: 'Launching is not available on this Hub now.',
+  unavailableAsk: 'An Admin of this Hub can see why.',
+  unavailableResult:
+    'Creating the project now would make an ordinary project, which cannot be launched later.',
+  retry: 'Try again',
+  buildInstead: 'Build it with me instead',
+  cancel: 'Cancel',
 } as const;
 
 export const LAUNCH_MODES = [
@@ -107,6 +136,64 @@ export function launchChoiceProblem(choice: LaunchChoice | null | undefined): st
   if (!choice?.mode) return 'Choose one of the two.';
   if (choice.mode === 'build') return null;
   return choice.size ? launchCapsProblem(choice) : 'Choose an app size.';
+}
+
+export const wantsLaunch = (choice: LaunchChoice | null | undefined): boolean =>
+  choice?.mode === 'launch';
+
+/** Why a project cannot be created with this choice on this Hub now, or null. */
+export function launchAnswerProblem(
+  choice: LaunchChoice | null | undefined,
+  offer: LaunchOffer,
+): string | null {
+  const problem = launchChoiceProblem(choice);
+  if (!wantsLaunch(choice)) return problem;
+  if (offer.state !== 'available') return launchNotice(choice, offer)!.text;
+  if (problem) return problem;
+  return offer.options.sizes.some(({ name }) => name === choice!.size)
+    ? null
+    : LAUNCH_CHOICE_COPY.sizeGone;
+}
+
+export interface LaunchNotice {
+  text: string;
+  /** The Hub can be asked again. */
+  retry: boolean;
+  /** The person has to say whether to go on without a launch. */
+  decide: boolean;
+}
+
+/** What to tell a person whose choice the Hub has not confirmed, or null. */
+export function launchNotice(
+  choice: LaunchChoice | null | undefined,
+  offer: LaunchOffer,
+): LaunchNotice | null {
+  if (choice?.mode === 'build') return null;
+  const wanted = wantsLaunch(choice);
+  switch (offer.state) {
+    case 'available':
+      return null;
+    case 'loading':
+      return {
+        text: wanted ? LAUNCH_CHOICE_COPY.checking : LAUNCH_CHOICE_COPY.notAsked,
+        ...{ retry: false, decide: false },
+      };
+    case 'unknown':
+      return {
+        text: wanted ? LAUNCH_CHOICE_COPY.checkFailed : LAUNCH_CHOICE_COPY.notAsked,
+        ...{ retry: true, decide: false },
+      };
+    case 'unavailable':
+      if (!wanted) return null;
+      return {
+        text: [
+          LAUNCH_CHOICE_COPY.unavailable,
+          offer.reason ?? LAUNCH_CHOICE_COPY.unavailableAsk,
+          LAUNCH_CHOICE_COPY.unavailableResult,
+        ].join(' '),
+        ...{ retry: false, decide: true },
+      };
+  }
 }
 
 /** What the choice adds to the request that creates the project. Nothing without a launch. */
