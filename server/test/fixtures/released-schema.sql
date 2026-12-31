@@ -1,4 +1,4 @@
--- Schema of release 2.31.349. Written by the release workflow; do not edit.
+-- Schema of release 2.31.350. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
