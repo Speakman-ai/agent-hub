@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync } from 'fs';
-import path from 'path';
 import { describe, it, expect, beforeAll } from 'vitest';
 import type supertest from 'supertest';
 import { getRequest, createProject, createCard } from './helpers.js';
@@ -274,22 +272,5 @@ describe('POST /board/cards/:id/epic — auto-phase on link/unlink', () => {
     const updated = res.body as { epic_id: string; phase_id: string };
     expect(updated.epic_id).toBe(epicB);
     expect(updated.phase_id).toBe(phaseB);
-  });
-});
-
-describe('server code that files its own cards', () => {
-  it('links them to an epic only through linkCardToEpic', () => {
-    const serverDir = path.resolve(import.meta.dirname, '..');
-    const offenders = readdirSync(serverDir, { recursive: true, encoding: 'utf8' })
-      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
-      .filter((f) => !/(^|[\\/])(node_modules|test)[\\/]/.test(f))
-      .filter((f) => f !== path.join('routes', 'board.ts'))
-      .filter((f) =>
-        /updateKanbanCardEpic\s*\.run/.test(readFileSync(path.join(serverDir, f), 'utf8')),
-      );
-    expect(
-      offenders,
-      'updateKanbanCardEpic leaves the card outside every phase; call linkCardToEpic from routes/board.ts',
-    ).toEqual([]);
   });
 });

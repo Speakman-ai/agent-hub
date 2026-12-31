@@ -66,7 +66,8 @@ permissions:
 
 jobs:
   # Test suites are not run from GitHub Actions. Release is manually triggered
-  # after the Agent Hub finalize flow has checked the change.
+  # after the Agent Hub finalize flow has checked the change. The one exception
+  # is what the release itself changes: the tests that read the schema it writes.
   release:
     name: Tag & release
     runs-on: ubuntu-latest
@@ -74,6 +75,7 @@ jobs:
       version: ${{ steps.bump.outputs.version }}
       tag: ${{ steps.bump.outputs.tag }}
       previous_tag: ${{ steps.bump.outputs.previous_tag }}
+      schema_refreshed: ${{ steps.schema.outputs.refreshed }}
     steps:
       # Checkout with RELEASE_PAT so the version-bump commit + tag push can
       # re-trigger downstream workflows. A fine-grained PAT scoped to this
@@ -88,7 +90,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # The version the tests are run with everywhere else.
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Configure git identity
@@ -138,14 +141,47 @@ jobs:
           # The next version's tests upgrade a database of this one.
           npm run snapshot:released-schema
 
+      # This commit does not go through Finalize, so a test that the new schema
+      # breaks would fail in every session from here on. The release goes on
+      # without the new schema then, because it may be an urgent fix and no Hub
+      # reads the file: tests and previews keep upgrading from the older release.
+      - name: Check the tests that read the released schema
+        id: schema
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          set -euo pipefail
+          SCHEMA=server/test/fixtures/released-schema.sql
+          if timeout --kill-after=30s 10m npm run check:released-schema; then
+            echo "refreshed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git checkout HEAD -- "$SCHEMA"
+          echo "refreshed=false" >> "$GITHUB_OUTPUT"
+          KEPT=$(sed -n '1s/^-- Schema of release \([^ ]*\)\. .*/v\1/p' "$SCHEMA")
+          echo "::warning title=Released schema not refreshed::Tests fail with the schema of $TAG, so $SCHEMA stays at ${KEPT:-the previous release}. The release goes on."
+          {
+            echo "## Released schema not refreshed"
+            echo ""
+            echo "The tests that read \`$SCHEMA\` fail with the schema of $TAG, or did not finish. The file stays at ${KEPT:-the previous release} and $TAG is released without the new one."
+            echo ""
+            echo "To fix it on a branch: \`npm run snapshot:released-schema\`, then \`npm run check:released-schema\`, and change the tests that fail. The next release tries again."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Commit, tag, and push
         env:
           TAG: ${{ steps.bump.outputs.tag }}
           VERSION: ${{ steps.bump.outputs.version }}
+          SCHEMA_REFRESHED: ${{ steps.schema.outputs.refreshed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          MESSAGE="chore(release): $TAG"
+          if [ "$SCHEMA_REFRESHED" != "true" ]; then
+            MESSAGE="$MESSAGE"$'\n\n'"released-schema.sql was not refreshed: tests fail with the schema of $TAG."$'\n'"$RUN_URL"
+          fi
           git add package.json package-lock.json server/package.json server/package-lock.json docs/api/openapi.yaml server/test/fixtures/released-schema.sql
-          git commit -m "chore(release): $TAG"
+          git commit -m "$MESSAGE"
           git tag -a "$TAG" -m "Release $TAG"
           git push origin main
           git push origin "$TAG"
@@ -179,6 +215,20 @@ jobs:
           gh release create "$TAG" \
             --title "$TAG" \
             --notes-file notes.md
+
+  released-schema:
+    name: Released schema was refreshed
+    # Shows the kept-back schema as a failed job. It must not fail the run: the
+    # Hub's production deployment takes its result from the run's.
+    needs: release
+    if: needs.release.outputs.schema_refreshed == 'false'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report the schema that was kept back
+        run: |
+          echo "::error::released-schema.sql was not refreshed, because tests fail with the new schema. See the summary of this run."
+          exit 1
 
   build-mac:
     name: Build & upload macOS DMGs

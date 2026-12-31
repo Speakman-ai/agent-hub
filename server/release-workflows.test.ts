@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parse as parseYaml } from 'yaml';
@@ -86,6 +87,33 @@ describe('release workflows', () => {
     );
   });
 
+  it('release-all.yml runs the tests that read the schema after writing it and before the push', () => {
+    const { steps } = parseYaml(readWorkflow('release-all.yml')).jobs.release;
+    const order = [
+      'npm run snapshot:released-schema',
+      'npm run check:released-schema',
+      'git commit',
+      'git push origin main',
+    ].map((command) => steps.findIndex((s: { run?: string }) => s.run?.includes(command)));
+    expect(order).not.toContain(-1);
+    expect(order[0]).toBeLessThan(order[1]);
+    expect(order[1]).toBeLessThan(order[2]);
+    expect(order[2]).toBe(order[3]);
+    expect(steps[order[1]]).not.toHaveProperty('if');
+    expect(steps[order[1]]).not.toHaveProperty('continue-on-error');
+  });
+
+  it('release-all.yml shows a schema that was kept back without failing the run', () => {
+    const { jobs } = parseYaml(readWorkflow('release-all.yml'));
+    const report = jobs['released-schema'];
+    expect(report.if).toBe("needs.release.outputs.schema_refreshed == 'false'");
+    expect(report['continue-on-error']).toBe(true);
+    expect(jobs.release.outputs.schema_refreshed).toBe('${{ steps.schema.outputs.refreshed }}');
+    for (const [name, job] of Object.entries<{ needs?: string | string[] }>(jobs)) {
+      expect([job.needs].flat(), name).not.toContain('released-schema');
+    }
+  });
+
   it('configures non-gating reusable AMI bakes inside the called workflow', () => {
     const bake = parseYaml(readWorkflow('bake-finalize-runner-ami.yml'));
     const release = parseYaml(readWorkflow('release-all.yml'));
@@ -133,6 +161,109 @@ describe('release workflows', () => {
     // The prod fleet has no static default tag, so the image must be mandatory.
     expect(fleetDefault).toBe('prod');
     expect(imageRequired).toBe(true);
+  });
+});
+
+/** The two steps as the runner would run them, on a repo whose `origin` is a folder. */
+describe('release-all.yml: the released schema in the release commit', () => {
+  const SCHEMA = 'server/test/fixtures/released-schema.sql';
+
+  function release(checkExit: number) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-schema-'));
+    const repo = path.join(dir, 'repo');
+    const origin = path.join(dir, 'origin.git');
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe' });
+    fs.mkdirSync(path.join(repo, path.dirname(SCHEMA)), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'docs/api'), { recursive: true });
+    execFileSync('git', ['init', '-q', '--bare', origin]);
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Release');
+    git('config', 'user.email', 'release@example.com');
+    git('remote', 'add', 'origin', origin);
+    const bumped = ['package.json', 'package-lock.json'].flatMap((f) => [f, `server/${f}`]);
+    const write = (version: string) => {
+      for (const f of [...bumped, 'docs/api/openapi.yaml']) {
+        fs.writeFileSync(path.join(repo, f), version);
+      }
+      fs.writeFileSync(
+        path.join(repo, SCHEMA),
+        `-- Schema of release ${version}. Written by the release workflow; do not edit.\n`,
+      );
+    };
+    write('1.0.0');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'before');
+    write('1.0.1');
+
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    const calls = path.join(dir, 'npm-calls');
+    fs.writeFileSync(
+      path.join(bin, 'npm'),
+      `#!/bin/sh\necho "$* $(head -c 26 ${SCHEMA})" >> "${calls}"\nexit ${checkExit}\n`,
+      { mode: 0o755 },
+    );
+    const output = path.join(dir, 'output');
+    const summary = path.join(dir, 'summary');
+    fs.writeFileSync(output, '');
+    fs.writeFileSync(summary, '');
+    const { steps } = parseYaml(readWorkflow('release-all.yml')).jobs.release;
+    const run = (name: string, env: Record<string, string> = {}) => {
+      const step = steps.find((s: { name: string }) => s.name === name);
+      const result = spawnSync('bash', ['-e', '-c', step.run], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          TAG: 'v1.0.1',
+          VERSION: '1.0.1',
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: summary,
+          ...env,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const log = run('Check the tests that read the released schema');
+    const refreshed = /^refreshed=(.*)$/m.exec(fs.readFileSync(output, 'utf8'))![1]!;
+    run('Commit, tag, and push', { SCHEMA_REFRESHED: refreshed, RUN_URL: 'https://run.example' });
+    const pushed = (args: string[]) =>
+      execFileSync('git', ['--git-dir', origin, ...args], { encoding: 'utf8' });
+    const result = {
+      log,
+      refreshed,
+      calls: fs.readFileSync(calls, 'utf8').trim(),
+      summary: fs.readFileSync(summary, 'utf8'),
+      schema: pushed(['show', `main:${SCHEMA}`]),
+      version: pushed(['show', 'v1.0.1:package.json']),
+      message: pushed(['log', '-1', '--format=%B', 'main']).trim(),
+    };
+    fs.rmSync(dir, { recursive: true, force: true });
+    return result;
+  }
+
+  it('pushes the new schema when the tests pass with it', () => {
+    const r = release(0);
+    expect(r.calls).toBe('run check:released-schema -- Schema of release 1.0.1');
+    expect(r.refreshed).toBe('true');
+    expect(r.schema).toContain('release 1.0.1.');
+    expect(r.message).toBe('chore(release): v1.0.1');
+    expect(r.summary).toBe('');
+  });
+
+  it('releases with the schema of the release before when they fail, and says so', () => {
+    const r = release(1);
+    expect(r.refreshed).toBe('false');
+    expect(r.schema).toContain('release 1.0.0.');
+    expect(r.version).toBe('1.0.1');
+    expect(r.log).toMatch(/^::warning .*v1\.0\.1.*stays at v1\.0\.0/m);
+    expect(r.summary).toContain('stays at v1.0.0');
+    expect(r.message).toMatch(
+      /^chore\(release\): v1\.0\.1\n\nreleased-schema\.sql was not refreshed: .*\nhttps:\/\/run\.example$/,
+    );
   });
 });
 

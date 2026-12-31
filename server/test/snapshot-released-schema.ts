@@ -1,7 +1,8 @@
 /**
  * Write the schema of this checkout to `fixtures/released-schema.sql`. The release
- * workflow runs it in the release commit, so on every branch the file is the
- * schema of the newest release, which `released-database.ts` upgrades from.
+ * workflow runs it for the release commit, so on every branch the file is the
+ * schema of the newest release, which `released-database.ts` upgrades from. When
+ * the tests that use the file fail with it, that release keeps the older schema.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';

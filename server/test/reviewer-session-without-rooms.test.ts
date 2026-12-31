@@ -8,9 +8,6 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import type { Readable } from 'stream';
 import type { ChildProcess } from 'child_process';
-import { readdirSync, readFileSync } from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 
 vi.mock('../per-user-cli-spawn.js', () => ({
   resolveSessionCliSpawnEnv: vi.fn(() => ({})),
@@ -20,8 +17,6 @@ import { createAgent, createProject, createSession, getRequest } from './helpers
 import { runReviewerTurn } from '../finalize/in-session-reviewer.js';
 import config from '../config.js';
 import type { KanbanCardRow, Project, SessionAgentRow } from '../types.js';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
 
 class FakeStream extends EventEmitter {}
 class FakeProc extends EventEmitter {
@@ -53,17 +48,6 @@ describe('conference rooms are removed', () => {
       const res = await request[method](url).send({});
       expect(res.status, `${method.toUpperCase()} ${url}`).toBe(404);
     }
-  });
-
-  it('ships no room modules or room routes in the OpenAPI spec', () => {
-    const serverFiles = readdirSync(path.join(here, '..'));
-    const routeFiles = readdirSync(path.join(here, '..', 'routes'));
-    expect(serverFiles.filter((f) => /^room/.test(f))).toEqual([]);
-    expect(routeFiles.filter((f) => /^rooms?\b/.test(f))).toEqual([]);
-    const spec = readFileSync(path.join(here, '..', '..', 'docs', 'api', 'openapi.yaml'), 'utf8');
-    const paths = spec.split('\n').filter((l) => /^ {2}\/api\//.test(l));
-    expect(paths.length).toBeGreaterThan(0);
-    expect(paths.filter((p) => /\/rooms?\b/.test(p))).toEqual([]);
   });
 });
 

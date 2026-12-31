@@ -240,18 +240,22 @@ describe('a released schema the generator does not fit', () => {
     return result!;
   };
 
+  // Each change is one that SQLite carries through to the triggers, views and
+  // indexes that use the table, so it works whatever the release came with.
   it('leaves out a column it does not need, and says so', () => {
-    // SQLite keeps a column that a trigger reads.
     const { skipped, counts } = fill(
-      `DROP TRIGGER IF EXISTS trg_wiki_pages_keep_version;
-       ALTER TABLE wiki_pages DROP COLUMN updated_by`,
+      `CREATE INDEX probe_index ON wiki_pages (updated_by);
+       CREATE VIEW probe_view AS SELECT updated_by FROM wiki_pages;
+       CREATE TRIGGER probe_trigger AFTER UPDATE ON wiki_pages
+         WHEN NEW.updated_by IS NOT OLD.updated_by BEGIN SELECT 1; END;
+       ALTER TABLE wiki_pages RENAME COLUMN updated_by TO edited_by`,
     );
     expect(skipped).toContain('wiki_pages.updated_by');
     expect(counts.wiki_pages).toBe(BULK_PROJECTS.reduce((n, p) => n + p.wiki, 0));
   }, 60_000);
 
   it.each([
-    ['a missing table', 'DROP TABLE qa_results', 'there is no table qa_results'],
+    ['a missing table', 'ALTER TABLE qa_results RENAME TO results', 'there is no table qa_results'],
     [
       'a missing column it needs',
       'ALTER TABLE messages RENAME COLUMN content TO body',
@@ -259,16 +263,12 @@ describe('a released schema the generator does not fit', () => {
     ],
     [
       'a new column that has to be filled',
-      `DROP TABLE kanban_card_blockers;
-       CREATE TABLE kanban_card_blockers (id TEXT PRIMARY KEY, card_id TEXT,
-         blocked_by_card_id TEXT, reason TEXT NOT NULL)`,
+      'ALTER TABLE kanban_card_blockers ADD COLUMN reason TEXT NOT NULL',
       'kanban_card_blockers.reason has to be filled',
     ],
     [
       'a value that is no longer allowed',
-      `DROP TABLE messages;
-       CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, content TEXT, created_at TEXT,
-         role TEXT CHECK (role IN ('person', 'agent')))`,
+      `ALTER TABLE messages ADD COLUMN writer TEXT CHECK (role IN ('person', 'agent'))`,
       'messages: CHECK constraint failed',
     ],
   ])(

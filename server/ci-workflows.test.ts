@@ -130,7 +130,14 @@ describe('Deleted / retargeted workflows', () => {
 });
 
 describe('GitHub Actions test-suite execution', () => {
-  it('does not run tests from any workflow', () => {
+  it('runs tests only for the schema a release writes, in the release workflow', () => {
+    const running = readdirSync(workflowsDir).filter((entry) =>
+      /^[^#\n]*npm run check:released-schema/m.test(readWorkflow(entry)),
+    );
+    expect(running).toEqual(['release-all.yml']);
+  });
+
+  it('does not run test suites from any workflow', () => {
     const forbidden = [
       /npm\s+(run\s+)?test\b/,
       /npx\s+vitest\b/,

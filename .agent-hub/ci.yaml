@@ -249,7 +249,9 @@ jobs:
   # Named in .agent-hub/base-drift.yaml (clean_merge_jobs), so it also runs
   # alone on the combined code when main moved after a run was validated. Keep
   # it short for that. A test belongs here when an entry added anywhere in the
-  # repo can fail it. Mapped `finalize-only` in .agent-hub/ci-mirror.yaml.
+  # repo can fail it; server/consistency-job.test.ts fails for one that lists
+  # source files and is missing. Mapped `finalize-only` in
+  # .agent-hub/ci-mirror.yaml.
   consistency:
     runs-on: ubuntu-24.04
     retries: 1
@@ -261,6 +263,23 @@ jobs:
       - name: Lists that must follow a rule
         run: >-
           cd server && npx vitest run
+          consistency-job.test.ts
+          git-exec-callers.test.ts
+          hub-credentials.test.ts
+          packaged-server-files.test.ts
+          card-epic-link-callers.test.ts
+          production-mail-isolation.test.ts
+          removed-qa-module.test.ts
+          removed-rooms.test.ts
+          public-repo-hygiene.test.ts
+          dependency-security-guards.test.ts
+          ci-workflows.test.ts
+          push-image-workflow.test.ts
+          ecr-registry-cutover.test.ts
+          finalize-fleet-bucket-guard.test.ts
+          terraform-backend.test.ts
+          test/agent-hub-skill.test.ts
+          test/skill-scripts-empty-array.test.ts
           hub-jobs.test.ts
           config-scopes.test.ts
           mirrored-modules.test.ts
@@ -275,6 +294,23 @@ jobs:
           feature-map.repo.test.ts
           finalize/repo-ci-yaml.test.ts
           finalize/repo-base-drift.test.ts
+          test/released-schema-readers.test.ts
+      # Only tests that read source files: the job does not install the packages
+      # of the apps.
+      - name: Rules over the app sources
+        run: >-
+          cd server && npx vitest run --config vitest.app-rules.config.ts
+          ../client/src/components/codeview/overlayInventory.test.ts
+          ../client/src/multiAgentChrome.removed.test.ts
+          ../client/src/theme/noBlueGrayColors.test.ts
+          ../client/src/utils/apiBaseNoDoublePrefix.test.ts
+          ../client/src/utils/removedQaControls.test.ts
+          ../electron/ai-provider-auth.test.ts
+          ../electron/editor-theme.test.ts
+          ../electron/packaged-files.test.ts
+          ../mobile/src/utils/appIconLucide.test.ts
+          ../mobile/src/utils/noBlueGrayColors.test.ts
+          ../mobile/src/utils/removedQaControls.test.ts
       - name: Typecheck (server)
         run: npm run typecheck:server
 

@@ -4,10 +4,7 @@
  */
 import '../test/setup.js';
 import express from 'express';
-import { readFileSync, readdirSync } from 'fs';
-import path, { dirname } from 'path';
 import request from 'supertest';
-import { fileURLToPath } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initAlwaysAsk, sweepWaitingApprovals } from '../always-ask.js';
 import { settleApprovalRequest } from '../approvals-store.js';
@@ -632,34 +629,5 @@ describe('the relay routes', () => {
       .set('Authorization', 'Bearer relay-token')
       .send({ apps: 'x' })
       .expect(400);
-  });
-});
-
-describe("the owner's Gmail", () => {
-  it('is not reachable from the code that sends app mail', () => {
-    const server = path.join(dirname(fileURLToPath(import.meta.url)), '..');
-    const own = [
-      ...readdirSync(path.join(server, 'mail-relay')).map((f) => `mail-relay/${f}`),
-      ...readdirSync(path.join(server, 'preview'))
-        .filter((f) => /^(production-email|mail-sink)/.test(f))
-        .map((f) => `preview/${f}`),
-      ...['routes/production-email.ts', 'routes/production-mail-relay.ts', 'routes/mail-sink.ts'],
-    ].filter((f) => !f.includes('.test.'));
-    expect(own.length).toBeGreaterThan(14);
-    for (const file of own) {
-      const source = readFileSync(path.join(server, file), 'utf8');
-      const imports = [...source.matchAll(/from '([^']+)'/g)].map((m) => m[1]!);
-      expect(imports.filter((i) => /google|gmail|email-delivery|smtp|nodemailer/i.test(i))).toEqual(
-        [],
-      );
-      // The relay is a program of its own: nothing of the Hub is in it.
-      if (file.startsWith('mail-relay/')) {
-        expect(
-          imports.filter((i) => i.startsWith('../')),
-          file,
-        ).toEqual([]);
-      }
-      expect(source, file).not.toMatch(/googleapis|gmail\.send|google-scopes/);
-    }
   });
 });
