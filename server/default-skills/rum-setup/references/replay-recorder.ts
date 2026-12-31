@@ -11,9 +11,13 @@
  * page is recorded as its path. Everything else there is replaced by `about:blank` without
  * looking into it: `data:`, `blob:`, `javascript:`, `mailto:`, any other scheme, and what is
  * no address at all.
+ * An address, in an attribute or in CSS, is parsed only if it consists of plain address
+ * characters (`PLAIN_ADDRESS`). With any other character in it, such as a quote, a backslash, a
+ * parenthesis, a space or a letter that is not ASCII, it is replaced unseen. CSS whose strings
+ * or parentheses do not close loses the declaration.
  * So images embedded in the page stay blank in a replay, and so does what a page draws by a
- * reference into itself (`#icon`). An image or font whose address needs its query may be
- * missing.
+ * reference into itself (`#icon`). An image or font whose address needs its query, or is
+ * written with other characters, may be missing.
  *
  * Never recorded: the value of an input of any type, hidden ones and buttons included, or
  * any other `value` attribute (only how long it is); comments; code in attributes; the
@@ -195,13 +199,20 @@ interface Seen {
   page: URL;
 }
 
+/**
+ * What an address may consist of, with spaces around it. The parser would make a valid path of
+ * almost anything else. Every address that is recorded passes this again.
+ */
+const PLAIN_ADDRESS = /^[ \t\r\n\f]*([\w.~/:%@+,=&;?#-]*)[ \t\r\n\f]*$/;
+
 /** The rule for addresses. Every address in a recording comes from here. */
 const cleanUrl = (value: string, { page }: Seen): string => {
-  if (!value) return value;
+  const address = PLAIN_ADDRESS.exec(value)?.[1];
+  if (!address) return address ?? NOT_RECORDED;
   try {
     // With a colon in its first part it is not relative, whatever the parser makes of it.
-    const isRelative = !/^[^/\\?#]*:/.test(value);
-    const url = isRelative ? new URL(value, page) : new URL(value);
+    const isRelative = !/^[^/?#]*:/.test(address);
+    const url = isRelative ? new URL(address, page) : new URL(address);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return NOT_RECORDED;
     // A path that begins with two slashes would be read as a host the next time.
     const isPath = isRelative && url.origin === page.origin && !url.pathname.startsWith('//');
@@ -237,8 +248,9 @@ const isPlain = (text: string, mayHaveColon = false): boolean => {
 
 // Styles
 //
-// Read in the pieces the CSS syntax has, so that escapes and strings mean here what they mean
-// to a browser. What is not understood takes its whole declaration or rule along.
+// Read in the pieces the CSS syntax has, so that a string or a reference ends here where it
+// ends for a browser. An address is taken as it is written, escapes included, so one with an
+// escape in it is not plain. What is not understood takes its whole declaration along.
 
 const CSS_TOKEN = new RegExp(
   [
@@ -257,7 +269,9 @@ const CSS_TOKEN = new RegExp(
   'giy',
 );
 /** What follows `url(` without quotes. */
-const CSS_BARE_URL = /[ \t\n]*([^)\\]*(?:\\[^][^)\\]*)*)\)?/y;
+const CSS_BARE_URL = /[ \t\n]*([^)\\]*(?:\\[^][^)\\]*)*)(\)?)/y;
+/** What follows the string in `url("...")`. */
+const CSS_URL_END = /[ \t\n]*\)/y;
 /** Functions and rules in which a string is an address. */
 const CSS_ADDRESS_FUNCTIONS = /^(?:url|src|image|(?:-webkit-)?image-set)$/;
 const CSS_ADDRESS_RULES = /^@(?:import|namespace)$/;
@@ -269,8 +283,8 @@ const unescapeCss = (css: string): string =>
     return String.fromCodePoint(code > 0x10ffff ? 0xfffd : code);
   });
 
-/** Browsers encode quotes, backslashes and line breaks in a path, so nothing ends it early. */
-const cssUrl = (escaped: string, seen: Seen): string => `"${cleanUrl(unescapeCss(escaped), seen)}"`;
+/** What `cleanUrl` returns has no quote, backslash or line break that could end the string. */
+const cssUrl = (written: string, seen: Seen): string => `"${cleanUrl(written, seen)}"`;
 
 const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
   const all = css.replace(/\r\n?|\f/g, '\n');
@@ -283,6 +297,7 @@ const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
   let doubt = 0;
   let functions: string[] = [];
   const finish = (end: string) => {
+    if (functions.length) doubt = 2;
     const isSelector = end === '{' && !isAttribute && !first.startsWith('--');
     const isFine = isSelector
       ? doubt < 2
@@ -312,10 +327,10 @@ const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
       const quote = token[0]!;
       const isClosed = token.length > 1 && token.endsWith(quote);
       const inside = token.slice(1, isClosed ? -1 : undefined);
-      if (!isClosed && at < all.length) doubt = 2;
-      const isAddress =
-        CSS_ADDRESS_FUNCTIONS.test(functions[functions.length - 1] ?? '') ||
-        CSS_ADDRESS_RULES.test(first);
+      const inFunction = functions[functions.length - 1] ?? '';
+      CSS_URL_END.lastIndex = at;
+      if (!isClosed || (inFunction === 'url' && !CSS_URL_END.test(all))) doubt = 2;
+      const isAddress = CSS_ADDRESS_FUNCTIONS.test(inFunction) || CSS_ADDRESS_RULES.test(first);
       if (isAddress) current += cssUrl(inside, seen);
       else if (isPlain(unescapeCss(inside))) current += quote + inside + quote;
       else current += quote + inside.replace(/[^]/g, '*') + quote;
@@ -323,7 +338,7 @@ const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
       const word = unescapeCss(token).toLowerCase();
       if (word === 'url' && all[at] === '(') {
         CSS_BARE_URL.lastIndex = at + 1;
-        const [bare, url] = CSS_BARE_URL.exec(all)!;
+        const [bare, url, end] = CSS_BARE_URL.exec(all)!;
         if (/^["']/.test(url!)) {
           // The string comes next.
           functions.push(word);
@@ -331,6 +346,8 @@ const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
           at++;
         } else {
           current += `url(${cssUrl(url!, seen)})`;
+          // Browsers do not read these, and where the author meant them to end is unknown.
+          if (!end || /["'(]/.test(url!)) doubt = 2;
           at += 1 + bare.length;
         }
       } else {
@@ -347,8 +364,9 @@ const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
     } else {
       current += token;
       if (token === '(') functions.push('');
-      else if (token === ')') functions.pop();
-      else if (token === ':') colons++;
+      else if (token === ')') {
+        if (functions.pop() === undefined) doubt = 2;
+      } else if (token === ':') colons++;
       else if (token === '&' || token === '#') doubt ||= 1;
       else if (is.color) {
         // The end of an address, if an app keeps one in a property of its own.

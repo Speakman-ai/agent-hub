@@ -138,6 +138,22 @@ it('follows the same rule in a style, with a line that goes on in the next one',
   expect(JSON.stringify(sent).split('image-set(\\"about:blank\\" 1x)')).toHaveLength(3);
 });
 
+it('records nothing of a malformed reference, in a snapshot and in an added node', async () => {
+  const css = `background:url(/**/"data:image/png;base64,${S}");color:red`;
+  const box = () => {
+    const element = document.createElement('i');
+    element.setAttribute('style', css);
+    return element;
+  };
+  document.body.append(box());
+  const { raw, sent } = start();
+  document.body.append(box());
+  await vi.waitFor(() => expect(count(raw)).toBe(2));
+  expect(count(sent)).toBe(0);
+  expect(JSON.stringify(sent)).not.toContain('data:image');
+  expect(JSON.stringify(sent).split('"style":";color:red"')).toHaveLength(3);
+});
+
 it('cleans the address of a document type, in a snapshot and when it is added', async () => {
   const type = () =>
     document.implementation.createDocumentType('html', '', `https://a.example/schema?token=${S}`);

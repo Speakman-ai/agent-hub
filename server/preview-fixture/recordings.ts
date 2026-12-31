@@ -11,6 +11,10 @@
  *                              A second page that failed, /offers, has links that are no
  *                              web addresses, a box styled by utility classes and an
  *                              event of the app's own.
+ *                              A third, /broken-styles, has references in its styles that
+ *                              browsers reject, next to ones they accept.
+ *                              A fourth, /odd-addresses, has links written with unusual
+ *                              characters, and styles that do not close.
  *   harbor-ledger              one page that failed, in an ordinary project, whose
  *                              addresses and text the Hub leaves as they are.
  *
@@ -27,6 +31,8 @@ const ORDINARY = 'harbor-ledger';
 const KEY_NAME = 'Recordings of the test data';
 const SIGN_UP_KEY_NAME = 'Sign-up visit of the test data';
 const OFFERS_KEY_NAME = 'Offers page of the test data';
+const BROKEN_STYLES_KEY_NAME = 'Broken styles page of the test data';
+const ODD_ADDRESSES_KEY_NAME = 'Odd addresses page of the test data';
 
 const RECORDED_AGO_MS = 5 * 60_000;
 const PAGE = { width: 960, height: 600 };
@@ -266,6 +272,77 @@ export function offersPage(at: number) {
   ];
 }
 
+/** Boxes whose backgrounds are malformed references or valid ones, and a blue header. */
+export function brokenStylesPage(at: number) {
+  const { text, element, page } = nodes();
+  const malformed = 'background:url(/**/"data:image/png;base64,SECRET")';
+  const styles = [
+    'body{margin:0;font-family:sans-serif}',
+    `.broken{${malformed}}`,
+    '.top{background:#1d4ed8;color:#ffffff;padding:16px 24px;font-size:22px}',
+    'main div{height:40px;margin:8px 24px;border:1px solid #ccc}',
+  ].join('\n');
+  const boxes = [
+    malformed,
+    "background:url(/a'SECRETSINGLE.png)",
+    'background:url(/a(SECRETPAREN.png)',
+    'background:url(/a SECRETSPACE.png)',
+    'background:url(/plain.png?t=SECRET)',
+    'background:url( "/quoted.png" )',
+    'background:url(/esc\\"aped.png)',
+  ].map((style) => element('div', { style }));
+  const main = element('main', {}, boxes);
+  const body = [element('header', { class: 'top' }, [text('Corner Shop styles')]), main];
+  return [
+    ...opening(
+      at,
+      'https://shop.example.com/broken-styles',
+      page('Corner Shop styles', styles, body),
+    ),
+    ...mouseMoves(at + 1000, main.id),
+  ];
+}
+
+/** Links that are not written plainly next to ones that are, and boxes with broken styles. */
+export function oddAddressesPage(at: number) {
+  const { text, element, page } = nodes();
+  // The last rule stays open, so it has to be the end of the style element.
+  const styles = [
+    '.top{background:#1d4ed8;color:#ffffff;padding:16px 24px;font-size:22px}',
+    'body{margin:0;font-family:sans-serif}',
+    '.last{color:red;background:url(/CSSLAST',
+  ].join('\n');
+  const links = [
+    '/a LINKSPACE',
+    '/caféLINKACCENT',
+    "/a'LINKQUOTE",
+    '/a(LINKPAREN)',
+    '/a\\LINKBACKSLASH',
+    '/plain-1_~,+=&;@y:%20z?token=SECRET',
+    ' /trimmed?token=SECRET ',
+  ].map((href) => element('p', {}, [element('a', { href }, [text('Link')])]));
+  const picture = element('img', {
+    ...{ src: '/p(PICTUREPAREN).png', alt: 'Product', width: '80', height: '48' },
+  });
+  const boxes = [
+    'background-image:url("/x" CSSAFTER);background-color:#16a34a',
+    'background-color:#16a34a;background-image:url(/CSSOPEN',
+    'background-color:#16a34a;background-image:url("/CSSSTRING',
+    'background-image:url("/CSSEXTRA"));background-color:#16a34a',
+    'background-image:url("/a(CSSQUOTEDPAREN).png");background-color:#16a34a',
+  ].map((style) => element('div', { style: `height:40px;margin:8px;${style}` }));
+  const main = element('main', {}, [...boxes, ...links, picture]);
+  const body = [element('header', { class: 'top' }, [text('Corner Shop addresses')]), main];
+  return [
+    ...opening(
+      at,
+      'https://shop.example.com/odd-addresses',
+      page('Corner Shop addresses', styles, body),
+    ),
+    ...mouseMoves(at + 1000, main.id),
+  ];
+}
+
 export function ordinaryPage(at: number) {
   const { text, element, page } = nodes();
   const card = element('div', { class: 'card' }, [
@@ -337,5 +414,19 @@ export async function seedSignUpVisit(request: HubRequest, now = Date.now()): Pr
 export async function seedOffersPage(request: HubRequest, now = Date.now()): Promise<void> {
   await upload(request, SELF_RUNNING, OFFERS_KEY_NAME, 'https://shop.example.com/offers', [
     ['/api/replays', offersPage(now - RECORDED_AGO_MS)],
+  ]);
+}
+
+export async function seedBrokenStylesPage(request: HubRequest, now = Date.now()): Promise<void> {
+  const url = 'https://shop.example.com/broken-styles';
+  await upload(request, SELF_RUNNING, BROKEN_STYLES_KEY_NAME, url, [
+    ['/api/replays', brokenStylesPage(now - RECORDED_AGO_MS)],
+  ]);
+}
+
+export async function seedOddAddressesPage(request: HubRequest, now = Date.now()): Promise<void> {
+  const url = 'https://shop.example.com/odd-addresses';
+  await upload(request, SELF_RUNNING, ODD_ADDRESSES_KEY_NAME, url, [
+    ['/api/replays', oddAddressesPage(now - RECORDED_AGO_MS)],
   ]);
 }

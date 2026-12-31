@@ -6,7 +6,13 @@ import { getStmts } from '../db.js';
 import { findProject } from '../project-model.js';
 import { TRANSFER_CONTENT_TYPE } from '../project-transfer.js';
 import { listSessionSegments } from '../replays/segment-store.js';
-import { failedPage, ordinaryPage, seedRecordings, visitParts } from './recordings.js';
+import {
+  failedPage,
+  ordinaryPage,
+  seedBrokenStylesPage,
+  seedRecordings,
+  visitParts,
+} from './recordings.js';
 import type { HubRequest } from './seed.js';
 
 let request: supertest.Agent;
@@ -68,4 +74,14 @@ it('uploads recordings with secrets, once, that the Hub cleans only in the self-
   expect(ordinary.map((e: { data: unknown }) => e.data)).toEqual(
     ordinaryPage(at).map((e) => e.data),
   );
+});
+
+it('uploads a page with malformed references in its styles, of which nothing is stored', async () => {
+  await seedBrokenStylesPage(send);
+  const { body } = await request.get(`/api/replays/${ids.at(-1)}/events`);
+  const text = JSON.stringify(body.events);
+  expect(text).not.toMatch(/SECRET|data:image|aped/);
+  for (const kept of ['/plain.png', '/quoted.png', '.top{background:#1d4ed8', 'about:blank']) {
+    expect(text).toContain(kept);
+  }
 });

@@ -530,7 +530,8 @@ describe('addresses in a recording', () => {
     };
     for (const [address, recorded] of PLAIN) {
       check(address!, recorded!);
-      check(escapeAll(address!), recorded!);
+      // The same address to a browser, but not written plainly.
+      check(escapeAll(address!), NOTHING);
     }
     for (const address of OTHER) check(escapeAll(address), NOTHING);
     // A line that goes on in the next one.
@@ -544,7 +545,7 @@ describe('addresses in a recording', () => {
       '@namespace svg "http://www.w3.org/2000/svg";',
       '@namespace svg "http://www.w3.org/2000/svg";',
     ],
-    ["a{background:url( '/a(1).png?s=)1' )}", 'a{background:url( "/a(1).png" )}'],
+    ["a{background:url( '/a(1).png?s=)1' )}", 'a{background:url( "about:blank" )}'],
     ["/* it's /?SECRET */a{color:#abc}", '/**/a{color:#abc}'],
     // An address outside of a reference takes its declaration along.
     ['a{--next:/x?SECRET;margin:0}', 'a{;margin:0}'],
@@ -562,6 +563,73 @@ describe('addresses in a recording', () => {
     onPage();
     expect(attribute('_cssText', css)).toBe(recorded);
     expect(attribute('_cssText', recorded)).toBe(recorded);
+  });
+
+  /** One of each kind of character that no plain address has. */
+  const REFUSED = [
+    '"',
+    "'",
+    '\\',
+    '(',
+    ')',
+    '*',
+    ' ',
+    '\t',
+    '\n',
+    '<',
+    '\x01',
+    '\x7f',
+    '\xa0',
+    'é',
+  ];
+
+  it.each(REFUSED)('are replaced unseen with this character in them: %j', (character) => {
+    onPage();
+    const address = `https://a.example/x${character}SECRET`;
+    expect(attribute('href', address)).toBe(NOTHING);
+    // A line break ends a string.
+    if (character !== '\n') {
+      const quote = character === '"' ? "'" : '"';
+      const escaped = character === '\\' ? '\\\\' : character;
+      const written = `${quote}${address.replace(character, escaped)}${quote}`;
+      expect(attribute('style', `a:url(${written});b:c`)).toBe(`a:url("${NOTHING}");b:c`);
+      expect(attribute('style', `a:image-set(${written} 1x);b:c`)).toBe(
+        `a:image-set("${NOTHING}" 1x);b:c`,
+      );
+    }
+    // Without quotes these leave open where it ends, so the declaration goes.
+    const isUnclear = ['"', "'", '(', ')'].includes(character);
+    const style = attribute('style', `a:url(${address});b:c`);
+    if (character === ')') expect(style).toBe(';b:c');
+    else expect(style).toBe(isUnclear ? ';b:c' : `a:url("${NOTHING}");b:c`);
+  });
+
+  it('are kept when they are plain, with spaces around them', () => {
+    onPage();
+    expect(attribute('href', ' \n/x-1_~,+=&;@y:%20z?SECRET ')).toBe('/x-1_~,+=&;@y:%20z');
+    expect(attribute('style', 'a:url( /x?SECRET#SECRET )')).toBe('a:url("/x")');
+    expect(attribute('style', 'a:url(" /x?SECRET#SECRET ")')).toBe('a:url("/x")');
+  });
+
+  it.each([
+    // What a browser rejects as a whole must not become the path of an address.
+    ['a{background:url(/**/"data:image/png;base64,SECRET")}b{color:red}', 'a{}b{color:red}'],
+    ['a{background:url(/x"y)SECRET");margin:0}b{color:red}', ''],
+    ['a{background:url("/x" SECRET);margin:0}', 'a{;margin:0}'],
+    ['a{background:url("/x""SECRET");margin:0}', 'a{;margin:0}'],
+    // Nothing closes the parenthesis or the string.
+    ['a{color:red;background:url(/SECRET', 'a{color:red;'],
+    ['a{color:red;background:url("/SECRET', 'a{color:red;'],
+    ['a{color:red;background:url("/SECRET"', 'a{color:red;'],
+    ['a{color:red;background:image-set("/SECRET" 1x;margin:0}', 'a{color:red;;margin:0}'],
+    ['a{color:red;background:url("/SECRET"));margin:0}', 'a{color:red;;margin:0}'],
+    ['@import "/SECRET', ''],
+  ])('take their declaration along when the CSS around them is broken: %s', (css, recorded) => {
+    onPage();
+    const clean = attribute('_cssText', css) as string;
+    expect(clean).not.toContain('SECRET');
+    if (recorded) expect(clean).toBe(recorded);
+    expect(attribute('_cssText', clean)).toBe(clean);
   });
 
   it.each([
