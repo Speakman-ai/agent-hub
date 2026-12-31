@@ -783,7 +783,10 @@ export async function runProductionHostJob(args: {
               : {}),
         }),
       );
-    if (stop.signal.aborted) return;
+    // Nobody waits for it any more, but a migration that ended must not be run again.
+    const migrated =
+      result.status === 'failed' ? result.migration : spec.productionStart.plan.migrate;
+    if (stop.signal.aborted && !migrated) return;
     await deliverCritical(
       `production app result (job=${jobId})`,
       () => transport.postProductionResult(jobId, result),

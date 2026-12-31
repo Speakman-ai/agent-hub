@@ -414,6 +414,36 @@ describe('a migration', () => {
     expect(docker.calls.filter((c) => c[1] === 'run')).toEqual([]);
   });
 
+  it.each([
+    ['ended well', 0, [expect.objectContaining({ migration: 'done' })]],
+    ['failed', 1, [expect.objectContaining({ migration: 'failed' })]],
+  ])('that %s is told to a Hub that gave the start up', async (_what, exitCode, expected) => {
+    docker.finishes.set(MIGRATION_SERVICE, exitCode);
+    const results: unknown[] = [];
+    let gone = false;
+    const run = docker.run.bind(docker);
+    docker.run = async (argv, opts) => {
+      // Given up once the migration is over, before anything else of the version runs.
+      if (argv[1] === 'rm') {
+        gone = true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return run(argv, opts);
+    };
+    await runProductionHostJob({
+      jobId: 'j',
+      spec: { kind: 'production_app', productionStart: single() } as RunnerJobWireSpec,
+      host,
+      heartbeatMs: 1,
+      transport: {
+        postLogs: async () => {},
+        heartbeat: async () => ({ gone }),
+        postProductionResult: async (_id: string, r: unknown) => void results.push(r),
+      } as unknown as ProductionHostTransport,
+    });
+    expect(results).toEqual(expected);
+  });
+
   it('that cannot be removed is not said to have ended', async () => {
     docker.finishes.set(MIGRATION_SERVICE, 1);
     const run = docker.run.bind(docker);

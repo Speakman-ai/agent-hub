@@ -11,14 +11,15 @@
  * `<name>_a` or `<name>_b` (`login`), so a password can change while the old one works.
  *
  * `production_database_migrations` has one row per version of the app that brought its
- * migration along, by the database it was run on: a restored one needs it again.
+ * migration along, by the database it was run on.
  *
  * `host_instance_id` is the machine that took that start. An unfinished row holds the
  * right to migrate until that machine says that it runs nothing of it, or is gone:
  * silence proves nothing.
  *
  * `production_database_migrated` keeps which commits went through on which database,
- * whatever that version of the app is started with later.
+ * whatever that version of the app is started with later. A restored database gets those
+ * its source had at the time. They go with their database, not with a version.
  *
  * `production_database_copies` lists the actual databases: the first, and one per
  * restore. A row is there before its database is created and ends (`removed_at`) only

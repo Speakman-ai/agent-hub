@@ -95,6 +95,6 @@ export function seedProductionDatabase(
     ...{ drillId, databaseId: id, ok: !full, checkedAt },
     detail: full
       ? 'The backup could not be restored and read: the restored database is empty, and the app had 12 tables.'
-      : `Read 48210 rows in 12 tables from the backup of ${databaseTime(new Date(checkedAt - 55 * MINUTE).toISOString())}.`,
+      : `Read 48210 rows in 12 tables from the backup of ${databaseTime(new Date(checkedAt - 55 * MINUTE).toISOString())}, and restored the same to a new database.`,
   });
 }

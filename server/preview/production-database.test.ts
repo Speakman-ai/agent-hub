@@ -39,10 +39,17 @@ import {
   switchToDatabase,
   withBuildPlaceholder,
 } from './production-database.js';
+import { contentSql } from './production-database-sql.js';
 import {
   databasePassword,
+  endMigration,
+  getMigration,
   getProjectDatabase,
+  isMigrated,
   listDatabases,
+  noteMigrationFailure,
+  releaseMigration,
+  reserveMigration,
 } from './production-database-store.js';
 import {
   DRILL_EVERY_MS,
@@ -215,6 +222,25 @@ describe('a new production app', () => {
     expect(() => service.live_.connect({ ...b, database: a.database })).toThrow(
       /permission denied/,
     );
+  });
+
+  it('cannot become the admin that restores and tests backups, nor another app', async () => {
+    await appWithDatabase('a');
+    await appWithDatabase('b');
+    const { database, name } = { ...addressOf('a'), name: getProjectDatabase(ORG(), 'a')!.name };
+    service.live_.write(addressOf('a'), 'notes', 'private');
+    service.live_.state.databases[database]!.forced = ['notes'];
+    clock += HOUR;
+    await tick(6);
+    const become = (role: string) =>
+      service.session(addressOf('a'), (sql) => sql.query(`SET ROLE "${role}"`));
+    await become(name);
+    for (const role of ['hub_admin', getProjectDatabase(ORG(), 'b')!.name]) {
+      await expect(become(role)).rejects.toThrow(/permission denied to set role/);
+    }
+    // Tables that hide rows are backed up without a role that sees through policies.
+    expect(Object.keys(service.live_.state.roles).every((r) => r.startsWith('app_'))).toBe(true);
+    expect(service.live_.log.join()).not.toMatch(/ BYPASSRLS|pg_read_all_data/);
   });
 
   it('can create no roles or databases, and cannot lift its connection limit', async () => {
@@ -868,6 +894,83 @@ describe('the restore drill', () => {
     });
   });
 
+  it.each([
+    [
+      'loses a row',
+      'table public.orders has 0 of 1 rows',
+      () => (service.onPut = (t) => (t.orders = [])),
+    ],
+    [
+      'changes a row',
+      'table public.orders has other content',
+      () => (service.onPut = (t) => (t.orders = ['another'])),
+    ],
+    [
+      'loses a table',
+      'table public.orders is missing',
+      () => (service.onPut = (t) => delete t.orders),
+    ],
+    [
+      'is refused by pg_dump, though every row can be read',
+      'permission denied for large object',
+      () => (service.fail.copy = 'pg_dump: permission denied for large object 1'),
+    ],
+  ])('fails when the restore %s', async (_what, why, breakIt) => {
+    breakIt();
+    await twoApps();
+    expect(readProductionDatabase('a').drill).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining(why),
+    });
+    expect(notices.map((n) => n.title)).toContain('The backup of App a failed its restore test');
+  });
+
+  it('reads whole rows, also of a table with a column named like the alias', () => {
+    const sql = contentSql('public.t');
+    const alias = / AS (\w+)$/.exec(sql)![1]!;
+    // PostgreSQL takes a bare name for a column first, and would leave out the others.
+    const uses = sql.slice(0, sql.lastIndexOf(' FROM ')).split(alias).slice(1);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const after of uses) expect(after).toMatch(/^\.\*/);
+    expect(sql).toContain(`ROW(${alias}.*)::text`);
+  });
+
+  it('fails when a row stays hidden from it, also when the restore hides the same', async () => {
+    await appWithDatabase('a');
+    const live = addressOf('a');
+    service.live_.write(live, 'notes', 'private');
+    service.live_.state.databases[live.database]!.forced = ['notes'];
+    service.live_.keep();
+    // A server on which the setting cannot be taken off.
+    service.onCopy = (copy) => {
+      const real = copy.query.bind(copy);
+      copy.query = (at, text, values) => (/ NO FORCE /.test(text) ? [] : real(at, text, values));
+    };
+    clock += HOUR;
+    await tick(6);
+    expect(readProductionDatabase('a').drill).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('row-level security'),
+    });
+  });
+
+  it('restores on the temporary instance only, and drops each new database there', async () => {
+    let temporary: string[] = [];
+    let log: string[] = [];
+    const remove = service.deleteCopy.bind(service);
+    service.deleteCopy = async (id) => {
+      const { pg } = service.copies.get(id)!;
+      temporary = Object.keys(pg!.state.databases);
+      log = pg!.log;
+      return remove(id);
+    };
+    await twoApps();
+    expect(log.filter((s) => s.startsWith('CREATE DATABASE'))).toHaveLength(2);
+    const live = Object.keys(service.live_.state.databases);
+    expect(temporary).toEqual(live);
+    expect(live).toHaveLength(3);
+  });
+
   it('that ends while the Hub stops leaves no instance behind, and no failure untold', async () => {
     service.onCopy = (copy) => {
       for (const d of Object.values(copy.state.databases)) d.tables = {};
@@ -924,6 +1027,106 @@ describe('the restore drill', () => {
     expect(service.made).toBe(1);
     expect(readProductionDatabase('a').drill!.ok).toBe(true);
     expect(service.copies.size).toBe(0);
+  });
+});
+
+describe('the migrations a database has had', () => {
+  const migrate = (instanceId: string, name: string, commitSha: string, ok = true) => {
+    expect(
+      reserveMigration({ instanceId, name, commitSha, hostInstanceId: 'i-1', startedAt: clock }),
+    ).toBe(true);
+    endMigration(instanceId, ok, ok ? null : 'exit code 1', clock);
+  };
+  /** Restore, and give the name of the new database. */
+  async function restored(restoreTime: number): Promise<string> {
+    await tick();
+    expect(requestRestore({ projectId: 'shop', restoreTime, userId: null, now: clock }).ok).toBe(
+      true,
+    );
+    await tick(6);
+    const { id } = readProductionDatabase('shop').databases.at(-1)!;
+    switchToDatabase({ projectId: 'shop', id, userId: null });
+    return addressOf('shop').database;
+  }
+
+  it('are kept for each database, whatever the same version migrates later', async () => {
+    await appWithDatabase('shop');
+    const a = addressOf('shop').database;
+    migrate('i', a, 'c1');
+    migrate('i', `${a}_r000001`, 'c1');
+    migrate('i', `${a}_r000001`, 'c2', false);
+    expect(isMigrated(a, 'c1')).toBe(true);
+    expect(isMigrated(`${a}_r000001`, 'c1')).toBe(true);
+    expect(isMigrated(`${a}_r000001`, 'c2')).toBe(false);
+  });
+
+  it('come along with a restore as far as the time it goes to, also from a restored one', async () => {
+    await appWithDatabase('shop');
+    const a = addressOf('shop').database;
+    clock += HOUR;
+    migrate('i1', a, 'early');
+    migrate('i2', a, 'broken', false);
+    clock += HOUR;
+    const between = clock;
+    clock += HOUR;
+    migrate('i3', a, 'late');
+    clock += HOUR;
+    const b = await restored(between);
+    const had = (name: string) => ['early', 'broken', 'late'].filter((c) => isMigrated(name, c));
+    expect(had(b)).toEqual(['early']);
+    expect(had(a)).toEqual(['early', 'late']);
+
+    startCurrent('shop');
+    clock += HOUR;
+    migrate('i3', b, 'late');
+    clock += HOUR;
+    expect(had(await restored(clock - 30 * MINUTE))).toEqual(['early', 'late']);
+  });
+
+  it('go with a deleted database once no restore can reach it, and with the project', async () => {
+    await appWithDatabase('shop');
+    const a = addressOf('shop').database;
+    startCurrent('shop');
+    migrate('i1', a, 'c1');
+    clock += HOUR;
+    const whileInUse = clock;
+    clock += HOUR;
+    const b = await restored(clock - 30 * MINUTE);
+    startCurrent('shop', 'next');
+    running = ['next'];
+    clock += HOUR;
+    await tick();
+    const [old] = readProductionDatabase('shop').databases;
+    expect(removeSpareDatabase({ projectId: 'shop', id: old!.id, now: clock }).ok).toBe(true);
+    await tick(2);
+    expect(Object.keys(service.live_.state.databases)).not.toContain(a);
+    // Its backups can still be restored, and have had the migration.
+    expect(isMigrated(await restored(whileInUse), 'c1')).toBe(true);
+    clock += 16 * DAY;
+    await tick(2);
+    expect([isMigrated(a, 'c1'), isMigrated(b, 'c1')]).toEqual([false, true]);
+
+    removeProductionDatabase('shop', ORG(), clock);
+    projects.delete('shop');
+    await tick(2);
+    expect(isMigrated(b, 'c1')).toBe(false);
+  });
+
+  it('do not lose a failure while something of it may still run', () => {
+    const about = { instanceId: 'i', name: 'app_x', commitSha: 'c', hostInstanceId: 'h' };
+    reserveMigration({ ...about, startedAt: clock });
+    noteMigrationFailure('i', 'exit code 1');
+    expect(reserveMigration({ ...about, instanceId: 'other', startedAt: clock })).toBe(false);
+    releaseMigration('i', clock);
+    expect(getMigration('i')).toMatchObject({
+      ok: false,
+      detail: 'exit code 1',
+      finishedAt: clock,
+    });
+    expect(isMigrated('app_x', 'c')).toBe(false);
+    expect(reserveMigration({ ...about, instanceId: 'other', startedAt: clock })).toBe(true);
+    releaseMigration('other', clock);
+    expect(getMigration('other')).toBeNull();
   });
 });
 

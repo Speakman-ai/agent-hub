@@ -29,6 +29,7 @@ import { PRODUCTION_DATABASE_EVENT } from './production-database-event.js';
 import {
   createDatabaseServer,
   databaseError,
+  type AppDatabaseAddress,
   type DatabaseAddress,
   type DatabaseServer,
 } from './production-database-server.js';
@@ -41,6 +42,7 @@ import {
   TABLES_SQL,
   closeLogin,
   closeSharedDatabases,
+  contentDifference,
   createDatabase,
   createRoles,
   dropDatabase,
@@ -51,12 +53,14 @@ import {
   handOverSchema,
   isolationProblems,
   loginName,
+  newCopyName,
   newPassword,
   openLogin,
   otherLogin,
   readEverything,
   setForced,
   type SqlSession,
+  type TableContent,
 } from './production-database-sql.js';
 import { ensureProductionDatabase, removeProductionDatabase } from './production-database.js';
 import {
@@ -64,9 +68,11 @@ import {
   existingDatabaseInUse,
   finishDrill,
   forgetHandout,
+  forgetMigrationsOfRemoved,
   forgetOldPassword,
   getDatabase,
   getTemporary,
+  inheritMigrations,
   insertDrill,
   insertTemporary,
   lastDrill,
@@ -218,16 +224,41 @@ export function createProductionDatabaseSupervisor(deps: DatabaseSupervisorDeps)
     ...{ user: loginName(d.name, d.login), password: databasePassword(d.id), role: d.name },
   });
 
+  async function asAdminOnTemporary<T>(
+    t: Tools,
+    temporary: Temporary,
+    database: string,
+    run: (sql: SqlSession) => Promise<T>,
+  ): Promise<T> {
+    const { user } = await t.cloud.admin();
+    const at = { host: temporary.host!, port: temporary.port!, database };
+    return t.server.session({ ...at, user, password: temporaryPassword(temporary.id) }, run);
+  }
+
   /** On a temporary instance, where the app's logins have whatever password they had then. */
   async function asAppOnTemporary(t: Tools, d: AppDatabase, temporary: Temporary, name: string) {
-    const at = { host: temporary.host!, port: temporary.port! };
     const password = newPassword();
-    const { user } = await t.cloud.admin();
-    await t.server.session(
-      { ...at, database: 'postgres', user, password: temporaryPassword(temporary.id) },
-      (sql) => openLogin(sql, d.name, 'a', password),
+    await asAdminOnTemporary(t, temporary, 'postgres', (sql) =>
+      openLogin(sql, d.name, 'a', password),
     );
-    return { ...at, database: name, user: loginName(d.name, 'a'), password, role: d.name };
+    const at = { host: temporary.host!, port: temporary.port!, database: name };
+    return { ...at, user: loginName(d.name, 'a'), password, role: d.name };
+  }
+
+  /**
+   * Everything of one database of a temporary instance into an empty one. Restores and
+   * drills both go through here, so a drill fails where a restore would. `forced` are the
+   * source's tables that hide rows from their owner: see `forcedTables`.
+   */
+  async function copyOver(
+    t: Tools,
+    from: AppDatabaseAddress,
+    to: AppDatabaseAddress,
+    forced: readonly string[],
+  ): Promise<void> {
+    await t.server.session(from, (sql) => setForced(sql, forced, false));
+    await t.server.copy(from, to);
+    await t.server.session(to, (sql) => setForced(sql, forced, true));
   }
 
   // The service
@@ -509,21 +540,17 @@ export function createProductionDatabaseSupervisor(deps: DatabaseSupervisorDeps)
         listCopies(d.id).map((c) => c.name),
       );
       const to = asApp(d, r.targetName, readService()!);
-      const forced = await t.server.session(from, async (sql) => {
-        // Kept before it is taken off: after a restart it is off already, and the
-        // restored database would lose it.
-        const tables = savedForcedTables(r.id) ?? (await forcedTables(sql));
-        saveForcedTables(r.id, tables);
-        await setForced(sql, tables, false);
-        return tables;
-      });
-      await t.server.copy(from, to);
-      await t.server.session(to, (sql) => setForced(sql, forced, true));
+      // Kept before it is taken off: after a restart it is off already, and the restored
+      // database would lose it.
+      const forced = savedForcedTables(r.id) ?? (await t.server.session(from, forcedTables));
+      saveForcedTables(r.id, forced);
+      await copyOver(t, from, to, forced);
     } catch (err) {
       return fail(databaseError(err));
     }
     atOnce(() => {
       markCopyReady(r.id, now());
+      inheritMigrations(r.sourceName, r.targetName, r.restoreTime);
       end('ready', null);
       notice(
         d,
@@ -577,13 +604,32 @@ export function createProductionDatabaseSupervisor(deps: DatabaseSupervisorDeps)
     expected: DrillApp,
   ): Promise<string> {
     const app = await asAppOnTemporary(t, d, temporary, expected.name);
-    const { tables, rows } = await t.server.session(app, readEverything);
-    if (tables === 0 && expected.tableCount) {
+    // Gone with the instance if the Hub stops before it is dropped.
+    const target = { ...app, database: newCopyName(d.name) };
+    let source: TableContent[];
+    let difference: string | null;
+    try {
+      await asAdminOnTemporary(t, temporary, 'postgres', (sql) =>
+        createDatabase(sql, d.name, target.database),
+      );
+      await asAdminOnTemporary(t, temporary, target.database, (sql) => handOverSchema(sql, d.name));
+      await copyOver(t, app, target, await t.server.session(app, forcedTables));
+      source = await t.server.session(app, readEverything);
+      difference = contentDifference(source, await t.server.session(target, readEverything));
+    } finally {
+      // The next app needs the room.
+      await asAdminOnTemporary(t, temporary, 'postgres', (sql) =>
+        dropDatabase(sql, target.database),
+      ).catch((err: unknown) => log(`${target.database} was not dropped: ${databaseError(err)}`));
+    }
+    if (source.length === 0 && expected.tableCount) {
       throw new Error(
         `the restored database is empty, and the app had ${plural(expected.tableCount, 'table')}`,
       );
     }
-    return `Read ${plural(rows, 'row')} in ${plural(tables, 'table')} from the backup of ${utc(drill.restoreTime)}.`;
+    if (difference) throw new Error(`the restored database is not the same: ${difference}`);
+    const rows = source.reduce((sum, table) => sum + table.rows, 0);
+    return `Read ${plural(rows, 'row')} in ${plural(source.length, 'table')} from the backup of ${utc(drill.restoreTime)}, and restored the same to a new database.`;
   }
 
   async function runDrill(t: Tools, drill: Drill, temporary: Temporary): Promise<void> {
@@ -805,6 +851,9 @@ export function createProductionDatabaseSupervisor(deps: DatabaseSupervisorDeps)
       await attempt('the restore drill', () => advanceDrill(t));
     }
     await attempt('removing old backups', () => removeOldBackups(t));
+    // A restore can still go back to a deleted database for as long as its backups last.
+    const reach = now() - (service.retentionDays + 1) * DAY;
+    await attempt('forgetting migrations', () => forgetMigrationsOfRemoved(reach));
     await attempt('notices', sendNotices);
   }
 

@@ -758,6 +758,31 @@ export function isMigrated(name: string, commitSha: string): boolean {
   );
 }
 
+/**
+ * A restored database has had the migrations its source had by then. One whose end the
+ * Hub heard of only after that time is run again: it may not be in there.
+ */
+export function inheritMigrations(source: string, target: string, restoredTo: number): void {
+  getOrgsDb()
+    .prepare(
+      `INSERT OR IGNORE INTO production_database_migrated (name, commit_sha, at)
+       SELECT ?, commit_sha, at FROM production_database_migrated WHERE name = ? AND at <= ?`,
+    )
+    .run(target, source, restoredTo);
+}
+
+/** Those of a deleted project's databases, and of others that were deleted before a time. */
+export function forgetMigrationsOfRemoved(before: number): void {
+  getOrgsDb()
+    .prepare(
+      `DELETE FROM production_database_migrated WHERE name IN (
+         SELECT c.name FROM production_database_copies c
+           JOIN production_databases d ON d.id = c.database_id
+          WHERE c.removed_at IS NOT NULL AND (d.removed_at IS NOT NULL OR c.removed_at < ?))`,
+    )
+    .run(before);
+}
+
 /** The version that holds the right to migrate this database. A unique index allows one. */
 export const migrationHolder = (name: string): string | null =>
   (getOrgsDb()
@@ -816,13 +841,31 @@ export function noteMigrationHost(instanceId: string, gone: boolean, now: number
     .get(Number(gone), now, instanceId) as number | null;
 }
 
-/** Give the right back without a result. Only once nothing of that start can be running. */
-export function releaseMigration(instanceId: string): void {
+/** It failed, and something of it may still run, so its version keeps the right for now. */
+export function noteMigrationFailure(instanceId: string, detail: string): void {
   getOrgsDb()
     .prepare(
-      'DELETE FROM production_database_migrations WHERE instance_id = ? AND finished_at IS NULL',
+      `UPDATE production_database_migrations SET ok = 0, detail = ?
+        WHERE instance_id = ? AND finished_at IS NULL`,
     )
-    .run(instanceId);
+    .run(detail, instanceId);
+}
+
+/**
+ * Give the right back, with a failure that was noted or else without a result. Only once
+ * nothing of that start can be running.
+ */
+export function releaseMigration(instanceId: string, now: number): void {
+  const db = getOrgsDb();
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE production_database_migrations SET finished_at = ?
+        WHERE instance_id = ? AND finished_at IS NULL AND ok = 0`,
+    ).run(now, instanceId);
+    db.prepare(
+      'DELETE FROM production_database_migrations WHERE instance_id = ? AND finished_at IS NULL',
+    ).run(instanceId);
+  })();
 }
 
 export function endMigration(

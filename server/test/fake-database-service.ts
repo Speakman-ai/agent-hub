@@ -19,6 +19,7 @@ import {
   ISOLATION_SQL,
   SIZES_SQL,
   TABLES_SQL,
+  contentSql,
 } from '../preview/production-database-sql.js';
 
 const ADMIN = 'hub_admin';
@@ -138,15 +139,14 @@ export class FakePostgres {
     // What an app or the Hub reads.
     if (text === 'SELECT 1') return [{ n: 1 }];
     if (text === TABLES_SQL) return names(Object.keys(here.tables).map((t) => `public.${t}`));
-    let m = /^SELECT count\(\*\)::text AS n FROM public\.(\w+)$/.exec(text);
-    if (m) {
-      const table = m[1]!;
-      if (here.forced.includes(table)) {
-        if (this.strict.has(at)) this.hidden(table);
-        return [{ n: '0' }];
-      }
-      return [{ n: String(here.tables[table]!.length) }];
+    const read = Object.keys(here.tables).find((t) => text === contentSql(`public.${t}`));
+    if (read) {
+      const hides = here.forced.includes(read);
+      if (hides && this.strict.has(at)) this.hidden(read);
+      const rows = hides ? [] : here.tables[read]!;
+      return [{ n: String(rows.length), sum: JSON.stringify([...rows].sort()) }];
     }
+    let m: RegExpExecArray | null;
     if (text === FORCED_SQL) return names(here.forced.map((t) => `public.${t}`));
     if (/^(BEGIN|COMMIT)$/.test(text)) return [];
     if (text === 'SET row_security TO off') {
@@ -162,7 +162,12 @@ export class FakePostgres {
       if (!m[2]) here.forced.push(table);
       return [];
     }
-    if (/^SET statement_timeout TO/.test(text)) return [];
+    if (/^SET (statement_timeout|TimeZone|DateStyle|IntervalStyle) TO/.test(text)) return [];
+    if (/^SET (lc_monetary|extra_float_digits|bytea_output) TO/.test(text)) return [];
+    if (!admin && (m = /^SET ROLE "?(\w+)"?$/.exec(text))) {
+      if (m[1] === at.user || roles[at.user]!.memberOf.includes(m[1]!)) return [];
+      throw new Error(`permission denied to set role "${m[1]}"`);
+    }
 
     // Needs rights the app's roles do not have.
     if (!admin) {
@@ -324,6 +329,8 @@ export class FakeDatabaseService implements DatabaseCloud, DatabaseServer {
   copyStatus = 'available';
   /** What restoring does to the data, such as losing it. */
   onCopy: (copy: FakePostgres) => void = () => {};
+  /** What `pg_restore` puts in the new database, for one that loses something. */
+  onPut: (tables: Record<string, string[]>) => void = () => {};
 
   constructor(private readonly now: () => number) {
     this.live_ = new FakePostgres(now);
@@ -414,7 +421,9 @@ export class FakeDatabaseService implements DatabaseCloud, DatabaseServer {
     const target = this.instance(to.host);
     source.connect(from);
     target.connect(to);
-    target.state.databases[to.database]!.tables = source.dumped(from.database);
+    const tables = source.dumped(from.database);
+    this.onPut(tables);
+    target.state.databases[to.database]!.tables = tables;
     target.keep();
   }
 

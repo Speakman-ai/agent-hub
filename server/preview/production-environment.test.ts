@@ -1524,6 +1524,31 @@ describe('the database of the app', () => {
     expect(getProductionEnvironment(project.id)!.id).toBe(old);
   });
 
+  it('keeps a failed migration on record while its container cannot be removed, and after', async () => {
+    await live();
+    const next = started({ commit: 'd'.repeat(40) });
+    await runnerBuildsWithDatabase();
+    watch(3);
+    const { docker } = onlyMachine();
+    const run = docker.run.bind(docker);
+    docker.run = async (argv, opts) =>
+      argv[1] === 'rm' ? { ok: false, stdout: '', stderr: 'docker hangs' } : run(argv, opts);
+    await hostsWork();
+    const failed = { ok: false, detail: 'The migration ended with exit code 3.' };
+    // Another version cannot migrate yet: something of this one is still there.
+    expect(productionMigrationOf(next)).toMatchObject({ ...failed, finishedAt: null });
+    expect(getInstance(next)).toMatchObject({ reason: 'migration_failed' });
+    docker.run = run;
+    for (let i = 0; i < 4; i++) {
+      advance(5 * MINUTE);
+      await hostsWork();
+    }
+    expect(productionMigrationOf(next)).toMatchObject({
+      ...failed,
+      finishedAt: expect.any(Number),
+    });
+  });
+
   it('gets its new password with the next version, and the old one is closed after it', async () => {
     const { id: old } = await live();
     const before = url();

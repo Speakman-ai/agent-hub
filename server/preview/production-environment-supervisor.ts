@@ -73,6 +73,7 @@ import {
 import {
   endMigration,
   listOpenMigrations,
+  noteMigrationFailure,
   noteMigrationHost,
   releaseMigration,
   reserveMigration,
@@ -475,11 +476,11 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     const machines = new Set(listProductionHosts().map((h) => h.instanceId));
     for (const m of listOpenMigrations()) {
       if (m.hostInstanceId === null) {
-        if (!migrationJobIsLive(m.instanceId)) releaseMigration(m.instanceId);
+        if (!migrationJobIsLive(m.instanceId)) releaseMigration(m.instanceId, now());
         continue;
       }
       const since = noteMigrationHost(m.instanceId, !machines.has(m.hostInstanceId), now());
-      if (since !== null && now() - since >= MACHINE_END_MS) releaseMigration(m.instanceId);
+      if (since !== null && now() - since >= MACHINE_END_MS) releaseMigration(m.instanceId, now());
     }
   }
 
@@ -900,8 +901,8 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         // With containers left it may go on. A later report says when they are gone.
         else if (!result.uncleared) {
           if (result.migration) endMigration(i.id, false, mask(result.detail), now());
-          else releaseMigration(i.id);
-        }
+          else releaseMigration(i.id, now());
+        } else if (result.migration) noteMigrationFailure(i.id, mask(result.detail));
       }
       if (result.status === 'failed') finish(result.appFault ? 'failed' : 'lost', result.detail);
       else if (!i || result.status === 'started') finish('succeeded');
@@ -1006,7 +1007,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         if (at - m.startedAt < REPORT_LAG_MS) continue;
         // A machine that says so is there, whatever AWS lists.
         if (report.partial.includes(m.instanceId)) noteMigrationHost(m.instanceId, false, at);
-        else releaseMigration(m.instanceId);
+        else releaseMigration(m.instanceId, now());
       }
       void tick();
       return remove;

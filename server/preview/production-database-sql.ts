@@ -256,18 +256,65 @@ export async function setForced(
 }
 
 /**
- * Read every row of every table, as the app. Returns how many there were. Fails, as
- * `pg_dump` would, where a policy would hide some.
+ * Values print the same in every database. An app can set these for its login in one
+ * database, which a copy of that database does not have.
  */
-export async function readEverything(app: SqlSession): Promise<{ tables: number; rows: number }> {
+const PRINT_ALIKE = [
+  "SET TimeZone TO 'UTC'",
+  "SET DateStyle TO 'ISO'",
+  "SET IntervalStyle TO 'postgres'",
+  "SET lc_monetary TO 'C'",
+  'SET extra_float_digits TO 1',
+  "SET bytea_output TO 'hex'",
+];
+
+/**
+ * `ONLY`, as `pg_dump` reads: rows of a table that inherits belong to that one. The row is
+ * `alias.*`, because an alias on its own means the column of that name where there is one.
+ */
+export const contentSql = (table: string): string =>
+  `SELECT count(*)::text AS n, COALESCE(sum(hashtextextended(ROW(agent_hub_row.*)::text, 0)::numeric), 0)::text AS sum FROM ONLY ${table} AS agent_hub_row`;
+
+export interface TableContent {
+  name: string;
+  rows: number;
+  /** Of all rows, whatever order they are in: a restore does not keep that. */
+  checksum: string;
+}
+
+/**
+ * Read every row of every table, as the app. Fails, as `pg_dump` would, where a policy
+ * would hide some.
+ */
+export async function readEverything(app: SqlSession): Promise<TableContent[]> {
   await setForced(app, await forcedTables(app), false);
   await app.query('SET row_security TO off');
   await app.query("SET statement_timeout TO '30min'");
-  const tables = await app.query(TABLES_SQL);
-  let rows = 0;
-  for (const { name } of tables) {
-    const [counted] = await app.query(`SELECT count(*)::text AS n FROM ${String(name)}`);
-    rows += Number(counted?.n ?? 0);
+  for (const statement of PRINT_ALIKE) await app.query(statement);
+  const read: TableContent[] = [];
+  for (const row of await app.query(TABLES_SQL)) {
+    const name = String(row.name);
+    const [found] = await app.query(contentSql(name));
+    // Never taken for an empty table.
+    if (!found) throw new Error(`table ${name} could not be read`);
+    read.push({ name, rows: Number(found.n), checksum: String(found.sum) });
   }
-  return { tables: tables.length, rows };
+  return read;
+}
+
+/** The first table that is not the same in both, in words, or null. */
+export function contentDifference(
+  source: readonly TableContent[],
+  restored: readonly TableContent[],
+): string | null {
+  const copies = new Map(restored.map((t) => [t.name, t]));
+  for (const t of source) {
+    const copy = copies.get(t.name);
+    if (!copy) return `table ${t.name} is missing`;
+    if (copy.rows !== t.rows) return `table ${t.name} has ${copy.rows} of ${t.rows} rows`;
+    if (copy.checksum !== t.checksum) return `table ${t.name} has other content`;
+    copies.delete(t.name);
+  }
+  const [extra] = copies.keys();
+  return extra === undefined ? null : `table ${extra} was not in the backup`;
 }

@@ -69,13 +69,25 @@ A person restores in the project settings, under Database. The app goes on using
 
 ### The restore drill
 
-Once a week the Hub restores the newest backup to one temporary instance, signs in to every app's database on it as that app, reads every row of every table, and deletes the instance. One instance serves all apps, so its cost does not grow with their number: about an hour or two of one Single-AZ instance per week.
+Once a week the Hub restores the newest backup to one temporary instance. On it, for one app after the other, it signs in as that app, copies the app's database into a new one with the same step a real restore uses (`copyOver`: the same role, `pg_dump` and `pg_restore` and arguments), reads every row of every table in both, compares them, and drops the new one. A last backup uses the same `pg_dump` arguments, so what would stop it stops the drill as well. Then the instance is deleted. One instance serves all apps, so its cost does not grow with their number: about an hour or two of one Single-AZ instance per week.
 
-It fails for an app when the restore fails, a table cannot be read, or the database is empty although the app had tables. Which database to look for, and whether it had tables, is fixed when the drill starts. It fails for all when the newest backup was over an hour old. The project's owner is told, the Setup list shows the database as failing, and it runs again after a day instead of a week. `listRestoreDrillResults(projectId, from, to)` gives the results to the operations report.
+Compared are the names of the tables, and per table the number of rows and one checksum over all of them. The checksum does not depend on the order of the rows, which a restore does not keep. That is also why it covers all rows and not a sample: the first thousand rows of a copy can be other ones. Large objects, sequences and materialized views are restored but not compared.
+
+It fails for an app when the restore fails, a table cannot be read in full, the restored database is not the same, or the database is empty although the app had tables. The temporary instance has the disk size of the live one and needs free room for the largest database; without it the drill fails and says so. Which database to look for, and whether it had tables, is fixed when the drill starts. It fails for all when the newest backup was over an hour old. The project's owner is told, the Setup list shows the database as failing, and it runs again after a day instead of a week. `listRestoreDrillResults(projectId, from, to)` gives the results to the operations report.
 
 ### Row-level security
 
 A table with `FORCE ROW LEVEL SECURITY` hides rows from the role that owns it, and `pg_dump` then fails instead of leaving rows out. For the copy, that one setting is taken off on the temporary instance and put back on the restored database. For a last backup it is taken off once the app is shut out, and the statements that put it back are stored beside the backup. The policies are never changed, no role gets around them, and nothing is taken off on a database an app is using. The drill does the same and reads with `row_security = off`, which fails where a row would be hidden.
+
+The alternative was a role of the Hub that sees through policies (`BYPASSRLS`). It was not chosen:
+
+- Only a superuser or a role that has `BYPASSRLS` can give it. AWS lists the master user's attributes without it and does not say that it can be given.
+- The attribute holds in every database of the server, so one leaked password would open all apps. The way chosen adds no role: an app's own role reads only that app's database.
+- It is not enough for a complete backup: `pg_dump` also needs rights on every table and large object.
+
+`pg_dump --enable-row-security` is no way either: it leaves out hidden rows without an error.
+
+What the app's role does not own still stops a copy and a last backup: an app that turns off its role (`SET ROLE NONE`) and then creates a table or a large object makes it its login's. The drill fails for such an app and names the object.
 
 ### Deleted projects
 
@@ -97,7 +109,9 @@ Each app has two logins and one role that owns its data, which both act as. A ch
 
 `migrate` in `.agent-hub/deploy.yaml` names the command ([guide](../guides/deploy-yaml.md)). It is part of starting a version: the production host runs it in the image of that commit, signed in as the app, before any container of that version exists. When it fails nothing of the version starts, the page shows the version as unhealthy with `migration_failed` and the output, and a version that already runs is not touched. So a deploy that switches traffic only to a version that is live stops at a failed migration. `productionMigrationOf(instanceId)` says how it went.
 
-It runs once per commit and database. Moving to another machine or starting the last version again does not repeat it; switching to a restored database does. One version at a time holds the right to migrate a database, from before its start is queued until the migration ended; another one waits for it. Once a machine took the start, only that machine can end it: with its result, with a report that nothing of the start runs there, or by being gone. A machine that is cut off from the Hub may still reach the database, so its silence never ends it. If a version waits for a machine that stays silent, end that machine in the EC2 console. Statements have no time limit there, for clients that read `PGOPTIONS`. The old version runs during a migration, so a migration has to leave it working.
+It runs once per commit and database. Moving to another machine or starting the last version again does not repeat it, also after the app used another database in between. A restored database has had the migrations its source had at the time it was restored to, so only later ones run on it. That a migration went through is on record until its database is deleted and no restore can go back to it any more; versions of the app come and go without changing it. A failed one is recorded as failed and runs again with the next start of that commit.
+
+A migration that ended is reported also when the Hub gave the start up meanwhile. If its machine is lost before it could say how it ended, or the Hub heard of its end only after the time a restore goes to, it is not known to have gone through and is run again. So a migration should stand being run twice, as the usual tools do by keeping their own list. One version at a time holds the right to migrate a database, from before its start is queued until the migration ended; another one waits for it. Once a machine took the start, only that machine can end it: with its result, with a report that nothing of the start runs there, or by being gone. A machine that is cut off from the Hub may still reach the database, so its silence never ends it. If a version waits for a machine that stays silent, end that machine in the EC2 console. Statements have no time limit there, for clients that read `PGOPTIONS`. The old version runs during a migration, so a migration has to leave it working.
 
 A migration holds its machine's agent until it ends, so other apps on that machine are not started meanwhile. They keep running.
 
@@ -110,7 +124,7 @@ The tests use a stand-in for RDS and PostgreSQL. What only a real instance can p
 3. **Separation.** Open a shell in the container of app `a`. With its `DATABASE_URL`, `SELECT datname FROM pg_database` lists names only. Connecting with the same login to the other `app_` database and to `postgres` answers `permission denied for database`. `CREATE ROLE x` and `CREATE DATABASE x` are refused.
 4. **Network.** From a CI runner and from a pull request environment, `nc -zv -w 5 <endpoint> 5432` times out. From a container on a production host it connects. `env` in the pull request environment has no `app_` name in it.
 5. **Restore.** Note the time, wait a minute, delete all rows of app `a`, wait ten minutes, and restore to the noted time. The app still shows no rows. Press **Use this one**, start the app again, and the rows are back. The RDS console shows no `-restore-` instance any more.
-6. **Drill.** Within a day of creating the first database, Last restore test shows **Passed** with the number of rows. To see a failure, take `rds:RestoreDBInstanceToPointInTime` from the Hub's role before the next drill: the owner gets a notice and the Setup list shows **Failing**.
+6. **Drill.** Within a day of creating the first database, Last restore test shows **Passed** with the number of rows, "and restored the same to a new database". Do it with a table that hides its rows: `ALTER TABLE t ENABLE ROW LEVEL SECURITY; ALTER TABLE t FORCE ROW LEVEL SECURITY; CREATE POLICY p ON t USING (false);`. The app then counts 0 rows in it, and the drill and the restore of step 5 still have them all. After the restore, `relforcerowsecurity` in `pg_class` is true for the table in both databases. `SELECT rolname FROM pg_roles WHERE rolbypassrls` lists no `app_` role. To see a failure, take `rds:RestoreDBInstanceToPointInTime` from the Hub's role before the next drill: the owner gets a notice and the Setup list shows **Failing**.
 7. **Migration.** Add a `migrate` command that creates a table and start the latest commit: the table is there and the app is live. Change it to `exit 1`, commit and start again: the page shows **Unhealthy** with `The migration ended with exit code 1.`
 8. **Password.** Press **Change password** with the app under load. It keeps answering, also while a new version is started, and afterwards the old address is refused.
 9. **Failover.** Reboot the instance with failover in the RDS console. Both apps answer again within a few minutes.
@@ -138,4 +152,7 @@ Read on 2026-12-30.
 - [Quotas](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Limits.html)
 - [Default rights](https://www.postgresql.org/docs/17/ddl-priv.html): `PUBLIC` may connect to every new database
 - [Role attributes](https://www.postgresql.org/docs/17/role-attributes.html): a role can change its own timeouts; what a role that creates others may do with them
-- [CREATE DATABASE](https://www.postgresql.org/docs/17/sql-createdatabase.html), [pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html): one database, consistent while in use, not older than the server
+- [CREATE DATABASE](https://www.postgresql.org/docs/17/sql-createdatabase.html), [pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html): one database, consistent while in use, not older than the server; an error, not missing rows, where a policy hides some
+- [Row security](https://www.postgresql.org/docs/17/ddl-rowsecurity.html): `FORCE` also binds the owner; `row_security = off` is an error and no way around
+- [CREATE ROLE](https://www.postgresql.org/docs/17/sql-createrole.html): who can give `BYPASSRLS`
+- [rds_superuser](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Appendix.PostgreSQL.CommonDBATasks.Roles.rds_superuser.html) and [master user](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.MasterAccounts.html): the attributes of the admin
