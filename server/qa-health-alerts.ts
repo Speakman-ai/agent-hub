@@ -274,15 +274,7 @@ export function createQaHealthAlerts(deps: QaHealthAlertDeps): { check: () => Pr
       .prepare('SELECT 1 FROM qa_health_alerts WHERE source_key = ? AND resolved_at IS NULL')
       .get(alert.source_key);
     if (others) return;
-    for (const { id, userId } of settleNotificationsBySourceKey(alert.source_key, SETTLED, at)) {
-      deps.broadcast({
-        type: 'notification_read',
-        ownerUserId: userId,
-        ids: [id],
-        readAt: at.toISOString(),
-        unreadCount: deps.countUnread(userId),
-      });
-    }
+    settleNotificationsBySourceKey(deps, alert.source_key, SETTLED, at);
   }
 
   async function checkOnce(): Promise<void> {

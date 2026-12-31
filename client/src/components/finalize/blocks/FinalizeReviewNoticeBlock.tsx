@@ -2,6 +2,7 @@ import { AlertTriangle, CircleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { parseFinalizeTimelineKind } from '../../../utils/finalizeTimeline';
 import {
+  DISK_WAIT_TITLE,
   parseReviewDecision,
   STUCK_REVIEW_TITLE,
   type ReviewDecision,
@@ -67,7 +68,8 @@ function ReviewDecisionActions({ decision }: { decision: ReviewDecision }) {
 }
 
 /**
- * Renders the review notices that stop Finalize for a human:
+ * Renders the notices that Finalize is held up: `finalize_disk_wait` (the Hub's
+ * disk is full; the run goes on by itself), and the review notices that stop it for a human:
  * `finalize_review_stalled` (reviewer engine timed out / quota-dead, an infra
  * stall), `finalize_review_not_converging` (the reviewer kept requesting
  * changes; with a `decision`, the person picks how to go on) and `finalize_review_disputed` (the reviewer upheld findings the
@@ -80,7 +82,8 @@ function ReviewDecisionActions({ decision }: { decision: ReviewDecision }) {
  */
 export default function FinalizeReviewNoticeBlock({ message }: any) {
   const content = typeof message?.content === 'string' ? message.content : '';
-  const disputed = parseFinalizeTimelineKind(message?.metadata) === 'finalize_review_disputed';
+  const kind = parseFinalizeTimelineKind(message?.metadata);
+  const disputed = kind === 'finalize_review_disputed';
   const decision = useMemo(() => parseReviewDecision(message?.metadata), [message?.metadata]);
   const Icon = disputed ? CircleAlert : AlertTriangle;
   return (
@@ -93,7 +96,9 @@ export default function FinalizeReviewNoticeBlock({ message }: any) {
               ? 'Review disputed: needs your decision'
               : decision
                 ? STUCK_REVIEW_TITLE
-                : 'Finalize paused'}
+                : kind === 'finalize_disk_wait'
+                  ? DISK_WAIT_TITLE
+                  : 'Finalize paused'}
           </p>
         </div>
         {content ? (

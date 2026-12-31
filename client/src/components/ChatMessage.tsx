@@ -516,6 +516,7 @@ function ChatMessage({
       return <FinalizeFixDispatchBlock message={message} />;
     }
     if (
+      finalizeKind === 'finalize_disk_wait' ||
       finalizeKind === 'finalize_review_stalled' ||
       finalizeKind === 'finalize_review_not_converging' ||
       finalizeKind === 'finalize_review_disputed' ||

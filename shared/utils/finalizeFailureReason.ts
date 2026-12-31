@@ -42,6 +42,10 @@ const FINALIZE_FAILURE_REASON_DESCRIPTIONS = {
     'A Finalize infrastructure problem interrupted the run. This is usually transient — try again.',
   container_unavailable:
     'The Finalize runner container was unavailable. This is usually transient — try again.',
+  disk_full:
+    "The Hub's disk was full, so Finalize could not write the files the checks need. This is not a problem with your code. Finalize tries again by itself and waits for space; if it has stopped, run it again once an admin has freed some.",
+  disk_full_timeout:
+    "The Hub's disk stayed full for as long as Finalize waits, so the checks did not start. This is not a problem with your code. Run Finalize again once an admin has freed space.",
   timeout: 'A Finalize step ran past its time limit and was stopped.',
   no_worktree: "Finalize could not access this session's worktree.",
   worktree_create_failed: "Finalize could not create this session's worktree.",

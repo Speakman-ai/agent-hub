@@ -3,7 +3,11 @@ import { Clock, Loader2 } from 'lucide-react';
 import { useFinalizeRun, isFinalizeInFlight } from '../../hooks/useFinalizeRun';
 import FinalizeStepLogModal from './FinalizeStepLogModal';
 import { FinalizeChecksStepList } from './blocks/FinalizeChecksStepList';
-import { describeFinalizePhaseDetail, isWaitingToLand } from '@shared/utils/finalizePhaseDetail';
+import {
+  describeFinalizePhaseDetail,
+  isWaitingForDiskSpace,
+  isWaitingToLand,
+} from '@shared/utils/finalizePhaseDetail';
 import { readTestSelection } from '@shared/utils/testSelectionDisplay';
 
 /**
@@ -26,6 +30,8 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   // A passed run waiting for others to land keeps the row, also after QA, so
   // the number of runs ahead stays in view.
   const waitingToLand = isWaitingToLand(run?.phase_detail, status);
+  // Its checks are next. Any steps are those of an earlier round.
+  const waitingForDisk = isWaitingForDiskSpace(run?.phase_detail, status);
   // `awaitingChecksFix` (from the hook) is true only while a fix is being
   // dispatched for a *failed checks round* — i.e. the run entered
   // `dispatching` from the `tasks` phase. Without this the box would vanish
@@ -33,7 +39,8 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   // flight. The hook derives this from the pre-dispatch phase rather than the
   // historical step list, so a stale `failed` row from an earlier checks round
   // can't resurrect the box during a later review-phase dispatch.
-  const showLiveChecks = inFlight && (inChecksPhase || awaitingChecksFix || waitingToLand);
+  const showLiveChecks =
+    inFlight && (inChecksPhase || awaitingChecksFix || waitingToLand || waitingForDisk);
 
   if (!showLiveChecks || !run?.id) return null;
 
@@ -63,14 +70,16 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
             <span className="text-sm font-medium text-slate-200">Checks</span>
             <span className="text-xs text-slate-500">{subtitle}</span>
           </header>
-          <FinalizeChecksStepList
-            steps={steps}
-            runId={run.id}
-            projectId={projectId}
-            onOpenLog={setLogStep}
-            testIdPrefix="finalize-checks-live"
-            selection={readTestSelection(run)}
-          />
+          {!waitingForDisk && (
+            <FinalizeChecksStepList
+              steps={steps}
+              runId={run.id}
+              projectId={projectId}
+              onOpenLog={setLogStep}
+              testIdPrefix="finalize-checks-live"
+              selection={readTestSelection(run)}
+            />
+          )}
         </div>
       </div>
 

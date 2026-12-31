@@ -86,6 +86,7 @@ export const HUB_JOBS = {
   'infra-health-notification-recovery': job('own-records', 'queues alerts to people'),
   'environment-reaper': job('own-records', 'removes environments from the Docker host and fleet'),
   'environment-cleanup-alerts': job('safe', 'in-app inbox'),
+  'disk-space': job('live-only', 'watches the disks and folders of the whole machine'),
   'qa-health-alerts': job('safe', 'in-app inbox'),
   'spend-limit-notices': job('safe', 'in-app inbox'),
   'qa-environment-run-recovery': job('own-records', 'ends QA runs, wakes sessions'),

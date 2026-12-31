@@ -146,6 +146,7 @@ import { seedFixtureQaEngineFaults } from './preview-fixture/qa-engine-faults.js
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
+import { seedFixtureDiskAlerts } from './preview-fixture/disk-full.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
@@ -760,6 +761,9 @@ import {
 import { hubInstanceId } from './hub-instance-id.js';
 import { undoWrongCopiedMarks } from './migrations/undo-wrong-copied-mark.js';
 import { markLiveOrgDataDirs, openOrgDatabases } from './org-databases.js';
+import { DISK_SPACE_CRON, createDiskSpaceAlerts } from './disk-space-alerts.js';
+import { measureFolders } from './disk-usage.js';
+import { hubFolders } from './hub-folders.js';
 import { QA_HEALTH_ALERTS_CRON, createQaHealthAlerts } from './qa-health-alerts.js';
 import {
   ENVIRONMENT_CLEANUP_ALERTS_CRON,
@@ -3138,6 +3142,15 @@ const environmentCleanupAlerts = createEnvironmentCleanupAlerts({
   broadcast,
 });
 
+const diskSpaceAlerts = createDiskSpaceAlerts({
+  dataDir: config.dataDir,
+  largestFolders: (diskPath) => measureFolders(hubFolders(config), diskPath),
+  // Not a broadcast: the text is for admins, not for every client.
+  notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+  countUnread: countUnreadNotifications,
+  broadcast,
+});
+
 const qaHealthAlerts = createQaHealthAlerts({
   projects: getProjects,
   notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
@@ -5063,6 +5076,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
             await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
             await seedSelfRunningProjects({ request, dataDir: config.dataDir, broadcast });
           }
+          await seedFixtureDiskAlerts();
           return seeded;
         }),
       );
@@ -5233,6 +5247,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           name: 'environment-cleanup-alerts',
         },
       );
+      scheduleHubJob('disk-space', DISK_SPACE_CRON, () => void diskSpaceAlerts.check(), {
+        name: 'disk-space',
+      });
       scheduleHubJob('qa-health-alerts', QA_HEALTH_ALERTS_CRON, () => void qaHealthAlerts.check(), {
         name: 'qa-health-alerts',
       });

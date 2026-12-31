@@ -94,6 +94,21 @@ describe('NotificationBell', () => {
     });
   });
 
+  it('shows the whole text of a row that opens nothing', async () => {
+    const disk = { category: 'infra_alert', projectId: null, data: { type: 'disk_space' } };
+    (api.listNotifications as any).mockResolvedValue({
+      items: [n('a', disk), n('b')],
+      nextCursor: null,
+    });
+    setup();
+    fireEvent.click(screen.getByTestId('notification-bell'));
+    await screen.findAllByTestId('notification-row');
+    expect(screen.getByText('Title a')).not.toHaveClass('truncate');
+    expect(screen.getByText('Body a')).not.toHaveClass('line-clamp-2');
+    expect(screen.getByText('Title b')).toHaveClass('truncate');
+    expect(screen.getByText('Body b')).toHaveClass('line-clamp-2');
+  });
+
   it('shows the project name on each row', async () => {
     (api.listNotifications as any).mockResolvedValue({
       items: [n('a'), n('b', { projectId: null, data: {} })],
@@ -179,6 +194,22 @@ describe('NotificationBell', () => {
     emit({ type: 'notification_read', all: true, readAt: '2099-01-01T00:00:00Z', unreadCount: 0 });
     expect(screen.queryByTestId('notification-bell-badge')).toBeNull();
     for (const r of screen.getAllByTestId('notification-row')) {
+      expect(r).toHaveAttribute('data-unread', 'false');
+    }
+  });
+
+  it('shows the new text of a settled notification in an open list, read or not', async () => {
+    setup();
+    fireEvent.click(screen.getByTestId('notification-bell'));
+    await screen.findAllByTestId('notification-row');
+    const text = { title: 'Has space again', body: '90 GB free' };
+    const readAt = '2026-10-15T12:00:00Z';
+    // 'b' was read before.
+    for (const id of ['a', 'b'])
+      emit({ type: 'notification_read', ids: [id], readAt, text, unreadCount: 0 });
+    for (const r of screen.getAllByTestId('notification-row')) {
+      expect(r).toHaveTextContent('Has space again');
+      expect(r).toHaveTextContent('90 GB free');
       expect(r).toHaveAttribute('data-unread', 'false');
     }
   });

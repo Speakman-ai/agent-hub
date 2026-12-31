@@ -167,6 +167,24 @@ describe('mobile notification inbox', () => {
     expect(r.root.findByProps({ testID: 'notification-row-old' })).toBeTruthy();
   });
 
+  it('shows the whole text of a row that opens nothing', async () => {
+    const at = '2026-10-15T10:00:00Z';
+    const disk = {
+      ...row('disk', at),
+      ...{ category: 'infra_alert', projectId: null, data: { type: 'disk_space' }, body: 'Full' },
+    };
+    testState.api.notifications.list.mockResolvedValue({
+      items: [disk, { ...row('a', at), body: 'Opens a chat' }],
+      nextCursor: null,
+    });
+    const r = await render(<NotificationsScreen />);
+    const lines = (text: string) =>
+      r.root.findAllByType('Text' as any).find((t) => t.props.children === text)!.props
+        .numberOfLines;
+    expect([lines(disk.title), lines('Full')]).toEqual([undefined, undefined]);
+    expect(lines('Opens a chat')).toBe(2);
+  });
+
   it('marks all read and links to notification settings', async () => {
     const r = await render(<NotificationsScreen />);
     await TestRenderer.act(async () => {

@@ -89,6 +89,7 @@ import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './preview/production-environment-event.js';
 import { PRODUCTION_EMAIL_EVENT } from './preview/production-email-event.js';
 import { PRODUCTION_DATABASE_EVENT } from './preview/production-database-event.js';
+import { DISK_SPACE_EVENT } from './disk-space-event.js';
 import { PRODUCTION_POOL_EVENT } from './preview/production-pool-event.js';
 import { ENVIRONMENT_CLEANUP_STUCK_EVENT } from './preview/environment-cleanup-event.js';
 import { hasAtLeastRole } from './roles.js';
@@ -923,6 +924,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
       };
     }
 
+    case DISK_SPACE_EVENT:
     case PRODUCTION_POOL_EVENT: {
       const orgId = str(data.orgId);
       const sourceKey = str(data.sourceKey);
@@ -934,7 +936,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         deviceScope: 'recipients',
         title,
         body: str(data.body) ?? '',
-        data: { type: PRODUCTION_POOL_EVENT },
+        data: { type: data.type },
         projectId: null,
         sourceKey,
         recipients: {

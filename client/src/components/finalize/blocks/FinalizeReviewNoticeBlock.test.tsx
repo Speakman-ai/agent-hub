@@ -15,6 +15,14 @@ const notice = (decision?: Record<string, unknown>) => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe('FinalizeReviewNoticeBlock', () => {
+  it('names a wait for disk space', () => {
+    const content = "The Hub's system disk was full.";
+    const metadata = JSON.stringify({ kind: 'finalize_disk_wait', runId: 'r1' });
+    render(<FinalizeReviewNoticeBlock message={{ content, metadata }} />);
+    expect(screen.getByText('Waiting for disk space')).toBeTruthy();
+    expect(screen.getByText(content)).toBeTruthy();
+  });
+
   it('sends the choice and replaces the buttons', async () => {
     const choose = vi.spyOn(api, 'chooseStuckReview').mockResolvedValue({ ok: true });
     render(<FinalizeReviewNoticeBlock message={notice({})} />);

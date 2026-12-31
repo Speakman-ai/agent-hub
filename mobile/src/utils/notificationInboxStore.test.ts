@@ -122,6 +122,29 @@ describe('notification inbox store', () => {
     expect(store.getSnapshot().unreadCount).toBe(0);
   });
 
+  it('shows the new text of a settled notification, also over an older page', async () => {
+    const rows = [
+      row('new', '2026-10-15T10:00:00Z'),
+      row('seen', '2026-10-15T09:00:00Z', '2026-10-15T09:30:00Z'),
+    ];
+    api.list.mockResolvedValue({ items: rows, nextCursor: null });
+    const store = createNotificationInboxStore(api);
+    store.reset(true);
+    await store.loadFirstPage();
+    const text = { title: 'Has space again', body: '90 GB free' };
+    const readAt = '2026-10-15T11:00:00Z';
+    for (const id of ['new', 'seen'])
+      store.handleWsEvent({ type: 'notification_read', ids: [id], readAt, text, unreadCount: 0 });
+    const shown = () => store.getSnapshot().items.map((n) => [n.id, n.title, n.body, n.readAt]);
+    const want = [
+      ['new', 'Has space again', '90 GB free', readAt],
+      ['seen', 'Has space again', '90 GB free', '2026-10-15T09:30:00Z'],
+    ];
+    expect(shown()).toEqual(want);
+    await store.loadFirstPage();
+    expect(shown()).toEqual(want);
+  });
+
   it('applies a mark-all from another device using the server readAt as cutoff', async () => {
     const store = createNotificationInboxStore(api);
     store.reset(true);

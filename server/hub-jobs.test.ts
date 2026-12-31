@@ -374,6 +374,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'infra-health-notification-recovery',
     'environment-reaper',
     'environment-cleanup-alerts',
+    'disk-space',
     'qa-health-alerts',
     'spend-limit-notices',
     'qa-video-sweep',

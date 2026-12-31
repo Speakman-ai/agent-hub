@@ -25,6 +25,7 @@ import type { BroadcastFn, SessionRow } from '../types.js';
 import { seedFixtureCleanMerge } from './clean-merge.js';
 import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.js';
 import { seedFixtureRebaseConflict } from './rebase-conflict.js';
+import { seedFixtureDiskFull, seedFixtureDiskWait } from './disk-full.js';
 import { seedFixtureDisputedRuns } from './disputed-review.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
 import { insertFixturePlan } from './qa-rows.js';
@@ -309,6 +310,8 @@ export async function seedFixtureLandingRuns(opts: {
   await seedFixtureMovedPastPulls({ request, projectId });
   await seedFixtureRebaseConflict({ request, projectId });
   await seedFixtureRefusedReview(projectId);
+  await seedFixtureDiskFull(projectId);
+  await seedFixtureDiskWait(projectId);
   await seedFixtureCleanMerge({ request, projectId });
   await seedFixtureDisputedRuns({ request, projectId });
 }

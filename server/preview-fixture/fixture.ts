@@ -96,6 +96,8 @@ export const DISPUTED_SAMPLES: readonly DisputedSample[] = [
 ];
 
 /** The session whose Finalize run the Hub's refusal of the reviewer key ended. */
+export const DISK_FULL_SESSION_NAME = 'Shorten the export file names';
+export const DISK_WAIT_SESSION_NAME = 'Export the board while the disk is full';
 export const REFUSED_REVIEW_SESSION_NAME = 'Leave archived cards out of the export';
 
 export interface FixtureCard {
@@ -621,6 +623,30 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
           content: 'Done. The card shows the name and the date below its title.',
           minutesAgo: 20,
         },
+      ],
+    },
+    // Its run, which waits for space on a full disk, is made by disk-full.ts on every boot.
+    {
+      key: 'disk-wait',
+      agent: 'dev',
+      name: DISK_WAIT_SESSION_NAME,
+      messages: [
+        { role: 'user', content: 'Add a button that exports the board as CSV.', minutesAgo: 15 },
+        { role: 'assistant', content: 'Added to the board menu.', minutesAgo: 8 },
+      ],
+    },
+    // Its run, which waited for space on a full disk, is made by disk-full.ts.
+    {
+      key: 'disk-full',
+      agent: 'dev',
+      name: DISK_FULL_SESSION_NAME,
+      messages: [
+        {
+          role: 'user',
+          content: 'Leave the project id out of export file names.',
+          minutesAgo: 410,
+        },
+        { role: 'assistant', content: 'Export files are named by date now.', minutesAgo: 400 },
       ],
     },
     // Its worktree and commit are made by rebase-conflict.ts, by session name.

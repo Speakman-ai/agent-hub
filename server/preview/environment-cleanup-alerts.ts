@@ -223,7 +223,8 @@ export function createEnvironmentCleanupAlerts(deps: EnvironmentCleanupAlertDeps
     getOrgsDb()
       .prepare('UPDATE environment_cleanup_alerts SET resolved_at = ? WHERE key = ?')
       .run(at.getTime(), alert.key);
-    const settled = settleNotificationsBySourceKey(
+    settleNotificationsBySourceKey(
+      deps,
       alert.source_key,
       {
         title: 'Environment cleanup finished',
@@ -231,15 +232,6 @@ export function createEnvironmentCleanupAlerts(deps: EnvironmentCleanupAlertDeps
       },
       at,
     );
-    for (const { id, userId } of settled) {
-      deps.broadcast({
-        type: 'notification_read',
-        ownerUserId: userId,
-        ids: [id],
-        readAt: at.toISOString(),
-        unreadCount: deps.countUnread(userId),
-      });
-    }
   }
 
   async function checkOnce(): Promise<void> {

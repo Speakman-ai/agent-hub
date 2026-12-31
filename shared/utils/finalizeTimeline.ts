@@ -15,6 +15,7 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_qa_outcome',
   'finalize_ready_to_push',
   'finalize_landing_wait',
+  'finalize_disk_wait',
   'finalize_run_summary',
   'finalize_run_terminal',
   'finalize_fix_dispatch',
@@ -287,6 +288,8 @@ export function parseFinalizeRunStartedMetadata(metadataString: any) {
     headSha: typeof parsed.headSha === 'string' ? parsed.headSha : null,
   };
 }
+
+export const DISK_WAIT_TITLE = 'Waiting for disk space';
 
 export const LANDING_WAIT_TITLE = 'Passed, in line to land';
 

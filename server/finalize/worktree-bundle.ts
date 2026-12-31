@@ -18,6 +18,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import os from 'os';
 import path from 'path';
+import { HubDiskFullError, isDiskFullError, readDiskSpace } from '../disk-space.js';
 import { execGit } from '../git-exec.js';
 
 export interface WorktreeRef {
@@ -111,25 +112,50 @@ export function isWorktreeBundleFailureMessage(message: string | null | undefine
   );
 }
 
+/** So little that a write that just failed most likely failed for it. */
+const NO_SPACE_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Whether a failed bundle failed for lack of disk space. Git does not always say so:
+ * a full disk can surface as a helper process that died.
+ */
+async function failedOnFullDisk(err: unknown, readSpace: typeof readDiskSpace): Promise<boolean> {
+  if (isDiskFullError(err)) return true;
+  const message = err instanceof Error ? err.message : String(err);
+  if (/refusing to create empty bundle/i.test(message)) return false;
+  const space = await readSpace(os.tmpdir());
+  return space !== null && space.freeBytes < NO_SPACE_BYTES;
+}
+
 /**
  * Produce a git bundle of the worktree's committed history (default HEAD) and
  * upload it under `key`. Returns the ref to embed in the job's wire spec.
+ * Throws {@link HubDiskFullError} when the Hub's disk had no room for it.
  */
 export async function createWorktreeBundle(args: {
   worktreePath: string;
   key: string;
   store: BundleStore;
   rev?: string;
+  /** Fakes for tests. */
+  git?: typeof execGit;
+  readSpace?: typeof readDiskSpace;
 }): Promise<WorktreeRef> {
   const tmp = path.join(os.tmpdir(), `finalize-bundle-${process.pid}-${randomUUID()}.bundle`);
   try {
     // `git bundle create <file> <rev>` captures <rev> plus the history to reach
     // it — the agent reconstructs a real repo via `git clone`. The rev args MUST
     // include a ref (see bundleRevArgs) or git refuses to create the bundle.
-    await execGit(['-C', args.worktreePath, 'bundle', 'create', tmp, ...bundleRevArgs(args.rev)]);
+    const git = args.git ?? execGit;
+    await git(['-C', args.worktreePath, 'bundle', 'create', tmp, ...bundleRevArgs(args.rev)]);
     const { hex, size } = await sha256File(tmp);
     await args.store.put(args.key, tmp);
     return { key: args.key, sha256: hex, sizeBytes: size };
+  } catch (err) {
+    if (await failedOnFullDisk(err, args.readSpace ?? readDiskSpace)) {
+      throw new HubDiskFullError('pack the code for the checks', err);
+    }
+    throw err;
   } finally {
     await rm(tmp, { force: true });
   }

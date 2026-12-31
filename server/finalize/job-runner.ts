@@ -50,6 +50,7 @@ import {
   type SpawnStepFn,
 } from './step-runner.js';
 import { classifyFailureReason } from './infra-retry.js';
+import { HubDiskFullError, isDiskFullError } from '../disk-space.js';
 import { isWorktreeBundleFailureMessage } from './worktree-bundle.js';
 import type { CancelSignal } from './fix-dispatch.js';
 import { jobInstanceKey } from './base-drift-policy.js';
@@ -304,6 +305,8 @@ export async function runInstanceWithRetries(
       // Only re-run TRANSIENT infra failures; a deterministic (CI-class) reason
       // recurs on a fresh agent, so retrying just burns attempts.
       const isDeterministic = !!reason && classifyFailureReason(reason) !== 'infra';
+      // Left to the run's own retry, which waits for space first.
+      if (reason === 'disk_full') break;
       if (!isDeterministic && infraReruns < maxInfraReruns) {
         infraReruns += 1;
         policy.onInfraRetry?.(infraReruns, detail);
@@ -836,9 +839,16 @@ async function runJobInstance(
       // neither the per-instance retry below nor the orchestrator's infra
       // auto-retry livelocks on it. Generic acquire failures (no reason) stay
       // infra-retryable as before.
-      const failureReason = isWorktreeBundleFailureMessage(msg)
-        ? 'worktree_bundle_failed'
-        : undefined;
+      // A full disk makes the same git command fail, but passes once there is
+      // space. A remote runner's own full disk is not the Hub's, so only an
+      // error raised here counts for the remote backend.
+      const diskFull =
+        err instanceof HubDiskFullError || (backend.kind === 'local' && isDiskFullError(err));
+      const failureReason = diskFull
+        ? 'disk_full'
+        : isWorktreeBundleFailureMessage(msg)
+          ? 'worktree_bundle_failed'
+          : undefined;
       return {
         instance,
         result: {

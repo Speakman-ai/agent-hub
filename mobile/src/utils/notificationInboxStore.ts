@@ -16,6 +16,7 @@ import {
   deriveUnreadCount,
   needsCountRefresh,
   newestCreatedAt,
+  notificationTextOf,
   pendingWriteCount,
   withCount,
   withCountResponse,
@@ -285,7 +286,8 @@ export function createNotificationInboxStore(api: NotificationInboxApi) {
         if (data.all === true) {
           update((f) => (readAt ? withServerReadAll(f, readAt, count) : withCount(f, count)));
         } else if (Array.isArray(data.ids)) {
-          update((f) => withServerRead(f, data.ids, readAt ?? 'read', count));
+          const text = notificationTextOf(data.text);
+          update((f) => withServerRead(f, data.ids, readAt ?? 'read', count, text));
         }
       }
     },

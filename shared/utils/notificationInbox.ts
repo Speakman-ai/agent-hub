@@ -54,6 +54,17 @@ export interface LocalWrite {
   reflected: boolean;
 }
 
+export interface NotificationText {
+  title: string;
+  body: string;
+}
+
+/** The `text` of a `notification_read` event, or undefined when it has none. */
+export function notificationTextOf(raw: unknown): NotificationText | undefined {
+  const { title, body } = (raw ?? {}) as Record<string, unknown>;
+  return typeof title === 'string' && typeof body === 'string' ? { title, body } : undefined;
+}
+
 export interface InboxFacts {
   /** Rows from page fetches, newest first. */
   pageRows: InboxNotification[];
@@ -61,6 +72,8 @@ export interface InboxFacts {
   liveRows: InboxNotification[];
   /** Reads reported by the server: row id -> readAt. */
   serverReads: Record<string, string>;
+  /** New texts of rows the server rewrote because what they said is over: row id -> text. */
+  serverTexts: Record<string, NotificationText>;
   /** `readAt` of every server mark-all-read. Covers rows created at or before it. */
   serverReadAll: string[];
   writes: LocalWrite[];
@@ -75,6 +88,7 @@ export const EMPTY_INBOX: InboxFacts = {
   pageRows: [],
   liveRows: [],
   serverReads: {},
+  serverTexts: {},
   serverReadAll: [],
   writes: [],
   serverCount: 0,
@@ -111,7 +125,8 @@ export function deriveInboxRows(f: InboxFacts): InboxNotification[] {
   merged.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   return merged.map((n) => {
     const readAt = readAtFor(n, f);
-    return readAt === n.readAt ? n : { ...n, readAt };
+    const text = f.serverTexts[n.id];
+    return readAt === n.readAt && !text ? n : { ...n, ...text, readAt };
   });
 }
 
@@ -168,14 +183,18 @@ export function withServerRead(
   ids: string[],
   readAt: string,
   count?: number,
+  text?: NotificationText,
 ): InboxFacts {
   const serverReads = { ...f.serverReads };
   for (const id of ids) serverReads[id] ??= readAt;
+  const serverTexts = text
+    ? { ...f.serverTexts, ...Object.fromEntries(ids.map((id) => [id, text])) }
+    : f.serverTexts;
   const idSet = new Set(ids);
   const writes = f.writes.map((w) =>
     w.kind === 'read' && w.id && idSet.has(w.id) ? { ...w, reflected: true } : w,
   );
-  return withCount({ ...f, serverReads, writes }, count);
+  return withCount({ ...f, serverReads, serverTexts, writes }, count);
 }
 
 /**

@@ -29,6 +29,7 @@ import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
 import { desktopRunnerRegistry } from '../desktop-runner/registry.js';
 import { postSessionSystemNote } from './desktop-reviewer.js';
 import { createFinalizePhaseDetailReporter } from './machine-wait.js';
+import { waitForDiskSpace } from './disk-wait.js';
 import { beginFinalizeQa } from './qa-phase.js';
 
 // Stub seams (tests only)
@@ -158,6 +159,8 @@ export function buildOrchestratorDeps(
     epicManagerHandlesDispute: (sessionId) =>
       runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,
     beginQa: (ctx) => beginFinalizeQa(routeDeps, ctx),
+    waitForDiskSpace: (args) =>
+      waitForDiskSpace({ stmts: routeDeps.stmts, broadcast: routeDeps.broadcast }, args),
     waitForBackgroundShells: async ({ sessionId, signal }) =>
       waitForPreFinalizeBackgroundShells(routeDeps, sessionId, { signal }),
   };

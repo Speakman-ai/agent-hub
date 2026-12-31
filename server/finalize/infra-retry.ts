@@ -112,6 +112,9 @@ export const CI_FAILURE_REASONS = [
   // livelocks on a sub-second acquire window. See job-runner.ts
   // `MIN_ACQUIRE_TIMEOUT_MS`.
   'budget_exhausted',
+  // The run already waited for space on the Hub's disk up to its limit
+  // (disk-wait.ts). A retry would only wait as long again.
+  'disk_full_timeout',
   // A `runs-on: macos-*` job was scheduled onto a non-macOS Finalize host.
   // DETERMINISTIC — the host OS does not change between attempts, so an infra
   // auto-retry would re-schedule onto the same wrong platform and fail
@@ -221,6 +224,9 @@ export const INFRA_FAILURE_REASONS = [
   // A host problem, never the change set. Conservative cap: a persistent
   // fault parks with the timeline message that says what failed.
   'reviewer_worktree_unreadable',
+  // A write on the Hub failed because its disk was full. The retry waits for
+  // space before it bundles again (disk-wait.ts).
+  'disk_full',
   // The Hub refused the key it gave the reviewer, so the review did not start.
   'reviewer_hub_access',
 ] as const;

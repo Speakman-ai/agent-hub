@@ -226,7 +226,7 @@ describe('classifyFailureReason', () => {
   });
 
   it('returns "unknown" for arbitrary unrecognised codes', () => {
-    expect(classifyFailureReason('disk_full')).toBe('unknown');
+    expect(classifyFailureReason('disk_on_fire')).toBe('unknown');
     expect(classifyFailureReason('flux_capacitor_failure')).toBe('unknown');
     // Case-sensitive — `Worktree_create_failed` is NOT infra.
     expect(classifyFailureReason('Worktree_create_failed')).toBe('unknown');
@@ -248,6 +248,7 @@ describe('classifyFailureReason', () => {
       'runner_lost',
       'reviewer_model_unavailable',
       'reviewer_worktree_unreadable',
+      'disk_full',
       'reviewer_hub_access',
     ]);
   });

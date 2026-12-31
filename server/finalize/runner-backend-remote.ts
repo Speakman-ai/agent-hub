@@ -170,6 +170,11 @@ export function createRemoteRunnerBackend(opts?: {
           });
           entry = { sha: headSha, pending };
           bundleByRun.set(spec.runId, entry); // replaces any stale prior-round entry
+          // A failed bundle must not answer the next attempt.
+          const made = entry;
+          pending.catch(() => {
+            if (bundleByRun.get(spec.runId) === made) bundleByRun.delete(spec.runId);
+          });
         }
         const baseRef = await entry.pending;
         const getUrl = store.presignGet ? await store.presignGet(baseRef.key) : null;

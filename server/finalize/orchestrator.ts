@@ -104,6 +104,8 @@ import { runJobPhase } from './job-runner.js';
 import type { JunitFailedTest } from './test-inventory.js';
 import type { LogFailureReport } from './log-failures-store.js';
 import { resolveCiRunnerClass } from './runner-images.js';
+import type { DiskWaitArgs, DiskWaitResult } from './disk-wait.js';
+import { isDiskFullError } from '../disk-space.js';
 import { releaseFleetPrewarm, syncFleetPrewarm } from './runner-fleet-prewarm.js';
 import { reconcileFleetCapacity } from './runner-fleet-scaler.js';
 import { reconcileFinalizeRunTerminalSteps } from './reconcile-terminal-steps.js';
@@ -736,6 +738,11 @@ export interface OrchestratorDeps {
     sessionId: string;
     signal?: CancelSignal;
   }) => Promise<'ready' | 'timed_out' | 'aborted'>;
+  /**
+   * Hold the run while the Hub's disk is too full to bundle the worktree for
+   * the checks and QA (`disk-wait.ts`). Tests that omit it do not wait.
+   */
+  waitForDiskSpace?: (args: DiskWaitArgs) => Promise<DiskWaitResult>;
   /**
    * File a card for review findings the run waived as late and nobody fixed.
    * Production binds the DB; without it no card is filed.
@@ -1620,6 +1627,8 @@ export async function runFinalize(
         const step = await answerQaRound(stage, round, validated.headSha);
         if (step.next !== 'retest') return step;
         if (await roundIsStale(resolveHead, validated, baseDriftPolicy)) return { next: 'retry' };
+        const stopped = await holdForDiskSpace();
+        if (stopped) return { next: 'end', outcome: stopped };
         const { headSha, baseSha } = validated;
         stage.startRound({ round: loopCount, headSha, baseSha });
         round = await stage.finishRound(() =>
@@ -1643,6 +1652,36 @@ export async function runFinalize(
           return { next: 'retry' };
         }
       }
+    };
+
+    /** Waits for room to bundle the worktree. A terminal when the run ends here, else null. */
+    const holdForDiskSpace = async (): Promise<OrchestratorOutcome | null> => {
+      if (!deps.waitForDiskSpace) return null;
+      let result: DiskWaitResult;
+      try {
+        result = await deps.waitForDiskSpace({
+          runId,
+          sessionId,
+          worktreePath,
+          signal: opts.signal,
+          onWait: () => {
+            trace('disk_wait', { round: loopCount });
+            // Idle fleet machines cost money; the checks reserve theirs again.
+            releaseFleetPrewarm(runId);
+          },
+        });
+      } catch (err) {
+        // Not knowing is no reason to hold a run. A write that fails says so itself.
+        log(
+          `[finalize-orchestrator] disk space check failed for run=${runId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return null;
+      }
+      if (result.outcome === 'aborted') return cancelTerminal(deps, runId, log);
+      if (result.outcome === 'ready') return null;
+      return terminate(deps, runId, 'infra_error', 'disk_full_timeout', result.detail, log);
     };
 
     /** True as well when HEAD cannot be read: the next round finds out why. */
@@ -1711,7 +1750,7 @@ export async function runFinalize(
             const detail = `QA fix dispatch threw: ${msg}`;
             return {
               next: 'end',
-              outcome: terminate(deps, runId, 'infra_error', 'container_unavailable', detail, log),
+              outcome: terminate(deps, runId, 'infra_error', thrownFailureReason(err), detail, log),
             };
           }
         }
@@ -1870,7 +1909,7 @@ export async function runFinalize(
           deps,
           runId,
           'infra_error',
-          'container_unavailable',
+          thrownFailureReason(err),
           `rebase phase threw: ${msg}`,
           log,
         );
@@ -1990,7 +2029,7 @@ export async function runFinalize(
           deps,
           runId,
           'infra_error',
-          'container_unavailable',
+          thrownFailureReason(err),
           `resolveHeadSha (post-rebase snapshot) threw: ${msg}`,
           log,
         );
@@ -2264,7 +2303,7 @@ export async function runFinalize(
               deps,
               runId,
               'infra_error',
-              'container_unavailable',
+              thrownFailureReason(err),
               `no-progress nudge dispatch threw: ${msg}`,
               log,
             );
@@ -2397,7 +2436,7 @@ export async function runFinalize(
               deps,
               runId,
               'infra_error',
-              'container_unavailable',
+              thrownFailureReason(err),
               `ci.yaml fix dispatch threw: ${msg}`,
               log,
             );
@@ -2707,6 +2746,11 @@ export async function runFinalize(
         );
       }
 
+      if (!reviewerChangesRequested && (qa || (checksRequired && parsedCi))) {
+        const stopped = await holdForDiskSpace();
+        if (stopped) return stopped;
+      }
+
       // QA's environment takes minutes to boot, so it starts next to the checks.
       if (!reviewerChangesRequested) {
         qa?.startRound({
@@ -2937,7 +2981,7 @@ export async function runFinalize(
             deps,
             runId,
             'infra_error',
-            'container_unavailable',
+            thrownFailureReason(err),
             `step phase threw: ${msg}`,
             log,
           );
@@ -3186,7 +3230,7 @@ export async function runFinalize(
             deps,
             runId,
             'infra_error',
-            'container_unavailable',
+            thrownFailureReason(err),
             `resolveHeadSha (push gate) threw: ${msg}`,
             log,
           );
@@ -3558,7 +3602,7 @@ export async function runFinalize(
             deps,
             runId,
             'infra_error',
-            'container_unavailable',
+            thrownFailureReason(err),
             `markFinalizeRunReadyToPush failed: ${msg}`,
             log,
           );
@@ -3821,7 +3865,7 @@ export async function runFinalize(
           deps,
           runId,
           'infra_error',
-          'container_unavailable',
+          thrownFailureReason(err),
           `fix dispatch threw: ${msg}`,
           log,
         );
@@ -4201,6 +4245,11 @@ function reapedUnderUs(deps: OrchestratorDeps, runId: string, log: (msg: string)
     `[finalize-orchestrator] run=${runId} was reaped while in flight; leaving its terminal as is`,
   );
   return true;
+}
+
+/** The reason for something that threw on the Hub: its disk was full, or anything else. */
+function thrownFailureReason(err: unknown): 'disk_full' | 'container_unavailable' {
+  return isDiskFullError(err) ? 'disk_full' : 'container_unavailable';
 }
 
 function terminate(

@@ -60,7 +60,8 @@ export function setFinalizeRunPhaseDetail(
     const waits =
       detail?.kind === 'waiting_for_machine' ||
       detail?.kind === 'waiting_for_qa_environment' ||
-      detail?.kind === 'waiting_for_landing_turn';
+      detail?.kind === 'waiting_for_landing_turn' ||
+      detail?.kind === 'waiting_for_disk_space';
     if (waits && settled) return;
     if (!detail && !run.phase_detail) return;
     deps.stmts.updateFinalizeRunPhaseDetail.run(detail ? JSON.stringify(detail) : null, runId);

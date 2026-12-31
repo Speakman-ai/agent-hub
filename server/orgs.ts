@@ -26,6 +26,7 @@ import {
   migrateGmailImportanceToMultiAccount,
 } from './gmail-importance-schema.js';
 import { AUTH_CREDENTIAL_AUDIT_SCHEMA } from './auth-credential-audit-schema.js';
+import { DISK_SPACE_SCHEMA } from './disk-space-schema.js';
 import { ENVIRONMENT_CLEANUP_SCHEMA } from './preview/environment-cleanup-schema.js';
 import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
 import { PRODUCTION_DOMAINS_SCHEMA } from './preview/production-domains-schema.js';
@@ -370,6 +371,7 @@ export function initOrgsDb(): void {
   // Multi-tenant Finalize runner control-plane queue (shared across orgs).
   orgsDb.exec(RUNNER_QUEUE_SCHEMA);
   orgsDb.exec(ENVIRONMENT_CLEANUP_SCHEMA);
+  orgsDb.exec(DISK_SPACE_SCHEMA);
   orgsDb.exec(PRODUCTION_POOL_SCHEMA);
   orgsDb.exec(PRODUCTION_ENVIRONMENT_SCHEMA);
   orgsDb.exec(PRODUCTION_HISTORY_SCHEMA);

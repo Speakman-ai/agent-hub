@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -555,6 +555,29 @@ describe('createRemoteRunnerBackend', () => {
         labels: {},
       }),
     ).rejects.toThrow(/no runner-agent claimed/);
+  });
+
+  it('bundles again after a bundle failed', async () => {
+    const createBundle = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockRejectedValueOnce(new Error('again'));
+    const store: BundleStore = { put: async () => {}, get: async () => {} };
+    const backend = createRemoteRunnerBackend({ store, createBundle });
+    const spec = {
+      orgId: 'orgA',
+      projectId: 'p1',
+      runId: 'r1',
+      jobId: 'e2e',
+      matrixKey: '',
+      image: 'img',
+      worktreePath: '/tmp/wt',
+      composeProjectName: 'cp',
+      env: {},
+      labels: {},
+    };
+    await expect(backend.acquire(spec)).rejects.toThrow('disk full');
+    await expect(backend.acquire(spec)).rejects.toThrow('again');
   });
 
   it('caps the backend acquire timeout to the per-job remaining budget', () => {

@@ -7,6 +7,7 @@
 import { randomUUID } from 'crypto';
 import type { FinalizeRunRow, MessageRow, Stmts } from '../types.js';
 import type { BroadcastFn } from '../react-loop-observability.js';
+import { describeFinalizeFailureReason } from '../../shared/utils/finalizeFailureReason.js';
 import { landingWaitText } from '../../shared/utils/finalizeTimeline.js';
 import {
   finalizeQaRoundText,
@@ -23,6 +24,8 @@ export const FINALIZE_TIMELINE_KINDS = [
   'finalize_ready_to_push',
   // The run passed and starts waiting for runs ahead of it to land.
   'finalize_landing_wait',
+  // The Hub's disk is too full to start the checks; the run waits for space.
+  'finalize_disk_wait',
   // One finished QA round, as `FinalizeQaProgress`.
   'finalize_qa_round',
   // QA failed or could not finish, for clients that do not draw the round.
@@ -579,6 +582,13 @@ export function writeFinalizeRunSummaryTimeline(
   });
 }
 
+/** Says it in words too, for whoever reads the message as text: the agent, or an older app. */
+function diskFullNote(failureReason: string): string {
+  return failureReason === 'disk_full' || failureReason === 'disk_full_timeout'
+    ? `: ${describeFinalizeFailureReason(failureReason)}`
+    : '';
+}
+
 export function writeFinalizeRunTerminalTimeline(
   deps: TimelineMessageDeps,
   args: {
@@ -624,7 +634,7 @@ export function writeFinalizeRunTerminalTimeline(
         : args.status === 'ready_to_push'
           ? 'Finalize run ready to push'
           : args.failureReason
-            ? `Finalize run ${args.status} (${args.failureReason})`
+            ? `Finalize run ${args.status} (${args.failureReason})${diskFullNote(args.failureReason)}`
             : `Finalize run ${args.status}`;
   return writeFinalizeTimelineMessage(deps, {
     sessionId: args.sessionId,

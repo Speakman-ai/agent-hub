@@ -2058,6 +2058,75 @@ describe('runFinalize — step phase status mapping', () => {
     expect(metadata.lastStepTimeout).toEqual({ limitMs: 120000, elapsedMs: 120500 });
   });
 
+  describe('when the disk of the Hub is full', () => {
+    it('waits before QA and the checks, then runs them', async () => {
+      const order: string[] = [];
+      const { deps } = makeDeps({
+        waitForDiskSpace: async ({ worktreePath }) => {
+          order.push(`wait ${worktreePath}`);
+          return { outcome: 'ready' };
+        },
+        runJobPhase: vi.fn(async () => {
+          order.push('checks');
+          return STEPS_OK;
+        }) as never,
+      });
+      const result = await runFinalize(deps, baseOpts({ worktreePath: '/wt' }));
+      expect(result.kind).toBe('ready_to_push');
+      expect(order).toEqual(['wait /wt', 'checks']);
+    });
+
+    it('does not wait for a review alone, which bundles nothing', async () => {
+      const waitForDiskSpace = vi.fn();
+      const { deps } = makeDeps({ waitForDiskSpace });
+      await runFinalize(deps, baseOpts({ mode: 'review' }));
+      expect(waitForDiskSpace).not.toHaveBeenCalled();
+    });
+
+    it('ends the run for good when the wait runs out', async () => {
+      const { deps, stmts } = makeDeps({
+        waitForDiskSpace: async () => ({ outcome: 'timed_out', detail: 'disk is full' }),
+      });
+      const result = await runFinalize(deps, baseOpts());
+      expect(result).toMatchObject({
+        kind: 'failed',
+        status: 'infra_error',
+        failureReason: 'disk_full_timeout',
+        detail: 'disk is full',
+      });
+      expect(deps.runJobPhase).not.toHaveBeenCalled();
+      expect(stmts.stmts.insertFinalizeRun.run).toHaveBeenCalledTimes(1);
+      const said = vi.mocked(stmts.stmts.addMessage.run).mock.calls.map((c) => String(c[3]));
+      expect(said.some((text) => text.includes("The Hub's disk stayed full"))).toBe(true);
+    });
+
+    it('cancels when the run is stopped during the wait', async () => {
+      const { deps } = makeDeps({ waitForDiskSpace: async () => ({ outcome: 'aborted' }) });
+      expect((await runFinalize(deps, baseOpts())).kind).toBe('cancelled');
+    });
+
+    it('retries through the wait when a write failed for it', async () => {
+      const waitForDiskSpace = vi.fn(async () => ({ outcome: 'ready' as const }));
+      const { deps, stmts } = makeDeps({
+        waitForDiskSpace,
+        runJobPhase: vi
+          .fn()
+          .mockResolvedValueOnce({
+            status: 'infra_error',
+            stepResults: [],
+            activeSecondsBilled: 0,
+            failureReason: 'disk_full',
+            infraErrorDetail: 'no space left on device',
+          })
+          .mockResolvedValue(STEPS_OK) as never,
+      });
+      const result = await runFinalize(deps, baseOpts());
+      expect(result.kind).toBe('ready_to_push');
+      expect(waitForDiskSpace).toHaveBeenCalledTimes(2);
+      expect(stmts.failCalls.map((c) => c.reason)).toEqual(['disk_full']);
+    });
+  });
+
   it('maps infra_error to infra_error outcome', async () => {
     const { deps, stmts } = makeDeps({
       runJobPhase: fakeRunSteps({

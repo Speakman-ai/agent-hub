@@ -183,7 +183,8 @@ export const NOTIFICATION_SECTIONS = [
       {
         id: 'infra_alert',
         label: 'Infrastructure alerts',
-        description: 'AWS monitoring state changes',
+        description:
+          'AWS monitoring state changes and, for admins, a Hub disk that is running full',
         defaults: LOUD,
       },
       {

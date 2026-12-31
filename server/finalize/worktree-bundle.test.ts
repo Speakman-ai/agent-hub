@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
+import { HubDiskFullError } from '../disk-space.js';
 import {
   LocalDirBundleStore,
   bundleRevArgs,
@@ -131,6 +132,39 @@ describe('worktree-bundle', () => {
     expect(isWorktreeBundleFailureMessage('container_unavailable: out of pids')).toBe(false);
     expect(isWorktreeBundleFailureMessage('')).toBe(false);
     expect(isWorktreeBundleFailureMessage(undefined)).toBe(false);
+  });
+
+  describe('on a full disk', () => {
+    const bundle = (over: Partial<Parameters<typeof createWorktreeBundle>[0]>) =>
+      createWorktreeBundle({
+        worktreePath: srcRepo,
+        key: 'k',
+        store: new LocalDirBundleStore(storeDir),
+        readSpace: async () => ({ totalBytes: 150e9, freeBytes: 80e9 }),
+        ...over,
+      });
+    const failing = (stderr: string) => async () => {
+      throw Object.assign(new Error(`Command failed: git bundle create\n${stderr}`), { stderr });
+    };
+
+    it('says the disk is full when git or the store reports it', async () => {
+      const git = failing('fatal: write error: No space left on device');
+      await expect(bundle({ git })).rejects.toBeInstanceOf(HubDiskFullError);
+      const store = new LocalDirBundleStore(storeDir);
+      store.put = async () => {
+        throw Object.assign(new Error('copyfile'), { code: 'ENOSPC' });
+      };
+      await expect(bundle({ store })).rejects.toBeInstanceOf(HubDiskFullError);
+    });
+
+    it('looks at the disk when git does not say why it failed', async () => {
+      const git = failing('error: pack-objects died');
+      await expect(bundle({ git })).rejects.not.toBeInstanceOf(HubDiskFullError);
+      const readSpace = async () => ({ totalBytes: 150e9, freeBytes: 0 });
+      await expect(bundle({ git, readSpace })).rejects.toBeInstanceOf(HubDiskFullError);
+      const empty = failing('fatal: Refusing to create empty bundle');
+      await expect(bundle({ git: empty, readSpace })).rejects.toThrow('empty bundle');
+    });
   });
 
   it('rejects a tampered/mismatched bundle (sha256 guard)', async () => {

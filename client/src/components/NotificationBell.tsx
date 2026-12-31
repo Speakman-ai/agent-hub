@@ -24,6 +24,7 @@ import {
   withWriteDone,
   withWriteFailed,
   newestCreatedAt,
+  notificationTextOf,
   withCount,
   beginCountRequest,
   needsCountRefresh,
@@ -215,7 +216,8 @@ function NotificationBellInbox({
         if (data.all === true) {
           updateFacts((f) => (readAt ? withServerReadAll(f, readAt, count) : withCount(f, count)));
         } else if (Array.isArray(data.ids)) {
-          updateFacts((f) => withServerRead(f, data.ids, readAt ?? 'read', count));
+          const text = notificationTextOf(data.text);
+          updateFacts((f) => withServerRead(f, data.ids, readAt ?? 'read', count, text));
         }
       }
     };
@@ -459,6 +461,8 @@ function NotificationBellInbox({
                   const approvalId = approvalIdFromNotification(n);
                   const approval = approvalId ? pendingApprovals.get(approvalId) : undefined;
                   const projectName = notificationProjectName(n, projects);
+                  // There is no page to read the rest on, so the row shows all of it.
+                  const whole = notificationTarget(n) === null;
                   return (
                     <li key={n.id}>
                       <button
@@ -472,7 +476,7 @@ function NotificationBellInbox({
                       >
                         <div className="flex items-baseline gap-2">
                           <span
-                            className={`flex-1 min-w-0 truncate text-sm ${
+                            className={`flex-1 min-w-0 text-sm ${whole ? 'break-words' : 'truncate'} ${
                               unread ? 'font-semibold text-gray-100' : 'text-gray-300'
                             }`}
                           >
@@ -496,7 +500,13 @@ function NotificationBellInbox({
                           </time>
                         </div>
                         {n.body && (
-                          <p className="mt-0.5 text-xs text-gray-400 line-clamp-2">{n.body}</p>
+                          <p
+                            className={`mt-0.5 text-xs text-gray-400 ${
+                              whole ? 'break-words' : 'line-clamp-2'
+                            }`}
+                          >
+                            {n.body}
+                          </p>
                         )}
                       </button>
                       {approval && (

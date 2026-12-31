@@ -88,6 +88,8 @@ const EXCLUDED_AGENT_ROLES: ReadonlySet<string> = new Set(['qa', 'docs']);
 const INFRA_FAILURE_REASONS: ReadonlySet<string> = new Set([
   'spot_reclaimed',
   'container_unavailable',
+  'disk_full',
+  'disk_full_timeout',
   'review_failed',
 ]);
 /**

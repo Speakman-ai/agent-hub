@@ -19,6 +19,7 @@ import { relativeTime } from '../utils/time';
 import { notificationInboxStore, useNotificationInbox } from '../utils/notificationInboxInstance';
 import { approvalIdFromNotification } from '@shared/utils/approvals';
 import { notificationProjectName } from '@shared/utils/notificationProject';
+import { routeInboxNotification } from '../utils/notificationRouting';
 import { usePendingApprovals } from '../hooks/usePendingApprovals';
 import ApprovalActions from '../components/ApprovalActions';
 import { palette, withAlpha } from '@shared/designTokens';
@@ -66,6 +67,8 @@ export default function NotificationsScreen() {
     const approvalId = approvalIdFromNotification(n);
     const approval = approvalId ? pendingById.get(approvalId) : undefined;
     const projectName = notificationProjectName(n, projects);
+    // There is no screen to read the rest on, so the row shows all of it.
+    const whole = routeInboxNotification(n) === null;
     const rowView = (
       <TouchableOpacity
         onPress={() => onRowPress(n)}
@@ -75,7 +78,10 @@ export default function NotificationsScreen() {
         testID={`notification-row-${n.id}`}
       >
         <View style={styles.rowHeader}>
-          <Text style={[styles.rowTitle, unread ? styles.rowTitleUnread : null]} numberOfLines={1}>
+          <Text
+            style={[styles.rowTitle, unread ? styles.rowTitleUnread : null]}
+            numberOfLines={whole ? undefined : 1}
+          >
             {n.title}
           </Text>
           {projectName ? (
@@ -90,7 +96,7 @@ export default function NotificationsScreen() {
           <Text style={styles.rowTime}>{relativeTime(n.createdAt)}</Text>
         </View>
         {n.body ? (
-          <Text style={styles.rowBody} numberOfLines={2}>
+          <Text style={styles.rowBody} numberOfLines={whole ? undefined : 2}>
             {n.body}
           </Text>
         ) : null}

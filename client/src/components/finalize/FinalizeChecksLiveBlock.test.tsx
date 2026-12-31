@@ -54,6 +54,34 @@ describe('FinalizeChecksLiveBlock', () => {
     expect(screen.getByText('Running checks…')).toBeInTheDocument();
   });
 
+  it('shows a run that waits for disk space, which is still in its review phase', () => {
+    const phase_detail = {
+      ...{ kind: 'waiting_for_disk_space', disk: 'system disk', free: '35.8 MB', needed: '2.3 GB' },
+      since: '2026-12-31T07:00:00Z',
+    };
+    const hook = {
+      steps: [{ index: 1, name: 'lint', state: 'failed', exitCode: 1, startedAt: 1, endedAt: 2 }],
+      phase: 'review',
+      status: 'reviewing',
+    };
+    const run = { id: 'run-1', status: 'reviewing', phase: 'review' };
+    (useFinalizeRun as any).mockReturnValue({ ...hook, run: { ...run, phase_detail } });
+    const { unmount } = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(
+      screen.getByText(
+        "The Hub's system disk is full. Waiting for space (35.8 MB free, 2.3 GB needed)",
+      ),
+    ).toBeInTheDocument();
+    // The step is from the round before.
+    expect(screen.queryByText('lint')).toBeNull();
+    expect(screen.queryByText('Starting checks…')).toBeNull();
+    unmount();
+
+    (useFinalizeRun as any).mockReturnValue({ ...hook, run: { ...run, phase_detail: null } });
+    render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(screen.queryByTestId('finalize-checks-live-block')).toBeNull();
+  });
+
   it('stays visible while a fix is dispatched for a failed checks round', () => {
     (useFinalizeRun as any).mockReturnValue({
       run: { id: 'run-1', status: 'dispatching', phase: 'dispatching' },

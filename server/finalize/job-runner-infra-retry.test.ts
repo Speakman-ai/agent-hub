@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { runInstanceWithInfraRetry, MAX_INSTANCE_INFRA_ATTEMPTS } from './job-runner.js';
+import { classifyFailureReason } from './infra-retry.js';
 import type { StepRunStatus } from './step-runner.js';
 
 // Minimal JobInstanceOutcome — the helper reads result.status, infraErrorDetail,
@@ -52,6 +53,14 @@ describe('runInstanceWithInfraRetry', () => {
     expect((res as { result: { status: string } }).result.status).toBe('infra_error');
     expect(runOnce).toHaveBeenCalledTimes(1);
     expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it('leaves a full disk to the retry of the run, which waits for space', async () => {
+    const runOnce = vi.fn().mockResolvedValue(outcome('infra_error', 'disk is full', 'disk_full'));
+    await runInstanceWithInfraRetry(runOnce, 3);
+    expect(runOnce).toHaveBeenCalledTimes(1);
+    expect(classifyFailureReason('disk_full')).toBe('infra');
+    expect(classifyFailureReason('disk_full_timeout')).toBe('ci');
   });
 
   it('STILL retries a generic infra_error that carries no failureReason', async () => {

@@ -79,6 +79,17 @@ export type FinalizePhaseDetail =
       /** ISO time the wait started. */
       since: string;
     }
+  /** A disk of the Hub is too full to hand the code to the checks. */
+  | {
+      kind: 'waiting_for_disk_space';
+      /** Completes "The Hub's ...". */
+      disk: string;
+      /** Sizes as text, such as "36.0 MB". */
+      free: string;
+      needed: string;
+      /** ISO time the wait started. */
+      since: string;
+    }
   /** The machine did not reconnect before the hold ran out. */
   | { kind: 'machine_hold_expired'; machine: string }
   /** Automated turns are switched off in the desktop app on the machine. */
@@ -129,6 +140,7 @@ const KINDS = new Set([
   'waiting_for_machine',
   'waiting_for_qa_environment',
   'waiting_for_landing_turn',
+  'waiting_for_disk_space',
   'machine_hold_expired',
   'machine_automation_off',
   'review_engine_unavailable',
@@ -181,6 +193,13 @@ export function parseFinalizePhaseDetail(raw: unknown): FinalizePhaseDetail | nu
     const runsAhead = count(r.runsAhead);
     const since = str(r.since, 64);
     return runsAhead && since ? { kind: r.kind, runsAhead, since } : null;
+  }
+  if (r.kind === 'waiting_for_disk_space') {
+    const disk = str(r.disk, 40);
+    const free = str(r.free, 20);
+    const needed = str(r.needed, 20);
+    const since = str(r.since, 64);
+    return disk && free && needed && since ? { kind: r.kind, disk, free, needed, since } : null;
   }
   const machine = str(r.machine, 255);
   if (!machine) return null;
@@ -256,6 +275,15 @@ export function isWaitingToLand(raw: unknown, status?: string | null): boolean {
 }
 
 /**
+ * True while a run waits for space on the Hub's disk to start its checks. Its
+ * status and phase still read as the review it finished.
+ */
+export function isWaitingForDiskSpace(raw: unknown, status?: string | null): boolean {
+  if (status && SETTLED_STATUSES.has(status)) return false;
+  return parseFinalizePhaseDetail(raw)?.kind === 'waiting_for_disk_space';
+}
+
+/**
  * One line for the run's phase row, or null when the detail says nothing for
  * this status. A wait reads only while the run is still working, so a detail
  * left behind by a run that ended another way never shows.
@@ -274,6 +302,9 @@ export function describeFinalizePhaseDetail(raw: unknown, status?: string | null
       return detail.runsAhead === 1
         ? 'Passed. Waiting for another run with conflicting changes to land first'
         : `Passed. Waiting for ${detail.runsAhead} other runs with conflicting changes to land first`;
+    case 'waiting_for_disk_space':
+      if (status && SETTLED_STATUSES.has(status)) return null;
+      return `The Hub's ${detail.disk} is full. Waiting for space (${detail.free} free, ${detail.needed} needed)`;
     case 'machine_hold_expired':
       return `${detail.machine} did not reconnect in time`;
     case 'machine_automation_off':

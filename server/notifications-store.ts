@@ -7,6 +7,7 @@
  * Paging is keyset on (created_at DESC, id DESC). Offset paging would skip or
  * repeat rows while new notifications arrive between "load more" clicks.
  */
+import type { BroadcastFn } from './types.js';
 import { v4 as uuidv4 } from 'uuid';
 import { getOrgsDb } from './orgs.js';
 
@@ -249,27 +250,37 @@ export function markNotificationReadBySourceKey(
 
 /**
  * Rewrite every user's row of an event that is over, and mark it read, so an
- * inbox does not go on claiming a problem that is gone. Returns the rows that
- * were still unread.
+ * inbox does not go on claiming a problem that is gone. Open inboxes get the new
+ * text with the read event, also for a row that was read before.
  */
 export function settleNotificationsBySourceKey(
+  deps: { broadcast: BroadcastFn; countUnread: (userId: string) => number },
   sourceKey: string,
   text: { title: string; body: string },
   now: Date = new Date(),
-): Array<{ id: string; userId: string }> {
+): void {
   const db = getOrgsDb();
-  return db.transaction(() => {
-    const unread = db
-      .prepare(
-        `SELECT id, user_id AS userId FROM notifications WHERE source_key = ? AND read_at IS NULL`,
-      )
-      .all(sourceKey) as Array<{ id: string; userId: string }>;
+  const rows = db.transaction(() => {
     db.prepare(
       `UPDATE notifications SET title = ?, body = ?, read_at = COALESCE(read_at, ?)
         WHERE source_key = ?`,
     ).run(text.title, text.body, now.toISOString(), sourceKey);
-    return unread;
+    return db
+      .prepare(
+        'SELECT id, user_id AS userId, read_at AS readAt FROM notifications WHERE source_key = ?',
+      )
+      .all(sourceKey) as Array<{ id: string; userId: string; readAt: string }>;
   })();
+  for (const { id, userId, readAt } of rows) {
+    deps.broadcast({
+      type: 'notification_read',
+      ownerUserId: userId,
+      ids: [id],
+      readAt,
+      text: { title: text.title, body: text.body },
+      unreadCount: deps.countUnread(userId),
+    });
+  }
 }
 
 /** Users who have a notification of this event, read or not. */

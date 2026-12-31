@@ -33,6 +33,7 @@ import { describePrFailureCode, parsePrFailedMetadata, shortSha } from '@shared/
 import {
   describeFinalizeRebaseReloop,
   isFinalizeStepOutputMessage,
+  DISK_WAIT_TITLE,
   LANDING_WAIT_TITLE,
   landingWaitHiddenText,
   landingWaitText,
@@ -574,18 +575,20 @@ function FinalizeQaNoteBlock({ message }: any) {
 export function FinalizeReviewNoticeBlock({ message }: any) {
   const content = typeof message?.content === 'string' ? message.content : '';
   const decision = parseReviewDecision(message?.metadata);
+  const kind = message?.metadata ? parseFinalizeTimelineKind(message.metadata) : null;
   return (
     <Card tone="amber" testID="finalize-review-notice-block" createdAt={message?.created_at}>
       <HeaderRow
         icon="alert-circle"
         iconColor={TONES.amber.text}
         title={
-          message?.metadata &&
-          parseFinalizeTimelineKind(message.metadata) === 'finalize_review_disputed'
+          kind === 'finalize_review_disputed'
             ? 'Review disputed: needs your decision'
             : decision
               ? STUCK_REVIEW_TITLE
-              : 'Finalize paused'
+              : kind === 'finalize_disk_wait'
+                ? DISK_WAIT_TITLE
+                : 'Finalize paused'
         }
         titleColor={TONES.amber.text}
       />
@@ -1127,6 +1130,7 @@ export function renderTimelineSystemMessage(
       );
     case 'finalize_fix_dispatch':
       return <FinalizeFixDispatchBlock message={message} />;
+    case 'finalize_disk_wait':
     case 'finalize_review_stalled':
     case 'finalize_review_not_converging':
     case 'finalize_review_disputed':

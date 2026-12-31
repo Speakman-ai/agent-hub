@@ -170,6 +170,7 @@ features:
       - When review keeps blocking on the same file after a round that listed everything left there, the run stops with a "Review keeps failing" notice that lists the open findings and has the buttons "Ship with follow-up cards" and "Keep fixing"; nothing restarts Finalize until one is pressed or Finalize is started by hand
       - Opening a failed formal-verify step's log shows "Rule broken" with the rule in words and the numbered counterexample steps, with "View raw log" to see the full output
       - When a local session's review cannot start the reviewer's engine on its machine, the Finalize strip shows "Review with another engine" with the engines that can start there; picking one restarts Finalize's review with it
+      - 'When a disk of the Hub is too full to start the checks, the checks row reads "The Hub''s system disk is full. Waiting for space" with the free and needed size, the chat gets one "Waiting for disk space" entry, and the run goes on by itself when there is space; after 60 minutes it ends with `disk_full_timeout`. Samples: the session "Export the board while the disk is full" waits, "Shorten the export file names" has ended'
       - In a project whose `finalizeQa` mode is `advisory` or `required`, a "QA" block appears in the chat next to the running checks once review approves, showing the app starting, the cases being written and then each case's verdict as it comes in; the session's status icon reads "Running QA" after the checks pass, and a reload shows the same state
       - Each QA round leaves its own "QA · round N" block; clicking a case shows its steps, expected and actual result for each try, with screenshots that open full size; "View start log" opens the app's start log, also after it failed to start; a round the CI checks ended reads "QA cancelled"
       - While a QA agent is testing, "Watch live" in the QA block shows its browser, view only; it moves to the second attempt's browser by itself
@@ -358,6 +359,25 @@ features:
       - server/preview/running-environments.ts
       - server/preview/environment-cleanup-*.ts
       - shared/utils/runningEnvironments.ts
+
+  - id: disk-space-alerts
+    name: Disk space notifications
+    aliases: [disk full, hub disk, low disk space, disk alert]
+    description: >-
+      The live Hub checks the free space on its system disk and its data disk every minute. Admins get one notification
+      when one is filling up (under 15% or 30 GB free, whichever is less) and one when it is almost full (under 5% or
+      10 GB), with the free space and the largest folders the Hub knows. Agent Hub deletes nothing for it.
+    route: /#/chat
+    steps:
+      - Sign in as an Admin and open the bell in the top bar
+    proof:
+      - 'A Hub started with `AGENT_HUB_PREVIEW_FIXTURE=1` has the notification "The Hub''s system disk is almost full" with the largest folders; it is a made-up disk, as only the live Hub watches the real ones'
+      - Once there is clearly more space, the notification reads "has space again" and is marked read
+    paths:
+      - server/disk-space*.ts
+      - server/disk-usage*.ts
+      - server/hub-folders.ts
+      - server/finalize/disk-wait.ts
 
   - id: top-bar
     name: Top bar (Hub | Chat | Code | Board | Repository, settings) and sidebar project pages

@@ -1,3 +1,4 @@
+import { HubDiskFullError } from '../disk-space.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'stream';
 import { JUNIT_CLEANUP_SCRIPT } from './test-inventory.js';
@@ -510,6 +511,38 @@ jobs:
     // The phase returns promptly (every instance skipped) so the orchestrator
     // can reach its cancelled terminal.
     expect(result.status).toBe('success');
+  });
+
+  it.each([
+    ['remote', new HubDiskFullError('pack the code', null), 'disk_full'],
+    ['local', new Error('docker: no space left on device'), 'disk_full'],
+    // The disk of a runner, not the Hub's.
+    ['remote', new Error('runner-agent lost: no space left on device'), undefined],
+    [
+      'remote',
+      new Error('Command failed: git bundle create x\nfatal: Refusing to create empty bundle'),
+      'worktree_bundle_failed',
+    ],
+  ])('says why a %s runner could not be acquired: %s', async (kind, error, reason) => {
+    const acquire = vi.fn().mockRejectedValue(error);
+    const parsed = parseCiConfig(
+      'version: 2\non: [finalize]\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n',
+    );
+    if (!parsed.ok || parsed.config.version !== 2) throw new Error('bad config');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await runJobPhase(
+      { ...makeDeps(vi.fn()), runnerBackend: { kind, acquire } } as StepRunnerDeps,
+      {
+        runId: 'r',
+        config: parsed.config,
+        worktreePath: '/tmp/wt',
+        sessionId: 'sess',
+        branch: 'main',
+        headSha: 'abc',
+      },
+    );
+    expect(result).toMatchObject({ status: 'infra_error', infraErrorDetail: error.message });
+    expect(result.failureReason).toBe(reason);
   });
 
   it('passes the project runner class (Spot off -> ondemand) to acquire', async () => {

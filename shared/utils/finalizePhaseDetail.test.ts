@@ -131,6 +131,25 @@ describe('review_engine_unavailable', () => {
   });
 });
 
+describe('waiting for disk space', () => {
+  const wait = {
+    kind: 'waiting_for_disk_space',
+    disk: 'system disk',
+    free: '36.0 MB',
+    needed: '2.3 GB',
+    since: '2026-12-31T05:00:00.000Z',
+  };
+
+  it('reads while the run works, and not once it ended', () => {
+    expect(parseFinalizePhaseDetail(JSON.stringify(wait))).toEqual(wait);
+    expect(parseFinalizePhaseDetail({ ...wait, free: 36 })).toBeNull();
+    expect(describeFinalizePhaseDetail(wait, 'reviewing')).toBe(
+      "The Hub's system disk is full. Waiting for space (36.0 MB free, 2.3 GB needed)",
+    );
+    expect(describeFinalizePhaseDetail(wait, 'infra_error')).toBeNull();
+  });
+});
+
 describe('reviewer provider details', () => {
   const wait = {
     kind: 'review_retry_wait',

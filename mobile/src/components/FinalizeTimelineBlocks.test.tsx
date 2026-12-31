@@ -197,6 +197,15 @@ describe('renderTimelineSystemMessage', () => {
     expect(allText(r)).toContain('Review did not run');
   });
 
+  it('shows the wait for disk space', () => {
+    const text = "The Hub's system disk was full.";
+    const r = render(
+      renderTimelineSystemMessage(systemMessage({ kind: 'finalize_disk_wait', runId: 'r1' }, text)),
+    );
+    expect(allText(r)).toContain('Waiting for disk space');
+    expect(allText(r)).toContain(text);
+  });
+
   it('renders checks rounds through the CI step card', () => {
     const msg = systemMessage({
       kind: 'finalize_checks_round',
