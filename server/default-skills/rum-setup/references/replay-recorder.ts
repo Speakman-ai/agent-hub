@@ -5,26 +5,34 @@
  *
  * Before anything is kept or sent, in the first picture of the page and in every change:
  *
+ * Addresses. Where a page holds an address (a link, an image, a form, a reference in a
+ * style), only a plain web address is recorded: `http` or `https`, with its host, port and
+ * path. User name, password, query and fragment are never copied. An address relative to the
+ * page is recorded as its path. Everything else there is replaced by `about:blank` without
+ * looking into it: `data:`, `blob:`, `javascript:`, `mailto:`, any other scheme, and what is
+ * no address at all.
+ * So images embedded in the page stay blank in a replay, and so does what a page draws by a
+ * reference into itself (`#icon`). An image or font whose address needs its query may be
+ * missing.
+ *
  * Never recorded: the value of an input of any type, hidden ones and buttons included, or
  * any other `value` attribute (only how long it is); comments; code in attributes; the
- * document in a `srcdoc`; the query, fragment and password of an address.
+ * document in a `srcdoc`.
  *
  * Masked, a star for each character but spaces: all text of the page, in frames and shadow
- * roots too, and every attribute that is not in the lists below, such as `title`, `alt`,
- * `aria-label`, `placeholder`, `content` and most `data-` attributes.
+ * roots too, every attribute that is not in the lists below, such as `title`, `alt`,
+ * `aria-label`, `placeholder`, `content` and most `data-` attributes, and all text in events
+ * this recorder does not turn on, such as those of rrweb's `addCustomEvent` or its plugins.
  *
  * Recorded as it is, since a replay does not look or work like the page without it. Do not
  * put anything private there:
  * - names of elements and attributes, `id`, `class`, `name` and the rest of
- *   `RECORDED_ATTRIBUTES`, and a `data-` attribute whose value is one of `STATES`
- * - styles, with the text in them (`content: "..."`)
- * - the rest of an address: its host and path, and the recipient of a `mailto:` or `tel:`.
- *   A password whose `@` or `:` is percent-encoded counts as a part of the path
+ *   `RECORDED_ATTRIBUTES`, unless they hold a character that a query, a fragment or a password
+ *   needs (`isPlain`), and a `data-` attribute whose value is one of `STATES`
+ * - styles, with the text in them (`content: "..."`) under the same condition
+ * - the path of an address, with all that is written in it, another address included
  * - which boxes are checked, and which options an app marks with `selected`
- * - images by their address, and those embedded in the page
  * - where the visitor points, clicks and scrolls, and what is selected, but not its text
- *
- * An event the app itself adds with rrweb's `addCustomEvent` only has its addresses cleaned.
  *
  * Requests carry no cookie of any site. Visitors whose browser sends Global Privacy Control
  * or Do Not Track are not recorded.
@@ -98,21 +106,9 @@ const isRefusal = (status: number): boolean =>
 
 // Addresses
 //
-// An address can carry a sign-in link, a reset token or a search. So every address in an
-// event loses its whole query, its fragment and a user name or password, before the event
-// is kept or sent. There is no list of secret parameter names: one would always miss some.
-//
-// Addresses can be written in too many ways to find them all. So this works the other way
-// round: a value is cut at the first character that could begin a query, a fragment or a
-// password, however it is written, unless it is in one of the few harmless forms below.
-// When in doubt the replay loses something, not the visitor.
-//
-// The price: an image or font whose address needs its query (a resized or signed one) may
-// be missing in the replay.
-//
-// What stays: a bare `#name` that points into the same page (SVG `use`, `usemap`, CSS
-// `url(#name)`), colors, embedded `data:` images, fonts and media (an SVG only
-// when it links to nothing outside of it that could be cut), and paths.
+// The rule is at the head of this file. The browser's own parser says what an address is, and
+// what is recorded is put together from its parts. Nothing is searched for secrets, so there
+// is no way of writing one that has to be known here.
 
 /**
  * Attributes that hold one address and that a replay uses. The last is rrweb's name for the
@@ -173,228 +169,201 @@ const RECORDED_ATTRIBUTES = new Set(
 /** What a `data-` attribute may say, since styles often depend on it. */
 const STATES =
   /^(?:|true|false|on|off|open|opened|closed|active|inactive|checked|unchecked|indeterminate|mixed|selected|visible|hidden|enabled|disabled|expanded|collapsed|loading|loaded|entering|entered|exiting|exited|top|right|bottom|left|center|start|end|horizontal|vertical|light|dark|auto|none)$/i;
-const PAGE_REFERENCE_ATTRIBUTES = new Set(['href', 'usemap', 'xlink:href']);
+/** Of the recorded ones, those where a colon is usual. In others it could begin an address. */
+const COLON_ATTRIBUTES =
+  /^(?:id|class|name|for|form|slot|part|exportparts|media|sizes|xmlns(?::xlink)?|attributename)$/;
 const STYLE_ATTRIBUTES = /^(?:fill|stroke|filter|clip-path|mask|cursor|marker(?:-\w+)?)$/;
+/** What an element, an attribute or a style property is called. */
+const NAME = /^[\w:.-]+$/;
+/** What a node, a changed style or a custom event is called. All other text is masked. */
+const NODE_NAMES = /^(?:tagName|name|compatMode)$/;
+const STYLE_NAMES = /^(?:property|priority)$/;
+const EVENT_NAMES = /^tag$/;
 /** Code and whole documents. A replay does not use them: it has the frame's own nodes. */
 const DROPPED_ATTRIBUTES = /^(?:on\w+|srcdoc)$/;
 
-/** Text without any of these has nothing to remove. Nearly all text ends here. */
-const MAY_HOLD_SECRET = /[?#@\\%&]|data:|[a-z][\t\n\r]+[a-z:]/i;
-/** The end of what may stay of an address. The encoded forms are of an address inside it. */
-const URL_END = /(?:[?#]|%(?:25)*(?:3f|23|2f%(?:25)*2f))[^]*$/i;
-/**
- * Where text may go on with a secret: `?` unless nothing follows it, `#` unless it begins a
- * color, a password (browsers allow spaces in it), a `data:` address inside of text, any
- * backslash (`\u003f`), and the same as percent codes or entities.
- */
-const SUSPECT =
-  /\?(?!\s*$)|([^\s:;=,(['"])#|#(?!(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?![\w-]))|\/\/[^/]*@|\/[^/:]*:[^/]*@|:[^:/]*@|\\|%(?:25)*(?:3f|23|40|2f%(?:25)*2f)|data:[\w.+-]*[/,;]|&(?:quest|num|commat|colon|sol|bsol|percnt);/i;
-/** At the end of what is left: maybe a password whose `@` was what the text was cut at. */
-const OPEN_PASSWORD = /[\\/](?:[\\/][^\\/]*|[^\\/:]*:[^\\/]*)$/;
-/** A size in a `srcset`, or an address from its beginning. */
-const LIST_PART = /^(?:[\d.]+[wxh],?|(?:[a-z][a-z0-9+.-]*:|\.{0,2}\/)\S*)$/i;
-const PAGE_REFERENCE = /^\s*#[\w.:-]*\s*$/;
-const DATA_URL = /^\s*data:/i;
-/** What an image, a font or a recording begins with that is not text. */
-const BINARY_DATA_URL =
-  /^\s*data:(?:(?:image|font|audio|video)\/(?!svg)[\w.-]+|application\/(?:(?:x-)?font[\w-]*|vnd\.ms-fontobject))(?:;charset=[\w-]+)?;base64,/i;
-const NOT_BASE64 = /[^\w+/=\s%-]|%(?!2b|2f|3d)/i;
-const SVG_DATA_URL =
-  /^\s*data:image\/svg\+xml(?:;(?:charset=)?(?:utf-?8|us-ascii|iso-8859-1))?(;base64)?,/i;
-/** The prolog of an SVG, and names of its own parts. */
-const SVG_HARMLESS =
-  /^\s*<\?xml [^?<>]*\?>|url\((["']?)#[\w.:-]+\1\)|\bhref\s*=\s*(["'])#[\w.:-]+\2/gi;
-/** Comments, entities, scripts and bytes that are no text in the usual encoding. */
-const SVG_UNREADABLE = /<!|<\s*(?:\w+:)?script|[^\t\n\r\x20-￿]/i;
-/** The whole text is one address. */
-const ONLY_URL = /^\s*(?:[a-z][a-z0-9+.-]*:[\\/]|\.{0,2}\/|\?)\S*\s*$/i;
+const NOT_RECORDED = 'about:blank';
 
-const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[^]))/gi;
-/** What an escape may stand for in a value, outside of `url(...)` and strings. */
-const CSS_PLAIN_ESCAPE = /[^?#@%/:\\;&=0-9]/;
-/** In this order, with a name for each part that is looked at. The rest separates them. */
-const CSS_PARTS = new RegExp(
+/** What one recording has shown so far. */
+interface Seen {
+  /**
+   * The numbers of the style elements. Their text is CSS and stays, but rrweb hands out what
+   * is added to one later as plain text, with the number of its parent.
+   */
+  styles: Set<unknown>;
+  /** The page's own address, for those relative to it. */
+  page: URL;
+}
+
+/** The rule for addresses. Every address in a recording comes from here. */
+const cleanUrl = (value: string, { page }: Seen): string => {
+  if (!value) return value;
+  try {
+    // With a colon in its first part it is not relative, whatever the parser makes of it.
+    const isRelative = !/^[^/\\?#]*:/.test(value);
+    const url = isRelative ? new URL(value, page) : new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return NOT_RECORDED;
+    // A path that begins with two slashes would be read as a host the next time.
+    const isPath = isRelative && url.origin === page.origin && !url.pathname.startsWith('//');
+    return isPath ? url.pathname : url.origin + url.pathname;
+  } catch {
+    return NOT_RECORDED;
+  }
+};
+
+/** A `srcset`: addresses, each with a size after it, and commas between them. */
+const cleanUrlList = (urls: string, seen: Seen): string =>
+  [...urls.matchAll(/([^\s,](?:\S*[^\s,])?)(?:\s+([^,]*))?/g)]
+    .map(([, url, size = '']) => {
+      const isSize = /^[\d.]+[wxh]\s*$/.test(size);
+      // A comma at its end, once the query is gone, would separate it from its size.
+      const clean = cleanUrl(url!, seen).replace(/,$/, '%2C');
+      return clean + (isSize ? ` ${size.trim()}` : '');
+    })
+    .join(', ');
+
+/** In class names, colors and sizes: `[#fff]`, `[&_svg]`, `@container`, `50%`. */
+const USUAL =
+  /(^|[\s:,([])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\w-])|\[&|^@|\d%(?![\da-f]{2})/gi;
+
+/**
+ * Whether text that is no address is written without the characters that a query, a fragment
+ * or a password needs, plain or encoded. A colon is one more where no name has it.
+ */
+const isPlain = (text: string, mayHaveColon = false): boolean => {
+  const wrong = mayHaveColon ? /[?#@%&\\]/ : /[?#@%&\\:]/;
+  return !wrong.test(text) || !wrong.test(text.replace(USUAL, '$1'));
+};
+
+// Styles
+//
+// Read in the pieces the CSS syntax has, so that escapes and strings mean here what they mean
+// to a browser. What is not understood takes its whole declaration or rule along.
+
+const CSS_TOKEN = new RegExp(
   [
-    /(?<escape>\\(?:[0-9a-f]{1,6}(?:\r\n|[ \t\r\n\f])?|\r\n|[^]))/,
     /(?<comment>\/\*[^]*?(?:\*\/|$))/,
-    /(?<open>url\(\s*)(?<url>"[^"\\]*(?:\\[^][^"\\]*)*"?|'[^'\\]*(?:\\[^][^'\\]*)*'?|[^)"'\s][^)]*)/,
     /(?<text>"[^"\\\n]*(?:\\[^][^"\\\n]*)*"?|'[^'\\\n]*(?:\\[^][^'\\\n]*)*'?)/,
-    /(?<end>[;{}])/,
-    // Minified styles write `1px solid#fff`.
-    /(?<color>(?:solid|dashed|dotted|double|groove|ridge|inset|outset|[\d.]{1,12}(?:px|r?em|%)?)?#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?![\w\\-]))/,
-    /(?<embedded>data\s*:|base64\s*,)/,
-    /(?<word>u\+[0-9a-f]*\?+|[\w-]+)/,
-    /(?<path>\/[^\s"'<>;{})\\]*)/,
-    /(?<hash>#)/,
-    /(?<at>@)/,
-    /(?<query>\?|%(?:25)*(?:3f|23|40|2f))/,
+    /(?<color>#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\w\\\u0080-\uffff-]))/,
+    // Of a `unicode-range`.
+    /u\+[\da-f?]{1,6}(?![\w?-])/,
+    /(?<word>(?:[\w\u0080-\uffff-]+|\\(?:[\da-f]{1,6}[ \t\n]?|[^\n\da-f]))+)/,
+    /%(?![\w\\%])/,
+    /[\s.,>+~*=!|[\]]+/,
+    /(?<other>[^])/,
   ]
     .map((part) => part.source)
     .join('|'),
-  'gi',
+  'giy',
 );
+/** What follows `url(` without quotes. */
+const CSS_BARE_URL = /[ \t\n]*([^)\\]*(?:\\[^][^)\\]*)*)\)?/y;
+/** Functions and rules in which a string is an address. */
+const CSS_ADDRESS_FUNCTIONS = /^(?:url|src|image|(?:-webkit-)?image-set)$/;
+const CSS_ADDRESS_RULES = /^@(?:import|namespace)$/;
 
-const cutUrl = (url: string): string =>
-  /^\s*javascript:/i.test(url)
-    ? 'javascript:'
-    : url
-        .replace(URL_END, '')
-        .replace(/([\\/][\\/])[^\\/]*@/g, '$1')
-        .replace(/^(\s*(?:https?|wss?|ftp):[\\/]?)[^\\/]*@/i, '$1');
-
-/** No link, in any spelling. It is text with addresses of its own, unlike other images. */
-const isPlainSvg = (url: string, header: RegExpExecArray): boolean => {
-  const body = url.slice(header[0].length);
-  const svg = header[1]
-    ? atob(decodeURIComponent(body))
-    : decodeURIComponent(body.replace(/%(?![0-9a-f]{2})/gi, '%25'));
-  return !SVG_UNREADABLE.test(svg) && !SUSPECT.test(svg.replace(SVG_HARMLESS, ''));
-};
-
-/** Embedded images, fonts and media stay as they are, or go when that is not safe. */
-const cleanDataUrl = (url: string): string => {
-  const binary = BINARY_DATA_URL.exec(url);
-  if (binary && !NOT_BASE64.test(url.slice(binary[0].length))) return url;
-  try {
-    const svg = SVG_DATA_URL.exec(url);
-    if (svg && isPlainSvg(url, svg)) return url;
-  } catch {
-    // Not what it says it is.
-  }
-  return 'data:,';
-};
-
-/** Without line breaks and tabs, and without control characters before it. */
-const asBrowsersRead = (url: string): string =>
-  url.replace(/[\t\n\r]+/g, '').replace(/^[\0-\x20]+/, '');
-
-const cleanUrl = (url: string): string => {
-  const read = asBrowsersRead(url);
-  const clean = DATA_URL.test(read) ? cleanDataUrl(read) : cutUrl(read);
-  return clean === read ? url : clean;
-};
-
-const cleanUrlOrReference = (url: string): string =>
-  PAGE_REFERENCE.test(url) ? url : cleanUrl(url);
-
-/** Text of any kind that may be an address or have some in it. */
-const cleanText = (text: string): string => {
-  if (!MAY_HOLD_SECRET.test(text)) return text;
-  if (DATA_URL.test(asBrowsersRead(text))) return cleanUrl(text);
-  const rest = ONLY_URL.test(text) ? cutUrl(text) : text;
-  const found = SUSPECT.exec(rest);
-  if (!found) return rest;
-  return rest.slice(0, found.index + (found[1]?.length ?? 0)).replace(OPEN_PASSWORD, '');
-};
-
-/**
- * A `srcset` may end an address with a comma, which separates it from the next one. After
- * an address that was cut, words are left out until one is surely not the rest of it.
- */
-const cleanUrlList = (urls: string): string => {
-  let cut = false;
-  return urls
-    .replace(/\/\/[^/]*@/g, '//')
-    .split(/(\s+)/)
-    .map((part) => {
-      if (!part.trim() || (cut && !LIST_PART.test(part))) return part.trim() ? '' : part;
-      const clean = cleanText(cleanUrl(part));
-      cut = clean !== part;
-      return cut && part.endsWith(',') ? `${clean},` : clean;
-    })
-    .join('');
-};
-
-/** Without its class names a page looks wrong, so what cannot be of an address stays. */
-const cleanClass = (names: string): string => {
-  let cut = false;
-  return names.replace(/\/\/[^/]*@[^]*$/, '').replace(/\S+/g, (name) => {
-    cut ||= /[?%&@\\]|[\w./-]#|data:/i.test(name) && (name.includes('?') || SUSPECT.test(name));
-    return cut || SUSPECT.test(name) ? '' : name;
-  });
-};
-
-const unescapeCss = (css: string, wanted: RegExp): string =>
-  css.replace(CSS_ESCAPE, (escape, hex?: string, char?: string) => {
-    const code = hex ? parseInt(hex, 16) : 0;
-    const plain = hex ? String.fromCodePoint(code > 0x10ffff ? 0xfffd : code) : char!;
-    return wanted.test(plain) ? plain : escape;
+const unescapeCss = (css: string): string =>
+  css.replace(/\\(?:([\da-f]{1,6})[ \t\n]?|(\n)|([^]))/gi, (_, hex, line, char) => {
+    if (!hex) return line ? '' : char;
+    const code = parseInt(hex, 16);
+    return String.fromCodePoint(code > 0x10ffff ? 0xfffd : code);
   });
 
-/** The inside of `url(...)` or of a string. */
-const cleanCssValue = (value: string, isUrl: boolean): string => {
-  if (PAGE_REFERENCE.test(value)) return value;
-  const plain = unescapeCss(value, /[^]/);
-  const clean = isUrl ? cleanUrl(plain) : cleanText(/\s/.test(plain) ? plain : cleanUrl(plain));
-  if (clean === plain) return value;
-  // Without its escapes, a quote or a bracket would end it early.
-  return plain === value ? clean : clean.replace(/["'()\\\s][^]*$/, '');
-};
+/** Browsers encode quotes, backslashes and line breaks in a path, so nothing ends it early. */
+const cssUrl = (escaped: string, seen: Seen): string => `"${cleanUrl(unescapeCss(escaped), seen)}"`;
 
-/**
- * Addresses belong in `url(...)` and strings, which are cleaned in place. Whatever else in
- * a declaration could be a part of one takes the whole declaration with it. A selector may
- * hold `#name` and escapes, and is told apart by the `{` after it.
- */
-const cleanCss = (css: string, isAttribute = false): string => {
-  // Letters first: `u\72l(` is `url(` too.
-  const plain = unescapeCss(css, /^[a-z]$/i);
+const cleanCss = (css: string, seen: Seen, isAttribute = false): string => {
+  const all = css.replace(/\r\n?|\f/g, '\n');
   const done: string[] = [];
+  /** Of the declaration, the selector or the rule that is being read. */
   let current = '';
-  let isEmpty = true;
+  let first = '';
+  let colons = 0;
+  /** 1: fine in a selector only. 2: nowhere. */
   let doubt = 0;
+  let functions: string[] = [];
   const finish = (end: string) => {
-    const isSelector = end === '{' && !isAttribute && !/^\s*--/.test(current);
-    done.push(doubt > (isSelector ? 1 : 0) ? '' : current, end);
-    current = '';
-    isEmpty = true;
-    doubt = 0;
+    const isSelector = end === '{' && !isAttribute && !first.startsWith('--');
+    const isFine = isSelector
+      ? doubt < 2
+      : !first || (doubt === 0 && (first.startsWith('@') || colons === 1));
+    done.push(isFine ? current : '', end);
+    current = first = '';
+    colons = doubt = 0;
+    functions = [];
   };
-  let last = 0;
-  for (const match of plain.matchAll(CSS_PARTS)) {
-    const part = match[0];
+  for (let at = 0; at < all.length; ) {
+    CSS_TOKEN.lastIndex = at;
+    const match = CSS_TOKEN.exec(all)!;
+    const token = match[0];
     const is = match.groups!;
-    const between = plain.slice(last, match.index);
-    const before = plain[match.index - 1] ?? ' ';
-    last = match.index + part.length;
-    current += between;
-    isEmpty &&= !between.trim();
-    if (is.end) {
-      finish(part);
-    } else if (is.comment) {
+    const before = all[at - 1] ?? ' ';
+    at += token.length;
+    if (is.comment) {
       // rrweb marks with this one where the text of a style element was split.
-      current += part === '/* rr_split */' ? part : '/**/';
-    } else {
-      const inside = is.url ?? is.text;
-      if (inside !== undefined) {
-        const quote = /^["']/.test(inside) ? inside[0]! : '';
-        const closed = quote && inside.length > 1 && inside.endsWith(quote) ? quote : '';
-        const value = inside.slice(quote.length, inside.length - closed.length);
-        current += (is.open ?? '') + quote + cleanCssValue(value, !!is.open) + closed;
-      } else {
-        current += part;
-      }
-      const isDoubtful =
-        is.hash ||
-        is.embedded ||
-        (is.color && !/[\s:,(]/.test(before)) ||
-        (is.escape && !CSS_PLAIN_ESCAPE.test(unescapeCss(part, /[^]/)));
-      const isWrong =
-        is.query ||
-        (is.at && !isEmpty) ||
-        (is.path && (cutUrl(part) !== part || SUSPECT.test(part)));
-      doubt = Math.max(doubt, isWrong ? 2 : isDoubtful ? 1 : 0);
-      isEmpty = false;
+      current += token === '/* rr_split */' ? token : '/**/';
+      continue;
     }
+    if (/^[;{}]$/.test(token)) {
+      finish(token);
+      continue;
+    }
+    if (is.text) {
+      const quote = token[0]!;
+      const isClosed = token.length > 1 && token.endsWith(quote);
+      const inside = token.slice(1, isClosed ? -1 : undefined);
+      if (!isClosed && at < all.length) doubt = 2;
+      const isAddress =
+        CSS_ADDRESS_FUNCTIONS.test(functions[functions.length - 1] ?? '') ||
+        CSS_ADDRESS_RULES.test(first);
+      if (isAddress) current += cssUrl(inside, seen);
+      else if (isPlain(unescapeCss(inside))) current += quote + inside + quote;
+      else current += quote + inside.replace(/[^]/g, '*') + quote;
+    } else if (is.word) {
+      const word = unescapeCss(token).toLowerCase();
+      if (word === 'url' && all[at] === '(') {
+        CSS_BARE_URL.lastIndex = at + 1;
+        const [bare, url] = CSS_BARE_URL.exec(all)!;
+        if (/^["']/.test(url!)) {
+          // The string comes next.
+          functions.push(word);
+          current += 'url(';
+          at++;
+        } else {
+          current += `url(${cssUrl(url!, seen)})`;
+          at += 1 + bare.length;
+        }
+      } else {
+        current += token;
+        if (!isPlain(word)) doubt = Math.max(doubt, isPlain(word, true) ? 1 : 2);
+        if (all[at] === '(') {
+          functions.push(word);
+          current += '(';
+          at++;
+        }
+      }
+      if (!first || first === '@') first += word;
+      continue;
+    } else {
+      current += token;
+      if (token === '(') functions.push('');
+      else if (token === ')') functions.pop();
+      else if (token === ':') colons++;
+      else if (token === '&' || token === '#') doubt ||= 1;
+      else if (is.color) {
+        // The end of an address, if an app keeps one in a property of its own.
+        if (first.startsWith('--') && !/[\s:,(]/.test(before)) doubt ||= 1;
+      } else if (/^[?%\\]$/.test(is.other ?? '') || (token === '@' && first)) doubt = 2;
+    }
+    if (token.trim()) first ||= token;
   }
-  current += plain.slice(last);
   finish('');
   return done.join('');
 };
 
-const cleanDeclaration = (property: string, value: string): string => {
+const cleanDeclaration = (property: string, value: string, seen: Seen): string => {
   const before = `${property}:`;
-  const clean = cleanCss(before + value, true);
+  const clean = cleanCss(before + value, seen, true);
   return clean.startsWith(before) ? clean.slice(before.length) : '';
 };
 
@@ -415,24 +384,20 @@ const maskText = maskWith(starWords);
 /** As rrweb masks inputs. */
 const maskValue = maskWith((text) => '*'.repeat(text.length));
 
-const cleanAttribute = (name: string, value: string): string => {
+const cleanAttribute = (name: string, value: string, seen: Seen): string => {
   const lower = name.toLowerCase();
   if (DROPPED_ATTRIBUTES.test(lower)) return '';
-  // Before the quick check, which reads less carefully than a browser reads an address.
-  if (PAGE_REFERENCE_ATTRIBUTES.has(lower)) return cleanUrlOrReference(value);
-  if (URL_ATTRIBUTES.has(lower)) return cleanUrl(value);
+  if (URL_ATTRIBUTES.has(lower)) return cleanUrl(value, seen);
+  if (URL_LIST_ATTRIBUTES.has(lower)) return cleanUrlList(value, seen);
+  if (lower === 'style' || lower === '_csstext') return cleanCss(value, seen, lower === 'style');
+  if (STYLE_ATTRIBUTES.test(lower)) return cleanDeclaration(lower, value, seen);
   const isRecorded =
-    RECORDED_ATTRIBUTES.has(lower) ||
-    URL_LIST_ATTRIBUTES.has(lower) ||
-    STYLE_ATTRIBUTES.test(lower) ||
-    (lower.startsWith('data-') && STATES.test(value));
+    RECORDED_ATTRIBUTES.has(lower) || (lower.startsWith('data-') && STATES.test(value));
   if (!isRecorded) return starWords(value);
-  if (!MAY_HOLD_SECRET.test(value)) return value;
-  if (lower === 'style' || lower === '_csstext') return cleanCss(value, lower === 'style');
-  if (STYLE_ATTRIBUTES.test(lower)) return cleanDeclaration(lower, value);
-  if (URL_LIST_ATTRIBUTES.has(lower)) return cleanUrlList(value);
-  if (lower === 'class') return cleanClass(value);
-  return cleanText(value);
+  const plainOrStars = (text: string) =>
+    isPlain(text, COLON_ATTRIBUTES.test(lower)) ? text : starWords(text);
+  // Without its other class names a page looks wrong.
+  return lower === 'class' ? value.replace(/\S+/g, plainOrStars) : plainOrStars(value);
 };
 
 /** What cannot be cleaned is left out. */
@@ -445,20 +410,21 @@ const cleaned = (value: string, clean: (value: string) => string): string => {
 };
 
 /**
- * The value with its members changed, without those whose name is doubtful: broken markup
+ * The value with its members changed, without those that have no usual name: broken markup
  * can make a piece of an address the name of an attribute. A copy when any did change:
- * rrweb still uses the objects it hands out.
+ * rrweb still uses the objects it hands out. Text where none is expected is masked.
  */
 const mapped = <T>(value: T, change: (member: any, key: string) => unknown): T => {
+  if (typeof value === 'string') return starWords(value) as T;
   if (!value || typeof value !== 'object') return value;
   let copy: any;
   for (const key of Object.keys(value)) {
     const before = (value as any)[key];
-    const isNameClean = !MAY_HOLD_SECRET.test(key) || cleanText(key) === key;
-    const after = isNameClean ? change(before, key) : undefined;
-    if (after === before && isNameClean) continue;
+    const isName = NAME.test(key);
+    const after = isName ? change(before, key) : undefined;
+    if (after === before && isName) continue;
     copy ??= Array.isArray(value) ? [...value] : { ...value };
-    if (isNameClean) copy[key] = after;
+    if (isName) copy[key] = after;
     else delete copy[key];
   }
   return copy ?? value;
@@ -466,127 +432,146 @@ const mapped = <T>(value: T, change: (member: any, key: string) => unknown): T =
 
 const cleanAll = (value: unknown, clean: (value: string) => string): unknown =>
   typeof value === 'string'
-    ? MAY_HOLD_SECRET.test(value)
-      ? cleaned(value, (text) => clean(text))
-      : value
+    ? cleaned(value, clean)
     : mapped(value, (member) => cleanAll(member, clean));
 
-const cleanAttributes = (attributes: unknown): unknown =>
+/** Of everything that has no meaning known here, and so of whatever rrweb may add. */
+const maskRest = (value: unknown): unknown => mapped(value, maskRest);
+const maskUnlessName = (value: unknown, key: string, names: RegExp): unknown =>
+  names.test(key) && typeof value === 'string' && NAME.test(value) ? value : maskRest(value);
+
+const cleanAttributes = (attributes: unknown, seen: Seen): unknown =>
   mapped(attributes, (value, name) => {
     // Of any element: a change does not say whether it is of an input.
     if (name.toLowerCase() === 'value') return maskValue(value);
-    if (typeof value === 'string') return cleaned(value, (text) => cleanAttribute(name, text));
+    if (typeof value === 'string') {
+      return cleaned(value, (text) => cleanAttribute(name, text, seen));
+    }
     if (!value || typeof value !== 'object') return value;
     // Changed styles come as an object of properties.
     if (name !== 'style') return '';
     return mapped(value, (style, property) =>
-      cleanAll(style, (css) => cleanDeclaration(property, css)),
+      cleanAll(style, (css) => cleanDeclaration(property, css, seen)),
     );
   });
 
-/** Of everything that has no meaning known here, and so of whatever rrweb may add. */
-const cleanRest = (value: unknown): unknown => cleanAll(value, cleanText);
-
-/**
- * The numbers of the style elements seen so far. Their text is CSS and stays, but rrweb
- * hands out what is added to one later as plain text, with the number of its parent.
- */
-type StyleIds = Set<unknown>;
-
 /** Documents of frames and shadow roots are children like any other. */
-const cleanNode = (node: any, styles: StyleIds, isInStyle = false): unknown => {
+const cleanNode = (node: any, seen: Seen, isInStyle = false): unknown => {
   const isStyleElement = String(node?.tagName).toLowerCase() === 'style';
-  if (isStyleElement) styles.add(node.id);
+  if (isStyleElement) seen.styles.add(node.id);
   return mapped(node, (value, key) => {
-    if (key === 'attributes') return cleanAttributes(value);
+    if (key === 'attributes') return cleanAttributes(value, seen);
     if (key === 'childNodes') {
-      return mapped(value, (child) => cleanNode(child, styles, isStyleElement && !child?.isShadow));
+      return mapped(value, (child) => cleanNode(child, seen, isStyleElement && !child?.isShadow));
     }
-    if (key === 'systemId') return cleanAll(value, cleanUrl);
-    if (key !== 'textContent') return cleanRest(value);
+    if (key === 'systemId') return cleanAll(value, (url) => cleanUrl(url, seen));
+    if (key !== 'textContent') return maskUnlessName(value, key, NODE_NAMES);
     // Nobody sees a comment in a replay.
     if (node.type === COMMENT_NODE) return '';
     const isCss = node.type === TEXT_NODE && (isInStyle || node.isStyle === true);
-    return isCss && typeof value === 'string' ? cleaned(value, cleanCss) : maskText(value);
+    return isCss && typeof value === 'string'
+      ? cleaned(value, (css) => cleanCss(css, seen))
+      : maskText(value);
   });
 };
 
-const cleanAdded = (added: any, styles: StyleIds): unknown =>
+const cleanAdded = (added: any, seen: Seen): unknown =>
   mapped(added, (value, key) => {
-    if (key !== 'node') return cleanRest(value);
-    const isInStyle = value?.type === TEXT_NODE && !value.isShadow && styles.has(added.parentId);
-    const node = cleanNode(value, styles, isInStyle) as object;
+    if (key !== 'node') return maskRest(value);
+    const isInStyle =
+      value?.type === TEXT_NODE && !value.isShadow && seen.styles.has(added.parentId);
+    const node = cleanNode(value, seen, isInStyle) as object;
     // rrweb's own mark. Agent Hub cleans each part of a visit again without the ones before.
     return isInStyle ? { ...node, isStyle: true } : node;
   });
 
-const cleanMutation = (data: unknown, styles: StyleIds): unknown =>
+const cleanMutation = (data: unknown, seen: Seen): unknown =>
   mapped(data, (list, kind) => {
-    if (kind === 'adds') return mapped(list, (added) => cleanAdded(added, styles));
+    if (kind === 'adds') return mapped(list, (added) => cleanAdded(added, seen));
     if (kind === 'attributes') {
       return mapped(list, (change) =>
         mapped(change, (value, key) =>
-          key === 'attributes' ? cleanAttributes(value) : cleanRest(value),
+          key === 'attributes' ? cleanAttributes(value, seen) : maskRest(value),
         ),
       );
     }
-    if (kind !== 'texts') return cleanRest(list);
+    if (kind !== 'texts') return maskRest(list);
     return mapped(list, (change) =>
-      mapped(change, (value, key) => (key === 'value' ? maskText(value) : cleanRest(value))),
+      mapped(change, (value, key) => (key === 'value' ? maskText(value) : maskRest(value))),
     );
   });
 
 /** What was entered, or set by a script. rrweb leaves that of hidden inputs and boxes as it is. */
 const cleanInput = (data: unknown): unknown =>
-  mapped(data, (value, key) => (key === 'text' ? maskValue(value) : cleanRest(value)));
+  mapped(data, (value, key) => (key === 'text' ? maskValue(value) : maskRest(value)));
 
-const cleanStyleChange = (data: unknown): unknown =>
+const cleanStyleChange = (data: unknown, seen: Seen): unknown =>
   mapped(data, (set, name) =>
     name === 'set'
       ? mapped(set, (value, key) =>
           key === 'value'
-            ? cleanAll(value, (css) => cleanDeclaration(String(set.property), css))
-            : cleanRest(value),
+            ? cleanAll(value, (css) => cleanDeclaration(String(set.property), css, seen))
+            : maskUnlessName(value, key, STYLE_NAMES),
         )
-      : cleanRest(set),
+      : mapped(set, (value, key) => maskUnlessName(value, key, STYLE_NAMES)),
   );
 
-const cleanData = (type: number, data: any, styles: StyleIds): unknown => {
+/** Changed rules of a style sheet, also those of an adopted one. */
+const cleanSheets = (data: unknown, seen: Seen): unknown =>
+  mapped(data, (value, key) =>
+    CSS_MEMBERS.has(key) && typeof value === 'string'
+      ? cleaned(value, (css) => cleanCss(css, seen))
+      : typeof value === 'object'
+        ? cleanSheets(value, seen)
+        : maskRest(value),
+  );
+
+const cleanMeta = (data: unknown, seen: Seen): unknown =>
+  mapped(data, (value, key) => {
+    if (key !== 'href' || typeof value !== 'string') return maskRest(value);
+    const href = cleanUrl(value, seen);
+    if (href.startsWith('http')) seen.page = new URL(href);
+    return href;
+  });
+
+const cleanData = (type: number, data: any, seen: Seen): unknown => {
   if (type === FULL_SNAPSHOT) {
     // It names every node again.
-    styles.clear();
+    seen.styles.clear();
     return mapped(data, (value, key) =>
-      key === 'node' ? cleanNode(value, styles) : cleanRest(value),
+      key === 'node' ? cleanNode(value, seen) : maskRest(value),
     );
   }
-  if (type === META) return cleanAll(data, cleanUrl);
-  if (type !== INCREMENTAL) return cleanRest(data);
-  if (data?.source === MUTATION) return cleanMutation(data, styles);
+  if (type === META) return cleanMeta(data, seen);
+  if (type === CUSTOM) return mapped(data, (value, key) => maskUnlessName(value, key, EVENT_NAMES));
+  if (type !== INCREMENTAL) return maskRest(data);
+  if (data?.source === MUTATION) return cleanMutation(data, seen);
   if (data?.source === INPUT) return cleanInput(data);
-  if (data?.source === STYLE_DECLARATION) return cleanStyleChange(data);
-  return ONLY_CSS.has(data?.source) ? cleanAll(data, cleanCss) : cleanRest(data);
+  if (data?.source === STYLE_DECLARATION) return cleanStyleChange(data, seen);
+  return SHEETS.has(data?.source) ? cleanSheets(data, seen) : maskRest(data);
 };
 
 /** Sources of rrweb's incremental events. */
 const MUTATION = 0;
 const INPUT = 5;
 const STYLE_DECLARATION = 13;
-/** Style sheet rules, fonts and adopted style sheets. */
-const ONLY_CSS = new Set([8, 10, 15]);
+/** Style sheet rules and adopted style sheets, and where the CSS is in them. */
+const SHEETS = new Set([8, 15]);
+const CSS_MEMBERS = new Set(['rule', 'replace', 'replaceSync']);
 
 /**
  * Makes a function that returns an event without what the head of this file says is not
- * recorded. One for each recording, since it remembers which elements hold styles; without
- * that it masks more. Kinds this recorder does not turn on (custom events, and plugins such
- * as console or network) only have their addresses cleaned.
+ * recorded. One for each recording, since it remembers the page's address and which elements
+ * hold styles; without that it masks more. The recorder and Agent Hub both use this one.
  * Never throws: an event that cannot be cleaned becomes an empty one.
  */
 export function createEventCleaner(): <T extends { type: number; data?: unknown }>(event: T) => T {
-  const styles: StyleIds = new Set();
+  // Until the recording names its page. Only the path of what is relative to it is recorded.
+  const seen: Seen = { styles: new Set(), page: new URL('http://localhost') };
   return (event) => {
     try {
       return mapped(event, (value, key) =>
-        key === 'data' ? cleanData(event.type, value, styles) : cleanRest(value),
+        key === 'data' ? cleanData(event.type, value, seen) : maskRest(value),
       );
     } catch {
       // Still an event, since parts of a recording are numbered by their events.

@@ -1176,14 +1176,14 @@ features:
   - id: session-replays
     name: Session replays of an app
     aliases: [replays, recordings, session replay, rum sessions, watch replay]
-    description: Recordings that the recorder in a project's app uploads with the project's key. Replays lists the ones sent when something failed, Sessions the continuous visits; each opens in a player. For a project created with the self-running option the Hub masks all text, input values and descriptive attributes of a recording with stars when it is uploaded, and takes the query, fragment and password out of every address. Recordings of any other project are stored as they arrive.
+    description: Recordings that the recorder in a project's app uploads with the project's key. Replays lists the ones sent when something failed, Sessions the continuous visits; each opens in a player. For a project created with the self-running option the Hub masks all text, input values and descriptive attributes of a recording with stars when it is uploaded, and keeps of every address only scheme, host, port and path. Anything in the place of an address that is not a plain web address, such as an embedded image, becomes about:blank and stays blank in the player. Recordings of any other project are stored as they arrive.
     route: /#/replays/self-running-setup-ready
     steps:
       - Select the project in the top bar, then open Replays from the project pages in the sidebar
       - Stay on Sessions for continuous visits, or click Replays for the ones sent on a failure
       - Click Watch on a row
     proof:
-      - 'In the QA environment "Self-running (all set up)" has one playable recording of a page headed "****** ****" (uploaded as "Corner Shop") and one visit headed "****** **** *****". Both were uploaded with readable text and the word SECRET in their addresses, the first also in a hidden input, and GET /api/replays/<id>/events holds it nowhere'
+      - 'In the QA environment "Self-running (all set up)" has one playable recording of a page headed "****** ****" (uploaded as "Corner Shop") and one visit headed "****** **** *****". Both were uploaded with readable text and the word SECRET in their addresses, the first also in a hidden input, and GET /api/replays/<id>/events holds it nowhere. The striped picture and the check mark icon of the first are blank, since they were embedded in the page'
       - 'The ordinary project Harbor Ledger has one recording, headed "Harbor Ledger", whose addresses are still /i.png?size=large and /list?page=2#row-5'
       - 'The other recording of "Self-running (all set up)", with 0 events, has no stored file and cannot be watched. It is there for the Setup list'
       - 'A player that stays on "Streaming events" with all events counted has a timing fault of its own: it was sent the recording before it was ready. The response of the events request still shows what is stored'

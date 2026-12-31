@@ -257,7 +257,13 @@ describe('text and values in a recording', () => {
 
   it.each([
     ['class', 'card md:w-1/2'],
+    ['class', 'md:text-[#fff] [&_svg]:p-2 w-[50%] @container'],
     ['id', 'user-7'],
+    ['xmlns', 'http://www.w3.org/2000/svg'],
+    ['type', 'image/svg+xml'],
+    ['media', '(min-width: 600px)'],
+    ['values', '0%;50%'],
+    ['color', '#fff'],
     ['name', 'csrf'],
     ['type', 'hidden'],
     ['aria-expanded', 'false'],
@@ -272,6 +278,15 @@ describe('text and values in a recording', () => {
     ['checked', ''],
   ])('leave what the page looks like: %s="%s"', (name, value) => {
     expect(attribute(name, value)).toBe(value);
+  });
+
+  it('are masked in names too where they are not written as names are', () => {
+    expect(attribute('id', 'a?b=c')).toBe('*****');
+    expect(attribute('name', 'me@a.example')).toBe('*'.repeat(12));
+    expect(attribute('class', 'a /x?secret b')).toBe('a ********* b');
+    // Only names may have a colon: elsewhere it could begin an address.
+    expect(attribute('values', 'data:text/plain,secret')).toBe('*'.repeat(22));
+    expect(attribute('?secret', 'a')).toBe(undefined);
   });
 
   it('take no object for an attribute but changed styles', () => {
@@ -314,7 +329,7 @@ describe('text and values in a recording', () => {
 
   it('leave styles that are added later, and only where they are', () => {
     const css = '.a{color:red;background:url(/x?secret)}';
-    const cleanedCss = '.a{color:red;background:url(/x)}';
+    const cleanedCss = '.a{color:red;background:url("/x")}';
     const text = (id: number, more: object = {}) => ({ type: 3, id, textContent: css, ...more });
     const style = (id: number) => ({
       type: 2,
@@ -363,294 +378,240 @@ describe('addresses in a recording', () => {
     }
   });
 
-  it.each(
-    (
-      'action formaction href poster src usemap background xlink:href xml:base rr_src ' +
-      'imagesrcset srcset'
-    ).split(' '),
-  )('lose query, fragment and password in %s', (name) => {
-    expect(attribute(name, 'https://a.example/x?secret')).toBe('https://a.example/x');
-    expect(attribute(name, 'https://a.example/x#secret')).toBe('https://a.example/x');
-    expect(attribute(name, '/x?a=1&secret#more')).toBe('/x');
-    expect(attribute(name, 'https://me:secret@a.example/x')).toBe('https://a.example/x');
+  const PLACES = (
+    'action formaction href poster src usemap background xlink:href xml:base rr_src ' +
+    'imagesrcset srcset'
+  ).split(' ');
+
+  /** An address as it is written, and what is recorded of it. */
+  const PLAIN = [
+    ['https://a.example/x/y.png', 'https://a.example/x/y.png'],
+    ['http://a.example:8080/x', 'http://a.example:8080/x'],
+    ['https://a.example/x?SECRET', 'https://a.example/x'],
+    ['https://a.example/x#SECRET', 'https://a.example/x'],
+    ['https://SECRET@a.example/x', 'https://a.example/x'],
+    ['https://user:SECRET@a.example/x?SECRET#SECRET', 'https://a.example/x'],
+    // A delimiter that is encoded does not end the password.
+    ['https://user:SECRET%23suffix@example.com/image.png', 'https://example.com/image.png'],
+    ['https://user:SECRET%3Fsuffix@example.com/image.png', 'https://example.com/image.png'],
+    ['https://user:SECRET%2Fsuffix@example.com/image.png', 'https://example.com/image.png'],
+    ['https://user:SECRET%40suffix@example.com/image.png', 'https://example.com/image.png'],
+    ['//user:SECRET@a.example/x', 'https://a.example/x'],
+    // Relative to the page, in which case the path is all there is.
+    ['/x?SECRET#SECRET', '/x'],
+    ['y.png?SECRET', '/shop/y.png'],
+    ['../y.png', '/y.png'],
+    ['?SECRET', '/shop/cart'],
+    ['#SECRET', '/shop/cart'],
+    // Alone, this path would be read as another host.
+    ['/a/..//assets.example/image.png?SECRET', 'https://shop.example//assets.example/image.png'],
+  ];
+  /** Replaced whatever is in it. */
+  const OTHER = [
+    'data:image/png;base64,SECRET',
+    'data:image/svg+xml,<svg/>',
+    'data:,',
+    'blob:https://a.example/SECRET',
+    'javascript:go("SECRET")',
+    'mailto:SECRET@a.example',
+    'tel:SECRET',
+    'ftp://a.example/SECRET',
+    'file:///SECRET',
+    'made-up:SECRET',
+    // No address at all.
+    'https://',
+    'https://a b.example/SECRET',
+    'https://user%3ASECRET%40a.example/x',
+    'http:user:SECRET@/x',
+    // As browsers read them, these are the first one again.
+    'da\nta:image/png;base64,SECRET',
+    'data\n:image/png;base64,SECRET',
+    '\x01 data:image/png;base64,SECRET',
+  ];
+  const NOTHING = 'about:blank';
+  const onPage = () =>
+    clean({
+      type: 4,
+      data: { href: 'https://shop.example/shop/cart?SECRET', width: 1, height: 1 },
+    });
+
+  it.each(PLAIN)('are recorded with host and path only: %s', (address, recorded) => {
+    expect(onPage().data.href).toBe('https://shop.example/shop/cart');
+    for (const name of PLACES) expect(attribute(name, address), name).toBe(recorded);
+  });
+
+  it.each(OTHER)('are replaced when they are no plain web address: %j', (address) => {
+    onPage();
+    for (const name of PLACES) {
+      // A list has spaces between its addresses, so it is another list with these.
+      if (name.endsWith('srcset') && /\s/.test(address)) {
+        expect(attribute(name, address)).not.toContain('base64');
+      } else expect(attribute(name, address), name).toBe(NOTHING);
+    }
+  });
+
+  it('are recorded with all of their path, an address in it included', () => {
+    const path = '/go/https%3A%2F%2Fa.example%2Fx%3Fy';
+    expect(attribute('href', `https://b.example${path}?SECRET`)).toBe(`https://b.example${path}`);
+  });
+
+  it('are the same when Agent Hub cleans them again, with or without the page', () => {
+    onPage();
+    for (const [, recorded] of PLAIN) {
+      for (const name of [...PLACES, 'fill']) {
+        const once = attribute(name, name === 'fill' ? `url(${recorded})` : recorded) as string;
+        clean = createEventCleaner();
+        expect(attribute(name, once)).toBe(once);
+      }
+    }
+    expect(attribute('src', NOTHING)).toBe(NOTHING);
+    expect(attribute('src', '')).toBe('');
   });
 
   it.each([
-    ['srcset', '/a.png?s=1 1x, /b,c.png?s=2 2x', '/a.png 1x, /b,c.png 2x'],
-    ['srcset', '/a.png?s=1, /b.png?s=2 2x', '/a.png, /b.png 2x'],
-    ['srcdoc', '<a href="/reset#SECRET">reset</a>', ''],
-    [
-      'style',
-      'background:image-set("image.png#SECRET" 1x)',
-      'background:image-set("image.png" 1x)',
-    ],
-    ['style', 'background:image-set("a.png\\23 SECRET" 1x)', 'background:image-set("a.png" 1x)'],
-    ['_cssText', "@import 'a.css#SECRET';b{color:#fff}", "@import 'a.css';b{color:#fff}"],
-    ['onclick', 'open("reset?token=1")', ''],
-    ['srcdoc', '<a href="/x?token=1">x</a>', ''],
-    ['href', 'mailto:a@b.example?body=secret', 'mailto:a@b.example'],
-    ['href', '/a\n?token=\nsecret', '/a'],
-    ['style', 'background:url(/a.png?s=1)', 'background:url(/a.png)'],
-    ['style', "background:url( '/a(1).png?s=)1' )", "background:url( '/a(1).png' )"],
-    ['style', 'background:url(/a.png\\3f s=1)', 'background:url(/a.png)'],
-    ['fill', 'url(/sprite.svg?s=1#a)', 'url(/sprite.svg)'],
-    ['_cssText', '@import "/a.css?s=1"; a{color:#fff}', '@import "/a.css"; a{color:#fff}'],
-    ['_cssText', "/* it's https://a.example/?s=1*/a{color:#abc}", '/**/a{color:#abc}'],
-    ['_cssText', 'a{background:image-set("a.png?s" 1x)}', 'a{background:image-set("a.png" 1x)}'],
-    [
-      'style',
-      { 'background-image': 'url("/a.png?s=1")', color: ['#fff', 'important'], top: false },
-      { 'background-image': 'url("/a.png")', color: ['#fff', 'important'], top: false },
-    ],
-  ])('are found in %s: %j', (name, value, expected) => {
-    expect(attribute(name, value)).toEqual(expected);
+    ['/a.png?s=1 1x, /b,c.png?s=2 2x', '/a.png 1x, /b,c.png 2x'],
+    ['/a.png?s=1, /b.png?s=2 100w', '/a.png, /b.png 100w'],
+    ['data:image/png;base64,SECRET 1x, /b.png 2x', 'about:blank 1x, /b.png 2x'],
+    ['/a.png SECRET, /b.png 1x', '/a.png, /b.png 1x'],
+    ['/a,?SECRET 1x, /b.png 2x', '/a%2C 1x, /b.png 2x'],
+  ])('are recorded one by one in a list: %s', (list, recorded) => {
+    for (const name of ['srcset', 'imagesrcset']) {
+      expect(attribute(name, list)).toBe(recorded);
+      expect(attribute(name, recorded)).toBe(recorded);
+    }
+  });
+
+  /** Every way to write a reference in CSS, each around one address. */
+  const REFERENCES: Array<[(address: string) => string, before: string, after: string]> = [
+    [(a) => `url("${a}")`, 'url(', ')'],
+    [(a) => `url( '${a}' )`, 'url( ', ' )'],
+    [(a) => `URL("${a}")`, 'url(', ')'],
+    [(a) => `url( ${a} )`, 'url(', ')'],
+    [(a) => `u\\72l(${a})`, 'url(', ')'],
+    [(a) => `src("${a}")`, 'src(', ')'],
+    [(a) => `image-set("${a}" 1x)`, 'image-set(', ' 1x)'],
+    [(a) => `-webkit-image-set(url("${a}") 1x)`, '-webkit-image-set(url(', ') 1x)'],
+    [(a) => `\\69mage-set("${a}" 1x)`, '\\69mage-set(', ' 1x)'],
+  ];
+  const escapeAll = (text: string) =>
+    text.replace(/[^\w]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
+
+  it.each(REFERENCES)('follow the same rule in styles: %s', (write, before, after) => {
+    onPage();
+    const check = (address: string, recorded: string) => {
+      const value = write(address);
+      const expected = `${before}"${recorded}"${after}`;
+      const data = (type: number, content: object) => clean({ type, data: content }).data as any;
+      const rule = `a{background:${value};color:#fff}`;
+      const cleanRule = `a{background:${expected};color:#fff}`;
+      expect(attribute('style', `background:${value}`)).toBe(`background:${expected}`);
+      expect(attribute('style', { background: [value, 'important'] })).toEqual({
+        background: [expected, 'important'],
+      });
+      expect(attribute('fill', value)).toBe(expected);
+      expect(attribute('_cssText', rule)).toBe(cleanRule);
+      const text = { type: 3, id: 1, isStyle: true, textContent: rule };
+      expect(data(2, { node: text }).node.textContent).toBe(cleanRule);
+      for (const change of [
+        { source: 8, id: 1, adds: [{ rule, index: 0 }] },
+        { source: 8, styleId: 1, replaceSync: rule },
+        { source: 8, styleId: 1, replace: rule },
+        { source: 15, id: 1, styleIds: [1], styles: [{ styleId: 1, rules: [{ rule }] }] },
+      ]) {
+        expect(JSON.stringify(data(3, change))).toBe(
+          JSON.stringify(change).replace(JSON.stringify(rule), () => JSON.stringify(cleanRule)),
+        );
+      }
+      const set = { property: 'background', value, priority: 'important' };
+      expect(data(3, { source: 13, id: 1, index: [0], set }).set).toEqual({
+        ...set,
+        value: expected,
+      });
+    };
+    for (const [address, recorded] of PLAIN) {
+      check(address!, recorded!);
+      check(escapeAll(address!), recorded!);
+    }
+    for (const address of OTHER) check(escapeAll(address), NOTHING);
+    // A line that goes on in the next one.
+    check('da\\\nta:image/png;base64,SECRET', NOTHING);
   });
 
   it.each([
-    ['href', '#icon'],
-    ['xlink:href', '#icon'],
-    ['usemap', '#map'],
-    ['fill', 'url(#gradient)'],
-    ['fill', '#fff'],
-    ['class', 'md:text-[#fff] a [&>*]:p-2 w-1/2'],
-    ['_cssText', 'a{color:red}/* rr_split */b{color:#fff}'],
-    ['_cssText', '.md\\:w-1\\/2,#a\\#b{--c:#abc;--d: 1px;font:12px/1.5 a}'],
-    ['_cssText', 'a::before{content:"\\2318"}'],
+    ["@import 'a.css?SECRET';b{color:#fff}", '@import "/shop/a.css";b{color:#fff}'],
+    ['@import url(data:text/css,SECRET) print;', '@import url("about:blank") print;'],
     [
-      'src',
-      'data:image/svg+xml;utf8,<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" fill="#fff"/>',
+      '@namespace svg "http://www.w3.org/2000/svg";',
+      '@namespace svg "http://www.w3.org/2000/svg";',
     ],
-    ['src', 'data:image/png;base64,iVBORw0KGgo//+8='],
-    [
-      '_cssText',
-      '.a\\?b #c>a[href^="#d"]{color:#fff;fill:url("#e")}@font-face{unicode-range:U+26??}',
-    ],
-    [
-      '_cssText',
-      'a{background:url("data:image/svg+xml;utf8,<svg xmlns=\\"http://www.w3.org/2000/svg\\" fill=\\"#fff\\"/>")}',
-    ],
-    ['src', 'data:font/woff2;charset=utf-8;base64,d09GMg+/%3D'],
-    ['checked', true],
-    ['rr_scrollTop', 12],
-    ['title', null],
-  ])('leave alone what is none, in %s: %j', (name, value) => {
-    expect(attribute(name, value)).toBe(value);
+    ["a{background:url( '/a(1).png?s=)1' )}", 'a{background:url( "/a(1).png" )}'],
+    ["/* it's /?SECRET */a{color:#abc}", '/**/a{color:#abc}'],
+    // An address outside of a reference takes its declaration along.
+    ['a{--next:/x?SECRET;margin:0}', 'a{;margin:0}'],
+    ['a{--next:/x#abcdef;margin:0}', 'a{;margin:0}'],
+    ['a{--next:x\\23 SECRET;margin:0}', 'a{;margin:0}'],
+    ['a{--next:https://SECRET;margin:0}', 'a{;margin:0}'],
+    ['a{--next:x%3fSECRET;margin:0}', 'a{;margin:0}'],
+    ['a{--next:data:text/plain;base64,SECRET;margin:0}', 'a{;;margin:0}'],
+    ['a{--next:"/x?SECRET";margin:0}', 'a{--next:"*********";margin:0}'],
+    ['a{b:image-set(var(--a,"data:,SECRET") 1x)}', 'a{b:image-set(var(--a,"************") 1x)}'],
+    ['a{color:red\n"SECRET\n;margin:0}', 'a{;margin:0}'],
+    // And in a selector its rule, which browsers skip without one.
+    ['.x\\?SECRET{color:red}b{margin:0}', '{color:red}b{margin:0}'],
+  ])('leave the rest of a style as it was: %s', (css, recorded) => {
+    onPage();
+    expect(attribute('_cssText', css)).toBe(recorded);
+    expect(attribute('_cssText', recorded)).toBe(recorded);
   });
 
   it.each([
-    ['the page', 4, { href: 'https://a.example/x?secret', width: 1, height: 1 }],
-    ['a rule', 3, { source: 8, id: 1, adds: [{ rule: 'a{background:url(/x?secret)}', index: 0 }] }],
-    [
-      'a replaced sheet',
-      3,
-      { source: 8, styleId: 1, replaceSync: 'a{background:url("/x?secret")}' },
-    ],
+    'a{color:red}/* rr_split */b{color:#fff}',
+    '.md\\:w-1\\/2,.bg-\\[\\#fff\\],.\\[\\&_svg\\]\\:p-1,#a{--c:#abc;--d: 1px;font:12px/1.5 a}',
+    'a::before{content:"\\2318"}b{content:"More"}',
+    '@media (min-width:600px){a:hover>b[href^="x"]{width:calc(50% - 1px)!important}}',
+    '@keyframes a{0%{opacity:0}50.5%{opacity:1}}',
+    '.a{&:hover{color:red}}@font-face{unicode-range:U+26??,U+0-7F}',
+    '@container (width>1px){.a{border:1px solid#abc}}',
+  ])('are not seen where there are none: %s', (css) => {
+    expect(attribute('_cssText', css)).toBe(css);
+  });
+
+  it('leave other attributes and values alone', () => {
+    for (const [name, value] of [
+      ['fill', '#fff'],
+      ['checked', true],
+      ['rr_scrollTop', 12],
+      ['title', null],
+    ] as const) {
+      expect(attribute(name, value)).toBe(value);
+    }
+    expect(attribute('srcdoc', '<a href="/reset#SECRET">reset</a>')).toBe('');
+    expect(attribute('onclick', 'open("reset?token=1")')).toBe('');
+  });
+
+  it.each([
     [
       'a canvas',
       3,
-      {
-        source: 9,
-        id: 1,
-        type: 0,
-        commands: [
-          { property: 'drawImage', args: [{ rr_type: 'HTMLImageElement', src: '/x?secret' }] },
-        ],
-      },
+      { source: 9, id: 1, type: 0, commands: [{ args: [{ src: '/x?SECRET' }, 'SECRET'] }] },
     ],
-    ['a font', 3, { source: 10, family: 'a', fontSource: 'url(/x?secret)', buffer: false }],
-    [
-      'a declaration',
-      3,
-      {
-        source: 13,
-        id: 1,
-        index: [0],
-        set: { property: 'background', value: 'url(/x?secret)', priority: '' },
-      },
-    ],
-    [
-      'an adopted sheet',
-      3,
-      {
-        source: 15,
-        id: 1,
-        styleIds: [1],
-        styles: [{ styleId: 1, rules: [{ rule: 'a{background:url(/x?secret)}' }] }],
-      },
-    ],
-    ['a kind of change it does not know', 3, { source: 99, url: '/x?secret' }],
-    ['a custom event', 5, { tag: 'nav', payload: { to: '/x?secret' } }],
+    ['a font', 3, { source: 10, family: 'SECRET', fontSource: 'url(/x?SECRET)', buffer: false }],
+    ['a kind of change it does not know', 3, { source: 99, url: '/x?SECRET' }],
+    ['a custom event', 5, { tag: 'nav', payload: { to: 'SECRET' } }],
     [
       'the console',
       6,
-      {
-        plugin: 'rrweb/console@1',
-        payload: { level: 'log', trace: [], payload: ['at https://a.example/x?secret'] },
-      },
+      { plugin: 'rrweb/console@1', payload: { level: 'log', payload: ['SECRET'] } },
     ],
-    [
-      'the network',
-      6,
-      {
-        plugin: 'rrweb/network@1',
-        payload: { requests: [{ name: 'https://a.example/x?secret' }] },
-      },
-    ],
-    ['an asset', 7, { url: 'https://a.example/x?secret', failed: { message: 'no' } }],
-  ])('are cleaned in %s', (_name, type, data) => {
+    ['the network', 6, { plugin: 'rrweb/network@1', payload: { requests: [{ name: 'SECRET' }] } }],
+    ['an asset', 7, { url: 'https://a.example/x?SECRET', failed: { message: 'SECRET' } }],
+  ])('and all other text are masked in %s', (_name, type, data) => {
     const before = structuredClone(data);
     const event = clean({ type, data });
-    expect(JSON.stringify(event)).toBe(JSON.stringify({ type, data }).replaceAll('?secret', ''));
+    expect(JSON.stringify(event)).not.toMatch(/SECRET/);
+    expect(JSON.stringify(event)).toContain('******');
     // rrweb still uses what it handed out.
     expect(data).toEqual(before);
-  });
-
-  /** One secret, in the ways a page can write it. Each is one address to some reader. */
-  const ADDRESSES = [
-    '/reset?SECRET',
-    '/reset#SECRET',
-    'reset?t=SECRET',
-    'reset#SECRET',
-    'https://a.example/x?t=SECRET#SECRET',
-    'https://SECRET@a.example/x',
-    'https://SECRET:SECRET@a.example/x',
-    '//u:SECRET@a.example/x',
-    'https:/u:SECRET@a.example/x',
-    '/login/https://u:SECRET@a.example/',
-    'https%3A%2F%2Fa.example%2Fx%3Ft%3DSECRET',
-    '/go/https%3A%2F%2Fu%3ASECRET%40a.example',
-    '/go/%252Freset%2523SECRET',
-    // Browsers accept spaces in an address.
-    '/reset? SECRET',
-    '/reset? &token=SECRET',
-    'https://a.example/i? &token=SECRET',
-    'reset# SECRET',
-    'https://u:SEC SECRET@a.example/x',
-    '/my file?a b SECRET',
-  ];
-  const CSS_FORMS = [
-    (a: string) => `background:url(${a})`,
-    (a: string) => `background:url( "${a}" )`,
-    (a: string) => `background:URL('${a}'`,
-    (a: string) => `background:u\\72l(${a})`,
-    (a: string) => `background:\\000075 r\\6C\n("${a}")`,
-    (a: string) => `background:\\u\\r\\l(${a})`,
-    (a: string) => `background:image-set("${a}" 1x)`,
-    (a: string) => `background:\\69mage-set('${a}' 1x`,
-    (a: string) => `background:src("${a}")`,
-    (a: string) => `--next:${a}`,
-    (a: string) => `--next: "${a}";color:red`,
-    (a: string) => `--next: ${a} fallback;`,
-    (a: string) => `--next: one ${a} var(--a), "b"`,
-    (a: string) => `--next: { a: ${a} b }`,
-    (a: string) => `--next: f(${a}, 1px) url(a.png)`,
-    (a: string) => `--next:/**/${a}`,
-    (a: string) => `color: ${a} fallback;margin:0`,
-    (a: string) =>
-      `--next: ${a.replace(/[?#@:/]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)} fallback;`,
-    (a: string) => `--next: ${a.replace(/[?#@:/]/g, (c) => `\\${c}`)} fallback;`,
-    (a: string) => `color:red/* ${a} */`,
-    (a: string) =>
-      `background:url(${a.replace(/[?#@:/]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)})`,
-    (a: string) => `background:u\\rl("${a.replace(/[?#@:/]/g, (c) => `\\${c}`)}")`,
-    (a: string) =>
-      `background:image-set("${a.replace(/[?#@:/]/g, (c) => `\\0000${c.charCodeAt(0).toString(16)}`)}" 1x)`,
-  ];
-  const TEXT_FORMS = [
-    (a: string) => a,
-    (a: string) => `see ${a} now`,
-    (a: string) => JSON.stringify({ color: '#fff', next: a }),
-    (a: string) => JSON.stringify({ next: a }).replaceAll('/', '\\/'),
-    (a: string) =>
-      `{"next":"${a.replace(/[?#@]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`)}"}`,
-    (a: string) => `<a href='${a}'>x</a>`,
-    (a: string) => `<a href="${a.replace(/[?#@]/g, (c) => `&#${c.charCodeAt(0)};`)}">x</a>`,
-    (a: string) =>
-      `<a href="${a.replace('?', '&quest;').replace('#', '&num;').replaceAll('@', '&commat;')}">x</a>`,
-    (a: string) => `javascript:go('${a}')`,
-  ];
-
-  it('hold no secret, however the address is written', () => {
-    const kept: string[] = [];
-    const check = (where: string, value: string, result: unknown) => {
-      expect(value).toContain('SECRET');
-      if (JSON.stringify(result).includes('SECRET')) kept.push(`${where}: ${value}`);
-    };
-    const data = (type: number, content: object) => clean({ type, data: content }).data;
-    for (const address of ADDRESSES) {
-      for (const form of CSS_FORMS) {
-        const css = form(address);
-        const rule = `a{${css}`;
-        for (const name of ['style', 'fill']) check(name, css, attribute(name, css));
-        check('_cssText', rule, attribute('_cssText', rule));
-        const [property, value] = [css.slice(0, css.indexOf(':')), css.slice(css.indexOf(':') + 1)];
-        check('style object', value, attribute('style', { [property]: value }));
-        check('style object', value, attribute('style', { [property]: [value, 'important'] }));
-        check(
-          'declaration',
-          value,
-          data(3, { source: 13, id: 1, index: [0], set: { property, value } }),
-        );
-        check('rule', rule, data(3, { source: 8, id: 1, adds: [{ rule }] }));
-        check(
-          'style text',
-          rule,
-          data(2, { node: { type: 3, id: 1, isStyle: true, textContent: rule } }),
-        );
-      }
-      for (const form of TEXT_FORMS) {
-        const text = form(address);
-        for (const name of ['title', 'data-x', 'onclick', 'srcdoc', 'class', 'content', 'value']) {
-          check(name, text, attribute(name, text));
-        }
-        check('text', text, data(3, { source: 0, texts: [{ id: 1, value: text }] }));
-        check('comment', text, data(2, { node: { type: 5, id: 1, textContent: text } }));
-        check('custom', text, data(5, { tag: 'a', payload: [text] }));
-      }
-      for (const name of ['href', 'src', 'action', 'data', 'ping', 'poster', 'srcset', 'rr_src']) {
-        check(name, address, attribute(name, address));
-        check(name, address, attribute(name, `data:text/html,<a href="${address}">`));
-        check(name, address, attribute(name, `javascript:go("${address}")`));
-      }
-    }
-    expect(kept).toEqual([]);
-  });
-
-  const LOGO =
-    '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100%">' +
-    '<path id="a" fill="#fff" stroke="url(#b)"/><use xlink:href="#a"/></svg>';
-  const SVG_FORMS = [
-    (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`,
-    (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-    (svg: string) => `data:image/svg+xml;utf8,${svg}`,
-    (svg: string) => `data:image/svg+xml;base64,${btoa(svg)}`,
-    (svg: string) => `DATA:image/svg+xml;base64,${encodeURIComponent(btoa(svg))}`,
-  ];
-  /** What an embedded image can hide in is encoded, so the whole of it has to go. */
-  const embeddedIn = (url: string) => {
-    const inCss = url.replace(/["\\\n]/g, (c) => `\\${c}`);
-    return [
-      attribute('src', url),
-      attribute('href', url),
-      attribute('poster', url),
-      attribute('style', `background:url("${inCss}")`),
-      attribute('style', { 'background-image': `url("${inCss}")` }),
-      attribute('_cssText', `a{background:image-set("${inCss}" 1x)}`),
-    ];
-  };
-
-  it('keep the styles around a declaration that is dropped', () => {
-    const rules = (next: string) =>
-      `@media print{#a>b:hover{color:#fff;${next}border:1px solid#abc}}.md\\:x{margin:0}`;
-    expect(attribute('_cssText', rules('--next: reset#SECRET fallback;'))).toBe(rules(';'));
-    expect(attribute('_cssText', rules('--next: reset\\23 SECRET fallback;'))).toBe(rules(';'));
-    expect(attribute('style', 'color:red;--a: /x?SECRET b;margin:0')).toBe('color:red;;margin:0');
-  });
-
-  it('leave class names and sizes that are surely not of an address', () => {
-    expect(attribute('class', "a before:content-['#'] b")).toBe('a  b');
-    expect(attribute('class', 'a /reset? SECRET b')).toBe('a   ');
-    expect(attribute('srcset', '/a? &t=SECRET 1x, /b 2x')).toBe('/a  1x, /b 2x');
   });
 
   it('are cleaned in every member of an event and of a node', () => {
@@ -686,6 +647,16 @@ describe('addresses in a recording', () => {
       events.push({ type: 3, data: { source, positions: [rest], ...rest } });
     }
     for (const type of [0, 1, 4, 5, 6, 7, 8]) events.push({ type, data: rest });
+    // Text where rrweb has none.
+    for (const data of [
+      ...[
+        { source: 13, set: secret, remove: secret },
+        { source: 8, adds: [secret] },
+      ],
+      ...[{ source: 0, texts: [secret], adds: [secret], attributes: secret }, [secret]],
+    ]) {
+      events.push({ type: 3, data });
+    }
     for (const event of events) {
       expect(JSON.stringify(clean({ ...event, more: secret }))).not.toContain('SECRET');
     }
@@ -695,69 +666,6 @@ describe('addresses in a recording', () => {
       systemId: 'https://a.example/x',
     });
     expect(kept.node.childNodes[1].attributes).toEqual({ id: 'b' });
-    const usual = {
-      ...{ type: 1, id: 2, name: 'html', publicId: '-//W3C//DTD XHTML 1.0 Strict//EN' },
-      systemId: 'http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd',
-    };
-    const page = { type: 2, data: { node: { type: 0, id: 1, childNodes: [usual] } } };
-    expect(clean(page)).toBe(page);
-  });
-
-  it.each(SVG_FORMS)('stay with an embedded SVG that links to nothing: %s', (form) => {
-    const url = form(LOGO);
-    expect(attribute('src', url)).toBe(url);
-    const inCss = `url("${url.replace(/["\\]/g, (c) => `\\${c}`)}")`;
-    expect(attribute('style', inCss)).toBe(inCss);
-  });
-
-  it.each(SVG_FORMS)('take an embedded SVG with a secret along: %s', (form) => {
-    for (const address of ADDRESSES) {
-      for (const svg of [
-        `<svg><image href="${address}"/></svg>`,
-        `<svg><image href="${address.replace(/[?#@:/]/g, (c) => `&#${c.charCodeAt(0)};`)}"/></svg>`,
-        `<svg><style>a{fill:u\\72l(${address})}</style></svg>`,
-        `<svg><!-- ${address} --></svg>`,
-        `<svg><image href="data:image/svg+xml;base64,${btoa(`<a href="${address}"/>`)}"/></svg>`,
-        `<!DOCTYPE svg [<!ENTITY q "${address}">]><svg><a href="&q;"/></svg>`,
-      ]) {
-        for (const result of embeddedIn(form(svg))) {
-          expect(JSON.stringify(result)).toMatch(/data:,/);
-          expect(JSON.stringify(result)).not.toMatch(/svg|SECRET/i);
-        }
-        expect(attribute('class', `a bg-[url(${form(svg).replace(/\s/g, '_')})]`)).toBe('a ');
-      }
-    }
-  });
-
-  it.each([
-    'data:image/png;base64,iVBORw0KGgo=?SECRET',
-    'data:image/png;base64,iVBORw0KGgo=#SECRET',
-    'data:image/png,SECRET',
-    'data:image/png;token=SECRET;base64,iVBORw0KGgo=',
-    'data:image/svg+xml;base64,%%%SECRET',
-    'data:image/svg+xml;charset=utf-16,SECRET',
-    'data:image/svg+xml,<svg/>#SECRET',
-    `data:image/svg+xml;base64,${Buffer.from('<a href="/x?SECRET"/>', 'utf16le').toString('base64')}`,
-    'data:text/plain;base64,SECRET#',
-    'data:text/plain;base64,SECRET',
-  ])('take along embedded data that is not what it says: %s', (url) => {
-    for (const result of embeddedIn(url)) expect(JSON.stringify(result)).toMatch(/data:,/);
-  });
-
-  it.each([
-    'da\nta:image/svg+xml;base64,SECRET',
-    'data\n:image/svg+xml;base64,SECRET',
-    'd\r\nata\t:image/svg+xml;base64,SECRET',
-    '\x01 data:image/svg+xml;base64,SECRET',
-    'data\n:text/plain,SECRET',
-    'java\tscript:go("SECRET")',
-    '/\n/u:SECRET@a',
-  ])('are read as browsers do, without line breaks: %j', (url) => {
-    for (const name of ['poster', 'action', 'src', 'href']) {
-      expect(attribute(name, url)).not.toContain('SECRET');
-    }
-    // Not an attribute a browser follows, so code in it is only text.
-    if (!url.includes('script')) expect(attribute('data-src', url)).not.toContain('SECRET');
   });
 
   it('cost no copy when there is nothing to remove', () => {

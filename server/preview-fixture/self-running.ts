@@ -79,7 +79,7 @@ import { seedProductionDatabase } from './production-database.js';
 import { seedLostDomainMail, seedProductionEmail } from './production-email.js';
 import { seedProductionDeploys, seedStartedApp } from './production-deploys.js';
 import { seedProductionObservations } from './production-observations.js';
-import { seedRecordings, seedSignUpVisit } from './recordings.js';
+import { seedOffersPage, seedRecordings, seedSignUpVisit } from './recordings.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import { seedTicketReleases } from './ticket-releases.js';
@@ -975,4 +975,5 @@ export async function seedSelfRunningProjects(opts: {
   }
   await seedRecordings(opts.request);
   await seedSignUpVisit(opts.request);
+  await seedOffersPage(opts.request);
 }

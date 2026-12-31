@@ -1,6 +1,7 @@
 /**
  * The recorder the replay setup copies into an app (`rum-setup` skill), fed by the real
- * rrweb: no address in a recording may keep its query, fragment or password.
+ * rrweb: of an address only host and path are recorded, and nothing of what is no plain web
+ * address.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -51,27 +52,6 @@ const LINKS = `
   <div style="--next: reset\\23 ${S} fallback;" title="see https://a.example/i? &token=${S}"></div>
   <!-- https://a.example/?t=${S} -->`;
 
-/** An address inside of an embedded image, which shows only once it is decoded. */
-const SVG = `<svg xmlns="http://www.w3.org/2000/svg"><image href="https://a.example/i?token=${S}"/></svg>`;
-const SPACED = SVG.replace('?', '? &amp;');
-const IMAGES = [
-  `data:image/svg+xml,${encodeURIComponent(SVG)}`,
-  `data:image/svg+xml;base64,${btoa(SVG)}`,
-  `data:image/svg+xml,${encodeURIComponent(SPACED)}`,
-  `data:image/svg+xml;base64,${btoa(SPACED)}`,
-];
-
-it('drops embedded images with an address, in a snapshot and in a change', async () => {
-  document.body.innerHTML = IMAGES.map((src) => `<img src="${src}">`).join('') + '<p></p>';
-  const { raw, sent } = start();
-  document.querySelectorAll('img').forEach((img, n) => (img.src = IMAGES[(n + 1) % 4]!));
-  await vi.waitFor(() => expect(raw.some((e) => e.type === 3)).toBe(true));
-  const embedded = (events: unknown) => JSON.stringify(events).split('data:image').length - 1;
-  expect(embedded(raw)).toBe(8);
-  expect(embedded(sent)).toBe(0);
-  expect(JSON.stringify(sent).split('"src":"data:,"')).toHaveLength(9);
-});
-
 const start = () => {
   const raw: eventWithTime[] = [];
   const sent: eventWithTime[] = [];
@@ -108,24 +88,54 @@ it('cleans a full snapshot at any depth, frames and shadow roots included', asyn
   const page = JSON.stringify(after);
   expect(page).toContain('"/go"');
   expect(page).toMatch(/\/reset"/);
-  expect(page).toContain('"href":"#icon"');
   expect(page).toContain('/s.png');
   expect(page).toMatch(/#fff|rgb\(255, 255, 255\)/);
   expect(count(raw.filter((e) => e.type === 3))).toBeGreaterThan(0);
   expect(count(sent)).toBe(0);
 });
 
-it('reads a poster as browsers do, with a line break before the colon', async () => {
-  const poster = `data\n:image/svg+xml;base64,${btoa(SVG)}`;
-  document.body.innerHTML = '<video></video><video></video>';
-  const [first, second] = document.querySelectorAll('video');
-  first!.setAttribute('poster', poster);
+/** What is recorded of it, or where that is `about:blank`, nothing. */
+const ENCODED = [
+  [`https://user:${S}%23suffix@example.com/image.png`, 'https://example.com/image.png'],
+  [`https://user:${S}%3Fsuffix@example.com/image.png`, 'https://example.com/image.png'],
+  [`data:image/png;base64,${S}`, 'about:blank'],
+  // A browser reads these as the one before.
+  [`da\nta:image/png;base64,${S}`, 'about:blank'],
+  [`data\n:image/png;base64,${S}`, 'about:blank'],
+] as const;
+
+it.each(ENCODED)('records %j as %s in a snapshot, a change and an added node', async (from, to) => {
+  const html = '<a></a><img><video></video>';
+  document.body.innerHTML = `<main>${html}</main><section>${html}</section><p></p>`;
+  const fill = (root: ParentNode) => {
+    root.querySelector('a')!.setAttribute('href', from);
+    root.querySelector('img')!.setAttribute('src', from);
+    root.querySelector('video')!.setAttribute('poster', from);
+  };
+  fill(document.querySelector('main')!);
   const { raw, sent } = start();
-  second!.setAttribute('poster', poster);
-  await vi.waitFor(() => expect(raw.some((e) => e.type === 3)).toBe(true));
-  expect(JSON.stringify(raw).split(btoa(SVG))).toHaveLength(3);
-  expect(JSON.stringify(sent)).not.toContain(btoa(SVG));
-  expect(JSON.stringify(sent).split('"poster":"data:,"')).toHaveLength(3);
+  fill(document.querySelector('section')!);
+  const added = document.createElement('div');
+  added.innerHTML = html;
+  fill(added);
+  document.querySelector('p')!.append(added);
+  await vi.waitFor(() => expect(count(raw)).toBe(9));
+  expect(count(sent)).toBe(0);
+  expect(JSON.stringify(sent)).not.toContain('suffix');
+  for (const name of ['href', 'src', 'poster']) {
+    expect(JSON.stringify(sent).split(`"${name}":"${to}"`), name).toHaveLength(4);
+  }
+});
+
+it('follows the same rule in a style, with a line that goes on in the next one', async () => {
+  const css = `background: image-set("da\\\nta:image/png;base64,${S}" 1x)`;
+  document.body.innerHTML = '<i></i><b></b>';
+  document.querySelector('i')!.setAttribute('style', css);
+  const { raw, sent } = start();
+  document.querySelector('b')!.setAttribute('style', css);
+  await vi.waitFor(() => expect(count(raw)).toBe(2));
+  expect(count(sent)).toBe(0);
+  expect(JSON.stringify(sent).split('image-set(\\"about:blank\\" 1x)')).toHaveLength(3);
 });
 
 it('cleans the address of a document type, in a snapshot and when it is added', async () => {

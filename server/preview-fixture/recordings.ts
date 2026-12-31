@@ -8,6 +8,9 @@
  *                              A second visit, to /sign-up, has readable words where rrweb
  *                              does not mask them by itself, and gets a style in its
  *                              second part.
+ *                              A second page that failed, /offers, has links that are no
+ *                              web addresses, a box styled by utility classes and an
+ *                              event of the app's own.
  *   harbor-ledger              one page that failed, in an ordinary project, whose
  *                              addresses and text the Hub leaves as they are.
  *
@@ -23,6 +26,7 @@ const ORDINARY = 'harbor-ledger';
 /** Of the key, which says that the upload was done. */
 const KEY_NAME = 'Recordings of the test data';
 const SIGN_UP_KEY_NAME = 'Sign-up visit of the test data';
+const OFFERS_KEY_NAME = 'Offers page of the test data';
 
 const RECORDED_AGO_MS = 5 * 60_000;
 const PAGE = { width: 960, height: 600 };
@@ -96,12 +100,18 @@ export function failedPage(at: number) {
   const added = element('div', { class: 'card' }, [
     element('a', { href: '/orders/1042?token=SECRET' }, [text('Added later')]),
   ]);
+  // Passwords with an encoded delimiter in them.
+  const withPassword = (delimiter: string, name: string) =>
+    `https://user:SECRET${delimiter}suffix@example.com/${name}.png`;
+  const hash = element('a', { href: withPassword('%23', 'image') }, [text('First picture')]);
+  const query = element('a', { href: withPassword('%3F', 'image') }, [text('Second picture')]);
   const icon = element('path', { d: 'M4 12l5 5L20 6', fill: 'none', stroke: '#16a34a' }, [], svg);
   const left = element('div', { class: 'column' }, [
     element('div', { class: 'card' }, [reset]),
     element('div', { class: 'card' }, [
       element('a', { href: 'https://u:SECRET@a.example/x' }, [text('Partner')]),
     ]),
+    element('div', { class: 'card' }, [hash, query]),
     element('div', { class: 'card' }, [picture]),
   ]);
   const right = element('div', { class: 'column' }, [
@@ -138,6 +148,12 @@ export function failedPage(at: number) {
     }),
     change(at + 2000, {
       attributes: [{ id: picture.id, attributes: { srcset: '/i.png?t=SECRET 1x' } }],
+    }),
+    change(at + 2500, {
+      attributes: [
+        { id: hash.id, attributes: { href: withPassword('%23', 'changed-hash') } },
+        { id: query.id, attributes: { href: withPassword('%3F', 'changed-query') } },
+      ],
     }),
     // rrweb sends each added node on its own, its children after it.
     change(at + 3000, { adds: addsOf(left.id, added) }),
@@ -219,6 +235,37 @@ export function signUpParts(at: number) {
   ];
 }
 
+/** Links of every kind, a blue box of half the width, and a custom event with private text. */
+export function offersPage(at: number) {
+  const { text, element, page } = nodes();
+  const styles = [
+    'body{margin:0;font-family:sans-serif}',
+    '.bg-\\[\\#1d4ed8\\]{background:#1d4ed8}',
+    '@media (min-width:768px){.md\\:w-1\\/2{width:50%}}',
+  ].join('\n');
+  const box = element('div', { class: 'bg-[#1d4ed8] md:w-1/2', style: 'height:100px' });
+  const links = [
+    ['mailto:SECRET@example.com', 'Write to us'],
+    ['tel:SECRET', 'Call us'],
+    ["javascript:open('SECRET')", 'Open'],
+    ['blob:https://shop.example.com/SECRET', 'Download'],
+    ['https://partner.example.com:8443/offers?token=SECRET#SECRET', 'Partner offers'],
+  ].map(([href, label]) => element('p', {}, [element('a', { href: href! }, [text(label!)])]));
+  const payload = {
+    note: 'PrivateNote for Dana',
+    link: 'https://example.com/pay?token=SECRET',
+  };
+  return [
+    ...opening(
+      at,
+      'https://shop.example.com/offers',
+      page('Corner Shop offers', styles, [box, ...links]),
+    ),
+    { type: 5, timestamp: at + 1000, data: { tag: 'checkout', payload } },
+    ...mouseMoves(at + 1500, box.id),
+  ];
+}
+
 export function ordinaryPage(at: number) {
   const { text, element, page } = nodes();
   const card = element('div', { class: 'card' }, [
@@ -285,4 +332,10 @@ export async function seedSignUpVisit(request: HubRequest, now = Date.now()): Pr
     'https://shop.example.com/sign-up',
     segmentsOf('sign-up', 'sign-up', parts),
   );
+}
+
+export async function seedOffersPage(request: HubRequest, now = Date.now()): Promise<void> {
+  await upload(request, SELF_RUNNING, OFFERS_KEY_NAME, 'https://shop.example.com/offers', [
+    ['/api/replays', offersPage(now - RECORDED_AGO_MS)],
+  ]);
 }
