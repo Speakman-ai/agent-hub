@@ -9,9 +9,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../utils/api';
+import { useApp } from '../context/AppContext';
 import { colors } from '../theme/colors';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import OutcomesPanel from '../components/OutcomesPanel';
+import PipelinePanel from '../components/PipelinePanel';
 import QualityPanel from '../components/QualityPanel';
 import { cardShortLabel } from '../utils/kanbanCard';
 import { formatShipDuration } from '@shared/utils/shipDuration';
@@ -150,6 +152,7 @@ function BarRow({ values, color }: { values: number[]; color: string }) {
 export default function StatsScreen({ route, navigation }: any) {
   const { projectId, project: routeProject } = route.params || {};
   const project = routeProject;
+  const { agents, handleOpenHandoffSession } = useApp();
   const [granularity, setGranularity] = useState<Granularity>('day');
   const [stats, setStats] = useState<ProjectStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -236,6 +239,18 @@ export default function StatsScreen({ route, navigation }: any) {
             );
           })}
         </View>
+        {projectId ? (
+          <PipelinePanel
+            key={`pipeline:${projectId}`}
+            projectId={projectId}
+            agents={agents}
+            onOpenCard={(cardId) => navigation.navigate('Kanban', { projectId, project, cardId })}
+            onOpenSession={(agentId, sessionId) => {
+              handleOpenHandoffSession(agentId, sessionId);
+              navigation.navigate('Chat');
+            }}
+          />
+        ) : null}
         {projectId ? <QualityPanel key={`quality:${projectId}`} projectId={projectId} /> : null}
         {projectId ? <OutcomesPanel key={projectId} projectId={projectId} /> : null}
         <View style={styles.granularityRow}>

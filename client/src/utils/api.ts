@@ -41,7 +41,17 @@ import type { SessionPoller } from '@shared/utils/sessionPoller';
 import type { ProjectGroupsWire } from '@shared/utils/projectSwitcher';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
-import type { PipelineStatsResponse } from '@shared/utils/pipelineStats';
+import type {
+  PipelineBucket,
+  PipelineItems,
+  PipelineMetrics,
+  PipelineStatsWithMetrics,
+} from '@shared/utils/pipelineMetrics';
+import {
+  pipelineItemsQuery,
+  pipelineStatsQuery,
+  type PipelineItemsTarget,
+} from '@shared/utils/pipelineFigures';
 import type { FindingCheckSuggestion } from '@shared/utils/correctionCheck';
 import type { ServerAgentSkillRef } from '@shared/utils/hub';
 import type { HubChannel } from './hubChannels';
@@ -3655,12 +3665,18 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/stats/quality${qs}`,
     );
   },
-  getProjectPipelineStats: (projectId: string, { months }: { months?: number } = {}) => {
-    const qs = months != null ? `?months=${encodeURIComponent(String(months))}` : '';
-    return fetchJSON<PipelineStatsResponse>(
-      `/projects/${encodeURIComponent(projectId)}/stats/pipeline${qs}`,
-    );
-  },
+  getProjectPipelineStats: (projectId: string, query: { since: string; bucket: PipelineBucket }) =>
+    fetchJSON<PipelineStatsWithMetrics>(
+      `/projects/${encodeURIComponent(projectId)}/stats/pipeline${pipelineStatsQuery(query)}`,
+    ),
+  getProjectPipelineItems: (
+    projectId: string,
+    target: PipelineItemsTarget,
+    window: PipelineMetrics['window'],
+  ) =>
+    fetchJSON<PipelineItems>(
+      `/projects/${encodeURIComponent(projectId)}/stats/pipeline/items${pipelineItemsQuery(target, window)}`,
+    ),
   getProjectOutcomes: (
     projectId: string,
     { groupBy = 'agent', range = '30d' }: { groupBy?: OutcomeGroupBy; range?: string } = {},

@@ -184,6 +184,11 @@ export interface ChangeFacts {
   review: ReviewVerdict;
   ci: CiVerdict;
   qa: QaVerdict;
+  prUrl: string;
+  prNumber: number | null;
+  sessionId: string | null;
+  /** The run each verdict comes from, and the last one of the change. */
+  runIds: Record<'review' | 'ci' | 'qa' | 'last', string | null>;
 }
 
 export interface CardFacts {
@@ -204,7 +209,7 @@ export interface PipelineFacts {
   cards: ReadonlyMap<string, CardFacts>;
   spend: ReadonlyMap<string, SessionSpend>;
   /** Links at high confidence or better, or confirmed by a person. */
-  defects: ReadonlyArray<{ defect: string; cardId: string; mergedAt: number }>;
+  defects: ReadonlyArray<{ linkId: string; defect: string; cardId: string; mergedAt: number }>;
   unmerged: ReadonlyArray<{ agentId: string | null; endedAt: number }>;
 }
 
@@ -876,15 +881,29 @@ export async function loadPipelineFacts(
         review: judgeReview(own.flatMap((run) => reviews.get(run.id) ?? [])),
         ci: judgeCi(own.map((run) => ci.get(run.id)!)),
         qa: judgeQa(own.flatMap((run) => qa.get(run.id) ?? [])),
+        prUrl: change.prUrl,
+        prNumber: change.prNumber,
+        sessionId: change.sessionId,
+        runIds: {
+          review: own.find((run) => reviews.has(run.id))?.id ?? null,
+          ci: own.find((run) => ci.get(run.id)!.failed)?.id ?? null,
+          qa:
+            own.find((run) => {
+              const verdict = judgeQa(qa.get(run.id) ?? []);
+              return verdict === 'first' || verdict === 'later';
+            })?.id ?? null,
+          last: own.at(-1)?.id ?? null,
+        },
       };
     }),
     cards,
     spend: await readSpend(db, sessionIds),
-    defects: links.flatMap(({ defect, cause }) =>
+    defects: links.flatMap(({ id, defect, cause }) =>
       cause.mergedAt === null
         ? []
         : [
             {
+              linkId: id,
               defect: `${defect.kind}\n${defect.id}`,
               cardId: cause.cardId,
               mergedAt: Date.parse(cause.mergedAt),

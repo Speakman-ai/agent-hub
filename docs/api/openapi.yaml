@@ -78263,6 +78263,221 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/stats/pipeline/items:
+    get:
+      tags:
+        - Projects
+      summary: The changes, cards or defects behind a pipeline figure
+      description: Read from the same facts as `pipeline` in `/stats/pipeline`, by the time of the merge, so the list matches the figure of the same window and agent.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - review_first_pass
+              - ci_first_pass
+              - qa_first_pass
+              - human_touches
+              - escaped_defects
+              - cost_per_card
+          required: true
+          name: figure
+          in: query
+        - schema:
+            type: string
+            description: As in `/stats/pipeline`.
+          required: false
+          description: As in `/stats/pipeline`.
+          name: since
+          in: query
+        - schema:
+            type: string
+            description: As in `/stats/pipeline`.
+          required: false
+          description: As in `/stats/pipeline`.
+          name: until
+          in: query
+        - schema:
+            type: integer
+            nullable: true
+            description: Without `since`.
+          required: false
+          description: Without `since`.
+          name: months
+          in: query
+        - schema:
+            type: string
+            description: "Only what this agent built, as in `by_agent`. Empty: what an unknown agent built."
+          required: false
+          description: "Only what this agent built, as in `by_agent`. Empty: what an unknown agent built."
+          name: agentId
+          in: query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            description: Defaults to 100.
+          required: false
+          description: Defaults to 100.
+          name: limit
+          in: query
+      responses:
+        "200":
+          description: What is behind it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  figure:
+                    type: string
+                    enum:
+                      - review_first_pass
+                      - ci_first_pass
+                      - qa_first_pass
+                      - human_touches
+                      - escaped_defects
+                      - cost_per_card
+                  window:
+                    type: object
+                    properties:
+                      since:
+                        type: string
+                        description: Included (ISO).
+                      until:
+                        type: string
+                        description: Excluded (ISO).
+                    required:
+                      - since
+                      - until
+                  total:
+                    type: integer
+                    description: How many there are without `limit`. For escaped defects, distinct defects.
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        card:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            title:
+                              type: string
+                            short_id:
+                              type: integer
+                              nullable: true
+                            card_prefix:
+                              type: string
+                              nullable: true
+                          required:
+                            - id
+                            - title
+                            - short_id
+                            - card_prefix
+                        agent_id:
+                          type: string
+                          nullable: true
+                          description: The agent that built it.
+                        merged_at:
+                          type: string
+                        pr_url:
+                          type: string
+                        pr_number:
+                          type: integer
+                          nullable: true
+                        run_id:
+                          type: string
+                          nullable: true
+                          description: The Finalize run that was not a first pass. For the other figures, the last run of the change.
+                        session:
+                          type: object
+                          nullable: true
+                          properties:
+                            id:
+                              type: string
+                            agent_id:
+                              type: string
+                          required:
+                            - id
+                            - agent_id
+                          description: The session of that run. Null when it was deleted.
+                        touches:
+                          type: object
+                          nullable: true
+                          properties:
+                            messages:
+                              type: integer
+                            approvals:
+                              type: integer
+                          required:
+                            - messages
+                            - approvals
+                          description: Of the card. Null when its messages are gone.
+                        cost_usd:
+                          type: number
+                          nullable: true
+                          description: Recorded cost of the card's sessions in US dollars. Null when none is.
+                      required:
+                        - card
+                        - agent_id
+                        - merged_at
+                        - pr_url
+                        - pr_number
+                        - run_id
+                        - session
+                        - touches
+                        - cost_usd
+                    description: "First-pass figures: the merged changes that were not a first pass, newest first. Human touches and cost: the merged cards with any, highest first. Empty for escaped defects."
+                  defects:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EscapedDefectLink"
+                    description: "For `escaped_defects`: the links of the defects counted, the defect seen last first. A defect with several suspected cards has a link for each. Empty for other figures."
+                required:
+                  - figure
+                  - window
+                  - total
+                  - items
+                  - defects
+        "400":
+          description: "`invalid_figure`, `invalid_limit`, `invalid_since`, `invalid_until`, `empty_window` or `window_too_long`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: Stats could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/outcomes:
     get:
       tags:

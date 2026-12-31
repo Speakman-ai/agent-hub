@@ -9351,6 +9351,10 @@ function HubApp({
                     onOpenSession={(agentId: string, sessionId: string) =>
                       focusAgentSession(agentId, sessionId)
                     }
+                    onOpenRun={(agentId: string, sessionId: string, runId: string | null) => {
+                      focusRun(runId ? { sessionId, runId } : null);
+                      focusAgentSession(agentId, sessionId);
+                    }}
                     onOpenPr={handleOpenPrDetail}
                     onOpenCard={(projectId: string, cardId: string) => {
                       setKanbanFocusCardId(cardId);

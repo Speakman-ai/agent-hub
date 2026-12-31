@@ -1,11 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { api } from '../utils/api';
-import {
-  formatShare,
-  shareOf,
-  UNMARKED_COMMITS_NOTE,
-  type PipelineStatsResponse,
-} from '@shared/utils/pipelineStats';
+import { Toggle } from './OutcomesPanel';
+import type { PipelineLinks } from './PipelineItemsDialog';
+import PipelineMetricsSection from './PipelineMetricsSection';
+import { usePipelineMetrics } from '@shared/hooks/usePipelineMetrics';
+import { PIPELINE_BUCKET_OPTIONS, PIPELINE_RANGE_OPTIONS } from '@shared/utils/pipelineFigures';
+import { formatShare, shareOf, UNMARKED_COMMITS_NOTE } from '@shared/utils/pipelineStats';
 
 function Tile({
   label,
@@ -27,43 +27,63 @@ function Tile({
   );
 }
 
-/** Agent authorship, PR outcomes, review first-pass rate and Finalize infra failures. */
-export default function PipelinePanel({ projectId }: { projectId: string }) {
-  const [data, setData] = useState<PipelineStatsResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    setData(null);
-    api
-      .getProjectPipelineStats(projectId)
-      .then((res) => {
-        if (!cancelled) setData(res);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load pipeline');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId]);
+/**
+ * How well the pipeline works for the window picked here, then agent authorship, PR
+ * outcomes and Finalize infra failures over a year.
+ */
+export default function PipelinePanel({
+  projectId,
+  agents,
+  ...links
+}: PipelineLinks & {
+  projectId: string;
+  agents?: ReadonlyArray<{ id: string; name?: string }>;
+}) {
+  const pipeline = usePipelineMetrics(projectId, api);
+  const { data, error, loading } = pipeline;
 
   const c = data?.commits;
   const prs = data?.pull_requests;
-  const review = data?.review;
   const fin = data?.finalize;
   const prTotal = prs ? prs.merged + prs.closed_unmerged : 0;
 
   return (
     <div className="mb-6 rounded-xl border border-gray-800 bg-gray-900/40 p-4">
-      <div className="text-sm text-gray-300">Pipeline</div>
-      <div className="text-xs text-gray-500 mb-3">Last {data?.months ?? 12} months</div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm text-gray-300">Pipeline</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Toggle
+            label="Pipeline window"
+            options={PIPELINE_RANGE_OPTIONS}
+            value={pipeline.range}
+            onChange={pipeline.setRange}
+          />
+          <Toggle
+            label="Pipeline trend period"
+            options={PIPELINE_BUCKET_OPTIONS}
+            value={pipeline.bucket}
+            onChange={pipeline.setBucket}
+          />
+        </div>
+      </div>
       {error && <div className="text-sm text-red-300">{error}</div>}
       {!data && !error && <div className="text-xs text-gray-500">Loading…</div>}
-      {c && prs && review && fin && (
+      {data && (
+        <div className={loading ? 'opacity-50' : undefined} aria-busy={loading}>
+          <PipelineMetricsSection
+            {...links}
+            projectId={projectId}
+            metrics={data.pipeline}
+            agents={agents}
+          />
+        </div>
+      )}
+      {c && prs && fin && (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="mb-2 mt-5 text-xs text-gray-500">
+            Commits, pull requests and infrastructure, last {data?.months} months
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
             <Tile
               testId="pipeline-agent-share"
               label="Written by agents"
@@ -86,17 +106,6 @@ export default function PipelinePanel({ projectId }: { projectId: string }) {
               detail={
                 <>
                   {prs.merged} merged · {prs.closed_unmerged} closed without merging
-                </>
-              }
-            />
-            <Tile
-              testId="pipeline-first-pass"
-              label="Review approved first round"
-              value={formatShare(shareOf(review.first_round_approved, review.sessions))}
-              detail={
-                <>
-                  {review.first_round_approved} of {review.sessions} sessions ·{' '}
-                  {review.changes_requested_rounds} of {review.rounds} rounds asked for changes
                 </>
               }
             />

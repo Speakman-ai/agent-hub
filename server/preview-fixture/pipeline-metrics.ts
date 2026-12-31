@@ -128,6 +128,14 @@ export function addPipelineChange(change: PipelineChange) {
         ...{ created_at: end - MINUTE, updated_at: end, merged_at: end },
       });
     }
+    change.messages?.forEach((message, i) => {
+      const { content, metadata } =
+        typeof message === 'string' ? { content: message, metadata: null } : message;
+      insert(db, 'messages', {
+        ...{ id: randomUUID(), session_id: sessionId, role: 'user', content, metadata },
+        created_at: sqlTime(start + i * MINUTE),
+      });
+    });
     change.runs.forEach((run, i) => {
       const id = runIds[i]!;
       const startedAt = start + (i + 1) * HOUR;
@@ -169,6 +177,17 @@ export function addPipelineChange(change: PipelineChange) {
           ...{ session_id: sessionId, round: k + 1, verdict, created_at: startedAt + k + 1 },
         });
       });
+      // What a link to the run scrolls to.
+      insert(db, 'messages', {
+        ...{ id: randomUUID(), session_id: sessionId, role: 'system' },
+        content: '## Finalize summary',
+        metadata: JSON.stringify({
+          ...{ kind: 'finalize_run_summary', runId: id, round: run.review?.length ?? 1 },
+          ...{ headSha: head(1), finalVerdict: run.review?.at(-1) ?? null },
+          reviewRounds: (run.review ?? []).map((verdict, k) => ({ round: k + 1, verdict })),
+        }),
+        created_at: sqlTime(startedAt + 50 * MINUTE),
+      });
       const last = run.checks?.at(-1);
       const steps = run.steps ?? (last ? Object.values(last) : []);
       steps.forEach((state, k) => {
@@ -192,14 +211,6 @@ export function addPipelineChange(change: PipelineChange) {
           progress: JSON.stringify({ runId: id, outcome }),
         });
       }
-    });
-    change.messages?.forEach((message, i) => {
-      const { content, metadata } =
-        typeof message === 'string' ? { content: message, metadata: null } : message;
-      insert(db, 'messages', {
-        ...{ id: randomUUID(), session_id: sessionId, role: 'user', content, metadata },
-        created_at: sqlTime(start + i * MINUTE),
-      });
     });
     for (const usd of change.usd ?? []) {
       insert(db, 'model_spend_turns', {

@@ -125,8 +125,10 @@ export default function ProjectStatsView({
   onOpenSession,
   onOpenPr,
   onOpenCard,
+  onOpenRun,
 }: {
   projects: any[];
+  onOpenRun?: (agentId: string, sessionId: string, runId: string | null) => void;
   onOpenSession?: (agentId: string, sessionId: string) => void;
   onOpenPr?: (projectId: string, prNumber: number) => void;
   onOpenCard?: (projectId: string, cardId: string) => void;
@@ -221,7 +223,13 @@ export default function ProjectStatsView({
         onOpenCard={onOpenCard}
       />
 
-      <PipelinePanel key={`pipeline:${projectId}`} projectId={projectId} />
+      <PipelinePanel
+        key={`pipeline:${projectId}`}
+        projectId={projectId}
+        agents={project.agents}
+        onOpenCard={onOpenCard}
+        onOpenRun={onOpenRun}
+      />
 
       <QualityPanel key={`quality:${projectId}`} projectId={projectId} />
 

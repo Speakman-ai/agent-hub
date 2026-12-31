@@ -12,7 +12,7 @@ import {
 
 const TAGS = ['Escaped defects'];
 
-const LinkComponent = registerComponent(
+export const EscapedDefectLinkSchema = registerComponent(
   'EscapedDefectLink',
   z
     .object({
@@ -67,7 +67,7 @@ const LinkComponent = registerComponent(
 const PageComponent = registerComponent(
   'EscapedDefectPage',
   z.object({
-    links: z.array(LinkComponent),
+    links: z.array(EscapedDefectLinkSchema),
     nextCursor: z.string().nullable(),
   }) satisfies z.ZodType<EscapedDefectPage>,
 );
@@ -75,10 +75,10 @@ const PageComponent = registerComponent(
 const CardComponent = registerComponent(
   'CardEscapedDefects',
   z.object({
-    suspectedCauses: z.array(LinkComponent).openapi({
+    suspectedCauses: z.array(EscapedDefectLinkSchema).openapi({
       description: 'The card stands for a defect; the merged cards that may have caused it.',
     }),
-    escapedDefects: z.array(LinkComponent).openapi({
+    escapedDefects: z.array(EscapedDefectLinkSchema).openapi({
       description: 'The defects traced to this merged card.',
     }),
     proposedCase: z
@@ -166,7 +166,7 @@ registerPath({
   },
 });
 
-const linkOk = (description: string) => ({ description, content: json(LinkComponent) });
+const linkOk = (description: string) => ({ description, content: json(EscapedDefectLinkSchema) });
 registerPath({
   method: 'post',
   path: `${CARD_PATH}/{linkId}/confirm`,

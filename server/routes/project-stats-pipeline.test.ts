@@ -30,6 +30,7 @@ import { getRequest } from '../test/helpers.js';
 import { createUser } from '../users-store.js';
 import type { RouteDeps } from '../types.js';
 import type {
+  PipelineItems,
   PipelineMetrics,
   PipelineStatsWithMetrics,
 } from '../../shared/utils/pipelineMetrics.js';
@@ -546,5 +547,127 @@ describe('per agent', () => {
       cost_per_card: { rate: null, numerator: 9 },
       escaped_defects: { rate: null, numerator: 1 },
     });
+  });
+});
+
+describe('what is behind a figure', () => {
+  const GREEN = { tests: 'passed' } as const;
+  const RED = { tests: 'failed' } as const;
+  async function items(figure: string, query = MARCH): Promise<PipelineItems> {
+    const res = await request
+      .get(`/api/projects/${projectId}/stats/pipeline/items?figure=${figure}&${query}`)
+      .expect(200);
+    return res.body as PipelineItems;
+  }
+  const cardIds = (list: PipelineItems) => list.items.map((item) => item.card.id);
+
+  it('lists the changes that were not a first pass of the stage, with the run to blame', async () => {
+    const rejected = change([{ review: ['changes_requested', 'approved'], checks: [GREEN] }]);
+    const red = change(
+      [
+        { review: ['approved'], status: 'failed', checks: [GREEN], qa: [{ status: 'passed' }] },
+        { review: ['approved'], checks: [RED, GREEN], qa: [{ status: 'passed' }] },
+        { review: ['approved'], checks: [GREEN], qa: [{ status: 'passed' }] },
+      ],
+      { mergedAt: march(12) },
+    );
+    const bug = change([
+      { status: 'infra_error', phase: 'review', qa: [{ status: 'skipped' }] },
+      { qa: [{ status: 'failed' }, { status: 'passed', fixRounds: 1 }] },
+    ]);
+    change([{ review: ['changes_requested'] }], { mergedAt: march(40) });
+    const { overall } = await pipeline();
+    for (const [figure, expected, run] of [
+      ['review_first_pass', rejected, 0],
+      ['ci_first_pass', red, 1],
+      ['qa_first_pass', bug, 1],
+    ] as const) {
+      const list = await items(figure);
+      expect(list.total).toBe(overall[figure].denominator - overall[figure].numerator);
+      expect(list.items).toEqual([
+        expect.objectContaining({
+          card: expect.objectContaining({ id: expected.cardId }),
+          ...{ run_id: expected.runIds[run], pr_url: expected.prUrl, agent_id: agentId },
+          session: { id: expected.sessionId, agent_id: agentId },
+        }),
+      ]);
+    }
+  });
+
+  it('lists the cards with the most touches and the highest cost first', async () => {
+    const few = change([{}], { messages: ['Build it.', 'Bigger.'], usd: [5] });
+    const many = change([{}], { messages: ['Build it.', 'Bigger.', 'No, smaller.'], usd: [1, 2] });
+    change([{}], { messages: ['Build it.'] });
+    const touched = await items('human_touches');
+    expect(cardIds(touched)).toEqual([many.cardId, few.cardId]);
+    expect(touched.items[0]!.touches).toEqual({ messages: 2, approvals: 0 });
+    const paid = await items('cost_per_card');
+    expect(cardIds(paid)).toEqual([few.cardId, many.cardId]);
+    expect(paid.items.map((item) => item.cost_usd)).toEqual([5, 3]);
+    const first = await items('human_touches', `${MARCH}&limit=1`);
+    expect(first).toMatchObject({ total: 2, items: [{ card: { id: many.cardId } }] });
+  });
+
+  it('has no session for a change whose session was deleted', async () => {
+    const gone = change([{ review: ['changes_requested'] }]);
+    getDb().prepare('DELETE FROM sessions WHERE id = ?').run(gone.sessionId);
+    expect((await items('review_first_pass')).items).toMatchObject([
+      { card: { id: gone.cardId }, session: null },
+    ]);
+  });
+
+  it('lists the defects the figure counts, by the merge of their cause', async () => {
+    const [one, two] = [change(), change()];
+    const link = { projectId, agentId, mergedAt: march(10), seenAt: march(12) };
+    const defectId = addPipelineDefect({ ...link, cause: one, title: 'Take it back' });
+    addPipelineDefect({ ...link, cause: two, defectId, title: 'Take it back' });
+    // Seen in April, merged in March.
+    addPipelineDefect({ ...link, cause: two, seenAt: march(33), title: 'Seen late' });
+    addPipelineDefect({ ...link, cause: two, confidence: 'medium' });
+    addPipelineDefect({ ...link, cause: two, state: 'removed' });
+    const list = await items('escaped_defects');
+    expect(list.total).toBe((await pipeline()).overall.escaped_defects.numerator);
+    expect(list.defects.map((d) => d.defect.title)).toEqual([
+      ...['Seen late', 'Take it back', 'Take it back'],
+    ]);
+    expect(new Set(list.defects.map((d) => d.cause.cardId))).toEqual(
+      new Set([one.cardId, two.cardId]),
+    );
+    const limited = await items('escaped_defects', `${MARCH}&limit=1`);
+    expect(limited).toMatchObject({ total: 2, defects: [{ defect: { title: 'Seen late' } }] });
+    expect((await items('escaped_defects', 'since=2026-04-01')).defects).toEqual([]);
+  });
+
+  it('can be cut to one agent, also an unknown one', async () => {
+    await addAgent('web');
+    const web = `${projectId}-web`;
+    const rejected = { runs: [{ review: ['changes_requested'] }] };
+    change(rejected.runs);
+    const other = change(rejected.runs, { agentId: web });
+    addPipelineDefect({
+      ...{ projectId, agentId: web, cause: other, mergedAt: march(10), seenAt: march(11) },
+    });
+    expect(cardIds(await items('review_first_pass', `${MARCH}&agentId=${web}`))).toEqual([
+      other.cardId,
+    ]);
+    expect((await items('review_first_pass')).total).toBe(2);
+    expect((await items('review_first_pass', `${MARCH}&agentId=`)).total).toBe(0);
+    expect((await items('escaped_defects', `${MARCH}&agentId=${web}`)).total).toBe(1);
+    expect((await items('escaped_defects', `${MARCH}&agentId=${agentId}`)).total).toBe(0);
+  });
+
+  it('refuses what it cannot read', async () => {
+    for (const [query, error] of [
+      ['', 'invalid_figure'],
+      ['figure=speed', 'invalid_figure'],
+      ['figure=human_touches&limit=0', 'invalid_limit'],
+      ['figure=human_touches&since=soon', 'invalid_since'],
+    ]) {
+      const res = await request
+        .get(`/api/projects/${projectId}/stats/pipeline/items?${query}`)
+        .expect(400);
+      expect(res.body.error).toBe(error);
+    }
+    await request.get('/api/projects/nope/stats/pipeline/items?figure=human_touches').expect(404);
   });
 });

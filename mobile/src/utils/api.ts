@@ -41,6 +41,17 @@ import type {
 } from '@shared/utils/orchestrateLaunchClient';
 import type { OnDemandReviewBranches, OnDemandReviewSummary } from '@shared/utils/onDemandReview';
 import type { OutcomeGroupBy, OutcomesResponse } from '@shared/utils/outcomes';
+import type {
+  PipelineBucket,
+  PipelineItems,
+  PipelineMetrics,
+  PipelineStatsWithMetrics,
+} from '@shared/utils/pipelineMetrics';
+import {
+  pipelineItemsQuery,
+  pipelineStatsQuery,
+  type PipelineItemsTarget,
+} from '@shared/utils/pipelineFigures';
 import type { QualityStatsResponse } from '@shared/utils/qualityStats';
 import type {
   CreateReminderBody,
@@ -1092,6 +1103,21 @@ export const api = {
       `/projects/${encodeURIComponent(projectId)}/stats/quality${qs}`,
     ) as Promise<QualityStatsResponse>;
   },
+  getProjectPipelineStats: (
+    projectId: string,
+    query: { since: string; bucket: PipelineBucket },
+  ): Promise<PipelineStatsWithMetrics> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/stats/pipeline${pipelineStatsQuery(query)}`,
+    ),
+  getProjectPipelineItems: (
+    projectId: string,
+    target: PipelineItemsTarget,
+    window: PipelineMetrics['window'],
+  ): Promise<PipelineItems> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/stats/pipeline/items${pipelineItemsQuery(target, window)}`,
+    ),
   getProjectOutcomes: (
     projectId: string,
     { groupBy = 'agent', range = '30d' }: { groupBy?: OutcomeGroupBy; range?: string } = {},

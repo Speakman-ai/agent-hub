@@ -15,7 +15,7 @@ import {
   unattributedToolErrorsNote,
 } from '@shared/utils/outcomes';
 
-function Chips<T extends string>({
+export function Chips<T extends string>({
   options,
   value,
   onChange,

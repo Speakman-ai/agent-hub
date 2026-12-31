@@ -13,7 +13,7 @@ import {
   unattributedToolErrorsNote,
 } from '@shared/utils/outcomes';
 
-function Toggle<T extends string>({
+export function Toggle<T extends string>({
   options,
   value,
   onChange,

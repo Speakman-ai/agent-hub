@@ -5,6 +5,7 @@
  *
  * Everything counts merged changes by the time of their merge.
  */
+import type { EscapedDefectLink } from './escapedDefects.js';
 import type { PipelineStatsResponse } from './pipelineStats.js';
 
 export const PIPELINE_BUCKETS = ['day', 'week', 'month'] as const;
@@ -97,3 +98,39 @@ export interface PipelineMetrics {
 }
 
 export type PipelineStatsWithMetrics = PipelineStatsResponse & { pipeline: PipelineMetrics };
+
+export const PIPELINE_FIGURES = [
+  'review_first_pass',
+  'ci_first_pass',
+  'qa_first_pass',
+  'human_touches',
+  'escaped_defects',
+  'cost_per_card',
+] as const;
+export type PipelineFigureKey = (typeof PIPELINE_FIGURES)[number];
+
+/** A merged change behind a first-pass rate, or a merged card behind another figure. */
+export interface PipelineItem {
+  card: { id: string; title: string; short_id: number | null; card_prefix: string | null };
+  agent_id: string | null;
+  merged_at: string;
+  pr_url: string;
+  pr_number: number | null;
+  /** The Finalize run that was not a first pass, or else the last one of the change. */
+  run_id: string | null;
+  /** Of that run. Null when it was deleted. */
+  session: { id: string; agent_id: string } | null;
+  touches: { messages: number; approvals: number } | null;
+  cost_usd: number | null;
+}
+
+/** GET /api/projects/:projectId/stats/pipeline/items */
+export interface PipelineItems {
+  figure: PipelineFigureKey;
+  window: { since: string; until: string };
+  /** Of the items, or of the distinct defects, before the limit. */
+  total: number;
+  items: PipelineItem[];
+  /** Only for `escaped_defects`: one link for each card that may have caused a defect. */
+  defects: EscapedDefectLink[];
+}

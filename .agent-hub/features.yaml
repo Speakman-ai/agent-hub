@@ -1515,19 +1515,31 @@ features:
         escaped defect rate,
         cost per card,
         stats/pipeline,
+        stats/pipeline/items,
       ]
     description: >-
       The Stats page (sidebar, under the project; mobile, the project's pages) shows what a project got done, commit authorship, merges, review and Finalize
-      infrastructure errors. The API adds how well the pipeline works, over merged changes by the time of their merge: how often review, checks and QA pass the first time, human touches
+      infrastructure errors. Its Pipeline panel shows how well the pipeline works, over merged changes by the time of their merge: how often review, checks and QA pass the first time, human touches
       per merged card, escaped defects and cost per merged card, in total, per agent and per day, week or month. A figure with a sample below 5 has counts and "not enough data" in place of a rate.
-      The page does not show those figures yet.
+      The panel has its own window (30 days, 90 days, 12 months) and trend period (daily, weekly, monthly). The counts under a figure, also those of one agent, open what is behind it: the merged changes that
+      were not a first pass, the cards with the most touches or cost, or the escaped defects with the card of each and the card that caused it.
     route: /#/stats%3Alantern-books
     steps:
-      - Select project Lantern Books and click Stats in the sidebar
+      - Select project Lantern Books and click Stats in the sidebar (mobile, Stats among the project's pages), then find the Pipeline panel below the session history
+      - Pick "30 days", "90 days" or "12 months", and "Daily", "Weekly" or "Monthly"
+      - Click the counts under a figure, such as "18 of 24 merged changes", or in a row of the agent table; then click a card or "Open Finalize run" (mobile, "Open session of the Finalize run")
+      - Open Stats of project Seaside Shop, click the counts under "Escaped defects", then the signal card "PaymentError" or the card "Take card payments" that caused it
+      - Open Stats of project Quiet Corner, which has too few merges for any rate
+      - 'API: GET /api/projects/lantern-books/stats/pipeline/items?figure=review_first_pass&since=<day> (`figure` is any of the six; `until`, `agentId`, `limit`)'
       - 'API: GET /api/projects/lantern-books/stats/pipeline?months=6 and read `pipeline` (`overall`, `by_agent`, `series`)'
       - 'Add `since`, `until` (a UTC day or an ISO time with its zone) and `bucket` (`day`, `week`, `month`) for another window; they only change `pipeline`'
       - 'API: the same for quiet-corner, which has two merged cards'
     proof:
+      - 'Lantern Books shows "Review first pass" 75%, "Checks first pass", "QA first pass" with "left out: nothing to test", "Human touches per merged card", "Escaped defects" marked provisional and "Cost per merged card", each with a trend'
+      - 'With "Weekly" a period with fewer than 5 merges is a faint stub, and the line under the chart says when no week has enough data'
+      - 'Quiet Corner shows "Not enough data" with "2 of 2 merged changes" and no percentage in the figures or the agent table, and no cost'
+      - 'The list of "Review first pass" has as many entries as the counts say were not first passes'
+      - 'Escaped defects of Seaside Shop lists the payment error (a signal card) caused by "Take card payments", and a revert caused by "Show the basket total"'
       - 'lantern-books: 24 merged cards, 3 unmerged runs, review first pass 18 of 24 (rate 0.75), checks 20 of 24, QA 18 of 20 with 4 excluded as nothing to test, 10 human touches with 16 cards untouched, 1 escaped defect marked provisional, and a cost per card'
       - 'Its `by_agent` has lantern-books-dev with 16 merged cards and lantern-books-web with 8'
       - 'quiet-corner: every rate is null with `reason` "not enough data" and its counts, and cost per card is null with "no cost data recorded"'
@@ -1540,10 +1552,16 @@ features:
       - server/routes/project-stats*.ts
       - server/preview-fixture/pipeline-metrics*.ts
       - shared/utils/pipelineMetrics.ts
+      - shared/utils/pipelineFigures*.ts
+      - shared/hooks/usePipelineMetrics.ts
       - shared/utils/pipelineStats.ts
       - client/src/components/ProjectStatsView*.tsx
       - client/src/components/PipelinePanel*.tsx
+      - client/src/components/PipelineMetricsSection.tsx
+      - client/src/components/PipelineItemsDialog.tsx
       - mobile/src/screens/StatsScreen*.tsx
+      - mobile/src/components/PipelinePanel*.tsx
+      - mobile/src/components/PipelineItemsSheet.tsx
 
   - id: project-agents
     name: Project agents

@@ -35,13 +35,23 @@ import {
   loadPipelineFacts,
   parsePipelineWindow,
 } from '../pipeline-metrics.js';
+import {
+  PIPELINE_ITEMS_DEFAULT_LIMIT,
+  PIPELINE_ITEMS_MAX_LIMIT,
+  pipelineItems,
+} from '../pipeline-metrics-items.js';
+import { listEscapedDefects } from '../signals/escaped-defects.js';
+import { EscapedDefectLinkSchema } from './escaped-defects.openapi.js';
 import { getOrgsDb } from '../orgs.js';
 import { listUsers } from '../users-store.js';
 import {
   NO_COST_DATA,
   NOT_ENOUGH_DATA,
   PIPELINE_BUCKETS,
+  PIPELINE_FIGURES,
   PIPELINE_MIN_SAMPLE,
+  type PipelineFigureKey,
+  type PipelineItems,
   type PipelineStatsWithMetrics,
 } from '../../shared/utils/pipelineMetrics.js';
 import { computeSessionHistory, normalizeSessionHistoryLimit } from '../project-session-history.js';
@@ -548,6 +558,91 @@ registerPath({
   },
 });
 
+const PipelineItemsResponseSchema = z.object({
+  figure: z.enum(PIPELINE_FIGURES),
+  window: z.object({
+    since: z.string().openapi({ description: 'Included (ISO).' }),
+    until: z.string().openapi({ description: 'Excluded (ISO).' }),
+  }),
+  total: count('How many there are without `limit`. For escaped defects, distinct defects.'),
+  items: z
+    .array(
+      z.object({
+        card: z.object({
+          id: z.string(),
+          title: z.string(),
+          short_id: z.number().int().nullable(),
+          card_prefix: z.string().nullable(),
+        }),
+        agent_id: z.string().nullable().openapi({ description: 'The agent that built it.' }),
+        merged_at: z.string(),
+        pr_url: z.string(),
+        pr_number: z.number().int().nullable(),
+        run_id: z.string().nullable().openapi({
+          description:
+            'The Finalize run that was not a first pass. For the other figures, the last run of the change.',
+        }),
+        session: z.object({ id: z.string(), agent_id: z.string() }).nullable().openapi({
+          description: 'The session of that run. Null when it was deleted.',
+        }),
+        touches: z
+          .object({ messages: z.number().int(), approvals: z.number().int() })
+          .nullable()
+          .openapi({ description: 'Of the card. Null when its messages are gone.' }),
+        cost_usd: z.number().nullable().openapi({
+          description: "Recorded cost of the card's sessions in US dollars. Null when none is.",
+        }),
+      }),
+    )
+    .openapi({
+      description:
+        'First-pass figures: the merged changes that were not a first pass, newest first. Human touches and cost: the merged cards with any, highest first. Empty for escaped defects.',
+    }),
+  defects: z.array(EscapedDefectLinkSchema).openapi({
+    description:
+      'For `escaped_defects`: the links of the defects counted, the defect seen last first. A defect with several suspected cards has a link for each. Empty for other figures.',
+  }),
+}) satisfies z.ZodType<PipelineItems>;
+
+registerPath({
+  method: 'get',
+  path: '/api/projects/{projectId}/stats/pipeline/items',
+  tags: ['Projects'],
+  summary: 'The changes, cards or defects behind a pipeline figure',
+  description:
+    'Read from the same facts as `pipeline` in `/stats/pipeline`, by the time of the merge, so the list matches the figure of the same window and agent.',
+  request: {
+    params: z.object({ projectId: z.string() }),
+    query: z.object({
+      figure: z.enum(PIPELINE_FIGURES),
+      since: z.string().optional().openapi({ description: 'As in `/stats/pipeline`.' }),
+      until: z.string().optional().openapi({ description: 'As in `/stats/pipeline`.' }),
+      months: z.coerce.number().int().optional().openapi({ description: 'Without `since`.' }),
+      agentId: z.string().optional().openapi({
+        description:
+          'Only what this agent built, as in `by_agent`. Empty: what an unknown agent built.',
+      }),
+      limit: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(PIPELINE_ITEMS_MAX_LIMIT)
+        .optional()
+        .openapi({ description: `Defaults to ${PIPELINE_ITEMS_DEFAULT_LIMIT}.` }),
+    }),
+  },
+  responses: {
+    200: { description: 'What is behind it.', content: jsonContent(PipelineItemsResponseSchema) },
+    400: {
+      description:
+        '`invalid_figure`, `invalid_limit`, `invalid_since`, `invalid_until`, `empty_window` or `window_too_long`.',
+      content: jsonContent(ErrorResponse),
+    },
+    404: { description: 'Unknown project.', content: jsonContent(ErrorResponse) },
+    500: { description: 'Stats could not be read.', content: jsonContent(ErrorResponse) },
+  },
+});
+
 const OutcomeStatsShape = {
   runs: z.number().int().openapi({ description: 'Completed Finalize runs in the window.' }),
   passed: z.number().int().openapi({
@@ -841,25 +936,30 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     }
   });
 
+  /** What a pipeline request asks for, or why it cannot be answered. */
+  const readPipelineQuery = (query: Request['query'], bucket: unknown) => {
+    const monthsRaw = Number.parseInt((query.months as string) || '', 10);
+    const months = normalizePipelineMonths(Number.isFinite(monthsRaw) ? monthsRaw : undefined);
+    const now = new Date();
+    const { since, until } = query;
+    return { months, now, window: parsePipelineWindow({ since, until, bucket }, { months, now }) };
+  };
+  const pipelineFactSources = (project: Project) => ({
+    projectId: project.id,
+    marksPersonMessages: Boolean(project.autonomy),
+    orgsDb: getOrgsDb(),
+    personNames: personReviewerNames(),
+  });
+
   router.get('/api/projects/:projectId/stats/pipeline', async (req: Request, res: Response) => {
     const project = findProjectOr404(req, res);
     if (!project) return;
-    const monthsRaw = Number.parseInt((req.query.months as string) || '', 10);
-    const months = normalizePipelineMonths(Number.isFinite(monthsRaw) ? monthsRaw : undefined);
-    const now = new Date();
-    const window = parsePipelineWindow(req.query, { months, now });
+    const { months, now, window } = readPipelineQuery(req.query, req.query.bucket);
     if ('error' in window) return res.status(400).json({ error: window.error });
     try {
       // The active organization can change during a wait.
       const db = getDb();
-      const facts = await loadPipelineFacts(db, {
-        projectId: project.id,
-        window,
-        now,
-        marksPersonMessages: Boolean(project.autonomy),
-        orgsDb: getOrgsDb(),
-        personNames: personReviewerNames(),
-      });
+      const facts = await loadPipelineFacts(db, { ...pipelineFactSources(project), window, now });
       const stats: PipelineStatsWithMetrics = {
         ...(await computePipelineStats(db, { project, months, now })),
         pipeline: computePipelineMetrics(facts, window, now),
@@ -871,6 +971,37 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
       });
     }
   });
+
+  router.get(
+    '/api/projects/:projectId/stats/pipeline/items',
+    async (req: Request, res: Response) => {
+      const project = findProjectOr404(req, res);
+      if (!project) return;
+      const figure = req.query.figure as PipelineFigureKey;
+      if (!PIPELINE_FIGURES.includes(figure)) {
+        return res.status(400).json({ error: 'invalid_figure' });
+      }
+      const limit = Number(req.query.limit ?? PIPELINE_ITEMS_DEFAULT_LIMIT);
+      if (!Number.isInteger(limit) || limit < 1 || limit > PIPELINE_ITEMS_MAX_LIMIT) {
+        return res.status(400).json({ error: 'invalid_limit' });
+      }
+      const { now, window } = readPipelineQuery(req.query, undefined);
+      if ('error' in window) return res.status(400).json({ error: window.error });
+      const agentId = typeof req.query.agentId === 'string' ? req.query.agentId || null : undefined;
+      try {
+        // Both before a wait, during which the active organization can change.
+        const db = getDb();
+        const links =
+          figure === 'escaped_defects' ? listEscapedDefects({ projectId: project.id }) : [];
+        const facts = await loadPipelineFacts(db, { ...pipelineFactSources(project), window, now });
+        res.json(pipelineItems(db, facts, { figure, window, agentId, limit, links }));
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to read pipeline items',
+        });
+      }
+    },
+  );
 
   router.get('/api/projects/:projectId/outcomes', (req: Request, res: Response) => {
     const project = findProjectOr404(req, res);

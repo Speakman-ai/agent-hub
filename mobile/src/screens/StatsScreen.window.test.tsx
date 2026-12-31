@@ -13,6 +13,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
 vi.mock('../components/ProjectScreenHeader', () => ({ default: 'ProjectScreenHeader' }));
+vi.mock('../context/AppContext', () => ({ useApp: () => ({}) }));
 vi.mock('../utils/api', () => ({ api: { getProjectStats: vi.fn() } }));
 
 import { formatStatsWindow, sessionHistoryLabels } from './StatsScreen';
