@@ -41,7 +41,8 @@ export interface ProductionServicePlan {
   command?: string[];
   user?: string;
   workdir?: string;
-  health?: AppHealthcheck;
+  /** `none` turns the image's own check off. Left out, that one runs. */
+  health?: AppHealthcheck | 'none';
 }
 
 /** Brings the app's database to the shape this version needs, before any of it starts. */
@@ -223,26 +224,46 @@ export function splitEnvironment(env: Record<string, string>): {
 
 const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
-function healthcheckOf(service: string, raw: unknown): AppHealthcheck | undefined {
-  if (!isMap(raw) || raw.disable === true) return undefined;
-  const test = Array.isArray(raw.test) ? raw.test.map(String) : raw.test ? [String(raw.test)] : [];
-  const [kind, ...rest] = test;
-  if (!kind || kind === 'NONE') return undefined;
-  const command =
-    kind === 'CMD-SHELL'
-      ? rest.join(' ')
-      : kind === 'CMD'
-        ? rest.map(shellQuote).join(' ')
-        : test.join(' ');
-  if (!command) return unsupported(service, 'an empty healthcheck', 'Give it a command.');
-  return {
-    command,
+/**
+ * A list names how the test is run, a string is run by a shell. Null when there is no
+ * test of its own, so that the image's is kept.
+ */
+function healthTestOf(service: string, test: unknown): string | 'none' | null {
+  if (test === null || test === undefined || (Array.isArray(test) && !test.length)) return null;
+  const [kind, ...rest] = Array.isArray(test) ? test.map(String) : ['CMD-SHELL', String(test)];
+  if (kind === 'NONE') return 'none';
+  if (kind !== 'CMD' && kind !== 'CMD-SHELL') {
+    return unsupported(
+      service,
+      `a healthcheck test that begins with ${JSON.stringify(kind)}`,
+      'Begin the list with "CMD", "CMD-SHELL" or "NONE".',
+    );
+  }
+  const command = kind === 'CMD' ? rest.map(shellQuote).join(' ') : rest.join(' ');
+  return command.trim()
+    ? command
+    : unsupported(service, 'an empty healthcheck', 'Give it a command.');
+}
+
+/** Undefined where compose changes nothing about the image's own check. */
+function healthcheckOf(service: string, raw: unknown): ProductionServicePlan['health'] {
+  if (!isMap(raw)) return undefined;
+  const command = raw.disable === true ? 'none' : healthTestOf(service, raw.test);
+  if (command === 'none') return 'none';
+  const health: AppHealthcheck = {
+    ...(command ? { command } : {}),
     ...(raw.interval ? { interval: String(raw.interval) } : {}),
     ...(raw.timeout ? { timeout: String(raw.timeout) } : {}),
     ...(raw.start_period ? { startPeriod: String(raw.start_period) } : {}),
+    ...(raw.start_interval ? { startInterval: String(raw.start_interval) } : {}),
     ...(Number(raw.retries) > 0 ? { retries: Number(raw.retries) } : {}),
   };
+  return Object.keys(health).length ? health : undefined;
 }
+
+/** Whether Docker ever calls the container healthy. */
+const isHealthChecked = (service: ProductionServicePlan, image: BuiltImage): boolean =>
+  service.health !== 'none' && (!!service.health?.command || image.hasHealthcheck);
 
 /**
  * What a service runs. In compose null keeps the image's own setting and an empty
@@ -549,7 +570,7 @@ export function planProductionApp(
       }
       if (need.until === 'healthy') {
         const other = plans.find((p) => p.name === need.service);
-        if (other && !other.health && !images[other.name]!.hasHealthcheck) {
+        if (other && !isHealthChecked(other, images[other.name]!)) {
           return unsupported(
             plan.name,
             `waiting for "${other.name}" to be healthy`,

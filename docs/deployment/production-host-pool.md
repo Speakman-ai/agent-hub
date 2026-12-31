@@ -12,7 +12,7 @@ With either one off the Hub starts no machine. Turning the Hub setting off later
 `server/preview/production-environment.ts` starts, lists and stops apps; `production-environment-supervisor.ts` keeps them running.
 
 1. **Place.** `reserveProductionSlot` reserves the app's size first, so a full or switched-off pool refuses at once with its reason.
-2. **Build.** A `production_build` job on the CI fleet checks out a commit of the default branch, reads the compose file named by the `preview` block of `deploy.yaml` with the variables of the `production` environment, builds the images and uploads them as one archive to the artifacts bucket (`production-apps/`). Nothing is built on a production machine. The newest three archives per project are kept, and those of running apps.
+2. **Build.** A `production_build` job on the CI fleet checks out a commit of the default branch (see below), reads the compose file named by the `preview` block of `deploy.yaml` with the variables of the `production` environment, builds the images and uploads them as one archive to the artifacts bucket (`production-apps/`). Nothing is built on a production machine. The newest three archives per project are kept, and those of running apps.
 3. **Start.** The machine the app was placed on takes a `production_app` job, loads the archive and starts one container per service (`server/finalize/runner-agent-production.ts`). That agent has no code path for any other job.
 4. **Watch.** Every ten seconds the machine reports each app and gets back which ones to remove. It restarts a container that ends by itself, also while the Hub is down: at once, then after 5, 15, 30 and 60 seconds. After that the app is `unhealthy`, its logs are kept and the project's owner gets one notice. Ten minutes of running reset the count.
 
@@ -20,9 +20,19 @@ After a Hub restart the next report shows the apps running, and nothing is start
 
 The variables of an app are stored encrypted. The job rows hold none: they are filled in when a runner takes the job.
 
+### Which commit may run
+
+`server/preview/production-source.ts` reads the default branch and its commits from the project's repository on Agent Hub, or from the remote itself, for every build. The project's checkout is not asked: it can have another branch out, or commits nobody pushed. A commit that is not on the default branch is refused, whoever names it. So is every build while the default branch cannot be determined.
+
+### Secrets in output
+
+Each instance keeps an encrypted list of the secrets its build and its starts were given (`production-redaction.ts`). What it prints is masked with that list and with the secrets stored now, so a value stays masked after it was rotated or deleted, also in a version that is started again. The output of build and start jobs is masked the same way before the Hub stores it, line by line. The list is removed with the logs. Anything new that shows output of an app has to pass it through `redactProductionOutput`. An instance from before these lists has every variable of its plan masked, because which ones were secret is not known.
+
 ### What production refuses that a pull request environment runs
 
 A pull request environment runs the compose file as it is, in a throwaway Docker of its own. Production shares a machine, so `production-app-plan.ts` refuses these with the service and the setting named: `privileged`, `network_mode`, `pid`, `ipc`, `uts`, `userns_mode`, `cap_add`, `devices`, `security_opt`, `sysctls`, `runtime`, bind mounts, the Docker socket, published host ports, external or non-bridge networks, a volume shared by two services, more than one copy of a service, an empty `entrypoint` or `command` that leaves the image's default to run, and any setting it does not know.
+
+A `healthcheck` works as in compose: `disable: true` or `test: [NONE]` turns the image's own check off, and timings without a `test` change that check's timings. A test list has to begin with `CMD`, `CMD-SHELL` or `NONE`. It decides when dependent services start; the health path of the `preview` block and the `health` block of `deploy.yaml` decide whether the app is live.
 
 The services share the app's one size: a service with `cpus`, `mem_limit` or `deploy.resources.limits` gets that, and the others split the rest evenly.
 

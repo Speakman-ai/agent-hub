@@ -382,6 +382,7 @@ export function initOrgsDb(): void {
     ['check_error', 'TEXT'],
     ['silent', 'INTEGER NOT NULL DEFAULT 0'],
     ['edge_port', 'INTEGER'],
+    ['redaction_ciphertext', 'TEXT'],
   ]) {
     try {
       orgsDb.prepare(`SELECT ${column} FROM production_instances LIMIT 1`).get();

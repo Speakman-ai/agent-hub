@@ -15,19 +15,15 @@
  * Hub is down (`finalize/runner-agent-production.ts`).
  */
 import { rm } from 'fs/promises';
-import { execGit } from '../git-exec.js';
 import { parseDeployConfig } from '../deploy/deploy-config.js';
-import {
-  prepareDeploymentCheckout,
-  readDeployYamlAtCommit,
-} from '../deploy/deployment-checkout.js';
+import { readDeployYamlAtCommit } from '../deploy/deployment-checkout.js';
 import { loadStoredDeployConfig } from '../deploy/deploy-settings-lazy.js';
 import type { DeployMigrateConfig } from '../deploy/deploy-migrate.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
 import { loadEnvironmentSecretsForDeploy } from '../deploy/deployment-env-secrets-store.js';
-import { createSecretRedactor } from '../deploy/secret-redaction.js';
 import {
   APP_STATUSES,
+  MAX_APP_LOG_CHARS,
   productionImageTag,
   type ProductionAppReport,
   type ProductionJobResult,
@@ -37,6 +33,7 @@ import { reconcileFleetCapacity } from '../finalize/runner-fleet-scaler.js';
 import { resolveBundleStore } from '../finalize/runner-backend.js';
 import { resolveEnvironmentRunnerClass, resolveRunsOnImage } from '../finalize/runner-images.js';
 import {
+  appendRunnerJobLog,
   cancelRunnerJob,
   enqueueRunnerJob,
   getRunnerJobStatus,
@@ -63,7 +60,6 @@ import {
 } from './production-app-plan.js';
 import {
   DATABASE_URL,
-  databaseSecretsToMask,
   ensureProductionDatabase,
   migrationToRun,
   noteDatabaseInUse,
@@ -79,12 +75,7 @@ import {
   releaseMigration,
   reserveMigration,
 } from './production-database-store.js';
-import {
-  ensureMailSender,
-  mailSecretsToMask,
-  withMailCredentials,
-  withMailPlaceholders,
-} from './production-email.js';
+import { ensureMailSender, withMailCredentials, withMailPlaceholders } from './production-email.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './production-environment-event.js';
 import { PRODUCTION_ENVIRONMENT, removeProductionEnvironment } from './production-environment.js';
 import {
@@ -116,6 +107,16 @@ import {
   type ProductionImageStore,
 } from './production-image-store.js';
 import { ENVIRONMENT_RUNS_ON } from './pr-environment-runner.js';
+import {
+  hostedSecretsOf,
+  maskEarlierInstances,
+  noteSecretsGiven,
+  productionRedactor,
+  redactProductionOutput,
+  type RedactionDeps,
+} from './production-redaction.js';
+import { JobOutput, type OutputFrame } from './production-job-output.js';
+import { CannotBuildError, checkOutForProduction } from './production-source.js';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -167,18 +168,16 @@ export interface ProductionSupervisorDeps {
   log?: (msg: string) => void;
 }
 
-/** Building again would end the same way. */
-class CannotBuildError extends Error {}
-
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** What a commit runs in production, and what migrates its database first. */
-export async function productionConfigAt(
+async function productionConfigAt(
   project: Project,
   sha: string,
+  sourcePath: string,
 ): Promise<{ preview: PreviewConfig; migrate: DeployMigrateConfig | null }> {
   const stored = await loadStoredDeployConfig(project.id);
-  const at = stored ? null : await readDeployYamlAtCommit({ project, sha });
+  const at = stored ? null : await readDeployYamlAtCommit({ project, sha, sourcePath });
   const config = stored ?? (at?.kind === 'present' ? parseDeployConfig(at.raw) : null);
   const preview = config?.preview;
   if (!preview) {
@@ -189,26 +188,16 @@ export async function productionConfigAt(
   return { preview, migrate: config.environments.get(PRODUCTION_ENVIRONMENT)?.migrate ?? null };
 }
 
-/** Check the commit out, make sure it is on the default branch, and ship it to the runners. */
+/** Check out a commit of the default branch, and ship it to the runners. */
 async function prepareBuildFromRepo(
   bundles: BundleStore,
   variables: Record<string, string>,
   project: Project,
   instance: ProductionInstance,
 ): Promise<PreparedBuild> {
-  const { worktreePath, resolvedRef: sha } = await prepareDeploymentCheckout({
-    project,
-    ref: instance.commitSha ?? 'origin/HEAD',
-  });
+  const { worktreePath, sha } = await checkOutForProduction(project, instance.commitSha);
   try {
-    await execGit(['merge-base', '--is-ancestor', sha, 'origin/HEAD'], {
-      cwd: worktreePath,
-    }).catch(() => {
-      throw new CannotBuildError(
-        `Commit ${sha.slice(0, 12)} is not on the default branch, and only that goes to production.`,
-      );
-    });
-    const { preview, migrate } = await productionConfigAt(project, sha);
+    const { preview, migrate } = await productionConfigAt(project, sha, worktreePath);
     // Never the values pull request environments get, which are not production's.
     const missing = preview.secrets.filter((name) => !Object.hasOwn(variables, name));
     if (missing.length) {
@@ -259,8 +248,11 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   const secretsOf =
     deps.secrets ?? ((id) => loadEnvironmentSecretsForDeploy(id, PRODUCTION_ENVIRONMENT));
   /** What a build gets. The CI fleet runs code agents wrote, so no database and no mail. */
-  const buildVariables = (i: ProductionInstance): Record<string, string> =>
-    withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, secretsOf(i.projectId).env));
+  const buildVariables = (
+    i: ProductionInstance,
+    env = secretsOf(i.projectId).env,
+  ): Record<string, string> =>
+    withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, env));
   const prepareBuild =
     deps.prepareBuild ??
     (async (project, instance) => {
@@ -279,18 +271,43 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     return org?.handle ? runInOrg({ orgId: i.orgId, handle: org.handle }, fn) : null;
   }
 
-  const redacted = (i: ProductionInstance, text: string): string => {
-    try {
-      const redact = createSecretRedactor([
-        ...secretsOf(i.projectId).redactValues,
-        ...databaseSecretsToMask(i.orgId, i.projectId),
-        ...mailSecretsToMask(i),
-      ]);
-      return keptLogs(text.split('\n').map(redact).join('\n'));
-    } catch (err) {
-      return `The output is withheld, because the secrets to mask in it cannot be read: ${message(err)}`;
-    }
+  const redaction: RedactionDeps = {
+    orgs,
+    ...(deps.secrets && { currentValues: (id: string) => secretsOf(id).redactValues }),
   };
+  /** For everything an app, its build or its host says. */
+  const masked = (i: ProductionInstance, text: string): string =>
+    redactProductionOutput(i, text, redaction);
+
+  const maskedLogs = (i: ProductionInstance, text: string): string => {
+    // Cut off at the limit, a first line may begin in the middle of a secret.
+    if (text.length < MAX_APP_LOG_CHARS) return keptLogs(masked(i, text));
+    const lineEnd = text.indexOf('\n');
+    if (lineEnd < 0) return 'The output is left out: it is one line too long to mask secrets in.';
+    return keptLogs(masked(i, text.slice(lineEnd + 1)));
+  };
+
+  /** Output of running jobs whose line has not ended. Lost with a restart, and left out then. */
+  const outputs = new Map<string, JobOutput>();
+
+  function storeOutput(jobId: string, frames: readonly OutputFrame[]): void {
+    const i = frames.length ? getInstanceByJob(jobId) : null;
+    if (!i) return;
+    try {
+      const redact = productionRedactor(i, redaction);
+      for (const f of frames) {
+        appendRunnerJobLog({ ...f, jobId, data: redact(f.data), now: now() });
+      }
+    } catch (err) {
+      log(`${i.projectId} ${i.id}: output is not stored, as it cannot be masked: ${message(err)}`);
+    }
+  }
+
+  function endOutput(jobId: string): void {
+    const output = outputs.get(jobId);
+    outputs.delete(jobId);
+    if (output) storeOutput(jobId, output.end());
+  }
 
   function jobLogs(jobId: string): string {
     let text = '';
@@ -306,9 +323,10 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   function unhealthy(
     i: ProductionInstance,
     reason: string,
-    detail: string,
+    said: string,
     patch: ProductionInstancePatch = {},
   ): void {
+    const detail = masked(i, said);
     if (i.state === 'unhealthy' && i.reason === reason && i.detail === detail) {
       if (Object.keys(patch).length) change(i, patch);
       return;
@@ -398,8 +416,9 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     } catch (err) {
       if (!stillWanted(i.id)) return;
       if (err instanceof CannotBuildError) return failBuild(i, err.message);
-      log(`${i.projectId} ${i.id}: could not prepare the build: ${message(err)}`);
-      change(i, { buildAttempts, detail: message(err).slice(0, 2000) });
+      const why = masked(i, message(err));
+      log(`${i.projectId} ${i.id}: could not prepare the build: ${why}`);
+      change(i, { buildAttempts, detail: why.slice(0, 2000) });
     }
   }
 
@@ -407,7 +426,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   function failBuild(i: ProductionInstance, detail: string): void {
     unhealthy(i, 'build_failed', detail, {
       endedAt: now(),
-      ...(i.buildJobId ? { logs: redacted(i, jobLogs(i.buildJobId)) } : {}),
+      ...(i.buildJobId ? { logs: maskedLogs(i, jobLogs(i.buildJobId)) } : {}),
     });
     releaseProductionSlot({ projectId: i.projectId, orgId: i.orgId, slot: i.slot }, now());
   }
@@ -572,7 +591,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     if (job?.state === 'failed') {
       const logs = ['start_failed', 'migration_failed'].includes(i.reason ?? '')
         ? {}
-        : { logs: redacted(i, jobLogs(job.id)) };
+        : { logs: maskedLogs(i, jobLogs(job.id)) };
       const reason =
         productionMigrationOf(i.id)?.ok === false ? 'migration_failed' : 'start_failed';
       return unhealthy(i, reason, job.detail ?? 'The app did not start.', logs);
@@ -765,7 +784,16 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     }
   }
 
+  let maskedEarlier = false;
+
   async function round(): Promise<void> {
+    if (!maskedEarlier) {
+      maskedEarlier = true;
+      maskEarlierInstances(redaction, log);
+    }
+    for (const jobId of [...outputs.keys()]) {
+      if (!isLive(getRunnerJobStatus(jobId))) endOutput(jobId);
+    }
     stopOrphans();
     releaseStoppedMigrations();
     await Promise.all(listOpenInstances().map((i) => step(i.id)));
@@ -814,15 +842,21 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           ...{ commitSha: i.commitSha ?? '', hostInstanceId: i.hostInstanceId! },
           ...{ plan: loadPlan(i.id), now: now() },
         });
+        const withMail = withMailCredentials(i, plan);
+        noteSecretsGiven(i.id, hostedSecretsOf(i));
         const archiveUrl = await store.downloadUrl(imageKey);
         const productionStart = {
-          ...{ instanceId: i.id, plan: withMailCredentials(i, plan), archiveUrl },
+          ...{ instanceId: i.id, plan: withMail, archiveUrl },
           ...(i.edgePort ? { edgePort: i.edgePort } : {}),
           ...(i.checkUrl ? { checkUrl: i.checkUrl } : {}),
         };
         return { ...spec, productionStart };
       }
-      const env = inOrgOf(i, () => buildVariables(i));
+      const env = inOrgOf(i, () => {
+        const secrets = secretsOf(i.projectId);
+        noteSecretsGiven(i.id, secrets.redactValues);
+        return buildVariables(i, secrets.env);
+      });
       if (!env) throw new Error("The organization's database cannot be opened.");
       const getUrl = (await bundles()?.presignGet?.(spec.worktreeRef!.key)) ?? undefined;
       return {
@@ -833,18 +867,28 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
       };
     },
 
+    /** What a job prints. Stored line by line, without the secrets its app was given. */
+    recordOutput(jobId: string, frames: readonly OutputFrame[]): void {
+      if (!isLive(getRunnerJobStatus(jobId))) return;
+      const output = outputs.get(jobId) ?? new JobOutput();
+      outputs.set(jobId, output);
+      storeOutput(jobId, output.add(frames));
+    },
+
     /** How a job ended, as its runner says. */
     recordResult(jobId: string, result: ProductionJobResult): void {
+      endOutput(jobId);
       const i = getInstanceByJob(jobId);
+      const mask = (text: string): string => (i ? masked(i, text) : text).slice(0, 2000);
       const finish = (state: 'succeeded' | 'failed' | 'lost', detail: string | null = null) =>
-        reportRunnerJob({ jobId, state, detail: detail?.slice(0, 2000) ?? null, now: now() });
+        reportRunnerJob({ jobId, state, detail: detail && mask(detail), now: now() });
       if (i && result.status === 'started') endMigration(i.id, true, null, now());
       if (i && result.status === 'failed') {
         const done = result.migration === 'done';
         if (done) endMigration(i.id, true, null, now());
         // With containers left it may go on. A later report says when they are gone.
         else if (!result.uncleared) {
-          if (result.migration) endMigration(i.id, false, result.detail, now());
+          if (result.migration) endMigration(i.id, false, mask(result.detail), now());
           else releaseMigration(i.id);
         }
       }
@@ -918,7 +962,7 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
         if (!i || !APP_STATUSES.includes(app.status)) continue;
         change(i, {
           reportedStatus: app.status,
-          reportedDetail: app.detail?.slice(0, 2000) ?? null,
+          reportedDetail: app.detail && masked(i, app.detail).slice(0, 2000),
           reportedAt: at,
           address: app.address?.host ?? null,
           port: app.address?.port ?? null,
@@ -927,8 +971,8 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           restarts: app.restarts,
           silent: app.silent ? 1 : 0,
           checkStatus: app.check?.status ?? null,
-          checkError: app.check?.error?.slice(0, 500) ?? null,
-          ...(app.logs ? { logs: inOrgOf(i, () => redacted(i, app.logs!)) } : {}),
+          checkError: app.check?.error ? masked(i, app.check.error).slice(0, 500) : null,
+          ...(app.logs ? { logs: maskedLogs(i, app.logs) } : {}),
         });
       }
       const seen = new Set([...report.partial, ...report.apps.map((a) => a.instanceId)]);

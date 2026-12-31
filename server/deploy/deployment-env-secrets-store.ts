@@ -5,7 +5,8 @@
  * Validation, encryption, and masking match project secrets
  * (`preview/preview-secrets-store.ts`) so the REST and UI contract is the same:
  * `secret`-kind values come back as MASK, and PUTting MASK keeps the stored
- * value. Values are decrypted only by {@link loadEnvironmentSecretsForDeploy}.
+ * value. Values are decrypted only by {@link loadEnvironmentSecretsForDeploy} and, to
+ * mask them, by {@link loadEnvironmentRedactValues}.
  */
 import { v4 as uuidv4 } from 'uuid';
 import { encryptSecret, decryptSecret, MASK } from '../secret-crypto.js';
@@ -273,8 +274,7 @@ export function deleteAllEnvironmentSecretsForProject(projectId: string): void {
 }
 
 /**
- * Decrypt an environment's secrets for one deployment. The only decrypting
- * reader of this table. Throws {@link EnvironmentSecretDecryptError} when any
+ * Decrypt an environment's secrets for one deployment. Throws {@link EnvironmentSecretDecryptError} when any
  * row fails to decrypt. The audit row records which keys were read and by
  * which deployment, never the values.
  */
@@ -309,6 +309,29 @@ export function loadEnvironmentSecretsForDeploy(
   // corrupt override would deploy with the project-wide credential instead.
   if (failedKeys.length > 0) throw new EnvironmentSecretDecryptError(failedKeys);
   return { env, redactValues };
+}
+
+/**
+ * The values output must not show, for masking only: they go to nobody, so no audit row
+ * is written. Throws {@link EnvironmentSecretDecryptError} when one cannot be read.
+ */
+export function loadEnvironmentRedactValues(
+  projectId: string,
+  environmentNameRaw: string,
+): string[] {
+  const failedKeys: string[] = [];
+  const values = rawRows(projectId, normalizeEnvironmentName(environmentNameRaw))
+    .filter((row) => row.kind === 'secret')
+    .flatMap((row) => {
+      try {
+        return [decryptSecret(row.value_ciphertext)];
+      } catch {
+        failedKeys.push(row.key);
+        return [];
+      }
+    });
+  if (failedKeys.length > 0) throw new EnvironmentSecretDecryptError(failedKeys);
+  return values;
 }
 
 export function listEnvironmentSecretAudit(

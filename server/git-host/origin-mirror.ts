@@ -10,6 +10,7 @@
  */
 import { existsSync, mkdirSync } from 'fs';
 import path from 'path';
+import config from '../config.js';
 import { execGit } from '../git-exec.js';
 import type { Project } from '../types.js';
 
@@ -47,6 +48,15 @@ export async function resolveProjectOriginUrl(
   } catch {
     return null;
   }
+}
+
+/** Git env carrying the project's GitHub credentials, for commands on its origin. */
+export async function originGitEnv(
+  project: Pick<Project, 'githubRepo'>,
+): Promise<NodeJS.ProcessEnv> {
+  const { autoGitChildEnv, resolveOrgOwnerGithubToken } = await import('../auto-git.js');
+  const token = await resolveOrgOwnerGithubToken(config, project.githubRepo ?? null);
+  return autoGitChildEnv(token);
 }
 
 export interface RemoteHead {

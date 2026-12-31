@@ -169,9 +169,10 @@ export function insertInstance(
     .prepare(
       `INSERT INTO production_instances
          (id, org_id, project_id, slot, size, commit_sha, image_id, state, plan_ciphertext,
-          ephemeral, skipped_steps, started_by, created_at, updated_at)
+          redaction_ciphertext, ephemeral, skipped_steps, started_by, created_at, updated_at)
        SELECT @id, @orgId, @projectId, @slot, @size, @commitSha, @imageId, @state,
               (SELECT plan_ciphertext FROM production_instances WHERE id = @copyPlanOf),
+              (SELECT redaction_ciphertext FROM production_instances WHERE id = @copyPlanOf),
               COALESCE((SELECT ephemeral FROM production_instances WHERE id = @copyPlanOf), '[]'),
               COALESCE((SELECT skipped_steps FROM production_instances WHERE id = @copyPlanOf), '[]'),
               @startedBy, @now, @now`,
@@ -228,6 +229,29 @@ export function loadPlan(id: string): ProductionAppPlan {
   return assertProductionPlan(JSON.parse(decryptSecret(blob)));
 }
 
+const redactionOf = (id: string): string | null =>
+  (getOrgsDb()
+    .prepare('SELECT redaction_ciphertext FROM production_instances WHERE id = ?')
+    .pluck()
+    .get(id) ?? null) as string | null;
+
+export const hasRedactionValues = (id: string): boolean => redactionOf(id) !== null;
+
+/** Secret. Only for `production-redaction.ts`. */
+export function loadRedactionValues(id: string): string[] {
+  const blob = redactionOf(id);
+  return blob === null ? [] : (JSON.parse(decryptSecret(blob)) as string[]);
+}
+
+export function saveRedactionValues(id: string, values: readonly string[]): void {
+  getOrgsDb()
+    .prepare('UPDATE production_instances SET redaction_ciphertext = ? WHERE id = ? AND purge = 0')
+    .run(encryptSecret(JSON.stringify(values)), id);
+}
+
+export const listInstancesWithoutRedaction = (): ProductionInstance[] =>
+  select('WHERE redaction_ciphertext IS NULL AND purge = 0');
+
 export const keptLogs = (text: string): string => text.slice(-MAX_APP_LOG_CHARS);
 
 export function getCurrentInstanceId(orgId: string, projectId: string): string | null {
@@ -271,7 +295,8 @@ export function purgeEnvironment(orgId: string, projectId: string): void {
     );
     db.prepare(
       `UPDATE production_instances
-          SET purge = 1, plan_ciphertext = NULL, logs = NULL, notice_key = NULL
+          SET purge = 1, plan_ciphertext = NULL, redaction_ciphertext = NULL, logs = NULL,
+              notice_key = NULL
         WHERE org_id = ? AND project_id = ?`,
     ).run(orgId, projectId);
   })();

@@ -125,17 +125,20 @@ export interface AppContainerOptions {
   command?: readonly string[];
   user?: string;
   workdir?: string;
-  health?: AppHealthcheck;
+  /** Left out, the image's own check runs. `none`: not even that one. */
+  health?: AppHealthcheck | 'none';
   /** For the container that answers visitors: where the edge reaches it. */
   publish?: { address: string; port: number; containerPort: number };
 }
 
+/** What is left out comes from the image's own check, as in compose. */
 export interface AppHealthcheck {
   /** Run by a shell inside the container. */
-  command: string;
+  command?: string;
   interval?: string;
   timeout?: string;
   startPeriod?: string;
+  startInterval?: string;
   retries?: number;
 }
 
@@ -194,17 +197,22 @@ const envName = (name: string): string => flagValue('variable name', name, /^[A-
 
 const DURATION = /^(\d+(\.\d+)?(ns|us|ms|s|m|h))+$/;
 
-function healthArgs(health: AppHealthcheck | undefined): string[] {
+function healthArgs(health: AppContainerOptions['health']): string[] {
   if (!health) return [];
-  const { command, interval, timeout, startPeriod, retries } = health;
+  // Docker refuses it together with any of the others.
+  if (health === 'none') return ['--no-healthcheck'];
+  const { command, interval, timeout, startPeriod, startInterval, retries } = health;
+  if (typeof health !== 'object' || (command !== undefined && typeof command !== 'string')) {
+    throw new Error('Not a usable health check.');
+  }
   const time = (flag: string, value: string | undefined): string[] =>
     value ? [flag, flagValue('duration', value, DURATION)] : [];
   return [
-    '--health-cmd',
-    command,
+    ...(command ? ['--health-cmd', command] : []),
     ...time('--health-interval', interval),
     ...time('--health-timeout', timeout),
     ...time('--health-start-period', startPeriod),
+    ...time('--health-start-interval', startInterval),
     ...(retries ? ['--health-retries', String(Math.floor(retries))] : []),
   ];
 }

@@ -16,6 +16,7 @@ import config from '../config.js';
 import type { BroadcastFn, Project, Stmts } from '../types.js';
 import {
   lsRemoteDefaultHead,
+  originGitEnv,
   resolveProjectOriginUrl,
   syncOriginMirror,
   type RemoteHead,
@@ -52,12 +53,6 @@ export function watchesDefaultBranch(project: Project): boolean {
   return project.gitHost !== 'agenthub' && ciOnPushEnabled(project);
 }
 
-async function defaultGitEnv(project: Project): Promise<NodeJS.ProcessEnv> {
-  const { autoGitChildEnv, resolveOrgOwnerGithubToken } = await import('../auto-git.js');
-  const token = await resolveOrgOwnerGithubToken(config, project.githubRepo ?? null);
-  return autoGitChildEnv(token);
-}
-
 export interface DefaultBranchWatcher {
   /** Poll one project now (coalesced with an in-flight poll). */
   poll: (projectId: string) => Promise<PollResult>;
@@ -88,7 +83,7 @@ export function createDefaultBranchWatcher(deps: DefaultBranchWatcherDeps): Defa
     try {
       const url = await (deps.resolveUrl ?? resolveProjectOriginUrl)(project);
       if (!url) return { status: 'skipped', reason: 'no_origin' };
-      const env = await (deps.gitEnv ?? defaultGitEnv)(project);
+      const env = await (deps.gitEnv ?? originGitEnv)(project);
       const lsRemote = deps.lsRemote ?? lsRemoteDefaultHead;
       const head = await lsRemote(url, env);
       if (!head) return { status: 'skipped', reason: 'no_head' };

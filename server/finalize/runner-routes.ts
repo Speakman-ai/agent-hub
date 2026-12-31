@@ -24,6 +24,7 @@ import {
   appendRunnerJobLog,
   claimRunnerJob,
   claimedRunnerJobAttempts,
+  getRunnerJobStatus,
   heartbeatRunnerJob,
   probeRunnerJobLoss,
   requeueReturnedRunnerJob,
@@ -71,6 +72,7 @@ import { spotReclaimDetail, spotRequeueOnNoticeEnabled } from './spot-interrupti
 import { parseAgentBringupTimings } from './job-startup.js';
 import { newEnvironmentBoot, parseEnvironmentBoot } from './environment-boot.js';
 import type { ProductionJobResult, ProductionAppReport } from './production-job-wire.js';
+import type { OutputFrame } from '../preview/production-job-output.js';
 import type { RunnerJobWireSpec } from './runner-backend-remote.js';
 import type { ClaimedRunnerJob } from './runner-queue.js';
 import type { EnvironmentBootEvent } from './environment-boot-metrics.js';
@@ -95,6 +97,8 @@ export interface JobResourcesEvent {
 export interface ProductionRunnerHooks {
   fillJob(job: ClaimedRunnerJob): Promise<RunnerJobWireSpec | null>;
   recordResult(jobId: string, result: ProductionJobResult): void;
+  /** Stores the output of a production job, without the secrets in it. */
+  recordOutput(jobId: string, frames: OutputFrame[]): void;
   recordReport(
     hostInstanceId: string,
     report: { apps: ProductionAppReport[]; partial: string[] },
@@ -570,6 +574,14 @@ export default function createRunnerRoutes(opts: RunnerRoutesOptions = {}): Rout
     const now = Date.now();
     // Log activity is liveness — extend the lease so a chatty step never gets reaped.
     heartbeatRunnerJob({ jobId, agentId: req.agent!.agentId, leaseMs, now });
+    const kind = getRunnerJobStatus(jobId)?.kind;
+    if (kind === 'production_app' || kind === 'production_build') {
+      // They hold the app's secrets, so nothing of them is stored as it came.
+      const usable = frames.filter((f) => Number.isInteger(f.seq) && isText(f.data));
+      opts.production?.recordOutput(jobId, usable);
+      res.status(204).end();
+      return;
+    }
     for (const f of frames) {
       appendRunnerJobLog({
         jobId,

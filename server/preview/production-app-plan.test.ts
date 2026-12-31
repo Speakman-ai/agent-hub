@@ -256,6 +256,86 @@ describe('planProductionApp', () => {
     expect(planProductionApp(compose(services), target, images).services).toHaveLength(2);
   });
 
+  describe('the health check of an image that has its own', () => {
+    const own = { hasHealthcheck: true };
+    const healthFlags = (healthcheck: unknown, over: Partial<BuiltImage> = own) => {
+      const plan = planProductionApp(compose({ web: web({ healthcheck }) }), target, {
+        web: image(0, over),
+      });
+      const received = assertProductionPlan(JSON.parse(JSON.stringify(plan)));
+      const argv = buildAppContainerArgv({
+        name: 'a',
+        network: 'n',
+        ...serviceContainerOptions(received, received.services[0]!),
+      });
+      const isHealth = (a?: string) => /^--(health-|no-healthcheck)/.test(a ?? '');
+      return argv.filter(
+        (a, i) => isHealth(a) || (isHealth(argv[i - 1]) && argv[i - 1] !== '--no-healthcheck'),
+      );
+    };
+
+    it.each([
+      ['disable', { disable: true }],
+      ['disable beside a test', { disable: true, test: ['CMD', 'true'], interval: '5s' }],
+      ['NONE', { test: ['NONE'] }],
+      ['NONE beside timings', { test: ['NONE'], interval: '5s', retries: 3 }],
+    ])('is turned off by %s', (_, healthcheck) => {
+      expect(healthFlags(healthcheck)).toEqual(['--no-healthcheck']);
+    });
+
+    it('is kept with other timings, also when a test is not named', () => {
+      const timings = {
+        ...{ interval: '5s', timeout: '2s', start_period: '1m0s', start_interval: '1s' },
+        retries: 7,
+      };
+      const flags = [
+        ...['--health-interval', '5s', '--health-timeout', '2s'],
+        ...['--health-start-period', '1m0s', '--health-start-interval', '1s'],
+        ...['--health-retries', '7'],
+      ];
+      expect(healthFlags(timings)).toEqual(flags);
+      expect(healthFlags({ ...timings, test: [] })).toEqual(flags);
+      expect(healthFlags({ retries: 7 })).toEqual(['--health-retries', '7']);
+    });
+
+    it('is left alone where compose says nothing', () => {
+      for (const nothing of [undefined, null, {}, { disable: false }]) {
+        expect(healthFlags(nothing)).toEqual([]);
+      }
+    });
+
+    it('is replaced by a test of its own', () => {
+      expect(healthFlags({ test: ['CMD', 'ready', "it's"] })).toEqual([
+        '--health-cmd',
+        "'ready' 'it'\\''s'",
+      ]);
+      expect(healthFlags({ test: 'ready || exit 1' })).toEqual(['--health-cmd', 'ready || exit 1']);
+    });
+
+    it('is not guessed from a form compose does not define', () => {
+      const why = (healthcheck: unknown) => refusal({ web: web({ healthcheck }) });
+      expect(why({ test: ['curl', 'localhost'] })).toMatch(/Service "web".*begins with "curl"/);
+      expect(why({ test: ['CMD'] })).toMatch(/Service "web".*an empty healthcheck/);
+      expect(why({ test: ['CMD-SHELL', ''] })).toMatch(/Service "web".*an empty healthcheck/);
+    });
+
+    it('can be waited for unless it is off, and timings alone are no check', () => {
+      const waitFor = (healthcheck: unknown, hasHealthcheck: boolean) => () =>
+        planProductionApp(
+          compose({
+            web: web({ depends_on: { db: { condition: 'service_healthy' } } }),
+            db: { image: 'db', healthcheck },
+          }),
+          target,
+          { web: image(0), db: image(1, { hasHealthcheck }) },
+        );
+      expect(waitFor({ interval: '5s' }, true)).not.toThrow();
+      expect(waitFor({ interval: '5s' }, false)).toThrow(/Give "db" a healthcheck/);
+      expect(waitFor({ disable: true }, true)).toThrow(/Give "db" a healthcheck/);
+      expect(waitFor({ test: ['NONE'] }, true)).toThrow(/Give "db" a healthcheck/);
+    });
+  });
+
   it('refuses a circle, and a front service that others wait to finish', () => {
     const on = (name: string, condition = 'service_started') =>
       web({ depends_on: { [name]: { condition } } });

@@ -10,7 +10,9 @@
  *
  * `image_id` is the instance whose build made the images; one that was started
  * again without a build has an earlier one's. `plan_ciphertext` holds what the
- * containers are started with, the app's variables included.
+ * containers are started with, the app's variables included. `redaction_ciphertext` is the
+ * list of secrets this instance was given, to mask in what it prints. It outlives a change
+ * of them in the settings, and is never returned (`production-redaction.ts`).
  *
  * `check_url` is the address of the environment's `health` block, which the host asks of
  * this instance directly, before any visitor. `check_status` or `check_error` is the answer.
@@ -37,6 +39,7 @@ export const PRODUCTION_ENVIRONMENT_SCHEMA = `
     reason            TEXT,
     detail            TEXT,
     plan_ciphertext   TEXT,
+    redaction_ciphertext TEXT,
     ephemeral         TEXT NOT NULL DEFAULT '[]',
     skipped_steps     TEXT NOT NULL DEFAULT '[]',
     archive           TEXT NOT NULL DEFAULT 'none' CHECK(archive IN ('none','stored','removed')),

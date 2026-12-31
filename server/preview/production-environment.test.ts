@@ -58,7 +58,9 @@ import {
 } from './production-environment.js';
 import { createEnvironmentReaper } from './environment-reaper.js';
 import { APP_PORT_RANGE } from './production-app-ports.js';
-import { getInstance } from './production-environment-store.js';
+import { getInstance, patchInstance } from './production-environment-store.js';
+import { purgeProjectMail, saveSender, senderToken } from './production-email-store.js';
+import { redactProductionOutput } from './production-redaction.js';
 import {
   HOST_SILENCE_MS,
   createProductionSupervisor,
@@ -183,6 +185,7 @@ beforeEach(async () => {
       production: {
         fillJob: (job) => supervisor.fillJob(job),
         recordResult: (id, result) => supervisor.recordResult(id, result),
+        recordOutput: (id, frames) => supervisor.recordOutput(id, frames),
         recordReport: (host, report) => supervisor.recordReport(host, report),
       },
     }),
@@ -876,6 +879,10 @@ describe('stopping, starting again and removing', () => {
 });
 
 describe('what a build is made from', () => {
+  let remote: string;
+  const { dataDir } = config;
+  afterEach(() => setConfig('dataDir', dataDir));
+
   const git = (cwd: string, ...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd })
       .toString()
@@ -888,6 +895,10 @@ describe('what a build is made from', () => {
     writeFileSync(path.join(cwd, '.agent-hub/deploy.yaml'), deployYaml);
     git(cwd, 'add', '.');
     git(cwd, 'commit', '-q', '-m', 'one');
+    remote = path.join(dir, 'remote.git');
+    git(dir, 'clone', '-q', '--bare', cwd, remote);
+    git(cwd, 'remote', 'add', 'origin', remote);
+    setConfig('dataDir', dir);
     project = { ...project, cwd };
     newHub({ prepareBuild: undefined, bundles: () => new LocalDirBundleStore(dir) });
     return cwd;
@@ -928,6 +939,107 @@ describe('what a build is made from', () => {
     });
   });
 
+  /** What the build that was queued is made from, or why there is none. */
+  async function outcome(over: Parameters<typeof start>[0] = {}) {
+    const id = started(over);
+    await supervisor.tick();
+    const i = getInstance(id)!;
+    return i.buildJobId ? { builds: i.commitSha } : { reason: i.reason, detail: i.detail };
+  }
+  const refused = {
+    reason: 'build_failed',
+    detail: expect.stringMatching(/^Commit \w{12} is not on the default branch \(main\)/),
+  };
+  const commit = (cwd: string, text: string) => {
+    git(cwd, 'commit', '-q', '--allow-empty', '-m', text);
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+
+  describe('with the project checkout on an unmerged feature branch', () => {
+    let cwd: string;
+    let main: string;
+    let feature: string;
+    beforeEach(() => {
+      cwd = repo(PREVIEW);
+      main = git(cwd, 'rev-parse', 'main');
+      git(cwd, 'switch', '-q', '-c', 'feature');
+      feature = commit(cwd, 'unmerged');
+    });
+
+    it('the head of the default branch all the same', async () => {
+      expect(await outcome()).toEqual({ builds: main });
+    });
+
+    it.each([
+      ['a person', { kind: 'person', userId: 'u' }],
+      ['automatic work', { kind: 'automatic' }],
+      ['a deploy', { kind: 'deploy', userId: null }],
+    ] as const)('never its commit, pushed or not, when %s names it', async (_, by) => {
+      project.autonomy = autonomy({ alwaysAskRemoved: ['production_deploy'] });
+      expect(await outcome({ by, commit: feature })).toEqual(refused);
+      git(cwd, 'push', '-q', 'origin', 'feature');
+      expect(await outcome({ by, commit: feature, beside: true })).toEqual(refused);
+    });
+
+    it('its commit once that is merged on the remote', async () => {
+      git(cwd, 'push', '-q', 'origin', 'feature:main');
+      expect(await outcome({ commit: feature })).toEqual({ builds: feature });
+    });
+  });
+
+  it('never a commit of the default branch that nobody pushed', async () => {
+    const cwd = repo(PREVIEW);
+    const pushed = git(cwd, 'rev-parse', 'HEAD');
+    const unpushed = commit(cwd, 'only here');
+    expect(await outcome({ commit: unpushed })).toEqual(refused);
+    expect(await outcome({ beside: true })).toEqual({ builds: pushed });
+  });
+
+  it('the branch the remote calls its default, whatever the checkout remembers', async () => {
+    const cwd = repo(PREVIEW);
+    git(cwd, 'fetch', '-q', 'origin');
+    git(cwd, 'remote', 'set-head', 'origin', 'main');
+    git(cwd, 'switch', '-q', '-c', 'trunk');
+    const trunk = commit(cwd, 'on trunk');
+    git(cwd, 'push', '-q', 'origin', 'trunk');
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
+    expect(await outcome()).toEqual({ builds: trunk });
+  });
+
+  it('nothing when the default branch cannot be told', async () => {
+    const cwd = repo(PREVIEW);
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/gone');
+    expect((await outcome()).detail).toMatch(/default branch of the project cannot be determined/);
+    git(cwd, 'remote', 'remove', 'origin');
+    expect((await outcome({ beside: true })).detail).toMatch(/has no remote repository/);
+  });
+
+  it('nothing while the remote does not answer, and shows no credentials of its address', async () => {
+    repo(PREVIEW);
+    project.repoUrl = 'http://user:ghp_hidden@127.0.0.1:1/shop.git';
+    const { detail } = await outcome();
+    expect(detail).toMatch(/could not be read from the project's repository/);
+    expect(detail).not.toContain('ghp_hidden');
+    for (let n = 0; n < 3; n++) await supervisor.tick();
+    expect(state()).toEqual({ state: 'unhealthy', reason: 'build_failed' });
+  });
+
+  it('for a project hosted on Agent Hub, what its own repository has', async () => {
+    const cwd = repo(PREVIEW);
+    project.gitHost = 'agenthub';
+    const main = git(cwd, 'rev-parse', 'HEAD');
+    // Not made yet: its checkout does not stand in for it.
+    expect((await outcome()).detail).toMatch(/cannot be determined/);
+    const hosted = path.join(dir, 'git', 'shop.git');
+    mkdirSync(path.dirname(hosted));
+    git(dir, 'clone', '-q', '--bare', cwd, hosted);
+    git(cwd, 'switch', '-q', '-c', 'feature');
+    const feature = commit(cwd, 'unmerged');
+    git(cwd, 'push', '-q', hosted, 'feature');
+    expect(await outcome({ commit: feature })).toEqual(refused);
+    expect(await outcome({ beside: true })).toEqual({ builds: main });
+  });
+
   it('nothing while a secret it names is not set for production', async () => {
     repo(`${PREVIEW}  secrets: [TOKEN, STRIPE_KEY]\n`);
     started();
@@ -951,6 +1063,261 @@ describe('what a build is made from', () => {
     await supervisor.tick();
     expect(getProductionEnvironment(project.id)!.detail).toMatch(/no "preview" block/);
   });
+});
+
+describe('a secret that was changed after the app got it', () => {
+  const NEW = 'a-new-value-of-it';
+  let stored: string | null;
+  const hub = () =>
+    newHub({
+      secrets: () => ({
+        env: (stored ? { TOKEN: stored } : {}) as Record<string, string>,
+        redactValues: stored ? [stored] : [],
+      }),
+    });
+  const setRows = (sql: string) =>
+    getOrgsDb().prepare(`UPDATE production_instances SET ${sql}`).run();
+  beforeEach(() => {
+    stored = SECRET;
+    hub();
+  });
+
+  /** The app prints both values, and stops answering. */
+  async function failsPrinting(...values: string[]) {
+    const { docker } = onlyMachine();
+    docker.logOutput = () => `tried ${values.join(' and ')}`;
+    answers = false;
+    for (let n = 0; n < 3; n++) {
+      advance(MINUTE);
+      await hostsWork();
+    }
+    expect(state()).toEqual({ state: 'unhealthy', reason: 'not_answering' });
+    return getProductionEnvironment(project.id)!.logs!;
+  }
+
+  it.each([
+    ['rotated', NEW],
+    ['deleted', null],
+  ])('is masked in its logs when it was %s', async (_, next) => {
+    await goLive();
+    stored = next;
+    const logs = await failsPrinting(SECRET, NEW);
+    expect(logs).toContain(next ? 'tried *** and ***' : `tried *** and ${NEW}`);
+    expect(logs).not.toContain(SECRET);
+  });
+
+  it('is masked after a Hub restart, a move to another host and a start of the last version', async () => {
+    const id = await goLive();
+    stored = NEW;
+    hub();
+    group.ids = [];
+    machines.clear();
+    await machinesCome();
+    await hostsWork();
+    await hostsWork();
+    expect(state().state).toBe('live');
+    expect(await failsPrinting(SECRET, NEW)).toContain('tried *** and ***');
+
+    answers = true;
+    stopProductionInstance(id);
+    await hostsWork();
+    await hostsWork();
+    stored = null;
+    started({ restart: {} });
+    for (let n = 0; n < 2; n++) await hostsWork();
+    expect(state().state).toBe('live');
+    expect(await failsPrinting(SECRET)).toContain('tried ***');
+  });
+
+  it('is masked in the output and the error of a build that had it', async () => {
+    started();
+    await supervisor.tick();
+    const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, [
+      'production-build',
+    ]);
+    const agent = httpTransport(hubUrl, token);
+    const { jobId } = (await agent.claim())!;
+    stored = NEW;
+    await agent.postLogs(jobId, [
+      { seq: 0, stepIndex: 0, stream: 'stdout', data: `login with ${SECRET}\n` },
+    ]);
+    const detail = `"compose build" failed: ${SECRET}`;
+    await agent.postProductionResult(jobId, { status: 'failed', detail, appFault: true });
+    await supervisor.tick();
+    expect(getProductionEnvironment(project.id)).toMatchObject({
+      detail: '"compose build" failed: ***',
+      logs: expect.stringContaining('login with ***'),
+    });
+    expect(notices).toEqual([expect.objectContaining({ message: '"compose build" failed: ***' })]);
+    const jobs = getOrgsDb().prepare('SELECT * FROM runner_jobs').all();
+    expect(JSON.stringify(jobs)).not.toContain(SECRET);
+  });
+
+  it.each([
+    ['rotated', NEW],
+    ['deleted', null],
+  ])('is not in the stored output of a build that went well, when it was %s', async (_, next) => {
+    started();
+    await supervisor.tick();
+    const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, [
+      'production-build',
+    ]);
+    const agent = httpTransport(hubUrl, token);
+    const { jobId, spec } = (await agent.claim())!;
+    stored = next;
+    const frame = (seq: number, data: string) => ({
+      ...{ seq, stepIndex: 0, stream: 'stdout' as const, data },
+    });
+    const half = SECRET.slice(0, 9);
+    const rest = SECRET.slice(9);
+    await agent.postLogs(jobId, [frame(0, `with ${SECRET}\nsplit `), frame(1, half)]);
+    // One request overtakes another.
+    await agent.postLogs(jobId, [frame(3, `last ${half}`)]);
+    await agent.postLogs(jobId, [frame(2, `${rest}\n`)]);
+    await agent.postLogs(jobId, [frame(4, `${rest}\n`), frame(5, `lost ${half}`)]);
+    // The frame with the rest of that line never arrives, and the runner does not know.
+    const { instanceId, target } = spec.productionBuild!;
+    const image = `agent-hub-app/${instanceId}:0`;
+    const plan = planProductionApp({ services: { web: {} } }, target, {
+      web: { image, volumes: [], hasHealthcheck: false },
+    });
+    await agent.postProductionResult(jobId, { status: 'built', plan });
+    const spool = readRunnerJobLogs({ jobId, afterSeq: -1 }).map((f) => f.data);
+    expect(spool.join('')).toBe('with ***\nsplit ***\nlast ***\n');
+    // Nor when it is late.
+    await agent.postLogs(jobId, [frame(6, `${rest}\n`)]);
+    expect(readRunnerJobLogs({ jobId, afterSeq: -1 })).toHaveLength(spool.length);
+  });
+
+  it('is not in the stored output of a job whose runner was lost in the middle of it', async () => {
+    const id = started();
+    await supervisor.tick();
+    const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, [
+      'production-build',
+    ]);
+    const agent = httpTransport(hubUrl, token);
+    const { jobId } = (await agent.claim())!;
+    const data = `one\n${SECRET.slice(0, 9)}`;
+    await agent.postLogs(jobId, [{ seq: 0, stepIndex: 0, stream: 'stdout', data }]);
+    stopProductionInstance(id);
+    await supervisor.tick();
+    await supervisor.tick();
+    expect(readRunnerJobLogs({ jobId, afterSeq: -1 }).map((f) => f.data)).toEqual(['one\n']);
+  });
+
+  it('is masked in what its host says about it', async () => {
+    const id = await goLive();
+    stored = NEW;
+    const report = {
+      ...{ instanceId: id, status: 'unhealthy' as const, address: null, restarts: 0 },
+      ...{ detail: `no answer to ${SECRET}`, check: { status: null, error: `refused ${SECRET}` } },
+    };
+    supervisor.recordReport(group.ids[0]!, { apps: [report], partial: [] });
+    await supervisor.tick();
+    expect(getInstance(id)).toMatchObject({
+      ...{ detail: 'no answer to ***', reportedDetail: 'no answer to ***' },
+      checkError: 'refused ***',
+    });
+    expect(JSON.stringify(notices)).not.toContain(SECRET);
+  });
+
+  it('drops a first line that was cut off, which may begin inside a secret', async () => {
+    const id = await goLive();
+    const end = `${SECRET.slice(5)}\n${'x'.repeat(100)}\n`;
+    const logs = end + 'y'.repeat(64 * 1024 - end.length);
+    const app = { instanceId: id, status: 'crashed' as const, detail: null, address: null };
+    supervisor.recordReport(group.ids[0]!, { apps: [{ ...app, restarts: 5, logs }], partial: [] });
+    expect(getInstance(id)!.logs).toMatch(/^x{100}\ny+$/);
+
+    const cut = SECRET.slice(5);
+    const oneLine = cut + 'y'.repeat(64 * 1024 - cut.length);
+    supervisor.recordReport(group.ids[0]!, {
+      apps: [{ ...app, restarts: 5, logs: oneLine }],
+      partial: [],
+    });
+    expect(getInstance(id)!.logs).toMatch(/^The output is left out/);
+    expect(getInstance(id)!.logs).not.toContain(cut);
+  });
+
+  it('includes the mail access the Hub gave the app', async () => {
+    const key = { orgId: getActiveOrgId(), projectId: project.id };
+    started();
+    await runnerBuilds();
+    saveSender(key, 'Shop', 'ahmail_first-access-token', clock);
+    await machinesCome();
+    for (let n = 0; n < 2; n++) await hostsWork();
+    purgeProjectMail(key);
+    expect(senderToken(key)).toBeNull();
+    expect(await failsPrinting('ahmail_first-access-token')).toContain('tried ***');
+  });
+
+  it('is kept encrypted, answered by nothing, and removed with the logs', async () => {
+    const id = await goLive();
+    const list = () =>
+      getOrgsDb()
+        .prepare('SELECT redaction_ciphertext FROM production_instances WHERE id = ?')
+        .pluck()
+        .get(id) as string | null;
+    expect(list()).toBeTruthy();
+    expect(list()).not.toContain(SECRET);
+    for (const answer of [getInstance(id), readProductionEnvironment(project.id)]) {
+      expect(JSON.stringify(answer)).not.toMatch(new RegExp(`redact|${SECRET}`, 'i'));
+    }
+    removeProductionEnvironment(project.id);
+    expect(list()).toBeNull();
+    const i = { id, orgId: getActiveOrgId(), projectId: 'shop' };
+    expect(redactProductionOutput(i, `x ${SECRET}`)).toMatch(/^The output is withheld/);
+  });
+
+  it('is masked line by line for others that show its output', async () => {
+    const i = getInstance(await goLive())!;
+    // Reads what is stored for the project itself, which is nothing here.
+    expect(redactProductionOutput(i, `GET /?token=${SECRET} 200`)).toBe('GET /?token=*** 200');
+    setRows("redaction_ciphertext = 'unreadable'");
+    expect(redactProductionOutput(i, SECRET)).toMatch(/^The output is withheld/);
+  });
+
+  it('is masked in what was stored before instances kept a list, from their plans', async () => {
+    const id = await goLive();
+    setRows('redaction_ciphertext = NULL');
+    patchInstance(id, { logs: `one ${SECRET}\ntwo`, reportedDetail: `with ${SECRET}` }, 7);
+    stored = NEW;
+    hub();
+    await supervisor.tick();
+    expect(getInstance(id)).toMatchObject({
+      ...{ logs: 'one ***\ntwo', reportedDetail: 'with ***', updatedAt: 7 },
+    });
+    expect(await failsPrinting(SECRET, NEW)).toContain('tried *** and ***');
+  });
+});
+
+it('does not start a service another waits for with a check its compose file turned off', async () => {
+  started();
+  await supervisor.tick();
+  const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, ['production-build']);
+  const hub = httpTransport(hubUrl, token);
+  const { jobId, spec } = (await hub.claim())!;
+  const { instanceId, uploadUrl, target } = spec.productionBuild!;
+  const tags = [0, 1, 2].map((n) => `agent-hub-app/${instanceId}:${n}`);
+  archives.set(uploadUrl.replace('up:', 'get:'), tags);
+  const image = (n: number) => ({ image: tags[n]!, volumes: [], hasHealthcheck: true });
+  const services = {
+    web: { depends_on: { db: { condition: 'service_healthy' } } },
+    db: { healthcheck: { interval: '5s' } },
+    worker: { healthcheck: { disable: true } },
+  };
+  const images = { web: image(0), db: image(1), worker: image(2) };
+  const plan = planProductionApp({ services }, target, images);
+  await hub.postProductionResult(jobId, { status: 'built', plan });
+  await machinesCome();
+  const { docker } = onlyMachine();
+  tags.forEach((t) => docker.checkedImages.add(t));
+  await hostsWork();
+  await hostsWork();
+  expect(state().state).toBe('live');
+  expect(docker.service('db')).toMatchObject({ health: 'healthy' });
+  expect(flagValues(docker.service('db').argv, '--health-interval')).toEqual(['5s']);
+  expect(docker.service('worker')).toMatchObject({ health: null });
 });
 
 it('answers only production hosts, and hands builds only to agents that can do them', async () => {
@@ -1157,6 +1524,20 @@ describe('the database of the app', () => {
     await hostsWork();
     await databaseWork();
     expect(service.live_.state.roles[username]!.login).toBe(false);
+  });
+
+  it('has its old password masked in a version that got it, also once that login is closed', async () => {
+    const { id: old } = await live();
+    const { password } = new URL(url());
+    requestPasswordChange({ projectId: project.id });
+    await databaseWork();
+    getOrgsDb()
+      .prepare('UPDATE production_databases SET old_login_open = 0, old_password_ciphertext = NULL')
+      .run();
+    const now = new URL(url()).password;
+    expect(now).not.toBe(password);
+    const text = `postgresql://app:${password}@db and ${now}`;
+    expect(redactProductionOutput(getInstance(old)!, text)).toBe('postgresql://app:***@db and ***');
   });
 
   it('is migrated by one version at a time, also when both are queued for different hosts', async () => {

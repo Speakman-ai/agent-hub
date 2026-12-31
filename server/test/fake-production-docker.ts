@@ -41,6 +41,8 @@ export class FakeProductionDocker implements ProductionDocker {
   loaded: string[] = [];
   /** What the archive at a URL holds. */
   archives = new Map<string, string[]>();
+  /** Images with a HEALTHCHECK of their own. */
+  checkedImages = new Set<string>();
   /** Containers of this service end right after they start. */
   crashing = new Set<string>();
   /** One-shot services by exit code. */
@@ -50,6 +52,12 @@ export class FakeProductionDocker implements ProductionDocker {
   private next = 1;
 
   constructor(private readonly now: () => number) {}
+
+  /** As Docker decides it: the flags first, then what the image declares. */
+  private isChecked(argv: string[]): boolean {
+    if (argv.includes('--no-healthcheck')) return false;
+    return argv.includes('--health-cmd') || argv.some((a) => this.checkedImages.has(a));
+  }
 
   service(name: string): FakeContainer {
     const c = this.containers.find((x) => x.labels['agent-hub.app.service'] === name);
@@ -140,7 +148,7 @@ export class FakeProductionDocker implements ProductionDocker {
         oom: false,
         startedAt: 0,
         finishedAt: 0,
-        health: argv.includes('--health-cmd') ? 'healthy' : null,
+        health: this.isChecked(argv) ? 'healthy' : null,
         ip: `172.30.0.${n}`,
       };
       this.containers.push(c);
