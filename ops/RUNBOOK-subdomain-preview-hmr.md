@@ -29,7 +29,7 @@ What you still need:
 | Layer | Local Docker |
 |---|---|
 | DNS | Point `*.preview.<hub-host>` at this machine (dnsmasq `address=/<hub-host>/<lan-ip>` covers every subdomain of that name) |
-| Reverse proxy | `client/nginx.conf` has a `server_name ~^.+\.preview\.` block that forwards those Hosts to the server (HTTP :80). For HTTPS, add `*.preview.<hub-host>` to the LAN Caddyfile → `agent-hub-server:3051` |
+| Reverse proxy | `client/nginx.conf` has a `server_name ~^.+\.preview\.` block that forwards those Hosts to the server (HTTP :80 on the host, :8080 in the container). For HTTPS, add `*.preview.<hub-host>` to the LAN Caddyfile → `agent-hub-server:3051` |
 | Hub env | `AGENT_HUB_PUBLIC_URL=http://<your-hub-host>` and (optional) explicit `AGENT_HUB_PREVIEW_SUBDOMAIN_BASE=preview.<your-hub-host>`. Recreate the server container after changing env. |
 
 Do **not** set `AGENT_HUB_PREVIEW_ALLOW_PATH_PREFIX=1` here — that is the degraded mode that white-screens Vite.

@@ -82,7 +82,6 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  id-token: write # OIDC: assume AWS role without long-lived keys
   contents: read
 
 defaults:
@@ -115,6 +114,9 @@ env:
 jobs:
   push:
     name: Build + push image
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     runs-on: ubuntu-latest
     # Must fit a COLD (cache-miss) build of every image, not just the usual
     # warm one. Warm builds are ~7s per image because every layer hits the gha
@@ -144,13 +146,13 @@ jobs:
       # image from pre-bump main — one semver behind the tag Release just cut.
       # Always honor inputs.git_ref when set; push-image.yml passes github.ref.
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
           ref: ${{ inputs.git_ref || github.ref }}
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
           aws-region: ${{ env.AWS_REGION }}
@@ -161,7 +163,7 @@ jobs:
             | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Compute tags
         id: tags
@@ -270,7 +272,7 @@ jobs:
 
       - name: Build + push server image
         id: build
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: server/Dockerfile
@@ -289,7 +291,7 @@ jobs:
 
       - name: Build + push Finalize runner image
         id: build_runner
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: server/finalize/runner/Dockerfile
@@ -317,7 +319,7 @@ jobs:
       - name: Build + push desktop image
         id: build_desktop
         if: steps.desktop_repo.outputs.publish == 'true'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: server/desktop/image/Dockerfile
@@ -348,7 +350,7 @@ jobs:
 
       - name: Build + push edge image
         if: steps.edge_repo.outputs.publish == 'true'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: ops/edge
           push: true
@@ -376,7 +378,7 @@ jobs:
 
       - name: Build + push mail relay image
         if: steps.mail_relay_repo.outputs.publish == 'true'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: ops/mail-relay/Dockerfile
@@ -411,7 +413,7 @@ jobs:
       # here. Pulls from the primary stay possible: its repos are public.
       - name: Configure AWS credentials for the mirror registry (OIDC)
         if: steps.mirror.outputs.enabled == 'true'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ env.ECR_MIRROR_ROLE_TO_ASSUME }}
           aws-region: ${{ env.AWS_REGION }}
@@ -528,7 +530,7 @@ jobs:
 
     steps:
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
           aws-region: ${{ env.AWS_DEPLOY_REGION }}

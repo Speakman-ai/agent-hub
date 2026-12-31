@@ -158,7 +158,8 @@ describe('ops/terraform/main.tf — aws_instance.app lifecycle', () => {
   it('ignores post-create ami drift so SSM recommended AMI updates do not replace the instance', () => {
     const tf = readText(path);
     expect(tf).toMatch(/resource\s+"aws_instance"\s+"app"/);
-    expect(tf).toMatch(/ignore_changes\s*=\s*\[\s*ami\s*\]/);
+    // The whole list: ignoring user data too would hide env changes from the plan.
+    expect(tf).toContain('ignore_changes = [ami, root_block_device[0].encrypted]');
   });
 });
 

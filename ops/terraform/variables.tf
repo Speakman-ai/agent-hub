@@ -141,7 +141,7 @@ variable "agent_hub_public_url" {
 }
 
 variable "agent_hub_web_port" {
-  description = "Host port published for the client container (AGENT_HUB_WEB_PORT in .env, maps docker-compose 80:80 by default)."
+  description = "Host port published for the client container (AGENT_HUB_WEB_PORT in .env, maps docker-compose 80:8080 by default)."
   type        = number
   default     = 80
 }

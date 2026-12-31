@@ -58,10 +58,10 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  id-token: write # OIDC for AWS (build-mac)
   # Mutations (push version bump + tag, gh release create) go through
   # RELEASE_PAT, so the default GITHUB_TOKEN only needs read access.
-  # Deploy / ECR callables declare their own permissions blocks.
+  # Jobs that assume an AWS role ask for id-token themselves. A job that calls a
+  # reusable workflow has to grant it too, since the caller's grant is the cap.
   contents: read
 
 jobs:
@@ -81,14 +81,14 @@ jobs:
       # re-trigger downstream workflows. A fine-grained PAT scoped to this
       # repo with contents:write is the minimum required.
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PAT }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # The version the tests are run with everywhere else.
           node-version-file: .nvmrc
@@ -237,6 +237,9 @@ jobs:
     # artifacts. If this job fails, the server deploys still proceed and
     # the DMG can be cut manually afterward with `npm run release:mac`.
     needs: release
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     runs-on: macos-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
@@ -250,12 +253,12 @@ jobs:
       TAG: ${{ needs.release.outputs.tag }}
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release.outputs.tag }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -276,7 +279,7 @@ jobs:
           (cd server && npm ci --include=dev)
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -348,6 +351,9 @@ jobs:
     # gates neither. Windows and Linux are separate jobs inside, so one
     # failing does not stop the other.
     needs: release
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     uses: ./.github/workflows/desktop-installers.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
@@ -369,12 +375,12 @@ jobs:
       AGENT_HUB_RELEASE_REGION: ${{ vars.AGENT_HUB_RELEASE_REGION || vars.AWS_REGION || 'us-east-2' }}
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release.outputs.tag }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -398,6 +404,9 @@ jobs:
   docker-ecr-dev:
     name: ECR push and prod sandbox
     needs: release
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     uses: ./.github/workflows/ecr-publish-rollout-docker-dev.yml
     with:
       git_ref: refs/tags/${{ needs.release.outputs.tag }}
@@ -411,6 +420,9 @@ jobs:
   bake-finalize-ami-prod:
     name: Bake prod Finalize runner AMI
     needs: [release, docker-ecr-dev]
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     uses: ./.github/workflows/bake-finalize-runner-ami.yml
     with:
       fleet: prod
@@ -509,12 +521,12 @@ jobs:
         working-directory: ops/terraform
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release.outputs.tag }}
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -524,7 +536,7 @@ jobs:
       # were produced with, so CI never silently upgrades prod state. Wrapper off
       # so `terraform` exit codes propagate normally.
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: 1.7.3
           terraform_wrapper: false

@@ -46,7 +46,7 @@ jobs:
       upstream_version: ${{ steps.pin.outputs.UPSTREAM_VERSION }}
       build_version: ${{ steps.pin.outputs.BUILD_VERSION }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5
       - name: Validate the pin and the series, verify the tag
         id: pin
@@ -57,7 +57,7 @@ jobs:
           node editor-build/scripts/editor-build.mjs env >> "$GITHUB_OUTPUT"
         timeout-minutes: 5
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -111,18 +111,18 @@ jobs:
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y libkrb5-dev quilt patch
         timeout-minutes: 10
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5
       - name: Fetch the pinned code-server and apply the patches
         run: |
           editor-build/scripts/fetch.sh cs
           editor-build/scripts/apply.sh cs
         timeout-minutes: 10
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           package_json_file: cs/package.json
         timeout-minutes: 5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: cs/.node-version
           cache: pnpm
@@ -148,7 +148,7 @@ jobs:
       - name: Package
         run: editor-build/scripts/package.sh cs ${{ matrix.target }} dist
         timeout-minutes: 10
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-${{ matrix.target }}
           path: dist/*
@@ -187,18 +187,18 @@ jobs:
       - name: Install build tools
         run: brew install python-setuptools quilt gpatch coreutils
         timeout-minutes: 20
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5
       - name: Fetch the pinned code-server and apply the patches
         run: |
           editor-build/scripts/fetch.sh cs
           editor-build/scripts/apply.sh cs
         timeout-minutes: 10
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           package_json_file: cs/package.json
         timeout-minutes: 5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: cs/.node-version
           cache: pnpm
@@ -220,7 +220,7 @@ jobs:
       - name: Package
         run: editor-build/scripts/package.sh cs ${{ matrix.target }} dist
         timeout-minutes: 10
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-${{ matrix.target }}
           path: dist/*
@@ -250,7 +250,7 @@ jobs:
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
         timeout-minutes: 5
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5
       # No quilt on Windows: apply.sh uses git apply in series order.
       - name: Fetch the pinned code-server and apply the patches
@@ -258,11 +258,11 @@ jobs:
           editor-build/scripts/fetch.sh cs
           editor-build/scripts/apply.sh cs
         timeout-minutes: 10
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           package_json_file: cs/package.json
         timeout-minutes: 5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: cs/.node-version
           cache: pnpm
@@ -327,7 +327,7 @@ jobs:
       - name: Package
         run: editor-build/scripts/package.sh cs windows-amd64 dist
         timeout-minutes: 10
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-windows-amd64
           path: dist/*
@@ -343,9 +343,9 @@ jobs:
       contents: read
       id-token: write # OIDC for AWS
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: build-*
           path: dist
@@ -361,7 +361,7 @@ jobs:
           cat dist/*.sha256 > dist/SHA256SUMS
         timeout-minutes: 5
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}

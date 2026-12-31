@@ -275,6 +275,7 @@ jobs:
           dependency-security-guards.test.ts
           ci-workflows.test.ts
           push-image-workflow.test.ts
+          iac-hardening.test.ts
           ecr-registry-cutover.test.ts
           finalize-fleet-bucket-guard.test.ts
           terraform-backend.test.ts

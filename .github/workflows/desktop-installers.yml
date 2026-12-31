@@ -18,12 +18,14 @@ on:
         type: string
 
 permissions:
-  id-token: write # OIDC for AWS
   contents: read
 
 jobs:
   build-windows:
     name: Build & upload Windows installer
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     runs-on: windows-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
@@ -40,12 +42,12 @@ jobs:
         shell: bash
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.tag }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -64,7 +66,7 @@ jobs:
           (cd server && npm ci --include=dev)
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -119,6 +121,9 @@ jobs:
 
   build-linux:
     name: Build & upload Linux AppImage and deb
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     # 22.04, not latest: node-pty is compiled here, and its glibc requirement
     # follows the build host. Built on 22.04 it runs on 22.04 and newer.
     runs-on: ubuntu-22.04
@@ -134,12 +139,12 @@ jobs:
       TAG: ${{ inputs.tag }}
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.tag }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -166,7 +171,7 @@ jobs:
           (cd server && npm ci --include=dev)
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}

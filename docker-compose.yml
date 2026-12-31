@@ -134,7 +134,7 @@ services:
     container_name: agent-hub-client
     restart: unless-stopped
     ports:
-      - '${AGENT_HUB_WEB_PORT:-80}:80'
+      - '${AGENT_HUB_WEB_PORT:-80}:8080'
     depends_on:
       server:
         condition: service_healthy

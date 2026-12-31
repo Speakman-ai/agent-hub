@@ -27,11 +27,13 @@ on:
         default: ''
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   ecr:
+    permissions:
+      id-token: write # OIDC for AWS
+      contents: read
     uses: ./.github/workflows/ecr-publish-rollout-docker-dev.yml
     with:
       git_ref: ${{ github.ref }}

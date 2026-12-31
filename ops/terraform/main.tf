@@ -315,9 +315,18 @@ resource "aws_instance" "app" {
   key_name               = var.create_ssh_key ? aws_key_pair.instance[0].key_name : null
   iam_instance_profile   = var.enable_instance_ssm ? aws_iam_instance_profile.ec2_ssm[0].id : null
 
+  # Hop limit 2: the Hub container reads the instance role through the Docker
+  # bridge, which is one hop more than the host.
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
+  }
+
   root_block_device {
     volume_size = var.root_volume_size
     volume_type = var.root_volume_type
+    encrypted   = true
   }
 
   # AWS caps EC2 user_data at 16 KiB. We gzip+base64 the payload here —
@@ -372,7 +381,13 @@ resource "aws_instance" "app" {
     # change is inert there by design — never reach for an instance replace to
     # "make it take". A deliberate rebuild is an explicit, out-of-band
     # `terraform apply -replace=aws_instance.app`, never a routine apply.
-    ignore_changes = [ami]
+    #
+    # root_block_device[0].encrypted: AWS can't encrypt a volume in place, so on
+    # an instance whose root volume is not encrypted this would plan a full
+    # replacement. New and deliberately rebuilt instances still get an encrypted
+    # one. An ignored difference does not show in the plan: check and migrate an
+    # existing instance with ops/RUNBOOK-encrypt-hub-root-volume.md.
+    ignore_changes = [ami, root_block_device[0].encrypted]
 
     # PR-env cert_renewal_email precondition removed in PR-Env Removal #6.
     # See alb.tf for the teardown note.
