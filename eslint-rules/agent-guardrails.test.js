@@ -229,6 +229,15 @@ describe('agent guardrails', () => {
       );
     });
 
+    it('reports a lookup exactly where control may reach it from a wait', async () => {
+      const name = 'org-lookup-control-flow.ts';
+      const late = fixture(name)
+        .split('\n')
+        .flatMap((text, i) => (text.endsWith('// late') ? [i + 1] : []));
+      const found = await lint(repoLinter, name, 'server/preview/example.ts');
+      expect(found.filter((m) => m[1] === rule).map((m) => m[0])).toEqual(late);
+    });
+
     it('leaves tests, fixture seeds and other packages alone', async () => {
       for (const at of ['server/a.test.ts', 'server/preview-fixture/a.ts', 'shared/utils/a.ts']) {
         expect(await lines(repoLinter, at)).toEqual([]);
