@@ -277,3 +277,19 @@ jobs:
           finalize/repo-base-drift.test.ts
       - name: Typecheck (server)
         run: npm run typecheck:server
+
+  # ── Terraform on the release's version (finalize-only) ──────────────
+  # Init, validate and `terraform test` on ops/terraform with the version
+  # release-all.yml pins. Without it a config that version rejects is first seen
+  # when the production release fails. Mapped `finalize-only` in
+  # .agent-hub/ci-mirror.yaml.
+  terraform:
+    runs-on: ubuntu-24.04
+    retries: 1
+    paths:
+      - ops/terraform/**
+      - ops/scripts/check-terraform.sh
+      - .github/workflows/release-all.yml
+    steps:
+      - name: Check the config with the pinned Terraform
+        run: ops/scripts/check-terraform.sh

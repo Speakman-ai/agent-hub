@@ -180,6 +180,12 @@ resource "aws_db_instance" "production_database" {
       condition     = var.production_database_max_apps * var.production_database_app_storage_gib <= var.production_database_storage.max
       error_message = "production_database_storage.max is less than all apps may store together."
     }
+    # Here and not in the variable: before Terraform 1.9 a variable's validation may
+    # only refer to that variable.
+    precondition {
+      condition     = var.production_database_final_backup_days >= var.production_database_retention_days
+      error_message = "production_database_final_backup_days must not be below production_database_retention_days: the instance's own backups still hold the data that long."
+    }
   }
 }
 

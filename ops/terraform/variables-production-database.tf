@@ -66,12 +66,7 @@ variable "production_database_retention_days" {
 variable "production_database_final_backup_days" {
   type        = number
   default     = 30
-  description = "How long the last backup of a deleted project is kept."
-
-  validation {
-    condition     = var.production_database_final_backup_days >= var.production_database_retention_days
-    error_message = "production_database_final_backup_days must not be below production_database_retention_days: the instance's own backups still hold the data that long."
-  }
+  description = "How long the last backup of a deleted project is kept. Not below production_database_retention_days (checked on the instance)."
 }
 
 variable "production_database_subnet_cidr_blocks" {

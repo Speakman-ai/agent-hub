@@ -85,3 +85,14 @@ run "needs_the_pool" {
   }
   expect_failures = [aws_db_instance.production_database]
 }
+
+run "last_backups_outlive_the_instance_backups" {
+  command = plan
+  variables {
+    enable_production_pool                = true
+    enable_production_database            = true
+    production_database_retention_days    = 14
+    production_database_final_backup_days = 13
+  }
+  expect_failures = [aws_db_instance.production_database]
+}

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -40,6 +41,23 @@ describe('release workflows', () => {
     expect(Number(init.env.TF_REGISTRY_DISCOVERY_RETRY)).toBeGreaterThan(1);
     expect(init.run).toMatch(/for attempt in 1 2 3; do\n\s+if terraform init -input=false/);
     expect(init.run).toContain('exit 1');
+  });
+
+  it('checks ops/terraform in Finalize with the version the release applies it with', () => {
+    const setup = parseYaml(readWorkflow('release-all.yml')).jobs['terraform-apply'].steps.find(
+      (step: { name?: string }) => step.name === 'Setup Terraform',
+    );
+    const script = path.join(repoRoot, 'ops/scripts/check-terraform.sh');
+    const checked = execFileSync(script, ['--print-version'], { encoding: 'utf8' }).trim();
+    expect(checked).toBe(setup.with.terraform_version);
+
+    const { terraform } = parseYaml(
+      fs.readFileSync(path.join(repoRoot, '.agent-hub/ci.yaml'), 'utf8'),
+    ).jobs;
+    expect(terraform.steps[0].run).toBe('ops/scripts/check-terraform.sh');
+    expect(terraform.paths).toEqual(
+      expect.arrayContaining(['ops/terraform/**', '.github/workflows/release-all.yml']),
+    );
   });
 
   it('release-all.yml regenerates and commits OpenAPI docs after bumping the app version', () => {
