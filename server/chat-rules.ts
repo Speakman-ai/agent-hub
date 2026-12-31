@@ -3,11 +3,24 @@
  * here", "We use pnpm, not npm". A pattern pass on the message as it is handled,
  * without a model. Only that sentence is kept, redacted; learning-triggers.ts
  * proposes a check once a similar one comes a second time.
+ *
+ * What people wrote is kept for 30 days, and no longer than the project has the
+ * reflector on. `sweepChatRules` sees to that for every project of every
+ * organization, whatever their settings, as a Hub job of its own.
  */
 import { getDb } from './db.js';
 import { buildRedactionConfig, redactText } from './logs/log-redaction.js';
+import { openOrgDatabases } from './org-databases.js';
+import { runInOrg } from './org-context.js';
+import { findOrgProject } from './org-work.js';
 import { resolveReflectorSettings } from './reflector.js';
 import type { Project } from './types.js';
+import type { CheckProposalEvidence } from '../shared/utils/checkProposals.js';
+
+export const CHAT_RULE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const CHAT_RULE_RETENTION_CRON = '*/20 * * * *';
+/** Stands in a proposal's evidence for a sentence that was deleted. */
+export const FORGOTTEN_QUOTE = 'This quote is no longer kept.';
 
 /** A longer message is a brief or a paste, not a correction. */
 export const MAX_CORRECTION_MESSAGE_CHARS = 1500;
@@ -130,5 +143,78 @@ export function noteChatRule(
       .run(message.id, project.id, message.sessionId, rule.sentence, +rule.asksForRule, now);
   } catch (err) {
     console.error(`[learning] a rule in message=${message.id} was not kept:`, err);
+  }
+}
+
+/**
+ * Delete the sentences of a project said before `before`, or all of them: the stored
+ * ones, the quotes in its proposals, and the rule words on past attempts, whose rows
+ * still count toward the day's limit. A proposal keeps what the model wrote and the
+ * words that identify its rule, without which a dismissed one would come back.
+ */
+export function forgetChatRules(projectId: string, before = Number.MAX_SAFE_INTEGER): void {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare('DELETE FROM chat_rules WHERE project_id = ? AND created_at < ?').run(
+      projectId,
+      before,
+    );
+    db.prepare(
+      `UPDATE check_proposal_runs SET root_cause = '', detail = NULL
+        WHERE project_id = ? AND trigger_kind = 'chat_correction' AND created_at < ?
+          AND root_cause != ''`,
+    ).run(projectId, before);
+    const proposals = db
+      .prepare(
+        `SELECT id, evidence FROM correction_checks
+          WHERE project_id = ? AND source_type = 'proposal' AND trigger_kind = 'chat_correction'`,
+      )
+      .all(projectId) as Array<{ id: string; evidence: string }>;
+    for (const { id, evidence } of proposals) {
+      const quotes = JSON.parse(evidence) as CheckProposalEvidence[];
+      const old = quotes.filter((q) => q.at < before && q.text !== FORGOTTEN_QUOTE);
+      if (old.length === 0) continue;
+      for (const quote of old) quote.text = FORGOTTEN_QUOTE;
+      db.prepare('UPDATE correction_checks SET evidence = ? WHERE id = ?').run(
+        JSON.stringify(quotes),
+        id,
+      );
+    }
+  })();
+}
+
+/** Applies the retention to the organization the caller is in. */
+function sweepOrg(now: number): void {
+  const db = getDb();
+  // A deleted session takes its rows along, but an archived one can stay for good.
+  db.prepare(
+    'DELETE FROM chat_rules WHERE session_id IN (SELECT id FROM sessions WHERE deleted_at IS NOT NULL)',
+  ).run();
+  // From the rows, not the project list: a project missing there is covered too.
+  const projectIds = db
+    .prepare(
+      `SELECT project_id FROM chat_rules
+       UNION SELECT project_id FROM check_proposal_runs WHERE trigger_kind = 'chat_correction'
+       UNION SELECT project_id FROM correction_checks
+              WHERE source_type = 'proposal' AND trigger_kind = 'chat_correction'`,
+    )
+    .pluck()
+    .all() as string[];
+  for (const id of projectIds) forgetChatRules(id, now - CHAT_RULE_RETENTION_MS);
+  for (const id of projectIds) {
+    const project = findOrgProject(id);
+    if (project && !resolveReflectorSettings(project).enabled) forgetChatRules(id);
+  }
+}
+
+/** The Hub job. One organization that fails does not keep the others from their turn. */
+export function sweepChatRules(now = Date.now()): void {
+  for (const { orgId, handle } of openOrgDatabases()) {
+    if (!handle) continue;
+    try {
+      runInOrg({ orgId, handle }, () => sweepOrg(now));
+    } catch (err) {
+      console.error(`[learning] old chat rules of org ${orgId} were not deleted:`, err);
+    }
   }
 }

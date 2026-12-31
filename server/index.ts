@@ -135,7 +135,10 @@ import { seedFixtureInfraRules } from './preview-fixture/infra-alerts.js';
 import { seedFixtureSignals } from './preview-fixture/signals.js';
 import { seedFixtureSignalsOwnerLeft } from './preview-fixture/signals-owner-left.js';
 import { seedFixtureEscapedDefects } from './preview-fixture/escaped-defects.js';
-import { seedFixtureCheckProposals } from './preview-fixture/check-proposals.js';
+import {
+  seedFixtureCheckProposals,
+  seedFixtureOldChatQuotes,
+} from './preview-fixture/check-proposals.js';
 import { seedFixtureAcceptanceCases } from './preview-fixture/acceptance-cases.js';
 import { seedFixturePipelineMetrics } from './preview-fixture/pipeline-metrics.js';
 import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
@@ -807,6 +810,7 @@ import { initLogsDb } from './logs/logs-db.js';
 import { startLogWriteQueue, flushLogWriteQueue } from './logs/log-write-queue.js';
 import { startLogIssueSignals } from './logs/log-issue-signal.js';
 import { ESCAPED_DEFECT_SWEEP_CRON, startEscapedDefectLinks } from './signals/escaped-defects.js';
+import { CHAT_RULE_RETENTION_CRON, sweepChatRules } from './chat-rules.js';
 import { LEARNING_TRIGGERS_CRON, startLearningTriggers } from './learning-triggers.js';
 import { runLogRetentionReaper, LOG_RETENTION_REAPER_CRON } from './logs/log-retention-reaper.js';
 import {
@@ -5041,6 +5045,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           await seedFixtureEscapedDefects({ request, dataDir: config.dataDir, deps: routeDeps });
           await seedFixturePipelineMetrics({ request, dataDir: config.dataDir, deps: routeDeps });
           await seedFixtureCheckProposals({ request, dataDir: config.dataDir, deps: routeDeps });
+          await seedFixtureOldChatQuotes({ request, dataDir: config.dataDir, deps: routeDeps });
           await seedFixtureQaLogins({ request, projectId: seeded.projectId, findProject });
           await seedFixtureQaVideos({ projectId: seeded.projectId });
           if (previewBulkEnabled()) {
@@ -5297,6 +5302,10 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         scheduleHubJob('escaped-defects', ESCAPED_DEFECT_SWEEP_CRON, () => void links.sweep(), {
           name: 'escaped-defects',
         });
+      });
+      runHubJob('chat-rule-retention', () => sweepChatRules());
+      scheduleHubJob('chat-rule-retention', CHAT_RULE_RETENTION_CRON, () => sweepChatRules(), {
+        name: 'chat-rule-retention',
       });
       runHubJob('learning-triggers', () => {
         const triggers = startLearningTriggers(routeDeps);

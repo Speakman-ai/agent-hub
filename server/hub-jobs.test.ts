@@ -389,6 +389,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'production-databases',
     'production-email',
     'mail-retention',
+    'chat-rule-retention',
     'escaped-defects',
   ],
   'carries on work that had already started, which a pause lets finish': [

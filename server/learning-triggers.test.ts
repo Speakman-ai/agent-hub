@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import type supertest from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cardStartRefusal } from './autonomous.js';
-import { noteChatRule } from './chat-rules.js';
+import { FORGOTTEN_QUOTE, noteChatRule, sweepChatRules } from './chat-rules.js';
 import { listCorrectionChecks, observeBroadcastForCorrectionChecks } from './correction-checks.js';
 import { getDb, getStmts } from './db.js';
 import { recordReviewRound } from './finalize/review-history.js';
@@ -185,6 +185,22 @@ async function withProposal() {
   return { ...p, sessionId, proposal: proposal! };
 }
 
+/** Sessions of the sentences stored for a project. */
+const stored = (p: Pick<Setup, 'id'>) =>
+  getDb()
+    .prepare('SELECT session_id FROM chat_rules WHERE project_id = ? ORDER BY rowid')
+    .pluck()
+    .all(p.id);
+
+/** Rows of the learning tables that contain a text. */
+const copies = (p: Pick<Setup, 'id'>, text: string) =>
+  ['chat_rules', 'check_proposal_runs', 'correction_checks'].flatMap((table) =>
+    getDb()
+      .prepare(`SELECT * FROM ${table} WHERE project_id = ?`)
+      .all(p.id)
+      .filter((row) => JSON.stringify(row).includes(text)),
+  );
+
 describe('QA failures', () => {
   it('proposes once a feature failed in two runs, with both as evidence', async () => {
     const p = await setup();
@@ -314,15 +330,14 @@ describe('corrections in chat', () => {
     expect((await withProposal()).proposal).toMatchObject({ trigger: 'chat_correction' });
   });
 
-  it('keeps nothing for a project without the reflector, and nothing old', async () => {
+  it('stores nothing while the reflector is off, and does not count what is old', async () => {
     const off = await setup({ enabled: false });
     off.say((await off.change()).sessionId, 'Never use moment. Make this a rule.');
+    expect(stored(off)).toEqual([]);
     const on = await setup();
     const old = now - LEARNING_WINDOW_MS - 1;
     on.say((await on.change()).sessionId, 'Never use moment. Make this a rule.', old);
     await triggers.sweep();
-    const kept = getDb().prepare('SELECT COUNT(*) FROM chat_rules WHERE project_id IN (?, ?)');
-    expect(kept.pluck().get(off.id, on.id)).toBe(0);
     expect(reflect).not.toHaveBeenCalled();
   });
 
@@ -332,6 +347,125 @@ describe('corrections in chat', () => {
     }
     await triggers.sweep();
     expect(reflect).not.toHaveBeenCalled();
+  });
+});
+
+describe('how long corrections are kept', () => {
+  it('deletes them after 30 days, also with the reflector off or the project gone from the list', async () => {
+    const on = await setup();
+    const off = await setup();
+    for (const p of [on, off]) p.say((await p.change()).sessionId, 'Never use moment.');
+    const { sessionId } = await on.change();
+    getDb()
+      .prepare(`INSERT INTO chat_rules VALUES (?, 'unlisted', ?, 'Never use moment.', 0, ?)`)
+      .run(randomUUID(), sessionId, now);
+    const unlisted = { id: 'unlisted' };
+
+    now += LEARNING_WINDOW_MS;
+    sweepChatRules(now);
+    expect([on, off, unlisted].map((p) => stored(p).length)).toEqual([1, 1, 1]);
+
+    off.project.reflector = { enabled: false };
+    now += 1;
+    sweepChatRules(now);
+    expect([on, off, unlisted].map((p) => stored(p).length)).toEqual([0, 0, 0]);
+  });
+
+  it('deletes them in a second Hub too, and where the setting was off all along', async () => {
+    const p = await setup();
+    p.say((await p.change()).sessionId, 'Never use moment.');
+    p.project.reflector = { enabled: false };
+    vi.stubEnv('AGENT_HUB_PREVIEW', '1');
+    runHubJob('chat-rule-retention', () => sweepChatRules(now));
+    expect(stored(p)).toEqual([]);
+  });
+
+  it('deletes them, the quotes in proposals included, as soon as the setting is turned off', async () => {
+    const other = await setup();
+    other.say((await other.change()).sessionId, 'Never use moment.');
+    const p = await withProposal();
+    const patch = (reflector: unknown) =>
+      request.patch(`/api/projects/${p.id}`).send({ reflector }).expect(200);
+    await patch({ dailyCap: 4 });
+    expect(stored(p)).toHaveLength(1);
+    expect(p.proposal.evidence[0]!.text).toBe('Never use moment.');
+
+    await patch({ enabled: false });
+    expect(stored(p)).toEqual([]);
+    expect(stored(other)).toHaveLength(1);
+    expect(copies(p, 'Never use moment')).toEqual([]);
+    const [kept] = await p.proposals();
+    expect(kept).toMatchObject({ status: 'proposed', draft: p.proposal.draft });
+    expect(kept!.evidence.map((e) => e.text)).toEqual([FORGOTTEN_QUOTE]);
+  });
+
+  it('keeps no quote in a proposal longer than the sentence, and does not propose it again', async () => {
+    const p = await withProposal();
+    now += LEARNING_WINDOW_MS / 2;
+    p.say(p.sessionId, 'Please never use moment.');
+    await triggers.sweep();
+    now += LEARNING_WINDOW_MS / 2 + 1;
+    sweepChatRules(now);
+    sweepChatRules(now);
+    await triggers.sweep();
+    const [proposal, ...others] = await p.proposals();
+    expect(others).toEqual([]);
+    expect(proposal!.evidence.map((e) => e.text)).toEqual([
+      FORGOTTEN_QUOTE,
+      'Please never use moment.',
+    ]);
+    const attempts = getDb()
+      .prepare('SELECT root_cause, model_ran FROM check_proposal_runs WHERE project_id = ?')
+      .all(p.id);
+    expect(attempts).toEqual([{ root_cause: '', model_ran: 1 }]);
+    expect(reflect).toHaveBeenCalledTimes(1);
+  });
+
+  it('files nothing when the setting is turned off while the model runs', async () => {
+    const p = await setup();
+    p.say((await p.change()).sessionId, 'Never use moment. Make this a rule.');
+    reflect.mockImplementationOnce(async () => {
+      await request
+        .patch(`/api/projects/${p.id}`)
+        .send({ reflector: { enabled: false } })
+        .expect(200);
+      return { outcome: 'proposed', draft: DRAFT };
+    });
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+  });
+
+  it('brings no quote back when the setting is turned off and on again while the model runs', async () => {
+    const p = await setup();
+    const { sessionId } = await p.change();
+    p.say(sessionId, 'Never use moment. Make this a rule.');
+    p.say(sessionId, 'Never eat glass. Make this a rule.');
+    reflect.mockImplementationOnce(async () => {
+      for (const enabled of [false, true]) {
+        await request.patch(`/api/projects/${p.id}`).send({ reflector: { enabled } }).expect(200);
+      }
+      return { outcome: 'proposed', draft: DRAFT };
+    });
+    await triggers.sweep();
+    expect(await p.proposals()).toEqual([]);
+    // Nor does the one that was waiting its turn reach the model.
+    expect(reflect).toHaveBeenCalledTimes(1);
+    for (const text of ['moment', 'glass']) expect(copies(p, text)).toEqual([]);
+
+    p.say(sessionId, 'Never use moment. Make this a rule.');
+    await triggers.sweep();
+    expect(await p.proposals()).toHaveLength(1);
+  });
+
+  it('deletes them with their session, archived or deleted', async () => {
+    const p = await setup();
+    const [archived, deleted, open] = [await p.change(), await p.change(), await p.change()];
+    for (const c of [archived, deleted, open]) p.say(c.sessionId, 'Never use moment.');
+    getStmts().deleteSession.run(deleted.sessionId);
+    expect(stored(p)).toEqual([archived.sessionId, open.sessionId]);
+    await request.delete(`/api/sessions/${archived.sessionId}`).expect(200);
+    sweepChatRules(now);
+    expect(stored(p)).toEqual([open.sessionId]);
   });
 });
 

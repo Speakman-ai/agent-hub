@@ -117,6 +117,7 @@ features:
       - After Dismiss the card is in the Cancelled column
       - 'An agent (global API key or session header) gets 403 `person_only` for both, and may read'
       - A preview proposes nothing by itself
+      - 'After turning "Reflect on failed sessions" off in project settings, the quotes of "No moment imports" read "This quote is no longer kept."'
     paths:
       - server/learning-triggers.ts
       - server/check-proposals.ts

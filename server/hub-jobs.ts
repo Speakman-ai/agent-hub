@@ -111,6 +111,7 @@ export const HUB_JOBS = {
   'background-agents': job('own-records', 'starts agents'),
   'signal-cards': job('live-only', 'files cards from production signals and starts agents on them'),
   'escaped-defects': job('live-only', 'links production defects to cards and comments on them'),
+  'chat-rule-retention': job('safe', 'database only'),
   'learning-triggers': job('live-only', 'runs a model on repeated failures and files cards'),
   'autonomous-epics': job('own-records', 'starts agents on cards'),
   'deploy-schedules': job('live-only', 'starts real deployments'),

@@ -17,10 +17,11 @@
  * after a check for it shipped, only what happened since counts.
  *
  * Passes run in the live Hub only, for projects with the reflector on, on a timer
- * and as soon as an escaped defect is linked.
+ * and as soon as an escaped defect is linked. Old chat sentences are deleted by a
+ * job of its own (`sweepChatRules`), which depends on none of that.
  */
 import { randomUUID } from 'crypto';
-import { isSameRule, normalizeRule } from './chat-rules.js';
+import { CHAT_RULE_RETENTION_MS, isSameRule, normalizeRule } from './chat-rules.js';
 import { runInOrg } from './org-context.js';
 import { currentOrg, findOrgProject, orgBroadcast, stayInOrg } from './org-work.js';
 import { automaticWorkRefusal } from './project-autonomy.js';
@@ -59,8 +60,8 @@ import type { FinalizeQaProgress } from '../shared/utils/finalizeQaProgress.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const LEARNING_TRIGGERS_CRON = '*/20 * * * *';
-/** How far back occurrences count. */
-export const LEARNING_WINDOW_MS = 30 * DAY_MS;
+/** How far back occurrences count: as long as what people wrote is kept. */
+export const LEARNING_WINDOW_MS = CHAT_RULE_RETENTION_MS;
 export const QA_FAILURE_RUNS = 2;
 export const REVIEW_CATEGORY_CARDS = 3;
 export const CHAT_CORRECTIONS = 2;
@@ -295,6 +296,16 @@ function escapedDefects(projectId: string, since: number): Candidate[] {
   return found.all();
 }
 
+/**
+ * Whether the sentences a candidate quotes are all still stored. They can be deleted
+ * while a model runs, and the setting be on again by the time it answers.
+ */
+function quotesKept(trigger: CheckProposalTrigger, evidence: CheckProposalEvidence[]): boolean {
+  if (trigger !== 'chat_correction') return true;
+  const kept = getDb().prepare('SELECT 1 FROM chat_rules WHERE message_id = ?');
+  return evidence.every((e) => kept.get(e.ref.replace('chat:', '')) !== undefined);
+}
+
 // ── What to do about it ───────────────────────────────────────────────────
 
 interface Attempt {
@@ -373,9 +384,6 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
   const now = (deps.now ?? Date.now)();
   const since = now - LEARNING_WINDOW_MS;
 
-  getDb()
-    .prepare('DELETE FROM chat_rules WHERE project_id = ? AND created_at < ?')
-    .run(projectId, since);
   // Merges and cancelled cards this process did not hear of.
   sweepShippedCorrectionChecks(project, (id) => stmts.getSession.get(id) as SessionRow | undefined);
   closeAbandonedProposals(stmts, projectId, now);
@@ -402,6 +410,7 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
     // The setting and the day's limit can change while a model runs.
     if (!enabled() || !mayRun()) return;
     if (automaticWorkRefusal(project, 'learning', 'proposed checks')) return;
+    if (!quotesKept(candidate.trigger, candidate.evidence)) continue;
     if (!mayTry(candidate, projectId, now)) continue;
     if (runsLeft(project, now) <= 0) return;
     await propose(candidate);
@@ -441,8 +450,8 @@ async function runPass(deps: LearningDeps, projectId: string): Promise<void> {
       return;
     }
     if (answer.outcome === 'proposed') {
-      const current = findOrgProject(projectId);
-      if (!current) return;
+      const current = enabled();
+      if (!current || !quotesKept(trigger, newest)) return;
       createCheckProposal(orgDeps, current, {
         ...{ trigger, rootCause, evidence: newest, now },
         draft: answer.draft,

@@ -82,8 +82,9 @@ export function migrateCorrectionChecks(db: Database.Database): void {
  * What the proposals are made from (learning-triggers.ts).
  *
  * chat_rules: a sentence in which a person told an agent a rule, redacted, stored
- * when the message is handled. No other part of the message is kept, and rows older
- * than the window are deleted.
+ * when the message is handled. No other part of the message is kept. `sweepChatRules`
+ * deletes rows after 30 days, once the session is archived, and once the project has
+ * the reflector off.
  *
  * check_proposal_runs: one row per attempt to turn a root cause into a check.
  * `model_ran` counts toward the daily limits, as in `reflector_runs`.

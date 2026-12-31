@@ -5,6 +5,11 @@
  * The history is written as rows, and the proposals come from the real pass over
  * it, with the answers of the model written here. A preview proposes nothing by
  * itself.
+ *
+ * Next to it two projects whose proposal quotes a chat correction from 40 days ago
+ * and one from 5 days ago, for the job that deletes old quotes: "Old quotes, setting
+ * on" and "Old quotes, setting off". They are seeded with every quote in place, and
+ * the job's next run (every 20 minutes) deletes what it should.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -19,6 +24,7 @@ import { getDb, getStmts } from '../db.js';
 import { recordReviewRound } from '../finalize/review-history.js';
 import { LEARNING_RUNS_PER_DAY, runLearningTriggers } from '../learning-triggers.js';
 import type { CheckDraft } from '../reflector.js';
+import { saveProjects } from '../project-model.js';
 import { insertLink } from '../signals/escaped-defect-store.js';
 import type { RouteDeps } from '../types.js';
 import { createCheckout } from './bulk/create-hub.js';
@@ -258,4 +264,61 @@ export async function seedFixtureCheckProposals(opts: {
     if (title === DISMISSED) dismissCheckProposal(deps, decision);
   }
   return true;
+}
+
+const OLD_QUOTES = [
+  { id: 'old-quotes-setting-on', name: 'Old quotes, setting on', enabled: true },
+  { id: 'old-quotes-setting-off', name: 'Old quotes, setting off', enabled: false },
+];
+const QUOTES: Array<[daysAgo: number, text: string]> = [
+  [40, 'Never use moment, use date-fns. Make this a rule.'],
+  [5, 'Please never use moment, use date-fns.'],
+];
+
+/** Skips a project that an earlier boot added. */
+export async function seedFixtureOldChatQuotes(opts: {
+  request: HubRequest;
+  dataDir: string;
+  deps: RouteDeps;
+}): Promise<void> {
+  const { request, dataDir, deps } = opts;
+  const now = Date.now();
+  const draft = ANSWERS.find(([about]) => about === 'date-fns')![1];
+  for (const { id: projectId, name, enabled } of OLD_QUOTES) {
+    if (deps.findProject(projectId)) continue;
+    const cwd = path.join(dataDir, 'fixture-checkouts', projectId);
+    createCheckout(cwd, name);
+    const agentId = `${projectId}-dev`;
+    for (const [url, json] of [
+      ['/api/projects', { id: projectId, name, cwd, color: '#0f766e' }],
+      ['/api/agents', { id: agentId, projectId, name: 'Dev', role: 'dev', engine: 'claude-code' }],
+    ] as const) {
+      const res = await request('POST', url, { json });
+      if (res.status >= 300) {
+        throw new Error(`Preview fixture: POST ${url} answered ${res.status}`);
+      }
+    }
+    const project = deps.findProject(projectId)!;
+    project.reflector = { enabled: true };
+    for (const [daysAgo, content] of QUOTES) {
+      const [id, sessionId] = [randomUUID(), randomUUID()];
+      const s = getStmts();
+      s.createSession.run(sessionId, agentId, 'Show dates', 'claude-code', 'sonnet', 0, 0, 1);
+      s.addMessage.run(id, sessionId, 'user', content, null, null, null, null, null, null, null);
+      noteChatRule(project, { id, sessionId, content }, now - daysAgo * DAY);
+      // The first pass proposes the check, the second adds the later quote to it.
+      await runLearningTriggers(
+        {
+          ...deps,
+          mayRun: () => true,
+          now: () => now - daysAgo * DAY + HOUR,
+          reflect: async () => ({ outcome: 'proposed', draft }),
+        },
+        projectId,
+      );
+    }
+    // Not through the settings, which would delete the quotes at once.
+    project.reflector = { enabled };
+    saveProjects();
+  }
 }

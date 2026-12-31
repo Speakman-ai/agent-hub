@@ -13,8 +13,15 @@ vi.mock('../orgs.js', async (importOriginal) => ({
 }));
 
 import { getDb, getStmts, initDb, openDbHandle, withDbHandle } from '../db.js';
+import { CHAT_RULE_RETENTION_MS, sweepChatRules } from '../chat-rules.js';
 import { startLearningTriggers, type LearningDeps } from '../learning-triggers.js';
-import { getActiveOrgId, initOrgsDb, setActiveOrgId, setOrgsDbPathForTests } from '../orgs.js';
+import {
+  createOrg,
+  getActiveOrgId,
+  initOrgsDb,
+  setActiveOrgId,
+  setOrgsDbPathForTests,
+} from '../orgs.js';
 import { findProject, getProjects, reloadProjects } from '../project-model.js';
 import type { RootCause, RootCauseReflection } from '../reflector.js';
 import { insertLink } from '../signals/escaped-defect-store.js';
@@ -143,4 +150,31 @@ it('proposes for an escaped defect in its organization, also when the switch com
   expect(asked.map((cause) => cause.project.name)).toEqual(['first of default']);
   expect(proposed('default')).toHaveLength(1);
   expect(proposed('b')).toEqual([]);
+});
+
+it('deletes old chat sentences in every organization, and those of its projects with the setting off', () => {
+  const setOff = (org: string, off: string) => {
+    const project = (id: string) => ({
+      ...{ id, name: id, cwd: '', agents: [], reflector: { enabled: id !== off } },
+    });
+    writeFileSync(
+      path.join(orgDir(org), 'projects.json'),
+      JSON.stringify([project('first'), project('second')]),
+    );
+  };
+  const kept = (org: string) =>
+    inOrg(org, () =>
+      getDb().prepare('SELECT project_id FROM chat_rules ORDER BY rowid').pluck().all(),
+    );
+  // The same project id is on in one organization and off in the other.
+  createOrg({ id: 'b', name: 'b' });
+  setOff('b', 'second');
+  for (const org of ['default', 'b']) {
+    inOrg(org, () => ['first', 'second'].forEach((id) => askForRule(id, 'Never eat glass')));
+  }
+  sweepChatRules();
+  expect([kept('default'), kept('b')]).toEqual([['first', 'second'], ['first']]);
+  sweepChatRules(Date.now() + CHAT_RULE_RETENTION_MS + 1000);
+  expect([kept('default'), kept('b')]).toEqual([[], []]);
+  expect(getActiveOrgId()).toBe('default');
 });

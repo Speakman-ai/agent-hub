@@ -9,7 +9,8 @@ import {
   resolveListedDefaultBranch,
 } from '../create-remote-branch.js';
 import { ProjectIconSchema } from '../openapi/schemas/project-icon.js';
-import { MAX_REFLECTOR_DAILY_CAP } from '../reflector.js';
+import { forgetChatRules } from '../chat-rules.js';
+import { MAX_REFLECTOR_DAILY_CAP, resolveReflectorSettings } from '../reflector.js';
 import { DEFAULT_PROJECT_ICON } from '../../shared/utils/project-icons.js';
 import { Router, Request, Response, NextFunction } from 'express';
 import cron from 'node-cron';
@@ -3581,6 +3582,12 @@ This workspace has no git repo and no PR automation — your job is planning, or
     }
     if (icon.data !== undefined) project.icon = icon.data || null;
     saveProjects();
+    if (
+      Object.prototype.hasOwnProperty.call(req.body as object, 'reflector') &&
+      !resolveReflectorSettings(project).enabled
+    ) {
+      forgetChatRules(project.id);
+    }
     if (pendingCases.length > 0) reviewHeldSessionsOfProject(project.id);
     if (pendingSignals?.ok) {
       broadcast({ type: SIGNALS_UPDATED_EVENT, projectId: project.id });
