@@ -2,6 +2,7 @@
  * Email of production apps in several states, on projects that exist for other cases.
  * The rows are written directly: a preview is a second Hub, which has no mail relay, so
  * nothing is sent. An announcement that waits can be answered and then stays allowed.
+ * Only {@link seedLostDomainMail} runs the relay's own code, with nothing behind it.
  */
 import { getActiveOrgId } from '../orgs.js';
 import { senderRecords } from '../mail-relay/relay-records.js';
@@ -18,6 +19,7 @@ import {
   getSender,
   insertAnnouncement,
   insertSinkMessage,
+  listMessages,
   noteRelayAnnouncement,
   saveMessage,
   saveSender,
@@ -37,12 +39,15 @@ interface SeedEmail {
   domain?: 'found' | 'missing';
   announcement?: { subject: string; text: string };
   testMail?: boolean;
+  /** Mails were accepted from this domain and went out after the app had lost it. */
+  lostDomain?: string;
   messages: Array<[to: string, state: MessageState, detail?: string]>;
 }
 
 export const EMAIL_SEEDS: Record<string, SeedEmail> = {
   'self-running-paused': {
     ...{ sentToday: 12, domain: 'found', testMail: true },
+    lostDomain: 'old-shop.example.org',
     announcement: {
       subject: 'Shared lists are here',
       text: 'You can now share a list with someone else.\n\nOpen a list and press Share.',
@@ -135,5 +140,61 @@ export function seedProductionEmail(projectId: string, name: string, now = Date.
       now - 5 * MINUTE,
       10,
     );
+  }
+}
+
+/**
+ * Two mails that a relay accepted while a custom domain was ready and sent once it was
+ * gone. The relay is real, so what the page says about them is its own text. Its database
+ * is in memory and its mail service takes everything and sends nothing.
+ */
+export async function seedLostDomainMail(projectId: string, name: string): Promise<void> {
+  const hostname = EMAIL_SEEDS[projectId]?.lostDomain;
+  const key = { orgId: getActiveOrgId(), projectId };
+  const idOf = (n: number) => `fixture-${projectId}-lost-domain-${n}`;
+  if (!hostname || !getSender(key) || listMessages(key, 100).some((m) => m.id === idOf(0))) return;
+  // Loaded here, so a Hub that is no preview does not load the relay and its database.
+  const { openRelayDb } = await import('../mail-relay/relay-db.js');
+  const { createMailRelay, hashToken } = await import('../mail-relay/relay.js');
+  const db = openRelayDb(':memory:');
+  try {
+    let at = Date.now() - 40 * MINUTE;
+    const token = 'fixture';
+    const relay = createMailRelay({
+      ...{ db, transport: { send: async () => {} }, now: () => at, log: () => {} },
+    });
+    const configure = (domain: { hostname: string; missing: string[] } | null) =>
+      relay.applyConfig({
+        ...{ appsBase: 'example-apps.com', limits: DEFAULT_MAIL_LIMITS },
+        apps: [
+          {
+            ...{ key: projectId, tokenHash: hashToken(token), name, label: projectId, domain },
+            ...{ countFrom: 0, decisions: [], submitted: [] },
+          },
+        ],
+      });
+    configure({ hostname, missing: [] });
+    relay.setDomainReport({ key: projectId, hostname, records: [], verified: true, problem: null });
+    const ids = ['hana@example.org', 'ivan@example.org'].map((to) => {
+      const { status, body } = relay.submitMessage(relay.appOf(token)!, {
+        ...{ to, from: `hello@${hostname}`, subject: 'Sign in', text: `Your link for ${to}` },
+      });
+      if (status !== 202) throw new Error(`the relay refused fixture mail: ${body?.code}`);
+      return body!.id as string;
+    });
+    configure(null);
+    // One mail a second until the mail service says how many it takes.
+    for (const _ of ids) {
+      at += 1000;
+      await relay.drain();
+    }
+    relay.recordEvent({
+      ...{ messageId: ids[1]!, outcome: 'delivered', suppress: false, detail: null },
+    });
+    for (const m of relay.report().messages) {
+      saveMessage(key, { ...m, id: idOf(ids.indexOf(m.id)) });
+    }
+  } finally {
+    db.close();
   }
 }

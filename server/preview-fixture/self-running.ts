@@ -75,7 +75,7 @@ import {
 } from './always-ask.js';
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
-import { seedProductionEmail } from './production-email.js';
+import { seedLostDomainMail, seedProductionEmail } from './production-email.js';
 import { seedProductionDeploys } from './production-deploys.js';
 import { seedProductionObservations } from './production-observations.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
@@ -889,6 +889,7 @@ export async function seedSelfRunningProjects(opts: {
     seedProductionDatabase(id);
     seedProductionDomain(id);
     seedProductionEmail(id, name);
+    await seedLostDomainMail(id, name);
     if (id === ASKS_FOR_DOMAIN.projectId && project.autonomy?.enabled) {
       const domainUrl = `${base}/production/domain`;
       const { request } = await send<{ request: unknown }>('GET', domainUrl);

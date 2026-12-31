@@ -177,25 +177,29 @@ export function createMailRelay(deps: MailRelayDeps) {
   };
 
   /** Why the app's custom domain cannot be used yet, or null when it can. */
-  function domainLacks(domain: NonNullable<RelayApp['domain']>): string | null {
+  function domainLacks(app: RelayApp, domain: NonNullable<RelayApp['domain']>): string | null {
     if (domain.missing.length) return domain.missing.join('; ');
     const report = domainReport(domain.hostname);
-    if (report?.verified) return null;
-    return report?.problem ?? 'the mail service has not confirmed the domain yet';
+    // One from when another app had the domain says nothing about this one.
+    const own = report?.key === app.key ? report : null;
+    if (own?.verified) return null;
+    return own?.problem ?? 'the mail service has not confirmed the domain yet';
   }
 
   const isAnnouncement = (kind: string): boolean => kind === 'announcement';
 
   /** The app's own domain as soon as it passed, and its built-in address until then. */
   function defaultSender(app: RelayApp, kind: string): string {
-    if (app.domain && !domainLacks(app.domain)) {
+    if (app.domain && !domainLacks(app, app.domain)) {
       return `${isAnnouncement(kind) ? 'news' : 'noreply'}@${app.domain.hostname}`;
     }
     return `${app.label}${isAnnouncement(kind) ? '+news' : ''}@${config!.appsBase}`;
   }
 
+  const builtInSender = (app: RelayApp): string => `${app.label}@${config!.appsBase}`;
+
   function chooseSender(app: RelayApp, from: string | undefined): string | MailAnswer {
-    const builtIn = `${app.label}@${config!.appsBase}`;
+    const builtIn = builtInSender(app);
     if (!from) return defaultSender(app, 'transactional');
     if (from === builtIn) return from;
     const host = from.slice(from.indexOf('@') + 1);
@@ -206,10 +210,19 @@ export function createMailRelay(deps: MailRelayDeps) {
         `This app sends from ${builtIn}${app.domain ? ` or an address at ${app.domain.hostname}` : ''}.`,
       );
     }
-    const lacks = domainLacks(app.domain);
+    const lacks = domainLacks(app, app.domain);
     return lacks
       ? refusal(403, 'sender_domain_not_ready', `${host} cannot send mail yet. Missing: ${lacks}.`)
       : from;
+  }
+
+  /** What to say about a mail beside its state. */
+  function detailOf(row: Row): string | null {
+    const said = row.detail as string | null;
+    if (row.not_sent_as === null) return said;
+    const host = String(row.not_sent_as).split('@')[1];
+    const note = `The app cannot send from ${host} any more, so its built-in address was used.`;
+    return `${note}${said ? ` ${said}` : ''}`.slice(0, 300);
   }
 
   // Limits
@@ -350,7 +363,7 @@ export function createMailRelay(deps: MailRelayDeps) {
   function messageStatus(app: RelayApp, id: string): MailAnswer {
     const row = db.one('SELECT * FROM messages WHERE id = ? AND app = ?', id, app.key);
     return row
-      ? { status: 200, body: { id, state: row.state, detail: row.detail } }
+      ? { status: 200, body: { id, state: row.state, detail: detailOf(row) } }
       : refusal(404, 'not_found', 'This app sent no such message.');
   }
 
@@ -387,19 +400,21 @@ export function createMailRelay(deps: MailRelayDeps) {
       );
       return { status: 200, body: { state: 'subscribed' } };
     }
-    if (
-      count('subscribers WHERE app = ? AND added_at > ?', app.key, at - DAY) >= MAX_NEW_SUBSCRIBERS
-    ) {
+    if (count('additions WHERE app = ? AND at > ?', app.key, at - DAY) >= MAX_NEW_SUBSCRIBERS) {
       return refusal(
         429,
         'subscriber_limit',
         `An app can add ${MAX_NEW_SUBSCRIBERS} subscribers in 24 hours.`,
       );
     }
-    db.run(
-      'INSERT INTO subscribers (app, email, consented_at, added_at, token) VALUES (?, ?, ?, ?, ?)',
-      ...[app.key, email, consentedAt, at, randomBytes(24).toString('base64url')],
-    );
+    db.together(() => {
+      db.run('INSERT INTO additions (app, at) VALUES (?, ?)', app.key, at);
+      db.run(
+        `INSERT INTO subscribers (app, email, consented_at, added_at, token, has_link)
+         VALUES (?, ?, ?, ?, ?, 0)`,
+        ...[app.key, email, consentedAt, at, randomBytes(24).toString('base64url')],
+      );
+    });
     return { status: 201, body: { state: 'subscribed' } };
   }
 
@@ -407,6 +422,8 @@ export function createMailRelay(deps: MailRelayDeps) {
   function removeSubscriber(app: RelayApp, raw: string): MailAnswer {
     const email = parseAddress(raw);
     if (!email) return refusal(400, 'invalid_request', 'email: must be one email address');
+    // Nobody has a link that needs the row.
+    db.run('DELETE FROM subscribers WHERE app = ? AND email = ? AND has_link = 0', app.key, email);
     db.run(
       'UPDATE subscribers SET removed_at = COALESCE(removed_at, ?) WHERE app = ? AND email = ?',
       ...[now(), app.key, email],
@@ -531,15 +548,26 @@ export function createMailRelay(deps: MailRelayDeps) {
     // The built-in address is the app's as long as it exists, and never redirects here.
     `https://${app.label}.${config!.appsBase}${UNSUBSCRIBE_PATH}${token}`;
 
-  /** The mail as it goes out, or null when its recipient may not get it any more. */
+  /**
+   * The mail as it goes out, or null when its recipient may not get it any more. Asked at
+   * every try, because the app can have lost its domain since the mail was accepted.
+   */
   function compose(row: Row, app: RelayApp): OutgoingMail | null {
     const id = row.id as string;
     const to = row.recipient as string;
     if (isSuppressed(app.key, to)) return null;
     if (row.kind === 'transactional') {
+      const accepted = row.sender as string;
+      // Not dropped: somebody waits for this mail to sign in.
+      const sender = chooseSender(app, accepted) === accepted ? accepted : builtInSender(app);
+      db.run(
+        'UPDATE messages SET not_sent_as = ? WHERE id = ?',
+        sender === accepted ? null : accepted,
+        id,
+      );
       return {
         ...{ id, to, headers: [] },
-        from: fromHeader(app.name, row.sender as string),
+        from: fromHeader(app.name, sender),
         subject: row.subject as string,
         text: row.text as string | null,
         html: row.html as string | null,
@@ -553,6 +581,7 @@ export function createMailRelay(deps: MailRelayDeps) {
     );
     const a = db.one('SELECT * FROM announcements WHERE id = ?', row.announcement_id!);
     if (!person || !a) return null;
+    db.run('UPDATE subscribers SET has_link = 1 WHERE app = ? AND email = ?', app.key, to);
     const url = unsubscribeUrl(app, person.token as string);
     return {
       ...{ id, to, subject: a.subject as string, html: null },
@@ -777,7 +806,7 @@ export function createMailRelay(deps: MailRelayDeps) {
           ...{ id: m.id as string, key: m.app as string, recipient: m.recipient as string },
           kind: m.kind as RelayReport['messages'][number]['kind'],
           state: m.state as MessageState,
-          detail: m.detail as string | null,
+          detail: detailOf(m),
           createdAt: Number(m.created_at),
           updatedAt: Number(m.updated_at),
         })),
@@ -806,7 +835,7 @@ export function createMailRelay(deps: MailRelayDeps) {
     );
 
   function forgetApp(key: string): void {
-    for (const table of ['messages', 'subscribers', 'suppressed', 'announcements']) {
+    for (const table of ['messages', 'subscribers', 'additions', 'suppressed', 'announcements']) {
       db.run(`DELETE FROM ${table} WHERE app = ?`, key);
     }
     db.run('DELETE FROM apps WHERE key = ?', key);
@@ -816,6 +845,7 @@ export function createMailRelay(deps: MailRelayDeps) {
   function tidy(): void {
     const old = now() - RATE_WINDOW_MS - 5 * DAY;
     db.together(() => {
+      db.run('DELETE FROM additions WHERE at <= ?', now() - DAY);
       db.run(
         `DELETE FROM messages WHERE created_at < ? AND state NOT IN ('held','queued','sending')`,
         old,

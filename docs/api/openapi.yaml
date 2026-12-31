@@ -60890,6 +60890,20 @@ paths:
                 required:
                   - error
                   - code
+        "413":
+          description: More than 512 KB (`too_large`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+                  - code
   /api/mail-sink/v1/subscribers:
     post:
       tags: *a9
@@ -60939,6 +60953,20 @@ paths:
                   - code
         "401":
           description: Not the token of a test environment.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+                  - code
+        "413":
+          description: More than 512 KB (`too_large`).
           content:
             application/json:
               schema:
@@ -61063,6 +61091,20 @@ paths:
                   - code
         "409":
           description: Nobody is on the list (`no_subscribers`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+                  - code
+        "413":
+          description: More than 512 KB (`too_large`).
           content:
             application/json:
               schema:
@@ -74966,6 +75008,17 @@ paths:
                   - error
         "404":
           description: This Hub has no mail relay.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "413":
+          description: More than 4 MB.
           content:
             application/json:
               schema:

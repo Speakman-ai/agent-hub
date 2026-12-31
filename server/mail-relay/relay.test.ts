@@ -262,6 +262,94 @@ describe('who it is from', () => {
     ]);
   });
 
+  describe('when the app cannot use the domain any more by the time a mail goes out', () => {
+    const builtIn = '"Shop" <shop@example-apps.com>';
+    const note =
+      'The app cannot send from shop.example.org any more, so its built-in address was used.';
+    const now = { hostname: 'shop.example.org', missing: [] };
+
+    beforeEach(() => {
+      relay.applyConfig(configOf(app('shop', { domain: now }), app('other')));
+      verified(true);
+    });
+
+    it.each<[string, () => void]>([
+      ['it was removed', () => relay.applyConfig(configOf(app('shop'), app('other')))],
+      [
+        'another app has it now, and it passed there',
+        () => {
+          relay.applyConfig(configOf(app('shop'), app('other', { domain: now })));
+          relay.setDomainReport({
+            ...{ key: 'other', hostname: 'shop.example.org', records: [] },
+            ...{ verified: true, problem: null },
+          });
+        },
+      ],
+      [
+        'the app has another one now',
+        () => {
+          relay.applyConfig(
+            configOf(app('shop', { domain: { hostname: 'new.example.org', missing: [] } })),
+          );
+          relay.setDomainReport({
+            ...{ key: 'shop', hostname: 'new.example.org', records: [] },
+            ...{ verified: true, problem: null },
+          });
+        },
+      ],
+      [
+        'a record is missing',
+        () => relay.applyConfig(configOf(app('shop', { domain: domain(['TXT record x']) }))),
+      ],
+      ['the mail service does not confirm it', () => verified(false)],
+    ])('uses the built-in address and says so: %s', async (_why, lose) => {
+      const chosen = mail('ann@example.org', { from }).body!.id as string;
+      const byDefault = mail('bob@example.org').body!.id as string;
+      lose();
+      await run(1);
+      expect(sent.map((m) => m.from)).toEqual([builtIn, builtIn]);
+      for (const id of [chosen, byDefault]) {
+        expect(relay.messageStatus(shop(), id).body).toEqual({ id, state: 'sent', detail: note });
+      }
+      relay.recordEvent({
+        ...{ messageId: chosen, outcome: 'delivered', suppress: false, detail: null },
+      });
+      expect(messages().find((m) => m.id === chosen)).toMatchObject({
+        ...{ state: 'delivered', detail: note },
+      });
+    });
+
+    it('asks again at every try', async () => {
+      const tried: string[] = [];
+      send = async (m) => {
+        tried.push(m.from);
+        throw new Error('down');
+      };
+      const id = mail('ann@example.org', { from }).body!.id as string;
+      await run(1);
+      relay.applyConfig(configOf(app('shop')));
+      at += 60_000;
+      await run(1);
+      expect(relay.messageStatus(shop(), id).body!.detail).toBe(`${note} down`);
+      // It is back: nothing to say any more.
+      relay.applyConfig(configOf(app('shop', { domain: now })));
+      send = async (m) => void tried.push(m.from);
+      at += 60_000;
+      await run(1);
+      expect(tried).toEqual([`"Shop" <${from}>`, builtIn, `"Shop" <${from}>`]);
+      expect(relay.messageStatus(shop(), id).body).toEqual({ id, state: 'sent', detail: null });
+    });
+
+    it('does not take the word of the mail service from when another app had the domain', () => {
+      relay.applyConfig(configOf(app('shop'), app('other', { domain: now })));
+      const other = relay.appOf('token-other')!;
+      const body = { to: 'ann@example.org', subject: 'Hi', text: 'Hi', from };
+      expect(relay.submitMessage(other, body)).toMatchObject({
+        ...{ status: 403, body: { code: 'sender_domain_not_ready' } },
+      });
+    });
+  });
+
   it("refuses any other sender, also another app's", () => {
     for (const other of ['ceo@example.org', 'other@example-apps.com', from]) {
       expect(mail('ann@example.org', { from: other })).toMatchObject({
@@ -389,9 +477,41 @@ describe('announcements', () => {
     expect(join('late@example.org')).toMatchObject({
       ...{ status: 429, body: { code: 'subscriber_limit' } },
     });
-    expect(join('n3@example.org').status).toBe(200);
+    // Not after a restart either, nor for who was on the list before.
+    db.close();
+    db = openRelayDb(path.join(dir, 'relay.db'));
+    relay = start();
+    relay.tidy();
+    expect(join('n3@example.org').status).toBe(429);
     at += DAY + 1;
     expect(join('late@example.org').status).toBe(201);
+    relay.tidy();
+    expect(db.all('SELECT * FROM additions')).toHaveLength(1);
+  });
+
+  it('keep no address that is off the list and never got a link', async () => {
+    const emails = () => db.all('SELECT email FROM subscribers ORDER BY email').map((r) => r.email);
+    relay.removeSubscriber(shop(), 'ann@example.org');
+    expect(emails()).toEqual(['bob@example.org', 'eve@example.org']);
+    decide(announce().body!.id as string, true);
+    await run();
+    relay.removeSubscriber(shop(), 'bob@example.org');
+    expect(emails()).toEqual(['bob@example.org', 'eve@example.org']);
+  });
+
+  it('do not come from a domain the app lost while they waited', async () => {
+    const domain = { hostname: 'shop.example.org', missing: [] };
+    relay.applyConfig(configOf(app('shop', { domain })));
+    relay.setDomainReport({
+      ...{ key: 'shop', hostname: 'shop.example.org', records: [], verified: true, problem: null },
+    });
+    const id = announce().body!.id as string;
+    relay.applyConfig(configOf(app('shop'), app('other', { domain })));
+    relay.applyConfig(
+      configOf(app('shop', { decisions: [{ id, allowed: true }] }), app('other', { domain })),
+    );
+    await run();
+    expect(sent.map((m) => m.from)).toEqual(Array(3).fill('"Shop" <shop+news@example-apps.com>'));
   });
 
   it('spread over days at the daily limit, and leave transactional mail alone', async () => {
@@ -560,6 +680,21 @@ describe('bounces and complaints', () => {
     });
     expect(messages()[0]!.state).toBe('complained');
   });
+});
+
+it('a disk from before additions were counted keeps its people and its count', () => {
+  join('ann@example.org');
+  db.run('DROP TABLE additions');
+  db.run('ALTER TABLE subscribers DROP COLUMN has_link');
+  db.run('ALTER TABLE messages DROP COLUMN not_sent_as');
+  db.close();
+  db = openRelayDb(path.join(dir, 'relay.db'));
+  relay = start();
+  expect(db.all('SELECT app, at FROM additions')).toEqual([{ app: 'shop', at: START }]);
+  // Nobody knows whether they have a link, so the row stays.
+  relay.removeSubscriber(shop(), 'ann@example.org');
+  expect(db.all('SELECT email FROM subscribers')).toHaveLength(1);
+  expect(mail('ann@example.org').status).toBe(202);
 });
 
 describe('an app the Hub no longer names', () => {

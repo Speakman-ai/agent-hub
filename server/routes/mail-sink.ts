@@ -3,11 +3,19 @@
  * requests of the mail relay, for apps that are tested. Mounted before the sign-in.
  * Each environment has a token of its own, which opens nothing else.
  */
-import { Router, json as jsonBody, type Request, type Response } from 'express';
+import {
+  Router,
+  json as jsonBody,
+  type ErrorRequestHandler,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import {
   AnnouncementSchema,
   MessageSchema,
   SubscriberSchema,
+  refusal,
   type MailAnswer,
 } from '../mail-relay/mail-rules.js';
 import { z, registerPath } from '../openapi/registry.js';
@@ -29,6 +37,7 @@ const bad = {
   400: err('Not a valid request.'),
   401: err('Not the token of a test environment.'),
 };
+const tooLarge = { 413: err('More than 512 KB (`too_large`).') };
 const tags = ['Environments'];
 const about = 'For pull request and QA environments, with the token they are given.';
 
@@ -39,7 +48,7 @@ registerPath({
   summary: 'Keep a transactional mail of a test environment',
   description: about,
   request: { body: { content: json(MessageSchema) } },
-  responses: { 202: accepted, ...bad },
+  responses: { 202: accepted, ...bad, ...tooLarge },
 });
 registerPath({
   method: 'post',
@@ -51,6 +60,7 @@ registerPath({
   responses: {
     201: { description: 'Added.', content: json(z.object({ state: z.string() })) },
     ...bad,
+    ...tooLarge,
   },
 });
 registerPath({
@@ -69,46 +79,69 @@ registerPath({
   summary: 'Keep an announcement of a test environment',
   description: about,
   request: { body: { content: json(AnnouncementSchema) } },
-  responses: { 202: accepted, ...bad, 409: err('Nobody is on the list (`no_subscribers`).') },
+  responses: {
+    202: accepted,
+    ...bad,
+    ...tooLarge,
+    409: err('Nobody is on the list (`no_subscribers`).'),
+  },
 });
+
+function send(res: Response, { status, body }: MailAnswer): void {
+  if (body) res.status(status).json(body);
+  else res.status(status).end();
+}
+
+/** Before the body is read. */
+function environmentOnly(req: Request, res: Response, next: NextFunction): void {
+  const env = sinkEnvironmentOf(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '');
+  if (!env) return send(res, refusal(401, 'unauthorized', 'Not the token of a test environment.'));
+  res.locals.environment = env;
+  next();
+}
+
+/** In the relay's own words, so an app sees in a test what it would see live. */
+const unreadable: ErrorRequestHandler = (e, _req, res, next) => {
+  const status = (e as { status?: number } | null)?.status;
+  if (res.headersSent || !status || status >= 500) return next(e);
+  send(
+    res,
+    status === 413
+      ? refusal(413, 'too_large', 'The request is too large.')
+      : refusal(400, 'invalid_request', 'The body must be JSON.'),
+  );
+};
 
 export default function createMailSinkRoutes(): Router {
   const router = Router();
   const body = jsonBody({ limit: '512kb', type: () => true });
-
   const answer =
-    (use: (env: SinkEnvironment, req: Request) => MailAnswer) => (req: Request, res: Response) => {
-      const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
-      const env = sinkEnvironmentOf(token);
-      if (!env) {
-        res
-          .status(401)
-          .json({ error: 'Not the token of a test environment.', code: 'unauthorized' });
-        return;
-      }
-      const { status, body: sent } = use(env, req);
-      if (sent) res.status(status).json(sent);
-      else res.status(status).end();
-    };
+    (use: (env: SinkEnvironment, req: Request) => MailAnswer) => (req: Request, res: Response) =>
+      send(res, use(res.locals.environment as SinkEnvironment, req));
 
   router.post(
     '/api/mail-sink/v1/messages',
+    environmentOnly,
     body,
     answer((env, req) => mailSink.message(env, req.body)),
   );
   router.post(
     '/api/mail-sink/v1/subscribers',
+    environmentOnly,
     body,
     answer((env, req) => mailSink.subscriber(env, req.body)),
   );
   router.delete(
     '/api/mail-sink/v1/subscribers/:email',
+    environmentOnly,
     answer((env, req) => mailSink.removeSubscriber(env, String(req.params.email))),
   );
   router.post(
     '/api/mail-sink/v1/announcements',
+    environmentOnly,
     body,
     answer((env, req) => mailSink.announcement(env, req.body)),
   );
+  router.use('/api/mail-sink', unreadable);
   return router;
 }

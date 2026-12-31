@@ -37,33 +37,35 @@ Do not list them under `secrets:` of the `preview` block. Builds get placeholder
 
 Each request has the header `Authorization: Bearer <MAIL_API_TOKEN>` and a JSON body. Errors have `error` and `code`.
 
-| Request                          | Body                                                   | Answer                                             |
-| -------------------------------- | ------------------------------------------------------ | -------------------------------------------------- |
-| `POST /v1/messages`              | `to`, `subject`, `text` and/or `html`, optional `from` | 202 with `id`. One recipient                       |
-| `GET /v1/messages/<id>`          |                                                        | `state`, such as `sent`, `delivered` or `bounced`  |
-| `POST /v1/subscribers`           | `email`, `consentedAt` (ISO 8601)                      | 201, or 200 when already there                     |
-| `DELETE /v1/subscribers/<email>` |                                                        | 204. For a switch in the app's own settings        |
-| `POST /v1/announcements`         | `subject`, `text`                                      | 202 with `id` and `recipients`. Waits for a person |
-| `GET /v1/announcements/<id>`     |                                                        | `state`, `sent`                                    |
+| Request                          | Body                                                   | Answer                                                          |
+| -------------------------------- | ------------------------------------------------------ | --------------------------------------------------------------- |
+| `POST /v1/messages`              | `to`, `subject`, `text` and/or `html`, optional `from` | 202 with `id`. One recipient                                    |
+| `GET /v1/messages/<id>`          |                                                        | `state`, such as `sent`, `delivered` or `bounced`, and `detail` |
+| `POST /v1/subscribers`           | `email`, `consentedAt` (ISO 8601)                      | 201, or 200 when already there                                  |
+| `DELETE /v1/subscribers/<email>` |                                                        | 204. For a switch in the app's own settings                     |
+| `POST /v1/announcements`         | `subject`, `text`                                      | 202 with `id` and `recipients`. Waits for a person              |
+| `GET /v1/announcements/<id>`     |                                                        | `state`, `sent`                                                 |
 
 The test sink answers the four that change something; it has no `GET`.
 
 **Sender.** Without `from`, mail comes from `<project>@<apps base>`, or from `noreply@<custom domain>` once that domain has passed. Announcements come from `<project>+news@<apps base>` or `news@<custom domain>`. `from` may be any address at the custom domain. Nobody receives answers to the built-in address, so the text should name another way to reach the owner.
 
+The sender is checked again at every try to send, against what the relay knows then. When the app cannot use the domain any more, because it was removed, went to another project, or a record or SES's confirmation is missing, a mail that was accepted with it goes out from the built-in address. It is not dropped, because somebody may wait for it to sign in, and it never goes out from the lost domain. The mail's `detail` and the Email page say so. Announcements get their sender only when they go out, so one that waited for approval follows the same rule.
+
 ## Rules
 
-| Rule                                                                                | Refused with                                      |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------- |
-| A transactional mail has one recipient                                              | `invalid_request`                                 |
-| 500 transactional mails per app and UTC day (`production_mail_daily_limit`)         | `daily_limit`                                     |
-| 20 transactional mails to one address in 24 hours                                   | `recipient_limit`                                 |
-| The same subject and text to more than 50 people within an hour                     | `looks_like_an_announcement`                      |
-| Nothing to an address that bounced for good or complained                           | `recipient_suppressed`                            |
-| A custom domain sends once its records and the mail service's own check passed      | `sender_domain_not_ready`, naming what is missing |
-| An announcement goes only to the app's subscribers, and each one waits for a person | `no_subscribers`                                  |
-| Who unsubscribed by the link cannot be added again by the app                       | `unsubscribed`                                    |
-| 1000 new subscribers per app in 24 hours, 3 open announcements                      | `subscriber_limit`, `too_many_announcements`      |
-| 20 requests per app and second                                                      | `too_many_requests`                               |
+| Rule                                                                                    | Refused with                                      |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| A transactional mail has one recipient                                                  | `invalid_request`                                 |
+| 500 transactional mails per app and UTC day (`production_mail_daily_limit`)             | `daily_limit`                                     |
+| 20 transactional mails to one address in 24 hours                                       | `recipient_limit`                                 |
+| The same subject and text to more than 50 people within an hour                         | `looks_like_an_announcement`                      |
+| Nothing to an address that bounced for good or complained                               | `recipient_suppressed`                            |
+| A custom domain sends once its records and the mail service's own check passed          | `sender_domain_not_ready`, naming what is missing |
+| An announcement goes only to the app's subscribers, and each one waits for a person     | `no_subscribers`                                  |
+| Who unsubscribed by the link cannot be added again by the app                           | `unsubscribed`                                    |
+| 1000 new subscribers per app in 24 hours, also when removed again; 3 open announcements | `subscriber_limit`, `too_many_announcements`      |
+| 20 requests per app and second                                                          | `too_many_requests`                               |
 
 Announcement mails are limited to 2000 per app and day (`production_mail_announcement_limit`); the rest of a longer list follows on the next days. They pause once the account has used half of its daily quota, counting what went out since SES was last asked, so that sign-in mail has room.
 
@@ -98,7 +100,7 @@ Pull request and QA environments send nothing. Their variables lead to the Hub (
 
 ## What is recorded
 
-The Hub keeps kind, recipient, result and times of each mail for 40 days, and shows recipients masked. It keeps no subject and no text, except the text of an announcement until it ended. The relay drops a mail's text as soon as SES took it. No address and no text is written to a log. The relay keeps the address of everyone who was on an app's list as long as the app exists, also after they left or the app took them off: the links they got have to go on working. A deleted project's records go at once from the Hub and after 7 days from the relay, which refuses its token at once.
+The Hub keeps kind, recipient, result and times of each mail for 40 days, and shows recipients masked. It keeps no subject and no text, except the text of an announcement until it ended. The relay drops a mail's text as soon as SES took it. No address and no text is written to a log. The relay keeps the address of everyone who was sent an announcement as long as the app exists, also after they left or the app took them off: the links they got have to go on working. Someone the app takes off before that is deleted. The limit on new subscribers is counted from times alone. A deleted project's records go at once from the Hub and after 7 days from the relay, which refuses its token at once.
 
 ## For code that builds on it
 

@@ -1575,6 +1575,10 @@ const INFRA_HEALTH_INGEST_PATH_RE = /^\/api\/infra\/health\/ingest\/?$/;
 const WIKI_FILE_UPLOAD_PATH = /^\/api\/projects\/[^/]+\/wiki-files\/?$/;
 // Google Chat attachment uploads read the raw body for the same reason.
 const GOOGLE_CHAT_UPLOAD_PATH = /^\/api\/google\/chat\/spaces\/[^/]+\/attachments\/?$/;
+// The mail relay and test environments are other machines with tokens of their own.
+// Their routes check the token first and then read the body with a smaller limit.
+// Matched in any case, as the router does.
+const MAIL_MACHINE_PATH = /^\/api\/(?:mail-sink|production-mail)\//i;
 const globalJsonParser = express.json({
   limit: '20mb',
   verify: (req: Request, _res, buf: Buffer) => {
@@ -1582,6 +1586,7 @@ const globalJsonParser = express.json({
   },
 });
 app.use((req: Request, res: Response, next: NextFunction) => {
+  if (MAIL_MACHINE_PATH.test(req.path)) return next();
   if (
     req.method === 'POST' &&
     (ARTIFACT_UPLOAD_PATH.test(req.path) ||

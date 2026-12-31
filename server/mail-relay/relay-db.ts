@@ -6,9 +6,13 @@
  * body are there only until the mail service took the mail. `reported` is 0 while the
  * Hub has not heard of the row's present state.
  *
- * A subscriber's row is never deleted while the app exists. It holds the token in every
- * link that was sent, counts as an addition, and says who left by the link
- * (`unsubscribed_at`) and whom the app took off (`removed_at`).
+ * Once a subscriber was sent a link (`has_link`), the row is never deleted while the app
+ * exists. It holds the token in every link that was sent, and says who left by the link
+ * (`unsubscribed_at`) and whom the app took off (`removed_at`). `additions` is what the
+ * limit on new subscribers is counted from. It names nobody, and the app cannot undo one.
+ *
+ * `messages.not_sent_as` is the sender a mail was accepted with, when the app could not
+ * use it any more at the last try and the built-in address took its place.
  *
  * `apps.token_hash` tells an app from a later one whose project has the same id.
  */
@@ -54,6 +58,8 @@ const SCHEMA = `
     removed_at      INTEGER,
     PRIMARY KEY (app, email)
   );
+  CREATE TABLE IF NOT EXISTS additions (app TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_additions ON additions(app, at);
   CREATE TABLE IF NOT EXISTS suppressed (
     app    TEXT NOT NULL,
     email  TEXT NOT NULL,
@@ -87,6 +93,22 @@ const SCHEMA = `
   );
 `;
 
+/** Columns a database from before them gets too. Who was on a list then may have a link. */
+const ADDED_COLUMNS = [
+  ['messages', 'not_sent_as', 'TEXT'],
+  ['subscribers', 'has_link', 'INTEGER NOT NULL DEFAULT 1'],
+] as const;
+
+function setUp(db: DatabaseSync): void {
+  const counted = db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'additions'`).get();
+  db.exec(SCHEMA);
+  for (const [table, column, type] of ADDED_COLUMNS) {
+    const known = db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`);
+    if (!known.get(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+  if (!counted) db.exec('INSERT INTO additions (app, at) SELECT app, added_at FROM subscribers');
+}
+
 export type Value = string | number | null;
 export type Row = Record<string, Value>;
 
@@ -101,7 +123,9 @@ export interface RelayDb {
 export function openRelayDb(file: string): RelayDb {
   const db: DatabaseSync = new sqlite.DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
-  db.exec(SCHEMA);
+  db.exec('BEGIN IMMEDIATE');
+  setUp(db);
+  db.exec('COMMIT');
   let depth = 0;
   return {
     run: (sql, ...params) => Number(db.prepare(sql).run(...params).changes),

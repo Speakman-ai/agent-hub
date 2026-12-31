@@ -1394,6 +1394,7 @@ features:
       - Open a mail under Mail from test environments to follow its sign-in link, or GET /api/projects/<id>/production/email?environment=pr-12
     proof:
       - '"Self-running (paused)" shows Ready, "12 of 500", six records of example.com Found, "Shared lists are here" Waiting for a person with its text, and a test mail of pr-12; as the Owner, Send turns it to Allowed'
+      - 'Under Latest mail of "Self-running (paused)" h***@example.org (Sent) and i***@example.org (Delivered) say that the app cannot send from old-shop.example.org any more, so its built-in address was used'
       - 'self-running-active shows "500 of 500" and "Missing:" with names of DNS records; self-running-settings shows Announcements stopped; self-running-supervised shows Waiting for the app'
       - 'As the User the buttons are disabled, and an agent gets 403 production_email_requires_person'
       - 'Harbor Ledger has no Email tab, and GET /api/projects/harbor-ledger/production/email returns 404'

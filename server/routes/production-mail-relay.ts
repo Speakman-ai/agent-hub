@@ -55,6 +55,7 @@ registerPath({
     400: err('Not a valid report.'),
     401: notRelay,
     404: noRelay,
+    413: err('More than 4 MB.'),
   },
 });
 
