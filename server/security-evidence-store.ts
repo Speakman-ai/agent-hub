@@ -5,12 +5,25 @@ import { DEFAULT_EVIDENCE_RETENTION_DAYS } from '../shared/utils/securityEvidenc
 
 const DAY_MS = 86_400_000;
 
+/** A version of the app. `chosenAt`: when its commit was picked to be deployed. */
+export interface ScannedVersion {
+  /** Null for an app a person started without a deployment. */
+  deploymentId: string | null;
+  ref: string;
+  chosenAt: number;
+}
+
 /** One scan, whatever started it. */
 export interface ScanEvidence {
   trigger: string;
   startedAt: number;
   commit: string | null;
   deploymentId: string | null;
+  /**
+   * What visitors got while the live site was scanned. Null when that changed during the
+   * scan. Absent when the live site was not scanned.
+   */
+  live?: ScannedVersion | null;
   runs: Array<{
     category: string;
     scanner: string;

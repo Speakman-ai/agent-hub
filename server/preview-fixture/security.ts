@@ -12,7 +12,14 @@
  *     merged at a commit nothing checked;
  *   - `refound`: the second fix of a critical finding was merged and deployed at once, and
  *     the scan after that deploy still finds it. The Hub has yet to notice the merge;
- *   - `undeployed`: the first fix of one was merged a while ago, and no deploy followed.
+ *   - `undeployed`: the first fix of one was merged a while ago, and no deploy followed;
+ *   - `unscanned`: as before, merged over a day ago and deployed 23 hours after that. The
+ *     last scan is from before the deploy;
+ *   - `neverdeployed`: merged over a day ago and never deployed, with a scan from after that
+ *     day;
+ *   - `oldscan`: the same, but its last scan is from right after the merge;
+ *   - `working`: as `unscanned`, but the site no longer gives its orders to anyone, so the
+ *     next scan finds nothing.
  *
  * `self-running-next-security` (`product-owner.ts`) has two high findings its product owner
  * plans first, and the reports project (`operations-reports.ts`) findings in its report.
@@ -32,7 +39,12 @@ import { getActiveOrgId } from '../orgs.js';
 import { ensureAddressLabel } from '../preview/production-domains-store.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
 import { findProject } from '../project-model.js';
-import { createDeployment, updateDeploymentStatus } from '../deploy/deployment-store.js';
+import {
+  createDeployment,
+  ensureDeploymentEnvironment,
+  setEnvironmentCurrentRef,
+  updateDeploymentStatus,
+} from '../deploy/deployment-store.js';
 import { createScanFindingsStore } from '../security-audit/scan-findings-store.js';
 import { setLiveSiteTransport, type SiteAnswer } from '../security-audit/live-site/transport.js';
 import type { ScanCategory, ScanFindingInput } from '../security-audit/scan-types.js';
@@ -61,7 +73,11 @@ export type SeedSecurity =
   | 'capped'
   | 'evidence'
   | 'refound'
-  | 'undeployed';
+  | 'undeployed'
+  | 'unscanned'
+  | 'neverdeployed'
+  | 'oldscan'
+  | 'working';
 
 export const SECURITY_PROJECTS: Record<SeedSecurity, string> = {
   critical: 'self-running-security-critical',
@@ -71,7 +87,22 @@ export const SECURITY_PROJECTS: Record<SeedSecurity, string> = {
   evidence: 'self-running-evidence',
   refound: 'self-running-security-refound',
   undeployed: 'self-running-security-undeployed',
+  unscanned: 'self-running-security-unscanned',
+  neverdeployed: 'self-running-security-never-deployed',
+  oldscan: 'self-running-security-old-scan',
+  working: 'self-running-security-working',
 };
+
+const MERGED_FIXES = [
+  ...(['refound', 'undeployed', 'unscanned', 'neverdeployed', 'oldscan', 'working'] as const),
+];
+type MergedFix = (typeof MERGED_FIXES)[number];
+const isMergedFix = (kind: SeedSecurity): kind is MergedFix =>
+  (MERGED_FIXES as readonly SeedSecurity[]).includes(kind);
+
+/** Their feature map says that the orders need signing in. */
+export const guardsOrders = (kind: SeedSecurity): boolean =>
+  kind === 'critical' || isMergedFix(kind);
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
@@ -99,7 +130,10 @@ function answer(url: string): SiteAnswer {
     return page({ status: 308, headers: { location: `https://${hostname}${pathname}` } });
   }
   const of = (kind: SeedSecurity) => hostname.startsWith(`${SECURITY_PROJECTS[kind]}.`);
-  if ((of('critical') || of('refound') || of('undeployed')) && pathname === ORDERS) {
+  const kinds = Object.keys(SECURITY_PROJECTS) as SeedSecurity[];
+  const asked = pathname === ORDERS ? kinds.find((kind) => guardsOrders(kind) && of(kind)) : null;
+  if (asked === 'working') return page({ status: 401, body: 'Sign in first' });
+  if (asked) {
     headers['content-type'] = 'application/json';
     return page({ body: '[{"id":1041,"total":"18.50"}]' });
   }
@@ -326,6 +360,8 @@ function seedProductionDeployAt(project: Project, ref: string, at: number): stri
               updated_at = @to WHERE id = @id`,
     )
     .run({ id, from: sql(at), to: sql(at + MINUTE) });
+  ensureDeploymentEnvironment(project.id, 'production');
+  setEnvironmentCurrentRef(project.id, 'production', ref, id);
   return id;
 }
 
@@ -333,8 +369,9 @@ function seedProductionDeployAt(project: Project, ref: string, at: number): stri
  * A critical finding whose fix was merged. In one go: the look at fixes goes on meanwhile,
  * and must not find a half of it.
  */
-function seedMergedFix(project: Project, kind: 'refound' | 'undeployed', now: number): void {
-  const merged = now - 40 * MINUTE;
+function seedMergedFix(project: Project, kind: MergedFix, now: number): void {
+  const recent = kind === 'refound' || kind === 'undeployed';
+  const merged = now - (recent ? 40 * MINUTE : DAY + 2 * 60 * MINUTE);
   const scan = { category: 'live_site' as const, findings: [ORDERS_FINDING] };
   // A commit that is not in the repository, so its time says that it is older.
   seedProductionDeployAt(project, '5e1f0a2'.padEnd(40, '0'), merged - DAY);
@@ -374,7 +411,13 @@ function seedMergedFix(project: Project, kind: 'refound' | 'undeployed', now: nu
       ...{ ...scan, at: merged + 10 * MINUTE, deploymentId },
       trigger: deploymentId ? 'deploy' : 'schedule',
     },
+    ...(kind === 'neverdeployed'
+      ? [{ ...scan, at: merged + DAY + 60 * MINUTE, trigger: 'schedule' as const }]
+      : []),
   ]);
+  if (kind === 'unscanned' || kind === 'working') {
+    seedProductionDeployAt(project, headOf(project), merged + 23 * 60 * MINUTE);
+  }
 }
 
 function seedAnswer(project: Project, target: string, allowed: boolean, at: number): void {
@@ -417,7 +460,7 @@ export function seedSecurity(kind: SeedSecurity, now = Date.now()): void {
   if (kind === 'paused' || kind === 'capped') {
     seedScans(project, [{ ...scan, at: now - DAY, category: 'code', findings: [SQL_FINDING] }]);
   }
-  if (kind === 'refound' || kind === 'undeployed') seedMergedFix(project, kind, now);
+  if (isMergedFix(kind)) seedMergedFix(project, kind, now);
   if (kind === 'evidence') {
     // The week before this one, Monday to Sunday.
     const week = lastReportBoundary({ ...DEFAULT_REPORT_SCHEDULE, hour: 0 }, now) - WEEK;

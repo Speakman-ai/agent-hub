@@ -5141,6 +5141,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   db.exec(PRODUCT_OWNER_SCHEMA);
   db.exec(OPERATIONS_REPORT_SCHEMA);
   db.exec(SECURITY_EVIDENCE_SCHEMA);
+  try {
+    db.exec('ALTER TABLE security_finding_work ADD COLUMN fix_standing TEXT');
+  } catch (_e) {
+    /* column already present */
+  }
   db.exec(STOP_HISTORY_SCHEMA);
   db.exec(LAUNCH_RUN_SCHEMA);
   try {

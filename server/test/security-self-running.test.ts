@@ -24,6 +24,7 @@ import { patchHealthCheck, startHealthCheck } from '../deploy/deploy-health-stor
 import {
   createDeployment,
   ensureDeploymentEnvironment,
+  getDeployment,
   setEnvironmentCurrentRef,
   updateDeploymentStatus,
 } from '../deploy/deployment-store.js';
@@ -48,8 +49,12 @@ import {
 import { runScheduledSecurityScans } from '../security-audit/scheduled-scan.js';
 import type { Scanner, ScanFindingInput } from '../security-audit/scan-types.js';
 import { bareRepoPath } from '../native-pr/host.js';
-import { FIX_LIVE_WAIT_MS } from '../security-fix-outcome.js';
-import { createSecurityChecks, dueSecurityScan } from '../security-checks.js';
+import { FIX_LIVE_WAIT_MS, FIX_SCAN_RETRY_MS, MAX_FIX_SCANS } from '../security-fix-outcome.js';
+import {
+  createSecurityChecks,
+  dueSecurityScan,
+  saveSecurityCheckState,
+} from '../security-checks.js';
 import {
   FIX_IDLE_MS,
   MAX_FIX_ATTEMPTS,
@@ -64,10 +69,15 @@ import {
   onSecurityFindings,
   syncSecurityFindings,
 } from '../security-findings.js';
-import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from '../types.js';
+import type { DeploymentRow, KanbanCardRow, KanbanEpicRow, Project, SessionRow } from '../types.js';
 import { createUser } from '../users-store.js';
 import { hubJobRefusal } from '../hub-jobs.js';
 import type { EvidenceLogWire } from '../../shared/utils/securityEvidence.js';
+import {
+  insertInstance,
+  patchInstance,
+  setCurrentInstanceId,
+} from '../preview/production-environment-store.js';
 import { autonomy, PAUSED } from './autonomy.js';
 import { createAgent, createProject, getRequest } from './helpers.js';
 
@@ -94,9 +104,19 @@ const finding = (over: Partial<ScanFindingInput> = {}): ScanFindingInput => ({
   ...{ filePath: 'server/orders.ts', line: 12, fingerprint: 'orders', controls: ['SOC2-CC6.1'] },
   ...over,
 });
+/** Makes the next scans of a scanner fail. */
+let broken = false;
+/** Rules they cannot evaluate. */
+let skipped: string[] = [];
 const scanner = (category: Scanner['category'] = 'code'): Scanner => ({
   ...{ category, scanner: `stand-in-${category}` },
-  run: async () => ({ findings: found }),
+  run: async () => {
+    if (broken) throw new Error('the site did not answer');
+    return {
+      findings: found,
+      notEvaluated: skipped.map((ruleId) => ({ ruleId, reason: 'the feature map is unreadable' })),
+    };
+  },
 });
 const scan = (trigger: 'manual' | 'schedule' = 'manual', category: Scanner['category'] = 'code') =>
   runAllSecurityScans(
@@ -169,6 +189,8 @@ beforeEach(async () => {
   found = [finding()];
   now = Date.now();
   busy.clear();
+  broken = false;
+  skipped = [];
   handleChat.mockReset().mockResolvedValue(undefined);
   __resetSecurityScanLocks();
   fixes = createSecurityFixes(deps());
@@ -180,20 +202,38 @@ afterEach(() => {
   config.apiKey = null;
 });
 
-function deploy(at: number, state: 'checking' | 'verified' | 'unhealthy' = 'verified'): string {
+/** One that is not live. */
+function deployment(at: number, status: DeploymentRow['status'], goesBackTo?: string) {
   const made = createDeployment({
     ...{ projectId: project.id, environment: 'production', ref: 'abc', trigger: 'push' },
+    sourceDeploymentId: goesBackTo ?? null,
   });
-  const deployment = updateDeploymentStatus(made.id, 'success', {})!;
+  updateDeploymentStatus(made.id, status, {});
   const sql = new Date(at).toISOString().slice(0, 19).replace('T', ' ');
   getDb()
     .prepare('UPDATE deployments SET created_at = ?, completed_at = ? WHERE id = ?')
     .run(sql, sql, made.id);
+  return getDeployment(made.id)!;
+}
+
+function deploy(
+  at: number,
+  state: 'checking' | 'verified' | 'unhealthy' = 'verified',
+  goesBackTo?: string,
+): string {
+  const made = deployment(at, 'success', goesBackTo);
   const health = {
     ...{ url: 'https://shop.example.com/up', status: 200 },
     ...{ startTimeoutSeconds: 30, windowSeconds: 30 },
   };
-  startHealthCheck({ deployment, health, from: null, rangeLinks: null, deployLog: '', now: at });
+  startHealthCheck({
+    deployment: made,
+    health,
+    from: null,
+    rangeLinks: null,
+    deployLog: '',
+    now: at,
+  });
   if (state !== 'checking') patchHealthCheck(made.id, { state, finished: 1 });
   ensureDeploymentEnvironment(project.id, 'production');
   setEnvironmentCurrentRef(project.id, 'production', 'abc', made.id);
@@ -507,6 +547,11 @@ describe('a critical finding', () => {
       expect(state()).toMatchObject({ fix_state: 'running' });
       now += 60_000;
     };
+    const scanRuns = () =>
+      getDb()
+        .prepare('SELECT COUNT(*) FROM security_scan_runs WHERE project_id = ?')
+        .pluck()
+        .get(project.id) as number;
     const scanSite = () => scan('schedule', 'live_site');
 
     it('is open again after a deploy that began between the merge and the look', async () => {
@@ -628,6 +673,379 @@ describe('a critical finding', () => {
       await scanSite();
       await fixes.tick();
       expect(state()).toMatchObject({ fix_state: 'running', attempts: 2 });
+    });
+
+    describe('stands by what is live when it is decided', () => {
+      const HOUR = 60 * 60_000;
+      const told = () => notices().filter((n) => !n.title.endsWith('a critical security finding'));
+      /** The scans Agent Hub makes by itself. */
+      const job = () =>
+        createSecurityChecks({
+          ...{ broadcast: () => {}, projectsIn: () => [project], now: () => now },
+          orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+          scan: {
+            ...{ scanners: [scanner('live_site')], now: () => now, log: () => {} },
+            ...{ isHosted: () => false, runDependencyScan: vi.fn() as never },
+          },
+        });
+      /** Merged, with what was live before, and a scan of that after ten minutes. */
+      const merge = async () => {
+        await startFix();
+        const before = deploy(now - 50_000);
+        saveSecurityCheckState(project.id, { scannedAt: now + 2 * DAY, deploymentId: before });
+        const merged = now;
+        mergeFix(merged);
+        now = merged + 10 * 60_000;
+        await scanSite();
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'merged' });
+        return { merged, before };
+      };
+      const expectWaiting = () => {
+        expect(state()).toMatchObject({ status: 'open', fix_state: 'merged', attempts: 1 });
+        expect(columnOf(cards()[0]!)).toBe('Done');
+        expect(cardsNobodyWorksOn(project.id)).toEqual([]);
+        expect(handleChat).toHaveBeenCalledTimes(1);
+      };
+
+      it('is not called "not live" when it was deployed after the last scan', async () => {
+        const { merged } = await merge();
+        const id = deploy(merged + 23 * HOUR);
+        now = merged + FIX_LIVE_WAIT_MS;
+        await fixes.tick();
+        now += 5 * HOUR;
+        await fixes.tick();
+        expectWaiting();
+        expect(told()).toEqual([]);
+        expect(await fixText()).toBe(
+          'A fix was merged and is live. The next scan shows whether it worked.',
+        );
+
+        found = [];
+        await job().tick();
+        await fixes.tick();
+        expect(state()).toMatchObject({ status: 'fixed', fix_state: null, fix_standing: null });
+        const scans = getDb()
+          .prepare(`SELECT data FROM evidence_events WHERE project_id = ? AND kind = 'scan'`)
+          .pluck()
+          .all(project.id) as string[];
+        expect(JSON.parse(scans.at(-1)!).live).toMatchObject({ deploymentId: id });
+      });
+
+      it('is not repaired because a scan of the version before missed it', async () => {
+        const { merged } = await merge();
+        found = [];
+        now += HOUR;
+        await scanSite();
+        await fixes.tick();
+        expectWaiting();
+        deploy(now + 5000);
+        now += HOUR;
+        await fixes.tick();
+        expectWaiting();
+        await scanSite();
+        await fixes.tick();
+        expect(state().status).toBe('fixed');
+        expect(merged).toBeLessThan(now);
+      });
+
+      it('is not repaired by a scan of the fix that skipped its rule', async () => {
+        const { merged } = await merge();
+        found = [];
+        now += HOUR;
+        // The old version, which marks the finding as fixed.
+        await scanSite();
+        deploy(merged + 3 * HOUR);
+        now = merged + 4 * HOUR;
+        skipped = ['sql-injection'];
+        await scanSite();
+        await fixes.tick();
+        expect((await listed()).findings[0].status).toBe('fixed');
+        expectWaiting();
+
+        now += FIX_SCAN_RETRY_MS;
+        skipped = ['another-rule'];
+        await fixes.tick();
+        await job().tick();
+        await fixes.tick();
+        expect(state().status).toBe('fixed');
+      });
+
+      it('needs a scan from after the day also to say that it is gone', async () => {
+        const { merged } = await merge();
+        found = [];
+        now += HOUR;
+        await scanSite();
+        now = merged + FIX_LIVE_WAIT_MS;
+        await fixes.tick();
+        expectWaiting();
+        await job().tick();
+        await fixes.tick();
+        expect(state().status).toBe('fixed');
+      });
+
+      it('is unverified, not "not live", when no scan after the day gives an answer', async () => {
+        const { merged } = await merge();
+        now = merged + FIX_LIVE_WAIT_MS;
+        broken = true;
+        for (let i = 0; i < MAX_FIX_SCANS; i++) {
+          await fixes.tick();
+          expect(state().fix_standing).toBe('waiting');
+          await job().tick();
+          now += FIX_SCAN_RETRY_MS;
+        }
+        await fixes.tick();
+        await fixes.tick();
+        expectWaiting();
+        expect(state()).toMatchObject({ fix_standing: 'unverified' });
+        expect(state().fix_note).toContain('3 scans of the live site gave no answer');
+        expect(state().fix_note).toContain('It was not deployed after the merge.');
+        expect(told().map((n) => n.title)).toEqual([
+          'Shop: a merged security fix could not be verified',
+        ]);
+
+        broken = false;
+        await scanSite();
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'next_epic', attempts: 1 });
+      });
+
+      it('is unverified as well when it is not live and automatic scans are off', async () => {
+        const { merged } = await merge();
+        project.securityScan = { schedule: 'off' };
+        now = merged + FIX_LIVE_WAIT_MS;
+        await fixes.tick();
+        expectWaiting();
+        expect(state()).toMatchObject({ fix_standing: 'unverified' });
+        expect(state().fix_note).toContain('automatic scans of the live site are off');
+        delete project.securityScan;
+      });
+
+      it('leaves no finding open that is gone though the fix never went live', async () => {
+        const { merged } = await merge();
+        found = [];
+        now = merged + FIX_LIVE_WAIT_MS;
+        await scanSite();
+        await fixes.tick();
+        expect(state().status).toBe('fixed');
+        expect(told()).toEqual([]);
+      });
+
+      it('needs a scan from after the day to say that it is not live, and asks for one', async () => {
+        const { merged } = await merge();
+        now = merged + FIX_LIVE_WAIT_MS + HOUR;
+        await fixes.tick();
+        expectWaiting();
+        expect(await fixText()).not.toContain('without it');
+        await job().tick();
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'next_epic', attempts: 1 });
+        expect(await fixText()).toContain('It was not deployed after the merge.');
+      });
+
+      it('waits for the owner when its deploy does, and tells them once', async () => {
+        const { merged } = await merge();
+        const waits = deployment(merged + HOUR, 'awaiting_approval');
+        await fixes.tick();
+        expect(told()).toEqual([]);
+        expect(await fixText()).toContain('waits for a person to allow it');
+        now = merged + FIX_LIVE_WAIT_MS;
+        await scanSite();
+        await fixes.tick();
+        now += HOUR;
+        await fixes.tick();
+        expectWaiting();
+        expect(told().map((n) => n.title)).toEqual([
+          'Shop: the deploy of a security fix waits for a person',
+        ]);
+
+        updateDeploymentStatus(waits.id, 'cancelled', {});
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'next_epic' });
+        expect(state().fix_note).toContain('cancelled or not allowed');
+      });
+
+      it('waits while the project is paused, and says that this is why', async () => {
+        const { merged } = await merge();
+        project.autonomy = { ...PAUSED, ownerUserId: ownerId };
+        now = merged + FIX_LIVE_WAIT_MS;
+        await scanSite();
+        await fixes.tick();
+        await fixes.tick();
+        expectWaiting();
+        expect(told()).toHaveLength(1);
+        expect(await fixText()).toContain('The project is paused');
+      });
+
+      it('says that its deploy failed', async () => {
+        const { merged } = await merge();
+        deployment(merged + HOUR, 'error');
+        now = merged + FIX_LIVE_WAIT_MS;
+        await scanSite();
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'next_epic', attempts: 1 });
+        expect(state().fix_note).toContain('Its deploy failed.');
+      });
+
+      it('waits for a deploy of it that is under way, however late', async () => {
+        const { merged } = await merge();
+        now = merged + FIX_LIVE_WAIT_MS;
+        deployment(now, 'running');
+        await scanSite();
+        await fixes.tick();
+        expectWaiting();
+        expect(told()).toEqual([]);
+      });
+
+      it('is not live any more once the health check switched it back', async () => {
+        const { merged, before } = await merge();
+        const live = deploy(merged + HOUR, 'checking');
+        now = merged + 2 * HOUR;
+        // It works, but nobody knows yet whether the version stays.
+        found = [];
+        await scanSite();
+        await fixes.tick();
+        expectWaiting();
+
+        patchHealthCheck(live, { state: 'unhealthy', finished: 1 });
+        await fixes.tick();
+        expectWaiting();
+        const back = deploy(now + 5000, 'verified', before);
+        patchHealthCheck(live, { rollback_deployment_id: back, rollback_result: 'verified' });
+        found = [finding({ filePath: undefined, resource: '/api/orders' })];
+        now += HOUR;
+        await scanSite();
+        await fixes.tick();
+        expectWaiting();
+
+        now = merged + FIX_LIVE_WAIT_MS;
+        await scanSite();
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'next_epic', attempts: 1 });
+        expect(state().fix_note).toContain('failed its health check and was switched back');
+      });
+
+      it('is unverified after so many scans without an answer, and no try is counted', async () => {
+        const { merged } = await merge();
+        deploy(merged + HOUR);
+        now = merged + 2 * HOUR;
+        broken = true;
+        for (let i = 0; i < MAX_FIX_SCANS; i++) {
+          await fixes.tick();
+          expectWaiting();
+          expect(told()).toEqual([]);
+          await job().tick();
+          // Not again before the time for a retry.
+          const made = scanRuns();
+          await fixes.tick();
+          await job().tick();
+          expect(scanRuns()).toBe(made);
+          now += FIX_SCAN_RETRY_MS;
+        }
+        await fixes.tick();
+        await fixes.tick();
+        const made = scanRuns();
+        await job().tick();
+        expect(scanRuns()).toBe(made);
+        expectWaiting();
+        expect((await listed()).findings[0].automaticFix).toMatchObject({
+          ...{ state: 'unverified', text: expect.stringContaining('could not be verified') },
+        });
+        expect(told().map((n) => n.title)).toEqual([
+          'Shop: a merged security fix could not be verified',
+        ]);
+        const inputs = await gatherProductInputs({ ...{ project, now, deps: deps() as never } });
+        const input = inputs.find((i) => i.key === 'security_findings')!.text;
+        expect(input).toContain('not work for this epic');
+        expect(input).not.toContain('has to be in this epic');
+        const content = (await reportSections()
+          .find((s) => s.key === 'security')!
+          .read({ ...{ project, orgId: getActiveOrgId(), from: merged, to: now + 1, now } }))!;
+        expect(content.facts!.join()).toContain('could not be verified: 1');
+        expect(content.figures!.find((f) => f.key === 'fixed')!.value).toBe(0);
+
+        // A scan that can tell still decides.
+        broken = false;
+        await scanSite();
+        await fixes.tick();
+        expect(state()).toMatchObject({ fix_state: 'running', attempts: 2, fix_standing: null });
+      });
+
+      it('is unverified when automatic scans are off', async () => {
+        const { merged } = await merge();
+        project.securityScan = { schedule: 'off' };
+        deploy(merged + HOUR);
+        now = merged + 2 * HOUR;
+        await fixes.tick();
+        expectWaiting();
+        expect(await fixText()).toContain('automatic scans of the live site are off');
+        delete project.securityScan;
+      });
+
+      it('is scanned after its deploy also when a scan was running then', async () => {
+        const { merged } = await merge();
+        let end = () => {};
+        const other = tryWithSecurityScanLock(
+          { projectId: project.id, trigger: 'manual' },
+          ['code'],
+          () => new Promise<void>((resolve) => (end = resolve)),
+        )!;
+        deploy(merged + HOUR);
+        now = merged + HOUR + 60_000;
+        found = [];
+        const checks = job();
+        await fixes.tick();
+        await checks.tick();
+        expectWaiting();
+        end();
+        await other.done;
+        await checks.tick();
+        await fixes.tick();
+        expect(state().status).toBe('fixed');
+      });
+
+      it('takes nothing from a scan during which the version changed', async () => {
+        const { merged } = await merge();
+        found = [];
+        now = merged + HOUR;
+        await runAllSecurityScans(
+          {
+            ...{ stmts: getStmts(), broadcast: () => {}, now: () => now, log: () => {} },
+            scanners: [
+              {
+                ...scanner('live_site'),
+                run: async () => {
+                  deploy(now);
+                  return { findings: [] };
+                },
+              },
+            ],
+          },
+          { project, categories: ['live_site'], trigger: 'manual' },
+        );
+        await fixes.tick();
+        expectWaiting();
+        now += 60_000;
+        await scanSite();
+        await fixes.tick();
+        expect(state().status).toBe('fixed');
+      });
+
+      it('is live when a person started the app at a commit that has it', async () => {
+        const { merged } = await merge();
+        const id = randomUUID();
+        const orgId = getActiveOrgId();
+        insertInstance({
+          ...{ id, orgId, projectId: project.id, slot: 'live', size: 'small', imageId: id },
+          ...{ commitSha: 'abc', copyPlanOf: null, startedBy: ownerId, now: merged + HOUR },
+        });
+        patchInstance(id, { state: 'live', liveSince: merged + HOUR });
+        setCurrentInstanceId(orgId, project.id, id);
+        now = merged + FIX_LIVE_WAIT_MS + HOUR;
+        await fixes.tick();
+        expectWaiting();
+        expect(await fixText()).toContain('is live');
+      });
     });
 
     it('gets its card back as well when it is a high one an epic repaired', async () => {

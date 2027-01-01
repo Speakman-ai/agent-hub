@@ -27,14 +27,20 @@ registerReportSection({
     const ofLevel = (level: string) => open.filter((f) => f.severity === level);
     const openItem = (f: FindingWork): ReportItem => ({
       title: f.title,
-      detail: `Open for ${durationText(now - f.opened_at)}.`,
+      detail: `Open for ${durationText(now - f.opened_at)}.${f.fix_standing ? ` ${f.fix_note}` : ''}`,
       at: new Date(f.opened_at).toISOString(),
       route,
     });
+    const unverified = open.filter((f) => f.fix_standing === 'unverified');
     const urgent = ofLevel('critical').length + ofLevel('high').length;
     return {
       facts: [
         `Security findings open when this report was made: ${open.length}, of which ${urgent} are critical or high. Fixed in this period: ${fixed.length}.`,
+        ...(unverified.length > 0
+          ? [
+              `Open findings with a merged fix that could not be verified: ${unverified.length}. They are neither repaired nor work for the next epic.`,
+            ]
+          : []),
         ...(unchecked.length > 0
           ? [
               `Changes merged in this period with no review, tests or QA recorded for the merged commit: ${unchecked.length}.`,

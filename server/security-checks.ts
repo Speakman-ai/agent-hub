@@ -8,6 +8,9 @@
  * followed up too. Scans run one at a time over the whole Hub, and one that runs for the
  * project already takes the place of the one that is due.
  *
+ * While a merged fix of the live site waits for a scan that can tell whether it worked,
+ * `security-fixes.ts` asks for one with {@link askLiveSiteScan}. It waits for a running scan.
+ *
  * Scanning protects, so it goes on while the project is paused or at a cap. Only the
  * advice a model gives about findings is left out then (`security-audit/run-all.ts`).
  * While the option is off it goes on too: the app is still on the internet.
@@ -23,6 +26,7 @@ import { PRODUCTION_ENVIRONMENT } from './preview/production-environment.js';
 import {
   beginSecurityScan,
   enabledSecurityCategories,
+  securityCategoryEnabled,
   securityScanInProgress,
   type RunAllDeps,
 } from './security-audit/run-all.js';
@@ -85,6 +89,22 @@ export function dueSecurityScan(
   return { trigger: 'schedule', deploymentId: last?.deploymentId ?? null };
 }
 
+/** Whether the live site is scanned without a person asking for it. */
+export const scansLiveSite = (project: Project): boolean =>
+  !!project.autonomy &&
+  project.gitHost === 'agenthub' &&
+  resolveEffectiveSchedule(project, 'weekly') !== null &&
+  securityCategoryEnabled(project, 'live_site');
+
+const asked = new Set<string>();
+const keyOf = (orgId: string, projectId: string): string => `${orgId}:${projectId}`;
+
+/** Said at every look at the fixes, so a restart or a scan that came first loses nothing. */
+export function askLiveSiteScan(orgId: string, projectId: string, wanted: boolean): void {
+  if (wanted) asked.add(keyOf(orgId, projectId));
+  else asked.delete(keyOf(orgId, projectId));
+}
+
 export interface SecurityChecksDeps {
   broadcast: BroadcastFn;
   orgs: () => OrgDatabase[];
@@ -102,26 +122,29 @@ export function createSecurityChecks(deps: SecurityChecksDeps): { tick: () => Pr
   async function check(orgId: string, projectId: string): Promise<void> {
     const project = deps.projectsIn(orgId).find((p) => p.id === projectId);
     const now = clock();
-    const key = `${orgId}:${projectId}`;
+    const key = keyOf(orgId, projectId);
     if (!project || now < (retryAt.get(key) ?? 0)) return;
     pruneEvidence(projectId, now);
     const due = dueSecurityScan(project, now);
-    if (!due || securityScanInProgress(projectId)) return;
-    const categories = enabledSecurityCategories(project, due.trigger);
+    const ofFix = !due && asked.has(key) && scansLiveSite(project);
+    if ((!due && !ofFix) || securityScanInProgress(projectId)) return;
+    const trigger = due?.trigger ?? 'schedule';
+    const categories = due ? enabledSecurityCategories(project, trigger) : ['live_site' as const];
     if (categories.length === 0) return;
     const started = beginSecurityScan(
       { stmts: getStmts(), broadcast: deps.broadcast, ...deps.scan },
       {
-        ...{ project, categories, trigger: due.trigger, createdBy: null },
-        deploymentId: due.trigger === 'deploy' ? due.deploymentId : null,
+        ...{ project, categories, trigger, createdBy: null },
+        deploymentId: due?.trigger === 'deploy' ? due.deploymentId : null,
       },
     );
     if (!started) return;
+    asked.delete(key);
     retryAt.set(key, now + RETRY_MS);
     await started.done;
     retryAt.delete(key);
     // Only now: a scan that a restart cut off is done again.
-    saveSecurityCheckState(projectId, { scannedAt: now, deploymentId: due.deploymentId });
+    if (due) saveSecurityCheckState(projectId, { scannedAt: now, deploymentId: due.deploymentId });
   }
 
   let running: Promise<void> | null = null;

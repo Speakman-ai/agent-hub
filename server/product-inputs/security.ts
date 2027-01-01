@@ -19,11 +19,13 @@ registerProductInput<{ open: FindingWork[]; waiting: Set<string> }>({
     if (open.length === 0) return 'None.';
     const lines = open.slice(0, SHOWN).map((f) => {
       const card = f.card_id
-        ? waiting.has(f.card_id)
-          ? `, card \`${f.card_id}\` has to be in this epic`
-          : f.agent_fixes
-            ? ', somebody works on it already'
-            : ', only a person can repair it'
+        ? f.fix_standing
+          ? `, not work for this epic. ${f.fix_note}`
+          : waiting.has(f.card_id)
+            ? `, card \`${f.card_id}\` has to be in this epic`
+            : f.agent_fixes
+              ? ', somebody works on it already'
+              : ', only a person can repair it'
         : '';
       return `- ${f.severity}, ${tabLabel(f.category as SecurityCategory)}, open for ${durationText(now - f.opened_at)}${card}: ${f.title}`;
     });

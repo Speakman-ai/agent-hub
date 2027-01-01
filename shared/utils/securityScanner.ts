@@ -659,7 +659,8 @@ export const SELF_RUNNING_SCAN_NOTE =
 
 /** What Agent Hub does by itself about a critical finding of a self-running project. */
 export interface SecurityAutomaticFix {
-  state: 'waiting' | 'asked' | 'running' | 'merged' | 'next_epic' | 'person';
+  /** `unverified`: merged, and no scan can tell whether it worked. */
+  state: 'waiting' | 'asked' | 'running' | 'merged' | 'unverified' | 'next_epic' | 'person';
   /** In full sentences. */
   text: string;
   sessionId: string | null;

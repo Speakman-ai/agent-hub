@@ -5,7 +5,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { signInRoutesOf } from '../security-audit/live-site/scanner.js';
+import { getStmts } from '../db.js';
+import { createLiveSiteScanner, signInRoutesOf } from '../security-audit/live-site/scanner.js';
+import { runAllSecurityScans } from '../security-audit/run-all.js';
 import { checkLiveSite } from '../security-audit/live-site/check.js';
 import { liveSiteTransport, setLiveSiteTransport } from '../security-audit/live-site/transport.js';
 import { findProject } from '../project-model.js';
@@ -31,6 +33,7 @@ const DAY = 86_400_000;
 async function make(kind: SeedSecurity) {
   const id = SECURITY_PROJECTS[kind];
   const cwd = path.join(root, id);
+  if (findProject(id)) return { id, cwd };
   createCheckout(cwd, id);
   await createProject({ id, name: id, cwd });
   const owner = createUser({ username: `${kind}@example.com`, passwordHash: 'h' }).id;
@@ -88,17 +91,55 @@ describe('the security test data', () => {
     }
   });
 
-  it('has a fix that did not work, and one that was not deployed yet', async () => {
-    const outcomes = [];
-    for (const kind of ['refound', 'undeployed'] as const) {
+  it('has a merged fix for each way one can stand', async () => {
+    const outcomes: Record<string, unknown> = {};
+    for (const kind of [
+      ...(['refound', 'undeployed', 'unscanned', 'neverdeployed', 'oldscan'] as const),
+    ]) {
       const { id } = await make(kind);
       const [row] = listFindingWork(id);
       const card = findingCard(row!)!;
       expect(row).toMatchObject({ severity: 'critical', status: 'open', fix_state: 'running' });
       expect(cardIsDone(card)).toBe(true);
-      outcomes.push(await fixOutcome(row!, mergeOfFinding(row!, card)!, Date.now()));
+      outcomes[kind] = await fixOutcome(() => ({
+        ...{ projectId: id, findingId: row!.finding_id, lastSeenAt: row!.last_seen_at },
+        ...{ merge: mergeOfFinding(row!, card)!, hold: null, canScan: true, now: Date.now() },
+      }));
     }
-    expect(outcomes).toEqual(['still_found', 'pending']);
+    expect(outcomes).toMatchObject({
+      refound: { kind: 'still_found' },
+      undeployed: { kind: 'waiting', scan: false },
+      unscanned: { kind: 'waiting', note: expect.stringContaining('is live'), scan: true },
+      neverdeployed: { kind: 'not_live' },
+      oldscan: { kind: 'waiting', scan: true },
+    });
+  });
+
+  it('finds the same problem again when a person scans the one with the old scan', async () => {
+    const { id } = await make('oldscan');
+    const before = listFindingWork(id);
+    await runAllSecurityScans(
+      {
+        ...{ stmts: getStmts(), broadcast: () => {}, log: () => {} },
+        scanners: [
+          createLiveSiteScanner({
+            ...{ origins: () => [`https://${id}.example-apps.com`], pauseMs: 0 },
+            signInRoutes: async () => ['/api/orders'],
+          }),
+        ],
+      },
+      { project: findProject(id)!, categories: ['live_site'], trigger: 'manual' },
+    );
+    const after = listFindingWork(id);
+    expect(after.map((f) => f.finding_id)).toEqual(before.map((f) => f.finding_id));
+    const [row] = after;
+    expect(row!.last_seen_at).toBeGreaterThan(before[0]!.last_seen_at);
+    const outcome = await fixOutcome(() => ({
+      ...{ projectId: id, findingId: row!.finding_id, lastSeenAt: row!.last_seen_at },
+      ...{ merge: mergeOfFinding(row!, findingCard(row!)!)!, hold: null, canScan: true },
+      now: Date.now(),
+    }));
+    expect(outcome).toMatchObject({ kind: 'not_live' });
   });
 
   it('has a week of evidence, and a scan and a deploy before it', async () => {

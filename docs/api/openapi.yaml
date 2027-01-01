@@ -23946,8 +23946,10 @@ components:
                 - asked
                 - running
                 - merged
+                - unverified
                 - next_epic
                 - person
+              description: "`unverified`: a fix was merged, and Agent Hub could not tell whether it worked. It is neither repaired nor open work."
             text:
               type: string
               description: How it stands, or why no fix was started, in full sentences.
@@ -24092,8 +24094,10 @@ components:
                 - asked
                 - running
                 - merged
+                - unverified
                 - next_epic
                 - person
+              description: "`unverified`: a fix was merged, and Agent Hub could not tell whether it worked. It is neither repaired nor open work."
             text:
               type: string
               description: How it stands, or why no fix was started, in full sentences.

@@ -18,7 +18,12 @@ export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'unkn
 /** On findings of a project with the self-running option on. */
 export const AutomaticFixSchema = z
   .object({
-    state: z.enum(['waiting', 'asked', 'running', 'merged', 'next_epic', 'person']),
+    state: z
+      .enum(['waiting', 'asked', 'running', 'merged', 'unverified', 'next_epic', 'person'])
+      .openapi({
+        description:
+          '`unverified`: a fix was merged, and Agent Hub could not tell whether it worked. It is neither repaired nor open work.',
+      }),
     text: z.string().openapi({
       description: 'How it stands, or why no fix was started, in full sentences.',
     }),

@@ -19,8 +19,18 @@ import { getDb, getStmts } from './db.js';
 import { isColumnDone, isColumnNotStarted } from './kanban-blockers.js';
 import { automaticWorkOwner } from './project-autonomy.js';
 import { getOrCreateBoard } from './routes/board.js';
-import { recordEvidence, type ScanEvidence } from './security-evidence-store.js';
-import { FIX_OUTCOME_NOTES, foundInMergedCode, mergeOfFinding } from './security-fix-outcome.js';
+import {
+  recordEvidence,
+  type ScanEvidence,
+  type ScannedVersion,
+} from './security-evidence-store.js';
+import {
+  foundInMergedCode,
+  mergeOfFinding,
+  STILL_FOUND_NOTE,
+  type FixMerge,
+  type FixStanding,
+} from './security-fix-outcome.js';
 import {
   createSecurityAuditStore,
   type SecurityFindingRow,
@@ -79,6 +89,11 @@ export interface FindingWork {
   approval_id: string | null;
   /** A person allowed the fix. */
   approved: 0 | 1;
+  /**
+   * How a merged fix of the live site stands while nothing is decided about it, as of the
+   * last look. `fix_note` says it in words. Null when no such fix is waited for.
+   */
+  fix_standing: FixStanding | null;
   /** JSON of what its owner has yet to be told. */
   notice: string | null;
 }
@@ -229,6 +244,22 @@ export const findingCard = (row: Pick<FindingWork, 'card_id'>): KanbanCardRow | 
     ? ((getStmts().getKanbanCard.get(row.card_id) as KanbanCardRow | undefined) ?? null)
     : null;
 
+/** A scan of a version with the fix decides about these, not the next scan of any. */
+const isRepairedByDeploy = (row: Pick<FindingWork, 'category' | 'agent_fixes'>): boolean =>
+  row.category === 'live_site' && row.agent_fixes === 1;
+
+/** The merged fix of a live site finding that is waited for (`security-fix-outcome.ts`). */
+export function fixToJudge(row: FindingWork): FixMerge | null {
+  const card = findingCard(row);
+  if (!card || !isRepairedByDeploy(row)) return null;
+  if (row.fix_state === 'merged') {
+    return mergeOfFinding(row, card) ?? { at: row.merged_at ?? row.opened_at, sha: null };
+  }
+  if (row.fix_state === 'waiting' || row.fix_state === 'asked' || !cardIsDone(card)) return null;
+  const merge = mergeOfFinding(row, card);
+  return merge && merge.at > row.opened_at ? merge : null;
+}
+
 export const cardIsDone = (card: KanbanCardRow): boolean => isColumnDone(columnName(card));
 export const cardNotStarted = (card: KanbanCardRow): boolean =>
   isColumnNotStarted(columnName(card)) && !card.session_id;
@@ -359,12 +390,17 @@ function lastRunOf(projectId: string, scanner: string): number | null {
 
 const NO_FIX: FindingWorkPatch = {
   ...{ fix_state: null, fix_note: null, attempts: 0, session_id: null, idle_ms: 0, retry_at: 0 },
-  ...{ merged_at: null, approval_id: null, approved: 0 },
+  ...{ merged_at: null, approval_id: null, approved: 0, fix_standing: null },
 };
 
 export function syncSecurityFindings(
   project: Project,
-  deps: { broadcast?: BroadcastFn; now?: number } = {},
+  deps: {
+    broadcast?: BroadcastFn;
+    now?: number;
+    /** The finding whose merged fix was found to have worked. */
+    repaired?: string;
+  } = {},
 ): void {
   if (!project.autonomy) return;
   const db = getDb();
@@ -415,6 +451,9 @@ export function syncSecurityFindings(
       }
       const status = before?.status ?? 'open';
       if (status === found.status) continue;
+      // A scan of the version before the fix may miss it as well.
+      const byDeploy = found.status === 'fixed' && found.id !== deps.repaired;
+      if (byDeploy && project.autonomy!.enabled && before && fixToJudge(before)) continue;
       const key = { project_id: project.id, finding_id: found.id };
       if (found.status === 'open') {
         patchFindingWork(key, {
@@ -462,9 +501,10 @@ export function syncSecurityFindings(
         const doneAt = mergeOfFinding(row, card)?.at ?? 0;
         // It came back, or what was merged for it did not repair it. What was deployed of
         // it, which decides about the live site, takes a look at git (`security-fixes.ts`).
-        const notRepaired = row.category !== 'live_site' && foundInMergedCode(row, doneAt);
+        const notRepaired = !isRepairedByDeploy(row) && foundInMergedCode(row, doneAt);
         if (doneAt <= row.opened_at || notRepaired) {
-          releaseFindingCard(project.id, card, FIX_OUTCOME_NOTES.still_found);
+          releaseFindingCard(project.id, card, STILL_FOUND_NOTE);
+          patch.fix_standing = null;
           boardChanged = true;
         }
       }
@@ -508,6 +548,7 @@ export function noteSecurityScan(
     /** What it scanned. Nothing else scans these meanwhile, so their runs are its own. */
     categories: readonly string[];
     commit?: string | null;
+    live?: ScannedVersion | null;
   },
   deps: { broadcast?: BroadcastFn; now?: number; deploymentId?: string | null } = {},
 ): void {
@@ -529,6 +570,7 @@ export function noteSecurityScan(
         data: {
           ...{ trigger: scan.trigger, startedAt: scan.startedAt, commit: scan.commit ?? null },
           ...{ deploymentId: deps.deploymentId ?? null, runs },
+          ...(scan.live !== undefined && { live: scan.live }),
         },
       });
     }

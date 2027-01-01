@@ -64,9 +64,9 @@
  *     was still being created when a pause or the spend cap came (`launch-runs.ts`);
  *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
- *   - five for security: a scan that finds something critical, scans after a deploy, a
- *     critical finding on a paused project and on one at its cap, and a week in the
- *     evidence log (`security.ts`);
+ *   - eleven for security: a scan that finds something critical, scans after a deploy, a
+ *     critical finding on a paused project and on one at its cap, a week in the evidence
+ *     log, and six whose merged fix stands in different ways (`security.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -112,6 +112,7 @@ import { seedProductOwner, type SeedProductOwner } from './product-owner.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import {
   SECURITY_PROJECTS,
+  guardsOrders,
   commitFeatureMap,
   seedSecurity,
   startSecurityStandIns,
@@ -952,6 +953,42 @@ const PROJECTS: Array<{
     security: 'undeployed',
   },
   {
+    id: SECURITY_PROJECTS.unscanned,
+    name: 'Self-running (critical finding, its fix live and not scanned)',
+    color: '#0EA5E9',
+    icon: '🔭',
+    epics: [],
+    hosted: true,
+    security: 'unscanned',
+  },
+  {
+    id: SECURITY_PROJECTS.neverdeployed,
+    name: 'Self-running (critical finding, its fix never deployed)',
+    color: '#B45309',
+    icon: '🧊',
+    epics: [],
+    hosted: true,
+    security: 'neverdeployed',
+  },
+  {
+    id: SECURITY_PROJECTS.oldscan,
+    name: 'Self-running (critical finding, its fix not deployed, old scan)',
+    color: '#A16207',
+    icon: '🕰️',
+    epics: [],
+    hosted: true,
+    security: 'oldscan',
+  },
+  {
+    id: SECURITY_PROJECTS.working,
+    name: 'Self-running (critical finding, its fix live and working)',
+    color: '#16A34A',
+    icon: '✅',
+    epics: [],
+    hosted: true,
+    security: 'working',
+  },
+  {
     id: 'self-running-next-security',
     name: 'Self-running (next epic, security findings)',
     color: '#0EA5E9',
@@ -1240,7 +1277,7 @@ export async function seedSelfRunningProjects(opts: {
         // A dev server setup starts only in a project that has its checks.
         commitSetupFiles(findProject(id)!.cwd!, 'ready');
       }
-      if (seed.security === 'critical') commitFeatureMap(findProject(id)!.cwd!);
+      if (seed.security && guardsOrders(seed.security)) commitFeatureMap(findProject(id)!.cwd!);
       if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
       // It goes on in the background, and a switch before its end would lose what it saves.
@@ -1351,7 +1388,11 @@ export async function seedSelfRunningProjects(opts: {
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },
       });
     }
-    if (seed.security) seedSecurity(seed.security);
+    if (seed.security) {
+      // Only a hosted project is scanned by itself, and its import goes on in the background.
+      if (seed.hosted) await until(() => findProject(id)!.gitHost === 'agenthub', 60_000);
+      seedSecurity(seed.security);
+    }
     if (id === REPORTS_PROJECT || id === REPORTS_OFF_PROJECT) {
       await seedOperationsReports({ send, broadcast, projectId: id });
     }

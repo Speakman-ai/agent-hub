@@ -48,6 +48,7 @@ export const SECURITY_EVIDENCE_SCHEMA = `
     merged_at    INTEGER,
     approval_id  TEXT,
     approved     INTEGER NOT NULL DEFAULT 0,
+    fix_standing TEXT,
     notice       TEXT,
     PRIMARY KEY (project_id, finding_id)
   );

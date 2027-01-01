@@ -10,8 +10,10 @@
  *      ▼  │                                      {@link MAX_FIX_ATTEMPTS} sessions
  *     asked ─ denied or unanswered ─▶ next_epic
  *
- * From `merged` it goes on without anybody: `security-fix-outcome.ts` says when a fix did
- * not work, and when it never went live, which leads to `next_epic` at once.
+ * From `merged` it goes on without anybody: `security-fix-outcome.ts` says what became of
+ * the fix. Only one a scan still finds counts as a failed try. One that did not go live
+ * leads to `next_epic` at once. One that waits for a person, or that no scan could verify,
+ * stays `merged`, and its owner is told.
  *
  * It starts under the rules an agent's start of an epic has (`agent-epic-start.ts`): the
  * gate every automatic work asks refuses it on a paused project or over a cap, and on a
@@ -44,17 +46,22 @@ import { automaticWorkOwner, automaticWorkRefusal, automaticWorkStop } from './p
 import { pickMainDevAgent } from './routing.js';
 import { findActiveScanFindingFixSession } from './security-audit/fix-session.js';
 import { SECURITY_CRITICAL_EVENT, SECURITY_FIX } from './security-fix-event.js';
+import { askLiveSiteScan, scansLiveSite } from './security-checks.js';
 import {
-  FIX_OUTCOME_NOTES,
   fixOutcome,
+  foundInMergedCode,
   mergeOfFinding,
+  STILL_FOUND_NOTE,
   type FixOutcome,
+  type FixQuestion,
+  type FixStanding,
 } from './security-fix-outcome.js';
 import {
   cardIsDone,
+  commentOnFindingCard,
   findingCard,
+  fixToJudge,
   getFindingWork,
-  isBeingFixed,
   openFindingWork,
   patchFindingWork,
   releaseFindingCard,
@@ -113,6 +120,21 @@ function inRunningEpic(card: KanbanCardRow): boolean {
   return !!epic && epicIsRunning(stmts, epic);
 }
 
+const STANDING_TITLES: Record<Exclude<FixStanding, 'waiting'>, string> = {
+  approval: 'the deploy of a security fix waits for a person',
+  held: 'a security fix was merged and is not live',
+  unverified: 'a merged security fix could not be verified',
+};
+
+/** Why no automatic work starts on the project, for a fix that waits for its deploy. */
+function holdText(project: Project): string | null {
+  const stop = automaticWorkStop(project);
+  if (!stop) return null;
+  return stop.reason === PROJECT_PAUSED
+    ? 'The project is paused, and no automatic work deploys it meanwhile.'
+    : (stop.detail ?? `Automatic work is held (${stop.reason}).`);
+}
+
 type Started = { ok: true; sessionId: string } | { ok: false; error: string };
 
 /** One session on the card of a finding. The caller has asked whether it may start. */
@@ -142,7 +164,7 @@ async function startSession(
   if (!result.ok) return { ok: false, error: String(result.body.error ?? result.status) };
   patchFindingWork(row, {
     ...{ fix_state: 'running', session_id: result.sessionId, attempts: row.attempts + 1 },
-    ...{ idle_ms: 0, fix_note: null, merged_at: null },
+    ...{ idle_ms: 0, fix_note: null, merged_at: null, fix_standing: null },
   });
   return { ok: true, sessionId: result.sessionId };
 }
@@ -182,7 +204,7 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
     project: Project,
     row: FindingWork,
     why: string,
-    merged?: Exclude<FixOutcome, 'pending'>,
+    merged?: 'still_found' | 'not_live',
   ): void {
     const card = findingCard(row);
     if (card) releaseFindingCard(project.id, card, why);
@@ -192,14 +214,14 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
     const state = over ? 'next_epic' : 'waiting';
     patchFindingWork(row, {
       ...{ fix_state: critical ? state : null, fix_note: why, session_id: null },
-      ...{ idle_ms: 0, merged_at: null },
+      ...{ idle_ms: 0, merged_at: null, fix_standing: null },
       ...(over && {
         notice: JSON.stringify({
           key: `security_gave_up:${row.finding_id}:${row.opened_at}`,
           title: `${project.name}: a critical security finding is still open`,
           body:
             merged === 'not_live'
-              ? `A fix was merged, but the live site runs a version without it: ${row.title}. It comes first in the next epic.`
+              ? `${row.title}: ${why} It comes first in the next epic.`
               : `${row.attempts} fix sessions did not repair it: ${row.title}. It comes first in the next epic.`,
         }),
       }),
@@ -216,36 +238,99 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
     deps.broadcast({ type: 'kanban_update', projectId: project.id });
   }
 
-  /** What a scan says about the merged fix, unless the finding changed during the look. */
-  async function outcomeOf(
-    row: FindingWork,
-    card: KanbanCardRow,
-  ): Promise<Exclude<FixOutcome, 'pending'> | null> {
-    const merge = mergeOfFinding(row, card) ?? (row.merged_at && { at: row.merged_at, sha: null });
-    const outcome = merge ? await fixOutcome(row, merge, clock()) : 'pending';
-    const now = getFindingWork(row.project_id, row.finding_id);
-    const same = now?.status === 'open' && now.fix_state === row.fix_state;
-    return outcome === 'pending' || !same ? null : outcome;
+  /** What to ask about the merged fix of a finding, or null when none is waited for. */
+  function questionOf(orgId: string, projectId: string, findingId: string): FixQuestion | null {
+    const project = findProject(orgId, projectId);
+    const row = project?.autonomy?.enabled ? getFindingWork(projectId, findingId) : null;
+    const merge = row?.status === 'open' ? fixToJudge(row) : null;
+    if (!project || !row || !merge) return null;
+    return {
+      ...{ projectId, findingId, lastSeenAt: row.last_seen_at, merge, now: clock() },
+      ...{ hold: holdText(project), canScan: scansLiveSite(project) },
+    };
   }
 
-  /**
-   * Cards of findings of the live site that are done, though the finding is not. Those in
-   * the code are looked at with every scan (`security-findings.ts`).
-   */
-  async function reopenCards(project: Project): Promise<void> {
-    for (const row of openFindingWork(project.id)) {
-      if (row.category !== 'live_site' || isBeingFixed(row)) continue;
-      const card = findingCard(row);
-      if (!card || !cardIsDone(card)) continue;
-      const outcome = await outcomeOf(row, card);
-      const now = findingCard(row);
-      if (!outcome || !now || !cardIsDone(now)) continue;
-      releaseFindingCard(project.id, now, FIX_OUTCOME_NOTES[outcome]);
-      deps.broadcast({ type: 'kanban_update', projectId: project.id });
+  /** Keeps how the fix stands, and says so once when that needs the owner to know. */
+  function stand(project: Project, row: FindingWork, standing: FixStanding, note: string): void {
+    if (row.fix_standing === standing && row.fix_note === note) return;
+    const tell = standing !== 'waiting' && row.fix_standing !== standing;
+    patchFindingWork(row, {
+      ...{ fix_standing: standing, fix_note: note },
+      ...(tell &&
+        row.severity === 'critical' && {
+          notice: JSON.stringify({
+            key: `security_fix_${standing}:${row.finding_id}:${row.opened_at}:${row.attempts}`,
+            title: `${project.name}: ${STANDING_TITLES[standing]}`,
+            body: `${row.title}: ${note}`,
+          }),
+        }),
+    });
+    if (!tell || !row.card_id) return;
+    commentOnFindingCard(row.card_id, note);
+    deps.broadcast({ type: 'kanban_update', projectId: project.id });
+  }
+
+  function settle(project: Project, row: FindingWork, outcome: FixOutcome): void {
+    switch (outcome.kind) {
+      case 'fixed':
+        syncSecurityFindings(project, {
+          ...{ broadcast: deps.broadcast, now: clock(), repaired: row.finding_id },
+        });
+        return;
+      case 'still_found':
+      case 'not_live': {
+        if (row.fix_state === 'merged') {
+          attemptFailed(project, row, outcome.note, outcome.kind);
+          return;
+        }
+        // An epic or a person repaired it, so there is no try of its own to count.
+        const card = findingCard(row);
+        if (card) releaseFindingCard(project.id, card, outcome.note);
+        patchFindingWork(row, {
+          fix_standing: null,
+          fix_note: row.fix_state ? outcome.note : null,
+        });
+        deps.broadcast({ type: 'kanban_update', projectId: project.id });
+        return;
+      }
+      default:
+        stand(project, row, outcome.kind, outcome.note);
     }
   }
 
-  async function watch(project: Project, row: FindingWork, gap: number): Promise<void> {
+  /**
+   * Decides about merged fixes of the live site, also of high findings an epic repaired.
+   * It starts nothing, so it goes on in every organization and while the project is paused.
+   */
+  async function judgeFixes(orgId: string, projectId: string): Promise<void> {
+    let scan = false;
+    for (const { finding_id: id } of openFindingWork(projectId)) {
+      const row = getFindingWork(projectId, id);
+      if (row?.status !== 'open') continue;
+      if (row.fix_state === 'running' && fixToJudge(row)) noteMerge(row);
+      const outcome = await fixOutcome(() => questionOf(orgId, projectId, id));
+      // The same moment the decision was made in: nothing was waited for since.
+      const project = findProject(orgId, projectId);
+      const current = getFindingWork(projectId, id);
+      if (!project?.autonomy?.enabled || current?.status !== 'open') continue;
+      if (outcome) {
+        settle(project, current, outcome);
+        scan ||= 'scan' in outcome && outcome.scan;
+      } else if (current.fix_standing && !fixToJudge(current)) {
+        patchFindingWork(current, { fix_standing: null, fix_note: null });
+      }
+    }
+    askLiveSiteScan(orgId, projectId, scan);
+  }
+
+  /** The card of a running fix is done. */
+  function noteMerge(row: FindingWork): void {
+    const card = findingCard(row);
+    const merge = card && mergeOfFinding(row, card);
+    patchFindingWork(row, { fix_state: 'merged', merged_at: merge?.at ?? clock() });
+  }
+
+  function watch(project: Project, row: FindingWork, gap: number): void {
     const card = findingCard(row);
     if (!card) {
       patchFindingWork(row, {
@@ -254,14 +339,16 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
       return;
     }
     if (row.fix_state === 'merged') {
-      const outcome = await outcomeOf(row, card);
-      if (outcome) attemptFailed(project, row, FIX_OUTCOME_NOTES[outcome], outcome);
+      // One of the live site was looked at already (`judgeFixes`).
+      const mergedAt = mergeOfFinding(row, card)?.at ?? row.merged_at;
+      const isCode = row.category !== 'live_site';
+      if (isCode && mergedAt !== null && foundInMergedCode(row, mergedAt)) {
+        attemptFailed(project, row, STILL_FOUND_NOTE, 'still_found');
+      }
       return;
     }
     if (cardIsDone(card)) {
-      patchFindingWork(row, {
-        ...{ fix_state: 'merged', merged_at: mergeOfFinding(row, card)?.at ?? clock() },
-      });
+      noteMerge(row);
       return;
     }
     const session = row.session_id
@@ -360,8 +447,11 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
     lastLook.set(key, now);
     const gap = now - last <= MAX_GAP_MS ? now - last : 0;
     syncSecurityFindings(project, { broadcast: deps.broadcast, now });
-    if (!project.autonomy.enabled) return;
-    await reopenCards(project);
+    if (!project.autonomy.enabled) {
+      askLiveSiteScan(orgId, projectId, false);
+      return;
+    }
+    await judgeFixes(orgId, projectId);
     for (const { finding_id: id } of openFindingWork(projectId).filter((r) => r.fix_state)) {
       // Each start awaits, and people act meanwhile.
       const row = getFindingWork(projectId, id);
@@ -369,13 +459,12 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
       const current = findProject(orgId, projectId);
       if (!row || row.status !== 'open' || !current?.autonomy?.enabled) continue;
       if (row.fix_state === 'running' || row.fix_state === 'merged') {
-        await watch(current, row, gap);
+        watch(current, row, gap);
       } else if (row.fix_state === 'asked' && current.autonomy.level === 'self_running') {
         settleWaitingWork({ type: SECURITY_FIX, ref: id }, 'withdrawn');
         patchFindingWork(row, { fix_state: 'waiting', approval_id: null });
       }
       const next = getFindingWork(projectId, id);
-      // The look at a merged fix awaits as well.
       const still = findProject(orgId, projectId);
       if (!isActive(orgId) || !still?.autonomy?.enabled) break;
       if (next?.status === 'open' && next.fix_state === 'waiting') await begin(still, next);
@@ -464,6 +553,10 @@ export function automaticFixWire(project: Project, row: FindingWork): SecurityAu
     ...{ state, text, sessionId: row.session_id, cardId: row.card_id },
   });
   const note = row.fix_note ? ` ${row.fix_note}` : '';
+  if (row.fix_standing) {
+    const state = row.fix_standing === 'unverified' ? 'unverified' : 'merged';
+    return wire(state, note.trim());
+  }
   switch (row.fix_state) {
     case 'person':
       return wire('person', 'No change of the repository repairs this, so no fix was started.');

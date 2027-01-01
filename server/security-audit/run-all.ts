@@ -45,7 +45,9 @@ import { revParse } from '../native-pr/git-read.js';
 import { automaticWorkRefusal } from '../project-autonomy.js';
 import { getProjectAwsMonitoringProfile } from '../project-aws-spawn.js';
 import { stayInOrg } from '../org-work.js';
+import type { ScannedVersion } from '../security-evidence-store.js';
 import { noteSecurityScan } from '../security-findings.js';
+import { liveVersion, sameVersion } from '../security-live-version.js';
 import type { BroadcastFn, Project, Stmts } from '../types.js';
 import {
   aiTriageEnabled,
@@ -653,9 +655,16 @@ async function executeScan(
     }
   }
 
+  let live: ScannedVersion | null | undefined;
   if (wanted.has('live_site') && project.autonomy) {
+    const before = liveVersion(project.id);
     for (const scanner of scanners.filter((s) => s.category === 'live_site')) {
       await runOne(scanner, 'live');
+    }
+    live = null;
+    if (before && sameVersion(before, liveVersion(project.id))) {
+      const { deploymentId, ref, chosenAt } = before;
+      live = { deploymentId, ref, chosenAt };
     }
   }
 
@@ -675,7 +684,7 @@ async function executeScan(
     project,
     {
       ...{ id: lock.runGroupId, trigger: lock.trigger, startedAt: lock.startedAt },
-      ...{ categories: result.categories, commit: result.commit },
+      ...{ categories: result.categories, commit: result.commit, live },
     },
     {
       ...{ broadcast: deps.broadcast, now: result.finishedAt },
