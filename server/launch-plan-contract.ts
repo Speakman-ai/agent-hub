@@ -4,6 +4,7 @@
  * imported here too.
  */
 import { hostedDeployYamlExample } from './deploy/deploy-config.js';
+import './outreach-baseline.js';
 import { registerLaunchPlanItem } from './launch-plan-items.js';
 import { launchAppSize } from './launch-run-store.js';
 import { productionComposeRules } from './preview/production-app-plan.js';

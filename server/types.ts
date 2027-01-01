@@ -1255,6 +1255,7 @@ export interface KanbanCardRow {
     | 'deploy_health'
     | 'signal'
     | 'security_finding'
+    | 'outreach_check'
     | null;
   source_id?: string | null;
   source_meta?: string | null;

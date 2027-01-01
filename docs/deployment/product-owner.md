@@ -29,7 +29,7 @@ The planning session runs in Epic mode, unattended, as the person automatic work
 The Hub does not take a plan that
 
 - has more tickets than `maxTickets` or more than 4 phases, a ticket without acceptance criteria, or an open spec decision;
-- leaves out an open production card nobody works on, or a setup row that is failing, without a reason;
+- leaves out an open production card nobody works on, or a setup row that is failing, without a reason. A row that is missing counts too where the Hub looked and it is not there (`epicHasToBring`), as with the [outreach baseline](outreach-baseline.md);
 - has a feature in the same phase as, or before, a production card, a ticket for failing setup, or a ticket labelled `bug`;
 - names no measure of the goals, when they have one;
 - is an epic the run did not create itself. The board records the one its session creates, and a session linked to another one changes nothing.

@@ -35,6 +35,11 @@ export interface LaunchPlanItem {
    * Left out, those are not told of it. A rule holds for them as it is.
    */
   keep?: (ctx: LaunchPlanContext) => string;
+  /**
+   * For a requirement: when a plan may leave it out, to follow "when". The reason then
+   * stands in the epic description ({@link leftOutMark}). Without it a ticket has to.
+   */
+  mayLeaveOut?: string;
   /** Always, when left out. */
   applies?: (ctx: LaunchPlanContext) => boolean;
 }
@@ -67,6 +72,19 @@ export const deliversLaunchItem = (id: string, descriptions: readonly string[]):
   const mark = new RegExp(`${launchItemMark(id)}(?![a-z0-9_])`);
   return descriptions.some((text) => mark.test(text));
 };
+
+/** How an epic description says that its plan leaves a requirement out. The reason follows. */
+export const leftOutMark = (id: string): string => `skip:${id}:`;
+const REASON_MIN = 20;
+
+/** The reason an epic description gives for leaving a requirement out, or null. */
+export function leftOutReason(id: string, epicDescription: string | null): string | null {
+  const line = new RegExp(`skip:${id}(?![a-z0-9_])[ \\t:\`*]*([^\\n]*)`).exec(
+    epicDescription ?? '',
+  );
+  const reason = line?.[1]?.trim() ?? '';
+  return reason.length >= REASON_MIN ? reason : null;
+}
 
 /** What the plan of an epic for a live app has to respect: the rules, and what must stay. */
 export const livePlanItems = (ctx: LaunchPlanContext): LaunchPlanItem[] =>

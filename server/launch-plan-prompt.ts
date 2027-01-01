@@ -1,6 +1,6 @@
 /** First message of the session that plans the epic of a launch, with nobody to answer it. */
 import { launchPlanItems } from './launch-plan-contract.js';
-import { launchItemMark, type LaunchPlanContext } from './launch-plan-items.js';
+import { launchItemMark, leftOutMark, type LaunchPlanContext } from './launch-plan-items.js';
 import { planFormRules, planItemSection, unattendedPlanRules } from './unattended-epic-plan.js';
 
 /** The first epic is a first version, not the whole product. Agent Hub enforces these. */
@@ -52,9 +52,17 @@ export function buildLaunchPlanPrompt(
     '',
     'A ticket has to deliver each of these. Write its mark, exactly as given, into the acceptance criteria of that ticket. The agent who builds a ticket sees only the ticket and the epic, so copy into it what it needs to know from here.',
     '',
-    ...requirements.flatMap((item) =>
-      planItemSection(ctx, item, `${item.title} (\`${launchItemMark(item.id)}\`)`),
-    ),
+    'One that says when it may be left out is fitted to this app. Where that is the case, plan no ticket for it and add a line with its mark and the reason to the epic description, under **Left out**. The reason says what it is about this app. Agent Hub does not take a plan that leaves one out silently. One ticket may deliver several that belong together.',
+    '',
+    ...requirements.flatMap((item) => [
+      ...planItemSection(ctx, item, `${item.title} (\`${launchItemMark(item.id)}\`)`),
+      ...(item.mayLeaveOut
+        ? [
+            `May be left out when ${item.mayLeaveOut}: \`- ${leftOutMark(item.id)} the reason\`.`,
+            '',
+          ]
+        : []),
+    ]),
     '## Rules of the platform',
     '',
     'Copy each rule into every ticket it matters for.',

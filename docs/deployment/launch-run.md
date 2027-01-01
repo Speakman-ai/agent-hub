@@ -21,7 +21,7 @@ flowchart TD
 
 **Why the setups come after the first phase.** A setup looks for a test command and for something that starts, and never makes one up. A new repository has neither. So the plan has to bring a small app that runs in its first phase, and the later phases wait until the setups are over (the automatic-work check `launch_setup`), so that they are built with checks and QA. A setup that still finds something missing is tried again after the next phase. It fails only when no phase is left that could bring it.
 
-**Plan.** The session is in Epic mode and nobody answers it. Asking a person something ends the attempt. When its turn is over the Hub reads the board: at most 4 phases and 12 tickets, a spec decision and none open, acceptance criteria on every ticket, no assignee, no blocker that can never clear, and every requirement of the platform named by a ticket (`launch:<id>`). A plan that falls short is an attempt that failed, and the next session gets the reason and the same epic.
+**Plan.** The session is in Epic mode and nobody answers it. Asking a person something ends the attempt. When its turn is over the Hub reads the board: at most 4 phases and 12 tickets, a spec decision and none open, acceptance criteria on every ticket, no assignee, no blocker that can never clear, and every requirement of the platform named by a ticket (`launch:<id>`) or, where the item allows it, left out with a reason in the epic description (`skip:<id>: ...`). A plan that falls short is an attempt that failed, and the next session gets the reason and the same epic.
 
 **Merges.** The trigger that deploys a merge is not made until the first deploy is verified. Everything merged before is a part of an app.
 
@@ -35,16 +35,17 @@ flowchart TD
 
 ```ts
 registerLaunchPlanItem({
-  id: 'landing_page',
+  id: 'pricing_page',
   kind: 'requirement', // a ticket has to name it; 'rule' for what tickets have to keep to
-  title: 'Landing page',
-  order: 100,
+  title: 'Pricing page',
+  order: 200,
   applies: ({ project }) => true,
+  mayLeaveOut: 'the app is free', // without it a ticket has to deliver it
   text: () => 'What it has to be, in Markdown.',
 });
 ```
 
-Import the file in `launch-plan-contract.ts`. A rule also goes to every epic the product owner plans later, and so does the `keep` text of a requirement: what of it a live app has to keep.
+Import the file in `launch-plan-contract.ts`. The landing page, search basics and sharing links are in the [outreach baseline](outreach-baseline.md). A rule also goes to every epic the product owner plans later, and so does the `keep` text of a requirement: what of it a live app has to keep.
 
 ## After a restart
 

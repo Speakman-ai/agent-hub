@@ -79,6 +79,7 @@ describe('jobs in a second Hub', () => {
       'learning-triggers',
       'operations-reports',
       'security-checks',
+      'outreach-site-checks',
     ] as const) {
       expect(HUB_JOBS[name].secondHub, name).toBe('live-only');
     }
@@ -410,6 +411,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'mail-retention',
     'chat-rule-retention',
     'escaped-defects',
+    'outreach-site-checks',
   ],
   'carries on work that had already started, which a pause lets finish': [
     'deployment-recovery',

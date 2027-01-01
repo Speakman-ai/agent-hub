@@ -69,6 +69,8 @@
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
  *     critical finding on a paused project and on one at its cap, a week in the evidence
  *     log, and six whose merged fix stands in different ways (`security.ts`);
+ *   - six whose live site is looked at after a deploy by hand: one complete, four with one
+ *     thing missing, and one that its second deploy repairs (`outreach.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -111,6 +113,12 @@ import {
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedLaunchRun, type SeedLaunch } from './launch-runs.js';
 import { seedProductOwner, type SeedProductOwner } from './product-owner.js';
+import {
+  OUTREACH_PROJECTS,
+  commitOutreachFeatures,
+  seedOutreach,
+  type SeedOutreach,
+} from './outreach.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import {
   SECURITY_PROJECTS,
@@ -310,6 +318,8 @@ const PROJECTS: Array<{
   security?: SeedSecurity;
   /** Visits of its app were counted. */
   sources?: true;
+  /** What its live site has, which is looked at after a deploy by hand. */
+  outreach?: SeedOutreach;
   /** A person took production deploys off the always-ask list. */
   deploysFreely?: true;
   /** An unattended setup of it is in Finalize. */
@@ -1060,6 +1070,61 @@ const PROJECTS: Array<{
     goals: 'plain',
     productOwner: 'security',
   },
+  // One per case: a deploy in one files the card another looks for.
+  {
+    id: OUTREACH_PROJECTS.description,
+    name: 'Self-running (site without a description)',
+    color: '#F59E0B',
+    icon: '🏷️',
+    epics: [],
+    hosted: true,
+    outreach: 'description',
+  },
+  {
+    id: OUTREACH_PROJECTS.complete,
+    name: 'Self-running (site with everything)',
+    color: '#22C55E',
+    icon: '🌍',
+    epics: [],
+    hosted: true,
+    outreach: 'complete',
+  },
+  {
+    id: OUTREACH_PROJECTS.walled,
+    name: 'Self-running (site behind a sign-in)',
+    color: '#EF4444',
+    icon: '🚪',
+    epics: [],
+    hosted: true,
+    outreach: 'walled',
+  },
+  {
+    id: OUTREACH_PROJECTS.unlisted,
+    name: 'Self-running (site not in its sitemap)',
+    color: '#F97316',
+    icon: '🗺️',
+    epics: [],
+    hosted: true,
+    outreach: 'unlisted',
+  },
+  {
+    id: OUTREACH_PROJECTS.blocked,
+    name: 'Self-running (site blocked by robots.txt)',
+    color: '#64748B',
+    icon: '🤖',
+    epics: [],
+    hosted: true,
+    outreach: 'blocked',
+  },
+  {
+    id: OUTREACH_PROJECTS.repaired,
+    name: 'Self-running (site repaired by its second deploy)',
+    color: '#0EA5E9',
+    icon: '🔧',
+    epics: [],
+    hosted: true,
+    outreach: 'repaired',
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-launch-failed',
@@ -1341,6 +1406,7 @@ export async function seedSelfRunningProjects(opts: {
       if (seed.security && guardsOrders(seed.security))
         commitFeatureMap(findProject(id)!.cwd!, seed.security);
       if (seed.sources) commitSignUpPage(findProject(id)!.cwd!);
+      if (seed.outreach) commitOutreachFeatures(findProject(id)!.cwd!, seed.outreach);
       if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
       // It goes on in the background, and a switch before its end would lose what it saves.
@@ -1460,6 +1526,7 @@ export async function seedSelfRunningProjects(opts: {
       if (seed.hosted) await until(() => findProject(id)!.gitHost === 'agenthub', 60_000);
       seedSecurity(seed.security);
     }
+    if (seed.outreach) seedOutreach(seed.outreach);
     if (id === REPORTS_PROJECT || id === REPORTS_OFF_PROJECT) {
       await seedOperationsReports({ send, broadcast, projectId: id });
     }

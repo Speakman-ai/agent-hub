@@ -29,7 +29,9 @@ import {
 } from '../deploy/deployment-store.js';
 import { recordEpicStart } from '../epic-plan-approval.js';
 import { launchPlanItems } from '../launch-plan-contract.js';
-import { launchItemMark } from '../launch-plan-items.js';
+import { launchItemMark, leftOutMark } from '../launch-plan-items.js';
+import { isOutreachItem } from '../outreach-baseline.js';
+import type { OutreachItemId } from '../outreach-site-store.js';
 import {
   createLaunchRun,
   getLaunchRun,
@@ -57,10 +59,22 @@ export type SeedLaunch =
 export const LAUNCH_EPIC = 'First version';
 const DESCRIPTION =
   'A page where the neighbours of one street lend each other tools. Someone lists a drill, and someone else asks for it for the weekend.';
-const PHASES: Array<[phase: string, tickets: string[]]> = [
-  ['A page that runs', ['Show the list of tools']],
-  ['Lending', ['List a tool', 'Ask for a tool']],
-];
+/** Each ticket with the items of the outreach baseline it delivers. */
+const PHASES: Array<[phase: string, tickets: Array<[title: string, ...items: OutreachItemId[]]>]> =
+  [
+    ['A page that runs', [['Show the list of tools']]],
+    ['Lending', [['List a tool'], ['Ask for a tool'], ['Invite a neighbour', 'invite_flow']]],
+    [
+      'Being found',
+      [
+        ['Explain the app on a landing page with sign-up', 'landing_page'],
+        ['Give every public page a title and a description', 'page_descriptions'],
+        ['Add a sitemap and a robots file', 'sitemap_robots'],
+      ],
+    ],
+  ];
+const LEFT_OUT =
+  'The tools of a street are shown only to its neighbours after signing in, so nobody creates a page that others can open.';
 const MINUTE = 60_000;
 
 type Send = <T>(method: 'GET' | 'POST', url: string, json?: unknown) => Promise<T>;
@@ -71,19 +85,23 @@ async function planEpic(send: Send, project: Project, merged: boolean) {
   const columnId = columns.find((c) => c.name === (merged ? 'Done' : 'To Do'))!.id;
   const { id: epicId } = await send<{ id: string }>('POST', `${base}/epics`, {
     name: LAUNCH_EPIC,
-    description: `${DESCRIPTION}\n\n**Out of scope**\n\n- Payments`,
+    description: `${DESCRIPTION}\n\n**Left out**\n\n- ${leftOutMark('made_with_link')} ${LEFT_OUT}\n\n**Out of scope**\n\n- Payments`,
   });
   await send('POST', `${base}/spec-items`, {
     ...{ epicId, tag: 'stack', title: 'Which stack?', status: 'chosen' },
     decision: 'Node with server-rendered pages: the smallest thing that serves a list.',
   });
-  const marks = launchPlanItems({ project, description: DESCRIPTION, publicUrl: null })
-    .filter((i) => i.kind === 'requirement')
-    .map((i) => `- ${i.title} (${launchItemMark(i.id)})`);
+  const items = launchPlanItems({ project, description: DESCRIPTION, publicUrl: null });
+  const markOf = (i: { id: string; title: string }) => `- ${i.title} (${launchItemMark(i.id)})`;
+  const marks = items.filter((i) => i.kind === 'requirement' && !isOutreachItem(i.id)).map(markOf);
   for (const [i, [name, tickets]] of PHASES.entries()) {
     const { id: phaseId } = await send<{ id: string }>('POST', `${base}/phases`, { epicId, name });
-    for (const title of tickets) {
-      const criteria = ['- It works in the browser', ...(i === 0 ? marks : [])];
+    for (const [title, ...delivers] of tickets) {
+      const criteria = [
+        '- It works in the browser',
+        ...(i === 0 ? marks : []),
+        ...items.filter((item) => (delivers as string[]).includes(item.id)).map(markOf),
+      ];
       await send('POST', `${base}/cards`, {
         ...{ title, columnId, epicId, phaseId, priority: 'medium' },
         description: `In \`src/tools.js\`.\n\n## Acceptance criteria\n\n${criteria.join('\n')}`,

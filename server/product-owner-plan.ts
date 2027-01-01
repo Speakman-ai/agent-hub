@@ -8,7 +8,8 @@ import { getStmts } from './db.js';
 import { epicStart } from './epic-plan-approval.js';
 import { epicIsRunning } from './epic-worker-manager.js';
 import { livePlanItems } from './launch-plan-contract.js';
-import type { LaunchPlanContext } from './launch-plan-items.js';
+import { leftOutMark, leftOutReason, type LaunchPlanContext } from './launch-plan-items.js';
+import { isOutreachItem } from './outreach-baseline.js';
 import { isSignalCard, openSignalCards } from './product-inputs/signals.js';
 import { SECURITY_CARD_SOURCE } from './security-findings.js';
 import { boundedInputText, type GatheredInput } from './product-owner-inputs.js';
@@ -39,7 +40,7 @@ export const setupMark = (id: string): string => `setup:${id}`;
 export interface RequiredItems {
   /** Ids of open cards from production and security scans nobody works on. */
   signals: string[];
-  /** Setup rows whose last real check failed. */
+  /** Setup rows whose last real check failed, or found that nothing is there. */
   setup: Array<{ id: string; label: string }>;
   /** The ticket limit the plan was accepted under. */
   maxTickets?: number;
@@ -60,6 +61,12 @@ const repairs = (card: KanbanCardRow, required: RequiredItems): boolean =>
   labelsOf(card).includes(BUG_LABEL) ||
   required.setup.some((row) => namesSetup(card.description, row.id));
 
+/** Whether the epic says that a part of the platform contract does not fit the app. */
+const doesNotFit =
+  (epicDescription: string | null) =>
+  (id: string): boolean =>
+    isOutreachItem(id) && leftOutReason(id, epicDescription) !== null;
+
 /** What is neither in the epic nor left out with a reason. */
 export function uncoveredItems(
   projectId: string,
@@ -73,8 +80,15 @@ export function uncoveredItems(
   const signals = openSignalCards(projectId)
     .filter((c) => required.signals.includes(c.id) && !c.inWork)
     .filter((c) => !inEpic.has(c.id) && !excused.has(c.id));
+  const epic = epicId
+    ? (getStmts().getKanbanEpic.get(epicId) as KanbanEpicRow | undefined)
+    : undefined;
+  const fits = doesNotFit(epic?.description ?? null);
   const setup = required.setup.filter(
-    (row) => !excused.has(row.id) && !cards.some((c) => namesSetup(c.description, row.id)),
+    (row) =>
+      !excused.has(row.id) &&
+      !fits(row.id) &&
+      !cards.some((c) => namesSetup(c.description, row.id)),
   );
   return [
     ...signals.map(
@@ -83,7 +97,7 @@ export function uncoveredItems(
     ),
     ...setup.map(
       (row) =>
-        `"${row.label}" is failing, and no ticket of the epic names ${setupMark(row.id)}. Plan one, or give the reason for ${row.id} in leftOut.`,
+        `"${row.label}" is missing or failing, and no ticket of the epic names ${setupMark(row.id)}. Plan one, or give the reason for ${row.id} in leftOut.`,
     ),
   ];
 }
@@ -115,7 +129,7 @@ export function productPlanProblems(args: {
   const early = cards.filter((c) => !repairs(c, required) && at(c) <= lastRepair);
   if (early.length > 0) {
     problems.push(
-      `Problems in production, security findings, failing setup and bugs come before features. These tickets are not in a later phase than all of them: ${quotedTitles(early.map((c) => c.title))}. Move them to a later phase, or label a ticket "${BUG_LABEL}" when it repairs something.`,
+      `Problems in production, security findings, missing or failing setup and bugs come before features. These tickets are not in a later phase than all of them: ${quotedTitles(early.map((c) => c.title))}. Move them to a later phase, or label a ticket "${BUG_LABEL}" when it repairs something.`,
     );
   }
   return problems;
@@ -221,10 +235,11 @@ export function buildProductPlanPrompt(
     '## What to plan',
     '',
     `- One epic with at most ${PRODUCT_EPIC_PHASES} phases and ${maxTickets} tickets, as small as it can be while it still serves one goal.`,
-    `- Order: first the open problems in production and the critical and high security findings${required.signals.length > 0 ? ` (${required.signals.length} nobody works on)` : ''}, then setup that is failing, then bugs, then features. A feature is in a later phase than all of those. Agent Hub checks it.`,
+    `- Order: first the open problems in production and the critical and high security findings${required.signals.length > 0 ? ` (${required.signals.length} nobody works on)` : ''}, then setup that is missing or failing and named below, then bugs, then features. A feature is in a later phase than all of those. Agent Hub checks it.`,
     '- Put the production and security cards themselves into the epic: set `epicId` and `phaseId` on them instead of writing new ones, and add a section `Acceptance criteria` to their description.',
     ...required.setup.map(
-      (row) => `- The ticket that repairs "${row.label}" names \`${setupMark(row.id)}\`.`,
+      (row) =>
+        `- The ticket that repairs "${row.label}" names \`${setupMark(row.id)}\`.${isOutreachItem(row.id) ? ` Where it does not fit this app, plan none and write \`- ${leftOutMark(row.id)} the reason\` into the epic description.` : ''}`,
     ),
     `- Label a ticket \`${BUG_LABEL}\` when it repairs something. Take tickets from the backlog where they fit, instead of writing them again.`,
     ...planFormRules(),
@@ -247,7 +262,7 @@ export function buildProductPlanPrompt(
     `ah-api.sh PUT ${plan} -d '${JSON.stringify(EXAMPLE).replace(/'/g, '’')}'`,
     '```',
     '',
-    '`leftOut` holds only production and security cards nobody works on and failing setup that is not in the epic, each with its reason. `boundary` says how the plan keeps to what the product must not become.',
+    '`leftOut` holds only production and security cards nobody works on and the setup named above that is not in the epic, each with its reason. `boundary` says how the plan keeps to what the product must not become.',
     '',
     'If nothing is worth building:',
     '',

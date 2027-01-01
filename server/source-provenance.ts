@@ -25,6 +25,9 @@
  *         `source_id` is the id in the source that `source_meta.source` names
  *       - `security_finding` (cards only) filed for one critical or high finding of a
  *         self-running project; `source_id` is the id of the finding
+ *       - `outreach_check` (cards only) filed when the live site of a self-running project
+ *         lacks something of the outreach baseline; `source_id` is the deployment it was
+ *         first seen after
  *     A todo can never originate from another todo, so the todo surface uses the
  *     narrower `TODO_SOURCE_TYPES`; cards additionally allow `todo`.
  *   - `source_id`: opaque id of the origin (Gmail message id, Calendar event id,
@@ -47,6 +50,7 @@ export const CARD_SOURCE_TYPES = [
   'deploy_health',
   'signal',
   'security_finding',
+  'outreach_check',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
 

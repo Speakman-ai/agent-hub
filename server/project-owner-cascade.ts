@@ -41,6 +41,7 @@ import { forgetProjectCosts } from './project-costs.js';
 import { forgetProjectGoals } from './project-goals-store.js';
 import { deleteLaunchRun } from './launch-run-store.js';
 import { deleteProductOwnerRows } from './product-owner-store.js';
+import { deleteSiteCheck } from './outreach-site-store.js';
 import { deleteProjectReports } from './operations-report-store.js';
 import { forgetEvidence } from './security-evidence-store.js';
 import { deleteAutomaticWorkStops } from './project-stop-history.js';
@@ -134,6 +135,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   if (project.autonomy) forgetProjectGoals(getDb(), project.id);
   deleteLaunchRun(project.id);
   deleteProductOwnerRows(project.id);
+  deleteSiteCheck(getDb(), project.id);
   deleteProjectReports(project.id);
   deleteAutomaticWorkStops(project.id);
   if (project.autonomy) forgetEvidence(project.id);

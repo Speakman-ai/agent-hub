@@ -21,6 +21,7 @@ import './operations-report-sections/restore-drills.js';
 import './operations-report-sections/visitor-sources.js';
 import './operations-report-sections/app-email.js';
 import './operations-report-sections/security.js';
+import './operations-report-sections/outreach.js';
 import './product-owner-report.js';
 import { waitingFact, type ReportFact } from './operations-report-summary.js';
 import { REPORTS_COPY, type ReportContent } from '../shared/utils/operationsReport.js';

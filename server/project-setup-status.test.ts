@@ -23,6 +23,7 @@ import {
   seedSetupStatus,
   type SeedSetup,
 } from './preview-fixture/setup-status.js';
+import { OUTREACH_ITEM_IDS } from './outreach-site-store.js';
 import { SETUP_STATUS_CACHE_MS, readSetupStatus } from './project-setup-status.js';
 import { recordQaNotApplicable } from './qa-setup-turn-on.js';
 import createProjectSetupStatusRoutes from './routes/project-setup-status.js';
@@ -141,6 +142,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['logs', 'missing', undefined, undefined],
       ['infrastructure', 'missing', undefined, undefined],
       ['session_replay', 'missing', 'rum/setup-wizard', true],
+      ...OUTREACH_ITEM_IDS.map((id) => [id, 'missing', undefined, undefined]),
     ]);
     expect(body.items[0]!.reason).toMatch(/placeholder/);
     expect(body.items[3]!.reason).toBe('Production hosting is not turned on for this Hub.');
@@ -160,6 +162,8 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ...{ production_environment: 'missing', database: 'missing', custom_domain: 'not_needed' },
       ...{ app_email: 'missing', deploy_trigger: 'ready', infrastructure: 'missing' },
       ...{ logs: 'ready', session_replay: 'ready' },
+      // No site is live, so none was looked at.
+      ...Object.fromEntries(OUTREACH_ITEM_IDS.map((id) => [id, 'missing'])),
     });
     expect(items.every((i) => i.start === null)).toBe(true);
   });
@@ -495,7 +499,7 @@ describe('the registry', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const project = await make('fresh');
     const first = await status(project);
-    expect(first.items).toHaveLength(12);
+    expect(first.items).toHaveLength(12 + OUTREACH_ITEM_IDS.length);
     expect(first.items[1]).toMatchObject({ state: 'failing', start: null });
     await status(project);
     expect(check).toHaveBeenCalledTimes(2);

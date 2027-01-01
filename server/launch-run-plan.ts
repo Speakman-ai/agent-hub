@@ -7,7 +7,13 @@
  * between loses nothing. A later attempt gets the epic of the one before to finish, and
  * {@link launchEpicRefusal} keeps the session from making a second one.
  */
-import { deliversLaunchItem, launchItemMark, type LaunchPlanContext } from './launch-plan-items.js';
+import {
+  deliversLaunchItem,
+  launchItemMark,
+  leftOutMark,
+  leftOutReason,
+  type LaunchPlanContext,
+} from './launch-plan-items.js';
 import { launchPlanItems } from './launch-plan-contract.js';
 import { LAUNCH_EPIC_LIMITS, buildLaunchPlanPrompt } from './launch-plan-prompt.js';
 import type { LaunchRunRow } from './launch-run-schema.js';
@@ -24,7 +30,7 @@ import {
   type PlanningSessionDeps,
   type PlanningTurn,
 } from './unattended-epic-plan.js';
-import type { Agent, KanbanCardRow, Project } from './types.js';
+import type { Agent, KanbanCardRow, KanbanEpicRow, Project } from './types.js';
 
 export type LaunchSessionDeps = PlanningSessionDeps;
 
@@ -91,18 +97,29 @@ export function launchPlanProblem(ctx: LaunchPlanContext, epicId: string | null)
   if (!epicId) return 'No epic was created.';
   const problems = epicPlanProblems(epicId, LAUNCH_EPIC_LIMITS);
   const cards = getStmts().getKanbanCardsByEpic.all(epicId) as KanbanCardRow[];
-  const missing = launchPlanItems(ctx)
+  const texts = cards.map((c) => c.description ?? '');
+  const { description } = getStmts().getKanbanEpic.get(epicId) as KanbanEpicRow;
+  const items = launchPlanItems(ctx)
     .filter((i) => i.kind === 'requirement')
-    .filter(
-      (i) =>
-        !deliversLaunchItem(
-          i.id,
-          cards.map((c) => c.description ?? ''),
-        ),
-    );
+    .map((item) => ({
+      item,
+      delivered: deliversLaunchItem(item.id, texts),
+      leftOut: !!item.mayLeaveOut && leftOutReason(item.id, description) !== null,
+    }));
+  const missing = items.filter((i) => !i.delivered && !i.leftOut).map((i) => i.item);
   if (missing.length > 0) {
     const marks = missing.map((i) => `${launchItemMark(i.id)} (${i.title})`).join(', ');
     problems.push(`No ticket names these requirements: ${marks}.`);
+    const may = missing.filter((i) => i.mayLeaveOut).map((i) => leftOutMark(i.id));
+    if (may.length > 0) {
+      problems.push(
+        `Where one does not fit this app, the epic description gives the reason in a sentence after its mark: ${may.join(', ')}.`,
+      );
+    }
+  }
+  const both = items.filter((i) => i.delivered && i.leftOut).map((i) => i.item.id);
+  if (both.length > 0) {
+    problems.push(`These are left out and have a ticket as well: ${both.join(', ')}.`);
   }
   return problems.length > 0 ? problems.join('\n') : null;
 }

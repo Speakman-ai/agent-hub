@@ -66,7 +66,7 @@ export function saveSecurityCheckState(projectId: string, state: SecurityCheckSt
 }
 
 /** The deployment visitors are on, once it proved healthy. One with no health check has. */
-function verifiedDeployment(projectId: string): string | null {
+export function verifiedDeployment(projectId: string): string | null {
   const id = getDeploymentEnvironment(projectId, PRODUCTION_ENVIRONMENT)?.current_deployment_id;
   const check = id ? getHealthCheck(id) : null;
   return id && (!check || check.state === 'verified') ? id : null;

@@ -364,6 +364,7 @@ jobs:
           routes/project-stats-pipeline.test.ts
           test/project-acquisition.test.ts
           visit-counter/visit-counter.test.ts
+          test/outreach-baseline.test.ts
 
   # ── Docker images of the release (finalize-only) ───────────────────
   # Really builds, without pushing, the smaller images a workflow builds when this

@@ -148,6 +148,7 @@ import {
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { LAUNCH_RUN_SCHEMA } from './launch-run-schema.js';
+import { OUTREACH_SITE_SCHEMA } from './outreach-site-schema.js';
 import { PRODUCT_OWNER_SCHEMA } from './product-owner-schema.js';
 import { OPERATIONS_REPORT_SCHEMA } from './operations-report-schema.js';
 import { SECURITY_EVIDENCE_SCHEMA } from './security-evidence-schema.js';
@@ -960,7 +961,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -3503,7 +3504,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.prepare('SELECT source_type FROM kanban_cards LIMIT 1').get();
   } catch {
     db.exec(
-      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding'))",
+      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check'))",
     );
   }
   try {
@@ -5156,6 +5157,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // Installs whose CHECK predates newer kinds of setup.
   widenInListCheck(db, { table: 'setup_records', column: 'kind', values: SETUP_KINDS });
   db.exec(PRODUCT_OWNER_SCHEMA);
+  db.exec(OUTREACH_SITE_SCHEMA);
   db.exec(OPERATIONS_REPORT_SCHEMA);
   db.exec(SECURITY_EVIDENCE_SCHEMA);
   try {

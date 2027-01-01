@@ -24,6 +24,8 @@ import {
   setPendingEpicStartApproval,
 } from '../epic-plan-approval.js';
 import { startEpicAsAgent } from '../epic-session-planning.js';
+import { outreachStanding } from '../outreach-baseline.js';
+import { OUTREACH_ITEM_IDS } from '../outreach-site-store.js';
 import { launchItemMark } from '../launch-plan-items.js';
 import { LAUNCH_EPIC_LIMITS } from '../launch-plan-prompt.js';
 import { LAUNCH_SETUP_HOLD } from '../launch-run-epic.js';
@@ -106,11 +108,12 @@ const ROW: Record<SetupKind, string> = {
 
 const TICKET = (marks: string[] = []) =>
   `Build it in src/app.ts.\n\n## Acceptance criteria\n\n${['It works', ...marks].join('\n')}`;
-const FIRST = TICKET([launchItemMark('runnable_app'), launchItemMark('deploy_config')]);
+const FIRST = TICKET(['runnable_app', 'deploy_config', ...OUTREACH_ITEM_IDS].map(launchItemMark));
 
 interface Plan {
   phases: Array<Array<{ title: string; description?: string; assignee?: string }>>;
   spec?: boolean;
+  description?: string;
 }
 const GOOD: Plan = {
   phases: [
@@ -309,7 +312,7 @@ class World {
         await request
           .post(`${base}/epics`)
           .set(as)
-          .send({ name: 'First version', description: 'What it does.' })
+          .send({ name: 'First version', description: plan.description ?? 'What it does.' })
           .expect(200)
       ).body.id;
     for (const p of getStmts().getKanbanPhasesByEpic.all(epicId) as Array<{ id: string }>) {
@@ -642,6 +645,48 @@ describe('a Hub that is killed', () => {
     await w.tick();
     expect(w.deploys).toHaveLength(2);
     expect(w.wire().waitingOn).toMatchObject({ code: 'deploying', links: { deploymentId: id } });
+  });
+});
+
+describe('the outreach baseline in the plan', () => {
+  const REASON = 'Vegetables are swapped in a closed list, so nobody makes a page others can open.';
+  const judged = async (description: string, marks: string[]) => {
+    const w = await world();
+    const phases = [[{ title: 'Skeleton', description: TICKET(marks.map(launchItemMark)) }]];
+    w.planner = [(s) => w.plan(s, { phases, description })];
+    await w.tick();
+    await w.tick();
+    return w;
+  };
+  const base = ['runnable_app', 'deploy_config'];
+  const all = [...base, ...OUTREACH_ITEM_IDS];
+  const without = all.filter((id) => id !== 'made_with_link');
+
+  it('has a ticket for each item that fits, and the reason for one that does not', async () => {
+    const w = await judged(`What it does.\n\n- skip:made_with_link: ${REASON}`, without);
+    expect(w.step('plan').state).toBe('done');
+    const rows = outreachStanding(getDb(), w.id);
+    expect(rows.find((r) => r.id === 'made_with_link')).toMatchObject({
+      state: 'not_needed',
+      reason: expect.stringContaining(REASON),
+    });
+    expect(w.planned[0]).toContain('launch:landing_page');
+    expect(w.planned[0]).toContain('skip:made_with_link: the reason');
+    expect(w.planned[0]).not.toContain('skip:runnable_app');
+  });
+
+  it('is not taken when it leaves one out silently, without a reason, or both ways', async () => {
+    const detail = async (description: string, marks: string[]) =>
+      (await judged(description, marks)).step('plan').detail!;
+    expect(await detail('What it does.', without)).toMatch(
+      /launch:made_with_link[^]*skip:made_with/,
+    );
+    const empty = 'What it does.\n- skip:made_with_link:\n- Payments come later than that.';
+    expect(await detail(empty, without)).toContain('launch:made_with_link');
+    expect(await detail(`skip:made_with_link: ${REASON}`, all)).toContain('have a ticket as well');
+    // What the platform itself needs is never left out.
+    const needed = all.filter((id) => id !== 'deploy_config');
+    expect(await detail(`skip:deploy_config: ${REASON}`, needed)).toContain('launch:deploy_config');
   });
 });
 

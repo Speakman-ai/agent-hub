@@ -1360,7 +1360,7 @@ features:
   - id: project-setup-status
     name: Setup status of a self-running project
     aliases: [setup list, setup status, what is set up, what is missing, what is left]
-    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, deploy on merge, database, custom domain, email, logs, uptime and usage, and session replay. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state is what is there now, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server, QA and session replay also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain is Not needed until someone asks for one, then follows its DNS record and certificate (Web address tab). Email is Ready once the app can send, and says what the operator still has to do before that. Deploy on merge is Ready while the trigger is on; Logs and Uptime and usage are Ready by themselves once the app runs and its host reports. None of these seven has a button. Session replay is Ready once the recorder in the app has reported.
+    description: Only on a project created with the self-running option. Project settings have a Setup list (web, a tab beside Autonomy; mobile, under Autonomy) with one row each for Finalize checks, dev server, QA readiness, production environment, deploy on merge, database, custom domain, email, logs, uptime and usage, session replay, and the five items of the outreach baseline. A row is Ready, Missing, Failing or Not needed, with one line that says why and when it was last checked. The state is what is there now, so a deleted .agent-hub/ci.yaml shows as Missing within half a minute. The last unattended setup run adds why it stopped. A missing item has a Set up button that opens its guided setup session, and Finalize checks, dev server, QA and session replay also Set up without questions. Only an Admin or Owner can press them. Production environment is Ready while the production app is live and Failing while it is down; Database is Ready once the app has one and its backups pass their weekly restore test. Custom domain is Not needed until someone asks for one, then follows its DNS record and certificate (Web address tab). Email is Ready once the app can send, and says what the operator still has to do before that. Deploy on merge is Ready while the trigger is on; Logs and Uptime and usage are Ready by themselves once the app runs and its host reports. None of these seven has a button. Session replay is Ready once the recorder in the app has reported.
     route: /#/project-settings%3Aself-running-setup-fresh%3Asetup
     steps:
       - Select a project created with the option in the top bar, then open Settings, Project Configuration and the Setup tab (mobile, scroll to Setup)
@@ -3337,6 +3337,41 @@ features:
       - mobile/src/screens/Log*.tsx
       - mobile/src/components/LogSpikeSetting.tsx
       - shared/utils/logIssue*.ts
+
+  - id: outreach-baseline
+    name: Landing page, search basics and sharing links of a self-running project
+    aliases:
+      [
+        landing page,
+        sitemap,
+        robots,
+        seo,
+        made with link,
+        invite flow,
+        live site check card,
+        outreach baseline,
+      ]
+    description: Only on a project created with the self-running option. The first epic of a launch has a ticket for a landing page with sign-up, page titles and descriptions, a sitemap and robots file, a "Made with" link on pages users create and an invite flow, or a reason in the epic description for the one it leaves out. After each production deploy that proved healthy Agent Hub looks at the live site. What is wrong files one card, which later deploys do not repeat and a clean check closes; the deploy stays. The Setup list has a row per item, the operations report lists them, and the product owner plans missing ones before features.
+    route: /#/project-settings%3Aself-running-setup-fresh%3Asetup
+    steps:
+      - Open /#/launch:self-running-launch-approval and follow the link to the epic to see the items in its tickets
+      - Open Deployments of "Self-running (site without a description)" (id self-running-site-description) and run a production deploy
+      - Wait up to half a minute, then open its board and its Setup tab
+    proof:
+      - 'The epic of "Self-running (launch, plan to approve)" has tickets for the landing page, titles and descriptions, sitemap and robots file, and invitations, and its description says why there is no "Made with" link'
+      - '"Self-running (site without a description)" gets one card "Live site check: ..." that says the landing page has no description, and nothing of title, sitemap, robots file or sign-in. A second deploy adds no card. Both deploys are successful and there is no rollback'
+      - '"Self-running (site with everything)" gets no card after a deploy, and all five rows of its Setup tab are Ready'
+      - 'After a deploy the card of "Self-running (site behind a sign-in)" says that the landing page does not answer without sign-in, of "Self-running (site not in its sitemap)" that the sitemap does not list it, and of "Self-running (site blocked by robots.txt)" that robots.txt blocks it'
+      - 'After its first deploy "Self-running (site repaired by its second deploy)" gets the card for a missing description. After its second the card is in Done and the row is Ready'
+      - '"Self-running (nothing set up)" has the five rows as Missing, each with "Not seen yet"'
+      - 'Harbor Ledger has no Setup tab, no such cards and no Launch page'
+      - 'In the QA environment no site is asked: stand-in answers are given, and only the six "site ..." projects are looked at'
+    paths:
+      - server/outreach-*.ts
+      - server/setup-status/outreach.ts
+      - server/product-inputs/outreach.ts
+      - server/operations-report-sections/outreach.ts
+      - server/preview-fixture/outreach.ts
 
   - id: self-running-security
     name: Security checks of a self-running project

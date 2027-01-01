@@ -69,6 +69,7 @@ import {
   DEFAULT_REPORT_SCHEDULE,
   lastReportBoundary,
 } from '../../shared/utils/operationsReport.js';
+import { outreachAnswer, startOutreachChecks } from './outreach.js';
 import { seedDeploys } from './operations-reports.js';
 
 export type SeedSecurity =
@@ -160,7 +161,7 @@ function answer(url: string): SiteAnswer {
 /** At every start of the preview. */
 export function startSecurityStandIns(broadcast: BroadcastFn): void {
   setLiveSiteTransport({
-    get: async (url) => answer(url),
+    get: async (url) => outreachAnswer(url) ?? answer(url),
     certificate: async () => ({ validTo: Date.now() + 60 * DAY, problem: null }),
   });
   const checks = createSecurityChecks({
@@ -173,6 +174,7 @@ export function startSecurityStandIns(broadcast: BroadcastFn): void {
     },
   });
   setInterval(() => void checks.tick(), 10_000).unref();
+  startOutreachChecks(broadcast);
 }
 
 // Findings of earlier scans

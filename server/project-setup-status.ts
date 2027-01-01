@@ -27,6 +27,7 @@ import './setup-status/app-email.js';
 import './setup-status/logs.js';
 import './setup-status/infrastructure.js';
 import './setup-status/session-replay.js';
+import './setup-status/outreach.js';
 import type { Project } from './types.js';
 import { readSetupRecords, readStoppedSetups, type SetupEndDeps } from './unattended-setup.js';
 import type { SetupRecord, SetupRecords } from '../shared/utils/setupRecord.js';
