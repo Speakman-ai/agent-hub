@@ -5,6 +5,7 @@ import {
   OUTREACH_EVERY_DAYS,
   OUTREACH_HOLDS,
   OUTREACH_KINDS,
+  OUTREACH_LAPSES,
   OUTREACH_RUN_STATES,
   OUTREACH_SENDABLE,
   OUTREACH_SENDER_ADDRESS_MAX,
@@ -49,7 +50,15 @@ export const EditSchema = z
     form: Form.optional(),
   })
   .strict();
-export const ApproveSchema = z.object({ revision }).strict();
+export const ApproveSchema = z
+  .object({
+    revision,
+    sendsFrom: z.string().max(254).optional().openapi({
+      description:
+        'The Gmail account the person read in `sendsFrom`. With another one now it is refused with `outreach_account_changed`.',
+    }),
+  })
+  .strict();
 export const DeclineSchema = z
   .object({
     neverContact: z.boolean().optional().openapi({
@@ -98,7 +107,10 @@ export const SettingsSchema = z
 const Draft = z.object({
   id: z.string(),
   kind: z.enum(OUTREACH_KINDS),
-  state: z.enum(OUTREACH_STATES),
+  state: z.enum(OUTREACH_STATES).openapi({
+    description:
+      '`unconfirmed`: Agent Hub tried and cannot tell whether it arrived; `detail` says what it saw. It is not tried again, and a person marks it as sent or declines it.',
+  }),
   revision: z.number().int(),
   target: z.object({
     name: z.string(),
@@ -128,6 +140,16 @@ const Draft = z.object({
       'What an approval does now. `copy`: Agent Hub does not send it, a person does; `text` says why.',
   }),
   detail: z.string().nullable(),
+  lapse: z
+    .object({
+      code: z.enum(Object.keys(OUTREACH_LAPSES) as [string, ...string[]]),
+      text: z.string(),
+    })
+    .nullable()
+    .openapi({
+      description:
+        'The draft was approved before, and why that does not count any more. Only a new approval by a person sends it, also after an edit. Null once it has one.',
+    }),
   sendsFrom: z.string().nullable(),
   approvalId: z.string().nullable(),
   canDecide: z.boolean(),
@@ -165,6 +187,10 @@ const Outreach = registerComponent(
             }),
             sentToday: z.number().int(),
             note: z.string().openapi({ description: 'To show beside the switch.' }),
+            lapsed: z.string().nullable().openapi({
+              description:
+                'Why sending without asking ended by itself, as after the Gmail account changed. Send `sendWithoutAsking` again to turn it on for the account of now.',
+            }),
           }),
         ),
       }),
@@ -252,7 +278,7 @@ registerPath({
     403: notAllowed,
     404: notFound,
     409: err(
-      'It is not sent: `outreach_messaged_before`, `outreach_opted_out`, `outreach_no_gmail`, `outreach_no_sender`, `outreach_no_app_email`, `outreach_person_sends`, `outreach_wrong_state` or `outreach_draft_changed`.',
+      'It is not sent: `outreach_messaged_before`, `outreach_opted_out`, `outreach_no_gmail`, `outreach_no_sender`, `outreach_no_app_email`, `outreach_person_sends`, `outreach_wrong_state`, `outreach_account_changed` or `outreach_draft_changed`.',
     ),
     422: err('A rule forbids it (`outreach_refused`).'),
   },

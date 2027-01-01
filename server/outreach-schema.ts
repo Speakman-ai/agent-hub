@@ -10,9 +10,14 @@
  *   outreach_refusals   what the Hub refused the agent, for the report
  *   outreach_pages      the cards it filed about pages for the app's site
  *
- * Leaf module (no runtime imports) so `db.ts` can apply it. Times are epoch ms.
+ * Leaf module (shared constants only) so `db.ts` can apply it. Times are epoch ms.
  */
-import type { OutreachKind, OutreachRunState, OutreachState } from '../shared/utils/outreach.js';
+import {
+  OUTREACH_STATES,
+  type OutreachKind,
+  type OutreachRunState,
+  type OutreachState,
+} from '../shared/utils/outreach.js';
 
 export interface OutreachRunRow {
   id: string;
@@ -58,8 +63,15 @@ export interface OutreachDraftRow {
   approved_by: string | null;
   /** Whom automatic work ran as then. Their mailbox is the only one it may leave from. */
   approved_for: string | null;
+  /** The Google account it was approved to go out from, and its address. Null: an announcement. */
+  approved_account: string | null;
+  approved_from: string | null;
+  /** JSON (`OutreachLapse`): an approval that does not count any more. Only a person releases it. */
+  lapse_json: string | null;
   approval_id: string | null;
   asked_for: string | null;
+  /** The Google account the request names. */
+  asked_account: string | null;
   /** Set before anything can leave, and cleared only when it surely did not. */
   sending_at: number | null;
   /** When it last left or may have left, for the daily limit. */
@@ -126,8 +138,7 @@ export const OUTREACH_SCHEMA = `
     run_id          TEXT,
     kind            TEXT NOT NULL CHECK (kind IN
                     ('community_post','message','directory','announcement')),
-    state           TEXT NOT NULL CHECK (state IN
-                    ('drafted','approved','sent_by_person','sent_by_hub','declined')),
+    state           TEXT NOT NULL CHECK (state IN (${OUTREACH_STATES.map((s) => `'${s}'`).join(',')})),
     revision        INTEGER NOT NULL DEFAULT 1,
     target_json     TEXT NOT NULL,
     reason          TEXT NOT NULL,
@@ -140,8 +151,12 @@ export const OUTREACH_SCHEMA = `
     person_only     INTEGER NOT NULL DEFAULT 0,
     approved_by     TEXT,
     approved_for    TEXT,
+    approved_account TEXT,
+    approved_from   TEXT,
+    lapse_json      TEXT,
     approval_id     TEXT,
     asked_for       TEXT,
+    asked_account   TEXT,
     sending_at      INTEGER,
     tried_at        INTEGER,
     attempts        INTEGER NOT NULL DEFAULT 0,
@@ -183,3 +198,11 @@ export const OUTREACH_SCHEMA = `
     created_at INTEGER NOT NULL
   );
 `;
+
+/** Columns an older `outreach_drafts` lacks. */
+export const OUTREACH_DRAFT_COLUMNS = [
+  'approved_account',
+  'approved_from',
+  'lapse_json',
+  'asked_account',
+] as const;

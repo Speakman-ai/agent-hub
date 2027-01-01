@@ -149,7 +149,8 @@ import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { LAUNCH_RUN_SCHEMA } from './launch-run-schema.js';
 import { OUTREACH_SITE_SCHEMA } from './outreach-site-schema.js';
-import { OUTREACH_SCHEMA } from './outreach-schema.js';
+import { OUTREACH_DRAFT_COLUMNS, OUTREACH_SCHEMA } from './outreach-schema.js';
+import { OUTREACH_STATES } from '../shared/utils/outreach.js';
 import { PRODUCT_OWNER_SCHEMA } from './product-owner-schema.js';
 import { OPERATIONS_REPORT_SCHEMA } from './operations-report-schema.js';
 import { SECURITY_EVIDENCE_SCHEMA } from './security-evidence-schema.js';
@@ -5173,6 +5174,14 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   }
   db.exec(OUTREACH_SITE_SCHEMA);
   db.exec(OUTREACH_SCHEMA);
+  for (const column of OUTREACH_DRAFT_COLUMNS) {
+    try {
+      db.exec(`ALTER TABLE outreach_drafts ADD COLUMN ${column} TEXT`);
+    } catch (_e) {
+      /* column already present */
+    }
+  }
+  widenInListCheck(db, { table: 'outreach_drafts', column: 'state', values: OUTREACH_STATES });
   db.exec(OPERATIONS_REPORT_SCHEMA);
   db.exec(SECURITY_EVIDENCE_SCHEMA);
   try {

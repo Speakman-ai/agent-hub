@@ -57,6 +57,8 @@ export interface OutgoingMessage {
   to: string;
   subject: string;
   text: string;
+  /** Asked right before it leaves: why it may not any more, or null. */
+  stop?: () => string | null;
 }
 
 const encoded = (value: string): string =>
@@ -68,7 +70,11 @@ const encoded = (value: string): string =>
         .join('\r\n ');
 
 /** One recipient, no copies. Throws when a header could be broken open. */
-export function rawMessage({ to, subject, text }: Omit<OutgoingMessage, 'userId' | 'accountId'>) {
+export function rawMessage({
+  to,
+  subject,
+  text,
+}: Pick<OutgoingMessage, 'to' | 'subject' | 'text'>) {
   // eslint-disable-next-line no-control-regex
   if (/[\s,;<>"]/.test(to) || /[\x00-\x1f\x7f]/.test(subject)) {
     throw new Error('a header of the message is not one line');
@@ -106,6 +112,8 @@ export async function sendFromGmail(
     return notSent(err instanceof Error ? err.message : String(err));
   }
   if (!token) return notSent('Google did not accept the sign-in of the account.', true);
+  const stopped = message.stop?.();
+  if (stopped) return notSent(stopped);
   try {
     const res = await fetch(`${API}/messages/send`, {
       method: 'POST',

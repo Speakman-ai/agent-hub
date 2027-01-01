@@ -123,6 +123,9 @@ let submitted: Array<{ subject: string; allowedBy: string }> = [];
 let announcement: { state: string; detail: string | null; recipients: number; sent: number };
 let mailbox: ReturnType<OutreachPlatform['mailbox']>;
 const connected = { email: 'me@gmail.example', accountId: 'g1', problem: null, seesReplies: true };
+/** As an approval stores the account it was given for. */
+const FROM_MINE = { approved_account: 'g1', approved_from: 'me@gmail.example' };
+const second = { ...connected, email: 'two@gmail.example', accountId: 'g2' };
 const unconnected = {
   email: null,
   accountId: null,
@@ -273,7 +276,11 @@ class World {
     this.project.autonomy = {
       ...a,
       alwaysAskRemoved: [...(a.alwaysAskRemoved ?? []), ASK_KIND[kind]],
-      outreach: { ...a.outreach, ...(limit && { dailyLimits: { [kind]: limit } }) },
+      outreach: {
+        ...a.outreach,
+        ...(limit && { dailyLimits: { [kind]: limit } }),
+        ...(kind === 'message' && { unaskedFrom: { accountId: 'g1', email: connected.email } }),
+      },
     };
   }
   wire = (): OutreachWire =>
@@ -499,7 +506,7 @@ describe('what may not be a draft', () => {
 
   it('a message to somebody who was messaged before or asked not to be contacted', async () => {
     const before = await new World().make();
-    before.put({ state: 'approved', approved_by: owner, approved_for: owner });
+    before.put({ state: 'approved', approved_by: owner, approved_for: owner, ...FROM_MINE });
     await before.tick(0);
     expect(sendMessage).toHaveBeenCalledOnce();
     expect(await refused({ ...MESSAGE, address: 'ADA+new@market.example' }, before)).toContain(
@@ -658,17 +665,29 @@ describe('with asking', () => {
     await as('owner', w)('post', `/drafts/${row.id}/approve`).expect(200);
     for (let i = 0; i < 4; i++) await w.tick(HOUR);
     expect(sendMessage).toHaveBeenCalledOnce();
-    expect(getDraft(row.id)).toMatchObject({ state: 'drafted', person_only: 1 });
+    expect(getDraft(row.id)).toMatchObject({ state: 'unconfirmed', person_only: 1 });
+    expect(w.wire().drafts[0]).toMatchObject({
+      ...{ state: 'unconfirmed', onApproval: { action: 'none' } },
+    });
     await as('owner', w)('post', `/drafts/${row.id}/approve`).expect(409);
     // A Hub that stopped while it was sending finds the same.
     const cut = w.put(
-      { state: 'approved', approved_by: owner, approved_for: owner, sending_at: clock },
+      {
+        state: 'approved',
+        approved_by: owner,
+        approved_for: owner,
+        ...FROM_MINE,
+        sending_at: clock,
+      },
       {
         ...{ name: 'Bob Ross', address: 'bob@market.example' },
       },
     );
     await w.tick();
-    expect(getDraft(cut.id)).toMatchObject({ state: 'drafted', person_only: 1 });
+    expect(getDraft(cut.id)).toMatchObject({ state: 'unconfirmed', person_only: 1 });
+    // A person settles it.
+    await as('owner', w)('post', `/drafts/${cut.id}/sent`).expect(200);
+    expect(getDraft(cut.id)!.state).toBe('sent_by_person');
     expect(sendMessage).toHaveBeenCalledOnce();
   });
 
@@ -899,7 +918,12 @@ describe('without asking', () => {
   it('ends with a takeover: the new owner is asked, and nothing leaves the old mailbox', async () => {
     const w = await new World().make();
     w.withoutAsking('message');
-    const approved = w.put({ state: 'approved', approved_by: owner, approved_for: owner });
+    const approved = w.put({
+      state: 'approved',
+      approved_by: owner,
+      approved_for: owner,
+      ...FROM_MINE,
+    });
     w.project.autonomy = takenOverAutonomy(w.project.autonomy!, other);
     expect(asksBefore(w.project.autonomy, 'message')).toBe(true);
     await w.tick();
@@ -907,6 +931,223 @@ describe('without asking', () => {
     expect(sendMessage).not.toHaveBeenCalled();
     expect(getDraft(approved.id)!.state).toBe('drafted');
     expect(w.wire().gmail).toMatchObject({ email: null });
+  });
+});
+
+describe('another Gmail account than the one that was shown', () => {
+  const busy = { sent: false, sure: true, again: true, error: 'busy' };
+
+  it.each([
+    ['switched', () => second, 'It would go out from two@gmail.example now'],
+    ['disconnected', () => unconnected, 'not connected any more'],
+  ])('ends an approval, also while it waits for another try: %s', async (_how, box, why) => {
+    const w = await new World().make();
+    sendMessage.mockResolvedValueOnce(busy);
+    const row = w.put();
+    await as('owner', w)('post', `/drafts/${row.id}/approve`).expect(200);
+    await w.tick(0);
+    expect(getDraft(row.id)).toMatchObject({ state: 'approved', approved_account: 'g1' });
+    mailbox = box() as never;
+    await w.tick();
+    expect(w.wire().drafts[0]).toMatchObject({
+      ...{ state: 'drafted', lapse: { code: 'account_changed' } },
+      detail: expect.stringContaining(why),
+    });
+    for (let i = 0; i < 4; i++) await w.tick(HOUR);
+    expect(sendMessage).toHaveBeenCalledOnce();
+
+    // Asked anew with the account of now, and sent from that one.
+    mailbox = { ...second };
+    await w.tick();
+    const asked = getApprovalRequest(getDraft(row.id)!.approval_id!)!;
+    expect(asked.details).toContain('from your Gmail two@gmail.example');
+    expect(asked.details).toContain('It was approved for me@gmail.example.');
+    expect(w.wire().drafts[0]!.sendsFrom).toBe('two@gmail.example');
+    answerApprovalRequest(asked.id, 'allow_once', owner, clock);
+    await sweepWaitingApprovals(clock);
+    await w.tick();
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[1]![0]).toMatchObject({ accountId: 'g2' });
+    expect(w.wire().drafts[0]).toMatchObject({
+      ...{ state: 'sent_by_hub', sendsFrom: 'two@gmail.example', lapse: null },
+    });
+  });
+
+  it('makes a request that names the old one ask again, whichever comes first', async () => {
+    const w = await new World().make();
+    const row = w.put();
+    await w.tick(0);
+    const first = getDraft(row.id)!.approval_id!;
+    mailbox = { ...second };
+    // Answered before the Hub looked again.
+    answerApprovalRequest(first, 'allow_once', owner, clock);
+    await sweepWaitingApprovals(clock);
+    expect(getDraft(row.id)!.state).toBe('drafted');
+    await w.tick();
+    const next = getDraft(row.id)!.approval_id!;
+    expect(getApprovalRequest(next)!.details).toContain('two@gmail.example');
+    mailbox = { ...connected };
+    await w.tick();
+    expect(getApprovalRequest(next)!.status).toBe('cancelled');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses an approval of somebody who read another account on the page', async () => {
+    const w = await new World().make();
+    const row = w.put();
+    mailbox = { ...second };
+    const approve = (sendsFrom: string) =>
+      as('owner', w)('post', `/drafts/${row.id}/approve`, { revision: 1, sendsFrom });
+    const { body } = await approve('me@gmail.example').expect(409);
+    expect(body.code).toBe('outreach_account_changed');
+    await approve('two@gmail.example').expect(200);
+  });
+
+  it('ends sending without asking until the owner turns it on again', async () => {
+    const w = await new World().make();
+    const api = as('owner', w);
+    const on = { sendWithoutAsking: { message: true } };
+    await api('put', '/settings', on).expect(200);
+    expect(w.project.autonomy!.outreach!.unaskedFrom).toEqual({
+      ...{ accountId: 'g1', email: 'me@gmail.example' },
+    });
+    mailbox = { ...second };
+    const row = w.put();
+    // An Admin cannot confirm it in the owner's place, not even before the Hub looked.
+    await as('admin', w)('put', '/settings', on).expect(403);
+    for (let i = 0; i < 3; i++) await w.tick();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(getDraft(row.id)!.approval_id).toBeTruthy();
+    expect(asksBefore(w.project.autonomy!, 'message')).toBe(true);
+    const kind = () => w.wire().settings.kinds[0]!;
+    expect(kind()).toMatchObject({
+      ...{ sendWithoutAsking: false, lapsed: expect.stringContaining('two@gmail.example') },
+    });
+    // The old account does not bring it back.
+    mailbox = { ...connected };
+    await w.tick();
+    await w.tick();
+    expect(sendMessage).not.toHaveBeenCalled();
+    mailbox = { ...second };
+    await api('put', '/settings', on).expect(200);
+    expect(kind()).toMatchObject({ sendWithoutAsking: true, lapsed: null });
+    for (let i = 0; i < 3; i++) await w.tick();
+    expect(sendMessage.mock.calls[0]![0]).toMatchObject({ accountId: 'g2' });
+  });
+
+  it('does not count what was let through for the account before', async () => {
+    const w = await new World().make();
+    w.withoutAsking('message');
+    const row = w.put({
+      ...{ state: 'approved', approved_by: 'setting', approved_for: owner, ...FROM_MINE },
+    });
+    mailbox = { ...second };
+    for (let i = 0; i < 3; i++) await w.tick();
+    expect(getDraft(row.id)).toMatchObject({ state: 'drafted' });
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('asks the new owner after a takeover, and sends nothing approved before from theirs', async () => {
+    const w = await new World().make();
+    const undo = setOutreachPlatform({
+      mailbox: (id) => (id === other ? { ...second } : { ...connected }),
+    });
+    const row = w.put();
+    await as('owner', w)('post', `/drafts/${row.id}/approve`).expect(200);
+    w.project.autonomy = takenOverAutonomy(w.project.autonomy!, other);
+    for (let i = 0; i < 3; i++) await w.tick();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(getDraft(row.id)).toMatchObject({ state: 'drafted' });
+    expect(w.wire().drafts[0]!.lapse?.code).toBe('taken_over');
+    expect(getApprovalRequest(getDraft(row.id)!.approval_id!)).toMatchObject({ userId: other });
+    undo();
+  });
+
+  it('ends the approval of a directory entry too, whose contact it is', async () => {
+    const w = await new World().make();
+    w.agent = async (s) => void (await w.hand(s, 'draft', ENTRY));
+    await w.run();
+    const { id } = w.draft('directory');
+    await as('owner', w)('post', `/drafts/${id}/approve`).expect(200);
+    mailbox = { ...second };
+    await w.tick();
+    expect(submitEntry).not.toHaveBeenCalled();
+    expect(getDraft(id)!.detail).toContain('The contact would be two@gmail.example now');
+  });
+});
+
+describe('at the moment it leaves', () => {
+  it('tries an entry again that no browser could be started for', async () => {
+    const w = await new World().make();
+    w.agent = async (s) => void (await w.hand(s, 'draft', ENTRY));
+    await w.run();
+    const { id } = w.draft('directory');
+    submitEntry.mockResolvedValueOnce({
+      ...{ submitted: false, sure: true, again: true, reason: 'The browser failed: too many.' },
+    });
+    await as('owner', w)('post', `/drafts/${id}/approve`).expect(200);
+    await w.tick();
+    expect(getDraft(id)).toMatchObject({ state: 'approved', attempts: 1 });
+    await w.tick(HOUR);
+    expect(getDraft(id)!.state).toBe('sent_by_hub');
+  });
+
+  it('asks once more after the sign-in or the form took its time', async () => {
+    const w = await new World().make();
+    const stops: Array<string | null> = [];
+    const during = (change: () => void) => async (args: { stop: () => string | null }) => {
+      stops.push(args.stop());
+      change();
+      stops.push(args.stop());
+      return { sent: false, submitted: false, sure: true, again: false, error: 'x', reason: 'x' };
+    };
+    sendMessage.mockImplementationOnce(during(() => void (mailbox = { ...second })));
+    const message = w.put();
+    await as('owner', w)('post', `/drafts/${message.id}/approve`).expect(200);
+    await w.tick(0);
+    expect(stops).toEqual([null, expect.stringContaining('two@gmail.example')]);
+    expect(w.wire().drafts[0]).toMatchObject({
+      ...{ state: 'drafted', lapse: { code: 'account_changed' } },
+    });
+
+    // Somebody who opted out meanwhile, and a pause for what nobody was asked about.
+    stops.length = 0;
+    mailbox = { ...connected };
+    const bob = { name: 'Bob Ross', address: 'bob@market.example' };
+    sendMessage.mockImplementationOnce(during(() => optOut(w.id, bob, clock)));
+    const second_ = w.put({}, bob);
+    await as('owner', w)('post', `/drafts/${second_.id}/approve`).expect(200);
+    await w.tick();
+    expect(stops[1]).toContain('asked not to be contacted');
+    expect(getDraft(second_.id)!.state).toBe('drafted');
+
+    stops.length = 0;
+    const p = await new World().make();
+    p.withoutAsking('message');
+    sendMessage.mockImplementationOnce(
+      during(() => void (p.project.autonomy = { ...p.project.autonomy!, paused: true })),
+    );
+    p.put();
+    await p.tick(0);
+    await p.tick();
+    expect(stops).toEqual([null, expect.stringContaining('was stopped')]);
+  });
+
+  it('leaves an entry nobody can confirm to a person, and never hands it in again', async () => {
+    const w = await new World().make();
+    w.agent = async (s) => void (await w.hand(s, 'draft', ENTRY));
+    await w.run();
+    w.withoutAsking('directory');
+    submitEntry.mockResolvedValue({
+      ...{ submitted: false, sure: false, reason: 'The site answered with an error (500).' },
+    });
+    for (let i = 0; i < 6; i++) await w.tick(HOUR);
+    expect(submitEntry).toHaveBeenCalledOnce();
+    const [wire] = w.wire().drafts;
+    expect(wire).toMatchObject({ state: 'unconfirmed', result: { sentAt: null } });
+    expect(wire!.detail).toContain('error (500). The entry may not have arrived.');
+    await as('owner', w)('post', `/drafts/${wire!.id}/decline`).expect(200);
+    await as('owner', w)('post', `/drafts/${wire!.id}/approve`).expect(409);
   });
 });
 
@@ -921,7 +1162,12 @@ describe('a community post', () => {
     expect(res.body.code).toBe('outreach_person_sends');
     expect(w.wire().drafts[0]!.onApproval.action).toBe('copy');
     // Also not when something wrote the state past every check.
-    patchDraft(row.id, { state: 'approved', approved_by: owner, approved_for: owner });
+    patchDraft(row.id, {
+      state: 'approved',
+      approved_by: owner,
+      approved_for: owner,
+      ...FROM_MINE,
+    });
     await w.tick();
     await w.tick();
     expect(getDraft(row.id)).toMatchObject({ state: 'approved', sent_at: null });

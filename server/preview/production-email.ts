@@ -18,6 +18,7 @@
  */
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
+  asksPersonFor,
   registerWaitingWork,
   reportUndelivered,
   requirePersonFor,
@@ -25,6 +26,8 @@ import {
 } from '../always-ask.js';
 import { APP_ANNOUNCEMENT } from '../always-ask-kinds.js';
 import type { ApprovalRequest } from '../approvals-store.js';
+import { runInOrg } from '../org-context.js';
+import { openOrgDatabases } from '../org-databases.js';
 import {
   AnnouncementSchema,
   MAX_BOUNCE_RATE,
@@ -61,6 +64,9 @@ import {
 import { PRODUCTION_EMAIL_EVENT } from './production-email-event.js';
 import { mailSetup, publicMail } from './production-email-settings.js';
 import {
+  ALLOWED_BY_SETTING,
+  allowAnnouncement,
+  askAnnouncementAgain,
   countMessages,
   countRatesFrom,
   getAnnouncement,
@@ -74,6 +80,7 @@ import {
   listSinkMessages,
   markAnnouncementAsked,
   moveAnnouncement,
+  noteAnnouncementTold,
   noteRelayAnnouncement,
   purgeProjectMail,
   saveMessage,
@@ -103,6 +110,8 @@ export const ANNOUNCEMENT_WAITING_TYPE = 'app_announcement';
 const SECOND = 1000;
 const HOLD_MS = 25 * SECOND;
 const LOOK_EVERY_MS = 2 * SECOND;
+/** An answer to the relay is not under way any longer than this. */
+const TOLD_SETTLES_MS = 2 * 60 * SECOND;
 export const RELAY_SILENCE_MS = 5 * 60 * SECOND;
 
 const newMailToken = (): string => `ahmail_${randomBytes(32).toString('base64url')}`;
@@ -176,6 +185,102 @@ export function mailSecretsToMask(key: ProjectKey): string[] {
   return token ? [token] : [];
 }
 
+// Whether an announcement may still go out
+
+/**
+ * Answers for announcements a module handed in as allowed already. Both are called in the
+ * organization of the project. Throwing means that nobody can tell, and then it stays here.
+ */
+export interface AnnouncementAuthority {
+  /** Why the word it was handed in with does not count any more, or null. */
+  lapsed: (a: Announcement, project: Project) => string | null;
+  /** It ended unsent because of that, and the module goes on from there. */
+  takenBack: (a: Announcement, project: Project) => void;
+}
+const authorities = new Map<string, AnnouncementAuthority>();
+export function registerAnnouncementAuthority(
+  name: string,
+  authority: AnnouncementAuthority,
+): () => void {
+  authorities.set(name, authority);
+  return () => {
+    if (authorities.get(name) === authority) authorities.delete(name);
+  };
+}
+
+/** The relay serves every organization, and what allowed an announcement is in its own. */
+function inOrgOf<T>({ orgId }: ProjectKey, fn: () => T): T {
+  if (getActiveOrgId() === orgId) return fn();
+  const handle = openOrgDatabases().find((o) => o.orgId === orgId)?.handle;
+  if (!handle) throw new Error(`the database of organization ${orgId} cannot be read`);
+  return runInOrg({ orgId, handle }, fn);
+}
+
+const authorityOf = (a: Announcement): AnnouncementAuthority => {
+  const authority = authorities.get(a.authority!);
+  if (!authority) throw new Error(`nothing answers for announcements of "${a.authority}"`);
+  return authority;
+};
+
+function lapsedBecause(a: Announcement, project: Project): string | null {
+  if (a.authority) return inOrgOf(a, () => authorityOf(a).lapsed(a, project));
+  // What a person answered here stands. They can stop it only until the relay has it.
+  if (a.allowedBy !== ALLOWED_BY_SETTING) return null;
+  if (!project.autonomy?.enabled) return 'The self-running option was turned off.';
+  if (a.allowedFor !== project.autonomy.ownerUserId) return 'Someone else took over the project.';
+  return asksPersonFor(project, APP_ANNOUNCEMENT)
+    ? 'Announcements of this app are asked about again.'
+    : null;
+}
+
+/**
+ * Whether the word an announcement goes out on still counts, read anew from where it is
+ * kept. If not, it is taken back: one of another module ends here and its module asks
+ * again, any other waits for a person. Only one the relay was told about already stays as
+ * it is, because it may be on its way. Even then the relay is not told again.
+ */
+function mayGoOut(a: Announcement, project: Project): boolean {
+  const why = lapsedBecause(a, project);
+  if (!why) return true;
+  if (a.toldAt !== null) return false;
+  console.log(`[production-email] announcement ${a.id} is held back: ${why}`);
+  if (!a.authority) askAnnouncementAgain(a.id, why);
+  else {
+    const authority = authorityOf(a);
+    inOrgOf(a, () => authority.takenBack(a, project));
+    moveAnnouncement(a.id, ['submitted', 'waiting', 'allowed'], 'denied', why);
+  }
+  mailChanged();
+  return false;
+}
+
+/** For the module that handed it in, so that it need not wait for the relay to ask again. */
+export function recheckAnnouncement(id: string, project: Project): void {
+  const a = getAnnouncement(id);
+  if (a?.allowedBy && ['submitted', 'waiting', 'allowed'].includes(a.state)) mayGoOut(a, project);
+}
+
+/**
+ * The allowed announcements the relay may be told to send, checked right before it is told.
+ * This is the last place where the Hub can hold one: the relay keeps what it heard on its
+ * own disk and sends it also while the Hub is away.
+ */
+function announcementsToRelease(projectIn: RelayReportDeps['projectIn']): Set<string> {
+  const free = new Set<string>();
+  for (const a of listOpenAnnouncements()) {
+    if (a.state !== 'allowed' || !a.relayOpen) continue;
+    try {
+      const project = projectIn(a.orgId, a.projectId);
+      if (!project) continue;
+      if (!project.autonomy) moveAnnouncement(a.id, ['allowed'], 'failed', NOT_SET_UP.message);
+      else if (mayGoOut(a, project)) free.add(a.id);
+    } catch (err) {
+      console.error(`[production-email] announcement ${a.id} stays here:`, err);
+    }
+  }
+  return free;
+}
+
 // What the relay is told
 
 /** The custom domain mail is sent from: the live one, or the one that is being set up. */
@@ -195,7 +300,7 @@ function domainMissing(d: ProductionDomain): string[] {
   ];
 }
 
-function relayConfig(): RelayConfig | null {
+function relayConfig(released: ReadonlySet<string>): RelayConfig | null {
   const setup = mailSetup();
   if (setup.state !== 'ready') return null;
   const { appsBase, limits } = setup.settings;
@@ -213,7 +318,9 @@ function relayConfig(): RelayConfig | null {
         domain: domain && { hostname: domain.hostname, missing: domainMissing(domain) },
         countFrom: s.countFrom,
         decisions: own.flatMap((a) =>
-          a.relayOpen && !['submitted', 'waiting'].includes(a.state)
+          a.relayOpen &&
+          !['submitted', 'waiting'].includes(a.state) &&
+          (a.state !== 'allowed' || released.has(a.id))
             ? { id: a.id, allowed: a.state === 'allowed' || a.state === 'sending' }
             : [],
         ),
@@ -228,25 +335,35 @@ function relayConfig(): RelayConfig | null {
 export interface RelayConfigVersion {
   version: string;
   body: string;
+  /** Announcements it lets go. */
+  releases: string[];
 }
 
-export function currentRelayConfig(): RelayConfigVersion | null {
-  const config = relayConfig();
+export function currentRelayConfig(
+  projectIn: RelayReportDeps['projectIn'],
+): RelayConfigVersion | null {
+  if (mailSetup().state !== 'ready') return null;
+  const released = announcementsToRelease(projectIn);
+  const config = relayConfig(released);
   if (!config) return null;
   const body = JSON.stringify(config);
-  return { version: createHash('sha256').update(body).digest('hex').slice(0, 32), body };
+  const version = createHash('sha256').update(body).digest('hex').slice(0, 32);
+  return { version, body, releases: [...released] };
 }
 
 /** Answer the relay, which has `loaded`. Null when there is still nothing new. */
 export async function nextRelayConfig(
   loaded: string | null,
-  opts: { signal?: AbortSignal; holdMs?: number } = {},
+  opts: RelayReportDeps & { signal?: AbortSignal; holdMs?: number },
 ): Promise<RelayConfigVersion | null> {
   setMailState('last_seen_at', String(Date.now()));
   const deadline = performance.now() + (opts.holdMs ?? HOLD_MS);
   for (;;) {
-    const next = currentRelayConfig();
-    if (next && next.version !== loaded) return next;
+    const next = currentRelayConfig(opts.projectIn);
+    if (next && next.version !== loaded) {
+      for (const id of next.releases) noteAnnouncementTold(id, Date.now());
+      return next;
+    }
     const left = deadline - performance.now();
     if (left <= 0 || opts.signal?.aborted) return null;
     await new Promise<void>((resolve) => {
@@ -391,7 +508,8 @@ function recordAnnouncement(
   noteRelayAnnouncement(r.id, { recipients: r.recipients, sent: r.sent, open });
   switch (r.state) {
     case 'waiting':
-      moveAnnouncement(r.id, ['submitted'], 'waiting');
+      moveAnnouncement(r.id, ['submitted'], 'waiting', a.detail);
+      if (a.toldAt !== null && now - a.toldAt > TOLD_SETTLES_MS) noteAnnouncementTold(r.id, null);
       return;
     case 'sending':
       moveAnnouncement(r.id, ['allowed'], 'sending');
@@ -410,11 +528,18 @@ function recordAnnouncement(
 
 function askForAnnouncement(a: Announcement, project: Project | null, now: number): void {
   if (a.allowedBy) {
-    markAnnouncementAsked(a.id);
     // Its app can have lost the right to send since.
     if (!project?.autonomy || !getSender(a)) {
       moveAnnouncement(a.id, ['waiting'], 'failed', NOT_SET_UP.message, now);
-    } else moveAnnouncement(a.id, ['waiting'], 'allowed', null, now);
+    } else if (mayGoOut(a, project)) {
+      moveAnnouncement(a.id, ['waiting'], 'allowed', null, now);
+    } else {
+      // Taken back. Asked about here unless another module does that.
+      const held = getAnnouncement(a.id);
+      if (held?.state === 'waiting' && !held.allowedBy) askForAnnouncement(held, project, now);
+      return;
+    }
+    markAnnouncementAsked(a.id);
     mailChanged();
     return;
   }
@@ -424,6 +549,7 @@ function askForAnnouncement(a: Announcement, project: Project | null, now: numbe
   const { required } = requirePersonFor(project, APP_ANNOUNCEMENT, {
     target: `"${a.subject}" to ${people} for ${project.name}`,
     evidence: [
+      ...(a.detail ? [`It was allowed before and not sent. ${a.detail}`] : []),
       `Allowing this mails ${people} who agreed to news from the app. This is all of it, with an unsubscribe link below:`,
       `Subject: ${a.subject}`,
       a.text,
@@ -435,7 +561,8 @@ function askForAnnouncement(a: Announcement, project: Project | null, now: numbe
   });
   markAnnouncementAsked(a.id);
   // The owner took this kind off the list, which is their word for all of them.
-  if (!required && moveAnnouncement(a.id, ['waiting'], 'allowed', null, now)) mailChanged();
+  const { ownerUserId } = project.autonomy;
+  if (!required && allowAnnouncement(a.id, ALLOWED_BY_SETTING, ownerUserId)) mailChanged();
 }
 
 export type MailResult<T = object> =
@@ -460,9 +587,13 @@ export function submitAnnouncement(args: {
   askedBy: string;
   /**
    * Who allowed exactly this text already, when a person answered elsewhere or its kind is
-   * off the always-ask list. The Hub's own code only: an app cannot say so.
+   * off the always-ask list. The Hub's own code only: an app cannot say so. `authority`
+   * names who is asked whether that still counts ({@link registerAnnouncementAuthority}),
+   * and is needed for anything but a person's own answer.
    */
   allowedBy?: string;
+  allowedFor?: string | null;
+  authority?: string;
   orgId?: string;
   now?: number;
 }): MailResult<{ id: string }> {
@@ -489,7 +620,8 @@ export function submitAnnouncement(args: {
   insertAnnouncement({
     ...{ ...key, id, ...parsed.value, recipients: null, askedBy },
     ...{ state: 'submitted', relayOpen: false, createdAt: now },
-    allowedBy: args.allowedBy ?? null,
+    ...{ allowedBy: args.allowedBy ?? null, allowedFor: args.allowedFor ?? null },
+    authority: args.authority ?? null,
   });
   mailChanged();
   return { ok: true, id };
@@ -514,7 +646,10 @@ export function answerAnnouncement(args: {
   if (!a || relayKey(a) !== relayKey(key)) {
     return refuse('no_such_announcement', 'This app has no such announcement.');
   }
-  if (!moveAnnouncement(id, ['waiting'], allow ? 'allowed' : 'denied', allow ? null : SAID_NO)) {
+  const answered = allow
+    ? allowAnnouncement(id, userId ?? 'local', null)
+    : moveAnnouncement(id, ['waiting'], 'denied', SAID_NO);
+  if (!answered) {
     return refuse('announcement_not_waiting', 'This announcement does not wait for an answer.');
   }
   settleWaitingWork(waitingFor(id), allow && userId ? { allowedBy: userId } : 'withdrawn');
@@ -557,7 +692,7 @@ export function initAnnouncementApproval(): () => void {
         void reportUndelivered(approval, `The announcement was not sent: ${NOT_SET_UP.message}`);
         return false;
       }
-      if (allowed) moveAnnouncement(ref, ['waiting'], 'allowed');
+      if (allowed) allowAnnouncement(ref, approval.resolvedBy ?? approval.userId ?? 'owner', null);
       else moveAnnouncement(ref, ['waiting'], 'denied', refusedBecause(approval));
       mailChanged();
       return true;

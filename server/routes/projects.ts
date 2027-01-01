@@ -135,6 +135,7 @@ import {
 import { reserveAddress } from '../preview/production-domains.js';
 import { wireProduction } from '../preview/production-wiring.js';
 import { autonomyUpdatedEvent } from '../project-autonomy-pause.js';
+import { withUnaskedAccount } from '../outreach-account.js';
 import { recordAutonomyChange } from '../security-autonomy-evidence.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import {
@@ -2426,7 +2427,10 @@ This workspace has no git repo and no PR automation — your job is planning, or
       }
       const loosening = autonomyLooseningRefusal(req, parsed.data);
       if (loosening) return res.status(loosening.status).json(loosening.body);
-      pendingAutonomy = patchedAutonomy(project.autonomy!, parsed.data);
+      pendingAutonomy = withUnaskedAccount(
+        project,
+        patchedAutonomy(project.autonomy!, parsed.data),
+      );
       const notOwner = outreachOwnerRefusal(req, project, pendingAutonomy);
       if (notOwner) return res.status(notOwner.status).json(notOwner.body);
       const uncapped = spendCapRefusal(pendingAutonomy, parsed.data);

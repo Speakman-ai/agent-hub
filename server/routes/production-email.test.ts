@@ -77,6 +77,7 @@ const read = async (caller: Caller = {}) => (await request(app(caller)).get(URL)
 const answer = (id: string, allow: boolean, caller: Caller = {}) =>
   request(app(caller)).post(`${URL}/announcements/${id}/answer`).send({ allow });
 const shop = () => projects[0]!;
+const projectIn = (_org: string, id: string) => projects.find((p) => p.id === id) ?? null;
 const key = (projectId = 'shop') => ({ orgId: getActiveOrgId(), projectId });
 const relayApp = (projectId = 'shop') => mail.relay.appOf(senderToken(key(projectId))!)!;
 const send = (to: string, over: object = {}) =>
@@ -146,7 +147,7 @@ describe('a project created without the option', () => {
       ...{ project: projects[2]!, subject: 'a', text: 'b', askedBy: 'x' },
     });
     expect(nothing).toMatchObject({ ok: false, code: 'production_mail_not_set_up' });
-    expect(currentRelayConfig()!.body).not.toContain('plain');
+    expect(currentRelayConfig(projectIn)!.body).not.toContain('plain');
   });
 });
 
@@ -189,7 +190,7 @@ describe('the access of an app', () => {
     });
     expect(JSON.stringify(plan)).not.toContain('ahmail_');
     // The relay is told a digest, which opens nothing.
-    expect(currentRelayConfig()!.body).not.toContain(started.MAIL_API_TOKEN);
+    expect(currentRelayConfig(projectIn)!.body).not.toContain(started.MAIL_API_TOKEN);
     const stored = getOrgsDb().prepare('SELECT * FROM production_mail_senders').all();
     expect(JSON.stringify(stored)).not.toContain(started.MAIL_API_TOKEN);
   });

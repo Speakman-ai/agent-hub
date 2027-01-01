@@ -146,6 +146,18 @@ export const getDraft = (id: string): OutreachDraftRow | null =>
     | OutreachDraftRow
     | undefined) ?? null;
 
+/** The draft an announcement of the app's email is from, while it is on its way. */
+export const draftOfAnnouncement = (
+  projectId: string,
+  announcementId: string,
+): OutreachDraftRow | null =>
+  (getDb()
+    .prepare(
+      `SELECT * FROM outreach_drafts
+        WHERE project_id = ? AND announcement_id = ? AND state = 'approved'`,
+    )
+    .get(projectId, announcementId) as OutreachDraftRow | undefined) ?? null;
+
 /** Newest first. */
 export const listDrafts = (projectId: string, limit = 200): OutreachDraftRow[] =>
   getDb()
@@ -185,7 +197,9 @@ export const countDrafts = (projectId: string, by: { since: number } | { runId: 
 
 export const countWaitingDrafts = (projectId: string): number =>
   getDb()
-    .prepare(`SELECT COUNT(*) FROM outreach_drafts WHERE project_id = ? AND state = 'drafted'`)
+    .prepare(
+      `SELECT COUNT(*) FROM outreach_drafts WHERE project_id = ? AND state IN ('drafted','unconfirmed')`,
+    )
     .pluck()
     .get(projectId) as number;
 
@@ -221,15 +235,26 @@ export function moveDraft(
   return changes === 1;
 }
 
-/** Everything of a kind that left or may have left since midnight UTC, whoever approved it. */
-export function sentToday(projectId: string, kind: OutreachSendable, now: number): number {
+/**
+ * Everything of a kind that left or may have left since midnight UTC, whoever approved it, and
+ * what is on its way since an earlier day. `exceptId` is the draft that is about to leave.
+ */
+export function sentToday(
+  projectId: string,
+  kind: OutreachSendable,
+  now: number,
+  exceptId = '',
+): number {
   const day = Math.floor(now / DAY) * DAY;
   return getDb()
     .prepare(
-      `SELECT COUNT(*) FROM outreach_drafts WHERE project_id = ? AND kind = ? AND tried_at >= ?`,
+      `SELECT COUNT(*) FROM outreach_drafts
+        WHERE project_id = @projectId AND kind = @kind AND id != @exceptId
+          AND (tried_at >= @day OR (state = 'sent_by_hub' AND sent_at >= @day)
+               OR (state = 'approved' AND sending_at IS NOT NULL))`,
     )
     .pluck()
-    .get(projectId, kind, day) as number;
+    .get({ projectId, kind, exceptId, day }) as number;
 }
 
 /** Approved and not on its way yet, so it still counts toward the limit of today. */

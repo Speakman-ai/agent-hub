@@ -31,6 +31,8 @@ export const OUTREACH_STATES = [
   'approved',
   'sent_by_person',
   'sent_by_hub',
+  /** Agent Hub tried and cannot tell whether it arrived. It is never tried again by itself. */
+  'unconfirmed',
   'declined',
 ] as const;
 export type OutreachState = (typeof OUTREACH_STATES)[number];
@@ -40,8 +42,28 @@ export const OUTREACH_STATE_LABELS: Record<OutreachState, string> = {
   approved: 'Approved, about to be sent',
   sent_by_person: 'Sent by a person',
   sent_by_hub: 'Sent by Agent Hub',
+  unconfirmed: 'Tried, not confirmed',
   declined: 'Declined',
 };
+
+/**
+ * Why an approval does not count any more. The draft is back to `drafted` then, and only a
+ * person's new answer sends it, also where the kind goes out without asking.
+ */
+export const OUTREACH_LAPSES = {
+  taken_over: 'Someone else took over the project',
+  asked_again: 'This kind is asked about again',
+  account_changed: 'The Gmail account changed',
+  held: 'Automatic work is stopped',
+  daily_limit: 'The daily limit is reached',
+  refused: 'A rule forbids it now',
+} as const;
+export type OutreachLapseCode = keyof typeof OUTREACH_LAPSES;
+export interface OutreachLapse {
+  code: OutreachLapseCode;
+  /** In full sentences, with the accounts where it is about them. */
+  text: string;
+}
 
 /** Most of a kind that go out in one UTC day without anybody being asked. */
 export const OUTREACH_DAILY_LIMITS = {
@@ -62,6 +84,11 @@ export interface StoredOutreachSettings {
   /** Who every message says it is from. Nothing is sent until both are there. */
   senderName?: string;
   senderAddress?: string;
+  /**
+   * The Gmail account the owner was shown when they let messages go out without asking.
+   * With another one, or without this, they are asked about again.
+   */
+  unaskedFrom?: { accountId: string; email: string };
 }
 
 export interface OutreachSettings {
@@ -179,6 +206,8 @@ export interface OutreachDraftWire {
   onApproval: OutreachOnApproval;
   /** Why it was not sent, or what to know before answering. */
   detail: string | null;
+  /** It was approved before, and why that does not count any more. Null once it is approved anew. */
+  lapse: OutreachLapse | null;
   /** The Gmail account it would go out from, or went out from. */
   sendsFrom: string | null;
   /** The request in the approvals list, while one waits. */
@@ -211,6 +240,8 @@ export interface OutreachKindWire {
   sentToday: number;
   /** What to know before turning on "send without asking". */
   note: string;
+  /** Why sending without asking ended by itself until the owner turns it on again. */
+  lapsed: string | null;
 }
 
 export interface OutreachWire {
@@ -263,6 +294,7 @@ export const OUTREACH_ERROR = {
   noEmail: 'outreach_no_app_email',
   messagedBefore: 'outreach_messaged_before',
   optedOut: 'outreach_opted_out',
+  accountChanged: 'outreach_account_changed',
 } as const;
 export type OutreachErrorCode = (typeof OUTREACH_ERROR)[keyof typeof OUTREACH_ERROR];
 

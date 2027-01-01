@@ -48,7 +48,8 @@ export const asksBefore = (autonomy: ProjectAutonomy, kind: OutreachSendable): b
 
 /**
  * Whether `next` uses the owner's name or mailbox for more than `before` did: a kind that
- * goes out without asking, a higher daily limit, or another sender under the messages.
+ * goes out without asking, a higher daily limit, another sender under the messages, or
+ * another Gmail account they may leave from.
  */
 export function letsOutreachOut(before: ProjectAutonomy, next: ProjectAutonomy): boolean {
   const [was, is] = [askedFor(before), askedFor(next)];
@@ -56,6 +57,8 @@ export function letsOutreachOut(before: ProjectAutonomy, next: ProjectAutonomy):
   return (
     KINDS.some((kind) => was.has(kind) && !is.has(kind)) ||
     OUTREACH_SENDABLE.some((kind) => now.dailyLimits[kind] > old.dailyLimits[kind]) ||
+    (!!next.outreach?.unaskedFrom &&
+      next.outreach.unaskedFrom.accountId !== before.outreach?.unaskedFrom?.accountId) ||
     now.senderName !== old.senderName ||
     now.senderAddress !== old.senderAddress
   );

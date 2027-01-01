@@ -12,12 +12,19 @@
  *   - `no-gmail`: belongs to the Admin, who has no Gmail connected, with one message;
  *   - `sources`: a community post for a site that brought visits, and a running epic with
  *     one open ticket;
- *   - `send`: an announcement and a directory entry. Sending either is a stand-in: the
- *     announcement shows up as sent in the Email settings of the project.
+ *   - `send`: an announcement and a directory entry. Sending the first is a stand-in: it
+ *     shows up as sent in the Email settings of the project. Entries are filled in by the
+ *     Hub's own browser, in forms on this machine (`outreach-forms.ts`);
+ *   - `queued`: news that goes out without asking and is queued for the mail relay, which is
+ *     away until the owner changes what allowed it (`outreach-relay.ts`);
+ *   - `account`: a message approved for another Gmail account, waiting for its next try;
+ *   - `rejects`, `phone`, `preview`: an entry for a directory that refuses it, that asks for a
+ *     phone number the draft calls "Contact", and whose button only shows a preview.
  */
 import { randomUUID } from 'node:crypto';
 import { orgIdOfHandle } from '../org-databases.js';
 import { currentDbHandle } from '../db.js';
+import { withSendingWithoutAsking } from '../outreach-ask.js';
 import { ensureOutreachAgent } from '../outreach-agent.js';
 import {
   claimContact,
@@ -28,7 +35,10 @@ import {
   outreachSince,
 } from '../outreach-drafts-store.js';
 import { outreachPlatform, setOutreachPlatform } from '../outreach-platform.js';
+import { submitToStandIn } from './outreach-forms.js';
+import { queuedNewsId, startQueuedNewsRelay } from './outreach-relay.js';
 import { withCampaign } from '../outreach-rules.js';
+import { BY_SETTING, OUTREACH_WAITING_TYPE } from '../outreach-send.js';
 import type { OutreachDraftRow } from '../outreach-schema.js';
 import {
   insertAnnouncement,
@@ -47,7 +57,12 @@ export type SeedOutreachDrafts =
   | 'switches'
   | 'no-gmail'
   | 'sources'
-  | 'send';
+  | 'send'
+  | 'queued'
+  | 'account'
+  | 'rejects'
+  | 'phone'
+  | 'preview';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -57,6 +72,7 @@ const ANNOUNCED_TO = 31;
 /** Before any project is made, since the job looks at each as soon as it exists. */
 export function startOutreachStandIns(isGmailOwner: (userId: string) => boolean): void {
   const { mailbox } = outreachPlatform;
+  startQueuedNewsRelay();
   setOutreachPlatform({
     mailbox: (userId) =>
       userId && isGmailOwner(userId)
@@ -72,17 +88,14 @@ export function startOutreachStandIns(isGmailOwner: (userId: string) => boolean)
     // Every page has the addresses and the rules the stand-in agent names.
     readPage: async () =>
       'Nora Field, editor: nora@stallnews.example. Show your own tools in the Friday thread only.',
-    submitEntry: async () => ({
-      ...{ submitted: true },
-      result: 'Handed in. The page then said: Thank you. We look at every entry within a week.',
-    }),
-    submitAnnouncement: ({ project, subject, text }) => {
+    submitEntry: submitToStandIn,
+    submitAnnouncement: ({ project, subject, text, allowedBy, allowedFor, authority }) => {
       const id = randomUUID();
       const key = { orgId: orgIdOfHandle(currentDbHandle()), projectId: project.id };
       insertAnnouncement({
         ...{ ...key, id, subject, text, recipients: ANNOUNCED_TO },
         ...{ askedBy: 'the outreach agent', state: 'sending', relayOpen: false },
-        createdAt: Date.now(),
+        ...{ createdAt: Date.now(), allowedBy, allowedFor, authority },
       });
       setTimeout(() => {
         noteRelayAnnouncement(id, { recipients: ANNOUNCED_TO, sent: ANNOUNCED_TO, open: false });
@@ -143,7 +156,59 @@ export function seedOutreachDrafts(
       ...more,
     });
 
+  const entry = (site: string, name: string, contact: [selector: string, value: string]) =>
+    draft('directory', {
+      target: { name, url: `https://${site}/submit` },
+      reason: 'It lists free tools for traders by trade.',
+      form_json: JSON.stringify({
+        fields: [
+          { selector: '#name', label: 'Name of the tool', value: 'Stall Orders' },
+          { selector: '#url', label: 'Website', value: link },
+          { selector: contact[0], label: 'Contact', value: contact[1] },
+        ],
+        submit: '#submit',
+      }),
+    });
+  const EMAIL: [string, string] = ['#email', '{{contact_email}}'];
+
   switch (kind) {
+    case 'queued': {
+      project.autonomy = withSendingWithoutAsking(project.autonomy, 'announcement', true);
+      saveProjects();
+      const { ownerUserId } = project.autonomy;
+      const row = draft('announcement', {
+        target: { name: 'Signed-up users' },
+        reason: 'The list of stops shipped, which many asked for.',
+        subject: 'Your stops, in the order you drive',
+        body: `Tomorrow's list is now sorted by stop.\n\n${link}`,
+        ...{ state: 'approved', approved_by: BY_SETTING, approved_for: ownerUserId },
+        ...{ announcement_id: queuedNewsId(id), decided_at: now, sending_at: now, tried_at: now },
+      });
+      insertAnnouncement({
+        ...{ orgId: orgIdOfHandle(currentDbHandle()), projectId: id, id: queuedNewsId(id) },
+        ...{ subject: row.subject, text: row.body, recipients: null, relayOpen: false },
+        ...{ askedBy: 'the outreach agent', state: 'submitted', createdAt: now },
+        ...{ allowedBy: BY_SETTING, allowedFor: ownerUserId, authority: OUTREACH_WAITING_TYPE },
+      });
+      break;
+    }
+    case 'account':
+      message('Paula Lind', 'writes about street markets', {
+        ...{ state: 'approved', approved_by: project.autonomy.ownerUserId },
+        ...{ approved_for: project.autonomy.ownerUserId, approved_account: 'preview-before' },
+        ...{ approved_from: 'owner.before@gmail.example', decided_at: now, attempts: 1 },
+        ...{ retry_at: now + 5 * MINUTE, detail: 'It was not sent: Gmail was busy.' },
+      });
+      break;
+    case 'rejects':
+      entry('rejects.tools.example', 'Picky Tools', EMAIL);
+      break;
+    case 'phone':
+      entry('phone.tools.example', 'Call Me Tools', ['#n', '5550100']);
+      break;
+    case 'preview':
+      entry('preview.tools.example', 'Preview Tools', EMAIL);
+      break;
     case 'approve':
       message(
         project.autonomy.level === 'supervised' ? 'Ines Hartmann' : 'Tomas Novak',
@@ -190,18 +255,7 @@ export function seedOutreachDrafts(
         subject: 'You can share a list now',
         body: `Open a list and press Share. Whoever gets the link sees tomorrow's stops.\n\n${link}`,
       });
-      draft('directory', {
-        target: { name: 'Small Shop Tools', url: 'https://tools.example/submit' },
-        reason: 'It lists free tools for traders by trade.',
-        form_json: JSON.stringify({
-          fields: [
-            { selector: '#name', label: 'Name of the tool', value: 'Stall Orders' },
-            { selector: '#url', label: 'Website', value: link },
-            { selector: '#email', label: 'Contact', value: '{{contact_email}}' },
-          ],
-          submit: '#submit',
-        }),
-      });
+      entry('tools.example', 'Small Shop Tools', EMAIL);
       break;
     case 'run':
     case 'switches':

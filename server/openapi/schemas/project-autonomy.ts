@@ -49,6 +49,10 @@ export const ProjectAutonomySchema = registerComponent(
           dailyLimits: z.record(z.string(), z.number()).optional(),
           senderName: z.string().optional(),
           senderAddress: z.string().optional(),
+          unaskedFrom: z.object({ accountId: z.string(), email: z.string() }).optional().openapi({
+            description:
+              'The Gmail account the owner was shown when they let messages go out without asking. With another one messages are asked about again.',
+          }),
         })
         .optional()
         .openapi({

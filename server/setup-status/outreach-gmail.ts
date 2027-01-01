@@ -4,7 +4,7 @@
  * nothing to do with it (`app-email.ts`).
  */
 import { outreachPlatform } from '../outreach-platform.js';
-import { outreachOwner } from '../outreach-send.js';
+import { outreachOwner } from '../outreach-account.js';
 import { registerSetupItem } from '../setup-status-registry.js';
 import { outreachSettings } from '../../shared/utils/outreach.js';
 

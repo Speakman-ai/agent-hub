@@ -85,7 +85,10 @@ export default function createProductionMailRelayRoutes(
     res.on('close', () => gone.abort());
     try {
       const loaded = /^"([0-9a-f]+)"$/.exec(req.headers['if-none-match'] ?? '')?.[1] ?? null;
-      const next = await nextRelayConfig(loaded, { signal: gone.signal, holdMs: deps.holdMs });
+      const next = await nextRelayConfig(loaded, {
+        ...{ projectIn: deps.projectIn, signal: gone.signal },
+        ...(deps.holdMs !== undefined && { holdMs: deps.holdMs }),
+      });
       if (gone.signal.aborted) return;
       if (!next) {
         res.status(304).end();

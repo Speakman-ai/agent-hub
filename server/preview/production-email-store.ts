@@ -24,6 +24,9 @@ export interface MailSender extends ProjectKey {
   domainProblem: string | null;
 }
 
+/** `allowedBy` of one nobody was asked about, because its kind is off the always-ask list. */
+export const ALLOWED_BY_SETTING = 'setting';
+
 export interface Announcement extends ProjectKey {
   id: string;
   subject: string;
@@ -35,8 +38,14 @@ export interface Announcement extends ProjectKey {
   detail: string | null;
   relayOpen: boolean;
   asked: boolean;
-  /** Allowed before it was handed in, so nobody is asked again. Who did. */
+  /** Whose word lets it go out: a person, or {@link ALLOWED_BY_SETTING}. Null: nobody's yet. */
   allowedBy: string | null;
+  /** Whom automatic work ran as then, when the word counts only as long as that is so. */
+  allowedFor: string | null;
+  /** The module that knows whether that word still counts. Null: this one. */
+  authority: string | null;
+  /** When the relay was last given the word to send it. From then on it may be on its way. */
+  toldAt: number | null;
   createdAt: number;
 }
 
@@ -177,6 +186,9 @@ const toAnnouncement = (r: Row): Announcement => ({
   relayOpen: r.relay_open === 1,
   asked: r.asked === 1,
   allowedBy: r.allowed_by ?? null,
+  allowedFor: r.allowed_for ?? null,
+  authority: r.authority ?? null,
+  toldAt: r.told_at ?? null,
   createdAt: r.created_at,
 });
 
@@ -208,15 +220,17 @@ export function insertAnnouncement(
     Announcement,
     | ('id' | 'orgId' | 'projectId' | 'subject' | 'text' | 'recipients')
     | ('askedBy' | 'state' | 'relayOpen' | 'createdAt')
-  > & { allowedBy?: string | null },
+  > &
+    Partial<Pick<Announcement, 'allowedBy' | 'allowedFor' | 'authority'>>,
 ): void {
   run(
     `INSERT INTO production_mail_announcements
        (id, org_id, project_id, subject, text, recipients, asked_by, state, relay_open, created_at,
-        allowed_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        allowed_by, allowed_for, authority)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...[a.id, a.orgId, a.projectId, a.subject, a.text, a.recipients, a.askedBy, a.state],
     ...[a.relayOpen ? 1 : 0, a.createdAt, a.allowedBy ?? null],
+    ...[a.allowedFor ?? null, a.authority ?? null],
   );
 }
 
@@ -233,6 +247,29 @@ export function noteRelayAnnouncement(
 
 export const markAnnouncementAsked = (id: string): void =>
   void run('UPDATE production_mail_announcements SET asked = 1 WHERE id = ?', id);
+
+/** Somebody's word for one that waits. False when it does not wait any more. */
+export const allowAnnouncement = (id: string, by: string, allowedFor: string | null): boolean =>
+  run(
+    `UPDATE production_mail_announcements
+        SET state = 'allowed', detail = NULL, allowed_by = ?, allowed_for = ?, authority = NULL
+      WHERE id = ? AND state = 'waiting'`,
+    ...[by, allowedFor, id],
+  ) === 1;
+
+/** That word does not count any more, so it waits for another one. */
+export const askAnnouncementAgain = (id: string, why: string): void =>
+  void run(
+    `UPDATE production_mail_announcements
+        SET state = CASE state WHEN 'allowed' THEN 'waiting' ELSE state END, detail = ?,
+            allowed_by = NULL, allowed_for = NULL, authority = NULL, asked = 0
+      WHERE id = ? AND state IN ('submitted','waiting','allowed')`,
+    ...[why, id],
+  );
+
+/** Null: the relay did not get it after all. */
+export const noteAnnouncementTold = (id: string, at: number | null): void =>
+  void run('UPDATE production_mail_announcements SET told_at = ? WHERE id = ?', at, id);
 
 /** False when it was not in one of `from` any more. The text goes when it ends. */
 export function moveAnnouncement(

@@ -9,7 +9,8 @@
  * `production_mail_messages` is the record of every mail: kind, recipient, result and
  * times. No subject and no text. `production_mail_announcements` has the text only
  * until the announcement ended, because a person has to read it. `relay_open` is 1
- * while the relay holds it.
+ * while the relay holds it. `allowed_by` and `allowed_for` say whose word lets it go out,
+ * `authority` which module answers for that, and `told_at` when the relay last got that word.
  *
  * `mail_sink_*` is what pull request and QA environments would have sent. Only there
  * bodies are kept, for a week, so that QA can follow a sign-in link.
@@ -61,6 +62,9 @@ export const PRODUCTION_EMAIL_SCHEMA = `
     relay_open INTEGER NOT NULL DEFAULT 0,
     asked      INTEGER NOT NULL DEFAULT 0,
     allowed_by TEXT,
+    allowed_for TEXT,
+    authority  TEXT,
+    told_at    INTEGER,
     created_at INTEGER NOT NULL,
     ended_at   INTEGER
   );

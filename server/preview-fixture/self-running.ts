@@ -66,7 +66,7 @@
  *     members can open, and one whose product owner reads them (`visitor-sources.ts`);
  *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
- *   - nine with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
+ *   - sixteen with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
  *     critical finding on a paused project and on one at its cap, a week in the evidence
  *     log, and six whose merged fix stands in different ways (`security.ts`);
@@ -1108,6 +1108,63 @@ const PROJECTS: Array<{
     icon: '📰',
     epics: [],
     outreachDrafts: 'send',
+  },
+  {
+    id: 'self-running-outreach-queued-ask',
+    name: 'Self-running (outreach, queued news, to ask again)',
+    color: '#F59E0B',
+    icon: '📬',
+    epics: [],
+    outreachDrafts: 'queued',
+  },
+  {
+    id: 'self-running-outreach-queued-pause',
+    name: 'Self-running (outreach, queued news, to pause)',
+    color: '#F59E0B',
+    icon: '📫',
+    epics: [],
+    outreachDrafts: 'queued',
+  },
+  {
+    id: 'self-running-outreach-queued-takeover',
+    name: 'Self-running (outreach, queued news, to take over)',
+    color: '#F59E0B',
+    icon: '📪',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    outreachDrafts: 'queued',
+  },
+  {
+    id: 'self-running-outreach-account',
+    name: 'Self-running (outreach, approved for another Gmail)',
+    color: '#F59E0B',
+    icon: '🔑',
+    epics: [],
+    outreachDrafts: 'account',
+  },
+  {
+    id: 'self-running-outreach-rejects',
+    name: 'Self-running (outreach, a directory that refuses)',
+    color: '#F59E0B',
+    icon: '🚫',
+    epics: [],
+    outreachDrafts: 'rejects',
+  },
+  {
+    id: 'self-running-outreach-phone',
+    name: 'Self-running (outreach, a directory that wants a phone number)',
+    color: '#F59E0B',
+    icon: '📞',
+    epics: [],
+    outreachDrafts: 'phone',
+  },
+  {
+    id: 'self-running-outreach-preview',
+    name: 'Self-running (outreach, a directory with a preview button)',
+    color: '#F59E0B',
+    icon: '👓',
+    epics: [],
+    outreachDrafts: 'preview',
   },
   // One per case: a fix, a deploy or a pause in one would change what another looks at.
   {

@@ -21,6 +21,7 @@ import { readPublicPage } from './outreach-pages.js';
 import {
   mailStatus,
   readAnnouncement,
+  recheckAnnouncement,
   submitAnnouncement,
   type MailResult,
 } from './preview/production-email.js';
@@ -53,8 +54,12 @@ export interface OutreachPlatform {
     subject: string;
     text: string;
     allowedBy: string;
+    allowedFor: string | null;
+    authority: string;
   }) => MailResult<{ id: string }>;
   readAnnouncement: typeof readAnnouncement;
+  /** Takes one back that what allowed it is gone for, while that is possible. */
+  recheckAnnouncement: typeof recheckAnnouncement;
   /** Every host the app answers at, the one to link to first. Empty: it has no address. */
   ownHosts: (projectId: string) => string[];
 }
@@ -82,6 +87,7 @@ const real: OutreachPlatform = {
   },
   submitAnnouncement: (args) => submitAnnouncement({ ...args, askedBy: 'the outreach agent' }),
   readAnnouncement,
+  recheckAnnouncement,
   ownHosts(projectId) {
     const key = { orgId: orgIdOfHandle(currentDbHandle()), projectId };
     addressLabelOrNull(key, Date.now());

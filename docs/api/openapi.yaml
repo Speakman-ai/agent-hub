@@ -7449,6 +7449,17 @@ components:
               type: string
             senderAddress:
               type: string
+            unaskedFrom:
+              type: object
+              properties:
+                accountId:
+                  type: string
+                email:
+                  type: string
+              required:
+                - accountId
+                - email
+              description: The Gmail account the owner was shown when they let messages go out without asking. With another one messages are asked about again.
           description: Settings of the outreach agent, changed with `PUT /api/projects/{projectId}/outreach/settings`. What is absent has its default.
         ownerChanges:
           type: array
@@ -19217,6 +19228,10 @@ components:
                   note:
                     type: string
                     description: To show beside the switch.
+                  lapsed:
+                    type: string
+                    nullable: true
+                    description: Why sending without asking ended by itself, as after the Gmail account changed. Send `sendWithoutAsking` again to turn it on for the account of now.
                 required:
                   - kind
                   - label
@@ -19224,6 +19239,7 @@ components:
                   - dailyLimit
                   - sentToday
                   - note
+                  - lapsed
           required:
             - everyDays
             - senderName
@@ -19336,7 +19352,9 @@ components:
                   - approved
                   - sent_by_person
                   - sent_by_hub
+                  - unconfirmed
                   - declined
+                description: "`unconfirmed`: Agent Hub tried and cannot tell whether it arrived; `detail` says what it saw. It is not tried again, and a person marks it as sent or declines it."
               revision:
                 type: integer
               target:
@@ -19435,6 +19453,25 @@ components:
               detail:
                 type: string
                 nullable: true
+              lapse:
+                type: object
+                nullable: true
+                properties:
+                  code:
+                    type: string
+                    enum:
+                      - taken_over
+                      - asked_again
+                      - account_changed
+                      - held
+                      - daily_limit
+                      - refused
+                  text:
+                    type: string
+                required:
+                  - code
+                  - text
+                description: The draft was approved before, and why that does not count any more. Only a new approval by a person sends it, also after an edit. Null once it has one.
               sendsFrom:
                 type: string
                 nullable: true
@@ -19497,6 +19534,7 @@ components:
               - campaign
               - onApproval
               - detail
+              - lapse
               - sendsFrom
               - approvalId
               - canDecide
@@ -68629,6 +68667,10 @@ paths:
                 revision:
                   type: integer
                   description: The revision the person read. A draft that was changed since is refused with `outreach_draft_changed`.
+                sendsFrom:
+                  type: string
+                  maxLength: 254
+                  description: The Gmail account the person read in `sendsFrom`. With another one now it is refused with `outreach_account_changed`.
               additionalProperties: false
       responses:
         "200":
@@ -68677,7 +68719,7 @@ paths:
                 required:
                   - error
         "409":
-          description: "It is not sent: `outreach_messaged_before`, `outreach_opted_out`, `outreach_no_gmail`, `outreach_no_sender`, `outreach_no_app_email`, `outreach_person_sends`, `outreach_wrong_state` or `outreach_draft_changed`."
+          description: "It is not sent: `outreach_messaged_before`, `outreach_opted_out`, `outreach_no_gmail`, `outreach_no_sender`, `outreach_no_app_email`, `outreach_person_sends`, `outreach_wrong_state`, `outreach_account_changed` or `outreach_draft_changed`."
           content:
             application/json:
               schema:

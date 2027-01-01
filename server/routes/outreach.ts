@@ -16,6 +16,7 @@ import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
 import { isPersonStart } from '../person-caller.js';
 import { stayInOrg } from '../org-work.js';
+import { withUnaskedAccount } from '../outreach-account.js';
 import { withSendingWithoutAsking } from '../outreach-ask.js';
 import { getDraft } from '../outreach-drafts-store.js';
 import type { OutreachDraftRow } from '../outreach-schema.js';
@@ -145,7 +146,10 @@ export default function createOutreachRoutes(
       const parsed = ApproveSchema.safeParse(req.body ?? {});
       if (!parsed.success) return wrong(parsed.error);
       const by = (req as AuthenticatedRequest).authUserId ?? 'local';
-      return changed(row, parsed.data.revision) ?? approveDraft(project, row, by);
+      return (
+        changed(row, parsed.data.revision) ??
+        approveDraft(project, row, by, Date.now(), parsed.data.sendsFrom)
+      );
     }),
   );
 
@@ -199,6 +203,8 @@ export default function createOutreachRoutes(
       const on = sendWithoutAsking[kind];
       if (on !== undefined) next = withSendingWithoutAsking(next, kind, on);
     }
+    // Saying it again is for the account that is shown now.
+    next = withUnaskedAccount(project, next, sendWithoutAsking.message !== undefined);
     const notOwner = outreachOwnerRefusal(req, project, next);
     if (notOwner) {
       res.status(notOwner.status).json(notOwner.body);

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { pageHasAddress, pageHasQuotes } from './outreach-pages.js';
 import { socialPlatformOf } from './outreach-platforms.js';
+import { fieldRefusal, forbiddenField } from './outreach-fields.js';
 import {
   addressKey,
   draftProblems,
-  isForbiddenField,
   isOneAddress,
   likeness,
   linkedHosts,
@@ -144,11 +144,42 @@ describe('other kinds', () => {
 
   it('tells a forbidden field from a word that only contains its name', () => {
     for (const name of ['card_number', 'cardNumber', '#vat-id', 'tel', 'Mobile', 'cc-exp']) {
-      expect(isForbiddenField([name]), name).toBe(true);
+      expect(forbiddenField({ names: [name] }), name).not.toBeNull();
     }
     for (const name of ['Private note', 'What motivates you?', 'Taxonomy', 'Hotel', 'Scorecard']) {
-      expect(isForbiddenField([name]), name).toBe(false);
+      expect(forbiddenField({ names: [name] }), name).toBeNull();
     }
+  });
+
+  it.each([
+    [{ type: 'tel', names: ['n'] }, 'a phone number'],
+    [{ autocomplete: 'section-a shipping street-address', names: ['a'] }, 'a postal address'],
+    [{ autocomplete: 'cc-number', names: ['a'] }, 'a payment'],
+    [{ autocomplete: 'bday-year', names: ['a'] }, 'a date of birth'],
+    [{ type: 'password', names: ['a'] }, 'a password or a sign-in code'],
+    [{ type: 'file', names: ['Logo'] }, 'a file'],
+    [{ names: ['postalCode'] }, 'a postal address'],
+    [{ names: ['Straße und Hausnummer'] }, 'a postal address'],
+    [{ names: ['Passport number'] }, 'a national or tax number'],
+    [{ names: ["Driver's license"] }, 'a national or tax number'],
+    [{ names: ['Date of birth'] }, 'a date of birth'],
+  ])('knows a forbidden field by its type, its autocomplete or its words: %j', (field, what) => {
+    expect(forbiddenField(field)).toBe(what);
+  });
+
+  it.each(['Email address', 'emailAddress', 'Website address', 'Web address', 'Adresse e-mail'])(
+    'takes an address nobody lives at for no postal one: %s',
+    (name) => expect(forbiddenField({ names: [name] })).toBeNull(),
+  );
+
+  it('fills in only what the page says what it is for', () => {
+    const field = (type: string, ...labels: string[]) => ({ type, labels, names: labels });
+    expect(fieldRefusal(field('text', 'Tool name'), 'Name')).toBeNull();
+    expect(fieldRefusal(field('text', ' '), 'Name')).toContain('cannot tell');
+    expect(fieldRefusal(field('color', 'Brand'), 'Brand')).toContain('cannot tell');
+    expect(fieldRefusal(field('text', 'Call you at (phone)'), 'Contact')).toContain(
+      'a phone number in the field the draft calls "Contact"',
+    );
   });
 
   it('a community post quotes the rules', () => {

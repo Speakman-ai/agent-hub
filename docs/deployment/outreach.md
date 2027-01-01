@@ -27,6 +27,8 @@ flowchart LR
 | `server/outreach-send.ts`                                        | asking, approving and sending                                          |
 | `server/outreach-ask.ts`                                         | "send without asking" and the always-ask list                          |
 | `server/outreach-gmail.ts`, `outreach-directory.ts`              | the two ways out that are not the app's email                          |
+| `server/outreach-account.ts`                                     | the Gmail account of now, and the one that was shown                   |
+| `server/outreach-fields.ts`, `outreach-submission.ts`            | fields that are never filled in, and what proves that an entry arrived |
 | `server/outreach-platform.ts`                                    | all of the outside behind one interface; tests and previews replace it |
 | `server/outreach-platforms.ts`                                   | the list of social platforms                                           |
 
@@ -49,7 +51,7 @@ The checks run when the agent hands a draft in, when a person edits it, when it 
 - Nothing that looks like a secret, and no invisible characters.
 - **Message**: one address, one named person, and the public https page the address is on. Agent Hub opens that page and looks. No page on a social platform, and no mailbox such as `abuse@` or `privacy@`. No subject that pretends to be a reply, no urgency, no claim to know the person or that it was written by hand.
 - **Community post**: quotes the rules. The text may not be nearly the same as another post of the last 90 days: of the runs of three words in the shorter text, half or more in the other one is the same.
-- **Directory entry**: no account, payment or phone fields.
+- **Directory entry**: no field for a password, a file, a payment, a phone number, a postal address, a national or tax number or a date of birth. The draft is only the first look: what counts is the page itself, see below.
 
 At most 8 drafts a run and 20 in seven days, and no run starts while 30 wait for an answer.
 
@@ -57,7 +59,7 @@ At most 8 drafts a run and 20 in seven days, and no run starts while 30 wait for
 
 Nobody gets two messages from one project. The address is written down in the same step in which the draft is taken for sending, and that row is unique. The name counts too, so another address of the same person is refused.
 
-If Gmail does not answer, nobody knows whether the message left. Then it is not tried again: the draft goes back with a note, and a person looks into the mailbox.
+If Gmail does not answer, nobody knows whether the message left. Then it is not tried again: the draft becomes `unconfirmed` with a note, and a person looks into the mailbox.
 
 **Replies.** Agent Hub reads the sender line of messages in the threads it started, and nothing else, if the account gave permission to read mail. Any answer closes the person for good, without a judgement of what it meant, and so does the address it came from. Without that permission answers are not shown, and still nobody is written to twice. The agent never answers.
 
@@ -74,13 +76,32 @@ Three kinds can be sent by the Hub: messages, announcements and directory entrie
 - Only the person the project runs as can take one off, raise a daily limit or change the sender, signed in themselves. Another Admin cannot, here or in the Autonomy settings. An agent or an API key cannot.
 - The daily limits (20 messages, 1 announcement, 3 entries) hold for what nobody was asked about, counted at the moment each one leaves, so a lower limit counts at once. Gmail itself allows far more, and the person's own mail needs the rest.
 - A pause, a cap or turning the option off holds these. What a person approves goes out all the same.
+- **Another Gmail account.** An approval and a request are for the account they name, and "send without asking" for messages is for the one that was shown when it was turned on. When the default Google account of the owner is another one, or cannot send any more, drafts that wait, also for another try, go back and are asked about with the account of now. The permission ends until the owner turns it on again, and a return to the old account does not bring it back.
 - **Takeover.** All three are asked about again. What the previous owner approved and was not sent goes back to being a draft, and their mailbox is not used any more.
+
+An approval that lapsed is shown in `lapse`. Only a new approval by a person sends that draft, also after an edit and when its kind goes out without asking. The request for it says why it is asked again.
+
+### At the moment of sending
+
+| What is read anew                                       | Message                                         | Entry                        | Announcement                            |
+| ------------------------------------------------------- | ----------------------------------------------- | ---------------------------- | --------------------------------------- |
+| who the project runs as, and the always-ask list        | yes                                             | yes                          | yes                                     |
+| the Gmail account                                       | yes                                             | yes, it is the contact       | not used                                |
+| without asking: option on, no pause or cap, daily limit | yes                                             | yes                          | yes                                     |
+| the rules for its content, such as links                | yes                                             | yes                          | yes                                     |
+| recipient not messaged before and not opted out         | yes                                             | no recipient                 | by the relay, for each mail             |
+| sender in the settings                                  | name and postal address                         | name                         | the app's own sender, by the relay      |
+| last time                                               | after the sign-in to Google, before the request | before the button is pressed | before the relay is told that it may go |
+
+**Announcements** wait in the app's email until the mail relay counted the recipients, which can take as long as the relay is away. The Hub keeps with each one whose word allowed it, and asks again each time it builds the relay's configuration (`announcementsToRelease` in `server/preview/production-email.ts`). That is the last place where it can hold one. The relay keeps what it heard on its own disk and sends it also while the Hub is away, so an announcement it was told about cannot be recalled. One that is held ends as "Not sent" in the Email settings, and its draft is asked about again. Announcements the app itself submits are held the same way when the owner puts the kind back on the list, somebody else takes over or the option is turned off. What a person answered to those stands, and a pause does not hold them.
 
 A community post cannot be approved. There is no code that could send one.
 
 ## Directories
 
-An approved entry is filled in by the Hub without a model, in a browser without sign-ins. That browser sits behind a proxy that lets every request through to the site of the directory only, from the first one on: pages, redirects, scripts, fetches, beacons, WebSockets and other windows. So no script can take the owner's name and address elsewhere. If the page tries to when the button is pressed, the draft says that the entry may not have arrived. It stops before anything is sent when the form is gone, wants an account, a payment or something the entry lacks, sends to another site, or has a CAPTCHA. Then the draft says so and is left to the person. What the page says after the button was pressed is kept with the draft.
+An approved entry is filled in by the Hub without a model, in a browser without sign-ins. That browser sits behind a proxy that lets every request through to the site of the directory only, from the first one on: pages, redirects, scripts, fetches, beacons, WebSockets and other windows. So no script can take the owner's name and address elsewhere. If the page tries to when the button is pressed, the draft says that the entry may not have arrived. Before each field is filled in, the type, the autocomplete hint and the labels of the control are read from the page. What the draft calls it does not count. A forbidden field, one without a label and one of an unusual type stop it. So does a required field the draft lacks, a field that did not take the value, and a button that does not submit that form. It stops before anything is sent when the form is gone, wants an account, a payment or something the entry lacks, sends to another site, or has a CAPTCHA. Then the draft says so and is left to the person. What the page says after the button was pressed is kept with the draft.
+
+A press proves nothing. The entry counts as sent when a request with every field that was filled in, under its name and with its value, chosen option or tick, left the page, the site answered without an error, and the page neither shows the form again nor a new line that says no. Anything else makes the draft `unconfirmed`, with what was seen, and a person looks and marks it. It is never pressed again by itself, since that could make a second entry. A site that says no only in another language, with a normal status and without the form, is not noticed.
 
 ## The law
 

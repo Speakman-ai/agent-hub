@@ -5,6 +5,7 @@
  */
 import { parse as parseDomain } from 'tldts';
 import { buildRedactionConfig, redactText } from './logs/log-redaction.js';
+import { forbiddenField } from './outreach-fields.js';
 import { socialPlatformOf, hostOfUrl } from './outreach-platforms.js';
 import { validateBrowserNavigationUrl } from './browser-navigation-url.js';
 import {
@@ -177,22 +178,6 @@ export const SAME_TEXT_DAYS = 90;
 const publicHttps = (url: string | undefined): boolean =>
   !!url && /^https:\/\//i.test(url) && validateBrowserNavigationUrl(url, {}).ok;
 
-/** Fields a directory entry has no business filling in. */
-const FORBIDDEN_FIELD =
-  /pass(?:word|phrase|code)|\bpin\b|captcha|credit|\bcards?\b|cardnumber|\bcc\b|\bcvc\b|\bcvv\b|\biban\b|sort code|account number|\bvat\b|\btax(?:es)?\b|social security|date of birth|birthday|\bbday\b|phone|\bmobile\b|\btel\b/i;
-
-/**
- * Whether any of these names such a field: a label, a selector, or what the page itself says
- * of it. `card_number` and `cardNumber` read like "card number".
- */
-export const isForbiddenField = (names: ReadonlyArray<string | null | undefined>): boolean =>
-  names.some(
-    (name) =>
-      !!name &&
-      FORBIDDEN_FIELD.test(
-        name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N}]+/gu, ' '),
-      ),
-  );
 /** Buttons that do something else than handing in an entry. */
 export const FORBIDDEN_BUTTON =
   /\b(?:pay|buy|purchase|checkout|order|subscribe|upgrade|sign ?up|sign ?in|log ?in|register|create (?:an )?account|continue with|donate)\b/i;
@@ -288,10 +273,8 @@ export function draftProblems(draft: DraftContent, ctx: { ownHosts: readonly str
     check(!platform, `${platform} is a social platform. Agent Hub submits nothing there.`);
     check(!!form && form.fields.length > 0 && !!form.submit, 'It needs the fields of the form.');
     for (const f of form?.fields ?? []) {
-      check(
-        !isForbiddenField([f.label, f.selector]),
-        `"${f.label}" is not filled in for a directory: it is for an account, a payment or a phone number.`,
-      );
+      const what = forbiddenField({ names: [f.label, f.selector] });
+      check(!what, `"${f.label}" is not filled in for a directory: it is for ${what}.`);
     }
   }
   return problems;

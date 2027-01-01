@@ -21,6 +21,7 @@ import { LaunchInterrupted, assertLaunchIsHere, startOutside } from './launch-ru
 import { getLaunchRun } from './launch-run-store.js';
 import { listUserIdsBySourceKey } from './notifications-store.js';
 import { stayInOrg } from './org-work.js';
+import { outreachOwner, unaskedLapse } from './outreach-account.js';
 import { OUTREACH_ENGINE, ensureOutreachAgent, findOutreachAgent } from './outreach-agent.js';
 import { asksBefore } from './outreach-ask.js';
 import { MAX_DRAFTS_PER_RUN, MAX_DRAFTS_PER_WEEK } from './outreach-drafting.js';
@@ -52,8 +53,8 @@ import { buildOutreachPrompt } from './outreach-prompt.js';
 import {
   BY_SETTING,
   fullTextOf,
+  lapseIn,
   moveDrafts,
-  outreachOwner,
   readReplies,
   sendRefusal,
 } from './outreach-send.js';
@@ -390,6 +391,9 @@ export function createOutreach(deps: OutreachDeps): { tick: () => Promise<void> 
 const iso = (at: number | null): string | null => (at === null ? null : new Date(at).toISOString());
 
 function onApproval(project: Project, row: OutreachDraftRow, now: number): OutreachOnApproval {
+  if (row.state === 'unconfirmed') {
+    return { action: 'none', text: 'Look whether it arrived, and mark it as sent if it did.' };
+  }
   if (row.state !== 'drafted' && row.state !== 'declined') {
     return { action: 'none', text: 'Nothing is left to do.' };
   }
@@ -432,7 +436,7 @@ export function outreachDraftWire(
     ...{ reason: row.reason, rules: rulesOf(row), subject: row.subject, text: row.body },
     ...{ fullText: fullTextOf(project, row), form: formOf(row), campaign: row.campaign },
     onApproval: onApproval(project, row, opts.now),
-    detail: row.detail,
+    ...{ detail: row.detail, lapse: lapseIn(row) },
     sendsFrom:
       row.sent_from ??
       (withMailbox && open ? outreachPlatform.mailbox(outreachOwner(project)).email : null),
@@ -487,9 +491,11 @@ export function outreachWire(
       senderAddress: settings.senderAddress,
       kinds: OUTREACH_SENDABLE.map((kind) => ({
         ...{ kind, label: OUTREACH_KIND_LABELS[kind], note: OUTREACH_KIND_NOTES[kind] },
-        sendWithoutAsking: !asksBefore(autonomy, kind),
+        sendWithoutAsking:
+          !asksBefore(autonomy, kind) && (kind !== 'message' || unaskedLapse(project) === null),
         dailyLimit: settings.dailyLimits[kind],
         sentToday: sentToday(project.id, kind, now),
+        lapsed: kind === 'message' ? unaskedLapse(project) : null,
       })),
     },
     ...{ canChange: opts.canChange, canSendWithoutAsking: opts.canSendWithoutAsking },

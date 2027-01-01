@@ -1267,6 +1267,9 @@ features:
       - 'self-running-outreach-switches: the Admin gets 403 outreach_requires_owner for sendWithoutAsking, the Owner can turn it on'
       - 'self-running-outreach-no-gmail belongs to the Admin: Setup says that no Gmail is connected, and approving returns 409 outreach_no_gmail'
       - 'self-running-outreach-sources: after the post for Market Forum is marked as sent and "Print the list of stops" is moved to Done, the first message of the new "[Outreach]" session has the visits and sign-ups of forum.example as on the Sources page'
+      - 'self-running-outreach-queued-ask, -queued-pause and -queued-takeover: news that goes out without asking is queued. After asking again in Autonomy, Pause or Take over it is "Not sent" in the Email settings, the draft says why, and whoever the project runs as is asked. Allowed there, it is sent once'
+      - 'self-running-outreach-account: a message approved for owner.before@gmail.example is asked about again with owner@gmail.example, and sent from that one once allowed'
+      - 'self-running-outreach-rejects: the approved entry is "unconfirmed" because the site answered 422. self-running-outreach-phone: nothing is handed in, because the field the draft calls "Contact" wants a phone number. self-running-outreach-preview: nothing is handed in, because its button does not submit the form'
       - 'self-running-outreach-send: the approved announcement shows as sent in the Email settings, and the approved entry has what the directory said'
       - 'The ordinary project Harbor Ledger has no agent with the role outreach, and its outreach routes return 404'
     paths:
@@ -1277,6 +1280,8 @@ features:
       - server/operations-report-sections/outreach-drafts.ts
       - server/product-inputs/outreach-drafts.ts
       - server/preview-fixture/outreach-drafts.ts
+      - server/preview-fixture/outreach-forms.ts
+      - server/preview-fixture/outreach-relay.ts
       - docs/deployment/outreach.md
 
   - id: launch-run

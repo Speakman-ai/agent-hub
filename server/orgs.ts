@@ -379,10 +379,17 @@ export function initOrgsDb(): void {
   orgsDb.exec(PRODUCTION_DATABASE_SCHEMA);
   orgsDb.exec(PRODUCTION_DOMAINS_SCHEMA);
   orgsDb.exec(PRODUCTION_EMAIL_SCHEMA);
-  try {
-    orgsDb.exec('ALTER TABLE production_mail_announcements ADD COLUMN allowed_by TEXT');
-  } catch {
-    /* column already present */
+  for (const column of [
+    'allowed_by TEXT',
+    'allowed_for TEXT',
+    'authority TEXT',
+    'told_at INTEGER',
+  ]) {
+    try {
+      orgsDb.exec(`ALTER TABLE production_mail_announcements ADD COLUMN ${column}`);
+    } catch {
+      /* column already present */
+    }
   }
   orgsDb.exec(PROJECT_ACQUISITION_SCHEMA);
   // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
