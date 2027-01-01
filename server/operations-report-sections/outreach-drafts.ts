@@ -1,15 +1,12 @@
 /** What the outreach agent wrote, what left and with whose word, and what it brought. */
-import {
-  countWaitingDrafts,
-  listDrafts,
-  listRefusals,
-  targetOf,
-} from '../outreach-drafts-store.js';
+import { outreachCounts } from '../outreach-attention.js';
+import { listDrafts, listRefusals, targetOf } from '../outreach-drafts-store.js';
 import { broughtByLinks, outreachSources } from '../outreach-inputs.js';
 import { BY_SETTING } from '../outreach-send.js';
 import type { OutreachDraftRow } from '../outreach-schema.js';
 import { registerReportSection, reportList } from '../operations-report-registry.js';
 import { OUTREACH_KIND_LABELS, OUTREACH_STATE_LABELS } from '../../shared/utils/outreach.js';
+import { attentionTitle, checkTitle } from '../../shared/utils/outreachView.js';
 import { countText, viewRoute } from '../../shared/utils/operationsReport.js';
 
 /** People are not named in a report: it is kept, and mailed. */
@@ -32,7 +29,7 @@ registerReportSection({
     const unasked = sent.filter((d) => d.approved_by === BY_SETTING);
     const written = drafts.filter((d) => within(d.created_at)).length;
     const refusals = listRefusals(project.id, from, to);
-    const waiting = countWaitingDrafts(project.id);
+    const counts = outreachCounts(project, now);
     const sources = outreachSources(project, now);
     const route = viewRoute(`outreach:${project.id}`);
     return {
@@ -68,11 +65,17 @@ registerReportSection({
         ),
       ],
       waiting:
-        waiting > 0
+        counts.needsAttention > 0
           ? [
               {
-                title: `Answer ${countText(waiting, 'outreach draft')}`,
-                detail: 'Nothing of it leaves before. Community posts are sent by you.',
+                title: attentionTitle(counts),
+                detail: [
+                  counts.toAnswer > 0 &&
+                    'Nothing leaves before you answer. Community posts are sent by you.',
+                  counts.toCheck > 0 && `${checkTitle(counts.toCheck)}.`,
+                ]
+                  .filter(Boolean)
+                  .join(' '),
                 route,
               },
             ]

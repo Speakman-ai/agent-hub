@@ -13,6 +13,7 @@ import {
   OUTREACH_RUN_LABELS,
   OUTREACH_SENDABLE,
   OUTREACH_STATE_LABELS,
+  type OutreachCounts,
   type OutreachDraftWire,
   type OutreachKind,
   type OutreachSendable,
@@ -25,6 +26,26 @@ export const hasOutreach = (project: { autonomy?: unknown } | null | undefined):
 
 export const waitingTitle = (count: number): string =>
   `${countText(count, 'outreach draft')} ${count === 1 ? 'waits' : 'wait'} for an answer`;
+/** About the ones in the state `unconfirmed`. */
+export const checkTitle = (count: number): string =>
+  count === 1
+    ? '1 was tried and not confirmed: look whether it arrived'
+    : `${count} were tried and not confirmed: look whether they arrived`;
+/** What the count in the navigation is made of. */
+export const attentionTitle = ({ toAnswer, toCheck, needsAttention }: OutreachCounts): string =>
+  `${countText(needsAttention, 'outreach item')} ${needsAttention === 1 ? 'needs' : 'need'} your attention: ${[
+    ...(toAnswer > 0 ? [`${countText(toAnswer, 'draft')} to answer`] : []),
+    ...(toCheck > 0 ? [`${toCheck} unconfirmed to check`] : []),
+  ].join(' and ')}`;
+/** The same on the page, as a sentence for each, and how many are drafted where that differs. */
+export const attentionLines = ({ drafted, toAnswer, toCheck }: OutreachCounts): string[] => [
+  ...(toAnswer + toCheck === 0 ? [OUTREACH_VIEW_COPY.nothingWaits] : []),
+  ...(toAnswer > 0 ? [`${waitingTitle(toAnswer)}.`] : []),
+  ...(toCheck > 0 ? [`${checkTitle(toCheck)}.`] : []),
+  ...(drafted > toAnswer
+    ? [`Drafted in all: ${drafted}, with those that need no answer from you.`]
+    : []),
+];
 
 export const OUTREACH_GROUP_TITLES: Record<OutreachKind, string> = {
   community_post: 'Community posts',
@@ -237,8 +258,8 @@ export const lapseText = ({ state, lapse }: OutreachDraftWire): string | null =>
     ? `It was approved before, and that does not count any more. ${lapse.text}`
     : null;
 /** A person has something to do with it. */
-export const needsPerson = ({ state }: Pick<OutreachDraftWire, 'state'>): boolean =>
-  state === 'drafted' || state === 'unconfirmed';
+export const needsPerson = ({ attention }: Pick<OutreachDraftWire, 'attention'>): boolean =>
+  !!attention;
 
 export function whatNow(draft: OutreachDraftWire): string {
   const { kind, state, onApproval } = draft;

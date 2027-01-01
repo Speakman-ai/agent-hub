@@ -30,7 +30,6 @@ import {
   countDrafts,
   countPages,
   countRefusals,
-  countWaitingDrafts,
   forgetShippedEpic,
   formOf,
   getOutreachRun,
@@ -38,6 +37,7 @@ import {
   listDrafts,
   listOutreachRuns,
   noteShippedEpic,
+  openDrafts,
   openOutreachRun,
   outreachRunIn,
   outreachSince,
@@ -47,6 +47,7 @@ import {
   shippedEpics,
   targetOf,
 } from './outreach-drafts-store.js';
+import { attentionOf, outreachCounts } from './outreach-attention.js';
 import { broughtByLinks, outreachInputs, outreachSources } from './outreach-inputs.js';
 import { outreachPlatform } from './outreach-platform.js';
 import { buildOutreachPrompt } from './outreach-prompt.js';
@@ -100,7 +101,7 @@ const RETRY_MS = MINUTE;
 const RUN_LIMIT_MS = 60 * MINUTE;
 /** The manager of a complete epic may still file follow-up tickets in it. */
 export const SHIPPED_SETTLE_MS = MINUTE;
-/** Unanswered drafts from which on it writes no more. */
+/** Open drafts from which on it writes no more, also where they go out by themselves. */
 export const MAX_WAITING = 30;
 
 export type OutreachDeps = PlanningWatchDeps &
@@ -164,7 +165,7 @@ function runHold(config: RouteDeps['config'], project: Project, now: number): Ou
   if (launch && launch.state !== 'done') return 'launch';
   if (outreachPlatform.ownHosts(project.id).length === 0) return 'no_address';
   if (!engineFits(config, project)) return 'engine';
-  if (countWaitingDrafts(project.id) >= MAX_WAITING) return 'too_many_waiting';
+  if (openDrafts(project.id).length >= MAX_WAITING) return 'too_many_waiting';
   if (countDrafts(project.id, { since: now - 7 * DAY }) >= MAX_DRAFTS_PER_WEEK) return 'week_limit';
   return null;
 }
@@ -453,6 +454,7 @@ export function outreachDraftWire(
       row.kind === 'announcement' && open ? outreachPlatform.announcementRecipients(project) : null,
     approvalId: pending?.status === 'pending' ? pending.id : null,
     canDecide: opts.canDecide,
+    attention: opts.canDecide ? attentionOf(project, row, opts.now) : null,
     result: {
       ...{ sentAt: iso(row.sent_at), messageId: row.message_id },
       ...{ announcementId: row.announcement_id, text: row.result, repliedAt: iso(row.replied_at) },
@@ -526,7 +528,7 @@ export function outreachWire(
       reason: r.state === 'nothing' ? r.nothing_reason : r.problem,
       ...{ createdAt: iso(r.created_at)!, endedAt: iso(r.ended_at) },
     })),
-    waiting: countWaitingDrafts(project.id),
+    counts: outreachCounts(project, now, opts.canDecide),
     drafts: listDrafts(project.id).map((row) =>
       outreachDraftWire(project, row, { canDecide: opts.canDecide(row), sources, now }),
     ),

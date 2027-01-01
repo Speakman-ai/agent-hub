@@ -52,4 +52,7 @@ services:
         ]
       interval: 3s
       timeout: 5s
-      retries: 60
+      # As long as the step in .agent-hub/deploy.yaml waits. Loading the data takes one
+      # minute on a fast machine and several on a busy one, and `--wait` ends as soon as
+      # the container counts as unhealthy.
+      retries: 160

@@ -36,7 +36,7 @@ const clipboard = vi.hoisted(() => ({
 }));
 vi.mock('expo-clipboard', () => clipboard);
 const api = vi.hoisted(() => ({
-  ...{ getOutreach: vi.fn(), getOutreachWaiting: vi.fn(), editOutreachDraft: vi.fn() },
+  ...{ getOutreach: vi.fn(), getOutreachCounts: vi.fn(), editOutreachDraft: vi.fn() },
   ...{ approveOutreachDraft: vi.fn(), declineOutreachDraft: vi.fn() },
   ...{ markOutreachDraftSent: vi.fn(), saveOutreachSettings: vi.fn() },
 }));
@@ -243,6 +243,14 @@ describe('OutreachScreen', () => {
     expect(read(card('u1').find('outreach-actions')[0])).toBe('');
   });
 
+  it('shows drafts to answer apart from entries to check', async () => {
+    drafts = [MESSAGE, outreachDraft({ id: 'x1', kind: 'directory', state: 'unconfirmed' })];
+    const { page } = await mount();
+    expect(page.text('outreach-waiting')).toBe(
+      '1 outreach draft waits for an answer.\n1 was tried and not confirmed: look whether it arrived.',
+    );
+  });
+
   it('shows and loads nothing for a project created without the option', async () => {
     const { tree } = await mount({ id: 'plain' });
     expect(tree.toJSON()).toBeNull();
@@ -258,11 +266,24 @@ describe('the count in the drawer', () => {
     });
     return tree;
   };
-  it('is the number of drafts that wait, and follows a change', async () => {
-    api.getOutreachWaiting.mockResolvedValue({ waiting: 3 });
+  it('is the number of drafts that need the person, and follows a change', async () => {
+    api.getOutreachCounts.mockResolvedValue({
+      drafted: 1,
+      toAnswer: 1,
+      toCheck: 2,
+      needsAttention: 3,
+    });
     const tree = await badge(shop);
     expect(read(tree.root.findByType('Text'))).toBe('3');
-    api.getOutreachWaiting.mockResolvedValue({ waiting: 0 });
+    expect(tree.toJSON().props.accessibilityLabel).toBe(
+      '3 outreach items need your attention: 1 draft to answer and 2 unconfirmed to check',
+    );
+    api.getOutreachCounts.mockResolvedValue({
+      drafted: 0,
+      toAnswer: 0,
+      toCheck: 0,
+      needsAttention: 0,
+    });
     app.outreachChanges++;
     await act(async () =>
       tree.update(React.createElement(OutreachWaitingBadge, { project: shop })),
@@ -271,6 +292,6 @@ describe('the count in the drawer', () => {
   });
   it('asks for nothing on an ordinary project', async () => {
     expect((await badge({ id: 'plain' })).toJSON()).toBeNull();
-    expect(api.getOutreachWaiting).not.toHaveBeenCalled();
+    expect(api.getOutreachCounts).not.toHaveBeenCalled();
   });
 });

@@ -19,6 +19,7 @@ interface ComposeService {
   environment?: Record<string, string>;
   expose?: string[];
   command?: string[];
+  healthcheck?: { interval: string; retries: number };
 }
 
 describe("this repo's preview stack", () => {
@@ -79,6 +80,13 @@ describe("this repo's preview stack", () => {
     // The server ends as the image's own command does, and gets its signals.
     expect(start).toBe('exec node_modules/.bin/tsx index.ts');
     expect(read('.agent-hub/preview.json')).not.toContain('AGENT_HUB_PREVIEW_BULK');
+  });
+
+  it('does not count as unhealthy while the step still waits for the data', () => {
+    const wait = preview.steps.map((s) => / --wait-timeout (\d+)/.exec(s.run)?.[1]).find(Boolean);
+    const { interval, retries } = service().healthcheck!;
+    expect(interval).toMatch(/^\d+s$/);
+    expect(parseInt(interval, 10) * retries).toBeGreaterThanOrEqual(Number(wait));
   });
 
   it('keeps the release environments', () => {

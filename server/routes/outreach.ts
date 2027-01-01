@@ -19,7 +19,8 @@ import { isPersonStart } from '../person-caller.js';
 import { stayInOrg } from '../org-work.js';
 import { withUnaskedAccount } from '../outreach-account.js';
 import { withSendingWithoutAsking } from '../outreach-ask.js';
-import { countWaitingDrafts, getDraft } from '../outreach-drafts-store.js';
+import { outreachCounts } from '../outreach-attention.js';
+import { getDraft } from '../outreach-drafts-store.js';
 import type { OutreachDraftRow } from '../outreach-schema.js';
 import {
   approveDraft,
@@ -145,7 +146,9 @@ export default function createOutreachRoutes(
 
   router.get('/api/projects/:projectId/outreach/waiting', (req: Request, res: Response) => {
     const project = projectOf(req, res);
-    if (project) res.json({ waiting: countWaitingDrafts(project.id) });
+    if (project) {
+      res.json(outreachCounts(project, Date.now(), (row) => mayDecide(req, project, row)));
+    }
   });
 
   router.put(

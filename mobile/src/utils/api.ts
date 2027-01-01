@@ -10,7 +10,7 @@ import type {
   ReportSchedule,
 } from '@shared/utils/operationsReport';
 import type { EvidenceFormat, EvidenceLogWire } from '@shared/utils/securityEvidence';
-import type { OutreachWire } from '@shared/utils/outreach';
+import type { OutreachCounts, OutreachWire } from '@shared/utils/outreach';
 import type { OutreachApi } from '@shared/hooks/useOutreach';
 import type { ProjectAcquisitionWire } from '@shared/utils/projectAcquisition';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
@@ -675,7 +675,7 @@ export const api = {
     ),
   getOutreach: (projectId: string): Promise<OutreachWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/outreach/drafts`),
-  getOutreachWaiting: (projectId: string): Promise<{ waiting: number }> =>
+  getOutreachCounts: (projectId: string): Promise<OutreachCounts> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/outreach/waiting`),
   editOutreachDraft: (
     ...[projectId, draftId, edit]: Parameters<OutreachApi['editOutreachDraft']>

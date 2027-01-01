@@ -17,6 +17,8 @@ import {
   copyText,
   draftActions,
   draftGroups,
+  attentionLines,
+  attentionTitle,
   draftStateLabel,
   localDay,
   sentMoment,
@@ -62,6 +64,20 @@ describe('what is offered for a draft', () => {
     // Nobody knows whether it arrived, so it is not sent again from here.
     expect(offered(outreachDraft({ state: 'unconfirmed' }))).toEqual(['decline', 'markSent']);
   });
+});
+
+it('says what needs the person, and how many are drafted where that is more', () => {
+  const counts = { drafted: 2, toAnswer: 0, toCheck: 1, needsAttention: 1 };
+  expect(attentionTitle(counts)).toBe(
+    '1 outreach item needs your attention: 1 unconfirmed to check',
+  );
+  expect(attentionLines(counts)).toEqual([
+    '1 was tried and not confirmed: look whether it arrived.',
+    'Drafted in all: 2, with those that need no answer from you.',
+  ]);
+  expect(attentionLines({ drafted: 1, toAnswer: 1, toCheck: 0, needsAttention: 1 })).toEqual([
+    '1 outreach draft waits for an answer.',
+  ]);
 });
 
 it('groups by kind, with what is open apart from what was answered', () => {

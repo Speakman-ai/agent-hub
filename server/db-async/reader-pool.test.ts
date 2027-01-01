@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -164,7 +164,9 @@ describe('AsyncDbReaderPool — timeout + recycle', () => {
     const spin =
       'WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 1000000000) SELECT COUNT(*) AS c FROM r';
     await expect(pool.all(spin)).rejects.toBeInstanceOf(AsyncDbTimeoutError);
-    // Worker was terminated + replaced; a normal query must still succeed.
+    // The timeout also counts while a query waits for a worker, and on a loaded machine the
+    // replacement takes longer than that to start.
+    await vi.waitFor(() => expect(pool.stats()).toMatchObject({ size: 1, idle: 1 }), 10_000);
     const rows = await pool.all<Row>('SELECT id FROM items');
     expect(rows).toHaveLength(5);
   }, 15_000);

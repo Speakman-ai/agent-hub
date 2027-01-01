@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { useLoaded, useSave, type ListedProject } from './useProjectAutonomy.js';
 import {
   OUTREACH_SENDABLE,
+  type OutreachCounts,
   type OutreachDraftWire,
   type OutreachForm,
   type OutreachSendable,
@@ -26,7 +27,7 @@ type Id = [projectId: string, draftId: string];
 /** The calls both clients' `api` objects have. */
 export interface OutreachApi {
   getOutreach: (projectId: string) => Promise<OutreachWire>;
-  getOutreachWaiting: (projectId: string) => Promise<{ waiting: number }>;
+  getOutreachCounts: (projectId: string) => Promise<OutreachCounts>;
   editOutreachDraft: (
     ...args: [
       ...Id,
@@ -247,12 +248,13 @@ export function useOutreach(
 }
 export type OutreachView = ReturnType<typeof useOutreach>;
 
-/** How many drafts wait, for the navigation. 0 for a project without outreach. */
-export function useOutreachWaiting(
-  load: OutreachApi['getOutreachWaiting'],
+const NO_COUNTS: OutreachCounts = { drafted: 0, toAnswer: 0, toCheck: 0, needsAttention: 0 };
+/** How many drafts need the person, for the navigation. None for a project without outreach. */
+export function useOutreachCounts(
+  load: OutreachApi['getOutreachCounts'],
   project: ListedProject | null | undefined,
   revision: unknown,
-): number {
+): OutreachCounts {
   const read = useCallback((id: string) => load(id), [load]);
-  return useLoaded(read, project, revision).data?.waiting ?? 0;
+  return useLoaded(read, project, revision).data ?? NO_COUNTS;
 }

@@ -195,13 +195,13 @@ export const countDrafts = (projectId: string, by: { since: number } | { runId: 
     .pluck()
     .get(projectId, 'runId' in by ? by.runId : by.since) as number;
 
-export const countWaitingDrafts = (projectId: string): number =>
+/** Neither approved nor settled. Not all of them need a person: see `outreach-attention.ts`. */
+export const openDrafts = (projectId: string): OutreachDraftRow[] =>
   getDb()
     .prepare(
-      `SELECT COUNT(*) FROM outreach_drafts WHERE project_id = ? AND state IN ('drafted','unconfirmed')`,
+      `SELECT * FROM outreach_drafts WHERE project_id = ? AND state IN ('drafted','unconfirmed')`,
     )
-    .pluck()
-    .get(projectId) as number;
+    .all(projectId) as OutreachDraftRow[];
 
 export function insertDraft(
   row: Pick<

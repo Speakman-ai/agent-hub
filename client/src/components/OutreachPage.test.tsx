@@ -70,6 +70,18 @@ describe('OutreachPage', () => {
     expect(screen.getByTestId('outreach-waiting')).toHaveTextContent('4 outreach drafts wait');
   });
 
+  it('shows drafts to answer apart from entries to check, and follows a change', async () => {
+    drafts = [MESSAGE, outreachDraft({ id: 'x1', kind: 'directory', state: 'unconfirmed' })];
+    const { rerender } = await open();
+    const line = screen.getByTestId('outreach-waiting');
+    expect(line).toHaveTextContent('1 outreach draft waits for an answer.');
+    expect(line).toHaveTextContent('1 was tried and not confirmed: look whether it arrived.');
+    drafts = [drafts[1]!];
+    rerender(<OutreachPage project={shop} revision={1} />);
+    await waitFor(() => expect(line).not.toHaveTextContent('waits for an answer'));
+    expect(line).toHaveTextContent('1 was tried and not confirmed');
+  });
+
   it('saves an edit in the version that was read, and copies the edited text', async () => {
     await open();
     press('c1', 'Edit');

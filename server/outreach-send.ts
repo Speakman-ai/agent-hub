@@ -545,16 +545,31 @@ function evidenceOf(
   }
 }
 
+/** Whether a person has to answer before this one leaves. */
+const asksAbout = (project: Project, row: OutreachDraftRow): boolean =>
+  !!row.lapse_json ||
+  asksPersonFor(project, ASK_KIND[row.kind as OutreachSendable]) ||
+  (row.kind === 'message' && !messagesMayGoUnasked(project));
+
+/**
+ * Whether a draft leaves without anybody doing something: now, on a later day when the daily
+ * limit is reached, or once a pause or a cap ends.
+ */
+export const goesOutUnasked = (project: Project, row: OutreachDraftRow, now: number): boolean =>
+  row.state === 'drafted' &&
+  isSendable(row.kind) &&
+  !row.person_only &&
+  !!project.autonomy?.enabled &&
+  !asksAbout(project, row) &&
+  sendRefusal(project, row, now) === null;
+
 /** Ask the owner, or approve it in their name while the kind goes out without asking. */
 function askOrRelease(project: Project, row: OutreachDraftRow, now: number): void {
   const kind = row.kind as OutreachSendable;
   const owner = outreachOwner(project);
   const account = usesGmail(kind) ? sendingAccount(project) : null;
   const lapse = lapseIn(row);
-  const asks =
-    !!lapse ||
-    asksPersonFor(project, ASK_KIND[kind]) ||
-    (kind === 'message' && !messagesMayGoUnasked(project));
+  const asks = asksAbout(project, row);
   // It was asked of somebody else or about another account, or need not be asked any more.
   const stale = row.asked_for !== owner || row.asked_account !== (account?.accountId ?? null);
   if (row.approval_id && (!asks || stale)) {

@@ -325,9 +325,9 @@ import { LAUNCH_VIEW_COPY, type LaunchStepLink } from '@shared/utils/launchRunVi
 import ProjectCostsPage from './components/ProjectCostsPage';
 import ProjectSourcesPage from './components/ProjectSourcesPage';
 import OutreachPage from './components/OutreachPage';
-import { useOutreachWaiting } from '@shared/hooks/useOutreach';
+import { useOutreachCounts } from '@shared/hooks/useOutreach';
 import { OUTREACH_EVENT } from '@shared/utils/outreach';
-import { hasOutreach, waitingTitle } from '@shared/utils/outreachView';
+import { hasOutreach, attentionTitle } from '@shared/utils/outreachView';
 import OperationsReportsPage from './components/OperationsReportsPage';
 import { hasReports, parseReportsView } from '@shared/utils/operationsReport';
 import EvidenceLogPage from './components/EvidenceLogPage';
@@ -7621,8 +7621,8 @@ function HubApp({
       }),
     [currentView, routeProjectId, projects, activeAgentId, settingsProjectId, lastShownProjectId],
   );
-  const outreachWaiting = useOutreachWaiting(
-    api.getOutreachWaiting,
+  const outreachCounts = useOutreachCounts(
+    api.getOutreachCounts,
     projects.find((p: any) => p.id === currentProjectId),
     outreachRevision,
   );
@@ -8666,7 +8666,11 @@ function HubApp({
       return { count, tone: 'amber', title: `${count} skill lessons pending review` };
     }
     if (entry.key === 'outreach') {
-      return { count: outreachWaiting, tone: 'amber', title: waitingTitle(outreachWaiting) };
+      return {
+        count: outreachCounts.needsAttention,
+        tone: 'amber',
+        title: attentionTitle(outreachCounts),
+      };
     }
     if (entry.key === 'security') {
       const counts = securityOpenCounts[topBarProjectId];

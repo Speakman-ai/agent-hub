@@ -4,11 +4,15 @@ import {
   OUTREACH_KIND_NOTES,
   OUTREACH_SENDABLE,
   OUTREACH_STATE_LABELS,
+  type OutreachAttention,
+  type OutreachCounts,
   type OutreachDraftWire,
   type OutreachWire,
 } from '../utils/outreach.js';
 
 export const GMAIL = 'me@gmail.example';
+
+const ATTENTION: Record<string, OutreachAttention> = { drafted: 'answer', unconfirmed: 'check' };
 
 export const outreachDraft = (over: Partial<OutreachDraftWire> = {}): OutreachDraftWire => ({
   ...{ id: 'm1', kind: 'message', state: 'drafted', revision: 1 },
@@ -34,6 +38,7 @@ export const outreachDraft = (over: Partial<OutreachDraftWire> = {}): OutreachDr
     approvalId: null,
     canDecide: true,
   },
+  attention: ATTENTION[over.state ?? 'drafted'] ?? null,
   ...over,
   result: {
     ...{ sentAt: null, messageId: null, announcementId: null, text: null, repliedAt: null },
@@ -85,6 +90,15 @@ export const NEWS = outreachDraft({
   },
 });
 
+const counted = (drafts: OutreachDraftWire[]): OutreachCounts => {
+  const of = (a: OutreachAttention) => drafts.filter((d) => d.attention === a).length;
+  return {
+    drafted: drafts.filter((d) => d.state === 'drafted').length,
+    ...{ toAnswer: of('answer'), toCheck: of('check') },
+    needsAttention: of('answer') + of('check'),
+  };
+};
+
 export const outreach = (
   drafts: OutreachDraftWire[] = [NEWS, ENTRY, MESSAGE, POST],
   over: Partial<OutreachWire> = {},
@@ -100,7 +114,7 @@ export const outreach = (
   ...{ canChange: true, canSendWithoutAsking: true },
   gmail: { email: GMAIL, problem: null, seesReplies: true },
   ...{ hold: null, nextRunAt: null, runs: [] },
-  waiting: drafts.filter((d) => d.state === 'drafted').length,
+  counts: counted(drafts),
   drafts,
   ...over,
 });

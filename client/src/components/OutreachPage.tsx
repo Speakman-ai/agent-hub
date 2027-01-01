@@ -10,6 +10,7 @@ import {
 } from '@shared/utils/outreach';
 import {
   ANSWERED_SHOWN,
+  attentionLines,
   OUTREACH_VIEW_COPY as COPY,
   approveAllQuestion,
   approveAllResult,
@@ -35,7 +36,6 @@ import {
   targetLink,
   targetName,
   unaskedText,
-  waitingTitle,
   webLink,
   whatNow,
   withValue,
@@ -675,9 +675,11 @@ export default function OutreachPage({
       {data && (
         <>
           <div className="space-y-1">
-            <p className="text-sm text-gray-200" data-testid="outreach-waiting">
-              {data.waiting > 0 ? `${waitingTitle(data.waiting)}.` : COPY.nothingWaits}
-            </p>
+            <div className="text-sm text-gray-200" data-testid="outreach-waiting">
+              {attentionLines(data.counts).map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
             <p className="text-xs text-gray-500" data-testid="outreach-run">
               {runText(data)}
             </p>

@@ -25,6 +25,7 @@
  *   - `reported`: three drafts that wait, one that was sent and one that was declined, and a
  *     report made while they waited ({@link seedOutreachReport});
  *   - `small`: a message, a directory entry and a community post that wait;
+ *   - `mixed`: a message that waits, and a directory entry nobody knows has arrived;
  *   - `states`: one draft in each state, and a message that is refused.
  */
 import { randomUUID } from 'node:crypto';
@@ -78,6 +79,7 @@ export type SeedOutreachDrafts =
   | 'approve-all'
   | 'reported'
   | 'small'
+  | 'mixed'
   | 'states';
 
 const MINUTE = 60_000;
@@ -216,6 +218,11 @@ export function seedOutreachDrafts(
       ...more,
     });
   const EMAIL: [string, string] = ['#email', '{{contact_email}}'];
+  const unconfirmed: Partial<OutreachDraftRow> = {
+    ...{ state: 'unconfirmed', person_only: 1, sent_from: OUTREACH_STAND_IN_GMAIL },
+    detail:
+      'The page did not say whether it took the entry. Look whether it did, and mark it as sent then. Agent Hub does not try it again.',
+  };
 
   switch (kind) {
     case 'queued': {
@@ -311,6 +318,10 @@ export function seedOutreachDrafts(
       entry('tools.example', 'Small Shop Tools', EMAIL);
       post();
       break;
+    case 'mixed':
+      message('Petra Lang', 'writes about street markets');
+      entry('tools.example', 'Small Shop Tools', EMAIL, unconfirmed);
+      break;
     case 'states': {
       const owner = project.autonomy.ownerUserId;
       post({
@@ -331,11 +342,7 @@ export function seedOutreachDrafts(
       message('Sven Falk', 'sells at three markets');
       optOut(id, { address: 'sven@stallnews.example', name: 'Sven Falk' }, now - 5 * MINUTE);
       news({ ...sentByHub, result: `Sent to ${ANNOUNCED_TO} people.` });
-      entry('tools.example', 'Small Shop Tools', EMAIL, {
-        ...{ state: 'unconfirmed', person_only: 1, sent_from: OUTREACH_STAND_IN_GMAIL },
-        detail:
-          'The page did not say whether it took the entry. Look whether it did, and mark it as sent then. Agent Hub does not try it again.',
-      });
+      entry('tools.example', 'Small Shop Tools', EMAIL, unconfirmed);
       break;
     }
     case 'run':

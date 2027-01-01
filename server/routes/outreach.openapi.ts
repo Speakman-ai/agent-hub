@@ -1,6 +1,7 @@
 /** Schemas of `outreach.ts`. */
 import { z, registerComponent, registerPath } from '../openapi/registry.js';
 import {
+  OUTREACH_ATTENTION,
   OUTREACH_DAILY_LIMITS,
   OUTREACH_DECLINE_REASON_MAX,
   OUTREACH_ERROR,
@@ -130,6 +131,23 @@ export const SettingsSchema = z
   })
   .strict();
 
+const Counts = z.object({
+  drafted: z.number().int().openapi({
+    description:
+      'Every draft in the state `drafted`, also those that need nothing from the caller.',
+  }),
+  toAnswer: z.number().int().openapi({
+    description:
+      'Drafts that wait for the answer of the caller. Without those that go out by themselves while "send without asking" is on, now or on a later day, and those the caller may not decide about.',
+  }),
+  toCheck: z.number().int().openapi({
+    description: 'In the state `unconfirmed`: the caller has to look whether it arrived.',
+  }),
+  needsAttention: z.number().int().openapi({
+    description: 'Everything the caller has to do something about: `toAnswer` and `toCheck`.',
+  }),
+});
+
 const Draft = z.object({
   id: z.string(),
   kind: z.enum(OUTREACH_KINDS),
@@ -192,6 +210,10 @@ const Draft = z.object({
   }),
   approvalId: z.string().nullable(),
   canDecide: z.boolean(),
+  attention: z.enum(OUTREACH_ATTENTION).nullable().openapi({
+    description:
+      '`answer`: it waits for the answer of the caller. `check`: the caller has to look whether it arrived. Null: nothing for this caller to do, also because it goes out by itself.',
+  }),
   result: z.object({
     sentAt: z.string().nullable(),
     messageId: z.string().nullable(),
@@ -265,9 +287,7 @@ const Outreach = registerComponent(
           endedAt: z.string().nullable(),
         }),
       ),
-      waiting: z.number().int().openapi({
-        description: 'How many drafts wait for a person: `drafted` and `unconfirmed` ones.',
-      }),
+      counts: Counts,
       drafts: z.array(Draft).openapi({ description: 'The latest 200, newest first.' }),
     })
     .strict(),
@@ -296,12 +316,12 @@ registerPath({
   method: 'get',
   path: `${BASE}/waiting`,
   tags: ['Projects'],
-  summary: 'How many outreach drafts wait for an answer',
+  summary: 'How many outreach drafts need the caller',
   request: { params },
   responses: {
     200: {
-      description: 'How many are `drafted` or `unconfirmed`.',
-      content: json(z.object({ waiting: z.number().int() })),
+      description: 'The drafts in the state `drafted`, and what the caller has to do.',
+      content: json(Counts),
     },
     404: notFound,
   },

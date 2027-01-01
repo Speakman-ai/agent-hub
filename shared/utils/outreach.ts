@@ -189,6 +189,21 @@ export interface OutreachOnApproval {
   code: OutreachErrorCode | null;
 }
 
+/** What a person has to do: answer a draft, or look whether something arrived. */
+export const OUTREACH_ATTENTION = ['answer', 'check'] as const;
+export type OutreachAttention = (typeof OUTREACH_ATTENTION)[number];
+
+export interface OutreachCounts {
+  /** Every draft in the state `drafted`, whoever has to do something about it, if anybody. */
+  drafted: number;
+  /** Drafts that wait for the answer of this caller, so without those that go out by themselves. */
+  toAnswer: number;
+  /** Unconfirmed ones this caller has to look for. */
+  toCheck: number;
+  /** `toAnswer` and `toCheck` together: the count in the navigation. */
+  needsAttention: number;
+}
+
 export interface OutreachDraftWire {
   id: string;
   kind: OutreachKind;
@@ -225,6 +240,8 @@ export interface OutreachDraftWire {
   approvalId: string | null;
   /** Whether this caller may approve, edit or decline it. */
   canDecide: boolean;
+  /** What this caller has to do with it, or null. */
+  attention: OutreachAttention | null;
   result: {
     sentAt: string | null;
     /** Gmail's id of the message. */
@@ -290,8 +307,7 @@ export interface OutreachWire {
     createdAt: string;
     endedAt: string | null;
   }>;
-  /** How many drafts wait for a person: `drafted` and `unconfirmed` ones. */
-  waiting: number;
+  counts: OutreachCounts;
   /** Newest first. */
   drafts: OutreachDraftWire[];
 }

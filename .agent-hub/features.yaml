@@ -1257,7 +1257,7 @@ features:
       app's email and a directory entry through its form, after that person approved it or while "send without asking" is on for the kind, which only they can turn on and which has a daily limit.
       A community post is always sent by a person, who marks it as sent. Nobody gets a second message.
       The Outreach page, on the web and in the mobile app, shows each draft with its reason and what would leave, and takes edits, answers and the day and link of what a person sent. The
-      navigation has the number of drafts that wait.
+      navigation has the number of items that need the person: drafts to answer and unconfirmed ones to check. The page shows the two apart.
     route: /#/outreach:self-running-outreach-approve
     steps:
       - 'Select the project in the top bar and open Outreach from the project pages (group Planning; with drafts waiting it is also pinned above the groups). On a phone, open the drawer, the project, Planning and Outreach'
@@ -1281,9 +1281,9 @@ features:
       - 'self-running-outreach-rejects: the approved entry is "unconfirmed" because the site answered 422. self-running-outreach-phone: nothing is handed in, because the field the draft calls "Contact" wants a phone number. self-running-outreach-preview: nothing is handed in, because its button does not submit the form'
       - 'self-running-outreach-send: the approved announcement shows as sent in the Email settings, and the approved entry has what the directory said'
       - 'self-running-outreach-approve-all: two messages wait; Approve all sends both, and after "Print the list of stops" is moved to Done the new drafts wait'
-      - 'self-running-outreach-reported: the navigation shows 3, and the newest report says "Answer 3 outreach drafts" under what is waiting'
+      - 'self-running-outreach-reported: the navigation shows 3, and the newest report says "3 outreach items need your attention: 3 drafts to answer" under what is waiting'
       - 'self-running-outreach-small: a message, a directory entry and a community post that wait, to answer on a phone'
-      - 'self-running-outreach-states: a draft in each state; nobody knows whether the directory entry arrived, so it can only be marked as sent or declined, and the message to Sven Falk can only be declined'
+      - 'self-running-outreach-states: a draft in each state; nobody knows whether the directory entry arrived, so it can only be marked as sent or declined, and the message to Sven Falk can only be declined. The navigation shows 2, and the page says that 1 draft waits for an answer and 1 was tried and not confirmed'
       - 'The ordinary project Harbor Ledger has no agent with the role outreach, no Outreach page in its navigation, and its outreach routes return 404'
     paths:
       - shared/utils/outreach.ts

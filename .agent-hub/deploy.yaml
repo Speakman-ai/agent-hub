@@ -49,7 +49,7 @@ preview:
   steps:
     # A failed step prints the container logs; a health timeout does not.
     - name: wait for fixture data
-      run: docker compose up -d --no-build --wait --wait-timeout 240
+      run: docker compose up -d --no-build --wait --wait-timeout 480
 environments:
   production:
     # Ungated: the release workflow dispatches as soon as the deploy is triggered.

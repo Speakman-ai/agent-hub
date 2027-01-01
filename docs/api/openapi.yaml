@@ -19331,9 +19331,26 @@ components:
               - reason
               - createdAt
               - endedAt
-        waiting:
-          type: integer
-          description: "How many drafts wait for a person: `drafted` and `unconfirmed` ones."
+        counts:
+          type: object
+          properties:
+            drafted:
+              type: integer
+              description: Every draft in the state `drafted`, also those that need nothing from the caller.
+            toAnswer:
+              type: integer
+              description: Drafts that wait for the answer of the caller. Without those that go out by themselves while "send without asking" is on, now or on a later day, and those the caller may not decide about.
+            toCheck:
+              type: integer
+              description: "In the state `unconfirmed`: the caller has to look whether it arrived."
+            needsAttention:
+              type: integer
+              description: "Everything the caller has to do something about: `toAnswer` and `toCheck`."
+          required:
+            - drafted
+            - toAnswer
+            - toCheck
+            - needsAttention
         drafts:
           type: array
           items:
@@ -19511,6 +19528,14 @@ components:
                 nullable: true
               canDecide:
                 type: boolean
+              attention:
+                type: string
+                nullable: true
+                enum:
+                  - answer
+                  - check
+                  - null
+                description: "`answer`: it waits for the answer of the caller. `check`: the caller has to look whether it arrived. Null: nothing for this caller to do, also because it goes out by itself."
               result:
                 type: object
                 properties:
@@ -19578,6 +19603,7 @@ components:
               - recipients
               - approvalId
               - canDecide
+              - attention
               - result
               - withoutAsking
               - createdAt
@@ -19592,7 +19618,7 @@ components:
         - hold
         - nextRunAt
         - runs
-        - waiting
+        - counts
         - drafts
       additionalProperties: false
     PrAutoMergeRequest:
@@ -68546,7 +68572,7 @@ paths:
     get:
       tags:
         - Projects
-      summary: How many outreach drafts wait for an answer
+      summary: How many outreach drafts need the caller
       parameters:
         - schema:
             type: string
@@ -68555,16 +68581,29 @@ paths:
           in: path
       responses:
         "200":
-          description: How many are `drafted` or `unconfirmed`.
+          description: The drafts in the state `drafted`, and what the caller has to do.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  waiting:
+                  drafted:
                     type: integer
+                    description: Every draft in the state `drafted`, also those that need nothing from the caller.
+                  toAnswer:
+                    type: integer
+                    description: Drafts that wait for the answer of the caller. Without those that go out by themselves while "send without asking" is on, now or on a later day, and those the caller may not decide about.
+                  toCheck:
+                    type: integer
+                    description: "In the state `unconfirmed`: the caller has to look whether it arrived."
+                  needsAttention:
+                    type: integer
+                    description: "Everything the caller has to do something about: `toAnswer` and `toCheck`."
                 required:
-                  - waiting
+                  - drafted
+                  - toAnswer
+                  - toCheck
+                  - needsAttention
         "404":
           description: No such project or draft, or a project created without the self-running option.
           content:

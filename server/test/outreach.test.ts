@@ -1324,15 +1324,117 @@ describe('what others show', () => {
 });
 
 describe('what the page shows and takes', () => {
+  const counts = (toAnswer: number, toCheck = 0, drafted = toAnswer) => ({
+    ...{ drafted, toAnswer, toCheck, needsAttention: toAnswer + toCheck },
+  });
+
   it('counts what waits, and only that', async () => {
     const w = await new World().make();
     const api = as('owner', w);
     const [first] = [w.put(), w.put({ state: 'sent_by_hub' }), w.put({ state: 'declined' })];
     w.put({}, { name: 'Bob Marsh', address: 'bob@market.example' });
-    expect((await api('get', '/waiting').expect(200)).body).toEqual({ waiting: 2 });
+    expect((await api('get', '/waiting').expect(200)).body).toEqual(counts(2));
     const { body } = await api('post', `/drafts/${first!.id}/decline`, {}).expect(200);
-    expect(body.waiting).toBe(1);
-    expect((await api('get', '/waiting').expect(200)).body).toEqual({ waiting: 1 });
+    expect(body.counts).toEqual(counts(1));
+    expect((await api('get', '/waiting').expect(200)).body).toEqual(counts(1));
+  });
+
+  it('counts drafts to answer apart from unconfirmed entries to check', async () => {
+    const w = await new World().make();
+    const api = as('owner', w);
+    w.put();
+    const entry = w.put({ kind: 'directory', state: 'unconfirmed', person_only: 1 });
+    const inState = () => w.drafts().filter((d) => d.state === 'drafted').length;
+    const { body } = await api('get', '/waiting').expect(200);
+    expect(body).toEqual(counts(1, 1));
+    expect(body.drafted).toBe(inState());
+    const wire = w.wire();
+    expect(wire.counts).toEqual(body);
+    expect(wire.drafts.map((d) => d.attention)).toEqual(['check', 'answer']);
+
+    const from = Math.floor(clock / DAY) * DAY;
+    const { content } = await buildReport({
+      ...{ project: w.project, orgId: getActiveOrgId(), from, to: from + DAY, now: clock },
+    });
+    const waiting = content.waiting.find((i) => i.title.includes('outreach'))!;
+    expect(waiting.title).toBe(
+      '2 outreach items need your attention: 1 draft to answer and 1 unconfirmed to check',
+    );
+    expect(waiting.detail).toContain('look whether it arrived');
+
+    await api('post', `/drafts/${entry.id}/decline`, {}).expect(200);
+    expect((await api('get', '/waiting')).body).toEqual(counts(1));
+  });
+
+  it('counts a community post until a person marks it, and nothing the Hub refused to take', async () => {
+    const w = await new World().make();
+    w.agent = async (s) => {
+      await w.hand(s, 'draft', { ...MESSAGE, sourceUrl: undefined });
+      await w.hand(s, 'draft', POST);
+    };
+    await w.run();
+    expect(w.handed.map((h) => h.ok)).toEqual([false, true]);
+    expect(w.wire().counts).toEqual(counts(1));
+    await as('owner', w)('post', `/drafts/${w.draft('community_post').id}/sent`, {}).expect(200);
+    expect(w.wire().counts).toEqual(counts(0));
+  });
+
+  it('counts an approval that lapsed once', async () => {
+    const w = await new World().make();
+    const row = w.put();
+    w.withoutAsking('message');
+    sendMessage.mockResolvedValueOnce({ sent: false, sure: true, again: true, error: 'busy' });
+    await as('owner', w)('post', `/drafts/${row.id}/approve`).expect(200);
+    expect(w.wire().counts).toEqual(counts(0));
+    await w.tick(0);
+    mailbox = { ...second };
+    await w.tick();
+    expect(w.wire().drafts[0]).toMatchObject({ state: 'drafted', attention: 'answer' });
+    expect(w.wire().drafts[0]!.lapse).not.toBeNull();
+    expect(w.wire().counts).toEqual(counts(1));
+    // Nor does letting the kind out without asking release it.
+    w.project.autonomy!.outreach!.unaskedFrom = { accountId: 'g2', email: second.email };
+    expect(w.wire().counts).toEqual(counts(1));
+  });
+
+  it('leaves out what goes out without asking, also on a later day or after a pause', async () => {
+    const w = await new World().make();
+    for (const name of ['Ann Lee', 'Bea Moe', 'Cleo Ray']) {
+      w.put({}, { name, address: `${name.split(' ')[0]}@people.example` });
+    }
+    w.put({ kind: 'directory', state: 'unconfirmed', person_only: 1 });
+    expect(w.wire().counts).toEqual(counts(3, 1));
+    w.withoutAsking('message', 1);
+    expect(w.wire().counts).toEqual(counts(0, 1, 3));
+    for (let i = 0; i < 3; i++) await w.tick();
+    expect(w.drafts().filter((d) => d.state === 'drafted')).toHaveLength(2);
+    expect(w.wire().counts).toEqual(counts(0, 1, 2));
+    expect((await as('owner', w)('get', '/waiting')).body).toEqual(counts(0, 1, 2));
+    const on = w.project.autonomy!;
+    w.project.autonomy = { ...on, paused: true };
+    expect(w.wire().counts).toEqual(counts(0, 1, 2));
+    // Nothing goes out by itself then.
+    w.project.autonomy = { ...on, enabled: false };
+    expect(w.wire().counts).toEqual(counts(2, 1));
+    w.project.autonomy = on;
+    mailbox = unconnected;
+    expect(w.wire().counts).toEqual(counts(2, 1));
+  });
+
+  it('counts for each person only what they may decide as theirs to do', async () => {
+    const w = await new World().make();
+    w.put();
+    w.put({ kind: 'directory', state: 'unconfirmed', person_only: 1 });
+    w.put({ kind: 'community_post' });
+    const of = async (who: Parameters<typeof as>[0]) =>
+      (await as(who, w)('get', '/waiting').expect(200)).body;
+    expect(await of('owner')).toEqual(counts(2, 1));
+    // A message goes out in the name of the owner.
+    expect(await of('admin')).toEqual(counts(1, 1, 2));
+    expect(await of('user')).toEqual(counts(0, 0, 2));
+    const { body } = await as('user', w)('get', '/drafts').expect(200);
+    expect(body.counts).toEqual(counts(0, 0, 2));
+    expect((body.drafts as OutreachDraftWire[]).every((d) => d.attention === null)).toBe(true);
   });
 
   it('keeps the reason of a person who declines, and the agent reads it', async () => {

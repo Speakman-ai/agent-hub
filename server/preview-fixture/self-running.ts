@@ -66,7 +66,7 @@
  *     members can open, and one whose product owner reads them (`visitor-sources.ts`);
  *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
- *   - twenty with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
+ *   - twenty-one with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
  *     critical finding on a paused project and on one at its cap, a week in the evidence
  *     log, and six whose merged fix stands in different ways (`security.ts`);
@@ -1190,6 +1190,14 @@ const PROJECTS: Array<{
     icon: '👓',
     epics: [],
     outreachDrafts: 'preview',
+  },
+  {
+    id: 'self-running-outreach-mixed',
+    name: 'Self-running (outreach, one to answer and one to check)',
+    color: '#F59E0B',
+    icon: '🔎',
+    epics: [],
+    outreachDrafts: 'mixed',
   },
   {
     id: 'self-running-outreach-states',

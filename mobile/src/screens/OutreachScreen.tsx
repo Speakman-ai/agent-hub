@@ -21,6 +21,7 @@ import {
 } from '@shared/utils/outreach';
 import {
   ANSWERED_SHOWN,
+  attentionLines,
   OUTREACH_VIEW_COPY as COPY,
   approveAllQuestion,
   approveAllResult,
@@ -45,7 +46,6 @@ import {
   targetLink,
   targetName,
   unaskedText,
-  waitingTitle,
   webLink,
   whatNow,
   withValue,
@@ -628,7 +628,7 @@ function Outreach({ project, revision }: { project: any; revision: unknown }) {
       {data ? (
         <>
           <Text style={styles.text} testID="outreach-waiting">
-            {data.waiting > 0 ? `${waitingTitle(data.waiting)}.` : COPY.nothingWaits}
+            {attentionLines(data.counts).join('\n')}
           </Text>
           <Text style={styles.hint} testID="outreach-run">
             {runText(data)}

@@ -38,11 +38,11 @@ async function seeded(kind: SeedOutreachDrafts) {
 }
 
 it('has a draft of every kind and in every state, one refused and one uncertain', async () => {
-  const { drafts, waiting } = (await seeded('states')).wire;
+  const { drafts, counts } = (await seeded('states')).wire;
   expect(new Set(drafts.map((d) => d.kind)).size).toBe(4);
   expect(new Set(drafts.map((d) => d.state)).size).toBe(OUTREACH_STATES.length);
   // The refused one, and the one a person has to look for.
-  expect(waiting).toBe(2);
+  expect(counts).toEqual({ drafted: 1, toAnswer: 1, toCheck: 1, needsAttention: 2 });
   const sven = drafts.find((d) => d.target.name === 'Sven Falk')!;
   expect(sven.onApproval.code).toBe('outreach_opted_out');
   expect(drafts.find((d) => d.kind === 'directory')!.state).toBe('unconfirmed');
@@ -66,6 +66,8 @@ it('has a report that counts the drafts that wait', async () => {
   await seedOutreachReport(project, () => {});
   const reports = listReports(project.id, 5).map(reportWire);
   expect(reports).toHaveLength(1);
-  expect(wire.waiting).toBe(3);
-  expect(reports[0]!.content.waiting.map((i) => i.title)).toContain('Answer 3 outreach drafts');
+  expect(wire.counts.needsAttention).toBe(3);
+  expect(reports[0]!.content.waiting.map((i) => i.title)).toContain(
+    '3 outreach items need your attention: 3 drafts to answer',
+  );
 });
