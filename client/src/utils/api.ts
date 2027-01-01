@@ -10,6 +10,7 @@ import type {
   ReportSchedule,
 } from '@shared/utils/operationsReport';
 import type { EvidenceFormat, EvidenceLogWire } from '@shared/utils/securityEvidence';
+import type { ProjectAcquisitionWire } from '@shared/utils/projectAcquisition';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
@@ -1045,6 +1046,13 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/product-owner`),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
+  getProjectAcquisition: (
+    projectId: string,
+    period: { from: string; to: string },
+  ): Promise<ProjectAcquisitionWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/acquisition?${new URLSearchParams(period)}`,
+    ),
   getEvidenceLog: (
     projectId: string,
     query: { from: string; to: string },

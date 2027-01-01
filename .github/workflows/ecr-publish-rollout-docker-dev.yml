@@ -335,14 +335,15 @@ jobs:
           cache-to: type=gha,mode=max,scope=agent-hub-desktop,ignore-error=true
 
       # Optional like the desktop image: its repo exists only where the production
-      # edge is turned on (ops/terraform/production-edge.tf). The tag is the hash of
-      # ops/edge, so an unchanged edge is neither built again nor retagged.
+      # edge is turned on (ops/terraform/production-edge.tf). The tag is the hash of what
+      # it is built from, so an unchanged edge is neither built again nor retagged.
       - name: Check edge ECR repo
         id: edge_repo
         env:
           REGISTRY: ${{ vars.ECR_REGISTRY || 'public.ecr.aws/h9t4v7h0' }}
         run: |
-          tag="$(git rev-parse HEAD:ops/edge | cut -c1-12)"
+          tag="$(git rev-parse HEAD:ops/edge HEAD:server/visit-counter HEAD:server/package-lock.json |
+            sha256sum | cut -c1-12)"
           echo "uri=${REGISTRY}/agent-hub-edge:${tag}" >> "$GITHUB_OUTPUT"
           publish=false
           if aws ecr-public describe-repositories --region "$AWS_REGION" \
@@ -357,7 +358,8 @@ jobs:
         if: steps.edge_repo.outputs.publish == 'true'
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
-          context: ops/edge
+          context: .
+          file: ops/edge/Dockerfile
           push: true
           platforms: linux/amd64
           tags: ${{ steps.edge_repo.outputs.uri }}

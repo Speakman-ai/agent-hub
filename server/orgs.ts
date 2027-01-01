@@ -34,6 +34,7 @@ import { PRODUCTION_ENVIRONMENT_SCHEMA } from './preview/production-environment-
 import { PRODUCTION_HISTORY_SCHEMA } from './preview/production-history-schema.js';
 import { PRODUCTION_EMAIL_SCHEMA } from './preview/production-email-schema.js';
 import { PRODUCTION_DATABASE_SCHEMA } from './preview/production-database-schema.js';
+import { PROJECT_ACQUISITION_SCHEMA } from './project-acquisition-schema.js';
 import { PRODUCTION_POOL_SCHEMA } from './preview/production-pool-schema.js';
 import {
   initRunnerJobLogsDb,
@@ -378,6 +379,7 @@ export function initOrgsDb(): void {
   orgsDb.exec(PRODUCTION_DATABASE_SCHEMA);
   orgsDb.exec(PRODUCTION_DOMAINS_SCHEMA);
   orgsDb.exec(PRODUCTION_EMAIL_SCHEMA);
+  orgsDb.exec(PROJECT_ACQUISITION_SCHEMA);
   // CREATE TABLE IF NOT EXISTS does not add a column to an existing table.
   for (const [column, type] of [
     ['edge_host', 'TEXT'],

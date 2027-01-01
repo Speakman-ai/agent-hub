@@ -17,6 +17,8 @@ export interface FeatureEntry {
   route: string | null;
   /** Whether the server answers the route only after signing in. Left out: not known. */
   requiresSignIn?: boolean;
+  /** Its route is the sign-up page of the deployed app, at most one in a map. */
+  signUp?: boolean;
   /** How a user reaches and uses the feature, in order. */
   steps: string[];
   /** Observable outcomes that prove the feature works. */

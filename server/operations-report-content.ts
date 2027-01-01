@@ -18,6 +18,7 @@ import './operations-report-sections/approvals.js';
 import './operations-report-sections/epics.js';
 import './operations-report-sections/pauses.js';
 import './operations-report-sections/restore-drills.js';
+import './operations-report-sections/visitor-sources.js';
 import './operations-report-sections/app-email.js';
 import './operations-report-sections/security.js';
 import './product-owner-report.js';

@@ -40,6 +40,7 @@ import {
 } from './production-edge-routes.js';
 import { edgeSetup, publicEdge } from './production-edge-settings.js';
 import { unsubscribeUpstream } from './production-email-settings.js';
+import { getVisitApp } from '../project-acquisition-store.js';
 import { clearPoolNotice, raisePoolNotice } from './production-host-pool.js';
 
 const SECOND = 1000;
@@ -80,6 +81,7 @@ function edgeApps(): { apps: EdgeApp[]; routes: EdgeRoutes } {
       label,
       upstream: upstream ? { host: i!.edgeHost!, port: i!.edgePort! } : null,
       ...servedNames(key),
+      signUpPath: getVisitApp(key)?.signUpPath ?? null,
     };
   });
   return { apps, routes };
@@ -106,6 +108,7 @@ export function currentEdgeConfig(): EdgeConfig | null {
       hubSecrets: hubSecrets(),
       apps,
       unsubscribe: unsubscribeUpstream(),
+      countVisits: getEdgeState('features')?.split(' ').includes('visits') ?? false,
     }),
   );
   return { ...text, routes };
@@ -144,9 +147,17 @@ async function until(ready: () => boolean, ms: number, signal?: AbortSignal): Pr
  */
 export async function nextEdgeConfig(
   loaded: string | null,
-  opts: { signal?: AbortSignal; holdMs?: number; now?: () => number } = {},
+  opts: {
+    signal?: AbortSignal;
+    holdMs?: number;
+    now?: () => number;
+    /** What the edge's image can do, or null when it did not find out. */
+    features?: string | null;
+  } = {},
 ): Promise<EdgeConfig | null> {
   const now = (opts.now ?? Date.now)();
+  // Caddy refuses a configuration with a part its image has not.
+  if (opts.features !== null) setEdgeState('features', opts.features ?? '');
   setEdgeState('last_seen_at', String(now));
   if (!loaded) {
     noteUnknown(now);

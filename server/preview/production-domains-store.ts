@@ -473,6 +473,8 @@ export type EdgeStateKey =
   /** What visitors and DNS records need to know, for a Hub that has no edge itself. */
   | 'public'
   | 'app_port'
+  /** What the image of the edge can do beside the basics, separated by spaces. */
+  | 'features'
   /** Of the fingerprints of the Hub's secrets. Kept, so that they stay the same. */
   | 'salt';
 

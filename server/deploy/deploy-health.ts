@@ -33,6 +33,8 @@ export interface DeployHealthConfig extends HealthSpec {
 }
 
 export const HEALTH_POLL_MS = 10_000;
+/** Visits are counted without requests whose name begins with `Agent-Hub-`. */
+export const HEALTH_CHECK_USER_AGENT = 'Agent-Hub-Health-Check';
 const HEALTH_REQUEST_TIMEOUT_MS = 10_000;
 /** Longer than this without a poll was not watched, and counts as one poll. */
 const MAX_WATCHED_GAP_MS = 3 * HEALTH_POLL_MS;
@@ -156,7 +158,7 @@ export async function pollHealth(url: string): Promise<HealthPoll> {
   try {
     const init: RequestInit & { dispatcher: Agent } = {
       redirect: 'manual',
-      headers: { 'user-agent': 'Agent-Hub-Health-Check', 'cache-control': 'no-cache' },
+      headers: { 'user-agent': HEALTH_CHECK_USER_AGENT, 'cache-control': 'no-cache' },
       signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS),
       dispatcher: publicOnly,
     };

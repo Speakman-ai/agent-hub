@@ -27,6 +27,7 @@ import {
   setEdgeState,
   takeAppPort,
 } from './production-domains-store.js';
+import { saveSignUpPage } from '../project-acquisition-store.js';
 import {
   EDGE_SILENCE_MS,
   currentEdgeConfig,
@@ -104,6 +105,42 @@ const second = (id: string, port: number, edgeHost: string | null = '10.0.153.8'
 };
 const notices = () =>
   getOrgsDb().prepare('SELECT key FROM production_pool_notices').pluck().all() as string[];
+
+describe('counting visits', () => {
+  const config = async (features?: string) => {
+    const res = await fetch(`${url}/config`, {
+      headers: {
+        Authorization: 'Bearer edge-token',
+        ...(features !== undefined && { 'X-Agent-Hub-Edge-Features': features }),
+      },
+    });
+    return JSON.stringify(await res.json());
+  };
+
+  it('is part of the configuration only for an edge that says it can', async () => {
+    runningApp('shop', 20001);
+    saveSignUpPage(
+      { orgId: getActiveOrgId(), projectId: 'shop' },
+      { path: '/join', problem: null },
+    );
+    // Caddy refuses a configuration with a part it has not, and then no app can be moved.
+    expect(await config()).not.toContain('visit_stream');
+    expect(await config('visits')).toMatch(/visit_stream.*\/join/);
+    // The image could not be asked just now.
+    expect(await config('unknown')).toContain('visit_stream');
+    expect(await config('none')).not.toContain('visit_stream');
+  });
+
+  it('gives the edge a new sign-up page', async () => {
+    runningApp('shop', 20001);
+    const before = await config('visits');
+    saveSignUpPage(
+      { orgId: getActiveOrgId(), projectId: 'shop' },
+      { path: '/join', problem: null },
+    );
+    expect(await config('visits')).not.toBe(before);
+  });
+});
 
 describe('the edge asks for its configuration', () => {
   it('with its own token only', async () => {

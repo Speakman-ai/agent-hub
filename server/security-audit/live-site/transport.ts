@@ -33,7 +33,7 @@ export interface LiveSiteTransport {
 
 export const LIVE_SITE_TIMEOUT_MS = 10_000;
 export const LIVE_SITE_MAX_BODY = 128 * 1024;
-const USER_AGENT = 'Agent-Hub-Security-Check';
+export const LIVE_SITE_USER_AGENT = 'Agent-Hub-Security-Check';
 
 let publicOnly: Agent | null = null;
 
@@ -58,7 +58,10 @@ async function get(url: string): Promise<SiteAnswer> {
   publicOnly ??= new Agent({ connect: { lookup: publicLookup } });
   const init: RequestInit & { dispatcher: Agent } = {
     redirect: 'manual',
-    headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/json;q=0.9,*/*;q=0.8' },
+    headers: {
+      'user-agent': LIVE_SITE_USER_AGENT,
+      accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+    },
     signal: AbortSignal.timeout(LIVE_SITE_TIMEOUT_MS),
     dispatcher: publicOnly,
   };

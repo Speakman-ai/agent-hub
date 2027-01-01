@@ -17,6 +17,7 @@ import './goal-measures/log-error-rate.js';
 import './goal-measures/support-tickets.js';
 import './goal-measures/deploys.js';
 import './goal-measures/production-app.js';
+import './goal-measures/visitor-sources.js';
 import './goal-measures/entered-number.js';
 import { outsideOrg } from './org-context.js';
 import { orgIdOfHandle } from './org-databases.js';

@@ -292,6 +292,7 @@ resource "aws_instance" "edge" {
 
   user_data_base64 = base64gzip(templatefile("${path.module}/user-data.sh.tftpl", {
     sync_b64         = base64encode(file("${path.module}/edge-sync.sh"))
+    visits_b64       = base64encode(file("${path.module}/edge-visits.sh"))
     image            = var.image_uri
     region           = var.aws_region
     log_group        = aws_cloudwatch_log_group.requests.name

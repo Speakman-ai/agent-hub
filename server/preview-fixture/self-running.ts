@@ -62,6 +62,8 @@
  *     allow, to deny, and to change the level of), one waiting for its first deploy to be
  *     allowed, live, stopped, paused and at its spend cap, and two whose repository
  *     was still being created when a pause or the spend cap came (`launch-runs.ts`);
+ *   - three with visits of their app by source: one with a report, one that only its
+ *     members can open, and one whose product owner reads them (`visitor-sources.ts`);
  *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
@@ -137,6 +139,13 @@ import {
   REPORTS_PROJECT,
   seedOperationsReports,
 } from './operations-reports.js';
+import {
+  SOURCES_PLANNED_PROJECT,
+  SOURCES_PRIVATE_PROJECT,
+  SOURCES_PROJECT,
+  commitSignUpPage,
+  seedVisitorSources,
+} from './visitor-sources.js';
 import { createCheckout, createEmptyRepository } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { PRODUCTION_DEPLOY, asksPersonFor, describeAlwaysAsk } from '../always-ask-kinds.js';
@@ -299,6 +308,8 @@ const PROJECTS: Array<{
   productOwner?: SeedProductOwner;
   /** What its Security page and evidence log show. */
   security?: SeedSecurity;
+  /** Visits of its app were counted. */
+  sources?: true;
   /** A person took production deploys off the always-ask list. */
   deploysFreely?: true;
   /** An unattended setup of it is in Finalize. */
@@ -587,6 +598,26 @@ const PROJECTS: Array<{
     deploy: 'merge',
   },
   {
+    id: SOURCES_PROJECT,
+    name: 'Self-running (sources)',
+    color: '#0EA5E9',
+    icon: '🧭',
+    members: [BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    sources: true,
+  },
+  {
+    id: SOURCES_PRIVATE_PROJECT,
+    name: 'Self-running (sources, members only)',
+    color: '#0EA5E9',
+    icon: '🔐',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    hosted: true,
+    sources: true,
+  },
+  {
     id: 'self-running-reports-schedule',
     name: 'Self-running (report schedule)',
     color: '#0EA5E9',
@@ -853,6 +884,18 @@ const PROJECTS: Array<{
     hosted: true,
     goals: 'plain',
     productOwner: 'signals',
+  },
+  {
+    id: SOURCES_PLANNED_PROJECT,
+    name: 'Self-running (next epic, with visitor sources)',
+    color: '#0EA5E9',
+    icon: '🧲',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    sources: true,
+    productOwner: 'waits',
   },
   {
     id: 'self-running-next-unmoved',
@@ -1297,6 +1340,7 @@ export async function seedSelfRunningProjects(opts: {
       }
       if (seed.security && guardsOrders(seed.security))
         commitFeatureMap(findProject(id)!.cwd!, seed.security);
+      if (seed.sources) commitSignUpPage(findProject(id)!.cwd!);
       if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
       // It goes on in the background, and a switch before its end would lose what it saves.
@@ -1401,6 +1445,10 @@ export async function seedSelfRunningProjects(opts: {
         ...{ send, project: findProject(id)!, kind: seed.launch, agentId },
         live: PRODUCTION_COMMIT,
       });
+    }
+    if (seed.sources) {
+      await until(() => findProject(id)!.gitHost === 'agenthub', 60_000);
+      await seedVisitorSources(findProject(id)!, broadcast);
     }
     if (seed.productOwner) {
       await seedProductOwner({

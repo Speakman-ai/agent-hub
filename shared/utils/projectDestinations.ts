@@ -2,7 +2,7 @@
  * Every project page, grouped the way the sidebar (web, desktop) and drawer
  * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
- *   - Planning  Launch, Board, Epics, QA, Stats, Costs, Reports, Notes
+ *   - Planning  Launch, Board, Epics, QA, Stats, Costs, Sources, Reports, Notes
  *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security, Evidence log
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
@@ -148,6 +148,13 @@ export function projectDestinationGroups(
             icon: 'DollarSign',
             screen: 'ProjectCosts',
             web: prefixed('costs'),
+          },
+          !!project?.autonomy && {
+            key: 'sources',
+            label: 'Sources',
+            icon: 'Globe',
+            screen: 'ProjectSources',
+            web: prefixed('sources'),
           },
           hasReports(project) && {
             key: 'reports',

@@ -66,7 +66,7 @@ export const RELEASE_IMAGES: Record<string, ImageCheck & { finalizeBuild: Finali
     finalizeBuild: 'whole',
   },
   'ops/edge/Dockerfile': {
-    programs: [],
+    programs: ['server/visit-counter/counter-main.ts'],
     generated: ['/usr/bin/caddy'],
     finalizeBuild: 'whole',
   },

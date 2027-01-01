@@ -4,7 +4,7 @@
  * mocked providers.
  */
 import { spawn, type ChildProcess } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import http, { type IncomingMessage } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
@@ -121,6 +121,84 @@ describe('the edge in Terraform', () => {
   });
 });
 
+describe('the visit counter', () => {
+  const visits = userData.slice(
+    userData.indexOf('agent-hub-edge-counter <<'),
+    userData.indexOf('agent-hub-edge.service <<'),
+  );
+
+  it('has no network, no secret and no disk but for its counts', () => {
+    for (const flag of [
+      ...['--network none', '--user 1000:1000', '--read-only', '--cap-drop ALL'],
+      // Neither swapped out nor dumped, since it holds addresses in memory.
+      ...['no-new-privileges', '--ulimit core=0', '--memory 256m --memory-swap 256m'],
+    ]) {
+      expect(visits).toContain(flag);
+    }
+    expect([...visits.matchAll(/-v (\S+):/g)].map((m) => m[1])).toEqual([
+      '/run/agent-hub-edge-visits',
+      '/var/lib/agent-hub-edge/visits',
+    ]);
+    expect(visits).not.toMatch(/TOKEN|admin\.sock|--privileged/);
+  });
+
+  it('can stop without any effect on apps', () => {
+    expect(userData).toMatch(/enable --now --no-block agent-hub-edge-counter\.service/);
+    const caddy = userData.slice(
+      userData.indexOf('agent-hub-edge.service <<'),
+      userData.indexOf('agent-hub-edge-sync.service <<'),
+    );
+    expect(caddy).not.toContain('counter');
+  });
+});
+
+describe('the script that brings counts to the Hub', () => {
+  it('keeps a batch until the Hub has it, and sends nothing twice after that', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'edge-visits-'));
+    const file = path.join(dir, 'batch.json');
+    const got: string[] = [];
+    let status = 502;
+    const hub = http.createServer((req, res) => {
+      let body = `${req.method} ${req.url} ${req.headers.authorization} `;
+      req.on('data', (d: Buffer) => (body += d.toString()));
+      req.on('end', () => (got.push(body), res.writeHead(status).end()));
+    });
+    await new Promise<void>((r) => hub.listen(0, '127.0.0.1', () => r()));
+    writeFileSync(file, '{"id":"1"}');
+    const env = path.join(dir, 'env');
+    const { port } = hub.address() as AddressInfo;
+    writeFileSync(env, `EDGE_HUB_URL='http://127.0.0.1:${port}'\n`);
+    const script = spawn('bash', [join(TF, 'modules/production-edge/edge-visits.sh')], {
+      ...{ stdio: 'ignore', detached: true },
+      env: {
+        ...{ PATH: process.env.PATH, TMPDIR: dir, EDGE_ENV_FILE: env, EDGE_TOKEN: 'hush' },
+        ...{ EDGE_VISITS_DIR: dir, EDGE_VISITS_SECONDS: '0.1' },
+      },
+    });
+    const soon = { timeout: 5000 };
+    try {
+      await expect.poll(() => got.length, soon).toBeGreaterThan(2);
+      expect(existsSync(file)).toBe(true);
+      status = 204;
+      await expect.poll(() => existsSync(file), soon).toBe(false);
+      expect(new Set(got)).toEqual(
+        new Set(['POST /api/production-edge/visits Bearer hush {"id":"1"}']),
+      );
+      const sent = got.length;
+      await new Promise((r) => setTimeout(r, 400));
+      expect(got).toHaveLength(sent);
+      // One the Hub will never take does not hold up the next.
+      status = 400;
+      writeFileSync(file, 'broken');
+      await expect.poll(() => existsSync(file), soon).toBe(false);
+    } finally {
+      process.kill(-script.pid!, 'SIGKILL');
+      hub.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 it('the settings stay with the live Hub', () => {
   const names = [...root.matchAll(/"(AGENT_HUB_PRODUCTION_EDGE_[A-Z0-9_]+)=/g)].map((m) => m[1]!);
   expect(names).toHaveLength(12);
@@ -142,6 +220,7 @@ describe('the sync script', () => {
   /** What the Hub answers to each request for a configuration. */
   let answer: (loaded: string) => { status: number; version?: string; body?: string };
   /** Each version the script named, and what Caddy was doing at that moment. */
+  let features: string[];
   let asked: Array<{ says: string; runs: string | null; loading: boolean }>;
   let refused: any[];
   let loads: string[];
@@ -178,7 +257,7 @@ describe('the sync script', () => {
 
   beforeEach(async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'edge-sync-'));
-    [asked, refused, loads, caddyStatus] = [[], [], [], 200];
+    [asked, refused, loads, caddyStatus, features] = [[], [], [], 200, []];
     [running, onDisk, lock, loading, slow, readable] = [
       null,
       null,
@@ -194,6 +273,7 @@ describe('the sync script', () => {
         return res.writeHead(204).end();
       }
       const says = String(req.headers['if-none-match']).replaceAll('"', '');
+      features.push(String(req.headers['x-agent-hub-edge-features']));
       asked.push({ says, runs: running?.['@id'] ?? null, loading: loading > 0 });
       const { status, version, body } = answer(says);
       if (status === 304) await new Promise((r) => setTimeout(r, 50));
@@ -251,6 +331,13 @@ PATH="\${PATH#*:}" exec curl "$@"
     caddy.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  /** What `docker image inspect` prints, or null when it fails. */
+  const label = (text: string | null) =>
+    writeFileSync(
+      path.join(dir, 'bin/docker'),
+      `#!/usr/bin/env bash\n${text === null ? 'exit 1' : `echo '${text}'`}\n`,
+      { mode: 0o755 },
+    );
   const run = () => {
     script = spawn('bash', [SYNC], {
       stdio: 'ignore',
@@ -288,6 +375,20 @@ PATH="\${PATH#*:}" exec curl "$@"
     await expect.poll(() => said().at(-1), soon).toBe('bb');
     expect(loads.at(-1)).toBe('POST /load {"@id":"bb"}');
     expectHonest();
+  });
+
+  it('says what its image can do, and when it does not know', async () => {
+    answer = wants(() => 'aa');
+    for (const [text, said] of [
+      ['visits', 'visits'],
+      ['', 'none'],
+      [null, 'unknown'],
+    ] as const) {
+      label(text);
+      run();
+      await expect.poll(() => features.at(-1), soon).toBe(said);
+      kill();
+    }
   });
 
   it('never names the version before while a slow load may still take its place', async () => {

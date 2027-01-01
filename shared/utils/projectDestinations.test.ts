@@ -100,6 +100,13 @@ describe('projectDestinationGroups', () => {
     expect(keys({ gitHost: 'agenthub', autonomy: { enabled: false } })).toContain('infra');
   });
 
+  it('has Sources only for a project created with the self-running option', () => {
+    expect(keys({ gitHost: 'agenthub' })).not.toContain('sources');
+    const selfRunning = { gitHost: 'agenthub', autonomy: { enabled: false } };
+    expect(webDestinationView(entry(selfRunning, 'sources'), 'p1')).toBe('sources:p1');
+    expect(entry(selfRunning, 'sources').screen).toBe('ProjectSources');
+  });
+
   it('has Costs only for a project created with the self-running option', () => {
     expect(keys({ gitHost: 'agenthub' })).not.toContain('costs');
     const selfRunning = { gitHost: 'agenthub', autonomy: { enabled: false } };

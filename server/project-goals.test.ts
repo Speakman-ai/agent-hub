@@ -177,7 +177,15 @@ describe('GET goals', () => {
       expect(m.readAt! >= before).toBe(true);
     }
     expect(wire.sources.map((s) => s.key)).toEqual([
-      ...['replay_sessions', 'log_error_rate', 'support_tickets', 'deploy_health'],
+      ...[
+        'replay_sessions',
+        'visits',
+        'sign_ups',
+        'sign_up_conversion',
+        'log_error_rate',
+        'support_tickets',
+        'deploy_health',
+      ],
       ...['rollbacks', 'uptime', 'restarts', 'entered_number'],
     ]);
   });

@@ -30,6 +30,8 @@ import createCiRunsRoutes from './routes/ci-runs.js';
 import createProjectStatsRoutes from './routes/project-stats.js';
 import createProjectSpendRoutes from './routes/project-spend.js';
 import createProjectCostsRoutes from './routes/project-costs.js';
+import createProjectAcquisitionRoutes from './routes/project-acquisition.js';
+import { VISITOR_SOURCES_CRON, syncSignUpPages } from './project-acquisition.js';
 import createOperationsReportsRoutes from './routes/operations-reports.js';
 import createEvidenceLogRoutes from './routes/evidence-log.js';
 import { SECURITY_CHECKS_CRON, createSecurityChecks } from './security-checks.js';
@@ -3652,6 +3654,7 @@ app.use(createCiRunsRoutes(routeDeps));
 app.use(createProjectStatsRoutes(routeDeps));
 app.use(createProjectSpendRoutes(routeDeps));
 app.use(createProjectCostsRoutes(routeDeps));
+app.use(createProjectAcquisitionRoutes(routeDeps));
 app.use(createOperationsReportsRoutes(routeDeps));
 app.use(createEvidenceLogRoutes(routeDeps));
 app.use(createPullsNativeRoutes(routeDeps));
@@ -5342,6 +5345,16 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           void checkDueDomains();
         },
         { name: 'production-edge' },
+      );
+      scheduleHubJob(
+        'visitor-sources',
+        VISITOR_SOURCES_CRON,
+        () =>
+          void syncSignUpPages({
+            orgs: openOrgDatabases,
+            projectsIn: (orgId) => listProjectsIn(orgDataDir(orgId)),
+          }).catch((err: unknown) => console.error('[visitor-sources] failed:', err)),
+        { name: 'visitor-sources' },
       );
       scheduleHubJob(
         'production-databases',

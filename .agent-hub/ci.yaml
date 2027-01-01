@@ -362,6 +362,8 @@ jobs:
           project-setup-status.test.ts
           routes/production-database.test.ts
           routes/project-stats-pipeline.test.ts
+          test/project-acquisition.test.ts
+          visit-counter/visit-counter.test.ts
 
   # ── Docker images of the release (finalize-only) ───────────────────
   # Really builds, without pushing, the smaller images a workflow builds when this

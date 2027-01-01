@@ -9,6 +9,7 @@ import './product-inputs/goals.js';
 import './product-inputs/earlier-epics.js';
 import './product-inputs/support.js';
 import './product-inputs/usage.js';
+import './product-inputs/visitor-sources.js';
 import './product-inputs/pipeline.js';
 import './product-inputs/backlog.js';
 import './product-inputs/costs.js';

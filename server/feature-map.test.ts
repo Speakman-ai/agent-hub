@@ -265,3 +265,29 @@ describe('agent-hub feature map', () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe('the sign-up page', () => {
+  const map = (...features: string[]) =>
+    parseFeatureMap(
+      [
+        'version: 1',
+        'features:',
+        ...features.map((f, i) => `  - {id: f${i}, name: F, steps: [s], proof: [p]${f}}`),
+      ].join('\n'),
+    );
+
+  it('is the one feature that says so', () => {
+    const parsed = map(', route: /, signUp: false', ', route: /join, signUp: true');
+    expect(parsed.ok && parsed.map.features.map((f) => f.signUp)).toEqual([false, true]);
+    const plain = map(', route: /');
+    expect(plain.ok && plain.map.features[0]).not.toHaveProperty('signUp');
+  });
+
+  it('is refused twice, or without a route, with the line', () => {
+    expect(map(', route: /a, signUp: true', ', route: /b, signUp: true')).toMatchObject({
+      ok: false,
+      error: { line: 4, path: 'features.1.signUp' },
+    });
+    expect(map(', signUp: true')).toMatchObject({ ok: false, error: { line: 3 } });
+  });
+});

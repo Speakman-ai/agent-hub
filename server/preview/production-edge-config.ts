@@ -41,6 +41,8 @@ export interface EdgeApp {
   }>;
   /** The custom domain the built-in address redirects to, once that one works. */
   primary: string | null;
+  /** The path of its sign-up page, for counting. Null while it has none that can be counted. */
+  signUpPath?: string | null;
 }
 
 export interface EdgeConfigInput {
@@ -54,6 +56,8 @@ export interface EdgeConfigInput {
   apps: readonly EdgeApp[];
   /** Where unsubscribe links of the apps' announcements are answered. Left out without email. */
   unsubscribe?: { host: string; port: number } | null;
+  /** Send request lines to the visit counter, which the edge has to have. */
+  countVisits?: boolean;
 }
 
 /** Ports of apps on their hosts, which the network opens to the edge alone. */
@@ -171,6 +175,37 @@ function proxy(upstream: { host: string; port: number }): Json {
   };
 }
 
+/** Where the visit counter listens, as Caddy sees it. */
+const VISIT_SOCKET = '/run/edge-visits/counter.sock';
+
+/** Headers the counter needs, by field. Caddy fills in a value only when it is one placeholder. */
+const VISIT_HEADERS = {
+  agent: 'User-Agent',
+  mode: 'Sec-Fetch-Mode',
+  dest: 'Sec-Fetch-Dest',
+  // Something is loaded that nobody opened yet.
+  sec_purpose: 'Sec-Purpose',
+  purpose: 'Purpose',
+  next_prefetch: 'Next-Router-Prefetch',
+};
+
+/** What only the counter gets and the stored log does not. */
+const VISIT_FIELDS = [...Object.keys(VISIT_HEADERS), 'hosts', 'sign_up', 'sent_on'];
+
+/** What the counter needs beside the request log (`RequestLine` in `visit-counter.ts`). */
+function visitFields(input: EdgeConfigInput, app: EdgeApp): Json[] {
+  if (!input.countVisits) return [];
+  const hosts = [`${app.label}.${input.appsBase}`, ...app.domains.map((d) => d.hostname)];
+  return [
+    ...Object.entries(VISIT_HEADERS).map(([key, name]) => [key, `{http.request.header.${name}}`]),
+    ['hosts', hosts.join(' ')],
+    ['sign_up', app.signUpPath ?? ''],
+  ].map(([key, value]) => ({ handler: 'log_append', key, value }));
+}
+
+/** The visit goes on at another address, where it is counted. */
+const SENT_ON: Json = { handler: 'log_append', key: 'sent_on', value: 'yes' };
+
 function appRoutes(input: EdgeConfigInput, app: EdgeApp): Json[] {
   const named: Json[] = [
     { handler: 'log_append', key: 'org', value: app.orgId },
@@ -183,6 +218,7 @@ function appRoutes(input: EdgeConfigInput, app: EdgeApp): Json[] {
     withoutHubCredentials(input.hubSecrets),
     { handler: 'log_append', key: 'uri', value: '{http.request.uri}' },
     { handler: 'log_append', key: 'referrer', value: '{http.request.header.Referer}' },
+    ...visitFields(input, app),
     { handler: 'request_body', max_size: input.limits.maxBodyMb * 1024 * 1024 },
   ];
   const route = (host: string, handle: Json[]): Json => ({
@@ -193,10 +229,11 @@ function appRoutes(input: EdgeConfigInput, app: EdgeApp): Json[] {
   const serve = app.upstream
     ? [{ handler: 'headers', request: { delete: DROPPED_HEADERS } }, proxy(app.upstream)]
     : [DOWN];
+  const sendTo = (name: string) => [...(input.countVisits ? [SENT_ON] : []), redirect(name)];
   const builtIn = `${app.label}.${input.appsBase}`;
   return [
-    route(builtIn, app.primary ? [redirect(app.primary)] : serve),
-    ...app.domains.map((d) => route(d.hostname, d.redirectTo ? [redirect(d.redirectTo)] : serve)),
+    route(builtIn, app.primary ? sendTo(app.primary) : serve),
+    ...app.domains.map((d) => route(d.hostname, d.redirectTo ? sendTo(d.redirectTo) : serve)),
   ];
 }
 
@@ -243,6 +280,29 @@ export function certificateNames(input: Pick<EdgeConfigInput, 'appsBase' | 'apps
   ];
 }
 
+/** Fields of a request line that nobody gets. */
+const DROPPED_FIELDS = [
+  ...['request>remote_port', 'request>client_ip', 'request>headers', 'request>tls'],
+  ...['resp_headers', 'user_id'],
+  // As it came in. `uri` has it without credentials of the Hub.
+  'request>uri',
+];
+
+function requestEncoder(dropped: readonly string[]): Json {
+  return {
+    format: 'filter',
+    wrap: { format: 'json', time_format: 'rfc3339_nano' },
+    fields: {
+      ...Object.fromEntries(dropped.map((field) => [field, { filter: 'delete' }])),
+      uri: {
+        filter: 'query',
+        actions: UNLOGGED_QUERY.map((parameter) => ({ type: 'delete', parameter })),
+      },
+      referrer: { filter: 'regexp', regexp: '[?#].*$', value: '' },
+    },
+  };
+}
+
 export function buildEdgeConfig(input: EdgeConfigInput): Json {
   const { appsBase, acme, route53 } = input;
   const apps = byText(input.apps, (a) => a.label);
@@ -274,28 +334,21 @@ export function buildEdgeConfig(input: EdgeConfigInput): Json {
         access: {
           writer: { output: 'stdout' },
           include: ['http.log.access'],
-          encoder: {
-            format: 'filter',
-            wrap: { format: 'json', time_format: 'rfc3339_nano' },
-            fields: {
-              // Nothing that says who the visitor is.
-              'request>remote_ip': { filter: 'delete' },
-              'request>remote_port': { filter: 'delete' },
-              'request>client_ip': { filter: 'delete' },
-              'request>headers': { filter: 'delete' },
-              'request>tls': { filter: 'delete' },
-              resp_headers: { filter: 'delete' },
-              user_id: { filter: 'delete' },
-              // As it came in. `uri` has it without credentials of the Hub.
-              'request>uri': { filter: 'delete' },
-              uri: {
-                filter: 'query',
-                actions: UNLOGGED_QUERY.map((parameter) => ({ type: 'delete', parameter })),
-              },
-              referrer: { filter: 'regexp', regexp: '[?#].*$', value: '' },
-            },
-          },
+          // Nothing that says who the visitor is.
+          encoder: requestEncoder([
+            ...DROPPED_FIELDS,
+            'request>remote_ip',
+            ...(input.countVisits ? VISIT_FIELDS : []),
+          ]),
         },
+        // Has the address, so it goes to the counter's memory and is written nowhere.
+        ...(input.countVisits && {
+          visits: {
+            writer: { output: 'visit_stream', socket: VISIT_SOCKET },
+            include: ['http.log.access'],
+            encoder: requestEncoder(DROPPED_FIELDS),
+          },
+        }),
       },
     },
     apps: {

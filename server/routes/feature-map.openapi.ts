@@ -50,6 +50,10 @@ const FeatureEntry = registerComponent(
         description:
           'Whether the server answers the route only after signing in. Left out when the map does not say.',
       }),
+      signUp: z.boolean().optional().openapi({
+        description:
+          'Whether the route is the sign-up page of the deployed app, at most one in a map.',
+      }),
       description: z.string().nullable(),
       route: z.string().nullable().openapi({ description: 'Route a user opens first.' }),
       steps: z.array(z.string()).openapi({ description: 'How a user reaches and uses it.' }),

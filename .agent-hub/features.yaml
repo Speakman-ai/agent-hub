@@ -1758,6 +1758,51 @@ features:
       - server/preview-fixture/project-costs.ts
       - docs/deployment/production-costs.md
 
+  - id: visitor-sources
+    name: Sources page, where visitors and sign-ups come from
+    aliases:
+      [
+        sources,
+        acquisition,
+        visitors,
+        visits,
+        referrers,
+        campaign tags,
+        utm,
+        sign-ups by source,
+        conversion,
+        landing pages,
+      ]
+    description: Only on a project created with the self-running option. The Sources page (sidebar, under Costs; mobile, the project's More menu) shows visits, sign-ups and conversion of the live app per source, for the last 7, 30 or 90 days and per UTC day, where visits began, and what the numbers are. A source is a campaign tag (utm_campaign), else the referring site, else Direct. A sign-up is a visit that reached the page the app's feature map marks with signUp true; without one sign-ups are Unknown. The edge in front of the apps counts, without a cookie and without storing anything about a visitor; crawlers and Agent Hub's own checks are left out. A site with a single visit on a day counts under Other sources. The same figures are in the operations report, in what the product owner reads, and can measure a goal. Any other project has no entry, and its route returns 404.
+    route: /#/sources%3Aself-running-sources
+    steps:
+      - Select a project created with the self-running option and click Sources in the sidebar (mobile, open it in the project's pages)
+      - Press 7 days, 30 days or 90 days for another period
+      - Scroll to Per day for the sources of each day, newest first
+      - GET /api/projects/<id>/acquisition?from=YYYY-MM-DD&to=YYYY-MM-DD returns the same figures, both days included
+    proof:
+      - 'Two days of visits are seeded, both in the week of the newest operations report. The later day of "Self-running (sources)" shows news.example with 4 visits, 2 sign-ups and 50%, forum.example with 5, 1 and 20%, search.example with 2, 0 and 0% and the campaign spring-launch with 4, 1 and 25%; the earlier day only news.example with 3, 0 and 0%'
+      - 'crawler-only.example, Direct and the values 203.0.113.77, VisitorProbe, dana@visitor.example and visitor-4711 are nowhere on the page or in the response, although the request log they are counted from has them'
+      - 'The newest report of "Self-running (sources)" has the section "Where visitors and sign-ups come from" with 7 visits and 2 sign-ups for news.example'
+      - 'In "Self-running (next epic, with visitor sources)" the first message of the product owner''s planning session, there within two minutes after the boot, has the same section and figures'
+      - 'User opens "Self-running (sources)". "Self-running (sources, members only)" is not in their project menu, and GET /api/projects/self-running-sources-private/acquisition returns 404 for them'
+      - 'The ordinary project Harbor Ledger has no Sources entry, and GET /api/projects/harbor-ledger/acquisition returns 404'
+    paths:
+      - shared/utils/projectAcquisition.ts
+      - shared/hooks/useProjectAcquisition.ts
+      - client/src/components/ProjectSourcesPage.tsx
+      - mobile/src/screens/ProjectSourcesScreen.tsx
+      - server/project-acquisition*.ts
+      - server/routes/project-acquisition.ts
+      - server/visit-counter/**
+      - server/goal-measures/visitor-sources.ts
+      - server/product-inputs/visitor-sources.ts
+      - server/operations-report-sections/visitor-sources.ts
+      - server/preview-fixture/visitor-sources.ts
+      - server/preview-fixture/visit-log.ts
+      - ops/edge/visitstream/**
+      - docs/deployment/visitor-sources.md
+
   - id: operations-reports
     name: Operations reports
     aliases:

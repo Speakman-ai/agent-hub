@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { signAgentToken } from '../finalize/runner-auth.js';
 import { hubSecretFingerprints } from '../hub-credentials.js';
 import { signJwt } from '../jwt.js';
+import { createVisitCounter } from '../visit-counter/visit-counter.js';
 import { buildEdgeConfig, edgeConfigText, type EdgeApp } from './production-edge-config.js';
 
 const CADDY = process.env.EDGE_CADDY_BIN;
@@ -83,10 +84,12 @@ describe.skipIf(!CADDY)('the edge configuration in a real Caddy', () => {
         hubSecrets: { salt: 'salt', fingerprints: hubSecretFingerprints('salt', [OPERATOR_KEY]) },
         apps,
         unsubscribe: at(1),
+        countVisits: true,
       }),
     );
     const c = JSON.parse(text);
     c.admin.listen = `unix/${dir}/admin.sock`;
+    c.logging.logs.visits.writer.socket = `${dir}/visits.sock`;
     c.storage.root = `${dir}/storage`;
     c.apps.http.servers.edge.listen = [`127.0.0.1:${HTTPS_PORT}`];
     c.apps.http.servers.plain.listen = [`127.0.0.1:${HTTP_PORT}`];
@@ -115,6 +118,7 @@ describe.skipIf(!CADDY)('the edge configuration in a real Caddy', () => {
     app('down'),
     app('gone', { upstream: { host: '127.0.0.1', port: 1 } }),
     app('named', {
+      signUpPath: '/join',
       upstream: at(0),
       primary: 'example.test',
       domains: [
@@ -436,4 +440,44 @@ describe.skipIf(!CADDY)('the edge configuration in a real Caddy', () => {
     });
     expect(lines[0]).not.toMatch(/127\.0\.0\.1|hush|bob|ahub_/);
   });
+
+  it('hands visits to the counter, and writes nothing about them while it is away', async () => {
+    const page = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
+    const browser = {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0',
+      Cookie: 'session=mine',
+    };
+    const open = (host: string, path: string, headers: Record<string, string> = {}) =>
+      ask(host, { path, headers: { ...browser, ...page, ...headers } });
+    // Requests of the tests before count against the limit.
+    await new Promise((r) => setTimeout(r, 10_500));
+    [out, err] = ['', ''];
+    await open('example.test', '/before');
+    await expect.poll(() => out).toContain('/before');
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(err).toBe('');
+
+    const counter = createVisitCounter();
+    let stream = '';
+    const listening = net.createServer((c) => c.on('data', (d) => (stream += d.toString())));
+    await new Promise<void>((r) => listening.listen(`${dir}/visits.sock`, () => r()));
+    await open('named.apps.test', '/?utm_campaign=spring&token=hush', {
+      Referer: 'https://news.test/post?user=bob',
+    });
+    await open('example.test', '/?utm_campaign=spring&token=hush', {
+      Referer: 'https://news.test/post?user=bob',
+    });
+    await open('example.test', '/join', { Referer: 'https://example.test/' });
+    await expect.poll(() => stream).toContain('"uri":"/join"');
+    listening.close();
+
+    const lines = stream.trim().split('\n');
+    expect(lines).toHaveLength(3);
+    expect(stream).not.toMatch(/hush|bob|mine|before/);
+    expect(out + err).not.toMatch(/Firefox|127\.0\.0\.1|navigate|sign_up|hosts|next_prefetch/);
+    lines.forEach(counter.line);
+    expect(counter.waiting().sources).toMatchObject([
+      { org: 'org', project: 'named', kind: 'campaign', name: 'spring', visits: 1, signUps: 1 },
+    ]);
+  }, 40_000);
 });

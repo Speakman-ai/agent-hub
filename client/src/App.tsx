@@ -323,6 +323,7 @@ import LaunchRunView, { LAUNCH_RUN_WS_EVENT } from './components/LaunchRunView';
 import { LAUNCH_RUN_EVENT } from '@shared/utils/launchRun';
 import { LAUNCH_VIEW_COPY, type LaunchStepLink } from '@shared/utils/launchRunView';
 import ProjectCostsPage from './components/ProjectCostsPage';
+import ProjectSourcesPage from './components/ProjectSourcesPage';
 import OperationsReportsPage from './components/OperationsReportsPage';
 import { hasReports, parseReportsView } from '@shared/utils/operationsReport';
 import EvidenceLogPage from './components/EvidenceLogPage';
@@ -5777,6 +5778,10 @@ function HubApp({
     ? projects.find((p: any) => p.id === currentView.slice('costs:'.length) && p.autonomy)
     : null;
 
+  const sourcesProject = currentView.startsWith('sources:')
+    ? projects.find((p: any) => p.id === currentView.slice('sources:'.length) && p.autonomy)
+    : null;
+
   const reportsRoute = parseReportsView(currentView);
   const reportsProject = reportsRoute
     ? projects.find((p: any) => p.id === reportsRoute.projectId && hasReports(p))
@@ -9419,6 +9424,10 @@ function HubApp({
                       navigateTo(`project-settings:${costsProject.id}:autonomy`)
                     }
                   />
+                </div>
+              ) : sourcesProject ? (
+                <div className="flex-1 overflow-y-auto p-4 md:p-6">
+                  <ProjectSourcesPage project={sourcesProject} revision={projects} />
                 </div>
               ) : reportsProject ? (
                 <div className="flex-1 overflow-y-auto p-4 md:p-6">

@@ -17,7 +17,7 @@ import config from '../config.js';
 import { patchHealthCheck, startHealthCheck } from '../deploy/deploy-health-store.js';
 import { createDeployment, updateDeploymentStatus } from '../deploy/deployment-store.js';
 import { handleBroadcastForNotifications } from '../notification-fanout.js';
-import { createOperationsReports } from '../operations-report.js';
+import { createOperationsReports, type OperationsReportDeps } from '../operations-report.js';
 import { listReports, readReportSettings, saveReportSettings } from '../operations-report-store.js';
 import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import {
@@ -144,6 +144,24 @@ function seedFailedDrill(projectId: string, at: number): void {
   });
 }
 
+/** The real reporter for one project, which sends nothing outside of this Hub. */
+export const reporterOf = (
+  projectId: string,
+  broadcast: BroadcastFn,
+  over: Partial<OperationsReportDeps> = {},
+) =>
+  createOperationsReports({
+    cfg: config,
+    orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+    projectsIn: () => [findProject(projectId)!],
+    notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+    projectViewers: () => [automaticWorkOwner(findProject(projectId)!)].filter((id) => id !== null),
+    sendEmail: async () => ({ sent: false, reason: 'smtp_not_configured' }),
+    publicUrl: () => null,
+    runModel: standInModel,
+    ...over,
+  });
+
 /** Once, after the project's own epic was started and its deploy asked for. */
 export async function seedOperationsReports(opts: {
   send: Send;
@@ -188,14 +206,7 @@ export async function seedOperationsReports(opts: {
 
   let clock = now;
   let modelWorks = true;
-  const reports = createOperationsReports({
-    cfg: config,
-    orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
-    projectsIn: () => [findProject(projectId)!],
-    notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
-    projectViewers: () => [automaticWorkOwner(findProject(projectId)!)].filter((id) => id !== null),
-    sendEmail: async () => ({ sent: false, reason: 'smtp_not_configured' }),
-    publicUrl: () => null,
+  const reports = reporterOf(projectId, broadcast, {
     runModel: async () => {
       if (!modelWorks) throw new Error('The stand-in model fails for this week.');
       return standInModel();

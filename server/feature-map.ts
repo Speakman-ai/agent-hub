@@ -24,6 +24,9 @@
  * only after signing in, so Agent Hub's check of the live site reports it when it answers
  * without. A route without the field is unknown, and nothing is reported about it.
  *
+ * `signUp: true` is optional too, and marks the one feature whose route is the sign-up page
+ * of a deployed app. A visit that reaches it counts as a sign-up on the Sources page.
+ *
  * Parsing never throws: a malformed file comes back as an error naming the
  * line and key path, so a bad edit cannot crash a session or a request.
  */
@@ -62,6 +65,7 @@ const FeatureEntrySchema = z.strictObject({
   description: z.string().optional(),
   route: z.string().trim().regex(/^\//, 'route must be a path starting with "/"').optional(),
   requiresSignIn: z.boolean().optional(),
+  signUp: z.boolean().optional(),
   steps: z.array(nonEmpty).min(1, 'steps needs at least one step'),
   proof: z.array(nonEmpty).min(1, 'proof needs at least one observable outcome'),
   paths: z.array(nonEmpty).optional(),
@@ -89,6 +93,7 @@ function toEntry(raw: z.infer<typeof FeatureEntrySchema>): FeatureEntry {
     description: raw.description?.trim() || null,
     route: raw.route ?? null,
     ...(raw.requiresSignIn !== undefined && { requiresSignIn: raw.requiresSignIn }),
+    ...(raw.signUp !== undefined && { signUp: raw.signUp }),
     steps: raw.steps,
     proof: raw.proof,
     paths: raw.paths ?? [],
@@ -156,6 +161,25 @@ export function parseFeatureMap(yamlText: string): FeatureMapParseResult {
       };
     }
     seen.set(id, i);
+  }
+
+  const signUps = result.data.features.flatMap((f, i) => (f.signUp ? [i] : []));
+  const wrongSignUp =
+    signUps.length > 1
+      ? { i: signUps[1]!, message: 'only one feature can be the sign-up page' }
+      : signUps.length === 1 && !result.data.features[signUps[0]!]!.route
+        ? { i: signUps[0]!, message: 'the sign-up page needs a route' }
+        : null;
+  if (wrongSignUp) {
+    const keyPath = ['features', wrongSignUp.i, 'signUp'];
+    return {
+      ok: false,
+      error: {
+        message: wrongSignUp.message,
+        line: lineForPath(doc, lineCounter, keyPath),
+        path: keyPath.join('.'),
+      },
+    };
   }
 
   return { ok: true, map: { version: 1, features: result.data.features.map(toEntry) } };
@@ -401,6 +425,7 @@ export function describeFeature(f: FeatureEntry): string {
   if (f.requiresSignIn !== undefined) {
     lines.push(f.requiresSignIn ? 'Only after signing in.' : 'Open without signing in.');
   }
+  if (f.signUp) lines.push('This is the sign-up page.');
   lines.push('How a user reaches it:', ...f.steps.map((s, i) => `${i + 1}. ${s}`));
   lines.push('Proof it works:', ...f.proof.map((s) => `- ${s}`));
   if (f.paths.length) lines.push(`Owned paths: ${f.paths.map((p) => `\`${p}\``).join(', ')}`);

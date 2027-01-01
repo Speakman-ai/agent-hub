@@ -29,7 +29,16 @@ unset token
 
 hub() { curl -sS --connect-timeout 10 --max-time 60 -H @"$WORK/auth" "$@"; }
 
-ask() { hub -H "If-None-Match: \"$1\"" "$EDGE_HUB_URL/api/production-edge/config" "${@:2}"; }
+# What the image can do beside the basics. Caddy refuses a configuration with a part it
+# has not, so the Hub has to know.
+features() {
+  local can
+  can="$(docker image inspect -f '{{index .Config.Labels "agent-hub.edge.features"}}' \
+    "${EDGE_IMAGE:-}" 2>/dev/null)" || can=unknown
+  echo "${can:-none}"
+}
+
+ask() { hub -H "If-None-Match: \"$1\"" -H "X-Agent-Hub-Edge-Features: $(features)" "$EDGE_HUB_URL/api/production-edge/config" "${@:2}"; }
 
 # The Hub writes the version into the configuration as its `@id`. Caddy answers this only
 # when no load is under way.

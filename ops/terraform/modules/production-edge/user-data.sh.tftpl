@@ -13,7 +13,10 @@ mkdir -p /etc/agent-hub-edge /var/lib/agent-hub-edge
 base64 -d <<'B64' > /usr/local/sbin/agent-hub-edge-sync
 ${sync_b64}
 B64
-chmod 0755 /usr/local/sbin/agent-hub-edge-sync
+base64 -d <<'B64' > /usr/local/sbin/agent-hub-edge-visits
+${visits_b64}
+B64
+chmod 0755 /usr/local/sbin/agent-hub-edge-sync /usr/local/sbin/agent-hub-edge-visits
 
 cat > /etc/agent-hub-edge/env <<'ENV'
 EDGE_IMAGE='${image}'
@@ -38,13 +41,14 @@ grep -q ' /var/lib/agent-hub-edge ' /etc/fstab || \
   echo "UUID=$(blkid -s UUID -o value "$disk") /var/lib/agent-hub-edge xfs defaults,nofail 0 2" >> /etc/fstab
 systemctl daemon-reload
 mountpoint -q /var/lib/agent-hub-edge || mount /var/lib/agent-hub-edge
-install -d -m 0700 -o 1000 -g 1000 /var/lib/agent-hub-edge/data /var/lib/agent-hub-edge/config
+install -d -m 0700 -o 1000 -g 1000 /var/lib/agent-hub-edge/data /var/lib/agent-hub-edge/config \
+  /var/lib/agent-hub-edge/visits
 
 cat > /usr/local/sbin/agent-hub-edge-run <<'RUN'
 #!/usr/bin/env bash
 set -euo pipefail
 . /etc/agent-hub-edge/env
-install -d -m 0700 -o 1000 -g 1000 /run/agent-hub-edge
+install -d -m 0700 -o 1000 -g 1000 /run/agent-hub-edge /run/agent-hub-edge-visits
 docker image inspect "$EDGE_IMAGE" >/dev/null 2>&1 || docker pull -q "$EDGE_IMAGE"
 docker rm -f agent-hub-edge >/dev/null 2>&1 || true
 exec docker run --rm --name agent-hub-edge \
@@ -53,6 +57,7 @@ exec docker run --rm --name agent-hub-edge \
   --ulimit nofile=65536:65536 \
   -v /etc/agent-hub-edge/initial.json:/etc/caddy/initial.json:ro \
   -v /run/agent-hub-edge:/run/edge \
+  -v /run/agent-hub-edge-visits:/run/edge-visits \
   -v /var/lib/agent-hub-edge/data:/data \
   -v /var/lib/agent-hub-edge/config:/config \
   -e AWS_REGION="$EDGE_REGION" \
@@ -63,6 +68,27 @@ exec docker run --rm --name agent-hub-edge \
   "$EDGE_IMAGE"
 RUN
 chmod 0755 /usr/local/sbin/agent-hub-edge-run
+
+# Counts visits. It gets request lines from Caddy over a socket, has no network and no
+# secret, and writes counts only. Swap is off for it, so its memory is never on a disk.
+cat > /usr/local/sbin/agent-hub-edge-counter <<'RUN'
+#!/usr/bin/env bash
+set -euo pipefail
+. /etc/agent-hub-edge/env
+install -d -m 0700 -o 1000 -g 1000 /run/agent-hub-edge-visits
+docker image inspect "$EDGE_IMAGE" >/dev/null 2>&1 || docker pull -q "$EDGE_IMAGE"
+docker rm -f agent-hub-edge-counter >/dev/null 2>&1 || true
+exec docker run --rm --name agent-hub-edge-counter \
+  --network none --user 1000:1000 --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 \
+  --memory 256m --memory-swap 256m --cpu-shares 256 \
+  -v /run/agent-hub-edge-visits:/run/edge-visits \
+  -v /var/lib/agent-hub-edge/visits:/visits \
+  -e VISITS_SOCKET=/run/edge-visits/counter.sock -e VISITS_DIR=/visits \
+  --log-driver journald \
+  "$EDGE_IMAGE" node /app/visit-counter.mjs
+RUN
+chmod 0755 /usr/local/sbin/agent-hub-edge-counter
 
 cat > /etc/systemd/system/agent-hub-edge.service <<'UNIT'
 [Unit]
@@ -96,7 +122,41 @@ RestartSec=10
 WantedBy=multi-user.target
 UNIT
 
+cat > /etc/systemd/system/agent-hub-edge-counter.service <<'UNIT'
+[Unit]
+Description=Visit counter of the production edge
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/agent-hub-edge
+AssertPathIsMountPoint=/var/lib/agent-hub-edge
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/sbin/agent-hub-edge-counter
+ExecStop=/usr/bin/docker stop -t 10 agent-hub-edge-counter
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/agent-hub-edge-visits.service <<'UNIT'
+[Unit]
+Description=Counts of the production edge for the Hub
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/sbin/agent-hub-edge-visits
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 systemctl daemon-reload
 systemctl enable --now docker
 systemctl enable --now agent-hub-edge.service
 systemctl enable --now agent-hub-edge-sync.service
+# Apps are served without these too.
+systemctl enable --now --no-block agent-hub-edge-counter.service agent-hub-edge-visits.service

@@ -24,6 +24,7 @@ import {
 } from '../always-ask.js';
 import { CUSTOM_DOMAIN_CHANGE } from '../always-ask-kinds.js';
 import type { ApprovalRequest } from '../approvals-store.js';
+import { forgetProjectVisits } from '../project-acquisition-store.js';
 import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import type { Project } from '../types.js';
 import {
@@ -372,6 +373,7 @@ export function reserveAddress(project: Project): void {
 export function forgetProjectDomains(key: ProjectKey): void {
   const request = latestRequest(key);
   purgeProjectDomains(key);
+  forgetProjectVisits(key);
   if (request?.state === 'waiting') settleWaitingWork(waitingFor(request.id), 'withdrawn');
   changed();
 }

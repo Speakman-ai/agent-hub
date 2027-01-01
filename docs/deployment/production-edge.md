@@ -96,6 +96,10 @@ One JSON line per request in the CloudWatch log group `/agent-hub/<name>-product
 
 No address of the visitor, no other header and no cookie is written. Addresses are held in memory for the ten seconds of the visitor limit. Requests answered 429, and those for addresses nobody has, are not logged, so a flood does not fill the log.
 
+## Visit counter
+
+Beside Caddy runs a small program that counts visits by source, from request lines it gets over a local socket and keeps nowhere. Those lines have the visitor's address and browser, the log above does not. It can stop without any effect on apps. [Where visitors and sign-ups come from](visitor-sources.md) says what it counts and keeps.
+
 ## For code that builds on it
 
 - `moveProductionTraffic(instanceId)` in `server/preview/production-edge.ts` sends an app's visitors to another live instance and resolves once the edge does it: the configuration the edge read from Caddy sends this app to that instance. An edge that does not say so within 30 seconds, or does not know, is a failure. Visitors are then most likely where they were, and nothing is stopped until the edge has said where they go. When a later switch of the same app comes in between, the earlier call ends as `superseded`: that one stands, so undo nothing. Open requests and WebSockets finish where they are, so stop the old instance a while later. Call it with the old instance to go back, and wait for `edgeReportedSince` when the move before was not confirmed. [Deploys](production-deploy.md) do all of that.
@@ -112,7 +116,7 @@ The operator does this once per Hub. Nothing of it is for an agent: no DNS or AW
 1. **Register a domain for apps**, such as `example-apps.com`. It has to be a registered domain of its own. Under the Hub's or the previews' domain, an app could set cookies the Hub reads. Terraform refuses a base that contains or is part of the Hub's domain; the Hub also refuses one with the same registered domain, says why on the Web address page, and sends the edge nothing.
 2. **Create a public Route 53 hosted zone for it** in the Hub's AWS account and point the registrar at its name servers. The preview wildcard works the same way, except that there AWS issues the certificate and a load balancer holds it; here the edge validates and holds it itself. A domain that has to stay at another DNS provider does not work, because the edge can only write to Route 53.
 3. **Turn the pool on first** ([Production host pool](production-host-pool.md)).
-4. **Publish the edge image.** `ops/edge/Dockerfile` builds it. After `enable_production_edge` is applied with `manage_ecr_public_repositories`, the release workflow pushes it as `agent-hub-edge:<hash of ops/edge>`. For the first apply, push it by hand or apply the repository alone with `-target`.
+4. **Publish the edge image.** `ops/edge/Dockerfile` builds it from the root of the repository. After `enable_production_edge` is applied with `manage_ecr_public_repositories`, the release workflow pushes it as `agent-hub-edge:<hash>`, a hash of what it is built from. For the first apply, push it by hand or apply the repository alone with `-target`.
 5. **Set the variables and apply:** `enable_production_edge`, `production_edge_apps_base`, `production_edge_zone_id`, `production_edge_acme_email`, `production_edge_image_uri`. For a first try set `production_edge_acme_directory` to Let's Encrypt's staging directory. Browsers do not trust its certificates, so custom domains stay at "Getting a certificate".
 6. **Give the Hub its settings.** The release sync brings the non-secret ones. Add `AGENT_HUB_PRODUCTION_EDGE_TOKEN` to its `.env` from the secret `agent-hub/<project>-production-edge-token` and restart it.
 7. **Start apps again** that ran on hosts from before this version: they have no port for the edge.
@@ -127,7 +131,7 @@ All built-in addresses share the apps base, so one app can set a cookie for `.ex
 
 A new `production_edge_image_uri` or machine setting replaces the machine: visitors get no answer for the minutes until the new one runs. The addresses, certificates and configuration stay. There is one edge, in the pool's availability zone. EC2 moves it to other hardware by itself when its hardware fails.
 
-The image build runs the tests of the edge's own module. After a change to `ops/edge`, also run the generated configuration in the Caddy it builds (`docker cp` takes `/usr/bin/caddy` out of the image):
+The image build runs the tests of the edge's own modules. After a change to `ops/edge`, also run the generated configuration in the Caddy it builds (`docker cp` takes `/usr/bin/caddy` out of the image):
 
 ```bash
 cd server && EDGE_CADDY_BIN=/path/to/caddy npx vitest run preview/production-edge-config.caddy.test.ts

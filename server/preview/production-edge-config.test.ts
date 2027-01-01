@@ -163,6 +163,54 @@ describe('the edge configuration', () => {
     }
   });
 
+  it('sends request lines to the visit counter only where the edge has one', () => {
+    const shop = app('shop', { signUpPath: '/join' });
+    const plain = build(shop, named);
+    expect(JSON.stringify(plain)).not.toMatch(/visit_stream|sign_up|User-Agent/);
+    const config = buildEdgeConfig({ ...input([shop, named]), countVisits: true }) as any;
+    const { access, visits } = config.logging.logs;
+    expect(visits.writer).toEqual({
+      ...{ output: 'visit_stream', socket: '/run/edge-visits/counter.sock' },
+    });
+    const appended = (host: string): Record<string, string> =>
+      Object.fromEntries(
+        handlersOf(config, host)
+          .filter((h) => h.handler === 'log_append')
+          .map((h) => [h.key, h.value]),
+      );
+    expect(appended('shop.example-apps.com')).toMatchObject({
+      ...{ sign_up: '/join', hosts: 'shop.example-apps.com' },
+    });
+    expect(appended('example.org')).toMatchObject({
+      ...{ sign_up: '', hosts: 'named.example-apps.com example.org www.example.org' },
+    });
+    for (const [host, sent] of [
+      ['named.example-apps.com', 'yes'],
+      ['www.example.org', 'yes'],
+      ['example.org', undefined],
+    ] as const) {
+      expect(appended(host).sent_on, host).toBe(sent);
+    }
+    // The stored log says no more than before, and the stream no cookie or other header.
+    const added = Object.keys({
+      ...appended('example.org'),
+      ...appended('www.example.org'),
+    }).filter((key) => !['org', 'project', 'uri', 'referrer'].includes(key));
+    expect(added).toHaveLength(9);
+    for (const value of Object.values(appended('example.org'))) {
+      // Caddy takes any other use of a placeholder as it is written.
+      if (value.includes('{')) expect(value).toMatch(/^\{[^{}]+\}$/);
+    }
+    for (const field of [...added, 'request>remote_ip']) {
+      expect(access.encoder.fields[field], field).toEqual({ filter: 'delete' });
+      expect(visits.encoder.fields, field).not.toHaveProperty(field);
+    }
+    for (const field of Object.keys(plain.logging.logs.access.encoder.fields)) {
+      expect(access.encoder.fields).toHaveProperty(field);
+    }
+    expect(visits.encoder.fields['request>headers']).toEqual({ filter: 'delete' });
+  });
+
   it('keeps what Caddy says about single requests out of its own log', () => {
     const { logs } = build(app('shop')).logging;
     expect(logs.default.exclude).toEqual(

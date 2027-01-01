@@ -7958,6 +7958,9 @@ components:
         requiresSignIn:
           type: boolean
           description: Whether the server answers the route only after signing in. Left out when the map does not say.
+        signUp:
+          type: boolean
+          description: Whether the route is the sign-up page of the deployed app, at most one in a map.
         description:
           type: string
           nullable: true
@@ -75055,6 +75058,13 @@ paths:
           required: false
           name: If-None-Match
           in: header
+        - schema:
+            type: string
+            description: What the image of the edge can do beside the basics, such as `visits`. `unknown` changes nothing.
+          required: false
+          description: What the image of the edge can do beside the basics, such as `visits`. `unknown` changes nothing.
+          name: X-Agent-Hub-Edge-Features
+          in: header
       responses:
         "200":
           description: Caddy JSON. `ETag` is its version.
@@ -75114,6 +75124,135 @@ paths:
           description: Noted.
         "400":
           description: Not a valid report.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "401":
+          description: Not the token of the edge.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: This Hub has no production edge.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/production-edge/visits:
+    post:
+      tags:
+        - Environments
+      summary: Visits of production apps by source, as the edge counted them
+      description: Counts only. A batch that is sent again with the same id is counted once.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                sources:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      org:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      project:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      day:
+                        type: string
+                        format: date
+                      kind:
+                        type: string
+                        enum:
+                          - referrer
+                          - campaign
+                          - direct
+                          - other
+                      name:
+                        type: string
+                        pattern: ^[a-z0-9._+-]{0,100}$
+                      visits:
+                        type: integer
+                        minimum: 0
+                        maximum: 1000000000
+                      signUps:
+                        type: integer
+                        nullable: true
+                        minimum: 0
+                        maximum: 1000000000
+                    required:
+                      - org
+                      - project
+                      - day
+                      - kind
+                      - name
+                      - visits
+                      - signUps
+                  maxItems: 5000
+                landings:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      org:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      project:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      day:
+                        type: string
+                        format: date
+                      page:
+                        type: string
+                        pattern: ^(?:\/[a-z0-9._~-]{0,41}(?:\/\*)?)?$
+                      visits:
+                        type: integer
+                        minimum: 0
+                        maximum: 1000000000
+                    required:
+                      - org
+                      - project
+                      - day
+                      - page
+                      - visits
+                  maxItems: 5000
+              required:
+                - id
+                - sources
+                - landings
+      responses:
+        "204":
+          description: Counted, now or before.
+        "400":
+          description: Not a valid batch.
           content:
             application/json:
               schema:
@@ -76962,6 +77101,207 @@ paths:
                   - error
         "413":
           description: More than 4 MB.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/acquisition:
+    get:
+      tags:
+        - Projects
+      summary: Where visitors and sign-ups of a self-running project come from
+      description: "Only for projects created with the self-running option. Visits and sign-ups of the production app by source, for a period and per UTC day. Counts only: nothing that identifies a visitor is stored."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            format: date
+            description: First UTC day, `YYYY-MM-DD`. By default 29 days before the last.
+          required: false
+          description: First UTC day, `YYYY-MM-DD`. By default 29 days before the last.
+          name: from
+          in: query
+        - schema:
+            type: string
+            format: date
+            description: Last UTC day, included. Default today.
+          required: false
+          description: Last UTC day, included. Default today.
+          name: to
+          in: query
+      responses:
+        "200":
+          description: The sources.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  from:
+                    type: string
+                  to:
+                    type: string
+                  signUpPage:
+                    type: object
+                    properties:
+                      path:
+                        type: string
+                        nullable: true
+                      problem:
+                        type: string
+                        nullable: true
+                        description: Why sign-ups are not counted.
+                    required:
+                      - path
+                      - problem
+                  countedUntil:
+                    type: string
+                    nullable: true
+                    description: When the edge last reported. Null before the first visit.
+                  totals:
+                    type: object
+                    properties:
+                      visits:
+                        type: integer
+                        description: Visits, not people. Another day, or half an hour later, is a new visit.
+                      signUps:
+                        type: integer
+                        nullable: true
+                        description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                    required:
+                      - visits
+                      - signUps
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                          description: Stable, such as `campaign:spring-launch`.
+                        kind:
+                          type: string
+                          enum:
+                            - referrer
+                            - campaign
+                            - direct
+                            - other
+                          description: "`other` has the sources that are not named: among them a site that brought a single visit on a day."
+                        name:
+                          type: string
+                          description: A host or a campaign. Empty for the other kinds.
+                        visits:
+                          type: integer
+                          description: Visits, not people. Another day, or half an hour later, is a new visit.
+                        signUps:
+                          type: integer
+                          nullable: true
+                          description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                      required:
+                        - key
+                        - kind
+                        - name
+                        - visits
+                        - signUps
+                  days:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        day:
+                          type: string
+                        visits:
+                          type: integer
+                          description: Visits, not people. Another day, or half an hour later, is a new visit.
+                        signUps:
+                          type: integer
+                          nullable: true
+                          description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                        sources:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              key:
+                                type: string
+                                description: Stable, such as `campaign:spring-launch`.
+                              kind:
+                                type: string
+                                enum:
+                                  - referrer
+                                  - campaign
+                                  - direct
+                                  - other
+                                description: "`other` has the sources that are not named: among them a site that brought a single visit on a day."
+                              name:
+                                type: string
+                                description: A host or a campaign. Empty for the other kinds.
+                              visits:
+                                type: integer
+                                description: Visits, not people. Another day, or half an hour later, is a new visit.
+                              signUps:
+                                type: integer
+                                nullable: true
+                                description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                            required:
+                              - key
+                              - kind
+                              - name
+                              - visits
+                              - signUps
+                      required:
+                        - day
+                        - visits
+                        - signUps
+                        - sources
+                    description: Days with visits, newest first.
+                  landingPages:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        page:
+                          type: string
+                        visits:
+                          type: integer
+                      required:
+                        - page
+                        - visits
+                    description: "Where visits began: the first part of the path, `/*` for more below it. Empty for pages that are not named."
+                required:
+                  - projectId
+                  - from
+                  - to
+                  - signUpPage
+                  - countedUntil
+                  - totals
+                  - sources
+                  - days
+                  - landingPages
+        "400":
+          description: Not a valid period.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
           content:
             application/json:
               schema:
