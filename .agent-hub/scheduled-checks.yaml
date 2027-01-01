@@ -1,0 +1,68 @@
+# Checks that are too slow for every Finalize run. The Hub reads this file from
+# the default branch, runs each check on the runner fleet at its time (cron, UTC)
+# and keeps one open card per check that fails. Format and behavior:
+# server/scheduled-checks/. `jobs` is as in ci.yaml.
+version: 1
+checks:
+  # Runs the unit tests with the clock 60 days and 13 months ahead and at the
+  # start of next year. Each suite runs three times, hence Sunday morning.
+  future-clock:
+    title: tests that fail on a later date
+    schedule: '0 7 * * 0'
+    help: >-
+      These tests pass today and fail once the clock has moved on, so on that day
+      they would block every branch. The check cannot tell whether the test or the
+      product is wrong, so decide that for each one first. The product breaks on that
+      date: file a card of its own with the label bug, which says what breaks and from
+      when, and link it here. Fix the code there and leave the test as it is. Only the
+      test is wrong: give it a fixed clock or a date relative to now. To repeat a
+      failure on Linux with a C compiler:
+      node scripts/future-clock/check.mjs server path/to.test.ts
+    timeout_minutes: 180
+    jobs:
+      future-clock:
+        runs-on: ubuntu-24.04
+        fail-fast: false
+        matrix:
+          include:
+            - { suite: server, shard: '1', shards: '6' }
+            - { suite: server, shard: '2', shards: '6' }
+            - { suite: server, shard: '3', shards: '6' }
+            - { suite: server, shard: '4', shards: '6' }
+            - { suite: server, shard: '5', shards: '6' }
+            - { suite: server, shard: '6', shards: '6' }
+            - { suite: client, shard: '1', shards: '3' }
+            - { suite: client, shard: '2', shards: '3' }
+            - { suite: client, shard: '3', shards: '3' }
+            - { suite: mobile, shard: '1', shards: '1' }
+            - { suite: shared, shard: '1', shards: '1' }
+            - { suite: electron, shard: '1', shards: '1' }
+        steps:
+          - name: Install
+            run: |
+              npm ci --ignore-scripts --include=dev
+              # The check proves with SQLite that the clock moved.
+              npm rebuild better-sqlite3
+              case "$FINALIZE_MATRIX_SUITE" in
+                server) (cd server && AGENT_HUB_REQUIRE_NODE_PTY=1 npm ci --include=dev) ;;
+                shared) (cd shared && npm ci --include=dev) ;;
+                electron)
+                  (cd shared && npm ci --include=dev)
+                  # npm ci can leave out vitest's native binding, see ci.yaml.
+                  npm install --include=optional --ignore-scripts --no-audit --no-fund --no-save
+                  ;;
+                *)
+                  (cd shared && npm ci --include=dev)
+                  (cd "$FINALIZE_MATRIX_SUITE" && npm ci --include=dev)
+                  ;;
+              esac
+          - name: Tests under later clocks (${FINALIZE_MATRIX_SUITE} ${FINALIZE_MATRIX_SHARD}/${FINALIZE_MATRIX_SHARDS})
+            run: |
+              failed=0
+              node scripts/future-clock/check.mjs "$FINALIZE_MATRIX_SUITE" \
+                --shard="$FINALIZE_MATRIX_SHARD/$FINALIZE_MATRIX_SHARDS" || failed=$?
+              if [ "$FINALIZE_MATRIX_SUITE" = electron ]; then
+                node scripts/future-clock/check.mjs chrome-extension || failed=$?
+                node scripts/future-clock/check.mjs eslint-rules || failed=$?
+              fi
+              exit "$failed"

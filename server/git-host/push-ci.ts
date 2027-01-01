@@ -23,6 +23,9 @@
  * output persists under a sentinel session so the existing step-output
  * endpoint serves logs.
  *
+ * `server/scheduled-checks/` runs its own job lists through the same engine
+ * (`trigger_source: 'scheduled'`, {@link runScheduledCheckJobs}).
+ *
  * Deliberate differences from a Finalize run: no reviewer, no
  * fix-dispatch loop, no push step — report-only. One run per
  * (project, sha) across BOTH triggers via the shared idempotency key.
@@ -46,8 +49,9 @@ import { execGit } from '../git-exec.js';
 import config from '../config.js';
 import type { BroadcastFn, FinalizeRunRow, Project, PullRequestRow, Stmts } from '../types.js';
 import { gitHostRepoPath, hostedRepoDefaultBranch, hostedRepoExists } from './repo-store.js';
-import { loadCiConfigFromFile } from '../finalize/ci-config.js';
+import { loadCiConfigFromFile, type CiConfig } from '../finalize/ci-config.js';
 import { runJobPhase } from '../finalize/job-runner.js';
+import type { FinalizeStepLogStore } from '../finalize/finalize-log-store.js';
 import { resolveCiRunnerClass } from '../finalize/runner-images.js';
 import { mergeProjectSecretsSpawnEnv } from '../project-secrets-spawn.js';
 import {
@@ -123,6 +127,8 @@ export interface PushCiDeps {
   dataDir?: string;
   /** Test seam — defaults to {@link runJobPhase}. */
   runJobPhase?: typeof runJobPhase;
+  /** Keeps the whole output of each step, in full lines. Without it nothing is kept but the runner's raw frames. */
+  logStore?: FinalizeStepLogStore;
   /** Test seam — defaults to {@link mergeProjectSecretsSpawnEnv}. */
   mergeSecrets?: typeof mergeProjectSecretsSpawnEnv;
   /** Test seam: awaited during admission, after the head sha is resolved. */
@@ -153,7 +159,7 @@ export type ChecksPassedHook = (args: {
  * native PR merge would create, when the base moved onto the PR's files since
  * its checks ran (native-pr/merge-drift.ts).
  */
-export type CiTrigger = 'git_push' | 'pr_push' | 'merge_check';
+export type CiTrigger = 'git_push' | 'pr_push' | 'merge_check' | 'scheduled';
 
 /**
  * Fired when a merge-check run fails on real test results (not infra). The
@@ -828,6 +834,36 @@ export async function startMergeCheckRun(
   return { started: true, done };
 }
 
+/**
+ * Run the jobs of a scheduled check on a commit of the hosted repo. Settles when
+ * the run ended; the caller finds its row by `idempotencyKey`. It has a group of
+ * its own, so it never holds up or cancels CI of a branch.
+ */
+export async function runScheduledCheckJobs(
+  project: Project,
+  args: { checkId: string; headSha: string; config: CiConfig; idempotencyKey: string },
+  deps: PushCiDeps,
+): Promise<void> {
+  if (realRunnerDisabled(deps)) return;
+  const dataDir = deps.dataDir ?? config.dataDir;
+  const branch = `scheduled/${args.checkId}`;
+  await enqueueInGroup(
+    ciGroupKey(project.id, branch),
+    { supersede: false, mode: 'queue', headSha: args.headSha },
+    (signal) =>
+      runCiForSha(project, deps, dataDir, {
+        repoDir: gitHostRepoPath(project.id, dataDir),
+        branch,
+        headSha: args.headSha,
+        trigger: 'scheduled',
+        skipWhenNoConfig: false,
+        idempotencyKey: args.idempotencyKey,
+        ciConfig: args.config,
+        signal,
+      }),
+  );
+}
+
 /** Shared engine: run ci.yaml jobs for one commit, record results. */
 async function runCiForSha(
   project: Project,
@@ -847,6 +883,8 @@ async function runCiForSha(
     skipWhenNoConfig: boolean;
     /** Override for re-runs — the default key dedupes one run per sha. */
     idempotencyKey?: string;
+    /** Run these jobs instead of the commit's ci.yaml. */
+    ciConfig?: CiConfig;
     /** Run only this job from the config (per-job re-run). */
     jobFilter?: string;
     /**
@@ -1008,7 +1046,9 @@ async function runCiForSha(
       return;
     }
 
-    const parsed = await loadCiConfigFromFile(path.join(workDir, CI_CONFIG_RELATIVE_PATH));
+    const parsed = args.ciConfig
+      ? { ok: true as const, config: args.ciConfig }
+      : await loadCiConfigFromFile(path.join(workDir, CI_CONFIG_RELATIVE_PATH));
     if (!parsed.ok) {
       fail('ci_config_invalid', parsed.error.message);
       return;
@@ -1055,7 +1095,11 @@ async function runCiForSha(
       branch === args.defaultBranch;
     const junitReports: InstanceJunitReport[] = [];
     const result = await (deps.runJobPhase ?? runJobPhase)(
-      { stmts: deps.stmts, broadcast: deps.broadcast },
+      {
+        stmts: deps.stmts,
+        broadcast: deps.broadcast,
+        ...(deps.logStore ? { logStore: deps.logStore } : {}),
+      },
       {
         runId,
         config: ciConfig,

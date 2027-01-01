@@ -28,6 +28,8 @@
  *       - `outreach_check` (cards only) filed when the live site of a self-running project
  *         lacks something of the outreach baseline; `source_id` is the deployment it was
  *         first seen after
+ *       - `scheduled_check` (cards only) filed when a check of
+ *         `.agent-hub/scheduled-checks.yaml` failed; `source_id` is its name
  *     A todo can never originate from another todo, so the todo surface uses the
  *     narrower `TODO_SOURCE_TYPES`; cards additionally allow `todo`.
  *   - `source_id`: opaque id of the origin (Gmail message id, Calendar event id,
@@ -51,6 +53,7 @@ export const CARD_SOURCE_TYPES = [
   'signal',
   'security_finding',
   'outreach_check',
+  'scheduled_check',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
 

@@ -424,7 +424,7 @@ function readRuns(db: Db, projectId: string, from: number): RunRow[] {
       `SELECT id, card_id, session_id, branch, pr_url, status, phase, trigger_source, started_at,
               ended_at, retry_of_run_id, qa_outcome, flake_recovered_jobs, inherited_failures
          FROM finalize_runs
-        WHERE project_id = ? AND started_at >= ? AND trigger_source <> 'git_push'
+        WHERE project_id = ? AND started_at >= ? AND trigger_source NOT IN ('git_push', 'scheduled')
         ORDER BY started_at, rowid`,
     )
     .all(projectId, from) as RunRow[];

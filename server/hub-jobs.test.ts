@@ -399,6 +399,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'stored-desktop-cleanup',
     'embedding-maintenance',
     'default-branch-sync',
+    'scheduled-checks',
     'git-mirror-reconcile',
     'scheduled-job-queue',
     'workspace-purge',

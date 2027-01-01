@@ -3780,3 +3780,29 @@ features:
       - server/routes/api-docs.ts
       - server/openapi-filter.ts
       - docs/api/openapi.yaml
+
+  - id: scheduled-checks
+    name: Scheduled checks
+    aliases: [future clock check, weekly check, tests that expire, scheduled-checks.yaml]
+    description: >-
+      Checks that are too slow for every Finalize run. A repo hosted on the Hub lists them in
+      .agent-hub/scheduled-checks.yaml on its default branch, each with a cron time (UTC) and jobs as in ci.yaml.
+      The live Hub runs them on the runner fleet and keeps one open card per check that fails, which names the tests.
+      This repo's `future-clock` check runs the unit tests with the clock ahead to find tests that fail on a later date.
+      Seed data (server/preview-fixture/scheduled-checks.ts): two failed runs and their card, a running run
+      on scheduled/docs-links made again at each start, and the open pull request "Add a guide to scheduled checks",
+      whose commit has a passed CI run and a later failed scheduled one. A preview runs no check itself.
+    route: /#/runners%3Aagent-hub
+    steps:
+      - In the sidebar, open the Settings group and choose "Finalize CI", then find the CI runs list
+      - Look at the runs marked "scheduled"
+      - 'Open the board and the card "Scheduled check failed: tests that fail on a later date"'
+    proof:
+      - Each run of the check has a "scheduled" badge and the branch scheduled/future-clock
+      - The card is in To Do, names the failed test and says what to do about it
+      - The second failure is a "Failed again" comment on the same card that names both tests, and there is no second card
+    paths:
+      - server/scheduled-checks/**
+      - server/preview-fixture/scheduled-checks.ts
+      - scripts/future-clock/**
+      - .agent-hub/scheduled-checks.yaml

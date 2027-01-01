@@ -110,6 +110,7 @@ export const HUB_JOBS = {
     'asks deployed apps whether they are up, rolls back failed deployments',
   ),
   'session-pollers': job('own-records', 'wakes sessions'),
+  'scheduled-checks': job('live-only', 'runs checks on the fleet and files cards'),
   'default-branch-watch': job('live-only', 'polls git hosts and starts check runs'),
   'default-branch-sync': job('live-only', 'moves branches in project folders'),
   'git-mirror-reconcile': job('live-only', 'pushes to and pulls from GitHub'),

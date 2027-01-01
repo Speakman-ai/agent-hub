@@ -149,6 +149,13 @@ const TERMINAL_STATUSES: ReadonlySet<FinalizeRunStatus> = new Set<FinalizeRunSta
   'stalled_no_response',
 ]);
 
+/**
+ * Runs of the project itself, not of a session. They log under a sentinel session
+ * without an owner, which every session gate would answer with 404, so whoever can
+ * see the project may read and stop them.
+ */
+const PROJECT_RUN_TRIGGERS: ReadonlySet<string> = new Set(['git_push', 'pr_push', 'scheduled']);
+
 const FINALIZE_RUN_MODES: ReadonlySet<string> = new Set(['full', 'checks', 'review']);
 
 /**
@@ -698,12 +705,7 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       return res.status(404).json({ error: 'Finalize run not found' });
     }
 
-    // Push / PR CI runs hang off an ownerless sentinel session, so the
-    // session-ownership gate would always 404 them. They are project-level
-    // work: anyone who can see the project's PR checks may stop them, the
-    // same as re-running them through the ci-runs route.
-    const isPushCiRun = run.trigger_source === 'git_push' || run.trigger_source === 'pr_push';
-    const agentSessionId = isPushCiRun ? null : run.session_id;
+    const agentSessionId = PROJECT_RUN_TRIGGERS.has(run.trigger_source) ? null : run.session_id;
     if (agentSessionId && !userOwnsSession(req as AuthenticatedRequest, agentSessionId)) {
       return res.status(404).json({ error: 'Finalize run not found' });
     }
@@ -826,13 +828,9 @@ export default function createFinalizeRoutes(deps: RouteDeps): Router {
       }
 
       const sessionId = run.session_id;
-      // Project CI runs (`git_push` and `pr_push`) log under a sentinel
-      // session with no owner. Authorize both through the project visibility
-      // gate instead of session ownership, which would 404 for everyone.
       if (
         sessionId &&
-        run.trigger_source !== 'git_push' &&
-        run.trigger_source !== 'pr_push' &&
+        !PROJECT_RUN_TRIGGERS.has(run.trigger_source) &&
         !userCanReadSession(req as AuthenticatedRequest, sessionId)
       ) {
         return res.status(404).json({ error: 'Session not found' });

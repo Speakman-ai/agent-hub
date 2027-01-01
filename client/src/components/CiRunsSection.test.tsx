@@ -183,6 +183,14 @@ describe('CiRunsSection', () => {
     expect(api.getCiRuns).toHaveBeenCalledWith('proj-1', { limit: 30 });
   });
 
+  it('marks the run of a scheduled check', async () => {
+    (api.getCiRuns as any).mockResolvedValue({
+      runs: [{ ...runs[0], trigger_source: 'scheduled', branch: 'scheduled/future-clock' }],
+    });
+    render(<CiRunsSection project={hostedProject} />);
+    expect(await screen.findByTestId('ci-run-run-1')).toHaveTextContent(/^scheduled/);
+  });
+
   it('renders runner stats above recent runs', async () => {
     render(<CiRunsSection project={hostedProject} />);
     const stats = await screen.findByTestId('ci-run-stats');

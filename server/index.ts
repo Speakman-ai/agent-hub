@@ -76,6 +76,7 @@ import {
 } from './git-host/push-ci.js';
 import { maybeDispatchDefaultBranchFix } from './finalize/default-branch-autofix.js';
 import { startDefaultBranchWatcher } from './git-host/default-branch-watcher.js';
+import { runDueScheduledChecks } from './scheduled-checks/scheduler.js';
 import { maybeRunPushSecurityScan } from './security-audit/on-push.js';
 import { startScheduledSecurityScanner } from './security-audit/scheduled-scan.js';
 import type { SecurityAutofixDeps } from './security-audit/autofix.js';
@@ -4906,6 +4907,13 @@ setMergeChecksFailedHook(({ project, prNumber, headSha, reason }) => {
 if (process.env.AGENT_HUB_DISABLE_PUSH_CI !== '1') {
   runHubJob('default-branch-watch', () =>
     startDefaultBranchWatcher({ stmts: stmts!, broadcast, getProjects }),
+  );
+  // Repos hosted here: checks that are too slow for every run go off on a schedule.
+  scheduleHubJob(
+    'scheduled-checks',
+    '*/10 * * * *',
+    () => void runDueScheduledChecks({ broadcast, getProjects }),
+    { name: 'scheduled-checks' },
   );
 }
 

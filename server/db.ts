@@ -961,7 +961,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','scheduled_check')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -3504,7 +3504,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.prepare('SELECT source_type FROM kanban_cards LIMIT 1').get();
   } catch {
     db.exec(
-      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check'))",
+      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','scheduled_check'))",
     );
   }
   try {
@@ -10140,10 +10140,12 @@ function initDb(dataDir: string): void {
         ORDER BY started_at DESC LIMIT 1`,
     ),
     // Latest CI-bearing run for a commit regardless of trigger (finalize,
-    // branch push CI, PR CI) — feeds the PR detail's checks rows.
+    // branch push CI, PR CI) — feeds the PR detail's checks rows. A scheduled
+    // check of the default branch is no check of the PR that landed the commit.
     getLatestFinalizeRunForSha: db.prepare(
       `SELECT * FROM finalize_runs
         WHERE project_id = ? AND (head_sha = ? OR validated_head_sha = ?)
+          AND trigger_source <> 'scheduled'
         ORDER BY started_at DESC LIMIT 1`,
     ),
     // ALL runs for a commit, newest first — per-job re-runs create runs
@@ -10152,6 +10154,7 @@ function initDb(dataDir: string): void {
     listFinalizeRunsForSha: db.prepare(
       `SELECT * FROM finalize_runs
         WHERE project_id = ? AND (head_sha = ? OR validated_head_sha = ?)
+          AND trigger_source <> 'scheduled'
         ORDER BY started_at DESC LIMIT 20`,
     ),
   } as Stmts;

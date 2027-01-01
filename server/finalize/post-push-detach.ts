@@ -92,7 +92,12 @@ import { pickDoneColumn } from '../card-auto-close.js';
  * (push-CI rows reuse the table) but can never reach the post-push
  * detach path — push-CI runs have no push step and no real card.
  */
-export type PostPushTriggerSource = 'ui_button' | 'agent_block' | 'git_push' | 'pr_push';
+export type PostPushTriggerSource =
+  | 'ui_button'
+  | 'agent_block'
+  | 'git_push'
+  | 'pr_push'
+  | 'scheduled';
 
 export interface PostPushDetachDeps {
   stmts: Pick<

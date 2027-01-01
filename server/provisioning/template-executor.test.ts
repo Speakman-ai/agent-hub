@@ -43,6 +43,8 @@ function hasBinary(bin: string): boolean {
 }
 
 const HAS_NPM = hasBinary('npm');
+/** With the clock moved ahead (scripts/future-clock) the registry's certificate has expired. */
+const CAN_INSTALL = HAS_NPM && !Number(process.env.CLOCK_SHIFT_SECONDS ?? 0);
 
 describe('template executor — copy-template phase', () => {
   let workspace: string;
@@ -757,7 +759,7 @@ function extractBinaries(command: string): string[] {
 // Kept behind a skipIf so machines without npm (rare in CI but possible in
 // container-restricted dev boxes) don't fail the suite. The 180s timeout
 // covers a cold install of the template's seven devDependencies.
-describe.skipIf(!HAS_NPM)('template executor — real setup+test (typescript-node-tsx)', () => {
+describe.skipIf(!CAN_INSTALL)('template executor — real setup+test (typescript-node-tsx)', () => {
   let workspace: string;
 
   beforeEach(() => {

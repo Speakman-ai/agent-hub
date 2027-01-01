@@ -1256,6 +1256,7 @@ export interface KanbanCardRow {
     | 'signal'
     | 'security_finding'
     | 'outreach_check'
+    | 'scheduled_check'
     | null;
   source_id?: string | null;
   source_meta?: string | null;
@@ -1780,9 +1781,10 @@ export interface FinalizeRunRow {
   /**
    * `git_push` = report-only "CI on push" run against the default branch;
    * `pr_push` = PR-level CI fallback for an unvalidated PR head
-   * (server/git-host/push-ci.ts).
+   * (server/git-host/push-ci.ts); `scheduled` = a check from
+   * `.agent-hub/scheduled-checks.yaml` (server/scheduled-checks/).
    */
-  trigger_source: 'ui_button' | 'agent_block' | 'git_push' | 'pr_push';
+  trigger_source: 'ui_button' | 'agent_block' | 'git_push' | 'pr_push' | 'scheduled';
   worktree_path: string | null;
   triggered_by_user_id: string;
   /** Snapshot of the triggering user's git identity at start time. */

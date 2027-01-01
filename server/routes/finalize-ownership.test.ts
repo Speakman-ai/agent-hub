@@ -134,25 +134,28 @@ describe('GET /api/sessions/:sessionId/finalize-runs/latest ownership gate', () 
 });
 
 describe('GET /api/projects/:projectId/finalize/:runId/steps/:stepIndex/output ownership gate', () => {
-  it('allows project-visible PR CI logs without requiring access to the sentinel session', async () => {
-    userCanReadSession.mockReturnValue(false);
-    const stmts = makeStmts();
-    stmts.getFinalizeRun.get.mockReturnValue({
-      id: 'pr-ci-run',
-      project_id: 'project-1',
-      session_id: 'pr-ci-sentinel-session',
-      trigger_source: 'pr_push',
-    });
-    const { app, deps } = makeApp(stmts);
-    vi.mocked(deps.findProject).mockReturnValue({ id: 'project-1' } as never);
+  it.each(['pr_push', 'git_push', 'scheduled'])(
+    'allows project-visible %s logs without requiring access to the sentinel session',
+    async (trigger) => {
+      userCanReadSession.mockReturnValue(false);
+      const stmts = makeStmts();
+      stmts.getFinalizeRun.get.mockReturnValue({
+        id: 'pr-ci-run',
+        project_id: 'project-1',
+        session_id: 'pr-ci-sentinel-session',
+        trigger_source: trigger,
+      });
+      const { app, deps } = makeApp(stmts);
+      vi.mocked(deps.findProject).mockReturnValue({ id: 'project-1' } as never);
 
-    const res = await supertest(app)
-      .get('/api/projects/project-1/finalize/pr-ci-run/steps/1/output')
-      .expect(200);
+      const res = await supertest(app)
+        .get('/api/projects/project-1/finalize/pr-ci-run/steps/1/output')
+        .expect(200);
 
-    expect(res.body).toEqual({ run_id: 'pr-ci-run', step_index: 1, lines: [] });
-    expect(userCanReadSession).not.toHaveBeenCalled();
-  });
+      expect(res.body).toEqual({ run_id: 'pr-ci-run', step_index: 1, lines: [] });
+      expect(userCanReadSession).not.toHaveBeenCalled();
+    },
+  );
 
   it('still hides session-owned Finalize logs from users who cannot read the session', async () => {
     userCanReadSession.mockReturnValue(false);

@@ -1,5 +1,5 @@
 /** The live site check against a stand-in site. No request leaves the test. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractFixHint } from '../fix-session.js';
 import {
   LIVE_SITE_MAX_REQUESTS,
@@ -208,7 +208,12 @@ describe('the live site check', () => {
 
 describe('the scanner', () => {
   let restore = () => {};
-  afterEach(() => restore());
+  // It reads the real clock, and the certificate of the sample site runs out.
+  beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ['Date'] }));
+  afterEach(() => {
+    vi.useRealTimers();
+    restore();
+  });
 
   it('cannot run without an address, and uses the stand-in when one is set', async () => {
     const s = site();

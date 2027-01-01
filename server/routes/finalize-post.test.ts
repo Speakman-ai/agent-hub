@@ -1173,7 +1173,7 @@ describe('POST /api/projects/:projectId/finalize/:runId/cancel', () => {
 });
 
 describe('POST /api/projects/:projectId/finalize/:runId/cancel — push / PR CI runs', () => {
-  it.each(['pr_push', 'git_push'])(
+  it.each(['pr_push', 'git_push', 'scheduled'])(
     '200 for a %s run even though its sentinel session has no owner',
     async (trigger) => {
       const { app, findProject, stmts, broadcast } = makeApp();

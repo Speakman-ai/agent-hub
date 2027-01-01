@@ -106,6 +106,8 @@ function triggerBadge(trigger: any) {
     return { label: 'pr ci', cls: 'border-amber-500/25 bg-amber-500/10 text-amber-300' };
   if (trigger === 'merge_check')
     return { label: 'merge check', cls: 'border-teal-500/25 bg-teal-500/10 text-teal-300' };
+  if (trigger === 'scheduled')
+    return { label: 'scheduled', cls: 'border-indigo-500/25 bg-indigo-500/10 text-indigo-300' };
   if (trigger === 'agent_block')
     return { label: 'auto', cls: 'border-purple-500/25 bg-purple-500/10 text-purple-300' };
   return { label: 'finalize', cls: 'border-gray-600/40 bg-gray-700/30 text-gray-300' };

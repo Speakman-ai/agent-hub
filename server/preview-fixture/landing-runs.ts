@@ -26,6 +26,11 @@ import { seedFixtureCleanMerge } from './clean-merge.js';
 import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.js';
 import { seedFixtureRebaseConflict } from './rebase-conflict.js';
 import { seedFixtureDiskFull, seedFixtureDiskWait } from './disk-full.js';
+import {
+  seedFixtureRunningScheduledCheck,
+  seedFixtureScheduledCheck,
+  seedFixtureScheduledCheckOnPull,
+} from './scheduled-checks.js';
 import { seedFixtureDisputedRuns } from './disputed-review.js';
 import { seedFixtureFirstJobs } from './first-jobs.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
@@ -314,6 +319,9 @@ export async function seedFixtureLandingRuns(opts: {
   await seedFixtureDiskFull(projectId);
   await seedFixtureDiskWait(projectId);
   await seedFixtureFirstJobs(projectId);
+  await seedFixtureScheduledCheck(projectId);
+  seedFixtureRunningScheduledCheck(projectId);
+  await seedFixtureScheduledCheckOnPull({ request, projectId });
   await seedFixtureCleanMerge({ request, projectId });
   await seedFixtureDisputedRuns({ request, projectId });
 }
