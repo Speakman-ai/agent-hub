@@ -8,6 +8,7 @@
  *   change     `pull_requests`, `pull_request_reviews`, `finalize_runs`,
  *              `finalize_review_rounds` and `finalize_run_steps`. Nothing deletes them, not
  *              even deleting the session, and a merged pull request does not change.
+ *              `security-evidence-changes.ts` says which run checked what was merged.
  *   deploy     `deployments` and `deployment_health_checks`: a row per deploy, final once
  *              it ended.
  *   approval   `approval_requests` (orgs.db): a row per request, final once answered. A
@@ -25,8 +26,8 @@ import { DEPLOYMENT_WAITING_TYPE } from './deploy/deploy-orchestrator.js';
 import { deploymentHealth } from './deploy/deploy-health-store.js';
 import { listDeploymentsForReport } from './deploy/deployment-store.js';
 import { approvalTitle } from './operations-report-sections/approvals.js';
-import { buildNativePrUrl } from './native-pr/url.js';
 import { productionReleaseWire } from './preview/production-release-store.js';
+import { mergedChangeEvidence } from './security-evidence-changes.js';
 import {
   evidenceSettings,
   evidenceStart,
@@ -38,16 +39,16 @@ import {
 import type { DeploymentRow, Project } from './types.js';
 import { getUserById } from './users-store.js';
 import { AUTO_ROLLBACK_TRIGGER } from '../shared/utils/deployHealth.js';
-import { parseFinalizeQaOutcome } from '../shared/utils/finalizeQa.js';
 import { countText, durationText, viewRoute } from '../shared/utils/operationsReport.js';
 import {
   productionDeployOutcome,
   productionDeployRange,
 } from '../shared/utils/productionDeploy.js';
-import type {
-  EvidenceEntry,
-  EvidenceLogWire,
-  EvidencePerson,
+import {
+  UNCHECKED_CHANGE_RESULT,
+  type EvidenceEntry,
+  type EvidenceLogWire,
+  type EvidencePerson,
 } from '../shared/utils/securityEvidence.js';
 import { tabLabel, type SecurityCategory } from '../shared/utils/securityScanner.js';
 
@@ -129,111 +130,21 @@ function storedEntry(project: Project, event: StoredEvidence): Entry {
 
 // Changes
 
-interface MergedRow {
-  id: string;
-  number: number;
-  title: string;
-  author: string;
-  head_branch: string;
-  head_sha: string;
-  merged_sha: string | null;
-  merged_by: string | null;
-  merged_at: number;
-}
-
-interface RunOfChange {
-  id: string;
-  reviewer_verdict: string | null;
-  qa_outcome: string | null;
-}
-
-const QA_RESULTS: Record<string, string> = {
-  passed: 'passed',
-  failed: 'failed',
-  skipped: 'did not run',
-  nothing_to_test: 'had nothing to test',
-};
-
-function changeEntry(project: Project, pr: MergedRow): Entry {
-  const db = getDb();
-  // The run that tested what was merged. A pull request can have had several.
-  const run = db
-    .prepare(
-      `SELECT id, reviewer_verdict, qa_outcome FROM finalize_runs
-        WHERE project_id = @project AND started_at <= @mergedAt
-          AND (pr_url = @url OR (branch = @branch AND head_sha = @head))
-        ORDER BY (head_sha = @head) DESC, started_at DESC LIMIT 1`,
-    )
-    .get({
-      ...{ project: project.id, url: buildNativePrUrl(project.id, pr.number) },
-      ...{ branch: pr.head_branch, head: pr.head_sha, mergedAt: pr.merged_at },
-    }) as RunOfChange | undefined;
-  const reviews = db
-    .prepare(
-      `SELECT reviewer, state FROM pull_request_reviews
-        WHERE project_id = ? AND pr_number = ? AND state != 'commented' AND created_at <= ?
-        ORDER BY created_at, rowid`,
-    )
-    .all(project.id, pr.number, pr.merged_at) as Array<{ reviewer: string; state: string }>;
-  const latest = new Map(reviews.map((r) => [r.reviewer, r.state]));
-  const details: string[] = [];
-  if (run) {
-    const rounds = db
-      .prepare('SELECT COUNT(*) FROM finalize_review_rounds WHERE run_id = ?')
-      .pluck()
-      .get(run.id) as number;
-    const verdict = run.reviewer_verdict?.replace(/_/g, ' ');
-    details.push(
-      verdict
-        ? `Review by the reviewer agent: ${verdict}${rounds > 1 ? ` after ${rounds} rounds` : ''}`
-        : 'Review by the reviewer agent: none recorded',
-    );
-    const steps = db
-      .prepare(
-        'SELECT state, COUNT(*) AS n FROM finalize_run_steps WHERE run_id = ? GROUP BY state',
-      )
-      .all(run.id) as Array<{ state: string; n: number }>;
-    const of = (state: string) => steps.find((s) => s.state === state)?.n ?? 0;
-    details.push(
-      steps.length === 0
-        ? 'Tests: none recorded'
-        : `Tests: ${countText(of('passed'), 'check')} passed${of('failed') > 0 ? `, ${of('failed')} failed` : ''}${of('skipped') > 0 ? `, ${of('skipped')} skipped` : ''}`,
-    );
-    const qa = parseFinalizeQaOutcome(run.qa_outcome);
-    const cases = qa?.cases?.length ?? 0;
-    details.push(
-      qa
-        ? `QA: ${QA_RESULTS[qa.status] ?? qa.status.replace(/_/g, ' ')}${cases > 0 ? ` (${countText(cases, 'case')})` : ''}`
-        : 'QA: did not run',
-    );
-  } else {
-    details.push('Review, tests and QA: no Finalize run is recorded for it');
-  }
-  return {
-    ...{ id: `change:${pr.id}`, at: pr.merged_at, kind: 'change' },
-    ...{ title: `#${pr.number} ${cleanText(pr.title)}`, result: 'Merged' },
+const changes = (project: Project, from: number, to: number): Entry[] =>
+  mergedChangeEvidence(project.id, from, to).map((change) => ({
+    ...{ id: `change:${change.id}`, at: change.mergedAt, kind: 'change' },
+    title: `#${change.number} ${change.title}`,
+    result: change.checked ? 'Merged' : UNCHECKED_CHANGE_RESULT,
     people: [
-      person('Opened by', pr.author),
-      ...[...latest].flatMap(([reviewer, state]) =>
+      person('Opened by', change.author),
+      ...change.reviews.flatMap(({ reviewer, state }) =>
         state === 'approved' ? [person('Approved by', reviewer)] : [],
       ),
-      person('Merged by', pr.merged_by),
+      person('Merged by', change.mergedBy),
     ],
-    ...{ details, controls: [], reference: pr.merged_sha ?? pr.head_sha },
-    route: `#/pulls/${encodeURIComponent(project.id)}?pr=${pr.number}`,
-  };
-}
-
-const changes = (project: Project, from: number, to: number): Entry[] =>
-  (
-    getDb()
-      .prepare(
-        `SELECT id, number, title, author, head_branch, head_sha, merged_sha, merged_by, merged_at
-           FROM pull_requests
-          WHERE project_id = ? AND status = 'merged' AND merged_at >= ? AND merged_at < ?`,
-      )
-      .all(project.id, from, to) as MergedRow[]
-  ).map((pr) => changeEntry(project, pr));
+    ...{ details: change.details, controls: [], reference: change.reference },
+    route: `#/pulls/${encodeURIComponent(project.id)}?pr=${change.number}`,
+  }));
 
 // Deploys
 

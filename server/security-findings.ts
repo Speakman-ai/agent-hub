@@ -20,7 +20,7 @@ import { isColumnDone, isColumnNotStarted } from './kanban-blockers.js';
 import { automaticWorkOwner } from './project-autonomy.js';
 import { getOrCreateBoard } from './routes/board.js';
 import { recordEvidence, type ScanEvidence } from './security-evidence-store.js';
-import { PRODUCTION_ENVIRONMENT } from './preview/production-environment.js';
+import { FIX_OUTCOME_NOTES, foundInMergedCode, mergeOfFinding } from './security-fix-outcome.js';
 import {
   createSecurityAuditStore,
   type SecurityFindingRow,
@@ -129,6 +129,10 @@ export const fixedFindingWork = (projectId: string, from: number, to: number): F
 
 const BEING_FIXED: readonly string[] = ['waiting', 'asked', 'running', 'merged'];
 
+/** Whether Agent Hub repairs it now by itself, or asks a person about that. */
+export const isBeingFixed = (row: Pick<FindingWork, 'fix_state'>): boolean =>
+  BEING_FIXED.includes(row.fix_state ?? '');
+
 /** Whether a session works on the card of this finding, on a self-running project. */
 export function hasOwnFix(project: Project, findingId: string): boolean {
   if (!project.autonomy?.enabled) return false;
@@ -141,9 +145,7 @@ export function hasOwnFix(project: Project, findingId: string): boolean {
 /** Cards whose finding Agent Hub fixes now by itself, or asks a person about. */
 export const cardsBeingFixed = (projectId: string): Set<string> =>
   new Set(
-    listFindingWork(projectId).flatMap((r) =>
-      r.card_id && BEING_FIXED.includes(r.fix_state ?? '') ? [r.card_id] : [],
-    ),
+    listFindingWork(projectId).flatMap((r) => (r.card_id && isBeingFixed(r) ? [r.card_id] : [])),
   );
 
 // What a scanner found
@@ -456,11 +458,13 @@ export function syncSecurityFindings(
         // One a person deleted stays deleted until the finding comes back.
         const mine = row.card_id === null ? found(row.finding_id) : undefined;
         if (mine) patch.card_id = fileCard(project, mine);
-      } else if (!BEING_FIXED.includes(row.fix_state ?? '') && cardIsDone(card)) {
-        const doneAt = completedAt(card) ?? 0;
-        // It came back, or what was merged for it did not repair it.
-        if (doneAt <= row.opened_at || stillFoundAfter(row, doneAt)) {
-          releaseFindingCard(project.id, card, 'A later scan still finds this.');
+      } else if (!isBeingFixed(row) && cardIsDone(card)) {
+        const doneAt = mergeOfFinding(row, card)?.at ?? 0;
+        // It came back, or what was merged for it did not repair it. What was deployed of
+        // it, which decides about the live site, takes a look at git (`security-fixes.ts`).
+        const notRepaired = row.category !== 'live_site' && foundInMergedCode(row, doneAt);
+        if (doneAt <= row.opened_at || notRepaired) {
+          releaseFindingCard(project.id, card, FIX_OUTCOME_NOTES.still_found);
           boardChanged = true;
         }
       }
@@ -481,32 +485,6 @@ export function syncSecurityFindings(
   if (boardChanged) deps.broadcast?.({ type: 'kanban_update', projectId: project.id });
 }
 
-function completedAt(card: KanbanCardRow): number | null {
-  const at = (card as { completed_at?: string | null }).completed_at;
-  return at ? Date.parse(`${at.slice(0, 19).replace(' ', 'T')}Z`) : null;
-}
-
-/**
- * Whether a scan of what was merged at `mergedAt` found it all the same. A scan stores
- * nothing when the branch moved meanwhile, so what it saw after the merge is the merged
- * code. The live site shows a merge only once it was deployed.
- */
-export function stillFoundAfter(
-  row: Pick<FindingWork, 'project_id' | 'category' | 'last_seen_at'>,
-  mergedAt: number,
-): boolean {
-  if (row.category !== 'live_site') return row.last_seen_at > mergedAt + 1000;
-  const deployed = getDb()
-    .prepare(
-      `SELECT MAX(CAST(strftime('%s', completed_at) AS INTEGER)) * 1000 FROM deployments
-        WHERE project_id = ? AND environment = ? AND status = 'success'
-          AND CAST(strftime('%s', created_at) AS INTEGER) * 1000 >= ?`,
-    )
-    .pluck()
-    .get(row.project_id, PRODUCTION_ENVIRONMENT, mergedAt - 1000) as number | null;
-  return deployed !== null && row.last_seen_at > deployed + 1000;
-}
-
 // After a scan
 
 const listeners = new Set<(project: Project) => void>();
@@ -523,12 +501,19 @@ export function onSecurityFindings(fn: (project: Project) => void): () => void {
  */
 export function noteSecurityScan(
   project: Project,
-  scan: { id: string; trigger: string; startedAt: number; commit?: string | null },
+  scan: {
+    id: string;
+    trigger: string;
+    startedAt: number;
+    /** What it scanned. Nothing else scans these meanwhile, so their runs are its own. */
+    categories: readonly string[];
+    commit?: string | null;
+  },
   deps: { broadcast?: BroadcastFn; now?: number; deploymentId?: string | null } = {},
 ): void {
   if (!project.autonomy) return;
   try {
-    const runs = getDb()
+    const since = getDb()
       .prepare(
         `SELECT category, scanner, status, finding_count AS findings, new_count AS new,
                 reopened_count AS reopened, fixed_count AS fixed
@@ -536,6 +521,7 @@ export function noteSecurityScan(
           WHERE project_id = ? AND started_at >= ? ORDER BY started_at, rowid`,
       )
       .all(project.id, scan.startedAt) as ScanEvidence['runs'];
+    const runs = since.filter((run) => scan.categories.includes(run.category));
     // A scan of another branch says nothing about the project, and stores no run.
     if (runs.length > 0) {
       recordEvidence(project.id, {

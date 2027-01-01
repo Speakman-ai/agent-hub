@@ -1747,6 +1747,8 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     // stays set until the PR merges/closes/is disarmed, so a failed attempt
     // (or a crash mid-attempt) is retried once this is old enough.
     'auto_merge_attempted_at INTEGER',
+    // The head commit that was merged. `head_sha` can lag behind a push to the branch.
+    'merged_head_sha TEXT',
   ]) {
     try {
       db.exec(`ALTER TABLE pull_requests ADD COLUMN ${col}`);
@@ -9935,6 +9937,9 @@ function initDb(dataDir: string): void {
           SET status = 'merged', merged_sha = ?, merged_by = ?, merge_method = ?,
               merged_at = ?, updated_at = ?, auto_merge_at = NULL, auto_merge_attempted_at = NULL
         WHERE id = ? AND status = 'open'`,
+    ),
+    setPullRequestMergedHead: db.prepare(
+      'UPDATE pull_requests SET merged_head_sha = ? WHERE id = ?',
     ),
     markPullRequestClosed: db.prepare(
       `UPDATE pull_requests

@@ -8,7 +8,11 @@
  *     site has no HSTS header and a session cookie without Secure;
  *   - `paused` and `capped`: an open critical finding whose fix may not start;
  *   - `evidence`: a past week with scans, a merged change, a deploy, a rollback, an allowed
- *     and a denied approval, and a scan and a deploy before that week.
+ *     and a denied approval, and a scan and a deploy before that week. A second change was
+ *     merged at a commit nothing checked;
+ *   - `refound`: the second fix of a critical finding was merged and deployed at once, and
+ *     the scan after that deploy still finds it. The Hub has yet to notice the merge;
+ *   - `undeployed`: the first fix of one was merged a while ago, and no deploy followed.
  *
  * `self-running-next-security` (`product-owner.ts`) has two high findings its product owner
  * plans first, and the reports project (`operations-reports.ts`) findings in its report.
@@ -21,13 +25,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { insertApprovalRequest, settleApprovalRequest } from '../approvals-store.js';
-import { getDb, currentDbHandle } from '../db.js';
+import { getDb, getStmts, currentDbHandle } from '../db.js';
 import { saveDeploySettings } from '../deploy/deploy-settings-store.js';
 import { buildNativePrUrl } from '../native-pr/url.js';
 import { getActiveOrgId } from '../orgs.js';
 import { ensureAddressLabel } from '../preview/production-domains-store.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
 import { findProject } from '../project-model.js';
+import { createDeployment, updateDeploymentStatus } from '../deploy/deployment-store.js';
 import { createScanFindingsStore } from '../security-audit/scan-findings-store.js';
 import { setLiveSiteTransport, type SiteAnswer } from '../security-audit/live-site/transport.js';
 import type { ScanCategory, ScanFindingInput } from '../security-audit/scan-types.js';
@@ -36,7 +41,12 @@ import {
   readSecurityCheckState,
   saveSecurityCheckState,
 } from '../security-checks.js';
-import { listFindingWork, noteSecurityScan } from '../security-findings.js';
+import {
+  findingCard,
+  listFindingWork,
+  noteSecurityScan,
+  patchFindingWork,
+} from '../security-findings.js';
 import type { BroadcastFn, Project } from '../types.js';
 import {
   DEFAULT_REPORT_SCHEDULE,
@@ -44,7 +54,14 @@ import {
 } from '../../shared/utils/operationsReport.js';
 import { seedDeploys } from './operations-reports.js';
 
-export type SeedSecurity = 'critical' | 'deploy' | 'paused' | 'capped' | 'evidence';
+export type SeedSecurity =
+  | 'critical'
+  | 'deploy'
+  | 'paused'
+  | 'capped'
+  | 'evidence'
+  | 'refound'
+  | 'undeployed';
 
 export const SECURITY_PROJECTS: Record<SeedSecurity, string> = {
   critical: 'self-running-security-critical',
@@ -52,6 +69,8 @@ export const SECURITY_PROJECTS: Record<SeedSecurity, string> = {
   paused: 'self-running-security-paused',
   capped: 'self-running-security-capped',
   evidence: 'self-running-evidence',
+  refound: 'self-running-security-refound',
+  undeployed: 'self-running-security-undeployed',
 };
 
 const DAY = 86_400_000;
@@ -80,7 +99,7 @@ function answer(url: string): SiteAnswer {
     return page({ status: 308, headers: { location: `https://${hostname}${pathname}` } });
   }
   const of = (kind: SeedSecurity) => hostname.startsWith(`${SECURITY_PROJECTS[kind]}.`);
-  if (of('critical') && pathname === ORDERS) {
+  if ((of('critical') || of('refound') || of('undeployed')) && pathname === ORDERS) {
     headers['content-type'] = 'application/json';
     return page({ body: '[{"id":1041,"total":"18.50"}]' });
   }
@@ -116,6 +135,8 @@ interface SeededScan {
   trigger: 'schedule' | 'deploy';
   category: ScanCategory;
   findings: ScanFindingInput[];
+  /** The deployment it followed. */
+  deploymentId?: string;
 }
 
 const SCANNERS: Partial<Record<ScanCategory, string>> = {
@@ -162,16 +183,31 @@ const COOKIE_FINDING: ScanFindingInput = {
   controls: ['SOC2-CC6.6'],
 };
 
+const ORDERS_FINDING: ScanFindingInput = {
+  ...{
+    ruleId: 'data-without-sign-in',
+    severity: 'critical',
+    title: `${ORDERS} answers without signing in`,
+  },
+  description:
+    'The feature map says it needs signing in. Fix: Check the session before the route answers.',
+  ...{ resource: ORDERS, fingerprint: ORDERS, controls: ['SOC2-CC6.1'] },
+};
+
 /** Scans as the Hub made them then, oldest first. */
 export function seedScans(project: Project, scans: SeededScan[]): void {
   const store = createScanFindingsStore(getDb());
-  for (const { at, trigger, category, findings } of scans) {
+  for (const { at, trigger, category, findings, deploymentId } of scans) {
     const startedAt = at - 2 * MINUTE;
     store.recordRun({
       ...{ projectId: project.id, scanner: SCANNERS[category]!, category, ref: 'main' },
       ...{ startedAt, finishedAt: at, result: { findings } },
     });
-    noteSecurityScan(project, { id: randomUUID(), trigger, startedAt }, { now: at });
+    noteSecurityScan(
+      project,
+      { id: randomUUID(), trigger, startedAt, categories: [category] },
+      { now: at, deploymentId },
+    );
   }
 }
 
@@ -213,33 +249,49 @@ export function commitFeatureMap(cwd: string): void {
   git(...who, 'commit', '-q', '-m', 'Say which routes need signing in');
 }
 
-function seedMergedChange(project: Project, at: number): void {
-  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: project.cwd! }).toString().trim();
+const headOf = (project: Project): string =>
+  execFileSync('git', ['rev-parse', 'HEAD'], { cwd: project.cwd! }).toString().trim();
+
+interface SeededMerge {
+  number: number;
+  title: string;
+  branch: string;
+  at: number;
+  /** What was merged, as a commit of the branch. */
+  head: string;
+  /** The commit its Finalize run checked. */
+  checked: string;
+  /** The owner approved it as well. */
+  approved?: boolean;
+}
+
+/** A merged pull request with one Finalize run, whose merge commit is the newest commit. */
+function seedMergedChange(project: Project, change: SeededMerge): void {
+  const { number, title, branch, at, head, checked } = change;
   const owner = automaticWorkOwner(project)!;
   const db = getDb();
   const runId = randomUUID();
-  const branch = 'agent-hub/reservations';
   db.prepare(
     `INSERT INTO pull_requests (id, project_id, number, title, head_branch, base_branch, head_sha,
-                                status, author, merged_sha, merged_by, merge_method, created_at,
-                                updated_at, merged_at)
-     VALUES (?, ?, 1, 'Reserve a table on the start page', ?, 'main', ?, 'merged', ?, ?, ?,
-             'squash', ?, ?, ?)`,
+                                merged_head_sha, status, author, merged_sha, merged_by,
+                                merge_method, created_at, updated_at, merged_at)
+     VALUES (?, ?, ?, ?, ?, 'main', ?, ?, 'merged', ?, ?, ?, 'squash', ?, ?, ?)`,
   ).run(
-    ...[randomUUID(), project.id, branch, head, owner, head, owner],
+    ...[randomUUID(), project.id, number, title, branch, head, head, owner, headOf(project), owner],
     ...[at - 3 * 60 * MINUTE, at, at],
   );
   db.prepare(
-    `INSERT INTO finalize_runs (id, card_id, project_id, branch, head_sha, idempotency_key, status,
-                                trigger_source, triggered_by_user_id, author_name, author_email,
-                                reviewer_verdict, started_at, ended_at, pr_url, qa_outcome)
-     VALUES (?, 'fixture', ?, ?, ?, ?, 'merged', 'manual', ?, 'Dev', 'preview@example.com',
+    `INSERT INTO finalize_runs (id, card_id, project_id, branch, head_sha, validated_head_sha,
+                                idempotency_key, status, trigger_source, triggered_by_user_id,
+                                author_name, author_email, reviewer_verdict, started_at, ended_at,
+                                pr_url, qa_outcome)
+     VALUES (?, 'fixture', ?, ?, ?, ?, ?, 'pushed', 'ui_button', ?, 'Dev', 'preview@example.com',
              'approved', ?, ?, ?, ?)`,
   ).run(
-    ...[runId, project.id, branch, head, runId, owner, at - 2 * 60 * MINUTE, at],
-    buildNativePrUrl(project.id, 1),
+    ...[runId, project.id, branch, checked, checked, runId, owner],
+    ...[at - 2 * 60 * MINUTE, at - 60 * MINUTE, buildNativePrUrl(project.id, number)],
     JSON.stringify({
-      ...{ status: 'passed', mode: 'required', headSha: head, testedHeadSha: head },
+      ...{ status: 'passed', mode: 'required', headSha: checked, testedHeadSha: checked },
       ...{ testedBaseSha: null, reasonCode: null, reason: null, planId: null, qaRunId: null },
     }),
   );
@@ -255,10 +307,74 @@ function seedMergedChange(project: Project, at: number): void {
     `INSERT INTO finalize_review_rounds (id, run_id, project_id, round, verdict, created_at)
      VALUES (?, ?, ?, 1, 'approved', ?)`,
   ).run(randomUUID(), runId, project.id, at - 70 * MINUTE);
+  if (!change.approved) return;
   db.prepare(
     `INSERT INTO pull_request_reviews (id, project_id, pr_number, reviewer, state, created_at)
-     VALUES (?, ?, 1, ?, 'approved', ?)`,
-  ).run(randomUUID(), project.id, owner, at - 30 * MINUTE);
+     VALUES (?, ?, ?, ?, 'approved', ?)`,
+  ).run(randomUUID(), project.id, number, owner, at - 30 * MINUTE);
+}
+
+function seedProductionDeployAt(project: Project, ref: string, at: number): string {
+  const { id } = createDeployment({
+    ...{ projectId: project.id, environment: 'production', ref, trigger: 'merge' },
+  });
+  updateDeploymentStatus(id, 'success', {});
+  const sql = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+  getDb()
+    .prepare(
+      `UPDATE deployments SET created_at = @from, started_at = @from, completed_at = @to,
+              updated_at = @to WHERE id = @id`,
+    )
+    .run({ id, from: sql(at), to: sql(at + MINUTE) });
+  return id;
+}
+
+/**
+ * A critical finding whose fix was merged. In one go: the look at fixes goes on meanwhile,
+ * and must not find a half of it.
+ */
+function seedMergedFix(project: Project, kind: 'refound' | 'undeployed', now: number): void {
+  const merged = now - 40 * MINUTE;
+  const scan = { category: 'live_site' as const, findings: [ORDERS_FINDING] };
+  // A commit that is not in the repository, so its time says that it is older.
+  seedProductionDeployAt(project, '5e1f0a2'.padEnd(40, '0'), merged - DAY);
+  seedScans(project, [{ ...scan, at: merged - 5 * 60 * MINUTE, trigger: 'schedule' }]);
+  const row = listFindingWork(project.id)[0]!;
+  const card = findingCard(row)!;
+  const agentId = project.agents.find((a) => a.role === 'dev')?.id;
+  const sessionId = agentId ? randomUUID() : null;
+  if (sessionId) {
+    const { createSession } = getStmts();
+    createSession.run(sessionId, agentId, card.title, 'claude-code', 'sonnet', 0, 0, 1);
+  }
+  const head = randomUUID().replace(/-/g, '').padEnd(40, '0');
+  seedMergedChange(project, {
+    ...{ number: 1, title: 'Ask for a sign-in before listing orders', branch: 'agent-hub/orders' },
+    ...{ at: merged, head, checked: head },
+  });
+  const db = getDb();
+  const done = db
+    .prepare(`SELECT id FROM kanban_columns WHERE board_id = ? AND name = 'Done'`)
+    .pluck()
+    .get(card.board_id) as string;
+  getStmts().moveKanbanCard.run(done, 0, card.id);
+  db.prepare(
+    `UPDATE kanban_cards SET session_id = ?, pr_url = ?, completed_at = datetime(?, 'unixepoch')
+      WHERE id = ?`,
+  ).run(sessionId, buildNativePrUrl(project.id, 1), Math.floor(merged / 1000), card.id);
+  patchFindingWork(row, {
+    ...{ fix_state: 'running', session_id: sessionId, attempts: kind === 'refound' ? 2 : 1 },
+  });
+  const deploymentId =
+    kind === 'refound'
+      ? seedProductionDeployAt(project, headOf(project), merged + 5000)
+      : undefined;
+  seedScans(project, [
+    {
+      ...{ ...scan, at: merged + 10 * MINUTE, deploymentId },
+      trigger: deploymentId ? 'deploy' : 'schedule',
+    },
+  ]);
 }
 
 function seedAnswer(project: Project, target: string, allowed: boolean, at: number): void {
@@ -301,6 +417,7 @@ export function seedSecurity(kind: SeedSecurity, now = Date.now()): void {
   if (kind === 'paused' || kind === 'capped') {
     seedScans(project, [{ ...scan, at: now - DAY, category: 'code', findings: [SQL_FINDING] }]);
   }
+  if (kind === 'refound' || kind === 'undeployed') seedMergedFix(project, kind, now);
   if (kind === 'evidence') {
     // The week before this one, Monday to Sunday.
     const week = lastReportBoundary({ ...DEFAULT_REPORT_SCHEDULE, hour: 0 }, now) - WEEK;
@@ -309,7 +426,17 @@ export function seedSecurity(kind: SeedSecurity, now = Date.now()): void {
       { ...scan, at: week + 9 * 60 * MINUTE, category: 'code', findings: [REDIRECT_FINDING] },
       { at: week + 4 * DAY, trigger: 'deploy', category: 'code', findings: [] },
     ]);
-    seedMergedChange(project, week + DAY + 8 * 60 * MINUTE);
+    const head = headOf(project);
+    seedMergedChange(project, {
+      ...{ number: 1, title: 'Reserve a table on the start page' },
+      ...{ branch: 'agent-hub/reservations', at: week + DAY + 8 * 60 * MINUTE },
+      ...{ head, checked: head, approved: true },
+    });
+    seedMergedChange(project, {
+      ...{ number: 2, title: 'Show opening hours on the start page' },
+      ...{ branch: 'agent-hub/opening-hours', at: week + 2 * DAY + 8 * 60 * MINUTE },
+      ...{ head: '8d2c4b6'.padEnd(40, '0'), checked: '4f7a9e1'.padEnd(40, '0') },
+    });
     seedDeploys(project.id, week);
     seedAnswer(project, 'the reservations page to production', true, week + DAY + 9 * 60 * MINUTE);
     seedAnswer(project, 'the gift cards page to production', false, week + 5 * DAY);

@@ -4,6 +4,7 @@
  * scanners, the live site and the agent are stand-ins.
  */
 import { randomUUID } from 'crypto';
+import { execFileSync } from 'child_process';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -46,6 +47,8 @@ import {
 } from '../security-audit/run-all.js';
 import { runScheduledSecurityScans } from '../security-audit/scheduled-scan.js';
 import type { Scanner, ScanFindingInput } from '../security-audit/scan-types.js';
+import { bareRepoPath } from '../native-pr/host.js';
+import { FIX_LIVE_WAIT_MS } from '../security-fix-outcome.js';
 import { createSecurityChecks, dueSecurityScan } from '../security-checks.js';
 import {
   FIX_IDLE_MS,
@@ -57,6 +60,7 @@ import {
 import {
   hasOwnFix,
   listFindingWork,
+  noteSecurityScan,
   onSecurityFindings,
   syncSecurityFindings,
 } from '../security-findings.js';
@@ -470,6 +474,192 @@ describe('a critical finding', () => {
     expect(work()[0]).toMatchObject({ fix_state: 'running', attempts: 2 });
   });
 
+  describe('whose fix was merged', () => {
+    const TICK = 30_000;
+    const state = () => work()[0]!;
+    const fixText = async () => (await listed()).findings[0].automaticFix.text as string;
+
+    /** Merged between two looks: the card is done and the pull request says when. */
+    function mergeFix(at: number, sha: string | null = null): void {
+      const [card] = cards();
+      const number =
+        1 +
+        (getDb()
+          .prepare('SELECT COUNT(*) FROM pull_requests WHERE project_id = ?')
+          .pluck()
+          .get(project.id) as number);
+      getDb()
+        .prepare(
+          `INSERT INTO pull_requests (id, project_id, number, title, head_branch, base_branch,
+                                      head_sha, status, author, merged_sha, created_at, updated_at, merged_at)
+           VALUES (?, ?, ?, 'Fix', 'fix', 'main', 'h', 'merged', ?, ?, ?, ?, ?)`,
+        )
+        .run(randomUUID(), project.id, number, ownerId, sha, at, at, at);
+      getDb()
+        .prepare('UPDATE kanban_cards SET pr_url = ? WHERE id = ?')
+        .run(`/projects/${project.id}/pulls/${number}`, card!.id);
+      moveTo(card!, 'Done');
+    }
+    const startFix = async () => {
+      found = [finding({ filePath: undefined, resource: '/api/orders' })];
+      await scan('manual', 'live_site');
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'running' });
+      now += 60_000;
+    };
+    const scanSite = () => scan('schedule', 'live_site');
+
+    it('is open again after a deploy that began between the merge and the look', async () => {
+      await startFix();
+      const merged = now;
+      mergeFix(merged);
+      deploy(merged + 5000);
+      now = merged + TICK;
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'merged', merged_at: merged });
+      expect(await fixText()).toContain('The next scan shows');
+
+      now += 60_000;
+      await scanSite();
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'running', attempts: 2 });
+      expect(notices().filter((n) => n.title.includes('still open'))).toHaveLength(1);
+
+      now += 60_000;
+      mergeFix(now);
+      deploy(now + 5000);
+      now += TICK;
+      await fixes.tick();
+      now += 60_000;
+      await scanSite();
+      await fixes.tick();
+      await fixes.tick();
+      expect(handleChat).toHaveBeenCalledTimes(MAX_FIX_ATTEMPTS);
+      expect(state()).toMatchObject({ fix_state: 'next_epic', session_id: null });
+      expect(await fixText()).toContain('A scan after the merge still finds this.');
+      expect(cardsNobodyWorksOn(project.id)).toEqual([cards()[0]!.id]);
+      expect(notices().filter((n) => n.title.includes('still open'))).toHaveLength(2);
+      const inputs = await gatherProductInputs({ ...{ project, now, deps: deps() as never } });
+      expect(inputs.find((i) => i.key === 'security_findings')!.text).toContain(
+        'has to be in this epic',
+      );
+    });
+
+    it('heals one whose merge was noted later than it was', async () => {
+      await startFix();
+      const merged = now;
+      mergeFix(merged);
+      deploy(merged + 5000);
+      now += 60_000;
+      await scanSite();
+      getDb()
+        .prepare(
+          `UPDATE security_finding_work SET fix_state = 'merged', merged_at = ? WHERE project_id = ?`,
+        )
+        .run(merged + TICK, project.id);
+      await fixes.tick();
+      expect(state()).toMatchObject({ attempts: 2 });
+    });
+
+    it('waits while no deploy has it, and is left to the next epic after a day', async () => {
+      await startFix();
+      const merged = now;
+      deploy(merged - 50_000);
+      mergeFix(merged);
+      now += TICK;
+      await scanSite();
+      await fixes.tick();
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'merged' });
+      expect(columnOf(cards()[0]!)).toBe('Done');
+
+      now = merged + FIX_LIVE_WAIT_MS;
+      await scanSite();
+      await fixes.tick();
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'next_epic', attempts: 1 });
+      expect(await fixText()).toContain('runs a version without it');
+      expect(cardsNobodyWorksOn(project.id)).toEqual([cards()[0]!.id]);
+      expect(handleChat).toHaveBeenCalledTimes(1);
+      expect(notices().filter((n) => n.title.includes('still open'))).toHaveLength(1);
+    });
+
+    it('closes once a scan no longer finds it', async () => {
+      await startFix();
+      mergeFix(now);
+      deploy(now + 5000);
+      now += TICK;
+      await fixes.tick();
+      found = [];
+      now += 60_000;
+      await scanSite();
+      await fixes.tick();
+      expect(state()).toMatchObject({ status: 'fixed', fix_state: null });
+      expect(columnOf(cards()[0]!)).toBe('Done');
+      expect(notices()).toHaveLength(1);
+    });
+
+    it('goes by the commit that is live, whenever it was deployed', async () => {
+      const bare = bareRepoPath(project.id);
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-C', bare, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args])
+          .toString()
+          .trim();
+      execFileSync('git', ['init', '-q', '--bare', bare]);
+      const tree = execFileSync('git', ['-C', bare, 'mktree'], { input: '' }).toString().trim();
+      const before = git('commit-tree', tree, '-m', 'before');
+      const fix = git('commit-tree', tree, '-p', before, '-m', 'fix');
+      const after = git('commit-tree', tree, '-p', fix, '-m', 'after');
+      const at = (id: string, ref: string) =>
+        getDb().prepare('UPDATE deployments SET ref = ? WHERE id = ?').run(ref, id);
+
+      await startFix();
+      mergeFix(now, fix);
+      // A rollback after the merge brings back what was there before it.
+      at(deploy(now + 5000), before);
+      now += 60_000;
+      await scanSite();
+      await fixes.tick();
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'merged' });
+
+      at(deploy(now + 5000), after);
+      now += 60_000;
+      await scanSite();
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'running', attempts: 2 });
+    });
+
+    it('gets its card back as well when it is a high one an epic repaired', async () => {
+      found = [finding({ severity: 'high', filePath: undefined, resource: '/api/orders' })];
+      await scan('manual', 'live_site');
+      now += 60_000;
+      mergeFix(now);
+      await fixes.tick();
+      expect(columnOf(cards()[0]!)).toBe('Done');
+      deploy(now + 5000);
+      now += 60_000;
+      await scanSite();
+      await fixes.tick();
+      expect(columnOf(cards()[0]!)).toBe('To Do');
+      expect(cardsNobodyWorksOn(project.id)).toEqual([cards()[0]!.id]);
+    });
+
+    it('is open again after the weekly scan of the code', async () => {
+      await scan();
+      await fixes.tick();
+      now += 60_000;
+      mergeFix(now);
+      now += TICK;
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'merged' });
+      now += WEEK;
+      await scan('schedule');
+      await fixes.tick();
+      expect(state()).toMatchObject({ fix_state: 'running', attempts: 2 });
+    });
+  });
+
   it('gets one session when a person presses Fix as well', async () => {
     await scan();
     await fixes.tick();
@@ -633,7 +823,14 @@ describe('the evidence log', () => {
   const read = async (): Promise<EvidenceLogWire> =>
     (await request.get(url(period())).expect(200)).body;
 
-  function merge(number: number, at: number, by = ownerId): void {
+  /** `checked` is the commit its Finalize run passed on, `started` the one it began with. */
+  function merge(
+    number: number,
+    at: number,
+    over: { by?: string; head?: string; checked?: string | null; started?: string } = {},
+  ): void {
+    const { by = ownerId, head = `head${number}` } = over;
+    const { checked = head, started = checked ?? head } = over;
     const id = randomUUID();
     const db = getDb();
     db.prepare(
@@ -641,19 +838,25 @@ describe('the evidence log', () => {
                                   status, author, merged_sha, merged_by, created_at, updated_at, merged_at)
        VALUES (?, ?, ?, ?, 'work', 'main', ?, 'merged', ?, 'm3rg3d', ?, ?, ?, ?)`,
     ).run(
-      ...[id, project.id, number, 'Sell gift cards to jo@customer.example', `head${number}`],
+      ...[id, project.id, number, 'Sell gift cards to jo@customer.example', head],
       ...[ownerId, by, at - DAY, at, at],
     );
     const runId = randomUUID();
     db.prepare(
-      `INSERT INTO finalize_runs (id, card_id, project_id, branch, head_sha, idempotency_key, status,
+      `INSERT INTO finalize_runs (id, card_id, project_id, branch, head_sha, validated_head_sha,
+                                  idempotency_key, status,
                                   trigger_source, triggered_by_user_id, author_name, author_email,
                                   reviewer_verdict, started_at, pr_url, qa_outcome)
-       VALUES (?, 'c', ?, 'work', ?, ?, 'passed', 'manual', ?, 'a', 'a@b', 'approved', ?, ?, ?)`,
+       VALUES (?, 'c', ?, 'work', ?, ?, ?, 'passed', 'manual', ?, 'a', 'a@b', 'approved', ?, ?, ?)`,
     ).run(
-      ...[runId, project.id, `head${number}`, runId, ownerId, at - 1000],
+      ...[runId, project.id, started, checked, runId, ownerId, at - 1000],
       `/projects/${project.id}/pulls/${number}`,
-      JSON.stringify({ status: 'passed', mode: 'required', headSha: 'x', cases: [{}, {}] }),
+      JSON.stringify({
+        status: 'passed',
+        mode: 'required',
+        headSha: checked ?? started,
+        cases: [{}, {}],
+      }),
     );
     db.prepare(
       `INSERT INTO finalize_run_steps (run_id, step_index, name, state) VALUES (?, 0, 'test', 'passed')`,
@@ -725,6 +928,112 @@ describe('the evidence log', () => {
     expect(of('finding')[0]).toMatchObject({ result: 'Found', controls: ['SOC2-CC6.1'] });
     expect(new Set(log.entries.map((e) => e.id)).size).toBe(log.entries.length);
     expect([...log.entries].sort((a, b) => a.at.localeCompare(b.at))).toEqual(log.entries);
+  });
+
+  const changeOf = async () => (await read()).entries.find((e) => e.kind === 'change')!;
+
+  it('has no checks for a merged commit when Finalize ran on an earlier one of the same pull request', async () => {
+    const at = from() + DAY;
+    merge(1, at, { head: 'second-commit', checked: 'first-commit' });
+    const change = await changeOf();
+    expect(change.result).toBe('Merged, no checks recorded');
+    expect(change.details).toEqual([
+      'Review, tests and QA: no Finalize run or checks are recorded for the merged commit second-commi',
+      'Finalize ran on an earlier commit of this pull request, first-commit. That does not cover what was merged',
+    ]);
+
+    const section = reportSections().find((s) => s.key === 'security')!;
+    const report = (await section.read({
+      ...{ project, orgId: getActiveOrgId(), from: from(), to: from() + WEEK, now },
+    }))!;
+    expect(report.figures!.find((f) => f.key === 'unchecked_changes')!.value).toBe(1);
+    expect(report.lists!.map((l) => l.title)).toContain('Merged, no checks recorded');
+  });
+
+  it('takes the commit a run passed on after its rebase, not the one it began with', async () => {
+    merge(1, from() + DAY, { started: 'before-rebase' });
+    expect((await changeOf()).details[0]).toBe('Review by the reviewer agent: approved');
+    merge(2, from() + 2 * DAY, { started: 'head2', checked: 'after-rebase' });
+    const [, second] = (await read()).entries.filter((e) => e.kind === 'change');
+    expect(second!.result).toBe('Merged, no checks recorded');
+  });
+
+  it('takes the commit that was merged, where the pull request still names an older one', async () => {
+    merge(1, from() + DAY);
+    getDb()
+      .prepare(`UPDATE pull_requests SET merged_head_sha = 'pushed-by-hand' WHERE project_id = ?`)
+      .run(project.id);
+    expect((await changeOf()).result).toBe('Merged, no checks recorded');
+  });
+
+  it.each(['before its phases', 'during its checks'])(
+    'takes completed split runs over a full run cancelled %s',
+    async (when) => {
+      const at = from() + DAY;
+      merge(1, at);
+      const db = getDb();
+      // The seeded run becomes the cancelled one, and newer than the two parts.
+      db.prepare(
+        `UPDATE finalize_runs SET status = 'cancelled', validated_head_sha = NULL,
+                reviewer_verdict = NULL, qa_outcome = NULL WHERE project_id = ?`,
+      ).run(project.id);
+      const ofProject = '(SELECT id FROM finalize_runs WHERE project_id = ?)';
+      db.prepare(
+        when === 'before its phases'
+          ? `DELETE FROM finalize_run_steps WHERE run_id IN ${ofProject}`
+          : `UPDATE finalize_run_steps SET state = 'failed' WHERE run_id IN ${ofProject}`,
+      ).run(project.id);
+      const part = (mode: 'review' | 'checks', verdict: string | null, qa: string | null) => {
+        const id = randomUUID();
+        db.prepare(
+          `INSERT INTO finalize_runs (id, card_id, project_id, branch, head_sha, validated_head_sha,
+                                      idempotency_key, status, trigger_source, triggered_by_user_id,
+                                      author_name, author_email, reviewer_verdict, started_at, mode, qa_outcome)
+           VALUES (?, 'c', ?, 'work', 'head1', 'head1', ?, 'ready_to_push', 'ui_button', ?, 'a', 'a@b', ?, ?, ?, ?)`,
+        ).run(id, project.id, id, ownerId, verdict, at - 2000, mode, qa);
+        return id;
+      };
+      part('review', 'approved', null);
+      const checks = part(
+        'checks',
+        null,
+        JSON.stringify({ status: 'passed', mode: 'required', headSha: 'head1' }),
+      );
+      for (const i of [0, 1]) {
+        db.prepare(
+          `INSERT INTO finalize_run_steps (run_id, step_index, name, state) VALUES (?, ?, 't', 'passed')`,
+        ).run(checks, i);
+      }
+      expect(await changeOf()).toMatchObject({
+        result: 'Merged',
+        details: ['Review by the reviewer agent: approved', 'Tests: 2 checks passed', 'QA: passed'],
+      });
+    },
+  );
+
+  it('does not credit a run that did not pass and went on to another commit', async () => {
+    merge(1, from() + DAY, { checked: null });
+    expect((await changeOf()).result).toBe('Merged');
+    getDb()
+      .prepare(
+        `INSERT INTO finalize_review_rounds (id, run_id, project_id, round, verdict, created_at, head_sha)
+         SELECT ?, id, project_id, 1, 'approved', 1, 'a-fix' FROM finalize_runs WHERE project_id = ?`,
+      )
+      .run(randomUUID(), project.id);
+    expect((await changeOf()).result).toBe('Merged, no checks recorded');
+  });
+
+  it('counts the scanner runs of a scan only, not those of another beside it', async () => {
+    found = [];
+    now = from() + DAY;
+    await scan('schedule');
+    noteSecurityScan(
+      project,
+      { id: 'beside', trigger: 'manual', startedAt: now, categories: ['secret'] },
+      { now },
+    );
+    now = Date.now();
+    expect((await read()).entries.filter((e) => e.kind === 'scan')).toHaveLength(1);
   });
 
   it('exports what the page shows, as JSON and as CSV', async () => {

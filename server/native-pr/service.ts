@@ -1019,10 +1019,11 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
   const recordLanded = (
     project: Project,
     row: PullRequestRow,
-    args: { mergedSha: string; actor: string; mergeMethod: MergeMethod },
+    args: { mergedSha: string; headSha: string; actor: string; mergeMethod: MergeMethod },
   ): void => {
     const updated = markMergedClearingIntent(stmts, row, {
       mergedSha: args.mergedSha,
+      headSha: args.headSha,
       mergedBy: args.actor,
       mergeMethod: args.mergeMethod,
     });
@@ -1132,6 +1133,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
     }
     recordLanded(project, row, {
       mergedSha: intent.merged_sha,
+      headSha: intent.head_sha,
       actor: intent.actor,
       mergeMethod: intent.merge_method,
     });
@@ -1248,7 +1250,9 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       return { ok: false as const, status: 503, error: result.detail };
     }
 
-    recordLanded(project, row, { mergedSha: result.mergedSha, actor, mergeMethod });
+    recordLanded(project, row, {
+      ...{ mergedSha: result.mergedSha, headSha: result.headSha, actor, mergeMethod },
+    });
     if (result.messageRedactions.length > 0) {
       noteMessageRedacted(project, row.number, result.mergedSha, result.messageRedactions);
     }

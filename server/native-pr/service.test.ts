@@ -409,6 +409,28 @@ describe('NativePrService', () => {
     expect(arg.row.status).toBe('merged');
   });
 
+  it('records the head that was merged, also when the branch moved past the row', async () => {
+    const projectId = `npr-${uuidv4().slice(0, 8)}`;
+    const project = makeProject(projectId);
+    const branch = 'agent-hub/dev/session-beef0002';
+    const { bare, headSha } = await seedHostedRepoWithBranch(projectId, branch);
+    const service = createNativePrService({ stmts, broadcast: vi.fn<BroadcastFn>() });
+    service.createOrGetOpenPr({
+      ...{ project, headBranch: branch, baseBranch: 'main', headSha, title: 'Two commits' },
+      ...{ body: '', author: TEST_PR_AUTHOR },
+    });
+    const pushed = git(
+      bare,
+      `-c user.name=T -c user.email=t@example.com commit-tree ${headSha}^{tree} -p ${headSha} -m more`,
+    );
+    git(bare, `update-ref refs/heads/${branch} ${pushed}`);
+    const args = { project, number: 1, mergeMethod: 'squash' as const, actor: 'u-tester' };
+    expect((await service.merge(args)).ok).toBe(true);
+    expect(stmts.getPullRequestByNumber.get(projectId, 1)).toMatchObject({
+      ...{ head_sha: headSha, merged_head_sha: pushed },
+    });
+  });
+
   it('a hook throw does not fail the merge (fire-and-forget)', async () => {
     const projectId = `npr-${uuidv4().slice(0, 8)}`;
     const project = makeProject(projectId);

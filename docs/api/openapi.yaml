@@ -7852,7 +7852,7 @@ components:
                 type: string
               result:
                 type: string
-                description: How it ended.
+                description: How it ended. A change reads "Merged, no checks recorded" when no Finalize run or checks are recorded for the commit that was merged.
               people:
                 type: array
                 items:

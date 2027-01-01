@@ -9,7 +9,8 @@ import { signInRoutesOf } from '../security-audit/live-site/scanner.js';
 import { checkLiveSite } from '../security-audit/live-site/check.js';
 import { liveSiteTransport, setLiveSiteTransport } from '../security-audit/live-site/transport.js';
 import { findProject } from '../project-model.js';
-import { listFindingWork } from '../security-findings.js';
+import { fixOutcome, mergeOfFinding } from '../security-fix-outcome.js';
+import { cardIsDone, findingCard, listFindingWork } from '../security-findings.js';
 import { autonomy } from '../test/autonomy.js';
 import { createProject, getRequest } from '../test/helpers.js';
 import { parseFeatureMap } from '../feature-map.js';
@@ -87,6 +88,19 @@ describe('the security test data', () => {
     }
   });
 
+  it('has a fix that did not work, and one that was not deployed yet', async () => {
+    const outcomes = [];
+    for (const kind of ['refound', 'undeployed'] as const) {
+      const { id } = await make(kind);
+      const [row] = listFindingWork(id);
+      const card = findingCard(row!)!;
+      expect(row).toMatchObject({ severity: 'critical', status: 'open', fix_state: 'running' });
+      expect(cardIsDone(card)).toBe(true);
+      outcomes.push(await fixOutcome(row!, mergeOfFinding(row!, card)!, Date.now()));
+    }
+    expect(outcomes).toEqual(['still_found', 'pending']);
+  });
+
   it('has a week of evidence, and a scan and a deploy before it', async () => {
     const { id } = await make('evidence');
     const today = Math.floor(Date.now() / DAY) * DAY;
@@ -104,7 +118,12 @@ describe('the security test data', () => {
     };
     const week = await kinds(monday - 7 * DAY, monday);
     expect(week.count('scan')).toBe(2);
-    expect(week.count('change')).toBe(1);
+    expect(week.entries.filter((e) => e.kind === 'change').map((e) => [e.title, e.result])).toEqual(
+      [
+        ['#1 Reserve a table on the start page', 'Merged'],
+        ['#2 Show opening hours on the start page', 'Merged, no checks recorded'],
+      ],
+    );
     expect(week.entries.some((e) => e.title.startsWith('Rollback'))).toBe(true);
     expect(week.entries.filter((e) => e.kind === 'approval').map((e) => e.result)).toEqual([
       'Allowed',

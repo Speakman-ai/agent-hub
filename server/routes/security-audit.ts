@@ -492,7 +492,11 @@ export default function createSecurityAuditRoutes(
           const { runGroupId: id, trigger, startedAt } = locked.lock;
           if (!org) return;
           runInOrg(org, () =>
-            noteSecurityScan(project, { id, trigger, startedAt }, { broadcast: deps.broadcast }),
+            noteSecurityScan(
+              project,
+              { id, trigger, startedAt, categories: ['dependency'] },
+              { broadcast: deps.broadcast },
+            ),
           );
         });
         const autofix =

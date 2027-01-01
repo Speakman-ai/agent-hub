@@ -196,12 +196,13 @@ export function clearMergeIntent(stmts: Stmts, prId: string): void {
 export function markMergedClearingIntent(
   stmts: Stmts,
   row: PullRequestRow,
-  args: { mergedSha: string; mergedBy: string; mergeMethod: 'squash' | 'merge' },
+  args: { mergedSha: string; headSha: string; mergedBy: string; mergeMethod: 'squash' | 'merge' },
 ): PullRequestRow | null {
   return getDb().transaction(() => {
     const updated = markMerged(stmts, row, args);
+    if (updated) stmts.setPullRequestMergedHead.run(args.headSha, row.id);
     clearMergeIntent(stmts, row.id);
-    return updated;
+    return updated && { ...updated, merged_head_sha: args.headSha };
   })();
 }
 

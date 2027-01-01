@@ -675,7 +675,7 @@ async function executeScan(
     project,
     {
       ...{ id: lock.runGroupId, trigger: lock.trigger, startedAt: lock.startedAt },
-      commit: result.commit,
+      ...{ categories: result.categories, commit: result.commit },
     },
     {
       ...{ broadcast: deps.broadcast, now: result.finishedAt },

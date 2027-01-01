@@ -30,6 +30,9 @@ export const EVIDENCE_KIND_LABELS: Record<EvidenceKind, string> = {
   autonomy: 'Self-running settings',
 };
 
+/** How a change ended that was merged while no check of the merged commit is recorded. */
+export const UNCHECKED_CHANGE_RESULT = 'Merged, no checks recorded';
+
 /** Somebody with an account on this Hub, or the Hub itself. */
 export interface EvidencePerson {
   /** What they did, such as "Merged by". */

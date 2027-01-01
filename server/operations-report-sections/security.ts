@@ -1,5 +1,9 @@
-/** Security findings: what is open and for how long, and what was fixed in the period. */
+/**
+ * Security findings: what is open and for how long, and what was fixed in the period. Also
+ * what was merged in it without a review or check of the merged commit.
+ */
 import { registerReportSection, reportList } from '../operations-report-registry.js';
+import { mergedChangeEvidence } from '../security-evidence-changes.js';
 import { fixedFindingWork, openFindingWork, type FindingWork } from '../security-findings.js';
 import { countText, durationText, type ReportItem } from '../../shared/utils/operationsReport.js';
 
@@ -18,6 +22,7 @@ registerReportSection({
   read({ project, from, to, now }) {
     const open = openFindingWork(project.id);
     const fixed = fixedFindingWork(project.id, from, to);
+    const unchecked = mergedChangeEvidence(project.id, from, to).filter((c) => !c.checked);
     const route = `#/security/${encodeURIComponent(project.id)}`;
     const ofLevel = (level: string) => open.filter((f) => f.severity === level);
     const openItem = (f: FindingWork): ReportItem => ({
@@ -30,6 +35,11 @@ registerReportSection({
     return {
       facts: [
         `Security findings open when this report was made: ${open.length}, of which ${urgent} are critical or high. Fixed in this period: ${fixed.length}.`,
+        ...(unchecked.length > 0
+          ? [
+              `Changes merged in this period with no review, tests or QA recorded for the merged commit: ${unchecked.length}.`,
+            ]
+          : []),
       ],
       ...(urgent > 0 && { headline: countText(urgent, 'critical or high security finding') }),
       figures: [
@@ -40,6 +50,10 @@ registerReportSection({
           }),
         ),
         { key: 'fixed', label: 'Fixed in this period', value: fixed.length, unit: 'count' },
+        {
+          ...{ key: 'unchecked_changes', label: 'Merged, no checks recorded' },
+          ...{ value: unchecked.length, unit: 'count' },
+        },
       ],
       lists: [
         ...LEVELS.flatMap(([level, label]) =>
@@ -51,6 +65,15 @@ registerReportSection({
             title: f.title,
             detail: `${f.severity.charAt(0).toUpperCase()}${f.severity.slice(1)}. It was open for ${durationText(f.closed_at! - f.opened_at)}.`,
             at: new Date(f.closed_at!).toISOString(),
+          })),
+        ),
+        ...reportList(
+          'Merged, no checks recorded',
+          unchecked.map((c) => ({
+            title: `#${c.number} ${c.title}`,
+            detail: `${c.details.join('. ')}.`,
+            at: new Date(c.mergedAt).toISOString(),
+            route: `#/pulls/${encodeURIComponent(project.id)}?pr=${c.number}`,
           })),
         ),
       ],

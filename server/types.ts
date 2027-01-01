@@ -966,6 +966,8 @@ export interface PullRequestRow {
   /** Hub user id who opened the pull request. */
   author: string;
   merged_sha: string | null;
+  /** The head that was merged, which {@link head_sha} can lag behind. Null: not recorded. */
+  merged_head_sha?: string | null;
   merged_by: string | null;
   merge_method: 'squash' | 'merge' | null;
   created_at: number;
@@ -3362,6 +3364,7 @@ export interface Stmts {
   deleteNativePrMergeIntent: Stmt;
   /** Guarded `status='open'` → 'merged' transition. */
   markPullRequestMerged: Stmt;
+  setPullRequestMergedHead: Stmt;
   /** Guarded `status='open'` → 'closed' transition. */
   markPullRequestClosed: Stmt;
   /** Guarded `status='closed'` → 'open' transition (merged stays closed). */

@@ -55,7 +55,10 @@ const EvidenceLog = registerComponent(
             at: z.string(),
             kind: z.enum(EVIDENCE_KINDS),
             title: z.string(),
-            result: z.string().openapi({ description: 'How it ended.' }),
+            result: z.string().openapi({
+              description:
+                'How it ended. A change reads "Merged, no checks recorded" when no Finalize run or checks are recorded for the commit that was merged.',
+            }),
             people: z.array(
               z.object({
                 role: z.string().openapi({ example: 'Merged by' }),
