@@ -19,7 +19,7 @@ import {
 import { randomUUID } from 'crypto';
 import { rm } from 'fs/promises';
 import type { CiConfig, CiStep, JobInstance } from './ci-config-jobs.js';
-import type { FinalizeRunStepRow } from '../types.js';
+import type { FinalizeRunJobRow, FinalizeRunStepRow, Stmts } from '../types.js';
 import {
   applyEnvToStep,
   buildFinalizeBuiltinEnv,
@@ -130,6 +130,15 @@ export interface JobRunnerOptions {
    */
   notSelectedInstances?: ReadonlySet<string>;
   /**
+   * Run only these instances (keyed by `jobInstanceKey`) next to the review
+   * (first-jobs.ts). The others stay `queued`; `skipQueuedInstances` closes them
+   * when they will not start. The run stays in its review phase, and no checks
+   * block is written.
+   */
+  first?: ReadonlySet<string>;
+  /** Told when an instance starts to wait for a runner, gets one, and is done. */
+  onInstanceProgress?: (key: string, progress: InstanceProgress) => void;
+  /**
    * Called as soon as one job instance settles red (after its retries), while
    * the rest of the phase may still be running. `infra_error` and cancelled
    * instances are not reported: neither is something a code change fixes.
@@ -170,6 +179,8 @@ export interface JobRunnerOptions {
     phases: JobStartupTimings;
   }) => void;
 }
+
+export type InstanceProgress = 'waiting' | 'running' | 'done';
 
 interface PlannedStep {
   instance: JobInstance;
@@ -786,6 +797,8 @@ async function runJobInstance(
       });
       startupTimings.repo_visibility = now() - visibilityStartedAt;
     }
+    const key = jobInstanceKey(instance.jobId, instance.matrixKey);
+    opts.onInstanceProgress?.(key, 'waiting');
     try {
       lease = await backend.acquire({
         orgId: opts.orgId ?? '',
@@ -872,6 +885,7 @@ async function runJobInstance(
     );
   }
 
+  opts.onInstanceProgress?.(jobInstanceKey(instance.jobId, instance.matrixKey), 'running');
   const instanceSteps = planned.filter((p) => p.instance === instance);
   // Cache steps run as their own one-step sequences so each presigned URL is
   // minted right before use and a cache problem can be judged on its own (see
@@ -1180,9 +1194,13 @@ function markStepsSkipped(
  * Run the ci.yaml jobs phase — parallel matrix shards in runner containers.
  */
 export async function runJobPhase(
-  deps: StepRunnerDeps,
+  phaseDeps: StepRunnerDeps,
   opts: JobRunnerOptions,
 ): Promise<StepRunResult> {
+  // A client reads a step event as the checks phase, unless it says otherwise.
+  const deps: StepRunnerDeps = opts.first
+    ? { ...phaseDeps, broadcast: (event) => phaseDeps.broadcast(markBesideReview(event)) }
+    : phaseDeps;
   const { stmts, broadcast } = deps;
   const now = deps.now ?? Date.now;
 
@@ -1203,13 +1221,15 @@ export async function runJobPhase(
     };
   }
 
-  stmts.updateFinalizeRunPhase.run('tasks', 'running', opts.runId);
+  const phase = opts.first
+    ? ({ phase: 'review', status: 'reviewing' } as const)
+    : ({ phase: 'tasks', status: 'running' } as const);
+  stmts.updateFinalizeRunPhase.run(phase.phase, phase.status, opts.runId);
   broadcast({
     type: 'finalize_run_phase_changed',
     run_id: opts.runId,
     session_id: opts.sessionId,
-    phase: 'tasks',
-    status: 'running',
+    ...phase,
   });
 
   let activeSecondsBilled = TASKS_PHASE_ENTRY_ACTIVE_SECONDS;
@@ -1378,8 +1398,7 @@ export async function runJobPhase(
     type: 'finalize_run_phase_changed',
     run_id: opts.runId,
     session_id: opts.sessionId,
-    phase: 'tasks',
-    status: 'running',
+    ...phase,
   });
 
   const budgetMs = opts.config.timeoutMinutes * 60_000;
@@ -1483,6 +1502,8 @@ export async function runJobPhase(
       failFastCancelledJobs.add(instance.jobId);
     }
 
+    opts.onInstanceProgress?.(jobInstanceKey(instance.jobId, instance.matrixKey), 'done');
+
     const failedStatus = outcome.result.status;
     if (
       opts.onInstanceFailed &&
@@ -1538,17 +1559,22 @@ export async function runJobPhase(
       : undefined;
 
   const hasDeps = [...effectiveNeeds.values()].some((n) => n.length > 0);
+  // A reused instance may be one a first job needs.
+  const { first } = opts;
+  const scheduled = first
+    ? instances.filter((i) => isReused(i) || first.has(jobInstanceKey(i.jobId, i.matrixKey)))
+    : instances;
   let outcomes: JobInstanceOutcome[];
   try {
     outcomes = hasDeps
       ? await scheduleInstancesWithDeps(
-          instances,
+          scheduled,
           effectiveNeeds,
           concurrency,
           runInstance,
           markSkipped,
         )
-      : await runWithConcurrency(instances, concurrency, runInstance);
+      : await runWithConcurrency(scheduled, concurrency, runInstance);
   } finally {
     // Release the run-signal subscription so a shared signal doesn't accumulate
     // one listener per checks round across the run's lifetime.
@@ -1655,10 +1681,50 @@ export async function runJobPhase(
     }
   }
 
-  emitFinalizeChecksRoundTimeline(deps, { runId: opts.runId, sessionId: opts.sessionId });
+  if (!first) {
+    emitFinalizeChecksRoundTimeline(deps, { runId: opts.runId, sessionId: opts.sessionId });
+  }
   if (flakeRecoveredInstances.length > 0) result = { ...result, flakeRecoveredInstances };
   if (carriedOver.length > 0) result = { ...result, carriedOverInstances: carriedOver };
   return result;
+}
+
+function markBesideReview(event: Parameters<StepRunnerDeps['broadcast']>[0]): typeof event {
+  return event.type === 'finalize_run_step_state' ? { ...event, beside_review: true } : event;
+}
+
+/**
+ * Close what `first` left `queued` when a run does not go on to its checks
+ * round. Clients read the rows again on the phase change that follows.
+ */
+export function skipQueuedInstances(
+  stmts: Pick<
+    Stmts,
+    | 'listFinalizeRunJobsForRun'
+    | 'upsertFinalizeRunJob'
+    | 'listFinalizeRunStepsForRun'
+    | 'markFinalizeRunStepSkippedIfPending'
+  >,
+  runId: string,
+): void {
+  try {
+    const at = Date.now();
+    for (const j of stmts.listFinalizeRunJobsForRun.all(runId) as FinalizeRunJobRow[]) {
+      if (j.state !== 'queued') continue;
+      stmts.upsertFinalizeRunJob.run(
+        ...[runId, j.job_id, j.matrix_key, 'skipped', null, null, at, null],
+      );
+    }
+    for (const s of stmts.listFinalizeRunStepsForRun.all(runId) as FinalizeRunStepRow[]) {
+      if (s.state === 'queued') stmts.markFinalizeRunStepSkippedIfPending.run(runId, s.step_index);
+    }
+  } catch (err) {
+    console.warn(
+      `[finalize-job-runner] closing queued jobs failed run=${runId}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
 }
 
 /**

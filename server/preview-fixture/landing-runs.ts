@@ -27,6 +27,7 @@ import { seedFixtureLandingLine, seedFixtureMovedPastPulls } from './collisions.
 import { seedFixtureRebaseConflict } from './rebase-conflict.js';
 import { seedFixtureDiskFull, seedFixtureDiskWait } from './disk-full.js';
 import { seedFixtureDisputedRuns } from './disputed-review.js';
+import { seedFixtureFirstJobs } from './first-jobs.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
 import { insertFixturePlan } from './qa-rows.js';
 import { fixtureAgentId, type HubRequest } from './seed.js';
@@ -312,6 +313,7 @@ export async function seedFixtureLandingRuns(opts: {
   await seedFixtureRefusedReview(projectId);
   await seedFixtureDiskFull(projectId);
   await seedFixtureDiskWait(projectId);
+  await seedFixtureFirstJobs(projectId);
   await seedFixtureCleanMerge({ request, projectId });
   await seedFixtureDisputedRuns({ request, projectId });
 }

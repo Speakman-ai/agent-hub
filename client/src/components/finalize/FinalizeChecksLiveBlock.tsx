@@ -27,6 +27,10 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   // the tasks phase.
   const inChecksPhase =
     status === 'running' && phase !== 'qa' && (phase === 'tasks' || steps.length > 0);
+  // First jobs run next to the review, and the others are queued behind them.
+  // Without first jobs every row is a settled one of an earlier round.
+  const besideReview =
+    status === 'reviewing' && steps.some((s: any) => s.state === 'running' || s.state === 'queued');
   // A passed run waiting for others to land keeps the row, also after QA, so
   // the number of runs ahead stays in view.
   const waitingToLand = isWaitingToLand(run?.phase_detail, status);
@@ -40,7 +44,8 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
   // historical step list, so a stale `failed` row from an earlier checks round
   // can't resurrect the box during a later review-phase dispatch.
   const showLiveChecks =
-    inFlight && (inChecksPhase || awaitingChecksFix || waitingToLand || waitingForDisk);
+    inFlight &&
+    (inChecksPhase || besideReview || awaitingChecksFix || waitingToLand || waitingForDisk);
 
   if (!showLiveChecks || !run?.id) return null;
 
@@ -53,9 +58,11 @@ export default function FinalizeChecksLiveBlock({ sessionId, projectId }: any) {
       ? 'Fixing failed checks…'
       : runningStep
         ? `${runningStep.name} running…`
-        : steps.length > 0
-          ? 'Running checks…'
-          : 'Starting checks…';
+        : besideReview
+          ? 'The other jobs start after the review'
+          : steps.length > 0
+            ? 'Running checks…'
+            : 'Starting checks…';
 
   return (
     <>

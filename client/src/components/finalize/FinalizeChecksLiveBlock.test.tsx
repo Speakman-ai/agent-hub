@@ -155,6 +155,25 @@ describe('FinalizeChecksLiveBlock', () => {
     expect(container!.firstChild).toBeNull();
   });
 
+  it('shows the jobs that run next to the review, and the others queued', () => {
+    const show = (first: string) =>
+      (useFinalizeRun as any).mockReturnValue({
+        run: { id: 'run-1', status: 'reviewing', phase: 'review' },
+        steps: [
+          { index: 1, name: 'rules', state: first },
+          { index: 2, name: 'tests', state: 'queued' },
+        ],
+        phase: 'review',
+        status: 'reviewing',
+      });
+    show('running');
+    const { rerender } = render(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-1" />);
+    expect(screen.getByText('rules running…')).toBeInTheDocument();
+    show('passed');
+    rerender(<FinalizeChecksLiveBlock sessionId="sess-1" projectId="proj-2" />);
+    expect(screen.getByText('The other jobs start after the review')).toBeInTheDocument();
+  });
+
   it('stays after QA while the run waits to land, with the current number of runs ahead', () => {
     const waiting = (runsAhead: number) =>
       (useFinalizeRun as any).mockReturnValue({

@@ -61,7 +61,7 @@ import {
   type FindingFeedbackOutcome,
   type HumanFindingFeedback,
 } from './finding-feedback.js';
-import { collectRetryCarryOver } from './retry-carry-over.js';
+import { collectRetryCarryOver, type RetryCarryOverStmts } from './retry-carry-over.js';
 import { randomUUID } from 'crypto';
 import type {
   AppConfig,
@@ -99,8 +99,9 @@ import type {
   ReviewerLocalDiffInputs,
   RunReviewerOnLocalDiff,
 } from './reviewer-dispatch.js';
-import type { StepRunResult } from './step-runner.js';
-import { runJobPhase } from './job-runner.js';
+import { emitFinalizeChecksRoundTimeline, type StepRunResult } from './step-runner.js';
+import { runJobPhase, skipQueuedInstances, type JobRunnerOptions } from './job-runner.js';
+import { loadFirstJobs, passedAmong, startFirstJobs, type FirstJobsStage } from './first-jobs.js';
 import type { JunitFailedTest } from './test-inventory.js';
 import type { LogFailureReport } from './log-failures-store.js';
 import { resolveCiRunnerClass } from './runner-images.js';
@@ -887,6 +888,10 @@ export async function runFinalize(
   opts: OrchestratorOptions,
 ): Promise<OrchestratorOutcome> {
   const log = deps.log ?? ((msg: string) => console.warn(msg));
+  // Tenant identity for the runner queue and the landing line, read before the
+  // first await: another org can be active later in the run. Without one the
+  // local backend is in use, which ignores it.
+  const runOrgId = activeOrgIdOrUndefined();
   const finalizeQa =
     deps.beginQa?.({
       project: opts.project,
@@ -1188,6 +1193,15 @@ export async function runFinalize(
   const flakeGateOfAttempt = new Map<string, () => Promise<FlakeGateResult>>();
   /** The running attempt's QA stage; `driveAttempt` ends it on every way out. */
   let attemptQa: { end: () => Promise<void> } | null = null;
+  /** Jobs of the running attempt that started next to its review. */
+  let attemptFirstJobs: FirstJobsStage | null = null;
+  const stopFirstJobs = async (runId: string): Promise<void> => {
+    const stage = attemptFirstJobs;
+    attemptFirstJobs = null;
+    if (!stage) return;
+    await stage.stop();
+    skipQueuedInstances(deps.stmts, runId);
+  };
   /** The automatic push a parked attempt started; its landing turn lasts as long. */
   let landing: Promise<void> | null = null;
   /** The short round in progress; an infra retry starts from it again. */
@@ -1405,6 +1419,8 @@ export async function runFinalize(
      * they came to. A commit after it that only adds test data keeps what passed.
      */
     let lastChecked: { validated: ValidatedCommit; config: CiConfig } | null = null;
+    /** What the newest first jobs passed, for a later round on the same commit. */
+    let firstPassed: { headSha: string; config: string; keys: Set<string> } | null = null;
     /** The stored flake verdict of a parked run this one goes on from. */
     let inheritedFlakeGate: FlakeGateResult | null = null;
     /** Earlier attempts whose results this one took over. */
@@ -1463,6 +1479,15 @@ export async function runFinalize(
     // at the push step — a red→green config retry must not launder to auto-push.
     // Keyed by "jobId matrixKey"; the highest observed failure count wins.
     const intraPhaseFlakeRecovered = new Map<string, FlakeRecoveredInstance>();
+    const noteRecoveredFlakes = (instances: FlakeRecoveredInstance[]): void => {
+      for (const inst of instances) {
+        const key = `${inst.jobId} ${inst.matrixKey}`;
+        const prev = intraPhaseFlakeRecovered.get(key);
+        if (!prev || inst.failureCount > prev.failureCount) {
+          intraPhaseFlakeRecovered.set(key, inst);
+        }
+      }
+    };
     /** Verdict on this attempt's history and on that of every result it took over. */
     const classifyFlakes = async (): Promise<FlakeGateResult> => {
       let gate: FlakeGateResult;
@@ -2464,22 +2489,118 @@ export async function runFinalize(
         return cancelTerminal(deps, runId, log);
       }
 
+      // What this round's checks need not run again.
+      const ci = checksRequired ? parsedCi : null;
+      const ciFingerprint = JSON.stringify(ci);
+      const kept: KeptResults = ci
+        ? resolveKeptResults(deps.stmts, {
+            config: ci,
+            reuse: roundJobReuse,
+            keeps: carryAction?.kind === 'rerun_fast' ? carryAction.keeps : null,
+            cleanMerge: cleanMergeRound !== null,
+            runId,
+            keptFrom: cleanMerge?.runId ?? runId,
+            samePassed:
+              firstPassed?.headSha === headValidatedAgainst && firstPassed.config === ciFingerprint
+                ? firstPassed.keys
+                : null,
+            // An infra retry testing the same commit as its parent re-runs only
+            // what did not pass there (a reclaimed shard, say). First round only:
+            // later rounds follow a fix commit.
+            retryOf:
+              retryOfRunId &&
+              loopCount === 1 &&
+              attemptCiFingerprints.get(retryOfRunId) === ciFingerprint
+                ? { runId: retryOfRunId, headSha: headValidatedAgainst }
+                : null,
+          })
+        : { reusable: 0 };
+      if (ci) attemptCiFingerprints.set(runId, ciFingerprint);
+
+      /** Instances that run next to the review (first-jobs.ts). */
+      let firstInstances = new Set<string>();
+      if (ci && reviewRequired && !standingApproval && !cleanMergeRound) {
+        const named = await loadFirstJobs(worktreePath, ci, (message) =>
+          log(`[finalize-orchestrator] run=${runId}: ${message}`),
+        );
+        const done = (key: string): boolean =>
+          Boolean(kept.reuseInstances?.has(key) || kept.carryOver?.instances.has(key));
+        firstInstances = new Set(
+          [...splitInstances(ci, (id) => named.has(id)).picked].filter((key) => !done(key)),
+        );
+      }
+
       // Boot fleet agents for this round's shards while the reviewer runs:
       // CI only starts after review, and a cold agent takes minutes to come up.
-      if (reviewRequired && checksRequired && parsedCi) {
-        const reserved = syncFleetPrewarm(runId, parsedCi, {
+      if (reviewRequired && ci) {
+        const skip = cleanMergeRound
+          ? splitInstances(ci, cleanMergeRound.runs).others
+          : testDataRound && roundJobReuse
+            ? roundJobReuse.keys
+            : [];
+        const reserved = syncFleetPrewarm(runId, ci, {
           runnerClass: resolveCiRunnerClass(opts.project),
-          orgId: activeOrgIdOrUndefined(),
-          ...(cleanMergeRound
-            ? { skip: splitInstances(parsedCi, cleanMergeRound.runs).others }
-            : testDataRound && roundJobReuse
-              ? { skip: roundJobReuse.keys }
-              : {}),
+          orgId: runOrgId,
+          // The first jobs are in the queue themselves.
+          skip: new Set([...skip, ...firstInstances]),
         });
         if (reserved > 0) {
           trace('fleet_prewarm', { round: loopCount, shards: reserved });
           void reconcileFleetCapacity();
         }
+      }
+
+      /** What both calls of the job runner are given in this round. */
+      const jobPhaseOptions = (config: CiConfig) => {
+        const runnerClass = resolveCiRunnerClass(opts.project);
+        return {
+          ...{ runId, config, worktreePath, sessionId },
+          branch: opts.branch,
+          headSha: headValidatedAgainst,
+          baseSha: baseValidatedAgainst,
+          env: spawnEnv,
+          orgId: runOrgId ?? '',
+          projectId: opts.project.id,
+          ...(runnerClass ? { runnerClass } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          ...(deps.recordFailedTests
+            ? { onFailedTests: (report) => deps.recordFailedTests!(runId, report) }
+            : {}),
+          ...(deps.recordLogFailures
+            ? { onLogFailures: (report) => deps.recordLogFailures!(runId, report) }
+            : {}),
+          onJobStartup: ({ jobId, backend, phases }) =>
+            recordJobStartup(
+              { stmts: deps.stmts, now, log },
+              { projectId: opts.project.id, runId, jobName: jobId, backend, phases },
+            ),
+        } satisfies JobRunnerOptions;
+      };
+      const jobPhaseDeps = {
+        stmts: deps.stmts,
+        broadcast: deps.broadcast,
+        logStore: deps.logStore,
+      };
+
+      if (ci && firstInstances.size > 0) {
+        const leftAlone = new Set([
+          ...(kept.reuseInstances ?? []),
+          ...(kept.carryOver?.instances ?? []),
+        ]);
+        trace('first_jobs', { round: loopCount, decision: 'start', jobs: firstInstances.size });
+        attemptFirstJobs = startFirstJobs({
+          run: (hooks) =>
+            runJobs(jobPhaseDeps, {
+              ...jobPhaseOptions(ci),
+              ...hooks,
+              first: firstInstances,
+              ...(leftAlone.size > 0 ? { reuseInstances: leftAlone } : {}),
+            }),
+          // The other jobs will not run on this commit, so no machine waits for them.
+          onFailed: () => releaseFleetPrewarm(runId),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          log: (message) => log(`[finalize-orchestrator] run=${runId}: ${message}`),
+        });
       }
 
       // Phase 3: reviewer
@@ -2560,6 +2681,7 @@ export async function runFinalize(
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          await stopFirstJobs(runId);
           return terminate(
             deps,
             runId,
@@ -2572,6 +2694,7 @@ export async function runFinalize(
         // Emit active-seconds tick after review (success or fail).
         broadcastActiveSeconds(deps, runId);
         if (lastReviewerOutcome.kind === 'failed') {
+          await stopFirstJobs(runId);
           trace('reviewer', {
             round: loopCount,
             result: 'failed',
@@ -2622,6 +2745,7 @@ export async function runFinalize(
       }
 
       if (opts.signal?.aborted) {
+        await stopFirstJobs(runId);
         return cancelTerminal(deps, runId, log);
       }
 
@@ -2698,6 +2822,7 @@ export async function runFinalize(
           );
           if (upheld.length > 0) {
             trace('terminal', { result: REVIEW_DISPUTED_REASON, round: loopCount });
+            await stopFirstJobs(runId);
             return stopForDisputedReview(deps, runId, sessionId, upheld, log);
           }
         }
@@ -2714,6 +2839,7 @@ export async function runFinalize(
             round: loopCount,
             stuckFiles: stuck.review.files,
           });
+          await stopFirstJobs(runId);
           return stopForStuckReview(deps, runId, sessionId, stuck, log);
         }
       }
@@ -2737,6 +2863,7 @@ export async function runFinalize(
           round: loopCount,
           consecutiveChangesRequested,
         });
+        await stopFirstJobs(runId);
         return escalateNonConvergentReview(
           deps,
           runId,
@@ -2746,13 +2873,172 @@ export async function runFinalize(
         );
       }
 
-      if (!reviewerChangesRequested && (qa || (checksRequired && parsedCi))) {
+      /** Counts a round's results toward the flake gate and the metrics. */
+      const recordChecks = (
+        outcome: StepRunResult,
+        from: { excludeInstances?: ReadonlySet<string>; copiedFrom?: Map<string, string> },
+      ): void => {
+        // §14 metric: one row per CI step the runner actually executed.
+        // Labels include exit_code so a flaky step's exit-code distribution
+        // surfaces directly without re-derivation. `failedStep` carries the
+        // first failure; every result before it is a `passed` row.
+        {
+          const metricDeps = { stmts: deps.stmts, now, log };
+          for (const result of outcome.stepResults) {
+            const failed = outcome.failedStep != null && outcome.failedStep.index === result.index;
+            recordStepResult(metricDeps, {
+              projectId: opts.project.id,
+              runId,
+              stepName: result.name,
+              status: failed ? 'failed' : 'passed',
+              exitCode: result.exitCode,
+            });
+          }
+        }
+        // Capture any shard that recovered a genuine test failure via a
+        // same-commit config `retries:` rerun this round. These are invisible
+        // to the per-round attempt history below (their final state is
+        // `passed`), so accumulate them for the flake gate at the push step.
+        noteRecoveredFlakes(outcome.flakeRecoveredInstances ?? []);
+        // Snapshot this round's per-job state into the retry-history table so
+        // the flake-recovery classifier can later see "failed round N, passed
+        // round M". finalize_run_jobs only keeps the latest state per instance;
+        // this append is what makes per-round history durable.
+        const persisted = recordJobAttemptsForRound(
+          { stmts: deps.stmts, now, log },
+          {
+            runId,
+            round: loopCount,
+            headSha: headValidatedAgainst,
+            ...from,
+          },
+        );
+        if (!persisted) attemptHistoryPersisted = false;
+        // Refresh this run's cross-run flake-history rows from the snapshot
+        // just recorded. Idempotent upsert per instance — the final round's
+        // call reflects the run's ultimate per-instance outcome regardless of
+        // terminal path. Best-effort: a miss only degrades future flake-rate
+        // accuracy, never the gate's fail-closed correctness.
+        recordRunTestHistory(
+          { stmts: deps.stmts, now, log },
+          {
+            runId,
+            projectId: opts.project.id,
+            branch: opts.branch,
+            headSha: headValidatedAgainst,
+          },
+        );
+      };
+      /** A terminal when the run has used up its retries of timed-out steps, else null. */
+      const settleStepTimeout = (
+        outcome: StepRunResult,
+        config: CiConfig,
+      ): OrchestratorOutcome | null => {
+        // Step terminal classes: the runner already wrote `failed` /
+        // `timed_out` to the row for those classes, but NOT for `infra_error`
+        // (§10 leaves that to the orchestrator).
+        if (
+          outcome.status === 'timeout' &&
+          stepTimeoutRetriesUsed < maxStepTimeoutRetries &&
+          !runRowIsTerminal(deps, runId)
+        ) {
+          // Retry instead of parking: fall through to fix dispatch, which hands
+          // the timeout to the session agent to investigate; the next round
+          // re-runs the checks with a fresh pipeline budget.
+          stepTimeoutRetriesUsed += 1;
+          pendingTimeoutRerun = true;
+          trace('step_timeout_retry', {
+            round: loopCount,
+            used: stepTimeoutRetriesUsed,
+            max: maxStepTimeoutRetries,
+            step: outcome.failedStep?.name ?? null,
+          });
+          log(
+            `[finalize-orchestrator] step "${outcome.failedStep?.name ?? '?'}" timed out — ` +
+              `retry ${stepTimeoutRetriesUsed}/${maxStepTimeoutRetries} after investigation for run=${runId}`,
+          );
+        } else if (outcome.status === 'timeout') {
+          // A step/job ran past the per-run `timeout_minutes` WALL-CLOCK cap
+          // (step execution bills only a flat tick to active time, so the §13
+          // active-time budget is typically nowhere near exhausted here).
+          // Surface it as a pipeline-step timeout — NOT the active-time budget
+          // message, which would misleadingly read "Budget: 3600s. Consumed:
+          // 96s." for a run that stopped because one step hung.
+          postBudgetTimeoutMessageIfPossible(
+            deps,
+            runId,
+            opts,
+            sessionId,
+            budgetSeconds,
+            outcome,
+            log,
+            { class: 'pipeline_step', timeoutMinutes: config.timeoutMinutes },
+          );
+          return outcomeFromFailed(deps, runId, 'timeout', `step phase timed out`, log);
+        }
+        return null;
+      };
+
+      // The first jobs are awaited at either verdict: a failure goes into the same
+      // fix turn as the findings, and the other jobs wait for a pass.
+      let firstFailure: StepRunResult | null = null;
+      let firstPass: StepRunResult | null = null;
+      if (attemptFirstJobs && ci) {
+        if (!reviewerChangesRequested) setPhase(deps, runId, sessionId, 'tasks', 'running', log);
+        const { result: outcome, recovered } = await attemptFirstJobs.settle();
+        attemptFirstJobs = null;
+        // Also without a result: the pass is kept, and its row does not say how
+        // it came about.
+        noteRecoveredFlakes(recovered);
+        const passed =
+          outcome?.status === 'success'
+            ? firstInstances
+            : passedAmong(deps.stmts, runId, firstInstances);
+        if (outcome?.status === 'success') firstPass = outcome;
+        else firstFailure = outcome;
+        trace('first_jobs', {
+          round: loopCount,
+          decision: 'settled',
+          status: outcome?.status ?? 'no_result',
+          passed: passed.size,
+          failedStep: outcome?.failedStep?.name ?? null,
+        });
+        firstPassed = {
+          headSha: headValidatedAgainst,
+          config: ciFingerprint,
+          keys: new Set([...(kept.samePassed ?? []), ...passed]),
+        };
+        if (firstFailure || reviewerChangesRequested || opts.signal?.aborted) {
+          skipQueuedInstances(deps.stmts, runId);
+          // Without a result, only a pass says something about the commit.
+          const counted = outcome ? firstInstances : passed;
+          if (counted.size > 0) {
+            ranJobs = true;
+            const nothing = { status: 'success' as const, stepResults: [], activeSecondsBilled: 0 };
+            recordChecks(outcome ?? nothing, {
+              excludeInstances: new Set(
+                [...splitInstances(ci, () => true).picked].filter((key) => !counted.has(key)),
+              ),
+            });
+          }
+          // The rows are no longer those of the commit that was checked before.
+          if (reviewerChangesRequested && !testDataRound) lastChecked = null;
+        }
+        if (opts.signal?.aborted) return cancelTerminal(deps, runId, log);
+        if (firstFailure) {
+          releaseFleetPrewarm(runId);
+          emitFinalizeChecksRoundTimeline(jobPhaseDeps, { runId, sessionId });
+        }
+        broadcastActiveSeconds(deps, runId);
+      }
+
+      if (!reviewerChangesRequested && !firstFailure && (qa || ci)) {
         const stopped = await holdForDiskSpace();
         if (stopped) return stopped;
       }
 
       // QA's environment takes minutes to boot, so it starts next to the checks.
-      if (!reviewerChangesRequested) {
+      if (!reviewerChangesRequested && !firstFailure) {
         qa?.startRound({
           round: loopCount,
           headSha: headValidatedAgainst,
@@ -2772,14 +3058,28 @@ export async function runFinalize(
       // `parsedCi` is non-null whenever `checksRequired` is true — Phase 2
       // clears both together. Testing it here is what proves that to the
       // type checker, not a second condition.
-      if (!reviewerChangesRequested && checksRequired && parsedCi) {
+      if (firstFailure && !reviewerChangesRequested && ci) {
+        lastStepOutcome = firstFailure;
+        if (baseValidatedAgainst) {
+          lastChecked = {
+            validated: { baseSha: baseValidatedAgainst, headSha: headValidatedAgainst },
+            config: ci,
+          };
+        }
+        const timedOut = settleStepTimeout(firstFailure, ci);
+        if (timedOut) return timedOut;
+      } else if (!reviewerChangesRequested && checksRequired && parsedCi) {
         // Flip to tasks/running before the (potentially long) step phase so
         // the client shows "running checks" immediately after review completes.
         setPhase(deps, runId, sessionId, 'tasks', 'running', log);
 
         // Phase 4: tasks
-        let keptInstances: ReadonlySet<string> | undefined;
-        let reuseInstances: ReadonlySet<string> | undefined;
+        // What the first jobs passed just now is kept like an earlier result.
+        const keptNow = new Set([
+          ...(kept.reuseInstances ?? []),
+          ...(firstInstances.size > 0 ? (firstPassed?.keys ?? []) : []),
+        ]);
+        const reuseInstances = keptNow.size > 0 ? keptNow : undefined;
         // Selection left every instance out: nothing ran, so no attempt
         // history is expected from this round.
         let roundRanNoInstance = false;
@@ -2788,44 +3088,19 @@ export async function runFinalize(
         /** Commits that results copied from another run passed on. */
         const copiedFrom = new Map<string, string>();
         try {
-          // Tenant identity for the remote runner queue (local backend ignores
-          // it). getActiveOrgId throws before an org is selected — default to
-          // '' so the local path / tests are unaffected.
-          let orgId = '';
-          try {
-            orgId = getActiveOrgId();
-          } catch {
-            /* no active org — fine for the local backend */
-          }
-          // A rebase can pull in a ci.yaml change; results of jobs it touched
-          // no longer hold.
           if (roundJobReuse) {
-            const kept = reuseUnderConfig(roundJobReuse, parsedCi);
-            const reusable = kept.size;
-            // What a job that runs again needs is prepared again too, on this commit.
-            const dropped = new Set(
-              [...roundJobReuse.keys]
-                .filter((key) => !kept.has(key))
-                .map((key) => key.split('\u0000')[0]),
-            );
-            const reruns = (jobId: string): boolean =>
-              carryAction?.kind === 'rerun_fast' && !carryAction.keeps(jobId)
-                ? true
-                : !cleanMergeRound && dropped.has(jobId);
-            for (const key of splitInstances(parsedCi, reruns).picked) kept.delete(key);
             const timelineDeps = { ...orchestratorTimelineDeps(deps), stmts: deps.stmts, log };
-            if (reusable < roundJobReuse.keys.size) {
+            if (kept.reusable < roundJobReuse.keys.size) {
               log(
                 `[finalize-orchestrator] ci config changed since round ${loopCount - 1} for ` +
-                  `run=${runId}; ${reusable} of ${roundJobReuse.keys.size} job result(s) still hold`,
+                  `run=${runId}; ${kept.reusable} of ${roundJobReuse.keys.size} job result(s) still hold`,
               );
             }
-            if (kept.size > 0) keptInstances = kept;
-            if (roundRebaseMessage && kept.size > 0) {
+            if (roundRebaseMessage && kept.earlier) {
               annotateFinalizeRebaseReusedJobs(timelineDeps, {
                 messageId: roundRebaseMessage.id,
                 rebase: roundRebaseMessage.args,
-                reusedJobs: describeReusedJobs(kept, parsedCi),
+                reusedJobs: describeReusedJobs(kept.earlier, parsedCi),
               });
             } else if (roundRebaseMessage && !cleanMergeRound) {
               annotateFinalizeRebaseFullRerun(timelineDeps, {
@@ -2833,38 +3108,19 @@ export async function runFinalize(
                 rebase: roundRebaseMessage.args,
                 fullRerunNote: rerunNote(
                   testDataRound ? { ...baseDriftPolicy, mode: 'full' } : baseDriftPolicy,
-                  reusable > 0
+                  kept.reusable > 0
                     ? 'the checks that run again need every other job'
                     : 'the CI config changed since the previous round',
                 ),
               });
             }
           }
-          // Results that sit on another run's rows are copied into this one's.
-          const keptFrom = cleanMerge?.runId ?? runId;
-          if (keptFrom === runId) reuseInstances = keptInstances;
-          // An infra retry testing the same commit as its parent re-runs
-          // only what did not pass there (a reclaimed shard, say). First
-          // round only: later rounds follow a fix commit.
-          const ciFingerprint = JSON.stringify(parsedCi);
-          attemptCiFingerprints.set(runId, ciFingerprint);
-          const carryOverKeys =
-            retryOfRunId &&
-            loopCount === 1 &&
-            !keptInstances &&
-            attemptCiFingerprints.get(retryOfRunId) === ciFingerprint
-              ? collectRetryCarryOver(deps.stmts, retryOfRunId, headValidatedAgainst)
-              : null;
-          const carryOver =
-            carryOverKeys && carryOverKeys.size > 0
-              ? { fromRunId: retryOfRunId as string, instances: carryOverKeys }
-              : keptInstances && !reuseInstances
-                ? { fromRunId: keptFrom, instances: keptInstances }
-                : undefined;
+          const { carryOver } = kept;
           // A short round stands on the earlier results even where no row is copied.
-          const source = carryOver?.fromRunId ?? (cleanMergeRound ? keptFrom : runId);
+          const source =
+            carryOver?.fromRunId ?? (cleanMergeRound ? (cleanMerge?.runId ?? runId) : runId);
           if (source !== runId) resultsTakenFrom.add(source);
-          const ciRunnerClass = resolveCiRunnerClass(opts.project);
+          const jobOptions = jobPhaseOptions(parsedCi);
           let notSelectedInstances: Set<string> | undefined;
           if (cleanMergeRound) {
             // The job runner leaves instances with a kept result out of this.
@@ -2911,50 +3167,23 @@ export async function runFinalize(
           }
           // Shrink the prewarm to the shards that will actually run.
           syncFleetPrewarm(runId, parsedCi, {
-            runnerClass: ciRunnerClass,
-            orgId,
+            runnerClass: jobOptions.runnerClass,
+            orgId: jobOptions.orgId,
             skip: new Set([
               ...(notSelectedInstances ?? []),
               ...(reuseInstances ?? []),
               ...(carryOver?.instances ?? []),
             ]),
           });
-          lastStepOutcome = await runJobs(
-            {
-              stmts: deps.stmts,
-              broadcast: deps.broadcast,
-              logStore: deps.logStore,
-            },
-            {
-              runId,
-              config: parsedCi,
-              worktreePath,
-              sessionId,
-              branch: opts.branch,
-              headSha: headValidatedAgainst,
-              baseSha: baseValidatedAgainst,
-              env: spawnEnv,
-              orgId,
-              projectId: opts.project.id,
-              ...(ciRunnerClass ? { runnerClass: ciRunnerClass } : {}),
-              ...(opts.signal ? { signal: opts.signal } : {}),
-              ...(reuseInstances ? { reuseInstances } : {}),
-              ...(carryOver ? { carryOver } : {}),
-              ...(notSelectedInstances ? { notSelectedInstances } : {}),
-              ...(deps.recordFailedTests
-                ? { onFailedTests: (report) => deps.recordFailedTests!(runId, report) }
-                : {}),
-              ...(deps.recordLogFailures
-                ? { onLogFailures: (report) => deps.recordLogFailures!(runId, report) }
-                : {}),
-              onJobStartup: ({ jobId, backend, phases }) =>
-                recordJobStartup(
-                  { stmts: deps.stmts, now, log },
-                  { projectId: opts.project.id, runId, jobName: jobId, backend, phases },
-                ),
-            },
-          );
+          lastStepOutcome = await runJobs(jobPhaseDeps, {
+            ...jobOptions,
+            ...(reuseInstances ? { reuseInstances } : {}),
+            ...(carryOver ? { carryOver } : {}),
+            ...(notSelectedInstances ? { notSelectedInstances } : {}),
+          });
+          if (firstPass) lastStepOutcome = withFirstPass(lastStepOutcome, firstPass);
           roundRanNoInstance =
+            firstInstances.size === 0 &&
             notSelectedInstances !== undefined &&
             notSelectedInstances.size === splitInstances(parsedCi, () => true).picked.size;
           const carried = lastStepOutcome.carriedOverInstances ?? [];
@@ -3016,25 +3245,6 @@ export async function runFinalize(
 
         // Emit active-seconds tick after the tasks phase (success or fail).
         broadcastActiveSeconds(deps, runId);
-        // §14 metric: one row per CI step the runner actually executed.
-        // Labels include exit_code so a flaky step's exit-code distribution
-        // surfaces directly without re-derivation. `failedStep` carries the
-        // first failure; every result before it is a `passed` row.
-        {
-          const metricDeps = { stmts: deps.stmts, now, log };
-          for (const result of lastStepOutcome.stepResults) {
-            const failed =
-              lastStepOutcome.failedStep != null &&
-              lastStepOutcome.failedStep.index === result.index;
-            recordStepResult(metricDeps, {
-              projectId: opts.project.id,
-              runId,
-              stepName: result.name,
-              status: failed ? 'failed' : 'passed',
-              exitCode: result.exitCode,
-            });
-          }
-        }
         trace('checks', {
           round: loopCount,
           status: lastStepOutcome.status,
@@ -3042,89 +3252,13 @@ export async function runFinalize(
           failedStep: lastStepOutcome.failedStep?.name ?? null,
           exitCode: lastStepOutcome.failedStep?.exitCode ?? null,
         });
-        // Snapshot this round's per-job state into the retry-history table so
-        // the flake-recovery classifier can later see "failed round N, passed
-        // round M". finalize_run_jobs only keeps the latest state per instance;
-        // this append is what makes per-round history durable.
         if (!roundRanNoInstance) ranJobs = true;
-        // Capture any shard that recovered a genuine test failure via a
-        // same-commit config `retries:` rerun this round. These are invisible
-        // to the per-round attempt history below (their final state is
-        // `passed`), so accumulate them for the flake gate at the push step.
-        for (const inst of lastStepOutcome.flakeRecoveredInstances ?? []) {
-          const key = `${inst.jobId} ${inst.matrixKey}`;
-          const prev = intraPhaseFlakeRecovered.get(key);
-          if (!prev || inst.failureCount > prev.failureCount) {
-            intraPhaseFlakeRecovered.set(key, inst);
-          }
-        }
-        const persisted = recordJobAttemptsForRound(
-          { stmts: deps.stmts, now, log },
-          {
-            runId,
-            round: loopCount,
-            headSha: headValidatedAgainst,
-            ...(reuseInstances ? { excludeInstances: reuseInstances } : {}),
-            copiedFrom,
-          },
-        );
-        if (!persisted) attemptHistoryPersisted = false;
-        // Refresh this run's cross-run flake-history rows from the snapshot
-        // just recorded. Idempotent upsert per instance — the final round's
-        // call reflects the run's ultimate per-instance outcome regardless of
-        // terminal path. Best-effort: a miss only degrades future flake-rate
-        // accuracy, never the gate's fail-closed correctness.
-        recordRunTestHistory(
-          { stmts: deps.stmts, now, log },
-          {
-            runId,
-            projectId: opts.project.id,
-            branch: opts.branch,
-            headSha: headValidatedAgainst,
-          },
-        );
-        // Step terminal classes: the runner already wrote `failed` /
-        // `timed_out` to the row for those classes, but NOT for `infra_error`
-        // (§10 leaves that to the orchestrator).
-        if (
-          lastStepOutcome.status === 'timeout' &&
-          stepTimeoutRetriesUsed < maxStepTimeoutRetries &&
-          !runRowIsTerminal(deps, runId)
-        ) {
-          // Retry instead of parking: fall through to fix dispatch, which hands
-          // the timeout to the session agent to investigate; the next round
-          // re-runs the checks with a fresh pipeline budget.
-          stepTimeoutRetriesUsed += 1;
-          pendingTimeoutRerun = true;
-          trace('step_timeout_retry', {
-            round: loopCount,
-            used: stepTimeoutRetriesUsed,
-            max: maxStepTimeoutRetries,
-            step: lastStepOutcome.failedStep?.name ?? null,
-          });
-          log(
-            `[finalize-orchestrator] step "${lastStepOutcome.failedStep?.name ?? '?'}" timed out — ` +
-              `retry ${stepTimeoutRetriesUsed}/${maxStepTimeoutRetries} after investigation for run=${runId}`,
-          );
-        } else if (lastStepOutcome.status === 'timeout') {
-          // A step/job ran past the per-run `timeout_minutes` WALL-CLOCK cap
-          // (step execution bills only a flat tick to active time, so the §13
-          // active-time budget is typically nowhere near exhausted here).
-          // Surface it as a pipeline-step timeout — NOT the active-time budget
-          // message, which would misleadingly read "Budget: 3600s. Consumed:
-          // 96s." for a run that stopped because one step hung.
-          postBudgetTimeoutMessageIfPossible(
-            deps,
-            runId,
-            opts,
-            sessionId,
-            budgetSeconds,
-            lastStepOutcome,
-            log,
-            { class: 'pipeline_step', timeoutMinutes: parsedCi.timeoutMinutes },
-          );
-          return outcomeFromFailed(deps, runId, 'timeout', `step phase timed out`, log);
-        }
+        recordChecks(lastStepOutcome, {
+          ...(kept.reuseInstances ? { excludeInstances: kept.reuseInstances } : {}),
+          copiedFrom,
+        });
+        const timedOut = settleStepTimeout(lastStepOutcome, parsedCi);
+        if (timedOut) return timedOut;
         if (lastStepOutcome.status === 'infra_error') {
           // Honor the step result's machine reason so a runner lost to an EC2
           // Spot reclaim surfaces as `spot_reclaimed` (generous retry cap), not
@@ -3152,7 +3286,7 @@ export async function runFinalize(
       } else {
         // Reviewer requested changes — skip CI; fix dispatch comes next.
         releaseFleetPrewarm(runId);
-        lastStepOutcome = null;
+        lastStepOutcome = firstFailure;
         trace('checks', { round: loopCount, status: 'skipped_changes_requested' });
       }
 
@@ -3303,7 +3437,7 @@ export async function runFinalize(
             const additivePaths = additivePathsOf(await loadBaseDriftRules(worktreePath));
             let waitAnnounced = false;
             const turn = await takeLandingTurn({
-              scope: `${activeOrgIdOrUndefined() ?? ''}/${opts.project.id}/${opts.baseBranch}`,
+              scope: `${runOrgId ?? ''}/${opts.project.id}/${opts.baseBranch}`,
               runId,
               change: {
                 worktreePath,
@@ -3922,6 +4056,7 @@ export async function runFinalize(
     try {
       return await driveAttemptInner(runId, retryOfRunId, initialSessionId, initialWorktreePath);
     } finally {
+      await stopFirstJobs(runId);
       releaseFleetPrewarm(runId);
       const done = (): void => releaseLandingTurn(runId);
       if (landing) void landing.then(done, done);
@@ -5403,6 +5538,90 @@ function collectJobReuse(
     }
   }
   return keys.size > 0 ? { keys, config: parsedCi } : null;
+}
+
+interface KeptResults {
+  /** Results of `reuse` that hold under the round's CI config. */
+  reusable: number;
+  /** Those of them that are kept. */
+  earlier?: ReadonlySet<string>;
+  /** What this run passed on this very commit. */
+  samePassed?: ReadonlySet<string>;
+  /** Kept on rows this run has. */
+  reuseInstances?: ReadonlySet<string>;
+  /** Kept on rows of another run, which are copied. */
+  carryOver?: { fromRunId: string; instances: ReadonlySet<string> };
+}
+
+/** The job results a round starts with, which its checks do not run again. */
+function resolveKeptResults(
+  stmts: RetryCarryOverStmts,
+  args: {
+    config: CiConfig;
+    /** Results of an earlier round. */
+    reuse: JobReuse | null;
+    /** Which jobs may keep one; null when any may. */
+    keeps: ((jobId: string) => boolean) | null;
+    cleanMerge: boolean;
+    runId: string;
+    /** The run that has the rows of `reuse`. */
+    keptFrom: string;
+    samePassed: ReadonlySet<string> | null;
+    retryOf: { runId: string; headSha: string } | null;
+  },
+): KeptResults {
+  const { config, reuse, runId, samePassed } = args;
+  let reusable = 0;
+  let earlier: Set<string> | undefined;
+  if (reuse) {
+    // A rebase can pull in a ci.yaml change; results of jobs it touched no
+    // longer hold.
+    const held = reuseUnderConfig(reuse, config);
+    reusable = held.size;
+    // What a job that runs again needs is prepared again too, on this commit.
+    const dropped = new Set(
+      [...reuse.keys].filter((key) => !held.has(key)).map((key) => key.split('\u0000')[0]),
+    );
+    const reruns = (jobId: string): boolean =>
+      args.keeps && !args.keeps(jobId) ? true : !args.cleanMerge && dropped.has(jobId);
+    for (const key of splitInstances(config, reruns).picked) held.delete(key);
+    if (held.size > 0) earlier = held;
+  }
+  const onOwnRows = new Set([
+    ...(args.keptFrom === runId ? (earlier ?? []) : []),
+    ...(samePassed ?? []),
+  ]);
+  const fromParent =
+    args.retryOf && !earlier
+      ? collectRetryCarryOver(stmts, args.retryOf.runId, args.retryOf.headSha)
+      : null;
+  const carryOver =
+    args.retryOf && fromParent && fromParent.size > 0
+      ? { fromRunId: args.retryOf.runId, instances: fromParent }
+      : earlier && args.keptFrom !== runId
+        ? { fromRunId: args.keptFrom, instances: earlier }
+        : null;
+  return {
+    reusable,
+    ...(earlier ? { earlier } : {}),
+    ...(samePassed ? { samePassed } : {}),
+    ...(onOwnRows.size > 0 ? { reuseInstances: onOwnRows } : {}),
+    ...(carryOver ? { carryOver } : {}),
+  };
+}
+
+/** One checks round, whose first jobs passed next to the review. */
+function withFirstPass(rest: StepRunResult, first: StepRunResult): StepRunResult {
+  const flakes = [
+    ...(first.flakeRecoveredInstances ?? []),
+    ...(rest.flakeRecoveredInstances ?? []),
+  ];
+  return {
+    ...rest,
+    stepResults: [...first.stepResults, ...rest.stepResults].sort((a, b) => a.index - b.index),
+    activeSecondsBilled: first.activeSecondsBilled + rest.activeSecondsBilled,
+    ...(flakes.length > 0 ? { flakeRecoveredInstances: flakes } : {}),
+  };
 }
 
 /**

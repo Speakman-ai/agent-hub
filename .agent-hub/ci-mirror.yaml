@@ -58,6 +58,8 @@ jobs:
   # No GitHub counterpart: the short whole-repo checks that also run on their
   # own when main moved under a validated run (clean_merge_jobs).
   consistency: finalize-only
+  # No GitHub counterpart: the server typecheck alone, for the same rounds.
+  server-typecheck: finalize-only
   # No GitHub counterpart: checks ops/terraform before merge with the version
   # release-all.yml applies it with.
   terraform: finalize-only

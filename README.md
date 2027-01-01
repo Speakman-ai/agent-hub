@@ -80,7 +80,8 @@ one place.
 Before any agent's work gets pushed, **Finalize** rebases the branch, runs an
 in-hub review, and runs your `.agent-hub/ci.yaml` checks on an isolated
 Docker-in-Docker runner capped to match a GitHub-hosted runner. Failing checks
-send a fix turn back to the agent automatically. Each session picks an
+send a fix turn back to the agent automatically. Short checks can
+[run first](docs/guides/finalize-first-jobs.md), next to the review. Each session picks an
 automation level (Manual, Review, Push, or Merge) that decides how far Finalize
 goes on its own. Runners can live on the Hub host or on an autoscaling EC2 fleet.
 

@@ -374,7 +374,9 @@ export function useFinalizeRun({
       // last active phase is `tasks`. This is what lets a subsequent flip to
       // `dispatching` be recognised as a checks fix even if no explicit
       // phase-change event for `tasks` was observed first.
-      lastActivePhaseRef.current = 'tasks';
+      // The exception is a job that runs next to the review.
+      const besideReview = detail.beside_review === true;
+      if (!besideReview) lastActivePhaseRef.current = 'tasks';
       const eventRunId = detail.run_id;
       const switchesRun = Boolean(
         eventRunId && runIdRef.current && eventRunId !== runIdRef.current,
@@ -383,7 +385,7 @@ export function useFinalizeRun({
         if (switchesRun) runIdRef.current = eventRunId;
         setRun((prev: any) => {
           if (prev?.id === eventRunId) {
-            if (isTerminalStatus(prev.status)) return prev;
+            if (isTerminalStatus(prev.status) || besideReview) return prev;
             return prev.status === 'running' && prev.phase === 'tasks'
               ? prev
               : { ...prev, status: 'running', phase: 'tasks' };
@@ -391,8 +393,9 @@ export function useFinalizeRun({
           return {
             id: eventRunId,
             session_id: detail.session_id ?? sessionIdRef.current,
-            phase: 'tasks',
-            status: 'running',
+            ...(besideReview
+              ? { phase: 'review', status: 'reviewing' }
+              : { phase: 'tasks', status: 'running' }),
           };
         });
       }

@@ -17,6 +17,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { BASE_DRIFT_RULES_PATH } from './base-drift-rules.js';
 import { DEFAULT_CI_CONFIG_RELATIVE_PATH } from './finalize-keys.js';
+import { FIRST_JOBS_PATH } from './first-jobs.js';
 import { matchesAnyGlob } from './flake-recovery.js';
 
 export const TEST_DATA_RULES_PATH = '.agent-hub/test-data.yaml';
@@ -25,6 +26,7 @@ export const TEST_DATA_RULES_PATH = '.agent-hub/test-data.yaml';
 const CHECK_SETTINGS = new Set([
   TEST_DATA_RULES_PATH,
   BASE_DRIFT_RULES_PATH,
+  FIRST_JOBS_PATH,
   DEFAULT_CI_CONFIG_RELATIVE_PATH,
 ]);
 

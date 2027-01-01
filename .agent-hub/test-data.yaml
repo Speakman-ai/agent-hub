@@ -10,6 +10,6 @@ paths:
   # Says how to reach each feature, and which seed data it needs.
   - .agent-hub/features.yaml
 
-# Every job that tests, type-checks, lints or scans those files. `consistency`
-# holds the server typecheck; no other package imports the fixture.
-jobs: [test-data, registries, consistency, lint, secret-scan]
+# Every job that tests, type-checks, lints or scans those files. No package but
+# the server imports the fixture.
+jobs: [test-data, registries, consistency, server-typecheck, lint, secret-scan]

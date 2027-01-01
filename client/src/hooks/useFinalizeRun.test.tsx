@@ -776,6 +776,31 @@ describe('useFinalizeRun — awaitingChecksFix (pre-dispatch phase, not step lis
     expect(ref.current?.awaitingChecksFix).toBe(false);
   });
 
+  it('stays in the review on a step event of a job that runs next to it', async () => {
+    (api.getLatestFinalizeRunForSession as any).mockResolvedValueOnce({
+      run: fakeRun({ status: 'reviewing', phase: 'review' }),
+    });
+    const ref: { current: any } = { current: null };
+    render(<HookProbe args={{ sessionId: 's1' }} capture={ref} />);
+    await waitFor(() => expect(ref.current?.phase).toBe('review'));
+    const send = (type: string, detail: object) =>
+      act(async () => {
+        window.dispatchEvent(new CustomEvent(type, { detail: { run_id: 'run-1', ...detail } }));
+      });
+    await send('finalize_run_step_state', {
+      ...{ step_index: 1, step_name: 'rules', state: 'running', beside_review: true },
+    });
+    expect(ref.current?.steps).toMatchObject([{ name: 'rules', state: 'running' }]);
+    expect(ref.current?.status).toBe('reviewing');
+
+    (api.getLatestFinalizeRunForSession as any).mockResolvedValue({
+      run: fakeRun({ status: 'dispatching', phase: 'review' }),
+    });
+    await send('finalize_run_phase_changed', { status: 'dispatching' });
+    await waitFor(() => expect(ref.current?.status).toBe('dispatching'));
+    expect(ref.current?.awaitingChecksFix).toBe(false);
+  });
+
   it('treats a live step event as tasks activity so a later dispatch is a checks fix', async () => {
     // The run was reviewing; then checks start (a step event lands) and fail —
     // the step event alone must mark the active phase as `tasks`.

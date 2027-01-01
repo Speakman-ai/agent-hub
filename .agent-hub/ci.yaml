@@ -244,11 +244,14 @@ jobs:
         run: cd server && npx vitest run finalize/repo-ci-yaml.test.ts finalize/repo-base-drift.test.ts feature-map.repo.test.ts
 
   # ── Whole-repo consistency (finalize-only) ──────────────────────────
-  # Tests that hold a full list in the code to a rule, plus the server
-  # typecheck: what two changes break together although git merges them cleanly.
-  # Named in .agent-hub/base-drift.yaml (clean_merge_jobs), so it also runs
-  # alone on the combined code when main moved after a run was validated. Keep
-  # it short for that. A test belongs here when an entry added anywhere in the
+  # Tests that hold a full list in the code to a rule: what two changes break
+  # together although git merges them cleanly. Named in
+  # .agent-hub/base-drift.yaml (clean_merge_jobs), so it also runs on the
+  # combined code when main moved after a run was validated, and in
+  # .agent-hub/first-jobs.yaml, so it runs next to the review and every other
+  # job waits for it. Keep it at about a minute for that. The server shards run
+  # these tests again, which costs each of them a few seconds and keeps the test
+  # inventory complete. A test belongs here when an entry added anywhere in the
   # repo can fail it; server/consistency-job.test.ts fails for one that lists
   # source files and is missing. Mapped `finalize-only` in
   # .agent-hub/ci-mirror.yaml.
@@ -314,8 +317,6 @@ jobs:
           ../mobile/src/utils/appIconLucide.test.ts
           ../mobile/src/utils/noBlueGrayColors.test.ts
           ../mobile/src/utils/removedQaControls.test.ts
-      - name: Typecheck (server)
-        run: npm run typecheck:server
 
   # ── Terraform on the release's version (finalize-only) ──────────────
   # Init, validate and `terraform test` on ops/terraform with the version
@@ -374,3 +375,21 @@ jobs:
         run: cd server && npm ci --ignore-scripts --include=dev
       - name: Build the images this change touches
         run: npm run build:changed-images
+
+  # ── Server typecheck on its own (finalize-only) ─────────────────────
+  # The other half of what two changes break together although git merges them
+  # cleanly (clean_merge_jobs in .agent-hub/base-drift.yaml). Apart from
+  # `consistency`, which would take more than twice as long with it while every
+  # other job waits. `build` typechecks all packages, which is too long for a
+  # round that only looks at what main gained. Mapped `finalize-only` in
+  # .agent-hub/ci-mirror.yaml.
+  server-typecheck:
+    runs-on: ubuntu-24.04
+    retries: 1
+    steps:
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --include=dev
+      - name: Install server dependencies
+        run: cd server && npm ci --include=dev
+      - name: Typecheck (server)
+        run: npm run typecheck:server

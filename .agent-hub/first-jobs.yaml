@@ -1,0 +1,13 @@
+# Jobs that start right after the rebase, next to the review. A failure reaches
+# the agent in the same fix turn as the review's findings, and no other job is
+# started in that round. Read by server/finalize/first-jobs.ts, checked by
+# server/finalize/repo-base-drift.test.ts.
+#
+# Every other job waits for these, so a job is worth it only when it is about as
+# short as a review (median 46 seconds) and does fail. `consistency` takes about
+# a minute with installs. `lint` takes 2 to 4 and failed in none of 127 rounds.
+#
+# Estimate: a failure is reported 12 to 21 minutes sooner; an approved round takes
+# about 40 seconds longer (docs/guides/finalize-first-jobs.md).
+version: 1
+jobs: [consistency]

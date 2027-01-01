@@ -95,6 +95,26 @@ export const DISPUTED_SAMPLES: readonly DisputedSample[] = [
   },
 ];
 
+export type FirstJobsSample =
+  | 'failed'
+  | 'failedWithFindings'
+  | 'passed'
+  | 'besideReview'
+  | 'outlastsReview'
+  | 'withoutSetting'
+  | 'noRunner';
+
+/** Sessions of first-jobs.ts: what comes of a job that runs next to the review. */
+export const FIRST_JOBS_SAMPLES: readonly { key: FirstJobsSample; name: string }[] = [
+  { key: 'failed', name: 'First job failed, review approved' },
+  { key: 'failedWithFindings', name: 'First job failed, review has findings' },
+  { key: 'passed', name: 'First job passed and was kept' },
+  { key: 'besideReview', name: 'First job runs next to the review' },
+  { key: 'outlastsReview', name: 'First job runs longer than the review' },
+  { key: 'withoutSetting', name: 'No first jobs, one check failed' },
+  { key: 'noRunner', name: 'First job got no runner' },
+];
+
 /** The session whose Finalize run the Hub's refusal of the reviewer key ended. */
 export const DISK_FULL_SESSION_NAME = 'Shorten the export file names';
 export const DISK_WAIT_SESSION_NAME = 'Export the board while the disk is full';
@@ -649,6 +669,20 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
         { role: 'assistant', content: 'Export files are named by date now.', minutesAgo: 400 },
       ],
     },
+    // Their runs are made by first-jobs.ts on every boot.
+    ...FIRST_JOBS_SAMPLES.map(({ key, name }, i) => ({
+      key: `first-jobs-${key}`,
+      agent: 'dev',
+      name,
+      messages: [
+        {
+          role: 'user' as const,
+          content: 'Leave archived cards out of the board export.',
+          minutesAgo: 500 + 2 * i,
+        },
+        { role: 'assistant' as const, content: 'Done and committed.', minutesAgo: 499 + 2 * i },
+      ],
+    })),
     // Its worktree and commit are made by rebase-conflict.ts, by session name.
     {
       key: 'rebase-conflict',

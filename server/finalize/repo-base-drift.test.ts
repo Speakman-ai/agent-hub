@@ -1,6 +1,7 @@
 /**
- * THIS repository's `.agent-hub/base-drift.yaml`: a wrong entry lets a check be
- * skipped or a file be merged wrongly, so it is held to the repo.
+ * THIS repository's `.agent-hub/base-drift.yaml` and `first-jobs.yaml`: a wrong
+ * entry lets a check be skipped or a file be merged wrongly, so they are held to
+ * the repo.
  */
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
@@ -14,6 +15,7 @@ import {
   type BaseDriftRules,
 } from './base-drift-rules.js';
 import { loadCiConfigFromFile } from './ci-config.js';
+import { FIRST_JOBS_PATH, parseFirstJobs } from './first-jobs.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let rules: BaseDriftRules;
@@ -28,6 +30,16 @@ beforeAll(async () => {
   jobIds = Object.keys(ci.config.jobs);
 });
 
+describe('agent-hub repo: .agent-hub/first-jobs.yaml', () => {
+  it('runs the rule tests first, and no job that waits for another', async () => {
+    const first = parseFirstJobs(readFileSync(path.join(REPO, FIRST_JOBS_PATH), 'utf8'));
+    expect(first).toEqual({ ok: true, jobs: ['consistency'] });
+    const ci = await loadCiConfigFromFile(path.join(REPO, '.agent-hub/ci.yaml'));
+    if (!ci.ok) throw new Error(ci.error.message);
+    expect(ci.config.jobs.consistency.needs).toEqual([]);
+  });
+});
+
 describe('agent-hub repo: .agent-hub/base-drift.yaml', () => {
   it('names only jobs and registry files that exist', () => {
     expect(rules.registries.length).toBeGreaterThan(0);
@@ -37,10 +49,11 @@ describe('agent-hub repo: .agent-hub/base-drift.yaml', () => {
     }
   });
 
-  it('checks clean merges with a job that exists and runs the Hub job registry test', async () => {
-    expect(rules.cleanMergeJobs).toEqual(['consistency']);
+  it('checks clean merges with the rule tests and the server typecheck', async () => {
+    expect(rules.cleanMergeJobs).toEqual(['consistency', 'server-typecheck']);
     const ci = await loadCiConfigFromFile(path.join(REPO, '.agent-hub/ci.yaml'));
     if (!ci.ok) throw new Error(ci.error.message);
+    expect(ci.config.jobs['server-typecheck'].steps.at(-1)?.run).toBe('npm run typecheck:server');
     const script = ci.config.jobs.consistency.steps.map((s) => s.run).join('\n');
     const files = script.match(/[\w./-]+\.test\.ts/g) ?? [];
     expect(files).toContain('hub-jobs.test.ts');

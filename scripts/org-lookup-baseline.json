@@ -14,9 +14,6 @@
     "server/desktop-runner/session-move.ts": {
       "allowed": 1
     },
-    "server/finalize/orchestrator.ts": {
-      "allowed": 1
-    },
     "server/finalize/push-run.ts": {
       "allowed": 1
     },
