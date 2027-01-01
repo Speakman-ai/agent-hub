@@ -25,7 +25,7 @@ export interface HubResponse {
 }
 
 export type HubRequest = (
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: { json: unknown } | { ndjson: string },
   headers?: Record<string, string>,

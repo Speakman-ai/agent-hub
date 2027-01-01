@@ -4,9 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { saveStripeConnection } from '../billing/stripe-connection-store.js';
 import { prepareDeploymentCheckout } from '../deploy/deployment-checkout.js';
 import { currentDbHandle } from '../db.js';
+import { getActiveOrgId, initOrgsDb, setOrgsDbPathForTests } from '../orgs.js';
 import { probePreviewConfigAtSha } from '../preview/pr-environment-config.js';
+import { autonomy } from '../test/autonomy.js';
 import type { Project } from '../types.js';
 import { QaEnvironmentConfigError } from './qa-environment.js';
 import { resolvePreviewQaPlan } from './qa-environment-setup.js';
@@ -119,6 +122,30 @@ it('reads the preview config at the commit, which the project workspace does not
   });
   expect(await probePreviewConfigAtSha(project, sha)).toBe('unresolved');
   expect(await probePreviewConfigAtSha(project, sha, session)).toBe('present');
+});
+
+it('gives the sandbox app key of a self-running project, and never a live one', async () => {
+  setOrgsDbPathForTests(path.join(root, 'orgs.db'));
+  initOrgsDb();
+  for (const mode of ['live', 'sandbox'] as const) {
+    saveStripeConnection({
+      ...{ orgId: getActiveOrgId(), projectId: project.id, mode, accountId: 'acct_1' },
+      ...{ accountFrom: 'stripe', webhookSecret: null, managedExpected: true },
+      ...{ hubKey: `rk_${mode}_hub`, appKey: `rk_${mode}_app`, connectedBy: null },
+      ...{ managedState: 'active', managedFrom: 'person', managedAt: 1, now: 1, nextCheckAt: 1 },
+    });
+  }
+  const envOf = async (p: Project) =>
+    (
+      await resolvePreviewQaPlan(currentDbHandle(), {
+        ...{ project: p, sourcePath: session, headSha: sha },
+      })
+    ).env;
+  const env = await envOf({ ...project, autonomy: autonomy() });
+  expect(env).toMatchObject({ STRIPE_SECRET_KEY: 'rk_sandbox_app' });
+  expect(JSON.stringify(env)).not.toMatch(/rk_live|rk_sandbox_hub/);
+  expect(await envOf(project)).toEqual({});
+  setOrgsDbPathForTests(null);
 });
 
 it('separates a bad config from a commit that cannot be read', async () => {

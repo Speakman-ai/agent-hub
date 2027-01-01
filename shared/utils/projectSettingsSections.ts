@@ -11,6 +11,7 @@ export const PROJECT_SETTINGS_SECTIONS = [
   { key: 'database', label: 'Database' },
   { key: 'domain', label: 'Web address' },
   { key: 'email', label: 'Email' },
+  { key: 'billing', label: 'Payments' },
   { key: 'optimization', label: 'Optimization' },
   { key: 'secrets', label: 'Secrets' },
   { key: 'members', label: 'Members' },
@@ -34,6 +35,7 @@ const SELF_RUNNING_SECTIONS: readonly string[] = [
   'database',
   'domain',
   'email',
+  'billing',
 ];
 
 /** The sections this project has. */

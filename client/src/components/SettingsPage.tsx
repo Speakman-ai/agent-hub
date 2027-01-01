@@ -59,6 +59,7 @@ import ProjectMembersSection from './ProjectMembersSection';
 import ProductOwnerSection from './ProductOwnerSection';
 import ProjectAutonomySection from './ProjectAutonomySection';
 import ProductionDomainSection from './ProductionDomainSection';
+import ProjectBillingSettings from './ProjectBillingSettings';
 import ProductionEmailSection from './ProductionEmailSection';
 import ProjectGoalsSection from './ProjectGoalsSection';
 import ProjectSetupStatus from './ProjectSetupStatus';
@@ -66,6 +67,7 @@ import ProductionDatabaseSection from './ProductionDatabaseSection';
 import { SETUP_STATUS_COPY } from '@shared/utils/setupStatus';
 import { GOALS_COPY } from '@shared/utils/projectGoals';
 import { PRODUCTION_DATABASE_COPY } from '@shared/utils/productionDatabase';
+import { BILLING_COPY } from '@shared/utils/billingConnection';
 import { DOMAIN_COPY } from '@shared/utils/productionDomain';
 import { EMAIL_COPY } from '@shared/utils/productionEmail';
 import ContextFilePanel from './ContextFilePanel';
@@ -962,6 +964,7 @@ const SECTION_HINTS: Record<ProjectSettingsSection, string> = {
   setup: SETUP_STATUS_COPY.hint,
   database: PRODUCTION_DATABASE_COPY.hint,
   domain: DOMAIN_COPY.intro,
+  billing: BILLING_COPY.intro,
   email: EMAIL_COPY.intro,
   optimization: 'Budgets and learning loops that tune how agents work in this project.',
   secrets: "Environment secrets injected into this project's sessions.",
@@ -1261,6 +1264,8 @@ export function ProjectsSection({
         return <ProductionDatabaseSection project={p} />;
       case 'domain':
         return <ProductionDomainSection key={p.id} project={p} revision={projects} />;
+      case 'billing':
+        return <ProjectBillingSettings key={p.id} project={p} revision={projects} />;
       case 'email':
         return <ProductionEmailSection key={p.id} project={p} revision={projects} />;
       case 'optimization':

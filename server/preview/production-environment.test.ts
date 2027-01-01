@@ -72,6 +72,7 @@ import {
 import { createEnvironmentReaper } from './environment-reaper.js';
 import { APP_PORT_RANGE } from './production-app-ports.js';
 import { getInstance, loadRedactionValues, patchInstance } from './production-environment-store.js';
+import { saveStripeConnection } from '../billing/stripe-connection-store.js';
 import { purgeProjectMail, saveSender, senderToken } from './production-email-store.js';
 import { redactProductionOutput } from './production-redaction.js';
 import {
@@ -283,6 +284,8 @@ const app = {
 async function runnerBuilds(
   result?: { status: 'failed'; detail: string; appFault: boolean },
   beforeAnswer: () => Promise<void> = async () => {},
+  /** Variables the Hub adds to the build, which the app passes on. */
+  added: Record<string, string> = {},
 ) {
   await supervisor.tick();
   const { token } = await registerAgent(hubUrl, 'fleet', 'shared', undefined, ['production-build']);
@@ -292,11 +295,13 @@ async function runnerBuilds(
   builds++;
   const { productionBuild: build, env } = job.spec;
   if (result) return hub.postProductionResult(job.jobId, result);
-  expect(env).toEqual({ TOKEN: SECRET });
+  expect(env).toEqual({ TOKEN: SECRET, ...added });
   const tags = [0, 1].map((n) => `agent-hub-app/${build!.instanceId}:${n}`);
   archives.set(build!.uploadUrl.replace('up:', 'get:'), tags);
   const image = (n: number) => ({ image: tags[n]!, volumes: [], hasHealthcheck: false });
-  const plan = planProductionApp(app, build!.target, { web: image(0), db: image(1) });
+  const { web, db } = app.services;
+  const services = { web: { environment: { ...web.environment, ...added } }, db };
+  const plan = planProductionApp({ services }, build!.target, { web: image(0), db: image(1) });
   await beforeAnswer();
   await hub.postProductionResult(job.jobId, { status: 'built', plan });
 }
@@ -1272,6 +1277,37 @@ describe('a secret that was changed after the app got it', () => {
     purgeProjectMail(key);
     expect(senderToken(key)).toBeNull();
     expect(await failsPrinting('ahmail_first-access-token')).toContain('tried ***');
+  });
+
+  it('includes the Stripe key: only its host gets the live app key, and it stays masked', async () => {
+    const key = { orgId: getActiveOrgId(), projectId: project.id };
+    const connect = (mode: 'live' | 'sandbox', which: string) =>
+      saveStripeConnection({
+        ...{ ...key, mode, accountId: 'acct_1', accountFrom: 'stripe', webhookSecret: null },
+        ...{ hubKey: `rk_${mode}_hub_${which}`, appKey: `rk_${mode}_app_${which}` },
+        ...{ managedExpected: true, managedState: 'active', managedFrom: 'person', managedAt: 1 },
+        ...{ connectedBy: null, now: clock, nextCheckAt: clock },
+      });
+    connect('live', 'first');
+    connect('sandbox', 'first');
+    started();
+    // The build runs on the CI fleet and sees placeholders.
+    await runnerBuilds(undefined, undefined, {
+      STRIPE_SECRET_KEY: 'agent-hub-stripe-app-key',
+      STRIPE_WEBHOOK_SECRET: 'agent-hub-stripe-webhook-secret',
+      STRIPE_MANAGED_PAYMENTS: 'on',
+    });
+    await machinesCome();
+    let given = '';
+    onlyMachine().docker.onRun = (argv) => {
+      for (const file of flagValues(argv, '--env-file')) given += readFileSync(file, 'utf8');
+    };
+    for (let n = 0; n < 2; n++) await hostsWork();
+    expect(given).toContain('rk_live_app_first');
+    expect(given).not.toMatch(/rk_live_hub|rk_sandbox/);
+    connect('live', 'second');
+    const logs = await failsPrinting('rk_live_app_first', 'rk_live_app_second');
+    expect(logs).toContain('tried *** and ***');
   });
 
   it('is kept encrypted, answered by nothing, and removed with the logs', async () => {

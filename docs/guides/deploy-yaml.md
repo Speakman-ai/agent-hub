@@ -64,6 +64,11 @@ production and in pull request and QA environments, whose mail is kept in the Hu
 and never sent. Pass them on in the compose file and leave them out of `secrets`.
 `docs/deployment/production-mail.md` has the requests.
 
+An app that charges people gets `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and
+`STRIPE_MANAGED_PAYMENTS` the same way once a person connected a Stripe account: the
+live ones in production, those of the sandbox in pull request and QA environments.
+`docs/deployment/stripe-connection.md` has the rules.
+
 See the `deploy-setup` skill for the full environment and step reference
 (`approval`, `runs-on`, `timeout_minutes`, `origin`, `readiness`,
 `github_workflow` steps).

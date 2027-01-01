@@ -73,6 +73,9 @@
  *   - eleven whose live site is looked at after a deploy by hand: one complete, four with one
  *     thing missing, one that its second deploy repairs, and five with a file too long to
  *     read. And one whose visitors are being moved to another version (`outreach.ts`);
+ *   - eight for the Payments settings: four with no Stripe account, two whose agent asked to
+ *     disconnect it, one whose key stopped working and one with Managed Payments off
+ *     (`stripe.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -136,6 +139,7 @@ import {
   startSecurityStandIns,
   type SeedSecurity,
 } from './security.js';
+import { seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
@@ -347,6 +351,8 @@ const PROJECTS: Array<{
   outreach?: SeedOutreach;
   /** A person took production deploys off the always-ask list. */
   deploysFreely?: true;
+  /** What its Payments settings show. */
+  stripe?: SeedStripe;
   /** An unattended setup of it is in Finalize. */
   setupInFinalize?: SeedSetupInFinalize;
   /** Who it ran as, set once it exists: no route can store someone else. */
@@ -1033,6 +1039,70 @@ const PROJECTS: Array<{
     productOwner: 'busy',
   },
   {
+    id: 'self-running-payments-connect',
+    name: 'Self-running (payments, to connect)',
+    color: '#635BFF',
+    icon: '💳',
+    epics: [],
+    stripe: 'connect',
+  },
+  {
+    id: 'self-running-payments-refused',
+    name: 'Self-running (payments, refused keys)',
+    color: '#635BFF',
+    icon: '🚫',
+    epics: [],
+    stripe: 'refused',
+  },
+  {
+    id: 'self-running-payments-sandbox',
+    name: 'Self-running (payments, live and sandbox)',
+    color: '#635BFF',
+    icon: '🧪',
+    epics: [],
+    stripe: 'sandbox',
+  },
+  {
+    id: 'self-running-payments-masked',
+    name: 'Self-running (payments, masked keys)',
+    color: '#635BFF',
+    icon: '🙈',
+    epics: [],
+    stripe: 'masked',
+  },
+  {
+    id: 'self-running-payments-asked-1',
+    name: 'Self-running (payments, agent asks to disconnect 1)',
+    color: '#635BFF',
+    icon: '🔌',
+    epics: [],
+    stripe: 'asked',
+  },
+  {
+    id: 'self-running-payments-asked-2',
+    name: 'Self-running (payments, agent asks to disconnect 2)',
+    color: '#635BFF',
+    icon: '🔌',
+    epics: [],
+    stripe: 'asked',
+  },
+  {
+    id: 'self-running-payments-key-gone',
+    name: 'Self-running (payments, key stopped working)',
+    color: '#635BFF',
+    icon: '🔑',
+    epics: [],
+    stripe: 'key-gone',
+  },
+  {
+    id: 'self-running-payments-managed-off',
+    name: 'Self-running (payments, Managed Payments off)',
+    color: '#635BFF',
+    icon: '📴',
+    epics: [],
+    stripe: 'managed-off',
+  },
+  {
     id: 'self-running-outreach-approve-supervised',
     name: 'Self-running (outreach, to approve, supervised)',
     color: '#F59E0B',
@@ -1541,7 +1611,7 @@ export async function seedSelfRunningProjects(opts: {
 }): Promise<void> {
   const { broadcast } = opts;
   async function send<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     url: string,
     json?: unknown,
     headers?: Record<string, string>,
@@ -1594,6 +1664,7 @@ export async function seedSelfRunningProjects(opts: {
   }
 
   startSecurityStandIns(broadcast);
+  startStripeStandIn();
   // Everybody but the Admin: only the Owner has an account connected.
   startOutreachStandIns((userId) => userId !== BULK_USERS.admin.id);
 
@@ -1857,6 +1928,7 @@ export async function seedSelfRunningProjects(opts: {
       seedSecurity(seed.security);
     }
     if (seed.outreach) seedOutreach(seed.outreach);
+    if (seed.stripe) await seedStripe(findProject(id)!, seed.stripe, { broadcast, send });
     if (id === REPORTS_PROJECT || id === REPORTS_OFF_PROJECT) {
       await seedOperationsReports({ send, broadcast, projectId: id });
     }

@@ -101,6 +101,7 @@ export const PURCHASE = 'purchase';
 export const DEPLOYED_DATA_DELETION = 'deployed_data_deletion';
 export const RAISE_SPEND_CAP = 'raise_spend_cap';
 export const APP_ANNOUNCEMENT = 'app_announcement';
+export const PAYMENT_ACCOUNT_CHANGE = 'payment_account_change';
 
 registerAlwaysAskKind(PRODUCTION_DEPLOY, {
   label: 'Production deploy',
@@ -154,4 +155,11 @@ registerAlwaysAskKind(APP_ANNOUNCEMENT, {
   verb: 'send the announcement',
   default: true,
   actionWords: ['announcement', 'newsletter'],
+});
+registerAlwaysAskKind(PAYMENT_ACCOUNT_CHANGE, {
+  label: 'Payment account change',
+  description: 'Connecting, replacing or disconnecting the Stripe account of the app.',
+  verb: 'change the Stripe account of',
+  default: true,
+  actionWords: ['stripe'],
 });

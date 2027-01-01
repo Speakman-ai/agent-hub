@@ -3,6 +3,7 @@ import { START_EPIC_APPROVAL_ACTION } from '../agent-epic-start.js';
 import {
   APP_ANNOUNCEMENT,
   CUSTOM_DOMAIN_CHANGE,
+  PAYMENT_ACCOUNT_CHANGE,
   PRODUCTION_DEPLOY,
   getAlwaysAskKind,
 } from '../always-ask-kinds.js';
@@ -14,7 +15,12 @@ import type { Project } from '../types.js';
 import { durationText, viewRoute, type ReportItem } from '../../shared/utils/operationsReport.js';
 
 /** Their target names something of the Hub's. Any other can hold a customer's address. */
-const NAMED_KINDS: readonly string[] = [PRODUCTION_DEPLOY, CUSTOM_DOMAIN_CHANGE, SECURITY_FIX];
+const NAMED_KINDS: readonly string[] = [
+  PRODUCTION_DEPLOY,
+  CUSTOM_DOMAIN_CHANGE,
+  PAYMENT_ACCOUNT_CHANGE,
+  SECURITY_FIX,
+];
 
 export function approvalTitle({ askKind, action, target }: ApprovalRequest): string {
   if (askKind ? NAMED_KINDS.includes(askKind) : action === START_EPIC_APPROVAL_ACTION) {
@@ -33,6 +39,8 @@ function routeOf(project: Project, approval: ApprovalRequest): string {
       return `#/deployments/${encodeURIComponent(project.id)}`;
     case CUSTOM_DOMAIN_CHANGE:
       return viewRoute(`project-settings:${project.id}:domain`);
+    case PAYMENT_ACCOUNT_CHANGE:
+      return viewRoute(`project-settings:${project.id}:billing`);
     case SECURITY_FIX:
       return `#/security/${encodeURIComponent(project.id)}`;
     case APP_ANNOUNCEMENT:

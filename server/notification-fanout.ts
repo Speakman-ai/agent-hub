@@ -91,6 +91,7 @@ import type { BroadcastFn } from './types.js';
 import { NO_VIEWER, redactForeignMachines } from './desktop-runner/machine-privacy.js';
 import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './preview/production-environment-event.js';
+import { STRIPE_CONNECTION_EVENT } from './billing/stripe-connection-event.js';
 import { PRODUCTION_EMAIL_EVENT } from './preview/production-email-event.js';
 import { PRODUCTION_DATABASE_EVENT } from './preview/production-database-event.js';
 import { OPERATIONS_REPORT_EVENT } from './operations-report-event.js';
@@ -881,6 +882,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
     case DEPLOY_UNHEALTHY_EVENT:
     case PRODUCTION_DATABASE_EVENT:
     case PRODUCTION_EMAIL_EVENT:
+    case STRIPE_CONNECTION_EVENT:
     case SIGNAL_OWNER_SET_EVENT:
     case PRODUCTION_APP_UNHEALTHY_EVENT:
     case LAUNCH_RUN_EVENT:

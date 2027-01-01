@@ -33,6 +33,11 @@ import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
 import type { ProductionEnvironmentResponse } from '../../../shared/utils/productionEnvironment';
 import type { ProductionHealthWire } from '../../../shared/utils/productionHealth';
 import type { ProductionDomainResponse } from '../../../shared/utils/productionDomain';
+import type {
+  BillingConnectionResponse,
+  ConnectStripeInput,
+  StripeMode,
+} from '../../../shared/utils/billingConnection';
 import type { ProductionEmailResponse } from '../../../shared/utils/productionEmail';
 import type {
   RunningEnvironmentKind,
@@ -770,6 +775,34 @@ export const api = {
     ),
   checkProductionDomain: (projectId: string): Promise<ProductionDomainResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/domain/check`, {
+      method: 'POST',
+    }),
+  getBillingConnection: (projectId: string): Promise<BillingConnectionResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/connection`),
+  connectStripe: (
+    projectId: string,
+    mode: StripeMode,
+    input: ConnectStripeInput,
+  ): Promise<BillingConnectionResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/connection/${mode}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  saveStripeWebhookSecret: (
+    projectId: string,
+    mode: StripeMode,
+    secret: string | null,
+  ): Promise<BillingConnectionResponse> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/billing/connection/${mode}/webhook-secret`,
+      { method: 'PUT', body: JSON.stringify({ secret }) },
+    ),
+  disconnectStripe: (projectId: string, mode: StripeMode): Promise<BillingConnectionResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/connection/${mode}`, {
+      method: 'DELETE',
+    }),
+  checkBillingConnection: (projectId: string): Promise<BillingConnectionResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/connection/check`, {
       method: 'POST',
     }),
   getProductionEmail: (projectId: string): Promise<ProductionEmailResponse> =>

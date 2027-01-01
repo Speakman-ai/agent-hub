@@ -15,6 +15,7 @@ import { createSecretRedactor } from '../deploy/secret-redaction.js';
 import { openOrgDatabases, type OrgDatabase } from '../org-databases.js';
 import { runInOrg } from '../org-context.js';
 import { getActiveOrgId, getOrgsDb } from '../orgs.js';
+import { stripeSecretsToMask } from '../billing/stripe-app-env.js';
 import { databaseSecretsToMask } from './production-database.js';
 import { mailSecretsToMask } from './production-email.js';
 import {
@@ -54,10 +55,11 @@ export function noteSecretsGiven(id: string, values: readonly string[]): void {
   saveRedactionValues(id, [...new Set([...(known ?? givenValues(id)), ...values])]);
 }
 
-/** The app's database password and mail access, which its plan does not hold. */
+/** The app's database password, mail access and Stripe key, which its plan does not hold. */
 export const hostedSecretsOf = (i: RedactedInstance): string[] => [
   ...databaseSecretsToMask(i.orgId, i.projectId),
   ...mailSecretsToMask(i),
+  ...stripeSecretsToMask(i),
 ];
 
 function inOrgOf<T>(i: RedactedInstance, deps: RedactionDeps, fn: () => T): T {

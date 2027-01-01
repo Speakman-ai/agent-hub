@@ -6,6 +6,7 @@
 import type Database from 'better-sqlite3';
 import { currentDbHandle, withDbHandle, type DbHandle } from '../db.js';
 import { DeployConfigError } from '../deploy/deploy-config-error.js';
+import { withTestStripe } from '../billing/stripe-app-env.js';
 import { resolvePreviewSecretEnv } from '../deploy/deploy-preview-secrets.js';
 import { hubInstanceId } from '../hub-instance-id.js';
 import { openOrgDatabases, orgIdOfHandle } from '../org-databases.js';
@@ -50,10 +51,14 @@ export const resolvePreviewQaPlan = async (
         captureContainerLogs: true,
         verifyTeardown: true,
       },
-      env: withTestMail(
+      env: withTestStripe(
         project,
-        `qa-${sha}`,
-        withDbHandle(org, () => resolvePreviewSecretEnv(preview, project.id)),
+        withTestMail(
+          project,
+          `qa-${sha}`,
+          withDbHandle(org, () => resolvePreviewSecretEnv(preview, project.id)),
+          () => orgIdOfHandle(org),
+        ),
         () => orgIdOfHandle(org),
       ),
     };
@@ -133,7 +138,8 @@ function serviceOf(org: DbHandle, orgId: string): QaEnvironmentService {
           dev_server: async (req) => {
             const plan = await withDbHandle(org, () => resolveDevServerQaPlan(req));
             const label = `qa-${req.headSha.slice(0, 12)}`;
-            return { ...plan, env: withTestMail(req.project, label, plan.env, () => orgId) };
+            const env = withTestMail(req.project, label, plan.env, () => orgId);
+            return { ...plan, env: withTestStripe(req.project, env, () => orgId) };
           },
         },
         orgId,

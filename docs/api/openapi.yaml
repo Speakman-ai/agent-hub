@@ -1092,6 +1092,182 @@ components:
         - created_at
         - updated_at
       description: A Hub-owned background shell — a long-running command that survives across chat turns.
+    StripeConnection:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - live
+            - sandbox
+        accountId:
+          type: string
+        accountFrom:
+          type: string
+          enum:
+            - stripe
+            - person
+        hubKeyLast4:
+          type: string
+        appKeyLast4:
+          type: string
+        hasWebhookSecret:
+          type: boolean
+        state:
+          type: string
+          enum:
+            - working
+            - broken
+          description: From the last check that got an answer.
+        problems:
+          type: array
+          items:
+            type: string
+        lastCheck:
+          type: object
+          properties:
+            at:
+              type: number
+              description: Epoch ms.
+            result:
+              type: string
+              enum:
+                - working
+                - broken
+                - unknown
+              description: "`unknown`: Stripe gave no answer. It changes nothing else."
+            detail:
+              type: string
+              nullable: true
+          required:
+            - at
+            - result
+            - detail
+        managedPayments:
+          type: object
+          properties:
+            expected:
+              type: boolean
+              description: False for a sandbox that is meant to use ordinary Checkout.
+            state:
+              type: string
+              enum:
+                - active
+                - off
+                - unknown
+            from:
+              type: string
+              nullable: true
+              enum:
+                - stripe
+                - person
+                - null
+              description: "`stripe`: seen on the newest checkout. `person`: confirmed when it was connected, since Stripe does not report it to keys."
+            at:
+              type: number
+              nullable: true
+          required:
+            - expected
+            - state
+            - from
+            - at
+        unconfirmedWrites:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+                enum:
+                  - hub
+                  - app
+              permission:
+                type: string
+            required:
+              - key
+              - permission
+          description: Permissions no write has gone through with since these keys were entered. Until then only the person says that the key has Write.
+        connectedAt:
+          type: number
+        sharedWith:
+          type: array
+          items:
+            type: string
+          description: Names of other projects that use the same account.
+      required:
+        - mode
+        - accountId
+        - accountFrom
+        - hubKeyLast4
+        - appKeyLast4
+        - hasWebhookSecret
+        - state
+        - problems
+        - lastCheck
+        - managedPayments
+        - unconfirmedWrites
+        - connectedAt
+        - sharedWith
+    BillingConnection:
+      type: object
+      properties:
+        live:
+          allOf:
+            - $ref: "#/components/schemas/StripeConnection"
+            - nullable: true
+        sandbox:
+          allOf:
+            - $ref: "#/components/schemas/StripeConnection"
+            - nullable: true
+        request:
+          type: object
+          nullable: true
+          properties:
+            mode:
+              type: string
+              enum:
+                - live
+                - sandbox
+            action:
+              type: string
+              enum:
+                - connect
+                - replace
+                - disconnect
+            askedBy:
+              type: string
+            state:
+              type: string
+              enum:
+                - waiting
+                - allowed
+                - done
+                - denied
+                - failed
+            detail:
+              type: string
+              nullable: true
+            createdAt:
+              type: number
+          required:
+            - mode
+            - action
+            - askedBy
+            - state
+            - detail
+            - createdAt
+          description: "The last change that was not sent by a person. `allowed`: the person still has to enter the keys."
+        webhookUrl:
+          type: string
+          nullable: true
+        canChange:
+          type: boolean
+      required:
+        - live
+        - sandbox
+        - request
+        - webhookUrl
+        - canChange
     LevelApprovalRequiredError:
       type: object
       properties:
@@ -32955,6 +33131,384 @@ paths:
           description: Session or shell not found
         "503":
           description: Background shells unavailable on this server
+  /api/projects/{projectId}/billing/connection:
+    get:
+      tags:
+        - Environments
+      summary: The Stripe account of a project, live and sandbox
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: How both stand.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/billing/connection/{mode}:
+    put:
+      tags:
+        - Environments
+      summary: Connect a Stripe account or replace its keys (Admin)
+      description: Both keys are tried against Stripe with read requests first. Not sent by a person signed in to Agent Hub, it changes nothing and a person is asked.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - live
+              - sandbox
+          required: true
+          name: mode
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hubKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: "Restricted key for Agent Hub: writes products and prices, reads the rest."
+                appKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: "Restricted key for the app: checkout and portal."
+                levelsConfirmed:
+                  type: boolean
+                  description: The person set the levels as listed. Stripe does not let a key say whether it has Read or Write.
+                managedPayments:
+                  type: boolean
+                  description: The person saw Managed Payments as active. Has to be true for `live`.
+                webhookSecret:
+                  type: string
+                  maxLength: 500
+                accountId:
+                  type: string
+                  maxLength: 100
+                  description: Only after `stripe_account_unknown`.
+                confirmSharedWith:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 200
+                  maxItems: 50
+                  description: The `id` of each project in the `sharedWith` of `stripe_account_shared`.
+              required:
+                - hubKey
+                - appKey
+                - levelsConfirmed
+                - managedPayments
+              additionalProperties: false
+      responses:
+        "200":
+          description: Connected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "202":
+          description: It waits for a person. Keys in the request were not read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "400":
+          description: "Not usable: `wrong_stripe_key`, `invalid_webhook_secret`, `invalid_account_id`, `levels_not_confirmed`, `managed_payments_off`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "Not an Admin, or `person_required`: only a person signed in to Agent Hub can do it."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "Refused after asking Stripe: `stripe_key_refused` names the permission. Also `stripe_accounts_differ`, `stripe_account_unknown`, `stripe_account_shared`, `stripe_changed_meanwhile`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  sharedWith:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                      required:
+                        - id
+                        - name
+                required:
+                  - error
+                  - code
+        "502":
+          description: Stripe gave no answer, and nothing was saved (`stripe_no_answer`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    delete:
+      tags:
+        - Environments
+      summary: Disconnect a Stripe account (Admin)
+      description: Deletes both keys. Not sent by a person signed in to Agent Hub, it changes nothing until a person allows it.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - live
+              - sandbox
+          required: true
+          name: mode
+          in: path
+      responses:
+        "200":
+          description: Disconnected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "202":
+          description: It waits for a person. Keys in the request were not read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "403":
+          description: "Not an Admin, or `person_required`: only a person signed in to Agent Hub can do it."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or connection.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: Another change waits for a person (`stripe_change_waiting`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/billing/connection/{mode}/webhook-secret:
+    put:
+      tags:
+        - Environments
+      summary: Store the signing secret of the app's Stripe webhook (Admin)
+      description: Only for a person signed in to Agent Hub. Null takes it away.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            enum:
+              - live
+              - sandbox
+          required: true
+          name: mode
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                secret:
+                  type: string
+                  nullable: true
+                  maxLength: 500
+              required:
+                - secret
+              additionalProperties: false
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "400":
+          description: Not a signing secret (`invalid_webhook_secret`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "Not an Admin, or `person_required`: only a person signed in to Agent Hub can do it."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or connection.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/billing/connection/check:
+    post:
+      tags:
+        - Environments
+      summary: Check the Stripe keys of a project now (Admin)
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: What was found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingConnection"
+        "403":
+          description: Not an Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/finalize/{runId}/reviewer-threads:
     get:
       tags:

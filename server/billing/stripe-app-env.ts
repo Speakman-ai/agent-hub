@@ -1,0 +1,118 @@
+/**
+ * How the app key reaches an environment.
+ *
+ * Production: a build gets placeholders, because builds run code agents wrote on the CI
+ * fleet. The live app key is put in when a production host takes the start job, like the
+ * database password and the mail token. It is in no secret store, so nothing can copy it
+ * to another environment or show it in settings.
+ *
+ * Pull request and QA environments get the sandbox's app key, set after every other
+ * variable, and lose anything that looks like a live Stripe key, wherever they copied it
+ * from. A session, its preview and a worker get neither. The Hub key is given to nobody.
+ */
+import { getActiveOrgId } from '../orgs.js';
+import type { ProductionAppPlan } from '../preview/production-app-plan.js';
+import type { ProjectKey } from '../preview/production-domains-store.js';
+import type { Project } from '../types.js';
+import { getStripeConnection, readStripeKeys } from './stripe-connection-store.js';
+import type { StripeMode } from '../../shared/utils/billingConnection.js';
+
+/** The restricted app key. */
+export const STRIPE_SECRET_KEY = 'STRIPE_SECRET_KEY';
+/** Empty while none is stored. */
+export const STRIPE_WEBHOOK_SECRET = 'STRIPE_WEBHOOK_SECRET';
+/**
+ * `on` when the app has to ask for Managed Payments in each checkout, else `off`. Short,
+ * because a longer word would be masked wherever an environment's log has it.
+ */
+export const STRIPE_MANAGED_PAYMENTS = 'STRIPE_MANAGED_PAYMENTS';
+
+const KEY_PLACEHOLDER = 'agent-hub-stripe-app-key';
+const WEBHOOK_PLACEHOLDER = 'agent-hub-stripe-webhook-secret';
+
+const onOff = (on: boolean): string => (on ? 'on' : 'off');
+
+const LIVE_KEY = /(?:sk|rk)_(?:org_)?live_/;
+const SANDBOX_KEY = /(?:sk|rk)_(?:org_)?test_/;
+
+const without = (env: Readonly<Record<string, string>>, drop: (value: string) => boolean) =>
+  Object.fromEntries(Object.entries(env).filter(([, value]) => !drop(value)));
+
+/** What an app is given. Null without a connection. */
+function appSecrets(key: ProjectKey, mode: StripeMode) {
+  const c = getStripeConnection(key, mode);
+  const keys = c && readStripeKeys(key, mode);
+  if (!c || !keys) return null;
+  // A key someone widened since could move money, so no app is started with it.
+  const unsafe = c.problems.some((p) => p.key === 'app' && p.what === 'forbidden');
+  return { app: unsafe ? '' : keys.app, webhook: keys.webhook ?? '', managed: c.managedExpected };
+}
+
+/** The variables of a production build: never a key, and nothing of a sandbox. */
+export function withStripePlaceholders(
+  key: ProjectKey,
+  env: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const rest = without(env, (v) => SANDBOX_KEY.test(v));
+  const live = getStripeConnection(key, 'live');
+  return live
+    ? {
+        ...rest,
+        [STRIPE_SECRET_KEY]: KEY_PLACEHOLDER,
+        [STRIPE_WEBHOOK_SECRET]: WEBHOOK_PLACEHOLDER,
+        [STRIPE_MANAGED_PAYMENTS]: onOff(live.managedExpected),
+      }
+    : rest;
+}
+
+/**
+ * The plan with the live app key in it. Only for the production host that takes the start
+ * job. After a disconnect the app gets an empty value, so it starts and cannot charge.
+ */
+export function withStripeKeys(key: ProjectKey, plan: ProductionAppPlan): ProductionAppPlan {
+  const live = appSecrets(key, 'live');
+  return {
+    ...plan,
+    services: plan.services.map((s) => ({
+      ...s,
+      env: Object.fromEntries(
+        Object.entries(s.env).map(([name, value]) => [
+          name,
+          value
+            .replaceAll(KEY_PLACEHOLDER, () => live?.app ?? '')
+            .replaceAll(WEBHOOK_PLACEHOLDER, () => live?.webhook ?? ''),
+        ]),
+      ),
+    })),
+  };
+}
+
+/** What must be masked in anything the production app prints. */
+export function stripeSecretsToMask(key: ProjectKey): string[] {
+  const keys = readStripeKeys(key, 'live');
+  return keys ? [keys.app, ...(keys.webhook ? [keys.webhook] : [])] : [];
+}
+
+/**
+ * The variables of a pull request or QA environment. Those of a project created without
+ * the self-running option are returned as they are.
+ */
+export function withTestStripe(
+  project: Pick<Project, 'id' | 'autonomy'>,
+  env: Record<string, string>,
+  orgId: () => string = getActiveOrgId,
+): Record<string, string> {
+  if (!project.autonomy) return env;
+  const key = { orgId: orgId(), projectId: project.id };
+  const liveWebhook = readStripeKeys(key, 'live')?.webhook;
+  const rest = without(env, (v) => LIVE_KEY.test(v) || (!!liveWebhook && v.includes(liveWebhook)));
+  const sandbox = appSecrets(key, 'sandbox');
+  return sandbox
+    ? {
+        ...rest,
+        [STRIPE_SECRET_KEY]: sandbox.app,
+        [STRIPE_WEBHOOK_SECRET]: sandbox.webhook,
+        [STRIPE_MANAGED_PAYMENTS]: onOff(sandbox.managed),
+      }
+    : rest;
+}

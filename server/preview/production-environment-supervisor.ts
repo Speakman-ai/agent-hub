@@ -78,6 +78,7 @@ import {
   releaseMigration,
   reserveMigration,
 } from './production-database-store.js';
+import { withStripeKeys, withStripePlaceholders } from '../billing/stripe-app-env.js';
 import { ensureMailSender, withMailCredentials, withMailPlaceholders } from './production-email.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './production-environment-event.js';
 import { PRODUCTION_ENVIRONMENT, removeProductionEnvironment } from './production-environment.js';
@@ -257,12 +258,15 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
   const scale = deps.scale ?? (() => void reconcileFleetCapacity());
   const secretsOf =
     deps.secrets ?? ((id) => loadEnvironmentSecretsForDeploy(id, PRODUCTION_ENVIRONMENT));
-  /** What a build gets. The CI fleet runs code agents wrote, so no database and no mail. */
+  /** What a build gets. The CI fleet runs code agents wrote, so no database, no mail and no Stripe key. */
   const buildVariables = (
     i: ProductionInstance,
     env = secretsOf(i.projectId).env,
   ): Record<string, string> =>
-    withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, env));
+    withStripePlaceholders(
+      i,
+      withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, env)),
+    );
   const prepareBuild =
     deps.prepareBuild ??
     (async (project, instance) => {
@@ -854,11 +858,11 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           ...{ commitSha: i.commitSha ?? '', hostInstanceId: i.hostInstanceId! },
           ...{ plan: loadPlan(i.id), now: now() },
         });
-        const withMail = withMailCredentials(i, plan);
+        const filled = withStripeKeys(i, withMailCredentials(i, plan));
         noteSecretsGiven(i.id, hostedSecretsOf(i));
         const archiveUrl = await store.downloadUrl(imageKey);
         const productionStart = {
-          ...{ instanceId: i.id, plan: withMail, archiveUrl },
+          ...{ instanceId: i.id, plan: filled, archiveUrl },
           ...(i.edgePort ? { edgePort: i.edgePort } : {}),
           ...(i.checkUrl ? { checkUrl: i.checkUrl } : {}),
         };

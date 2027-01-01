@@ -382,6 +382,7 @@ import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
 import createProductionEnvironmentRoutes from './routes/production-environment.js';
 import createProductionDomainRoutes from './routes/production-domain.js';
+import createBillingConnectionRoutes from './routes/billing-connection.js';
 import createProductionEdgeRoutes from './routes/production-edge.js';
 import createProductionMailRelayRoutes from './routes/production-mail-relay.js';
 import createMailSinkRoutes from './routes/mail-sink.js';
@@ -820,6 +821,11 @@ import {
   onProductionEnvironmentChange,
 } from './preview/production-environment.js';
 import { checkDueDomains, initDomainChangeApproval } from './preview/production-domains.js';
+import { initStripeChangeApproval, initStripeConnections } from './billing/stripe-connection.js';
+import {
+  STRIPE_CONNECTIONS_CRON,
+  createStripeConnectionWatch,
+} from './billing/stripe-connection-watch.js';
 import { syncAddresses, watchEdge } from './preview/production-edge.js';
 import { initAnnouncementApproval } from './preview/production-email.js';
 import { mailSetup } from './preview/production-email-settings.js';
@@ -2545,6 +2551,11 @@ initAlwaysAskAgent({
     postSessionSystemNote({ stmts: stmts!, broadcast }, sessionId, text),
 });
 initDomainChangeApproval();
+initStripeConnections({
+  projectName: ({ orgId, projectId }) =>
+    listProjectsIn(orgDataDir(orgId)).find((p) => p.id === projectId)?.name ?? projectId,
+});
+initStripeChangeApproval();
 initSecurityFixApproval();
 initAnnouncementApproval();
 initOutreachPlatform(config);
@@ -3226,6 +3237,7 @@ const productionDatabases = createProductionDatabaseSupervisor({
 });
 
 const productionEmail = createProductionEmailWatch(inProductionOrg);
+const stripeConnections = createStripeConnectionWatch(inProductionOrg);
 
 const spendLimitNotices = createSpendLimitNotices({
   projects: getProjects,
@@ -3698,6 +3710,7 @@ app.use(createProjectAutonomyRoutes(routeDeps));
 app.use(createRunningEnvironmentsRoutes(routeDeps));
 app.use(createProductionEnvironmentRoutes(routeDeps));
 app.use(createProductionDomainRoutes(routeDeps));
+app.use(createBillingConnectionRoutes(routeDeps));
 app.use(createProductionEmailRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
@@ -5442,6 +5455,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           name: 'production-email',
         });
       }
+      scheduleHubJob(
+        'stripe-connections',
+        STRIPE_CONNECTIONS_CRON,
+        () => void stripeConnections.tick(),
+        { name: 'stripe-connections' },
+      );
       runHubJob('production-databases', () =>
         onProductionDatabaseChange(() => void productionDatabases.tick()),
       );

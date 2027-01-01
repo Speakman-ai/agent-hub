@@ -1687,6 +1687,46 @@ features:
       - ops/mail-relay/**
       - ops/terraform/**/production-mail*
 
+  - id: project-payments
+    name: Payments, the Stripe account of a self-running project
+    aliases:
+      [
+        stripe,
+        stripe account,
+        payment account,
+        billing connection,
+        managed payments,
+        restricted keys,
+        hub key,
+        app key,
+        stripe sandbox,
+        payment_account_change,
+      ]
+    description: Only in projects created with the self-running option. An Admin connects one Stripe account with two restricted keys, and one sandbox with two keys of its own. The page lists the steps in Stripe and the exact permissions of each key. The Hub tries each key with read requests, refuses one that can move money or lacks a permission and names it, and checks again every day. The owner hears once when a key stops working or Managed Payments is off. Keys are typed masked and never shown again, only their last four characters. Production gets the live app key, pull request and QA environments the sandbox app key. What an agent asks for waits for a person. In the preview Stripe is a stand-in that knows only the keys named here.
+    route: /#/project-settings%3Aself-running-payments-connect%3Abilling
+    steps:
+      - Select "Self-running (payments, to connect)" in the top bar, then open Settings, Project Configuration and the Payments tab (mobile, scroll to Payments)
+      - 'Press Connect under Live account or Sandbox, paste both keys, tick both boxes (levels, Managed Payments) and press Check and save'
+      - Press Replace keys, Disconnect or Check now on a connected account
+    proof:
+      - '"Self-running (payments, to connect)" (self-running-payments-connect) has no account. Hub key rk_live_hub_ok_connect and app key rk_live_app_ok_connect connect it; its Setup tab then has Stripe account as Ready, and Payments says which writes are not yet confirmed'
+      - '"Self-running (payments, refused keys)" (self-running-payments-refused): valid are rk_live_hub_ok_refused and rk_live_app_ok_refused. Hub key rk_live_hub_payouts_refused is refused naming Payouts, rk_live_hub_transfers_refused naming Transfers, and rk_live_hub_partial_refused lacks Payment Disputes. App key rk_live_app_partial_refused lacks Customer Portal'
+      - '"Self-running (payments, live and sandbox)" (self-running-payments-sandbox): live keys rk_live_hub_ok_sandbox and rk_live_app_ok_sandbox, sandbox keys rk_test_hub_ok_sandbox and rk_test_app_ok_sandbox. Each pair is refused in the place of the other'
+      - '"Self-running (payments, masked keys)" (self-running-payments-masked): rk_live_hub_ok_masked and rk_live_app_ok_masked. After saving, the page shows only their last four characters'
+      - '"Self-running (payments, agent asks to disconnect 1)" and "2" (self-running-payments-asked-1 and -2) are connected, and a request of an agent to disconnect waits in the inbox of the Owner'
+      - '"Self-running (payments, key stopped working)" (self-running-payments-key-gone) shows Key problem, "Self-running (payments, Managed Payments off)" (self-running-payments-managed-off) shows Managed Payments off, and the Owner has one notification for each, from two daily checks'
+      - 'Keys of a project that is connected already ask in a second project whether both may use the account, naming the other one'
+      - 'As the User the buttons are disabled. Harbor Ledger has no Payments tab, also at /#/project-settings%3Aharbor-ledger%3Abilling, and GET /api/projects/harbor-ledger/billing/connection returns 404'
+    paths:
+      - client/src/components/ProjectBillingSettings.tsx
+      - mobile/src/components/settings/ProjectBillingSettings.tsx
+      - shared/utils/billingConnection*.ts
+      - shared/hooks/useBillingConnection.ts
+      - server/billing/**
+      - server/routes/billing-connection.ts
+      - server/setup-status/stripe-account.ts
+      - server/preview-fixture/stripe*.ts
+
   - id: project-self-running
     name: Self-running project, Autonomy settings, pause and resume
     aliases:
@@ -1705,7 +1745,7 @@ features:
         take over,
         owner of automatic work,
       ]
-    description: An option stored when a project is created, and only then. It can be turned off and on, switched between supervised and self_running, and paused. While paused, what runs finishes and nothing automatic starts (epic cards, background agents, deploys, fix sessions, docs on merge). Automatic work runs as the person who created the project, or an Admin or Owner who took over since. When that person's account is removed or can no longer open the project, all automatic work is held until someone takes over (top bar or Autonomy section); what waited for the previous owner's approval moves to them. On a supervised project an epic offers its cards only after a person allowed its start. When no person is behind an agent's turn (its last message came from a schedule, a wake or another agent), it may not create or start an epic while the option is off, asks for a Start epic approval on a supervised project, and may run one epic at a time on a self_running one. The epic page says who started the epic. A daily and a monthly model spend cap (UTC windows) stop automatic work with model_spend_cap until the window ends or a person raises the cap; the owner gets one inbox notice at 80% and one at the cap per window. self_running needs at least one cap. Every such project keeps a list of actions that always wait for a person (production deploy, custom domain change, message to someone outside the Hub, purchase, data deletion in a deployed environment, raising a spend cap, announcement to the users of the app). A production deploy no person started always awaits approval, and an agent's request to send, buy or delete is asked about whatever was allowed before. With no person in the chat the owner is asked in their inbox; after 24 hours a request is denied. A request can be seen and answered only in the organization it was raised in. When an answer cannot be passed on, what waited is ended without being done and the owner gets one inbox notice. Project settings have an Autonomy section with all of it, and the top bar a Pause button (on mobile, under the Chat, Code, Board and Repository tabs). The bar says when automatic work is paused or stopped by a limit; only a person's pause offers Resume. A User sees all of it disabled. New Project does not offer the option yet.
+    description: An option stored when a project is created, and only then. It can be turned off and on, switched between supervised and self_running, and paused. While paused, what runs finishes and nothing automatic starts (epic cards, background agents, deploys, fix sessions, docs on merge). Automatic work runs as the person who created the project, or an Admin or Owner who took over since. When that person's account is removed or can no longer open the project, all automatic work is held until someone takes over (top bar or Autonomy section); what waited for the previous owner's approval moves to them. On a supervised project an epic offers its cards only after a person allowed its start. When no person is behind an agent's turn (its last message came from a schedule, a wake or another agent), it may not create or start an epic while the option is off, asks for a Start epic approval on a supervised project, and may run one epic at a time on a self_running one. The epic page says who started the epic. A daily and a monthly model spend cap (UTC windows) stop automatic work with model_spend_cap until the window ends or a person raises the cap; the owner gets one inbox notice at 80% and one at the cap per window. self_running needs at least one cap. Every such project keeps a list of actions that always wait for a person (production deploy, custom domain change, message to someone outside the Hub, purchase, data deletion in a deployed environment, raising a spend cap, announcement to the users of the app, payment account change). A production deploy no person started always awaits approval, and an agent's request to send, buy or delete is asked about whatever was allowed before. With no person in the chat the owner is asked in their inbox; after 24 hours a request is denied. A request can be seen and answered only in the organization it was raised in. When an answer cannot be passed on, what waited is ended without being done and the owner gets one inbox notice. Project settings have an Autonomy section with all of it, and the top bar a Pause button (on mobile, under the Chat, Code, Board and Repository tabs). The bar says when automatic work is paused or stopped by a limit; only a person's pause offers Resume. A User sees all of it disabled. New Project does not offer the option yet.
     route: /#/project-settings%3Aself-running-settings%3Aautonomy
     steps:
       - Select a project created with the option in the top bar, then open Settings, Project Configuration and the Autonomy tab (mobile, scroll to Autonomy)

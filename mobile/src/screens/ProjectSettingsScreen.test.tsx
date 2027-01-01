@@ -72,6 +72,9 @@ vi.mock('../components/settings/ProductionDomainSection', () => ({
 vi.mock('../components/settings/ProductionEmailSection', () => ({
   default: () => <div data-testid="production-email" />,
 }));
+vi.mock('../components/settings/ProjectBillingSettings', () => ({
+  default: () => <div data-testid="project-billing" />,
+}));
 vi.mock('../components/settings/ProjectEmailLogoSection', () => ({ default: () => null }));
 
 const appState: any = { projects: [], refreshProjects: vi.fn(() => Promise.resolve()) };
@@ -173,6 +176,7 @@ describe('ProjectSettingsScreen, Autonomy', () => {
       expect(container.querySelectorAll('[data-testid="setup-status"]')).toHaveLength(count);
       expect(container.querySelectorAll('[data-testid="production-domain"]')).toHaveLength(count);
       expect(container.querySelectorAll('[data-testid="production-email"]')).toHaveLength(count);
+      expect(container.querySelectorAll('[data-testid="project-billing"]')).toHaveLength(count);
       flushSync(() => root.unmount());
     }
   });

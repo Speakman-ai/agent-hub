@@ -138,6 +138,7 @@ export const HUB_JOBS = {
   'replay-bucket-lifecycle': job('live-only', 'rewrites the expiry rules of the production bucket'),
   'mail-retention': job('safe', 'database only'),
   'production-email': job('live-only', 'tells owners about the mail their public apps send'),
+  'stripe-connections': job('live-only', 'asks Stripe about the keys of projects, tells owners'),
   'production-databases': job('live-only', 'makes, restores and deletes databases of public apps'),
   'operations-reports': job('live-only', 'sends project owners reports by email, runs a model'),
   'visitor-sources': job('live-only', 'keeps what the live edge counts and how it counts'),

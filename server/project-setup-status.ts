@@ -25,6 +25,7 @@ import './setup-status/production-database.js';
 import './setup-status/custom-domain.js';
 import './setup-status/app-email.js';
 import './setup-status/outreach-gmail.js';
+import './setup-status/stripe-account.js';
 import './setup-status/logs.js';
 import './setup-status/infrastructure.js';
 import './setup-status/session-replay.js';

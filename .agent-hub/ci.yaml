@@ -274,7 +274,7 @@ jobs:
           packaged-server-files.test.ts
           release-images.test.ts
           card-epic-link-callers.test.ts
-          outreach-send-callers.test.ts
+          outreach-send-callers.test.ts stripe-callers.test.ts
           production-mail-isolation.test.ts
           removed-qa-module.test.ts
           removed-rooms.test.ts
@@ -365,7 +365,7 @@ jobs:
           routes/project-stats-pipeline.test.ts
           test/project-acquisition.test.ts
           visit-counter/visit-counter.test.ts
-          test/outreach-baseline.test.ts
+          test/outreach-baseline.test.ts test/billing-connection.test.ts
 
   # ── Docker images of the release (finalize-only) ───────────────────
   # Really builds, without pushing, the smaller images a workflow builds when this
