@@ -4,6 +4,8 @@
  */
 import { disputedRunHoldingAutomation } from './dispute-hold.js';
 import { pendingStuckReview } from './stuck-review.js';
+import { atBootRetriggerCap, markRunSuperseded, noteRunNotRestarted } from './boot-retrigger.js';
+import { deleteRestartResume, getRestartResume, heldRunOf } from '../restart-resumes.js';
 import { isLocalLinkedSession } from '../desktop-runner/local-linked-session.js';
 import { isLocalBundledServer } from '../local-mode.js';
 import { isRunnerSessionRow } from '../project-link-transfer.js';
@@ -559,10 +561,12 @@ function sessionPendingChatBlocksAutomation(sessionId: string): boolean {
   const queuedCount = queued?.n ?? 0;
   const task = routeDeps.stmts.getActiveTask.get(sessionId) as ActiveTaskRow | undefined;
   const busy = isSessionChatBusy(sessionId, routeDeps.activeProcesses ?? new Map(), task);
-  if (queuedCount === 0 && !busy) return false;
+  // The turn a restart interrupted runs first; whatever becomes of it starts this again.
+  const resuming = getRestartResume(routeDeps.stmts, sessionId)?.state === 'waiting';
+  if (queuedCount === 0 && !busy && !resuming) return false;
   console.warn(
     `[finalize-automation] Skipping auto-start session=${sessionId}: chat pending ` +
-      `(queued=${queuedCount}, turnRunning=${busy}). Waiting for the next turn end.`,
+      `(queued=${queuedCount}, turnRunning=${busy}, resuming=${resuming}). Waiting for the next turn end.`,
   );
   return true;
 }
@@ -719,7 +723,16 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
   if (sessionTurnErrorBlocksAutomation(ctx.session, sessionId, 'auto-start')) return;
 
   const level = resolveSessionFinalizeAutomation(ctx.session);
-  if (!shouldAutoStartFinalize(level)) return;
+  // The run a restart interrupted, held back until the turn working for it ended.
+  const { stmts } = routeDeps;
+  const held = heldRunOf(stmts, getRestartResume(stmts, sessionId));
+  if (!shouldAutoStartFinalize(level)) {
+    if (held) {
+      deleteRestartResume(stmts, sessionId);
+      noteRunNotRestarted(routeDeps, held, 'the session does not start Finalize by itself');
+    }
+    return;
+  }
 
   const gateBase = resolveFinalizeGateBase({
     card: ctx.card,
@@ -765,7 +778,19 @@ export async function maybeAutoStartFinalizeForSession(sessionId: string): Promi
     session: ctx.session,
     triggerSource: 'agent_block',
     triggeredByUserId: 'automation',
+    // The turn may have left HEAD where the interrupted run started, and that
+    // run must not count as the result for this commit.
+    ...(held && !atBootRetriggerCap(stmts, held) ? { supersedeParked: true } : {}),
   });
+  if (held && !started.ok && started.error !== 'ready_to_push') {
+    deleteRestartResume(stmts, sessionId);
+    noteRunNotRestarted(routeDeps, held, started.error);
+  }
+  if (held && started.ok) {
+    deleteRestartResume(stmts, sessionId);
+    if (!started.reused) markRunSuperseded(stmts, held.runId);
+    else noteRunNotRestarted(routeDeps, held, 'restarts interrupted it too often');
+  }
   if (!started.ok && started.error === 'ready_to_push' && shouldAutoPushAfterReady(level)) {
     void maybeAutoPushReadyFinalizeRun({ sessionId, runId: started.runId! });
   }

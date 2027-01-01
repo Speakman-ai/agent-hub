@@ -235,9 +235,14 @@ async function recoverOrphans(
     listKilledShells: () => [],
   });
   orphaned.scheduleOrphanResumes(toResume, {
+    stmts: hub.db.getStmts(),
     handleChat,
     broadcast: () => {},
-    saveErrorMessage: () => 'error',
+    isTurnRunning: (sessionId) => hub.active.has(sessionId),
+    drainQueue: () => {},
+    autoStartFinalize: async () => {},
+    restartFinalizeRun: async () => {},
+    noteFinalizeNotRestarted: () => {},
   });
   return toResume.map((r) => r.sessionId);
 }

@@ -14,9 +14,12 @@ type TurnEndOutcome = 'turn_ended' | 'spawn_failed';
 type TurnEndListener = (outcome: TurnEndOutcome, detail?: TurnEndDetail) => void;
 
 const listenersBySession = new Map<string, Set<TurnEndListener>>();
-const globalTurnEndListeners = new Set<
-  (sessionId: string, outcome: 'turn_ended' | 'spawn_failed') => void
->();
+type GlobalTurnEndListener = (
+  sessionId: string,
+  outcome: TurnEndOutcome,
+  detail?: TurnEndDetail,
+) => void;
+const globalTurnEndListeners = new Set<GlobalTurnEndListener>();
 
 /**
  * Shared production {@link TurnEndSubscriber}. One singleton per server
@@ -41,9 +44,7 @@ export const finalizeTurnEndSubscriber: TurnEndSubscriber = {
 /**
  * Subscribe to every session's turn-end. Per-session subscribers still work.
  */
-export function subscribeAllTurnEnds(
-  onTurnEnd: (sessionId: string, outcome: 'turn_ended' | 'spawn_failed') => void,
-): () => void {
+export function subscribeAllTurnEnds(onTurnEnd: GlobalTurnEndListener): () => void {
   globalTurnEndListeners.add(onTurnEnd);
   return () => {
     globalTurnEndListeners.delete(onTurnEnd);
@@ -63,9 +64,18 @@ function notifyListeners(sessionId: string, outcome: TurnEndOutcome, detail?: Tu
       }
     }
   }
+  notifyGlobalListeners(sessionId, outcome, detail);
+}
+
+function notifyGlobalListeners(
+  sessionId: string,
+  outcome: TurnEndOutcome,
+  detail?: TurnEndDetail,
+): void {
   for (const listener of [...globalTurnEndListeners]) {
     try {
-      listener(sessionId, outcome);
+      if (detail) listener(sessionId, outcome, detail);
+      else listener(sessionId, outcome);
     } catch {
       /* same isolation as per-session listeners */
     }
@@ -88,6 +98,15 @@ export function notifyFinalizeSessionTurnEnd(sessionId: string): void {
  */
 export function notifyFinalizeSessionSpawnFailed(sessionId: string, detail?: TurnEndDetail): void {
   notifyListeners(sessionId, 'spawn_failed', detail);
+}
+
+/**
+ * A turn that replied and then failed, with every retry used up. The waits of
+ * this session already settled when its reply was stored, and a wait opened
+ * since belongs to the next turn, so only the session-wide listeners hear it.
+ */
+export function notifySessionTurnHalted(sessionId: string): void {
+  if (sessionId) notifyGlobalListeners(sessionId, 'spawn_failed');
 }
 
 /**

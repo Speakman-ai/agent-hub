@@ -11,6 +11,8 @@
     "server/finalize/post-push-session-lock.ts",
     "server/finalize/boot-recovery.ts",
     "server/finalize/boot-retrigger.ts",
+    "server/restart-resumes.ts",
+    "server/orphaned-tasks.ts",
     "server/finalize/stuck-run-reaper.ts",
     "server/finalize/finalize-reaper.ts",
     "server/finalize/infra-retry.ts",
@@ -31,5 +33,5 @@
     "server/git-host/push-ci.ts",
     "server/git-host/push-ci-boot-rerun.ts"
   ],
-  "lastVerifiedCommit": "b3771b9e0297b10e9f8bec5983f8198928213941"
+  "lastVerifiedCommit": "39b909c15ab112448fc63ce0e406b30a5f0f21ae"
 }

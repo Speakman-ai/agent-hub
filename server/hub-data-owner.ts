@@ -167,6 +167,7 @@ function closeCopiedWork(db: Database.Database): void {
     DELETE FROM worktree_preview_groups;
     DELETE FROM worktree_previews;
     DELETE FROM active_tasks;
+    DELETE FROM restart_resumes;
     UPDATE finalize_run_steps SET state = 'skipped' WHERE state IN ('queued','running');
     UPDATE finalize_runs
        SET status = 'infra_error', phase = NULL,

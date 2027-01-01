@@ -40,11 +40,15 @@ CONSTANTS
     HookGuardsHeadSession,     \* the checks-passed retry's land guard reads the head's session at land time
     BootRecoversMerge,         \* boot retries the merge of an Auto Merge PR whose head automation pushed
     BootRerunsChecks,          \* boot re-runs push/PR CI the restart interrupted on the PR head
+    FixTurns,                  \* a restart can cut off a fix turn of the active run
+    TurnGoesFirst,             \* Finalize waits for a turn the restart interrupted
     QaRequired,                \* the project requires Finalize QA, so a parked run may be held back
     \* Mutations; TRUE is the code.
     ChecksGate,                \* branch protection checks the head's checks
     TurnErrorGate,             \* auto-start and auto-push skip after an errored turn
     AutoStartReusesTerminal,   \* agent_block kickoff reuses a finished run for the head
+    HeldRunAdvances,           \* the start after that turn gets past the interrupted run
+    FailedResumeReleasesRun,   \* a turn that cannot be resumed stops holding Finalize back
     RestartInheritsStarter,    \* a restart of a parked run keeps who started that run
     QaPushGate,                \* auto-push reads the run's stored QA outcome
     QaLandGuard                \* automated merges read it for the commit that lands
@@ -92,13 +96,16 @@ VARIABLES
     dropped,     \* history: a resolve push of an Auto Merge PR left no merge to follow it
     hookSeen,    \* PR head when the checks-passed retry bound its land guard
     qaHeld,      \* runs that parked with a QA outcome that holds automation back
+    resume,      \* the turn a restart interrupted: "none" | "waiting" | "turn" (running again)
+    early,       \* history: automation started a run before that turn was settled
     qaBypass     \* history: automation pushed or merged what required QA held back
 
 vars == <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
           apc, hook, mpc, mhead, mergeCount, badMerge, errMerge, disputePush,
           col, silent, restarts, intent, zombies, revived, reapPush,
-          stale, rs, rErr, rapc, dropped, hookSeen, qaHeld, qaBypass>>
+          stale, rs, rErr, rapc, dropped, hookSeen, resume, early, qaHeld, qaBypass>>
 qaVars == <<qaHeld, qaBypass>>
+resumeVars == <<resume, early>>
 resolveVars == <<stale, rs, rErr, rapc, dropped, hookSeen>>
 reapVars == <<zombies, revived, reapPush>>
 mergeVars == <<mpc, mhead, mergeCount, badMerge, errMerge, intent>>
@@ -136,6 +143,7 @@ StartRun(h, by) ==
 
 \* maybeAutoStartFinalizeForSession at a turn end (or the reconciler).
 AutoStart ==
+    /\ resume = "none"                  \* the interrupted turn's own end starts the run
     /\ (TurnErrorGate => ~turnErr)
     /\ ~Pushed                          \* post-push session lock
     /\ ~LiveRun                         \* in_flight
@@ -208,6 +216,60 @@ Retrigger(r, tbl) ==
                /\ nRuns' = nRuns + 1
                /\ col' = "inprogress"
                /\ silent' = FALSE
+
+\* restart-resumes.ts: the turn a restart interrupted holds the run it was fixing,
+\* which is the latest one, as nothing but a person's click starts another.
+ResumeTurn ==
+    /\ resume = "waiting"
+    /\ resume' = "turn"
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
+                   apc, hook, mergeVars, disputePush, col, silent, restarts, early>>
+
+\* The turn ends clean, or the resume was dropped because another turn ran. The
+\* tail's auto-start opens a run for the head the session is on now, past the
+\* interrupted one, below the crash-loop cap; otherwise the card is told.
+ResumedTurnEnds ==
+    /\ resume # "none"
+    /\ resume' = "none"
+    /\ turnErr' = FALSE
+    /\ \E h \in {head, IF head < MaxHead /\ ~Pushed THEN head + 1 ELSE head} :
+         LET interrupted == Cardinality({q \in Used : runs[q].h = h /\ runs[q].st = "reaped"})
+             known == \E q \in Used : runs[q].h = h
+         IN /\ head' = h
+            /\ IF known /\ ~HeldRunAdvances
+               THEN UNCHANGED <<runs, nRuns, col, silent>>
+               ELSE IF interrupted >= CrashCap \/ Pushed \/ nRuns = MaxRuns
+               THEN silent' = FALSE /\ UNCHANGED <<runs, nRuns, col>>
+               ELSE StartRun(h, runs[nRuns].by)
+    /\ UNCHANGED <<pr, prHead, prAuto, branchGone, checks, validated, armed,
+                   apc, hook, mergeVars, disputePush, restarts, early>>
+
+\* It cannot start within the limit, fails, or was resumed too often: the session
+\* is told, and the run starts again the way it does without an interrupted turn.
+ResumeFails ==
+    /\ resume # "none"
+    /\ resume' = "none"
+    /\ turnErr' \in {turnErr, TRUE}
+    /\ IF FailedResumeReleasesRun THEN Retrigger(nRuns, runs)
+                                  ELSE UNCHANGED <<runs, nRuns, col, silent>>
+    /\ UNCHANGED <<head, pr, prHead, prAuto, branchGone, checks, validated, armed,
+                   apc, hook, mergeVars, disputePush, restarts, early>>
+
+\* A person stops the resumed turn, or the one that took its place while it
+\* waited: what happens next is theirs to say.
+ResumeStopped ==
+    /\ resume # "none"
+    /\ resume' = "none"
+    /\ silent' = FALSE
+    /\ UNCHANGED <<head, turnErr, runs, nRuns, pr, prHead, prAuto, branchGone, checks, validated, armed,
+                   apc, hook, mergeVars, disputePush, col, restarts, early>>
+
+\* What any other step does to the interrupted turn: a run a person starts
+\* replaces the one it was working for, and its resume is dropped.
+ResumeUntouched ==
+    LET started == nRuns' > nRuns /\ resume # "none"
+    IN /\ resume' = IF started THEN "none" ELSE resume
+       /\ early' = (early \/ (started /\ runs'[nRuns'].by # "human"))
 
 \* stuck-run-reaper.ts: a running run with no live progress becomes infra_error.
 Reap(r) ==
@@ -517,12 +579,24 @@ Restart ==
                    mergeCount, badMerge, errMerge, disputePush, intent, stale, rs, rErr,
                    hookSeen>>
     /\ IF \E r \in Used : runs[r].st = "active"
-       THEN \E r \in Used :
-               /\ runs[r].st = "active"
-               /\ Retrigger(r, [q \in RunIds |-> IF runs[q].st = "active"
-                                                 THEN [runs[q] EXCEPT !.st = "reaped"]
-                                                 ELSE runs[q]])
-       ELSE UNCHANGED <<runs, nRuns, col, silent>>
+       THEN LET swept == [q \in RunIds |-> IF runs[q].st = "active"
+                                            THEN [runs[q] EXCEPT !.st = "reaped"]
+                                            ELSE runs[q]]
+            IN \/ \* No agent turn was running.
+                  /\ \E r \in Used : runs[r].st = "active" /\ Retrigger(r, swept)
+                  /\ UNCHANGED resumeVars
+               \/ \* A fix turn was: it is resumed, and the run waits for it.
+                  /\ FixTurns
+                  /\ resume' = "waiting"
+                  /\ IF TurnGoesFirst
+                     THEN /\ runs' = swept
+                          /\ silent' = TRUE
+                          /\ UNCHANGED <<nRuns, col, early>>
+                     ELSE /\ \E r \in Used : runs[r].st = "active" /\ Retrigger(r, swept)
+                          /\ early' = (early \/ nRuns' > nRuns)
+       ELSE /\ UNCHANGED <<runs, nRuns, col, silent, early>>
+            \* restart_resumes survives, so a second restart resumes it again.
+            /\ resume' = IF resume = "none" THEN "none" ELSE "waiting"
 
 \* reconcileMergeIntents on boot, or the next merge of the PR under its lock:
 \* the intent's commit is in main, so finish what Settle would have done,
@@ -639,6 +713,8 @@ Init ==
     /\ rapc = "idle"
     /\ dropped = FALSE
     /\ hookSeen = 0
+    /\ resume = "none"
+    /\ early = FALSE
     /\ qaHeld = {}
     /\ qaBypass = FALSE
 
@@ -663,15 +739,18 @@ Other ==
     \/ TurnClean \/ TurnError \/ Commit \/ Reconcile
 
 Next ==
-    \/ Other /\ UNCHANGED reapVars /\ UNCHANGED resolveVars /\ QaJudges
-    \/ (\E r \in Used : Reap(r) \/ ReapedRunWakes(r)) /\ UNCHANGED resolveVars /\ QaJudges
-    \/ AutoPush /\ UNCHANGED resolveVars
-    \/ (\E a \in Actors : Land(a)) /\ UNCHANGED reapVars /\ UNCHANGED resolveVars
-    \/ (\E a \in Actors : SessionCheck(a)) /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+    \/ /\ \/ Other /\ UNCHANGED reapVars /\ UNCHANGED resolveVars /\ QaJudges
+          \/ (\E r \in Used : Reap(r) \/ ReapedRunWakes(r)) /\ UNCHANGED resolveVars /\ QaJudges
+          \/ AutoPush /\ UNCHANGED resolveVars
+          \/ (\E a \in Actors : Land(a)) /\ UNCHANGED reapVars /\ UNCHANGED resolveVars
+          \/ (\E a \in Actors : SessionCheck(a)) /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+          \/ (BaseMoves \/ ResolveStart \/ ResolveTurn) /\ NoSharedChange /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+          \/ ResolveReady /\ ResolveValidates /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+          \/ ResolvePush /\ ResolvePushes /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+       /\ ResumeUntouched
     \/ Restart /\ UNCHANGED qaVars
-    \/ (BaseMoves \/ ResolveStart \/ ResolveTurn) /\ NoSharedChange /\ UNCHANGED reapVars /\ UNCHANGED qaVars
-    \/ ResolveReady /\ ResolveValidates /\ UNCHANGED reapVars /\ UNCHANGED qaVars
-    \/ ResolvePush /\ ResolvePushes /\ UNCHANGED reapVars /\ UNCHANGED qaVars
+    \/ (ResumeTurn \/ ResumedTurnEnds \/ ResumeFails \/ ResumeStopped)
+       /\ UNCHANGED reapVars /\ UNCHANGED resolveVars /\ UNCHANGED qaVars
 
 Spec == Init /\ [][Next]_vars
 
@@ -696,6 +775,7 @@ TypeOK ==
     /\ rs \in {"none", "working", "ready", "pushed"}
     /\ rapc \in {"idle", "pushed"}
     /\ zombies \subseteq RunIds /\ revived \subseteq RunIds /\ reapPush \in BOOLEAN
+    /\ resume \in {"none", "waiting", "turn"} /\ early \in BOOLEAN
     /\ qaHeld \subseteq RunIds /\ qaBypass \in BOOLEAN
 
 \* NoMergeWithFailedOrPendingChecks: an automated merge never lands while
@@ -712,8 +792,14 @@ NoMergeAfterErroredTurn == ~errMerge
 AtMostOneMergePerHead == \A h \in AllHeads : mergeCount[h] <= 1
 
 \* ReapedRunNeverStrandsCard: a card In Progress with nothing live or parked
-\* always says why its last run ended.
-ReapedRunNeverStrandsCard == ~(col = "inprogress" /\ nRuns > 0 /\ ~LiveOrParked /\ silent)
+\* always says why its last run ended, unless the interrupted turn is still to
+\* come or running.
+ReapedRunNeverStrandsCard ==
+    ~(col = "inprogress" /\ nRuns > 0 /\ ~LiveOrParked /\ silent /\ resume = "none")
+
+\* InterruptedTurnGoesFirst: after a Hub restart cut off a fix turn, automation
+\* starts no Finalize run before that turn has ended or was given up.
+InterruptedTurnGoesFirst == ~early
 
 \* NoAutoPushPastDispute: automation never pushes a head whose review or
 \* required QA ended in an upheld dispute; only a person's re-run of that head may.

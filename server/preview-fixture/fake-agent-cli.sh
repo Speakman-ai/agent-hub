@@ -41,6 +41,19 @@ refused=$(
     sed -n '/^## Session forward card refused/,/^Fix the cause/p'
 )
 
+# A resumed fix turn of the restart samples (restart-resumes.ts) commits its worktree.
+case " $* " in
+  *" --output-format stream-json "*)
+    case "$prompt" in
+      *"Commit the open changes of this sample"*)
+        git add -A >/dev/null 2>&1
+        git -c user.name="Tide Clock Dev" -c user.email=dev@agent-hub.invalid \
+          commit --quiet -m "Address the review" >/dev/null 2>&1 || true
+        ;;
+    esac
+    ;;
+esac
+
 # Only the chat turn: the title of the session is asked for in `json`.
 diagnostic='[claude-code:unrecognized_model] {"model":"x","query_source":"sdk"}'
 break_after=""

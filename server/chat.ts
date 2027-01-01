@@ -105,6 +105,7 @@ import { readFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { resolveSessionFinalizeAutomation } from './finalize/automation.js';
+import { isBootResumePending } from './boot-resume-pending.js';
 import { currentDbHandle, getDb, stmts as _stmts } from './db.js';
 import {
   recordContextTurn,
@@ -487,6 +488,7 @@ import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
 import {
   notifyFinalizeSessionTurnEnd,
   notifyFinalizeSessionSpawnFailed,
+  notifySessionTurnHalted,
   shouldNotifyFinalizeOfTermination,
 } from './finalize/turn-end.js';
 import { applySessionGitGuards } from './finalize/spawn-ship-guards.js';
@@ -3980,7 +3982,19 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // front of the queue; a new arrival queues behind it instead of
       // overtaking it.
       const heldForBusyMachine = !msg._fromQueue && isQueueHeldForBusyMachine(sessionId);
+      // After a restart the interrupted turn goes first. A person's message does
+      // not wait for it: it runs now, and the resume is dropped.
+      const interruptedTurnFirst =
+        isBootResumePending(sessionId) &&
+        ws === null &&
+        !msg._autoResume &&
+        !msg._sentByPerson &&
+        !msg._finalizeInternal &&
+        !msg._multiAgentInternal &&
+        !isAutoContinuation &&
+        !msg._fromQueue;
       const sessionBusy =
+        interruptedTurnFirst ||
         previousTurnFinishing ||
         heldForBusyMachine ||
         isSessionChatBusy(sessionId, activeProcesses, existingTask) ||
@@ -5793,6 +5807,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         const message = err instanceof Error ? err.message : String(err);
         console.error('Failed to insert active_tasks row:', message);
       }
+      if (msg._autoResume) stmts.markRestartResumeStarted?.run(sessionId);
+      else if (!isAutoContinuation) stmts.replaceRestartResume?.run(sessionId);
       // Turn-start signal boundary: the session is now `working`. Persist the
       // resolved state to the `sessions.state` cache and push a `session_state`
       // event so every sidebar (web + mobile) flips to the working glyph live.
@@ -10021,6 +10037,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
             buildTurnErrorHaltNotice(turnEndError.errorText, transientRetries),
             { kind: 'turn_error_halt', retries: transientRetries },
           );
+          notifySessionTurnHalted(sessionId);
           return;
         }
 

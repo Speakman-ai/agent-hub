@@ -95,6 +95,7 @@ This is a full-stack Agent Hub application that manages and interfaces with AI a
 
 - **sessions**: Chat sessions linked to agents with engine/model info
 - **messages**: Individual chat messages with role (user/assistant)
+- **restart_resumes**: The turns a Hub restart interrupted, with the Finalize run each was working for, until the turn ended or was given up (`server/restart-resumes.ts`). While a session has a row, boot leaves that run alone
 - **model_spend_turns**: What each CLI run cost, by project, epic, session and agent (`server/spend-ledger.ts`, read through `server/project-spend.ts`). Has no foreign keys, so spend stays counted after a session is deleted. New code that runs an engine for a session records it with `createSpendRecorder`
 - **goal_measure_values** / **project_goal_edits**: The measures of a self-running project's goals by UTC day, and the goals files people saved in project settings (`server/project-goals-store.ts`). The goals themselves are `.agent-hub/goals.md` in the repo, read through `server/project-goals.ts`. A new measure source registers itself in `server/goal-measure-registry.ts`
 - **launch_runs** / **launch_run_steps**: The launch of a project created with the self-running option, from its description to the live app (`server/launch-run.ts`): one per project ever, recorded only while the project is created. A module adds a requirement or rule to the plan with `registerLaunchPlanItem` (`server/launch-plan-items.ts`)

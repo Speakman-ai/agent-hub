@@ -23,6 +23,9 @@ import { v4 as uuidv4 } from 'uuid';
 import { stmts, initDb, getDb, currentDbHandle } from './db.js';
 import { startDbCheckpointScheduler } from './db-checkpoint.js';
 import { reconcileOrphanedTasks, scheduleOrphanResumes } from './orphaned-tasks.js';
+import type { OrphanResumeDeps } from './orphaned-tasks.js';
+import { isBootResumePending } from './boot-resume-pending.js';
+import { runsNotHeldByATurn } from './restart-resumes.js';
 import { createGitSmartHttpRoutes } from './git-host/smart-http.js';
 import createGitHostRoutes from './routes/git-host.js';
 import createSecurityAuditRoutes from './routes/security-audit.js';
@@ -163,6 +166,7 @@ import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
 import { seedFixtureDiskAlerts } from './preview-fixture/disk-full.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
+import { seedFixtureRestartResumes } from './preview-fixture/restart-resumes.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
 import { previewFixtureRequest, seedPreviewFixture } from './preview-fixture/seed.js';
 import { seedSelfRunningProjects } from './preview-fixture/self-running.js';
@@ -344,6 +348,7 @@ import {
 import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
 import { rerunInterruptedCiOnBoot } from './git-host/push-ci-boot-rerun.js';
 import {
+  noteRunNotRestarted,
   retriggerInterruptedFinalizeRunsOnBoot,
   type InterruptedFinalizeRun,
 } from './finalize/boot-retrigger.js';
@@ -4934,6 +4939,28 @@ function handleEditQueueItem(
   return refusal;
 }
 
+/** What resuming interrupted turns needs, at boot and for the preview's test data. */
+function orphanResumeDeps(): OrphanResumeDeps {
+  return {
+    stmts: stmts!,
+    handleChat: handleChat!,
+    broadcast,
+    isTurnRunning: (sessionId) =>
+      isSessionChatBusy(
+        sessionId,
+        activeProcesses,
+        stmts!.getActiveTask.get(sessionId) as ActiveTaskRow | undefined,
+      ),
+    drainQueue,
+    autoStartFinalize: maybeAutoStartFinalizeForSession,
+    restartFinalizeRun: async (run) => {
+      await retriggerInterruptedFinalizeRunsOnBoot(routeDeps, [run]);
+    },
+    noteFinalizeNotRestarted: (run) =>
+      noteRunNotRestarted(routeDeps, run, 'the session does not start Finalize by itself'),
+  };
+}
+
 function drainQueue(sessionId: string): void {
   // A turn started now would die in the drain and replace the interrupted
   // turn's resume row. Queued messages stay in the DB for the next boot.
@@ -4951,6 +4978,8 @@ function drainQueue(sessionId: string): void {
   if (isQueueHeldForBusyMachine(sessionId)) return;
   // It drains once the acceptance cases are decided.
   if (sessionCaseHoldBlocksQueue(sessionId)) return;
+  // The turn a restart interrupted goes first; its resume drains afterwards.
+  if (isBootResumePending(sessionId)) return;
 
   drainingLock.add(sessionId);
   try {
@@ -5129,6 +5158,10 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
             await seedSelfRunningProjects({ request, dataDir: config.dataDir, broadcast });
           }
           await seedFixtureDiskAlerts();
+          await seedFixtureRestartResumes({
+            ...{ request, routeDeps, resumeDeps: orphanResumeDeps() },
+            saveErrorMessage: saveErrorMessage!,
+          });
           return seeded;
         }),
       );
@@ -5487,7 +5520,11 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     // and fire-and-forget so it never blocks boot.
     if (process.env.NODE_ENV !== 'test' && interruptedFinalizeRuns.length > 0) {
       void runHubJob('finalize-retrigger', () =>
-        retriggerInterruptedFinalizeRunsOnBoot(routeDeps, interruptedFinalizeRuns).catch((e) =>
+        // A run whose turn was interrupted waits for that turn (scheduleOrphanResumes).
+        retriggerInterruptedFinalizeRunsOnBoot(
+          routeDeps,
+          runsNotHeldByATurn(stmts!, interruptedFinalizeRuns),
+        ).catch((e) =>
           console.error('[finalize] retriggerInterruptedFinalizeRunsOnBoot', (e as Error).message),
         ),
       );
@@ -5748,11 +5785,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
     }
 
     runHubJob('orphaned-task-recovery', () =>
-      scheduleOrphanResumes(sessionsToResume, {
-        handleChat: handleChat!,
-        broadcast,
-        saveErrorMessage: saveErrorMessage!,
-      }),
+      scheduleOrphanResumes(sessionsToResume, orphanResumeDeps()),
     );
   });
 }

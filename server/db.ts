@@ -344,6 +344,23 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- Turns a restart interrupted, until they went on (restart-resumes.ts). The
+    -- run_* columns name the Finalize run the turn was working for.
+    CREATE TABLE IF NOT EXISTS restart_resumes (
+      session_id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL,
+      content TEXT NOT NULL,
+      work TEXT NOT NULL,
+      notice_message_id TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('waiting','started','owed','stopped','gave_up')),
+      interrupted_at INTEGER NOT NULL,
+      run_id TEXT,
+      run_card_id TEXT,
+      run_project_id TEXT,
+      run_head_sha TEXT,
+      FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS slack_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       agent_id TEXT NOT NULL,
@@ -7142,6 +7159,50 @@ function initDb(dataDir: string): void {
       'DELETE FROM active_tasks WHERE session_id = ? AND message_id = ?',
     ),
     deleteAllActiveTasks: db.prepare('DELETE FROM active_tasks'),
+
+    // Turns a restart interrupted (restart-resumes.ts)
+    getRestartResume: db.prepare('SELECT * FROM restart_resumes WHERE session_id = ?'),
+    listRestartResumes: db.prepare('SELECT * FROM restart_resumes ORDER BY interrupted_at, rowid'),
+    saveRestartResume: db.prepare(
+      `INSERT OR REPLACE INTO restart_resumes
+         (session_id, agent_id, content, work, notice_message_id, state, interrupted_at,
+          run_id, run_card_id, run_project_id, run_head_sha)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    setRestartResumeState: db.prepare('UPDATE restart_resumes SET state = ? WHERE session_id = ?'),
+    // A resumed turn has its task row now; any other new turn takes its place.
+    markRestartResumeStarted: db.prepare(
+      "UPDATE restart_resumes SET state = 'started' WHERE session_id = ? AND state = 'waiting'",
+    ),
+    replaceRestartResume: db.prepare(
+      "UPDATE restart_resumes SET state = 'owed' WHERE session_id = ? AND state IN ('waiting','started','stopped')",
+    ),
+    deleteRestartResume: db.prepare('DELETE FROM restart_resumes WHERE session_id = ?'),
+    // A guest agent (the Finalize reviewer) writes under its own id.
+    listAgentRepliesAfterMessage: db.prepare(
+      `SELECT content FROM messages
+        WHERE session_id = ? AND role = 'assistant'
+          AND (agent_id IS NULL OR agent_id = ?)
+          AND rowid > (SELECT rowid FROM messages WHERE id = ?)`,
+    ),
+    // Every push leaves this block, also one a person made without a Finalize run.
+    getPushAfterMessage: db.prepare(
+      `SELECT 1 FROM messages
+        WHERE session_id = ? AND role = 'system'
+          AND metadata LIKE '%"kind":"finalize_run_terminal"%' AND metadata LIKE '%"status":"pushed"%'
+          AND rowid > (SELECT rowid FROM messages WHERE id = ?)
+        LIMIT 1`,
+    ),
+    // The message that started the run's latest fix turn. One about a merge
+    // conflict names no run, so it has to be from after the run started.
+    getLatestFinalizeDispatchMessage: db.prepare(
+      `SELECT m.* FROM messages m, finalize_runs r
+        WHERE m.session_id = ? AND r.id = ? AND m.role = 'system'
+          AND ((m.metadata LIKE '%"kind":"finalize_fix_dispatch"%' AND instr(m.metadata, r.id) > 0)
+            OR (m.metadata LIKE '%"kind":"finalize_rebase_conflict_dispatch"%'
+                AND unixepoch(m.created_at) * 1000 >= r.started_at - 1000))
+        ORDER BY m.rowid DESC LIMIT 1`,
+    ),
 
     // Messages
     addMessage: db.prepare(

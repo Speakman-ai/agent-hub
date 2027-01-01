@@ -31,6 +31,20 @@ interface StuckFinalizeRunRow {
   head_sha: string | null;
 }
 
+/** The runs in flight when the Hub went down that can start again. Empty once the sweep ran. */
+export function listInterruptedFinalizeRuns(stmts: Stmts): InterruptedFinalizeRun[] {
+  const rows = stmts.selectStuckActiveFinalizeRunsOnBoot.all() as StuckFinalizeRunRow[];
+  return rows
+    .filter((r) => r.session_id && r.card_id && r.project_id && r.head_sha)
+    .map((r) => ({
+      runId: r.id,
+      sessionId: r.session_id as string,
+      cardId: r.card_id as string,
+      projectId: r.project_id as string,
+      headSha: r.head_sha as string,
+    }));
+}
+
 /**
  * Sweep interrupted Finalize runs to `infra_error` and return the snapshot of
  * runs that are candidates for re-trigger (those with a session + card + head).
@@ -38,16 +52,7 @@ interface StuckFinalizeRunRow {
 export function failStuckFinalizeRunsOnBoot(stmts: Stmts): InterruptedFinalizeRun[] {
   let interrupted: InterruptedFinalizeRun[] = [];
   try {
-    const rows = stmts.selectStuckActiveFinalizeRunsOnBoot.all() as StuckFinalizeRunRow[];
-    interrupted = rows
-      .filter((r) => r.session_id && r.card_id && r.project_id && r.head_sha)
-      .map((r) => ({
-        runId: r.id,
-        sessionId: r.session_id as string,
-        cardId: r.card_id as string,
-        projectId: r.project_id as string,
-        headSha: r.head_sha as string,
-      }));
+    interrupted = listInterruptedFinalizeRuns(stmts);
   } catch (e) {
     console.error('[finalize] selectStuckActiveFinalizeRunsOnBoot', (e as Error).message);
   }

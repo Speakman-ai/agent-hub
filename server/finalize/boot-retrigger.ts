@@ -31,7 +31,7 @@
  * advances past the just-swept infra_error row to a fresh attempt (a new run +
  * timeline bubble) rather than de-duping onto the dead row.
  */
-import type { KanbanCardRow, RouteDeps, SessionRow } from '../types.js';
+import type { KanbanCardRow, RouteDeps, SessionRow, Stmts } from '../types.js';
 import { createCardLifecycle } from './card-lifecycle.js';
 import {
   startFinalizeRunBackground,
@@ -147,7 +147,7 @@ async function defaultStart(
  * say so on the card, the way a run that fails on its own does. Without this
  * the card sits In Progress with no live run and no note explaining why.
  */
-function noteNotRetriggered(
+export function noteRunNotRestarted(
   deps: RouteDeps,
   item: { runId: string; cardId: string; projectId: string },
   why: string,
@@ -175,6 +175,40 @@ export function resolveBootRetriggerMaxGenerations(): number {
   return envInt('FINALIZE_BOOT_RETRIGGER_MAX_GENERATIONS', DEFAULT_BOOT_RETRIGGER_MAX_GENERATIONS);
 }
 
+function countInterruptedRuns(stmts: Stmts, sessionId: string, headSha: string): number {
+  try {
+    const row = stmts.countInterruptedFinalizeRunsForSessionHead.get(sessionId, headSha) as
+      | { n: number }
+      | undefined;
+    return Number(row?.n ?? 0);
+  } catch (e) {
+    console.error('[finalize-boot-retrigger] count query failed', (e as Error).message);
+    // Fail closed: treat as over-cap so we don't risk a crash loop.
+    return Number.MAX_SAFE_INTEGER;
+  }
+}
+
+/** True once restarts interrupted runs on this commit so often that automation stops starting them. */
+export function atBootRetriggerCap(
+  stmts: Stmts,
+  run: Pick<InterruptedFinalizeRun, 'sessionId' | 'headSha'>,
+): boolean {
+  return (
+    countInterruptedRuns(stmts, run.sessionId, run.headSha) >= resolveBootRetriggerMaxGenerations()
+  );
+}
+
+/** The ended run's bubble then says an automatic re-run replaced it. Best-effort. */
+export function markRunSuperseded(stmts: Stmts, runId: string): void {
+  try {
+    stmts.markFinalizeRunSupersededByBootRetrigger.run(runId);
+  } catch (e) {
+    console.error(
+      `[finalize-boot-retrigger] supersede mark failed run=${runId}: ${(e as Error).message}`,
+    );
+  }
+}
+
 /**
  * Re-trigger interrupted Finalize runs captured by `failStuckFinalizeRunsOnBoot`.
  * Best-effort and self-contained: every failure is logged and swallowed so a
@@ -194,19 +228,8 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
 
   const plan = planBootRetriggers({
     interrupted,
-    priorInterruptedCount: (sessionId, headSha) => {
-      try {
-        const row = deps.stmts.countInterruptedFinalizeRunsForSessionHead.get(
-          sessionId,
-          headSha,
-        ) as { n: number } | undefined;
-        return Number(row?.n ?? 0);
-      } catch (e) {
-        console.error('[finalize-boot-retrigger] count query failed', (e as Error).message);
-        // Fail closed: treat as over-cap so we don't risk a crash loop.
-        return Number.MAX_SAFE_INTEGER;
-      }
-    },
+    priorInterruptedCount: (sessionId, headSha) =>
+      countInterruptedRuns(deps.stmts, sessionId, headSha),
     maxGenerations,
   });
 
@@ -217,7 +240,7 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
     );
     // A duplicate is covered by the session's other interrupted run.
     const run = byRunId.get(s.runId);
-    if (run && s.reason !== 'duplicate_session') noteNotRetriggered(deps, run, s.reason);
+    if (run && s.reason !== 'duplicate_session') noteRunNotRestarted(deps, run, s.reason);
   }
 
   const startOne = opts?.start ?? defaultStart;
@@ -227,18 +250,7 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
       const res = await startOne(deps, item);
       if (res.ok) {
         retriggered++;
-        // Annotate the just-swept run so its terminal bubble self-describes the
-        // auto-recovery ("superseded by an automatic re-run") instead of reading
-        // as an unresolved infra failure. Best-effort: a failure here must never
-        // block boot or undo the successful retrigger.
-        try {
-          deps.stmts.markFinalizeRunSupersededByBootRetrigger.run(item.runId);
-        } catch (e) {
-          console.error(
-            `[finalize-boot-retrigger] supersede mark failed run=${item.runId}: ` +
-              (e as Error).message,
-          );
-        }
+        markRunSuperseded(deps.stmts, item.runId);
         console.log(
           `[finalize-boot-retrigger] re-triggered finalize for session=${item.sessionId} ` +
             `(interrupted run=${item.runId}, new run=${res.runId})`,
@@ -249,14 +261,14 @@ export async function retriggerInterruptedFinalizeRunsOnBoot(
             `${res.error}${res.message ? ` (${res.message})` : ''}`,
         );
         // A parked run already holds the validated commit for this session.
-        if (res.error !== 'ready_to_push') noteNotRetriggered(deps, item, res.error);
+        if (res.error !== 'ready_to_push') noteRunNotRestarted(deps, item, res.error);
       }
     } catch (e) {
       console.error(
         `[finalize-boot-retrigger] kickoff threw session=${item.sessionId} run=${item.runId}: ` +
           (e as Error).message,
       );
-      noteNotRetriggered(deps, item, 'the re-run failed to start');
+      noteRunNotRestarted(deps, item, 'the re-run failed to start');
     }
   }
 

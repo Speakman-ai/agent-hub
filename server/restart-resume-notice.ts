@@ -21,6 +21,16 @@ export interface KilledBackgroundShell {
   label?: string | null;
 }
 
+const INTERRUPTED_HEADING = 'ℹ️ Session interrupted by server restart. Resuming automatically…';
+
+/** How `saveErrorMessage` starts an error it stores as an assistant message. */
+const ERROR_HEADING = '⚠️ Error:';
+
+/** True for what the Hub writes under the agent's role around a restart: no turn said it. */
+export function isHubInterruptionNotice(content: string): boolean {
+  return content.startsWith(INTERRUPTED_HEADING) || content.startsWith(ERROR_HEADING);
+}
+
 /** Beyond this, the list is truncated with a "+N more" line. */
 const MAX_LISTED_SHELLS = 10;
 
@@ -76,7 +86,7 @@ export interface RestartResumeNoticeOptions {
 export function buildRestartResumeNotice(options: RestartResumeNoticeOptions = {}): string {
   const partial = options.partial?.trim() ?? '';
   return joinSections([
-    'ℹ️ Session interrupted by server restart. Resuming automatically…',
+    INTERRUPTED_HEADING,
     KILLED_PROCESSES_SENTENCE,
     formatKilledShellLines(options.killedShells ?? []),
     partial ? `Partial output before interruption:\n${partial}` : null,
@@ -92,12 +102,21 @@ export interface RestartResumePromptOptions {
   /** The interrupted task's original prompt, replayed when there is no engine session. */
   taskPrompt?: string | null;
   killedShells?: readonly KilledBackgroundShell[];
+  /**
+   * The interrupted turn was working for a Finalize run. Its task is then always
+   * repeated, also for an engine that resumes its transcript: the turn may have
+   * been cut off before the engine stored it.
+   */
+  forFinalize?: boolean;
   /** The user already saw the interrupted turn's output (a graceful shutdown saved it). */
   partialAlreadyShown?: boolean;
 }
 
 const ALREADY_SHOWN_SENTENCE =
   'The user already saw what you wrote before the restart. Do not repeat it; continue from where that output stopped.';
+
+const FINALIZE_TAIL =
+  'You were working on the following for Finalize. Changes you had not committed are still in the worktree, so check `git status` first. Finish what is open, commit, and end your turn.';
 
 /**
  * The turn content handed to the resumed CLI. The kill statement leads, because
@@ -106,9 +125,12 @@ const ALREADY_SHOWN_SENTENCE =
  */
 export function buildRestartResumePrompt(options: RestartResumePromptOptions): string {
   const taskPrompt = options.taskPrompt?.trim() ?? '';
-  const tail = options.hasEngineSession
-    ? 'Please continue where you left off. If you were in the middle of a task, pick up from where you stopped.'
-    : taskPrompt || 'Please continue where you left off.';
+  const tail =
+    options.forFinalize && taskPrompt
+      ? `${FINALIZE_TAIL}\n\n${taskPrompt}`
+      : options.hasEngineSession
+        ? 'Please continue where you left off. If you were in the middle of a task, pick up from where you stopped.'
+        : taskPrompt || 'Please continue where you left off.';
   return joinSections([
     'The server restarted while you were working.',
     KILLED_PROCESSES_SENTENCE,
@@ -117,4 +139,29 @@ export function buildRestartResumePrompt(options: RestartResumePromptOptions): s
     options.partialAlreadyShown ? ALREADY_SHOWN_SENTENCE : null,
     tail,
   ]);
+}
+
+/** What a session is told when an interrupted turn does not come back. */
+export function buildResumeFailedNotice(
+  why: string,
+  next: 'finalize_starts' | 'finalize_after_chat' | 'finalize_by_hand' | null,
+): string {
+  const reason = why.trim().replace(/[.\s]+$/, '');
+  return `The turn that a server restart interrupted could not be resumed: ${reason}. ${finalizeNextStep(next)}`;
+}
+
+/** What happens to the Finalize run the turn was working for. */
+export function finalizeNextStep(
+  next: 'finalize_starts' | 'finalize_after_chat' | 'finalize_by_hand' | null,
+): string {
+  switch (next) {
+    case 'finalize_starts':
+      return 'Finalize starts again now, without that turn.';
+    case 'finalize_after_chat':
+      return 'Finalize starts again after the next turn of this session.';
+    case 'finalize_by_hand':
+      return 'Finalize was not started again, because this session does not start it by itself. Check the changes, then press Finalize.';
+    default:
+      return 'Send a message to continue.';
+  }
 }

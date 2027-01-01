@@ -166,7 +166,8 @@ export type TriggerFinalizeRunResult =
     };
 
 export type StartFinalizeRunBackgroundResult =
-  | { ok: true; runId: string; status: string }
+  /** `reused`: nothing started; `runId` is a finished run of this commit. */
+  | { ok: true; runId: string; status: string; reused?: true }
   | { ok: false; error: string; runId?: string; message?: string };
 
 type KickoffFinalizeRunArgs = {
@@ -649,7 +650,7 @@ export async function startFinalizeRunBackground(
     case 'started':
       return { ok: true, runId: outcome.runId, status: outcome.status };
     case 'reused':
-      return { ok: true, runId: outcome.runId, status: outcome.status };
+      return { ok: true, runId: outcome.runId, status: outcome.status, reused: true };
     case 'ready_to_push':
       return { ok: false, error: 'ready_to_push', runId: outcome.runId };
     case 'in_flight':

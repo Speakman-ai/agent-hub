@@ -906,6 +906,28 @@ export interface ActiveTaskRow {
   updated_at: string;
 }
 
+export type RestartResumeState = 'waiting' | 'started' | 'owed' | 'stopped' | 'gave_up';
+
+/** A turn a restart interrupted (`restart-resumes.ts`). */
+export interface RestartResumeRow {
+  session_id: string;
+  agent_id: string;
+  /** The message that starts the resumed turn. */
+  content: string;
+  /** What the turn was asked to do in the first place, for another resume. */
+  work: string;
+  /** The notice in the transcript; replies after it are from later turns. */
+  notice_message_id: string;
+  state: RestartResumeState;
+  /** Unix millis. */
+  interrupted_at: number;
+  /** The Finalize run the turn was working for, if any. */
+  run_id: string | null;
+  run_card_id: string | null;
+  run_project_id: string | null;
+  run_head_sha: string | null;
+}
+
 export interface SlackMessageRow {
   id: number;
   agent_id: string;
@@ -2566,6 +2588,18 @@ export interface Stmts {
   /** Delete the session's task row only when it still belongs to this turn. */
   deleteActiveTaskForMessage: Stmt;
   deleteAllActiveTasks: Stmt;
+
+  // Turns a restart interrupted (restart-resumes.ts)
+  getRestartResume: Stmt;
+  listRestartResumes: Stmt;
+  saveRestartResume: Stmt;
+  setRestartResumeState: Stmt;
+  markRestartResumeStarted: Stmt;
+  replaceRestartResume: Stmt;
+  deleteRestartResume: Stmt;
+  listAgentRepliesAfterMessage: Stmt;
+  getPushAfterMessage: Stmt;
+  getLatestFinalizeDispatchMessage: Stmt;
 
   // Messages
   addMessage: Stmt;
