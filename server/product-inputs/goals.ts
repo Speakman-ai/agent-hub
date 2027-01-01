@@ -32,7 +32,10 @@ registerProductInput<ProjectGoalsReading | null>({
       const byDay = goalMeasureHistory(project, m, day(7 * WEEKS_SHOWN), day(0));
       const weekly = byDay.filter((_v, i) => (byDay.length - 1 - i) % 7 === 0);
       const history = weekly
-        .map((v) => `${v.day}: ${formatMeasureValue(v.value, m.valueUnit)}`)
+        .map(
+          (v) =>
+            `${v.day}: ${v.value === null ? 'not readable' : formatMeasureValue(v.value, m.valueUnit)}`,
+        )
         .join(', ');
       const why = m.value === null ? ` (${measureReadText(m)})` : '';
       return `- \`${m.id}\` ${m.name} (${m.sourceLabel ?? m.source}): ${measureValueText(m)}${why}. By week: ${history || 'no value yet'}`;

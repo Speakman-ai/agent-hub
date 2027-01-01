@@ -3724,6 +3724,14 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       entered_by TEXT,
       PRIMARY KEY (project_id, measure_key, day)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS goal_measure_gaps (
+      project_id TEXT NOT NULL,
+      measure_key TEXT NOT NULL,
+      day TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, measure_key, day)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS project_goal_edits (
       project_id TEXT NOT NULL,
       session_id TEXT NOT NULL,
@@ -5157,6 +5165,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   // Installs whose CHECK predates newer kinds of setup.
   widenInListCheck(db, { table: 'setup_records', column: 'kind', values: SETUP_KINDS });
   db.exec(PRODUCT_OWNER_SCHEMA);
+  try {
+    db.exec('ALTER TABLE product_owner_runs ADD COLUMN measure_before_at INTEGER');
+  } catch (_e) {
+    /* column already present */
+  }
   db.exec(OUTREACH_SITE_SCHEMA);
   db.exec(OPERATIONS_REPORT_SCHEMA);
   db.exec(SECURITY_EVIDENCE_SCHEMA);

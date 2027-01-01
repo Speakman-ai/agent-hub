@@ -6,6 +6,12 @@
  *   - `SOURCES_PRIVATE_PROJECT`: only its members can open it;
  *   - `SOURCES_PLANNED_PROJECT`: its product owner plans an epic after the boot, and gets
  *     the figures (`product-owner.ts`).
+ *
+ * `SIGN_UP_PROJECTS` have a few visits each, and goals that are measured by them: visits
+ * from before the sign-up page was declared, visits none of which reached it, and visits
+ * that are all older than the week the measures cover. Three more have visits from before
+ * and after it was declared, an epic that was measured by sign-ups from before it, and an
+ * operations report whose days are all from before it.
  */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -24,11 +30,20 @@ import {
   lastReportBoundary,
 } from '../../shared/utils/operationsReport.js';
 import { reporterOf } from './operations-reports.js';
-import { LOG_SIGN_UP, visitLog } from './visit-log.js';
+import { LOG_DOMAIN, LOG_SIGN_UP, logLine, visitLog } from './visit-log.js';
 
 export const SOURCES_PROJECT = 'self-running-sources';
 export const SOURCES_PRIVATE_PROJECT = 'self-running-sources-private';
 export const SOURCES_PLANNED_PROJECT = 'self-running-next-sources';
+
+export const SIGN_UP_PROJECTS = {
+  unmeasured: 'self-running-sign-ups-unmeasured',
+  none: 'self-running-sign-ups-none',
+  quiet: 'self-running-sign-ups-quiet',
+  partly: 'self-running-sign-ups-partly',
+  judged: 'self-running-next-unmeasured',
+  reported: 'self-running-sign-ups-reported',
+} as const;
 
 const DAY = 86_400_000;
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -63,6 +78,65 @@ export function commitSignUpPage(cwd: string): void {
   git(...who, 'commit', '-q', '-m', 'Say which page is the sign-up page');
 }
 
+interface Visits {
+  /** Days ago. */
+  ago: number;
+  from: string;
+  count: number;
+  /** How many reach the sign-up page. Null: it was not declared yet. */
+  signUps: number | null;
+}
+
+/** Oldest day first: the counter never goes back to an earlier one. */
+const SIGN_UP_VISITS: Record<string, readonly Visits[]> = {
+  [SIGN_UP_PROJECTS.unmeasured]: [
+    { ago: 2, from: 'news.example', count: 3, signUps: null },
+    { ago: 1, from: 'news.example', count: 4, signUps: null },
+  ],
+  [SIGN_UP_PROJECTS.none]: [
+    { ago: 2, from: 'news.example', count: 3, signUps: 0 },
+    { ago: 1, from: 'news.example', count: 4, signUps: 0 },
+  ],
+  [SIGN_UP_PROJECTS.quiet]: [
+    { ago: 14, from: 'news.example', count: 3, signUps: 0 },
+    { ago: 12, from: 'news.example', count: 4, signUps: 0 },
+  ],
+  [SIGN_UP_PROJECTS.partly]: [
+    { ago: 3, from: 'news.example', count: 3, signUps: null },
+    { ago: 1, from: 'news.example', count: 4, signUps: 1 },
+    { ago: 1, from: 'forum.example', count: 2, signUps: 1 },
+  ],
+  // The first is in the week before the epic in `product-owner.ts` started, the second in
+  // the week of the value that was read after it shipped.
+  [SIGN_UP_PROJECTS.judged]: [
+    { ago: 18, from: 'news.example', count: 5, signUps: null },
+    { ago: 8, from: 'news.example', count: 6, signUps: 2 },
+  ],
+};
+
+function fewVisits(
+  app: { org: string; project: string },
+  visits: readonly Visits[],
+  now: number,
+): string[] {
+  return visits.flatMap(({ ago, from, count, signUps }, n) => {
+    const nine = Date.parse(`${utcDay(now - ago * DAY)}T09:00:00Z`) + n * 60 * 60_000;
+    return Array.from({ length: count }, (_, i) => {
+      const at = nine + i * 2 * 60_000;
+      const who = {
+        ip: `198.51.100.${n * 20 + i + 1}`,
+        signUp: signUps === null ? '' : LOG_SIGN_UP,
+      };
+      const lines = [logLine(app, { ...who, at, referrer: `https://${from}/front` })];
+      if (i < (signUps ?? 0)) {
+        const referrer = `https://${LOG_DOMAIN}/`;
+        lines.push(logLine(app, { ...who, at: at + 60_000, uri: LOG_SIGN_UP, referrer }));
+      }
+      return lines;
+    }).flat();
+  });
+}
+
 /** Once. Nothing is counted in a preview itself: it has no edge. */
 export async function seedVisitorSources(
   project: Project,
@@ -77,10 +151,20 @@ export async function seedVisitorSources(
     saveSignUpPage(key, page);
     ensureAddressLabel(key, now);
     const counter = createVisitCounter();
-    visitLog({ org: orgId, project: project.id }, sourceDays(now)).forEach(counter.line);
+    const app = { org: orgId, project: project.id };
+    const { earlier, later } = sourceDays(now);
+    const daysAgo = (day: string) => (Date.parse(utcDay(now)) - Date.parse(day)) / DAY;
+    const few =
+      project.id === SIGN_UP_PROJECTS.reported
+        ? [earlier, later].map((day, i) => ({
+            ...{ ago: daysAgo(day), from: 'news.example', count: 3 + i, signUps: null },
+          }))
+        : SIGN_UP_VISITS[project.id];
+    (few ? fewVisits(app, few, now) : visitLog(app, { earlier, later })).forEach(counter.line);
     recordVisitBatch({ id: randomUUID(), ...counter.take() }, now);
   }
-  if (project.id !== SOURCES_PROJECT || listReports(project.id, 1).length > 0) return;
+  const reported: string[] = [SOURCES_PROJECT, SIGN_UP_PROJECTS.reported];
+  if (!reported.includes(project.id) || listReports(project.id, 1).length > 0) return;
   const coveredTo = lastReportBoundary(DEFAULT_REPORT_SCHEDULE, now) - 7 * DAY;
   saveReportSettings(project.id, {
     ...{ schedule: DEFAULT_REPORT_SCHEDULE, coveredTo, changedAt: coveredTo },

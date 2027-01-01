@@ -166,6 +166,10 @@ describe('a sign-up', () => {
   });
 
   it('is unknown, not zero, while the app declares no sign-up page', () => {
+    // Declared while the counts wait: the later visits do not make the earlier ones known.
+    expect(figures(count([{ signUp: '' }, { ip: '198.51.100.9' }]))).toEqual({
+      direct: [2, null],
+    });
     expect(figures(count([{ signUp: '' }, { signUp: '', uri: '/sign-up' }]))).toEqual({
       direct: [1, null],
     });

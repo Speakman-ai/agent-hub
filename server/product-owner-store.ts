@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { getDb } from './db.js';
 import type { ProductRunRow } from './product-owner-schema.js';
-import { latestGoalValue, measureKey } from './project-goals-store.js';
+import { latestGoalReading, measureKey } from './project-goals-store.js';
 import type { GoalMeasure } from '../shared/utils/projectGoals.js';
 
 export const OPEN_RUN_STATES = ['planning', 'starting', 'waiting'] as const;
@@ -77,8 +77,12 @@ export function stampProductEpicStart(epicId: string, now = Date.now()): void {
   const measure = run.measure_json ? (JSON.parse(run.measure_json) as GoalMeasure) : null;
   const before =
     measure &&
-    latestGoalValue(db, run.project_id, measureKey(measure), new Date(now).toISOString());
-  patchProductRun(run.id, { epic_started_at: now, measure_before: before?.value ?? null });
+    latestGoalReading(db, run.project_id, measureKey(measure), new Date(now).toISOString());
+  const value = before?.value ?? null;
+  patchProductRun(run.id, {
+    ...{ epic_started_at: now, measure_before: value },
+    measure_before_at: before && value !== null ? Date.parse(before.readAt) : null,
+  });
 }
 
 export interface CompletedEpicRow {

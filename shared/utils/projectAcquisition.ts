@@ -15,12 +15,13 @@ export interface SourceFigures {
   /** The host or the campaign. Empty for the other two kinds. */
   name: string;
   visits: number;
-  /** Null while the app has no sign-up page that can be counted. */
+  /** Null when unknown: some of the visits came while no sign-up page could be counted. */
   signUps: number | null;
 }
 
 export interface SourceTotals {
   visits: number;
+  /** Null when it is for any of the sources. 0 without visits, if there is a sign-up page. */
   signUps: number | null;
 }
 
@@ -123,7 +124,19 @@ export const countedUntilText = ({ countedUntil }: ProjectAcquisitionWire): stri
     ? `Counted until ${countedUntil.slice(0, 10)} ${countedUntil.slice(11, 16)} UTC.`
     : 'Nothing was counted yet. Counting begins when the app is open to the public.';
 
-export const signUpPageText = ({ signUpPage }: ProjectAcquisitionWire): string =>
-  signUpPage.path
-    ? `Sign-up page: ${signUpPage.path}`
-    : `Sign-ups are unknown. ${signUpPage.problem ?? ''}`.trim();
+/** The newest day with visits whose sign-ups were not measured, or null without one. */
+export const lastUnmeasuredDay = ({ days }: Pick<ProjectAcquisitionWire, 'days'>): string | null =>
+  days.find((d) => d.signUps === null)?.day ?? null;
+
+/** Why the sign-ups of a period are unknown although there is a sign-up page now. */
+export function unmeasuredText(read: ProjectAcquisitionWire): string | null {
+  const day = read.signUpPage.path && lastUnmeasuredDay(read);
+  return day ? `Some visits, the last on ${day}, were counted while sign-ups were not.` : null;
+}
+
+export function signUpPageText(read: ProjectAcquisitionWire): string {
+  const { path, problem } = read.signUpPage;
+  if (!path) return `Sign-ups are unknown. ${problem ?? ''}`.trim();
+  const unmeasured = unmeasuredText(read);
+  return `Sign-up page: ${path}${unmeasured ? `. ${unmeasured}` : ''}`;
+}

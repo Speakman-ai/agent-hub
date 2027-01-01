@@ -2,8 +2,9 @@
  * The goals of a self-running project: the committed file as it is on the default
  * branch, with the current value of each measure and its history. For other modules:
  *   - {@link readProjectGoals}: the parsed goals and each measure's value now
- *   - {@link goalMeasureHistory}: a measure's values by day
- *   - {@link goalMeasureAt}: its last value at a moment, to compare around a change
+ *   - {@link goalMeasureHistory}: a measure's readings by day
+ *   - {@link goalMeasureAt}: its last reading at a moment, to compare around a change
+ * A reading without a value is a day on which the source could not be read.
  *
  * All of them give null or nothing for a project created without the option, also
  * when its repository has such a file.
@@ -19,15 +20,17 @@ import './goal-measures/deploys.js';
 import './goal-measures/production-app.js';
 import './goal-measures/visitor-sources.js';
 import './goal-measures/entered-number.js';
+import { correctSignUpHistory } from './goal-measures/sign-up-history.js';
 import { outsideOrg } from './org-context.js';
 import { orgIdOfHandle } from './org-databases.js';
 import { GOALS_FILE_MAX_BYTES, goalsDocument } from './project-goals-file.js';
 import {
-  goalValuesBetween,
-  latestGoalValue,
+  goalReadingsBetween,
+  latestGoalReading,
   measureKey,
+  recordGoalGap,
   recordGoalValue,
-  type GoalValue,
+  type GoalReading,
 } from './project-goals-store.js';
 import type { Project } from './types.js';
 import {
@@ -80,6 +83,7 @@ async function readGoals(project: Project): Promise<ProjectGoalsReading> {
   const readOne = async (measure: GoalMeasure): Promise<GoalMeasureReading> => {
     const source = goalMeasureSource(measure.source);
     let result: GoalMeasureResult;
+    let failed = false;
     try {
       result = source
         ? await source.read({ project, org, orgId, measure, now })
@@ -88,11 +92,17 @@ async function readGoals(project: Project): Promise<ProjectGoalsReading> {
     } catch (err) {
       console.error(`[goals] ${measure.source} of ${project.id} could not be read:`, err);
       result = { unreadable: 'Agent Hub could not read this now.' };
+      failed = true;
     }
     const read = 'value' in result ? result : null;
     const value = read && round(read.value);
-    if (value !== null && source && !source.entered) {
-      recordGoalValue(org.db, project.id, measureKey(measure), value, new Date(now));
+    if (source && !source.entered) {
+      const series = [org.db, project.id, measureKey(measure)] as const;
+      if (value !== null) recordGoalValue(...series, value, new Date(now));
+      else if ('unreadable' in result) {
+        // A failure says nothing about the figure, so what was read earlier that day stays.
+        recordGoalGap(...series, result.unreadable, new Date(now), { keepValue: failed });
+      }
     }
     return {
       ...measure,
@@ -143,29 +153,35 @@ export function enterGoalValue(
   cache.delete(slotOf(project));
 }
 
-/** The values of a measure from one UTC day to another, both included, oldest first. */
+/** The readings of a measure from one UTC day to another, both included, oldest first. */
 export function goalMeasureHistory(
   project: Project,
   measure: GoalMeasure,
   fromDay: string,
   toDay: string,
-): GoalValue[] {
+): GoalReading[] {
   if (!project.autonomy) return [];
-  return goalValuesBetween(currentDbHandle().db, project.id, measureKey(measure), fromDay, toDay);
+  return goalReadingsBetween(currentDbHandle().db, project.id, measureKey(measure), fromDay, toDay);
 }
 
-/** The last value known at `at`. A day keeps one value, so it can be from the day before. */
-export function goalMeasureAt(project: Project, measure: GoalMeasure, at: Date): GoalValue | null {
+/** The last reading at `at`. A day keeps one, so it can be from the day before. */
+export function goalMeasureAt(
+  project: Project,
+  measure: GoalMeasure,
+  at: Date,
+): GoalReading | null {
   if (!project.autonomy) return null;
-  return latestGoalValue(currentDbHandle().db, project.id, measureKey(measure), at.toISOString());
+  return latestGoalReading(currentDbHandle().db, project.id, measureKey(measure), at.toISOString());
 }
 
 /** Read every measure once, so its history has the days on which nobody looked. */
 export async function recordGoalMeasures(projects: readonly Project[]): Promise<void> {
-  const { db } = currentDbHandle();
+  const handle = currentDbHandle();
+  const { db } = handle;
   for (const project of projects.filter((p) => p.autonomy?.enabled)) {
     // The list is of the organization that was active when this began.
     if (currentDbHandle().db !== db) return;
+    correctSignUpHistory(db, orgIdOfHandle(handle), project.id);
     await readProjectGoals(project, { fresh: true }).catch((err: unknown) => {
       console.error(`[goals] the measures of ${project.id} were not recorded:`, err);
     });

@@ -78,8 +78,9 @@ export interface VisitCounter {
   readonly remembered: number;
 }
 
+/** Unknown for some of the visits is unknown for the sum. */
 const add = (a: number | null, b: number | null): number | null =>
-  a === null ? b : b === null ? a : a + b;
+  a === null || b === null ? null : a + b;
 
 const headOf = <T>(rows: Map<string, T>): T[] => {
   const taken = [...rows].slice(0, BATCH_ROWS);

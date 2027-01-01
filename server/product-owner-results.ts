@@ -2,7 +2,9 @@
  * Whether the measure of an epic moved, from the values the Hub kept by day. Worked out
  * here so that the agent that planned the epic never judges its own result.
  */
-import { getStmts } from './db.js';
+import { currentDbHandle, getStmts } from './db.js';
+import { correctSignUpHistory } from './goal-measures/sign-up-history.js';
+import { orgIdOfHandle } from './org-databases.js';
 import { goalMeasureAt } from './project-goals.js';
 import type { ProductRunRow } from './product-owner-schema.js';
 import { listProductRuns, patchProductRun } from './product-owner-store.js';
@@ -32,10 +34,23 @@ function review(project: Project, run: ProductRunRow, dueAt: number, now: number
   };
   const unknown = (reason: string): EpicReview => ({ ...base, result: 'unknown', reason });
   if (!measure || !direction) return unknown('It served no measure.');
-  if (base.before === null) return unknown('The measure had no value when it started.');
+  if (base.before === null) {
+    const started = run.epic_started_at;
+    const why = started && goalMeasureAt(project, measure, new Date(started))?.unreadable;
+    return unknown(
+      why
+        ? `The measure could not be read when it started. ${why}`
+        : 'The measure had no value when it started.',
+    );
+  }
   const last = goalMeasureAt(project, measure, new Date(dueAt));
   if (!last || Date.parse(last.readAt) <= shipped) {
     return unknown('The measure got no new value after it shipped.');
+  }
+  if (last.value === null) {
+    return unknown(
+      `The measure could not be read after it shipped. ${last.unreadable ?? ''}`.trim(),
+    );
   }
   const change = last.value - base.before;
   const moved = direction === 'up' ? change > 0 : change < 0;
@@ -44,6 +59,10 @@ function review(project: Project, run: ProductRunRow, dueAt: number, now: number
 
 /** Judge every shipped epic whose measure has had its time, once. */
 export function judgeShippedEpics(project: Project, measureDays: number, now: number): void {
+  // A result is final, and visits nobody measured can have been reported since the last
+  // snapshot of the measures.
+  const org = currentDbHandle();
+  correctSignUpHistory(org.db, orgIdOfHandle(org), project.id);
   for (const run of listProductRuns(project.id)) {
     if (run.state !== 'started' || !run.epic_shipped_at || run.result_json) continue;
     const dueAt = run.epic_shipped_at + measureDays * DAY_MS;

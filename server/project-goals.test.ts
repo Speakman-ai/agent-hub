@@ -15,7 +15,11 @@ import { getDb, initDb } from './db.js';
 import { tryAutoMergeArmedNativePr } from './native-pr/auto-merge-armed.js';
 import { mergePullRequest, type LandCheck } from './native-pr/merge.js';
 import { revertPullRequest } from './native-pr/revert.js';
-import { registerGoalMeasureSource, goalMeasureSources } from './goal-measure-registry.js';
+import {
+  goalMeasureSource,
+  goalMeasureSources,
+  registerGoalMeasureSource,
+} from './goal-measure-registry.js';
 import { createCheckout } from './preview-fixture/bulk/create-hub.js';
 import {
   SEEDED_MEASURES,
@@ -330,6 +334,40 @@ describe('the history of a measure', () => {
     const later = Date.parse('2026-01-02T10:00:00Z') + GOAL_HISTORY_DAYS * 86_400_000;
     write(5, new Date(later).toISOString());
     expect(history().map((v) => v.value)).toEqual([3, 4, 5]);
+  });
+
+  it('has a gap where the source could not be read, and no older value for it', async () => {
+    const project = await make();
+    const source = goalMeasureSource('support_tickets')!;
+    const original = source.read;
+    const readAs = async (read: typeof source.read) => {
+      source.read = read;
+      await recordGoalMeasures([project]);
+    };
+    const now = () => goalMeasureAt(project, measure('support_tickets'), new Date());
+    recordGoalValue(getDb(), project.id, 'support_tickets', 8, new Date(Date.now() - 86_400_000));
+    try {
+      await readAs(() => {
+        throw new Error('locked');
+      });
+      expect(now()).toMatchObject({
+        value: null,
+        unreadable: 'Agent Hub could not read this now.',
+      });
+      await readAs(() => ({ value: 3 }));
+      expect(now()).toMatchObject({ value: 3, unreadable: null });
+      // A failure does not undo what was read that day, a source that has nothing does.
+      await readAs(() => {
+        throw new Error('locked');
+      });
+      expect(now()).toMatchObject({ value: 3 });
+      await readAs(() => ({ unreadable: 'Nothing was measured.' }));
+      expect(now()).toMatchObject({ value: null, unreadable: 'Nothing was measured.' });
+    } finally {
+      source.read = original;
+    }
+    const history = goalMeasureHistory(project, measure('support_tickets'), '2000', '3000');
+    expect(history.map((r) => r.value)).toEqual([8, null]);
   });
 
   it('is written by the job, but not for a project with the option off', async () => {

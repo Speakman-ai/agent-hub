@@ -28,7 +28,7 @@ const totals = {
   }),
   signUps: z.number().int().nullable().openapi({
     description:
-      'Visits that reached the sign-up page. Null while the app has none that can be counted.',
+      'Visits that reached the sign-up page. Null when that is unknown for any of the visits, because they came while the app had no sign-up page that can be counted.',
   }),
 };
 const Source = z.object({

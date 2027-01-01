@@ -77183,7 +77183,7 @@ paths:
                       signUps:
                         type: integer
                         nullable: true
-                        description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                        description: Visits that reached the sign-up page. Null when that is unknown for any of the visits, because they came while the app had no sign-up page that can be counted.
                     required:
                       - visits
                       - signUps
@@ -77212,7 +77212,7 @@ paths:
                         signUps:
                           type: integer
                           nullable: true
-                          description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                          description: Visits that reached the sign-up page. Null when that is unknown for any of the visits, because they came while the app had no sign-up page that can be counted.
                       required:
                         - key
                         - kind
@@ -77232,7 +77232,7 @@ paths:
                         signUps:
                           type: integer
                           nullable: true
-                          description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                          description: Visits that reached the sign-up page. Null when that is unknown for any of the visits, because they came while the app had no sign-up page that can be counted.
                         sources:
                           type: array
                           items:
@@ -77258,7 +77258,7 @@ paths:
                               signUps:
                                 type: integer
                                 nullable: true
-                                description: Visits that reached the sign-up page. Null while the app has none that can be counted.
+                                description: Visits that reached the sign-up page. Null when that is unknown for any of the visits, because they came while the app had no sign-up page that can be counted.
                             required:
                               - key
                               - kind

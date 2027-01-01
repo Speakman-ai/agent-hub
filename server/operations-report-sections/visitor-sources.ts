@@ -5,6 +5,7 @@ import {
   conversionOf,
   conversionText,
   sourceName,
+  unmeasuredText,
   type SourceFigures,
 } from '../../shared/utils/projectAcquisition.js';
 import { countText } from '../../shared/utils/operationsReport.js';
@@ -14,7 +15,7 @@ const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 const detail = (s: SourceFigures): string =>
   s.signUps === null
-    ? countText(s.visits, 'visit')
+    ? `${countText(s.visits, 'visit')}, sign-ups unknown`
     : `${countText(s.visits, 'visit')}, ${countText(s.signUps, 'sign-up')}, conversion ${conversionText(s)}`;
 
 registerReportSection({
@@ -31,6 +32,7 @@ registerReportSection({
     const { visits, signUps } = read.totals;
     const conversion = conversionOf(read.totals);
     const first = read.sources[0];
+    const unknown = read.signUpPage.problem ?? unmeasuredText(read);
     return {
       facts: [
         `The app had ${countText(visits, 'visit')}${signUps === null ? '' : ` and ${countText(signUps, 'sign-up')}`}.`,
@@ -59,7 +61,7 @@ registerReportSection({
         'By source',
         read.sources.map((s) => ({ title: sourceName(s), detail: detail(s) })),
       ),
-      notes: read.signUpPage.problem ? [`Sign-ups are unknown. ${read.signUpPage.problem}`] : [],
+      notes: unknown ? [`Sign-ups are unknown. ${unknown}`] : [],
     };
   },
 });

@@ -4,7 +4,8 @@
  *
  * Only counts per UTC day. No row stands for a visitor or a visit, and no column may be
  * added that does. `name` is a host or a campaign, `page` the first part of a path.
- * `sign_ups` is null while the app had no sign-up page that can be counted.
+ * `sign_ups` is null when some of the row's visits came while the app had no sign-up page
+ * that can be counted.
  *
  * `visit_batches` are the reports of the edge that were counted, so that one that is sent
  * twice counts once. `visit_apps` has what the edge needs to know of an app, and since

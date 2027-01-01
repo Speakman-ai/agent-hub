@@ -10,6 +10,8 @@
  *   - `signals`: like `waits`, with two cards from production and a feature request;
  *   - `unmoved`: like `waits`, with an earlier epic of the product owner that shipped
  *     and whose measure stayed the same;
+ *   - `unmeasured`: like `unmoved`, with an epic that was measured by sign-ups. The week of
+ *     its baseline has visits whose sign-ups nobody measured (`visitor-sources.ts`);
  *   - `security`: like `waits`, with two open high security findings;
  *   - `backlog`: like `waits`, with tickets in the backlog and nothing from production;
  *   - `busy`: self-running, with the epic the product owner started still running beside
@@ -40,6 +42,7 @@ export type SeedProductOwner =
   | 'waits'
   | 'signals'
   | 'unmoved'
+  | 'unmeasured'
   | 'backlog'
   | 'busy'
   | 'security';
@@ -49,6 +52,9 @@ const MEASURE = {
   ...{ id: 'traders', name: 'Traders on the waiting list' },
   ...{ source: 'entered_number', unit: 'traders' },
 };
+/** Of `unmeasured`, whose goals are measured by visits and sign-ups. */
+const SIGN_UPS = { id: 'sign_ups', name: 'Sign-ups', source: 'sign_ups', unit: null };
+export const INVITE_EPIC = 'Invite another trader';
 export const SHIPPED_EPIC = 'Remind traders in the evening';
 export const RUNNING_EPIC = 'Print the list of stops';
 export const FIRST_EPIC = 'First version';
@@ -126,16 +132,24 @@ export async function seedProductOwner(args: {
 
   const agent = ensureProductAgent(project, { saveProjects, getProjectDataDir })!;
   /** An epic the product owner planned and started earlier. */
-  const ownRun = (epicId: string, startedAt: number, shippedAt: number | null) => {
+  const ownRun = (
+    epicId: string,
+    startedAt: number,
+    shippedAt: number | null,
+    measure: { id: string; name: string } = MEASURE,
+    before = 14,
+  ) => {
+    const planned = { ...CASE, measureId: measure.id, measureName: measure.name };
     const row = getStmts().getKanbanEpic.get(epicId) as KanbanEpicRow;
     getDb()
       .prepare('UPDATE kanban_epics SET description = ? WHERE id = ?')
-      .run(describeWithCase(row.description, CASE), epicId);
+      .run(describeWithCase(row.description, planned), epicId);
     recordEpicStart(project, epicId, { agent: { agentId: agent.id, sessionId: null } });
     return insertProductRun({
       ...{ id: randomUUID(), project_id: id, trigger: 'epic_completed', state: 'started' },
-      ...{ epic_id: epicId, case_json: JSON.stringify(CASE) },
-      ...{ measure_json: JSON.stringify(MEASURE), measure_before: 14 },
+      ...{ epic_id: epicId, case_json: JSON.stringify(planned) },
+      ...{ measure_json: JSON.stringify(measure), measure_before: before },
+      measure_before_at: startedAt - MINUTE,
       ...{ epic_started_at: startedAt, epic_shipped_at: shippedAt },
       ...{ created_at: startedAt - MINUTE, ended_at: startedAt },
     });
@@ -147,6 +161,23 @@ export async function seedProductOwner(args: {
     return made.epicId;
   };
 
+  if (kind === 'unmeasured') {
+    await complete(FIRST_EPIC, now - 16 * DAY);
+    const shipped = await epic(
+      INVITE_EPIC,
+      'Add a link to invite a trader',
+      'Done',
+      'Traders send the link to others at the market.',
+    );
+    const startedAt = now - 15 * DAY;
+    const signUps = (count: number, at: number) =>
+      recordGoalValue(getDb(), id, SIGN_UPS.source, count, new Date(at));
+    signUps(0, startedAt - MINUTE);
+    const run = ownRun(shipped.epicId, startedAt, now - 12 * DAY, SIGN_UPS, 0);
+    claimCompletedEpics(id, run.id);
+    signUps(2, now - 6 * DAY);
+    return noteCompletedEpic(id, shipped.epicId, now - 12 * DAY);
+  }
   value(14, now - 20 * DAY);
   if (kind === 'next') {
     const { epicId } = await epic(FIRST_EPIC, 'Show the list of stops', 'In Progress');

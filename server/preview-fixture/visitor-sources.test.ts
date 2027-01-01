@@ -8,8 +8,13 @@ import { findProject } from '../project-model.js';
 import { autonomy } from '../test/autonomy.js';
 import { createProject, getRequest } from '../test/helpers.js';
 import { sourcePeriod } from '../../shared/utils/projectAcquisition.js';
+import { goalMeasureSource } from '../goal-measure-registry.js';
+import { currentDbHandle } from '../db.js';
+import { getActiveOrgId } from '../orgs.js';
+import '../project-goals.js';
 import { createCheckout } from './bulk/create-hub.js';
 import {
+  SIGN_UP_PROJECTS,
   SOURCES_PROJECT,
   commitSignUpPage,
   seedVisitorSources,
@@ -46,4 +51,31 @@ it('shows the figures the feature map names, and a report with them, once', asyn
     'spring-launch',
     'search.example',
   ]);
+});
+
+it.each([
+  ['unmeasured', { visits: 7, signUps: null }, 7, null],
+  ['none', { visits: 7, signUps: 0 }, 7, 0],
+  ['quiet', { visits: 0, signUps: 0 }, 0, 0],
+] as const)('has a project whose sign-ups are %s', async (kind, totals, visits, signUps) => {
+  const id = SIGN_UP_PROJECTS[kind];
+  await createProject({ id, name: kind });
+  const project = findProject(id)!;
+  project.autonomy = autonomy({});
+  project.cwd = path.join(mkdtempSync(path.join(tmpdir(), 'sign-ups-')), 'shop');
+  createCheckout(project.cwd, 'Shop');
+  commitSignUpPage(project.cwd);
+  await seedVisitorSources(project, () => {});
+
+  expect(projectAcquisition(project, sourcePeriod(7))!.totals).toEqual(totals);
+  expect(projectAcquisition(project, sourcePeriod(30))!.totals.visits).toBe(7);
+  const value = (source: string) =>
+    goalMeasureSource(source)!.read({
+      ...{ project, org: currentDbHandle(), orgId: getActiveOrgId(), now: Date.now() },
+      measure: { id: 'm', name: 'M', source, unit: null },
+    });
+  expect(value('visits')).toEqual({ value: visits });
+  expect(value('sign_ups')).toEqual(
+    signUps === null ? { unreadable: expect.stringContaining('were not') } : { value: signUps },
+  );
 });

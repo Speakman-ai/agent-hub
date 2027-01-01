@@ -55,6 +55,10 @@ To find the visits of one link again, give it a campaign name of its own and loo
 
 One feature can have `signUp: true`. Without one sign-ups are **unknown**, not zero. They are unknown as well when the route has a `#`, a `?` or a parameter in it. In an app that changes pages without asking the server, the sign-up page is noticed by the first thing it loads or sends. Counting begins when the field is on the default branch and is not made up for earlier visits.
 
+Unknown stays unknown in a sum. When some visits of a source, a day or a period came before the page was declared, its sign-ups are unknown, not the part that was counted. The day of the change is among them for the sources it had visits from. Goals measured by `sign_ups` or `sign_up_conversion` read "Not readable" with the date from which they can be read, seven days after the last visit that was not measured, and the product owner is told that an epic's effect on them is not known. A period without any visit has 0 sign-ups, and no conversion.
+
+An edge whose image is older than this adds up visits from before and after the change that wait in the same batch, usually five minutes, as if all were measured.
+
 **Left out** are:
 
 - requests without `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, which browsers send since 2023 when somebody opens a page, and programs usually do not;

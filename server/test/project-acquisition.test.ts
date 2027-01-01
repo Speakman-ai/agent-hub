@@ -12,6 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createApiKey } from '../api-keys-store.js';
 import config from '../config.js';
 import { currentDbHandle } from '../db.js';
+import { correctSignUpHistory } from '../goal-measures/sign-up-history.js';
 import { goalMeasureSource } from '../goal-measure-registry.js';
 import { createMembership } from '../memberships-store.js';
 import { buildReport } from '../operations-report-content.js';
@@ -19,7 +20,10 @@ import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { VISITOR_TRACES, visitLog } from '../preview-fixture/visit-log.js';
 import { ensureAddressLabel } from '../preview/production-domains-store.js';
 import { gatherProductInputs } from '../product-owner-inputs.js';
+import { judgeShippedEpics } from '../product-owner-results.js';
+import { getProductRun, patchProductRun, stampProductEpicStart } from '../product-owner-store.js';
 import '../project-goals.js';
+import { goalReadingsBetween, recordGoalValue } from '../project-goals-store.js';
 import { projectAcquisition, readSignUpPage, syncSignUpPages } from '../project-acquisition.js';
 import {
   VISIT_RETENTION_DAYS,
@@ -35,7 +39,10 @@ import type { Project } from '../types.js';
 import { createUser } from '../users-store.js';
 import { createVisitCounter } from '../visit-counter/visit-counter.js';
 import type { VisitBatch } from '../visit-counter/visit-wire.js';
-import type { ProjectAcquisitionWire } from '../../shared/utils/projectAcquisition.js';
+import {
+  signUpPageText,
+  type ProjectAcquisitionWire,
+} from '../../shared/utils/projectAcquisition.js';
 import { autonomy } from './autonomy.js';
 import { createProject, getRequest } from './helpers.js';
 import { EDGE_ENV } from './production-edge.js';
@@ -295,9 +302,32 @@ describe('what is shown', () => {
     const shown = projectAcquisition(project, WEEK)!;
     expect(shown.totals).toEqual({ visits: 3, signUps: null });
     expect(shown.signUpPage.problem).toBeTruthy();
-    // Declared since.
-    store(row({ visits: 1, signUps: 1 }));
-    expect(projectAcquisition(project, WEEK)!.totals).toEqual({ visits: 4, signUps: 1 });
+  });
+
+  it('keeps sign-ups unknown where a part of the visits was not measured', () => {
+    store(row({ visits: 3, signUps: null }), row({ name: 'news.example', visits: 2 }));
+    saveSignUpPage(key(), { path: '/sign-up', problem: null });
+    // The same source on the same day, and a day on which everything was measured.
+    store(row({ visits: 1, signUps: 1 }), row({ day: '2026-12-25', visits: 2, signUps: 1 }));
+    const shown = projectAcquisition(project, WEEK)!;
+    expect(shown.totals).toEqual({ visits: 8, signUps: null });
+    expect(short(shown.sources)).toEqual([
+      ['referrer:blog.example', 6, null],
+      ['referrer:news.example', 2, 0],
+    ]);
+    expect(shown.days.map((d) => [d.day, d.visits, d.signUps])).toEqual([
+      ['2026-12-25', 2, 1],
+      [DAYS.later, 6, null],
+    ]);
+    expect(signUpPageText(shown)).toBe(
+      'Sign-up page: /sign-up. Some visits, the last on 2026-12-24, were counted while sign-ups were not.',
+    );
+  });
+
+  it('has 0 sign-ups without visits only when there is a sign-up page', () => {
+    expect(projectAcquisition(project, WEEK)!.totals).toEqual({ visits: 0, signUps: null });
+    saveSignUpPage(key(), { path: '/sign-up', problem: null });
+    expect(projectAcquisition(project, WEEK)!.totals).toEqual({ visits: 0, signUps: 0 });
   });
 
   it('goes with the project, and after its time', () => {
@@ -353,12 +383,169 @@ describe('the others that read it', () => {
     expect((await report('2026-12-27'))!.figures[0]!.value).toBe(0);
   });
 
-  it('goals can be measured by them', async () => {
-    const value = (name: string) =>
-      goalMeasureSource(name)!.read({
-        ...{ project, org: currentDbHandle(), orgId: getActiveOrgId(), now: NOW },
-        measure: { id: 'm', name: 'M', source: name } as never,
+  const value = (name: string, now = NOW) =>
+    goalMeasureSource(name)!.read({
+      ...{ project, org: currentDbHandle(), orgId: getActiveOrgId(), now },
+      measure: { id: 'm', name: 'M', source: name } as never,
+    });
+  const sync = () =>
+    syncSignUpPages({
+      orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+      projectsIn: () => [project],
+      read: async () => ({ path: '/sign-up', problem: null }),
+    });
+  const visits = (day: string, visits: number, signUps: number | null) =>
+    recordVisitBatch(
+      {
+        ...{ id: randomUUID(), landings: [] },
+        sources: [
+          {
+            ...{ org: getActiveOrgId(), project: project.id, day, visits, signUps },
+            ...{ kind: 'referrer', name: 'blog.example' },
+          },
+        ],
+      },
+      NOW,
+    );
+
+  it('sign-ups from before the page was declared are unknown to all of them', async () => {
+    visits(DAYS.later, 5, null);
+    await sync();
+    expect(projectAcquisition(project, WEEK)!.signUpPage.problem).toBeNull();
+    const why = {
+      unreadable:
+        'Some visits, the last on 2026-12-24, were counted while sign-ups were not. Can be read from 2026-12-31 on.',
+    };
+    expect(value('visits')).toEqual({ value: 5 });
+    expect(value('sign_ups')).toEqual(why);
+    expect(value('sign_up_conversion')).toEqual(why);
+    // A part of them was measured.
+    visits('2026-12-26', 4, 2);
+    expect(value('sign_ups')).toEqual(why);
+    expect(value('sign_up_conversion')).toEqual(why);
+
+    const { text } = await input();
+    expect(text).toContain('- all sources: 9 visits, sign-ups unknown');
+    expect(text).toContain('- sign-ups: Some visits, the last on 2026-12-24');
+    const section = (await report())!;
+    expect(section.figures.map((f) => f.key)).toEqual(['visits']);
+    expect(section.lists[0]!.items[0]!.detail).toBe('9 visits, sign-ups unknown');
+    expect(section.notes).toEqual([expect.stringContaining('Sign-ups are unknown. Some visits')]);
+
+    const readable = Date.parse('2026-12-31T00:00:00Z');
+    expect(value('sign_ups', readable - 1)).toHaveProperty('unreadable');
+    expect(value('sign_ups', readable)).toEqual({ value: 2 });
+    expect(value('sign_up_conversion', readable)).toEqual({ value: 50 });
+  });
+
+  it('a week without visits has 0 sign-ups and no conversion', async () => {
+    visits('2026-12-10', 5, null);
+    await sync();
+    expect(value('visits')).toEqual({ value: 0 });
+    expect(value('sign_ups')).toEqual({ value: 0 });
+    expect(value('sign_up_conversion')).toEqual({
+      unreadable: 'There were no visits in the last 7 days.',
+    });
+  });
+
+  it('a figure nobody measured is taken out of the history of the goals', () => {
+    const db = currentDbHandle().db;
+    const write = (source: string, day: string) =>
+      recordGoalValue(db, project.id, source, 0, new Date(`${day}T20:00:00Z`));
+    for (const day of ['2026-12-17', '2026-12-18', '2026-12-24', '2026-12-25']) {
+      for (const source of ['sign_ups', 'visits']) write(source, day);
+    }
+    const run = (source: string, startedAt: string) => {
+      const id = randomUUID();
+      db.prepare(
+        `INSERT INTO product_owner_runs (id, project_id, trigger, state, created_at, measure_json, measure_before, epic_started_at)
+         VALUES (?, ?, 'schedule', 'started', ?, ?, 0, ?)`,
+      ).run(id, project.id, NOW, JSON.stringify({ id: 'm', source }), Date.parse(startedAt));
+      return () => getProductRun(id)!.measure_before;
+    };
+    const fabricated = run('sign_ups', '2026-12-20T00:00:00Z');
+    const real = run('sign_ups', '2026-12-26T00:00:00Z');
+    const other = run('visits', '2026-12-20T00:00:00Z');
+    const correct = () => correctSignUpHistory(db, getActiveOrgId(), project.id);
+    const days = (source: string) =>
+      goalReadingsBetween(db, project.id, source, '2026-12-01', '2026-12-31').map((r) => r.value);
+
+    correct();
+    expect(days('sign_ups')).toEqual([0, 0, 0, 0]);
+    visits('2026-12-18', 2, null);
+    correct();
+    expect(days('sign_ups')).toEqual([0, null, null, 0]);
+    expect(days('visits')).toEqual([0, 0, 0, 0]);
+    expect([fabricated(), real(), other()]).toEqual([null, 0, 0]);
+  });
+
+  describe('the baseline of an epic', () => {
+    const at = (time: string) => Date.parse(time);
+    const reading = (value: number, time: string) =>
+      recordGoalValue(currentDbHandle().db, project.id, 'sign_ups', value, new Date(time));
+    /** An epic that starts now, with the baseline the Hub takes then. */
+    const started = (time: string) => {
+      const [id, epicId] = [randomUUID(), randomUUID()];
+      currentDbHandle()
+        .db.prepare(
+          `INSERT INTO product_owner_runs
+             (id, project_id, trigger, state, created_at, epic_id, measure_json, case_json)
+           VALUES (?, ?, 'schedule', 'starting', ?, ?, ?, '{"direction":"up"}')`,
+        )
+        .run(
+          id,
+          project.id,
+          NOW,
+          epicId,
+          JSON.stringify({ id: 'm', name: 'M', source: 'sign_ups' }),
+        );
+      stampProductEpicStart(epicId, at(time));
+      patchProductRun(id, { state: 'started' });
+      return id;
+    };
+    const correct = () => correctSignUpHistory(currentDbHandle().db, getActiveOrgId(), project.id);
+
+    it.each([true, false])(
+      'is judged by the week of its reading, not of the start (time kept: %s)',
+      (kept) => {
+        // Read on the last day whose week has the 18th. The epic starts just after midnight.
+        reading(3, '2026-12-24T23:53:00Z');
+        const id = started('2026-12-25T00:10:00Z');
+        expect(getProductRun(id)).toMatchObject({
+          ...{ measure_before: 3, measure_before_at: at('2026-12-24T23:53:00Z') },
+        });
+        if (!kept) patchProductRun(id, { measure_before_at: null });
+        visits('2026-12-18', 2, null);
+        correct();
+        expect(getProductRun(id)!.measure_before).toBeNull();
+      },
+    );
+
+    it('stays when its own week was measured, whatever was read later that day', () => {
+      reading(8, '2026-12-24T23:53:00Z');
+      reading(3, '2026-12-25T05:53:00Z');
+      const id = started('2026-12-25T06:00:00Z');
+      reading(4, '2026-12-25T23:53:00Z');
+      visits('2026-12-18', 2, null);
+      correct();
+      expect(getProductRun(id)!.measure_before).toBe(3);
+    });
+
+    it('is corrected before the epic is judged, without a snapshot in between', () => {
+      reading(0, '2026-12-20T10:00:00Z');
+      const id = started('2026-12-20T11:00:00Z');
+      patchProductRun(id, { epic_shipped_at: at('2026-12-21T10:00:00Z') });
+      reading(5, '2026-12-27T10:00:00Z');
+      visits('2026-12-18', 2, null);
+      judgeShippedEpics(project, 7, NOW);
+      expect(JSON.parse(getProductRun(id)!.result_json!)).toMatchObject({
+        ...{ result: 'unknown', before: null },
+        reason: expect.stringContaining('could not be read when it started'),
       });
+    });
+  });
+
+  it('goals can be measured by them', async () => {
     expect(value('visits')).toHaveProperty('unreadable');
     counted();
     expect(value('visits')).toEqual({ value: 18 });

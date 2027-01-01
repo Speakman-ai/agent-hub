@@ -29,8 +29,11 @@ import { createSupportTicket } from '../support-tickets-store.js';
 import { BULK_USERS } from './bulk/projects.js';
 import { PROJECT_GOALS_FILE } from '../../shared/utils/projectGoals.js';
 
-/** `plain`: one measure, whose number a person enters. */
-export type SeedGoals = 'readable' | 'malformed' | 'plain';
+/**
+ * `plain`: one measure, whose number a person enters. `visitors`: visits and sign-ups, as
+ * the edge counts them.
+ */
+export type SeedGoals = 'readable' | 'malformed' | 'plain' | 'visitors';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -67,6 +70,17 @@ const PLAIN = goalsFileContent({
   notes: '',
 });
 
+const VISITORS = goalsFileContent({
+  audience: 'Market traders who sell from a van and take orders the day before.',
+  must: 'Show tomorrow’s orders in the order the van stops.',
+  mustNot: 'A till or an accounting program. Traders have those already.',
+  measures: [
+    { id: 'visits', name: 'Visits', source: 'visits', unit: null },
+    { id: 'sign_ups', name: 'Sign-ups', source: 'sign_ups', unit: null },
+  ],
+  notes: '',
+});
+
 const MALFORMED = `---
 audience: Bakers who open before dawn
 must: [Print the baking list
@@ -85,7 +99,10 @@ export const SEEDED_MEASURES = { visits: 3, errors: 7.5, support: 2, deploys: 75
 export function commitGoals(cwd: string, kind: SeedGoals): void {
   const file = path.join(cwd, PROJECT_GOALS_FILE);
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, { readable: READABLE, malformed: MALFORMED, plain: PLAIN }[kind]);
+  writeFileSync(
+    file,
+    { readable: READABLE, malformed: MALFORMED, plain: PLAIN, visitors: VISITORS }[kind],
+  );
   const who = ['-c', 'user.name=Agent Hub Preview', '-c', 'user.email=preview@example.com'];
   for (const args of [
     ['add', '-A'],

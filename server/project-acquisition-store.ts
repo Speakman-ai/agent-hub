@@ -49,8 +49,8 @@ export function recordVisitBatch(batch: VisitBatch, now = Date.now()): boolean {
      VALUES (@org, @project, @day, @kind, @name, @visits, @signUps)
      ON CONFLICT DO UPDATE SET
        visits = visits + excluded.visits,
-       sign_ups = CASE WHEN sign_ups IS NULL THEN excluded.sign_ups
-                       ELSE sign_ups + COALESCE(excluded.sign_ups, 0) END`,
+       -- Null stays null: some visits of the day were not measured.
+       sign_ups = sign_ups + excluded.sign_ups`,
   );
   const addLanding = db.prepare(
     `INSERT INTO visit_landings (org_id, project_id, day, page, visits)
@@ -89,6 +89,16 @@ export const sourceCounts = (key: ProjectKey, from: string, to: string): StoredS
         WHERE org_id = ? AND project_id = ? AND day BETWEEN ? AND ?`,
     )
     .all(key.orgId, key.projectId, from, to) as StoredSourceCount[];
+
+/** Days with visits whose sign-ups were not measured, oldest first. */
+export const unmeasuredDays = (key: ProjectKey): string[] =>
+  getOrgsDb()
+    .prepare(
+      `SELECT DISTINCT day FROM visit_counts
+        WHERE org_id = ? AND project_id = ? AND sign_ups IS NULL ORDER BY day`,
+    )
+    .pluck()
+    .all(key.orgId, key.projectId) as string[];
 
 export const landingCounts = (
   key: ProjectKey,

@@ -42,11 +42,13 @@ export const MIN_NAMED_VISITS = 2;
 
 const NOT_LOOKED_UP = 'Agent Hub has not looked for the sign-up page yet.';
 
-const sum = (a: number | null, b: number | null): number | null => (a === null ? b : a + (b ?? 0));
-
+/** Sign-ups are unknown when they are for any of the rows: the known part alone is too low. */
 const totalOf = (rows: readonly SourceTotals[]): SourceTotals => ({
   visits: rows.reduce((n, r) => n + r.visits, 0),
-  signUps: rows.reduce<number | null>((n, r) => sum(n, r.signUps), null),
+  signUps: rows.reduce<number | null>(
+    (n, r) => (n === null || r.signUps === null ? null : n + r.signUps),
+    0,
+  ),
 });
 
 const keyOf = ({ kind, name }: Pick<StoredSourceCount, 'kind' | 'name'>): string =>
@@ -92,7 +94,7 @@ export function projectAcquisition(
       problem: app?.signUpPath ? null : (app?.signUpProblem ?? NOT_LOOKED_UP),
     },
     countedUntil: app?.countedUntil ? new Date(app.countedUntil).toISOString() : null,
-    totals: totalOf(rows),
+    totals: rows.length > 0 || app?.signUpPath ? totalOf(rows) : { visits: 0, signUps: null },
     sources: bySource(rows),
     days: [...new Set(rows.map((r) => r.day))]
       .sort()

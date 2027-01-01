@@ -38,7 +38,7 @@ import { findProductAgent } from '../product-owner-agent.js';
 import { listProductRuns } from '../product-owner-store.js';
 import { registerAutomaticWorkCheck } from '../project-autonomy.js';
 import { goalsFileContent } from '../project-goals-file.js';
-import { recordGoalValue } from '../project-goals-store.js';
+import { recordGoalGap, recordGoalValue } from '../project-goals-store.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { pickMainDevAgent } from '../routing.js';
 import type { ChatMessage, KanbanCardRow, KanbanEpicRow, Project, RouteDeps } from '../types.js';
@@ -1078,6 +1078,37 @@ describe('what an epic did to its measure', () => {
     expect(w.last().id).not.toBe(w.runs()[1]!.id);
     expect(w.prompts.at(-1)).not.toContain('## What became of earlier epics');
   });
+
+  it.each(['before', 'after'] as const)(
+    'is unknown when the measure could not be read %s it',
+    async (side) => {
+      const w = await world({}, settings);
+      await w.completed();
+      const gap = (at: number) =>
+        recordGoalGap(getDb(), w.id, 'entered_number:traders', 'Nobody measured.', new Date(at));
+      // The value of the day before stays in the history and must not stand in.
+      w.measure(10, clock - DAY);
+      if (side === 'before') gap(clock);
+      await w.go();
+      w.finish(w.last().epicId!);
+      w.planner = [
+        (s) => w.plan(s, { phases: [], nothing: 'Wait for the numbers.' }),
+        (s) => w.plan(s, FEATURE, 'Second'),
+      ];
+      w.prompts.length = 0;
+      await w.tick(HOUR);
+      await w.go();
+      w.measure(20, clock + DAY);
+      if (side === 'after') gap(clock + 2 * DAY);
+      await w.tick(5 * DAY);
+      await w.go();
+      expect(w.last().case!.reviews).toMatchObject([
+        { result: 'unknown', reason: expect.stringContaining('Nobody measured.') },
+      ]);
+      expect(w.prompts[1]).toContain('whether its measure moved is not known. The measure could');
+      expect(w.prompts[1]).not.toContain('did not move');
+    },
+  );
 
   it.each([
     [14, 'moved'],

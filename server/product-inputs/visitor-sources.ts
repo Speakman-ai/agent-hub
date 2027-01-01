@@ -7,6 +7,7 @@ import {
   signUpsText,
   sourceName,
   sourcePeriod,
+  unmeasuredText,
   type ProjectAcquisitionWire,
   type SourceFigures,
   type SourceTotals,
@@ -33,6 +34,7 @@ registerProductInput<ProjectAcquisitionWire | null>({
     if (!read) return '';
     if (!read.countedUntil) return 'No visit was counted yet, so nothing is known about sources.';
     const { sources, totals, from, to } = read;
+    const unknown = read.signUpPage.problem ?? unmeasuredText(read);
     return [
       `Visits of the live app from ${from} to ${to} (the last ${DEFAULT_SOURCE_PERIOD} days). Visits are not people, and a sign-up is a visit that reached the sign-up page.`,
       '',
@@ -41,7 +43,7 @@ registerProductInput<ProjectAcquisitionWire | null>({
       ...(sources.length > MAX_SOURCES
         ? [`- ${sources.length - MAX_SOURCES} more sources with fewer visits`]
         : []),
-      ...(read.signUpPage.problem ? [`- sign-ups: ${read.signUpPage.problem}`] : []),
+      ...(unknown ? [`- sign-ups: ${unknown}`] : []),
     ].join('\n');
   },
 });
