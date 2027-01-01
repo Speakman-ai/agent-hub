@@ -6,7 +6,14 @@
 
 // `skill-builder` is a conversational coach (not a code-shipping recipient), so
 // its Dev toggle is locked OFF like docs/reviewer.
-const OUT_OF_BAND_ROLES = new Set(['docs', 'reviewer', 'skill-builder', 'hub-assistant', 'qa']);
+const OUT_OF_BAND_ROLES = new Set([
+  'docs',
+  'reviewer',
+  'skill-builder',
+  'hub-assistant',
+  'qa',
+  'product',
+]);
 const DEFAULT_DEV_ROLES = new Set(['dev', 'lead']);
 
 function roleOf(agent: any) {

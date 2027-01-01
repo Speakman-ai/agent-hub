@@ -1071,10 +1071,11 @@ describe('segment-store Keep (extended retention)', () => {
 
   it('manifest reports the Keep state', () => {
     const manifest = buildSessionSegmentManifest('s', [], {
-      retained_until: '2027-01-01 00:00:00',
+      // Read against the real clock, so it must never pass.
+      retained_until: '9999-01-01 00:00:00',
       retention_flagged_at: '2026-10-01 00:00:00',
     });
-    expect(manifest.retainedUntil).toBe('2027-01-01 00:00:00');
+    expect(manifest.retainedUntil).toBe('9999-01-01 00:00:00');
     expect(manifest.retentionFlaggedAt).toBe('2026-10-01 00:00:00');
     expect(manifest.relocationPending).toBe(false);
     expect(buildSessionSegmentManifest('s', []).retainedUntil).toBeNull();

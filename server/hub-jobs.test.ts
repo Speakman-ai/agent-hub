@@ -325,6 +325,11 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
   ],
   // Every step that starts something goes through it.
   'launch-runs': [['launch-run.ts', 'lookAt']],
+  'product-owner': [
+    ['product-owner.ts', 'plan'],
+    ['product-owner.ts', 'start'],
+    ['product-owner.ts', 'begin'],
+  ],
   'signal-cards': [['signals/signal-sessions.ts', 'whyHeld']],
   'learning-triggers': [['learning-triggers.ts', 'runPass']],
   'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],

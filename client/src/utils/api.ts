@@ -3,6 +3,7 @@ import type { GoalsEdit, ProjectGoalsWire } from '@shared/utils/projectGoals';
 import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import type { LaunchOptionsWire } from '@shared/utils/launchChoice';
 import type { LaunchRunWire } from '@shared/utils/launchRun';
+import type { ProductOwnerWire } from '@shared/utils/productOwner';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
@@ -1034,6 +1035,8 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/launch-run`),
   retryLaunchRun: (projectId: string): Promise<LaunchRunWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/launch-run/retry`, { method: 'POST' }),
+  getProductOwner: (projectId: string): Promise<ProductOwnerWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/product-owner`),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
   getProjectAutonomy: (projectId: string) =>

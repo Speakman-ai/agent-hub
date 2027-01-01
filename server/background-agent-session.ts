@@ -63,6 +63,7 @@ const INELIGIBLE_SESSION_ROLES = new Set([
   'hub-assistant',
   'skill-builder',
   'qa',
+  'product',
 ]);
 
 export const MAX_BACKGROUND_SESSION_SKILLS = 20;

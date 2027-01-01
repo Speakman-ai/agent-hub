@@ -14,6 +14,7 @@ describe('agentAutonomy (client)', () => {
     // Regression: retired `intake` role is no longer special.
     expect(isAutonomyLockedOff({ role: 'intake' })).toBe(false);
     expect(isAutonomyLockedOff({ role: 'skill-builder' })).toBe(true); // coach, not Dev
+    expect(isAutonomyLockedOff({ role: 'product' })).toBe(true);
     expect(isAutonomyLocked({ role: 'sub' })).toBe(false);
     expect(isAutonomyLocked({ role: 'frontend' })).toBe(false);
   });

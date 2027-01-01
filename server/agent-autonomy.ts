@@ -15,9 +15,16 @@ import type { Agent } from './types.js';
  * docs/reviewer (otherwise it falls through to the default-eligible branch
  * and shows as Dev-on). `hub-assistant` is the org/user Hub operating agent
  * — never a ticket recipient. `qa` validates the running app in read-only QA
- * sessions and never ships code.
+ * sessions and never ships code. `product` plans epics for other agents to build.
  */
-const OUT_OF_BAND_ROLES = new Set(['docs', 'reviewer', 'skill-builder', 'hub-assistant', 'qa']);
+const OUT_OF_BAND_ROLES = new Set([
+  'docs',
+  'reviewer',
+  'skill-builder',
+  'hub-assistant',
+  'qa',
+  'product',
+]);
 
 /**
  * The project's "default Dev" roles. These always accept autonomous tickets

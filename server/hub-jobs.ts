@@ -104,6 +104,7 @@ export const HUB_JOBS = {
     'own-records',
     'starts agents, epics, setups and the first production deploy of new projects',
   ),
+  'product-owner': job('own-records', 'starts agents that plan and start epics of projects'),
   'deploy-health-checks': job(
     'own-records',
     'asks deployed apps whether they are up, rolls back failed deployments',

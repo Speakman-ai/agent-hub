@@ -1,6 +1,7 @@
 /**
- * What this Hub's platform asks of an app, as items of the launch plan. Each text comes
- * from the module that enforces it. Baselines of other areas are imported here too.
+ * What this Hub's platform asks of an app, as items of the launch plan and of every epic
+ * after it. Each text comes from the module that enforces it. Baselines of other areas are
+ * imported here too.
  */
 import { hostedDeployYamlExample } from './deploy/deploy-config.js';
 import { registerLaunchPlanItem } from './launch-plan-items.js';
@@ -16,7 +17,18 @@ import { mailSetup } from './preview/production-email-settings.js';
 import { MIGRATION_RULE } from '../shared/utils/productionDeploy.js';
 import { PROJECT_GOALS_FILE } from '../shared/utils/projectGoals.js';
 
-export { launchPlanItems } from './launch-plan-items.js';
+export { launchPlanItems, livePlanItems } from './launch-plan-items.js';
+
+const composeRules = (projectId: string): string[] => {
+  const size = launchAppSize(projectId) ?? DEFAULT_PRODUCTION_APP_SIZE;
+  const { cpus, memoryMib } = PRODUCTION_APP_SIZES[size];
+  return [
+    'The health path answers 200 without a sign-in, and only once the app can serve visitors. The compose file runs built code, not a development server. The rules for it:',
+    '',
+    ...productionComposeRules().map((rule) => `- ${rule}`),
+    `- All services together get ${cpus} CPU cores and ${memoryMib} MiB of memory.`,
+  ];
+};
 
 registerLaunchPlanItem({
   id: 'runnable_app',
@@ -25,6 +37,8 @@ registerLaunchPlanItem({
   order: 10,
   text: () =>
     'The first phase ends with a small app that really runs: it installs, has one command that runs its tests (with at least one real test) and one command that starts it for development, and shows a page of the product. When that phase is merged, Agent Hub sets up CI, the dev server and QA from what is there. So plan no ticket for `.agent-hub/ci.yaml`, the dev server settings or QA.',
+  keep: () =>
+    'Every merge to the default branch is deployed to the public. So the app installs, its tests pass and it starts after every single ticket, not only at the end of the epic.',
 });
 
 registerLaunchPlanItem({
@@ -32,22 +46,22 @@ registerLaunchPlanItem({
   kind: 'requirement',
   title: 'The compose file and deploy.yaml, in the first phase',
   order: 20,
-  text: ({ project, publicUrl }) => {
-    const size = launchAppSize(project.id) ?? DEFAULT_PRODUCTION_APP_SIZE;
-    const { cpus, memoryMib } = PRODUCTION_APP_SIZES[size];
-    return [
+  text: ({ project, publicUrl }) =>
+    [
       'Production builds and runs the compose file that `preview` in `.agent-hub/deploy.yaml` names. A file like this one has to be in the repository:',
       '',
       '```yaml',
       hostedDeployYamlExample(publicUrl),
       '```',
       '',
-      'The health path answers 200 without a sign-in, and only once the app can serve visitors. The compose file runs built code, not a development server. The rules for it:',
+      ...composeRules(project.id),
+    ].join('\n'),
+  keep: ({ project }) =>
+    [
+      'Production builds and runs the compose file that `preview` in `.agent-hub/deploy.yaml` names. Both files are there and stay valid.',
       '',
-      ...productionComposeRules().map((rule) => `- ${rule}`),
-      `- All services together get ${cpus} CPU cores and ${memoryMib} MiB of memory.`,
-    ].join('\n');
-  },
+      ...composeRules(project.id),
+    ].join('\n'),
 });
 
 registerLaunchPlanItem({

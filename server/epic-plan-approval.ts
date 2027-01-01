@@ -9,6 +9,7 @@
  */
 import { cancelApprovalRequest } from './approval-requests.js';
 import { getDb } from './db.js';
+import { stampProductEpicStart } from './product-owner-store.js';
 import { registerAutomaticWorkCheck } from './project-autonomy.js';
 import type { Project } from './types.js';
 
@@ -84,6 +85,7 @@ export function recordEpicStart(
       agentId: by.agent?.agentId ?? null,
       agentSessionId: by.agent?.sessionId ?? null,
     });
+  stampProductEpicStart(epicId);
   if (by.approvedBy) withdrawPendingApproval(epicId, 'a person started the epic');
 }
 

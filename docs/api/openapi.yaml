@@ -7428,6 +7428,11 @@ components:
           items:
             type: string
           description: Kinds a person took off the list. A default kind in neither list came with a later version and is asked about.
+        productOwner:
+          type: object
+          additionalProperties:
+            type: number
+          description: "What bounds the product owner: `maxTickets`, `minHoursBetweenEpics`, `maxEpicsPerWeek`, `planEveryDays`, `measureDays`. A value that is absent has its default."
         ownerChanges:
           type: array
           items:
@@ -19122,6 +19127,345 @@ components:
       required:
         - error
       description: Error envelope for preview-secrets routes.
+    ProductOwner:
+      type: object
+      properties:
+        projectId:
+          type: string
+        settings:
+          type: object
+          properties:
+            maxTickets:
+              type: integer
+              description: Tickets per epic. The most one epic may have. From 1 to 30.
+            minHoursBetweenEpics:
+              type: integer
+              description: Hours between epics. From the start of one of its epics to the next. From 1 to 720.
+            maxEpicsPerWeek:
+              type: integer
+              description: Epics per week. The most it may start in any seven days. From 1 to 20.
+            planEveryDays:
+              type: integer
+              description: Look again after days. When no epic completed meanwhile. 0 for never. From 0 to 90.
+            measureDays:
+              type: integer
+              description: Days for a measure to move. After an epic shipped, before its result is judged. From 1 to 90.
+          required:
+            - maxTickets
+            - minHoursBetweenEpics
+            - maxEpicsPerWeek
+            - planEveryDays
+            - measureDays
+          description: Changed as `autonomy.productOwner` of the project, by an Admin in person.
+        canChange:
+          type: boolean
+        hold:
+          type: object
+          nullable: true
+          properties:
+            code:
+              type: string
+              enum:
+                - launch
+                - epic_running
+                - epic_unfinished
+                - no_repository
+                - min_interval
+                - week_limit
+                - not_due
+                - project_held
+            text:
+              type: string
+          required:
+            - code
+            - text
+          description: Why it plans or starts nothing now. Null while a session plans or a person is asked.
+        nextLookAt:
+          type: string
+          nullable: true
+          description: When it looks again by itself, unless something holds it.
+        runs:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              trigger:
+                type: string
+                enum:
+                  - epic_completed
+                  - schedule
+              state:
+                type: string
+                enum:
+                  - planning
+                  - starting
+                  - waiting
+                  - started
+                  - nothing_to_do
+                  - denied
+                  - failed
+                description: "`waiting`: the epic waits for a person to approve its start. `nothing_to_do`: it decided that nothing is worth building, `reason` says why."
+              sessionId:
+                type: string
+                nullable: true
+              epicId:
+                type: string
+                nullable: true
+              epicName:
+                type: string
+                nullable: true
+              case:
+                type: object
+                nullable: true
+                properties:
+                  goal:
+                    type: string
+                    minLength: 1
+                    maxLength: 1000
+                    description: The goal the epic serves.
+                  measureId:
+                    type: string
+                    nullable: true
+                    maxLength: 100
+                    description: Id of the measure in the goals. Null only when the goals have none.
+                  direction:
+                    type: string
+                    nullable: true
+                    enum:
+                      - up
+                      - down
+                      - null
+                    default: null
+                    description: Where the measure should go.
+                  why:
+                    type: string
+                    minLength: 1
+                    maxLength: 4000
+                    description: Why this epic, and why now.
+                  alternatives:
+                    type: string
+                    minLength: 1
+                    maxLength: 4000
+                    description: What else was considered, and why not that.
+                  notDoing:
+                    type: string
+                    minLength: 1
+                    maxLength: 4000
+                    description: What it chose not to do.
+                  boundary:
+                    type: string
+                    minLength: 1
+                    maxLength: 2000
+                    description: How the plan keeps to what the product must not become.
+                  leftOut:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          minLength: 1
+                          maxLength: 200
+                        reason:
+                          type: string
+                          minLength: 1
+                          maxLength: 1000
+                          description: Why it can wait.
+                      required:
+                        - id
+                        - reason
+                      additionalProperties: false
+                    maxItems: 100
+                    default: []
+                    description: Production cards nobody works on, by card id, and failing setup rows, by row id, that the plan leaves out.
+                  measureName:
+                    type: string
+                    nullable: true
+                  reviews:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        epicId:
+                          type: string
+                        epicName:
+                          type: string
+                        measureName:
+                          type: string
+                          nullable: true
+                        unit:
+                          type: string
+                        direction:
+                          type: string
+                          nullable: true
+                          enum:
+                            - up
+                            - down
+                            - null
+                        before:
+                          type: number
+                          nullable: true
+                          description: When the epic started.
+                        after:
+                          type: number
+                          nullable: true
+                          description: When the measure had had its time (`measureDays`) after the epic shipped.
+                        result:
+                          type: string
+                          enum:
+                            - moved
+                            - not_moved
+                            - unknown
+                          description: "Worked out by Agent Hub, not by the agent. `unknown`: `reason` says why."
+                        reason:
+                          type: string
+                          nullable: true
+                        shippedAt:
+                          type: string
+                        judgedAt:
+                          type: string
+                      required:
+                        - epicId
+                        - epicName
+                        - measureName
+                        - unit
+                        - direction
+                        - before
+                        - after
+                        - result
+                        - reason
+                        - shippedAt
+                        - judgedAt
+                required:
+                  - goal
+                  - measureId
+                  - why
+                  - alternatives
+                  - notDoing
+                  - boundary
+                  - measureName
+                  - reviews
+                additionalProperties: false
+                description: The written case of the epic.
+              reason:
+                type: string
+                nullable: true
+              leftOut:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                    reason:
+                      type: string
+                      minLength: 1
+                      maxLength: 1000
+                      description: Why it can wait.
+                  required:
+                    - id
+                    - reason
+                  additionalProperties: false
+                maxItems: 100
+                default: []
+                description: "For `nothing_to_do`: the production cards and failing setup rows it left as they are, each with its reason. For an epic they are in its case."
+              approvalId:
+                type: string
+                nullable: true
+              result:
+                type: object
+                nullable: true
+                properties:
+                  epicId:
+                    type: string
+                  epicName:
+                    type: string
+                  measureName:
+                    type: string
+                    nullable: true
+                  unit:
+                    type: string
+                  direction:
+                    type: string
+                    nullable: true
+                    enum:
+                      - up
+                      - down
+                      - null
+                  before:
+                    type: number
+                    nullable: true
+                    description: When the epic started.
+                  after:
+                    type: number
+                    nullable: true
+                    description: When the measure had had its time (`measureDays`) after the epic shipped.
+                  result:
+                    type: string
+                    enum:
+                      - moved
+                      - not_moved
+                      - unknown
+                    description: "Worked out by Agent Hub, not by the agent. `unknown`: `reason` says why."
+                  reason:
+                    type: string
+                    nullable: true
+                  shippedAt:
+                    type: string
+                  judgedAt:
+                    type: string
+                required:
+                  - epicId
+                  - epicName
+                  - measureName
+                  - unit
+                  - direction
+                  - before
+                  - after
+                  - result
+                  - reason
+                  - shippedAt
+                  - judgedAt
+                description: What became of its own epic.
+              createdAt:
+                type: string
+              epicStartedAt:
+                type: string
+                nullable: true
+              epicShippedAt:
+                type: string
+                nullable: true
+              endedAt:
+                type: string
+                nullable: true
+            required:
+              - id
+              - trigger
+              - state
+              - sessionId
+              - epicId
+              - epicName
+              - case
+              - reason
+              - approvalId
+              - result
+              - createdAt
+              - epicStartedAt
+              - epicShippedAt
+              - endedAt
+          description: The latest 20, newest first.
+      required:
+        - projectId
+        - settings
+        - canChange
+        - hold
+        - nextLookAt
+        - runs
+      additionalProperties: false
     ProjectAwsSsoProfile:
       type: object
       properties:
@@ -71199,6 +71543,227 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PreviewSecretsErrorResponse"
+  /api/projects/{projectId}/product-owner:
+    get:
+      tags:
+        - Projects
+      summary: What the product owner of a self-running project planned, and why
+      description: The product owner decides what is built next when an epic an agent started is complete, or on its schedule.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: Its settings and runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductOwner"
+        "404":
+          description: No such project, or one created without the self-running option (`autonomy_only_at_creation`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/product-owner/plan:
+    put:
+      tags:
+        - Projects
+      summary: Hand in the written case of the epic that is being planned
+      description: Only for the session that plans now. The case says which goal and measure the epic serves; `nothing` says why no epic is worth building. The epic itself is what the session wrote on the board, and it is checked again when the turn ends.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: object
+                  properties:
+                    nothing:
+                      type: string
+                      minLength: 1
+                      maxLength: 4000
+                      description: Why nothing is worth building now.
+                    leftOut:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            minLength: 1
+                            maxLength: 200
+                          reason:
+                            type: string
+                            minLength: 1
+                            maxLength: 1000
+                            description: Why it can wait.
+                        required:
+                          - id
+                          - reason
+                        additionalProperties: false
+                      maxItems: 100
+                      default: []
+                      description: Production cards nobody works on, by card id, and failing setup rows, by row id, that the plan leaves out.
+                  required:
+                    - nothing
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    goal:
+                      type: string
+                      minLength: 1
+                      maxLength: 1000
+                      description: The goal the epic serves.
+                    measureId:
+                      type: string
+                      nullable: true
+                      maxLength: 100
+                      description: Id of the measure in the goals. Null only when the goals have none.
+                    direction:
+                      type: string
+                      nullable: true
+                      enum:
+                        - up
+                        - down
+                        - null
+                      default: null
+                      description: Where the measure should go.
+                    why:
+                      type: string
+                      minLength: 1
+                      maxLength: 4000
+                      description: Why this epic, and why now.
+                    alternatives:
+                      type: string
+                      minLength: 1
+                      maxLength: 4000
+                      description: What else was considered, and why not that.
+                    notDoing:
+                      type: string
+                      minLength: 1
+                      maxLength: 4000
+                      description: What it chose not to do.
+                    boundary:
+                      type: string
+                      minLength: 1
+                      maxLength: 2000
+                      description: How the plan keeps to what the product must not become.
+                    leftOut:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                            minLength: 1
+                            maxLength: 200
+                          reason:
+                            type: string
+                            minLength: 1
+                            maxLength: 1000
+                            description: Why it can wait.
+                        required:
+                          - id
+                          - reason
+                        additionalProperties: false
+                      maxItems: 100
+                      default: []
+                      description: Production cards nobody works on, by card id, and failing setup rows, by row id, that the plan leaves out.
+                  required:
+                    - goal
+                    - measureId
+                    - why
+                    - alternatives
+                    - notDoing
+                    - boundary
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Accepted as it stands.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - accepted
+        "400":
+          description: The body is not valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller is not the planning session (`not_planning`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or one created without the self-running option (`autonomy_only_at_creation`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "422":
+          description: What is wrong with the plan (`plan_refused`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  problems:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - error
+                  - problems
   /api/projects/{projectId}/production/database:
     get:
       tags:
@@ -80903,6 +81468,36 @@ paths:
                       items:
                         type: string
                       description: The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.
+                    productOwner:
+                      type: object
+                      properties:
+                        maxTickets:
+                          type: integer
+                          minimum: 1
+                          maximum: 30
+                          description: Tickets per epic. The most one epic may have. Default 10.
+                        minHoursBetweenEpics:
+                          type: integer
+                          minimum: 1
+                          maximum: 720
+                          description: Hours between epics. From the start of one of its epics to the next. Default 24.
+                        maxEpicsPerWeek:
+                          type: integer
+                          minimum: 1
+                          maximum: 20
+                          description: Epics per week. The most it may start in any seven days. Default 3.
+                        planEveryDays:
+                          type: integer
+                          minimum: 0
+                          maximum: 90
+                          description: Look again after days. When no epic completed meanwhile. 0 for never. Default 7.
+                        measureDays:
+                          type: integer
+                          minimum: 1
+                          maximum: 90
+                          description: Days for a measure to move. After an epic shipped, before its result is judged. Default 7.
+                      additionalProperties: false
+                      description: What bounds the product owner. A value that is left out stays.
                   additionalProperties: false
                   description: "Turn the self-running option off or back on, change its level, its model spend caps or its monthly total cap, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `totalSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
                 workInPlace:
@@ -82104,6 +82699,36 @@ paths:
                       items:
                         type: string
                       description: The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.
+                    productOwner:
+                      type: object
+                      properties:
+                        maxTickets:
+                          type: integer
+                          minimum: 1
+                          maximum: 30
+                          description: Tickets per epic. The most one epic may have. Default 10.
+                        minHoursBetweenEpics:
+                          type: integer
+                          minimum: 1
+                          maximum: 720
+                          description: Hours between epics. From the start of one of its epics to the next. Default 24.
+                        maxEpicsPerWeek:
+                          type: integer
+                          minimum: 1
+                          maximum: 20
+                          description: Epics per week. The most it may start in any seven days. Default 3.
+                        planEveryDays:
+                          type: integer
+                          minimum: 0
+                          maximum: 90
+                          description: Look again after days. When no epic completed meanwhile. 0 for never. Default 7.
+                        measureDays:
+                          type: integer
+                          minimum: 1
+                          maximum: 90
+                          description: Days for a measure to move. After an epic shipped, before its result is judged. Default 7.
+                      additionalProperties: false
+                      description: What bounds the product owner. A value that is left out stays.
                   additionalProperties: false
                   description: "Turn the self-running option off or back on, change its level, its model spend caps or its monthly total cap, or replace the list of actions that always wait for a person (`alwaysAsk`). `self_running` without a cap gets `400` `autonomy_model_spend_cap_required`. Only for a project created with it: any other project gets `409` `autonomy_only_at_creation`. Admin or Owner signed in as a person; agents get `403`. A change that can loosen a limit (turning it off, `self_running`, `modelSpend`, `totalSpend`, `alwaysAsk`) also refuses a personal API key. Pausing has its own routes."
                 noGuardrails:

@@ -16,6 +16,11 @@ import {
   type ProjectAutonomy,
   type TotalSpendCap,
 } from '../shared/utils/projectAutonomy.js';
+import {
+  PRODUCT_OWNER_LIMITS,
+  PRODUCT_OWNER_SETTING_KEYS,
+  type ProductOwnerSettingKey,
+} from '../shared/utils/productOwner.js';
 import { defaultAlwaysAsk, getAlwaysAskKind, withAlwaysAsk } from './always-ask-kinds.js';
 import type { Project } from './types.js';
 
@@ -206,6 +211,18 @@ export const AutonomyCreateSchema = z
   })
   .strict();
 
+export const ProductOwnerSettingsSchema = z
+  .object(
+    Object.fromEntries(
+      PRODUCT_OWNER_SETTING_KEYS.map((key) => {
+        const { min, max, default: fallback, label, hint } = PRODUCT_OWNER_LIMITS[key];
+        const description = `${label}. ${hint} Default ${fallback}.`;
+        return [key, z.number().int().min(min).max(max).optional().openapi({ description })];
+      }),
+    ) as Record<ProductOwnerSettingKey, z.ZodOptional<z.ZodNumber>>,
+  )
+  .strict();
+
 export const AutonomyPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -225,6 +242,9 @@ export const AutonomyPatchSchema = z
         description:
           'The kinds of action that always wait for a person, replacing the list. `GET /api/projects/{projectId}/autonomy/always-ask` lists every kind.',
       }),
+    productOwner: ProductOwnerSettingsSchema.optional().openapi({
+      description: 'What bounds the product owner. A value that is left out stays.',
+    }),
   })
   .strict();
 
@@ -300,6 +320,9 @@ export function patchedAutonomy(
     level: patch.level ?? current.level,
     ...mergedCaps(current.modelSpend, patch.modelSpend),
     ...mergedTotalCap(current.totalSpend, patch.totalSpend),
+    ...(patch.productOwner && {
+      productOwner: { ...current.productOwner, ...patch.productOwner },
+    }),
   };
   return patch.alwaysAsk ? withAlwaysAsk(next, patch.alwaysAsk) : next;
 }

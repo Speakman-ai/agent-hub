@@ -56,6 +56,7 @@ import PrePushHookSection from './PrePushHookSection';
 import FindingCheckThresholdSection from './FindingCheckThresholdSection';
 import ProjectDefaultAutomationSection from './finalize/ProjectDefaultAutomationSection';
 import ProjectMembersSection from './ProjectMembersSection';
+import ProductOwnerSection from './ProductOwnerSection';
 import ProjectAutonomySection from './ProjectAutonomySection';
 import ProductionDomainSection from './ProductionDomainSection';
 import ProductionEmailSection from './ProductionEmailSection';
@@ -1230,11 +1231,18 @@ export function ProjectsSection({
         );
       case 'autonomy':
         return (
-          <ProjectAutonomySection
-            project={p}
-            revision={projects}
-            onProjectsChange={onProjectsChange}
-          />
+          <>
+            <ProjectAutonomySection
+              project={p}
+              revision={projects}
+              onProjectsChange={onProjectsChange}
+            />
+            <ProductOwnerSection
+              project={p}
+              revision={projects}
+              onProjectsChange={onProjectsChange}
+            />
+          </>
         );
       case 'goals':
         return (

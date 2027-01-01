@@ -153,7 +153,13 @@ export function builtInDigestDescription(scope: ChatDigestScope): string | null 
 }
 
 /** Roles that cannot run a digest session (matches the server's background-session rule). */
-const DIGEST_INELIGIBLE_ROLES = new Set(['reviewer', 'docs', 'hub-assistant', 'skill-builder']);
+const DIGEST_INELIGIBLE_ROLES = new Set([
+  'reviewer',
+  'docs',
+  'hub-assistant',
+  'skill-builder',
+  'product',
+]);
 
 /** A project's agents that can run an agent digest. */
 export function chatDigestAgents<T extends { id: string; role?: unknown }>(

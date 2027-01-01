@@ -584,8 +584,8 @@ import {
   hostRequestsToPerson,
 } from './setup-record-block.js';
 import { openUnattendedSetup } from './unattended-setup.js';
-import { launchPlannedIn } from './launch-run-store.js';
-import { endUnattendedTurn, isUnattendedSession } from './unattended-turn.js';
+import { endUnattendedTurn, isUnattendedPlanning, isUnattendedSession } from './unattended-turn.js';
+import { productAgentModeRefusal } from './product-owner-agent.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
 import {
@@ -3626,6 +3626,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         reportUserMessagePersisted(false);
         return;
       }
+      const plansOnly = productAgentModeRefusal(
+        agent,
+        (stmts.getSession.get(sessionId) as SessionRow | undefined)?.session_mode,
+      );
+      if (plansOnly) {
+        refuseTurn(plansOnly.message);
+        reportUserMessagePersisted(false);
+        return;
+      }
       const enrichedAgent = getEnrichedAgent(agentId);
 
       const slashResult = resolveSlashSkill(agent, content, project);
@@ -4843,7 +4852,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               // The worktree is created later in this turn, so judge by the row's
               // isolation flag rather than `worktree_path`.
               spikeCodeAllowed: scopingSpikeSession,
-              unattended: inTurnOrg(() => launchPlannedIn(sessionId)) !== null,
+              unattended: inTurnOrg(() => isUnattendedPlanning(sessionId)),
             });
         const failureNote = epicStartFailure
           ? `\n\n**The epic did not start:** ${epicStartFailure} Planning is still on. Tell the person why and what to fix.`
@@ -8095,7 +8104,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         let assistantContextToAppend = '';
         const reactObservations: string[] = [];
         const reactLoopEnabled = (session!.react_loop_enabled ?? 1) !== 0;
-        // Nobody answers an unattended setup or the planning of a launch, so a turn that
+        // Nobody answers an unattended setup or the planning of an epic by the Hub, so a turn that
         // asks for a person ends it. Finalize sends its fix turns to the same session, so
         // they count too.
         const unattendedRun = inTurnOrg(() => isUnattendedSession(sessionId));

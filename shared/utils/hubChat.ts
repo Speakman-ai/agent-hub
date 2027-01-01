@@ -819,7 +819,13 @@ export function parseMentionNotices(
 }
 
 /** Agent roles that never answer a chat channel (mirrors the server rule). */
-const NON_CHAT_AGENT_ROLES = new Set(['reviewer', 'docs', 'hub-assistant', 'skill-builder']);
+const NON_CHAT_AGENT_ROLES = new Set([
+  'reviewer',
+  'docs',
+  'hub-assistant',
+  'skill-builder',
+  'product',
+]);
 
 /** Agents of a project that can be bound to an agent channel. */
 export function agentChannelAgentOptions(

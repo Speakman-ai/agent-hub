@@ -1,6 +1,7 @@
 /**
  * What the plan of a launch has to contain and respect. The planning prompt lists every
  * item that applies, and Agent Hub does not take a plan that leaves a requirement out.
+ * The product owner's later epics get the rules, and what a live app has to keep.
  *
  * A module adds its own with {@link registerLaunchPlanItem} at its top level and is
  * imported in `launch-plan-contract.ts`. An id that is taken throws. The rule text comes
@@ -29,6 +30,11 @@ export interface LaunchPlanItem {
   order: number;
   /** Markdown, for the planning agent. */
   text: (ctx: LaunchPlanContext) => string;
+  /**
+   * For a requirement: what of it a live app has to keep, for the epics after the launch.
+   * Left out, those are not told of it. A rule holds for them as it is.
+   */
+  keep?: (ctx: LaunchPlanContext) => string;
   /** Always, when left out. */
   applies?: (ctx: LaunchPlanContext) => boolean;
 }
@@ -61,3 +67,9 @@ export const deliversLaunchItem = (id: string, descriptions: readonly string[]):
   const mark = new RegExp(`${launchItemMark(id)}(?![a-z0-9_])`);
   return descriptions.some((text) => mark.test(text));
 };
+
+/** What the plan of an epic for a live app has to respect: the rules, and what must stay. */
+export const livePlanItems = (ctx: LaunchPlanContext): LaunchPlanItem[] =>
+  launchPlanItems(ctx).flatMap((item) =>
+    item.kind === 'rule' ? [item] : item.keep ? [{ ...item, text: item.keep }] : [],
+  );

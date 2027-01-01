@@ -64,6 +64,7 @@ const ORG_TEXT: Columns = {
   setup_records: ['reason', 'detail', 'finalize_reason'],
   launch_run_steps: ['detail'],
   launch_runs: ['notice'],
+  product_owner_runs: ['case_json', 'nothing_reason', 'left_out_json', 'problem', 'notice'],
   jobs: ['last_error'],
   kanban_cards: ['title', 'description'],
   kanban_card_comments: ['content'],

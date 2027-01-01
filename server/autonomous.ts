@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { wakeProductOwner } from './product-owner-wake.js';
 import { execGit } from './git-exec.js';
 import {
   epicAutomationStartedBy,
@@ -1297,6 +1298,7 @@ async function runAutonomousLoopInner(
       // armed phase in the epic instead of stranding the operator on a manual
       // "Run phase" click. Cascades through already-complete phases.
       await maybeAdvanceToNextPhase(projectId, epic, clearedPhase);
+      wakeProductOwner();
       return;
     } else {
       d.stmts.updateKanbanEpic.run(
@@ -1323,6 +1325,7 @@ async function runAutonomousLoopInner(
     }
     d.broadcast({ type: 'kanban_update', projectId });
     console.log(`[Autonomous] ${scopeLabel} — all cards are Done; autonomous mode disabled`);
+    wakeProductOwner();
     return;
   }
 

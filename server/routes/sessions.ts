@@ -1,3 +1,8 @@
+import {
+  isProductAgent,
+  productAgentModeRefusal,
+  PRODUCT_AGENT_NO_TICKETS,
+} from '../product-owner-agent.js';
 import { pendingStuckReview } from '../finalize/stuck-review.js';
 import { existsSync } from 'node:fs';
 import { localSessionFolderRefusal } from '../local-session-folder.js';
@@ -905,11 +910,13 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     const requestedMode =
       parsed.session_mode !== undefined
         ? normalizeSessionMode(parsed.session_mode)
-        : parsed.ask_mode === true
+        : parsed.ask_mode === true || isProductAgent(found?.agent)
           ? 'consult'
           : undefined;
     if (requestedMode !== undefined) {
-      const qaGuard = validateQaSessionMode(found?.agent, requestedMode);
+      const qaGuard =
+        validateQaSessionMode(found?.agent, requestedMode) ??
+        productAgentModeRefusal(found?.agent, requestedMode);
       if (qaGuard) return res.status(400).json(qaGuard);
       const modeGuard = validateSessionModeForProject(found?.project, requestedMode);
       if (modeGuard) return res.status(400).json(modeGuard);
@@ -1302,6 +1309,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       });
     }
     if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
+    if (isProductAgent(found.agent)) return res.status(403).json(PRODUCT_AGENT_NO_TICKETS);
 
     const taskId = uuidv4();
     const sessionId = uuidv4();
@@ -2375,7 +2383,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       // legacy skill-builder helper session into it would apply the wrong
       // prompt + role. Enforce eligibility on EVERY generic mode update, not
       // just the dedicated entry points.
-      const qaGuard = validateQaSessionMode(findAgent(existing.agent_id)?.agent, nextMode);
+      const ownAgent = findAgent(existing.agent_id)?.agent;
+      const qaGuard =
+        validateQaSessionMode(ownAgent, nextMode) ?? productAgentModeRefusal(ownAgent, nextMode);
       if (qaGuard) return res.status(400).json(qaGuard);
       if (
         nextMode === 'skill-builder' &&
@@ -3341,7 +3351,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
           'be produced.',
       });
     }
-    const qaGuard = validateQaSessionMode(findAgent(session.agent_id)?.agent, mode);
+    const ownAgent = findAgent(session.agent_id)?.agent;
+    const qaGuard =
+      validateQaSessionMode(ownAgent, mode) ?? productAgentModeRefusal(ownAgent, mode);
     if (qaGuard) return res.status(400).json(qaGuard);
     // Skill Builder mode only runs on a dev agent (see the PATCH guard above and
     // chat.ts's prompt/skill wiring); refuse to persist it on a helper session.
@@ -4365,6 +4377,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         return res.status(404).json({ error: `Target agent not found: ${targetAgentId}` });
       }
       if (isQaAgent(targetFound.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
+      if (isProductAgent(targetFound.agent)) {
+        return res.status(403).json(PRODUCT_AGENT_NO_TICKETS);
+      }
       // An Orchestrate chat starts Dev-agent workers only, the same rule
       // /sessions/dispatch enforces.
       if (
@@ -4678,6 +4693,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
         return res.status(404).json({ error: `Target agent not found: ${resolvedTargetAgentId}` });
       }
       if (isQaAgent(targetFound.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
+      if (isProductAgent(targetFound.agent)) {
+        return res.status(403).json(PRODUCT_AGENT_NO_TICKETS);
+      }
 
       if (autoStart && !handleChat) {
         return res.status(503).json({

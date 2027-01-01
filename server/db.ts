@@ -148,6 +148,7 @@ import {
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { LAUNCH_RUN_SCHEMA } from './launch-run-schema.js';
+import { PRODUCT_OWNER_SCHEMA } from './product-owner-schema.js';
 import { SETUP_KINDS } from '../shared/utils/setupRecord.js';
 import { outsideOrg, pinnedOrg, runInOrg } from './org-context.js';
 import { widenInListCheck } from './sqlite-widen-check.js';
@@ -5132,6 +5133,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   db.exec(SETUP_RECORD_SCHEMA);
   // Installs whose CHECK predates newer kinds of setup.
   widenInListCheck(db, { table: 'setup_records', column: 'kind', values: SETUP_KINDS });
+  db.exec(PRODUCT_OWNER_SCHEMA);
   db.exec(LAUNCH_RUN_SCHEMA);
   try {
     db.exec('ALTER TABLE launch_runs ADD COLUMN app_size TEXT');

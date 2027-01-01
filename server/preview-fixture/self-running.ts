@@ -60,6 +60,8 @@
  *     allow, to deny, and to change the level of), one waiting for its first deploy to be
  *     allowed, live, stopped, paused and at its spend cap, and two whose repository
  *     was still being created when a pause or the spend cap came (`launch-runs.ts`);
+ *   - six whose product owner plans the next epic by itself after the boot, or may not
+ *     because one is running (`product-owner.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -100,6 +102,7 @@ import {
 } from './recordings.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedLaunchRun, type SeedLaunch } from './launch-runs.js';
+import { seedProductOwner, type SeedProductOwner } from './product-owner.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
@@ -249,6 +252,8 @@ const PROJECTS: Array<{
   setup?: SeedSetup;
   /** Where its launch is. */
   launch?: SeedLaunch;
+  /** What its product owner planned, or is about to. */
+  productOwner?: SeedProductOwner;
   /** A person took production deploys off the always-ask list. */
   deploysFreely?: true;
   /** An unattended setup of it is in Finalize. */
@@ -753,6 +758,70 @@ const PROJECTS: Array<{
     spent: { usd: 5, when: 'today' },
     launch: 'no-repository',
   },
+  {
+    id: 'self-running-next-next',
+    name: 'Self-running (next epic, self-running)',
+    color: '#0EA5E9',
+    icon: '▶️',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'next',
+  },
+  {
+    id: 'self-running-next-waits',
+    name: 'Self-running (next epic, to approve)',
+    color: '#0EA5E9',
+    icon: '🗳️',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'waits',
+  },
+  {
+    id: 'self-running-next-signals',
+    name: 'Self-running (next epic, problems in production)',
+    color: '#0EA5E9',
+    icon: '🚨',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'signals',
+  },
+  {
+    id: 'self-running-next-unmoved',
+    name: 'Self-running (next epic, measure did not move)',
+    color: '#0EA5E9',
+    icon: '📉',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'unmoved',
+  },
+  {
+    id: 'self-running-next-backlog',
+    name: 'Self-running (next epic, from the backlog)',
+    color: '#0EA5E9',
+    icon: '🗂️',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'backlog',
+  },
+  {
+    id: 'self-running-next-busy',
+    name: 'Self-running (next epic, two running)',
+    color: '#0EA5E9',
+    icon: '🚧',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'busy',
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-launch-failed',
@@ -1131,6 +1200,11 @@ export async function seedSelfRunningProjects(opts: {
       await seedLaunchRun({
         ...{ send, project: findProject(id)!, kind: seed.launch, agentId },
         live: PRODUCTION_COMMIT,
+      });
+    }
+    if (seed.productOwner) {
+      await seedProductOwner({
+        ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },
       });
     }
     if (seed.costs) {

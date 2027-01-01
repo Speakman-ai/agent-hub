@@ -153,6 +153,14 @@ else
     *"# Unattended setup of "*'`finalize-setup`'*)
       text="$(record finalize '\"reason\":\"no_test_command\",\"detail\":\"The repository has a README and no test script.\",\"decisions\":[{\"question\":\"Which CI config is there?\",\"decision\":\"None to keep\",\"why\":\"The repository has only a README.\",\"evidence\":[\"README.md\"],\"alternative\":null}]')"
       ;;
+    # A product owner plans the next epic (product-owner.ts). The title run plans nothing.
+    *"# Plan the next epic of "*"/product-owner/plan"*)
+      case " $* " in
+        *" --output-format stream-json "*)
+          text="$(printf '%s' "$prompt" | node "$(dirname "$0")/fake-product-owner.mjs")"
+          ;;
+      esac
+      ;;
     # A question in a setup that is in Finalize (setup-in-finalize.ts).
     *"ask which key to use"*)
       text="I need a decision.\\n\\n\`\`\`agenthub:ask\\n{\\\"question\\\":\\\"Which key should CI use?\\\",\\\"header\\\":\\\"Key\\\",\\\"options\\\":[{\\\"label\\\":\\\"The shared key\\\",\\\"description\\\":\\\"Used by every project.\\\"},{\\\"label\\\":\\\"A new key\\\",\\\"description\\\":\\\"Only for this project.\\\"}]}\\n\`\`\`"

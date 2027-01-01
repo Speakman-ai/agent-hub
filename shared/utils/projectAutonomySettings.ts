@@ -4,6 +4,7 @@
  * come from the server; this only words them.
  */
 import { formatUsd } from './infraSpend.js';
+import type { ProductOwnerSettings } from './productOwner.js';
 import {
   AUTONOMY_LEVELS,
   AUTONOMY_OWNER_MISSING,
@@ -65,6 +66,7 @@ export interface AutonomyPatch {
   modelSpend?: ModelSpendCaps;
   totalSpend?: TotalSpendCap;
   alwaysAsk?: string[];
+  productOwner?: Partial<ProductOwnerSettings>;
 }
 
 const LEVEL_TEXT: Record<AutonomyLevel, { label: string; description: string }> = {
@@ -111,6 +113,7 @@ export const AUTONOMY_COPY = {
 /** What agents may start alone at the `self_running` level. */
 export const SELF_RUNNING_ALLOWS = [
   'Plan an epic and start it without your approval, one at a time.',
+  'Decide what comes next when an epic is complete, and start that.',
   'Work through its tickets, fix failures and update the docs.',
   'Deploy, except where the list of actions says to ask first.',
 ] as const;

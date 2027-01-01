@@ -23,7 +23,6 @@ import { epicGone, epicProgress, epicWait } from './launch-run-epic.js';
 import { assertLaunchIsHere, startOutside } from './launch-run-org.js';
 import type { LaunchPlanContext } from './launch-plan-items.js';
 import {
-  armLaunchPhases,
   createLaunchSession,
   launchPlanProblem,
   plannedEpic,
@@ -48,9 +47,14 @@ import {
 } from './project-autonomy.js';
 import { readProjectGoals } from './project-goals.js';
 import { ensureLeadDevAgent } from './provisioning/lead-dev-agent.js';
-import { computeSessionNeedsInput } from './session-needs-input.js';
 import { getOrCreateBoard } from './routes/board.js';
 import type { Project, SessionRow } from './types.js';
+import {
+  PLANNING_LIMIT_MS,
+  armEpicPhases,
+  forgetPlanningIdle,
+  readPlanningEnd,
+} from './unattended-epic-plan.js';
 import { readSetupRecords } from './unattended-setup.js';
 import { PROJECT_PAUSED } from '../shared/utils/projectAutonomy.js';
 import {
@@ -63,9 +67,6 @@ import {
 const MINUTE = 60_000;
 /** Creating the repository takes seconds, and importing a large one a few minutes. */
 export const REPOSITORY_LIMIT_MS = 15 * MINUTE;
-export const PLANNING_LIMIT_MS = 2 * 60 * MINUTE;
-/** An idle session is given this long to be resumed (error retries, boot recovery). */
-export const PLANNING_IDLE_MS = 5 * MINUTE;
 
 const parse = <T>(data: string): T => JSON.parse(data) as T;
 const setupStopText: Record<string, string> = {
@@ -86,46 +87,16 @@ export function held(project: Project, reason: string): Outcome {
 
 // --- Plan -------------------------------------------------------------------
 
-/** Since when each planning session has had nothing going on, also in `active_ms`. */
-const idleSince = new Map<string, { at: number; active: number }>();
-
 const planContext = ({ project, run, deps }: StepContext): LaunchPlanContext => ({
   project,
   description: run.description,
   publicUrl: deps.platform.publicUrl(project.id),
 });
 
-/** How the turn of the planning session ended, or null while it goes on. */
-function planningEnd(ctx: StepContext, sessionId: string): PlanStepData['ended'] | null {
-  const { ended } = parse<PlanStepData>(ctx.step.data);
-  if (ended?.sessionId === sessionId) return ended;
-  const { deps, now, step } = ctx;
-  const stmts = getStmts();
-  const over = (asked: string | null, error: string | null) => ({ sessionId, asked, error });
-  const session = stmts.getSession.get(sessionId) as SessionRow | undefined;
-  if (!session || session.deleted_at) return over(null, 'The session was deleted.');
-  const busy = deps.isSessionBusy(sessionId);
-  const needs = computeSessionNeedsInput(stmts, sessionId);
-  if (needs) {
-    if (busy) deps.handleCancel?.(sessionId);
-    return over(`The session waits for a person: ${needs}.`, null);
-  }
-  const queued = stmts.countQueuedMessages.get(sessionId) as { n?: number } | undefined;
-  if (busy || queued?.n || deps.willResume(sessionId)) {
-    idleSince.delete(sessionId);
-    return null;
-  }
-  const since = idleSince.get(sessionId) ?? { at: now, active: step.active_ms };
-  idleSince.set(sessionId, since);
-  // On hold it is given up without being counted (`judgePlan`), so that a new one can begin.
-  const idle = automaticWorkStop(ctx.project) ? now - since.at : step.active_ms - since.active;
-  return idle < PLANNING_IDLE_MS ? null : over(null, session.last_turn_error ?? null);
-}
-
 /** Judge the plan by the board. */
 function judgePlan(ctx: StepContext, ended: NonNullable<PlanStepData['ended']>): Outcome {
   const { sessionId, asked, error } = ended;
-  idleSince.delete(sessionId);
+  forgetPlanningIdle(sessionId);
   const epicId = plannedEpic(ctx.run);
   // Kept also when the attempt failed: the next one goes on with it.
   if (epicId !== ctx.run.epic_id) patchLaunchRun(ctx.project.id, { epic_id: epicId });
@@ -143,7 +114,7 @@ function judgePlan(ctx: StepContext, ended: NonNullable<PlanStepData['ended']>):
     if (asked) return fail('plan_asked', sessionId, asked);
     return fail(error ? 'plan_session_failed' : 'plan_incomplete', sessionId, error ?? problem);
   }
-  armLaunchPhases(epicId!);
+  armEpicPhases(epicId!);
   return done({ sessionId });
 }
 
@@ -173,7 +144,10 @@ const plan: LaunchStep = {
     const { deps, project, step } = ctx;
     const { session_id: sessionId } = step;
     if (sessionId && step.counted !== sessionId) {
-      const ended = planningEnd(ctx, sessionId);
+      const { ended: stored } = parse<PlanStepData>(step.data);
+      const ended = readPlanningEnd(deps, {
+        ...{ project, sessionId, stored, activeMs: step.active_ms, now: ctx.now },
+      });
       if (ended) return judgePlan(ctx, ended);
       const giveUp = () => {
         if (deps.isSessionBusy(sessionId)) deps.handleCancel?.(sessionId);
@@ -400,8 +374,3 @@ export const EPIC_STEPS = {
   setup_qa: setup('qa', 'qa_readiness'),
   build,
 };
-
-/** Test seam. */
-export function __resetLaunchPlanning(): void {
-  idleSince.clear();
-}

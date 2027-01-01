@@ -1191,6 +1191,45 @@ features:
       - server/routes/launch-options.ts
       - server/routes/provisioning.ts
 
+  - id: product-owner
+    name: Product owner of a self-running project
+    aliases:
+      [
+        product owner,
+        next epic,
+        plan the next epic,
+        what to build next,
+        why this epic,
+        written case,
+        standing loop,
+      ]
+    description: Only on a project created with the self-running option. An agent with the role product decides what is built when an epic an agent started is complete, or when nothing was planned for some days. It reads the goals, open production cards, setup, support, usage, the pipeline, the backlog and the costs, and plans one epic with a written case, which is under "Why this epic" in the description of the epic. On a self-running project the epic starts; on a supervised one a request to start it waits for the Owner. It can also decide that nothing is worth building. Production cards and failing setup come before features. Project settings, Autonomy, has a Product owner part with its runs and its limits, on web and mobile. It never gets tickets.
+    route: /#/project-settings%3Aself-running-next-waits%3Aautonomy
+    steps:
+      - 'Select "Self-running (next epic, to approve)" in the top bar, open its Epics page and the epic "Find an order by its number"; "Why this epic" is in its description'
+      - 'Open the project settings, Autonomy, and scroll to Product owner for its runs, why it waits, and its limits'
+      - 'On a phone, open the project settings and scroll to Product owner under Autonomy'
+      - 'GET /api/projects/<id>/product-owner returns the runs with their cases, what holds it, and when it looks again'
+    proof:
+      - 'In the QA environment the plans come from the stand-in agent, within two minutes after the boot. Every planned epic is called "Find an order by its number"'
+      - 'self-running-next-next: move "Show the list of stops" to Done; "First version" completes and within four minutes the planned epic is there and started, with no request'
+      - 'self-running-next-waits: the planned epic is not started and one request "start epic" waits for the Owner; after Allow once it is started'
+      - 'self-running-next-signals: "Log issue: Orders page answers 500" and "Log issue: Slow list of stops" are in the phase Repairs of the planned epic, and the feature is in the phase after it'
+      - 'self-running-next-unmoved: the description of the planned epic says that the measure of "Remind traders in the evening" did not move'
+      - 'self-running-next-busy: move the ticket of "First version" to Done; no epic is added while "Print the list of stops" runs, and Product owner says that it waits'
+      - 'self-running-next-backlog: an epic is planned although no card came from production'
+      - 'The Agents page of these projects lists one agent with the role product, whose Dev switch is off and locked'
+      - 'The ordinary project Harbor Ledger has no such agent, its epics complete without anything following, and GET /product-owner returns 404 autonomy_only_at_creation'
+    paths:
+      - shared/utils/productOwner.ts
+      - shared/hooks/useProductOwner.ts
+      - client/src/components/ProductOwnerSection.tsx
+      - mobile/src/components/settings/ProductOwnerSection.tsx
+      - server/product-*.ts
+      - server/product-inputs/*.ts
+      - server/unattended-epic-plan.ts
+      - server/routes/product-owner*.ts
+
   - id: launch-run
     name: Launch of a self-running project
     aliases:

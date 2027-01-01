@@ -249,7 +249,7 @@ export function alwaysOnBytes(
   return total;
 }
 
-const NON_BUILD_ROLES = new Set(['qa', 'reviewer', 'docs', 'skill-builder']);
+const NON_BUILD_ROLES = new Set(['qa', 'product', 'reviewer', 'docs', 'skill-builder']);
 
 /**
  * The agent a Propose to project Build session runs as: the dev agent, else

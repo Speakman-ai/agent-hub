@@ -44,7 +44,7 @@ export function buildScopingModePreamble(args: {
   projectId?: string;
   /** Spike session with a worktree: code may be written and run, never shipped. */
   spikeCodeAllowed?: boolean;
-  /** Nobody answers this session: it plans the epic of a launch (`launch-run-plan.ts`). */
+  /** Nobody answers this session: the Hub had it plan an epic (`unattended-epic-plan.ts`). */
   unattended?: boolean;
 }): string {
   const {

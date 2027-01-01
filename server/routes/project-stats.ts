@@ -35,6 +35,7 @@ import {
   loadPipelineFacts,
   parsePipelineWindow,
 } from '../pipeline-metrics.js';
+import { pipelineFactSources } from '../pipeline-metrics-sources.js';
 import {
   PIPELINE_ITEMS_DEFAULT_LIMIT,
   PIPELINE_ITEMS_MAX_LIMIT,
@@ -42,8 +43,6 @@ import {
 } from '../pipeline-metrics-items.js';
 import { listEscapedDefects } from '../signals/escaped-defects.js';
 import { EscapedDefectLinkSchema } from './escaped-defects.openapi.js';
-import { getOrgsDb } from '../orgs.js';
-import { listUsers } from '../users-store.js';
 import {
   NO_COST_DATA,
   NOT_ENOUGH_DATA,
@@ -69,7 +68,6 @@ import {
   OUTCOME_TOP_N,
 } from '../finalize/outcomes-report.js';
 import type { AuthenticatedRequest } from '../auth.js';
-import { getAuthRecord } from '../auth-store.js';
 import {
   callerCanReadAllSessions,
   createOwnerNameResolver,
@@ -836,16 +834,6 @@ registerPath({
   },
 });
 
-/**
- * The names under which a pull request review of a person can be stored. Without
- * accounts everybody is `user`, or `local` in the desktop app. Once there are
- * accounts, `user` is the global API key, which only agents and scripts use.
- */
-function personReviewerNames(): string[] {
-  const names = listUsers().flatMap((user) => [user.username, user.id]);
-  return getAuthRecord() ? [...names, 'local'] : [...names, 'local', 'user'];
-}
-
 export default function createProjectStatsRoutes(deps: RouteDeps): Router {
   const router = Router();
 
@@ -944,13 +932,6 @@ export default function createProjectStatsRoutes(deps: RouteDeps): Router {
     const { since, until } = query;
     return { months, now, window: parsePipelineWindow({ since, until, bucket }, { months, now }) };
   };
-  const pipelineFactSources = (project: Project) => ({
-    projectId: project.id,
-    marksPersonMessages: Boolean(project.autonomy),
-    orgsDb: getOrgsDb(),
-    personNames: personReviewerNames(),
-  });
-
   router.get('/api/projects/:projectId/stats/pipeline', async (req: Request, res: Response) => {
     const project = findProjectOr404(req, res);
     if (!project) return;

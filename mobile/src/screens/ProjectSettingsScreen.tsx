@@ -16,6 +16,7 @@ import { api } from '../utils/api';
 import { colors } from '../theme/colors';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import ProjectDefaultAutomationSection from '../components/settings/ProjectDefaultAutomationSection';
+import ProductOwnerSection from '../components/settings/ProductOwnerSection';
 import ProjectAutonomySection from '../components/settings/ProjectAutonomySection';
 import ProductionDomainSection from '../components/settings/ProductionDomainSection';
 import ProductionEmailSection from '../components/settings/ProductionEmailSection';
@@ -162,6 +163,13 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
 
         {project.autonomy ? (
           <ProjectAutonomySection
+            project={project}
+            revision={projects}
+            onProjectsChange={refreshProjects}
+          />
+        ) : null}
+        {project.autonomy ? (
+          <ProductOwnerSection
             project={project}
             revision={projects}
             onProjectsChange={refreshProjects}

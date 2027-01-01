@@ -30,7 +30,6 @@ import {
 import { recordEpicStart } from '../epic-plan-approval.js';
 import { launchPlanItems } from '../launch-plan-contract.js';
 import { launchItemMark } from '../launch-plan-items.js';
-import { armLaunchPhases } from '../launch-run-plan.js';
 import {
   createLaunchRun,
   getLaunchRun,
@@ -40,6 +39,9 @@ import {
 import { HOST_CHECK, RELEASE_STEPS } from '../preview/production-release.js';
 import { insertRelease } from '../preview/production-release-store.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
+import { armEpicPhases } from '../unattended-epic-plan.js';
+import { noteCompletedEpic } from '../product-owner-store.js';
+import { seedNothingToDo } from './product-owner.js';
 import type { Project } from '../types.js';
 import { LAUNCH_FAILURES, LAUNCH_STEPS, type LaunchStepId } from '../../shared/utils/launchRun.js';
 
@@ -93,7 +95,7 @@ async function planEpic(send: Send, project: Project, merged: boolean) {
     `${base}/epics/${epicId}/scope`,
     {},
   );
-  armLaunchPhases(epicId);
+  armEpicPhases(epicId);
   return { epicId, sessionId };
 }
 
@@ -207,6 +209,9 @@ export async function seedLaunchRun(args: {
       return;
     }
     recordEpicStart(project, epicId, { agent: { agentId, sessionId } });
+    // Its product owner looked already, so that this one stays as it is.
+    noteCompletedEpic(id, epicId, now - 55 * MINUTE);
+    seedNothingToDo(id, now);
     patchLaunchRun(id, {
       ...{ epic_id: epicId, step: 'verify', state: 'done', ended_at: now - 55 * MINUTE },
     });

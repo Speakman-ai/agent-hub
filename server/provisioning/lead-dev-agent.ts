@@ -1,13 +1,14 @@
 /** The agents a provisioned project starts with. Its roster is empty until then. */
 import { mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
+import { ensureProductAgent, isProductAgent } from '../product-owner-agent.js';
 import type { Agent, Project, RouteDeps } from '../types.js';
 
 export type AgentSeedDeps = Pick<RouteDeps, 'saveProjects' | 'getProjectDataDir'>;
 
 /** Seed the lead dev agent when the roster is empty. Returns the agent. */
 export function seedLeadDevAgent(project: Project, deps: AgentSeedDeps): Agent {
-  const existing = project.agents.find((a) => a.role !== 'reviewer');
+  const existing = project.agents.find((a) => a.role !== 'reviewer' && !isProductAgent(a));
   if (existing) return existing;
 
   const agentId = `${project.id}-dev`;
@@ -38,7 +39,7 @@ export function seedLeadDevAgent(project: Project, deps: AgentSeedDeps): Agent {
 
 /**
  * The dev agent of a project that is being launched, with the Reviewer and the QA agent
- * its changes need. Seeds what is missing, so it can be called again. `mayWrite` throws
+ * its changes need, and the product owner that plans after the launch. Seeds what is missing, so it can be called again. `mayWrite` throws
  * when the project is no longer among the loaded ones.
  */
 export async function ensureLeadDevAgent(
@@ -52,5 +53,6 @@ export async function ensureLeadDevAgent(
   const agent = seedLeadDevAgent(project, deps);
   ensureReviewerAgents();
   ensureQaAgents(project.id);
+  ensureProductAgent(project, deps);
   return agent;
 }

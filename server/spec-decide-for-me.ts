@@ -56,7 +56,7 @@ export function pickDefaultDecideAgent(project: Project): { id: string; name: st
   if (lead) return { id: lead.id, name: lead.name };
 
   const fallback = project.agents.find(
-    (a) => a.role !== 'reviewer' && a.role !== 'docs' && a.role !== 'qa',
+    (a) => a.role !== 'reviewer' && a.role !== 'docs' && a.role !== 'qa' && a.role !== 'product',
   );
   if (fallback) return { id: fallback.id, name: fallback.name };
 

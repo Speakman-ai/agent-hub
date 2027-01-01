@@ -5,6 +5,7 @@
  * Only project creation writes the field. A project without it never shows the
  * option, and the server refuses to add it later.
  */
+import type { ProductOwnerSettings } from './productOwner.js';
 
 /**
  * `supervised`: agents may plan, and a person approves each plan before it runs.
@@ -62,6 +63,8 @@ export interface ProjectAutonomy {
    * Hub learned later, and is asked about.
    */
   alwaysAskRemoved?: string[];
+  /** What bounds the product owner. A value that is left out has its default. */
+  productOwner?: Partial<ProductOwnerSettings>;
   /** Every takeover, oldest first. Absent: the project still has its first owner. */
   ownerChanges?: AutonomyOwnerChange[];
 }
@@ -73,6 +76,7 @@ export const AUTONOMY_EDITABLE_FIELDS = [
   'modelSpend',
   'totalSpend',
   'alwaysAsk',
+  'productOwner',
 ] as const satisfies ReadonlyArray<keyof ProjectAutonomy>;
 
 /** Error codes of the autonomy writes. */

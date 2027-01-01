@@ -1,3 +1,4 @@
+import { productRoleRefusal } from '../product-owner-agent.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { Router, Request, Response } from 'express';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs';
@@ -397,6 +398,9 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     // `role` in the `allowed` loop below, so e.g. `{ role: 'reviewer', isDev:
     // true }` or `{ role: 'dev', isDev: false }` must be judged against the
     // candidate role, not the current one — otherwise the guard is bypassed.
+    const roleRefusal =
+      parsed.role !== undefined ? productRoleRefusal(agent.role, parsed.role) : null;
+    if (roleRefusal) return res.status(400).json({ error: roleRefusal });
     if (parsed.isDev !== undefined) {
       const nextRole = parsed.role !== undefined ? parsed.role : agent.role;
       const candidate = { role: nextRole, isDev: parsed.isDev };
@@ -526,6 +530,8 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     if (!canViewProject(project, caller)) {
       return res.status(404).json({ error: 'Project not found' });
     }
+    const roleRefusal = productRoleRefusal(undefined, role);
+    if (roleRefusal) return res.status(400).json({ error: roleRefusal });
     if (findAgent(id)) {
       return res.status(409).json({ error: 'Agent id already exists' });
     }

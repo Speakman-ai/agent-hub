@@ -1,6 +1,6 @@
 # The launch of a self-running project
 
-What happens between New Project and a live app, for a project created from a description with the self-running option. Any other project gets one build session instead. The code is `server/launch-run.ts` and the files beside it; the state is in `launch_runs` and `launch_run_steps`, one launch per project ever.
+What happens between New Project and a live app, for a project created from a description with the self-running option. Any other project gets one build session instead. The code is `server/launch-run.ts` and the files beside it; the state is in `launch_runs` and `launch_run_steps`, one launch per project ever. What is built after it is decided by the [product owner](product-owner.md), which starts once the launch is over.
 
 ## The steps
 
@@ -44,7 +44,7 @@ registerLaunchPlanItem({
 });
 ```
 
-Import the file in `launch-plan-contract.ts`.
+Import the file in `launch-plan-contract.ts`. A rule also goes to every epic the product owner plans later, and so does the `keep` text of a requirement: what of it a live app has to keep.
 
 ## After a restart
 

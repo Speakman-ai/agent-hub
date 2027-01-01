@@ -7,6 +7,7 @@ import { epicIsRunning } from '../epic-worker-manager.js';
 import { promptSender } from '../message-person.js';
 import { epicStarter } from '../epic-starter.js';
 import { launchEpicRefusal } from '../launch-run-plan.js';
+import { noteProductEpic, productEpicRefusal } from '../product-owner.js';
 import { EPIC_NEEDS_USER_CONFIRMATION, epicCreateRefusal } from '../epic-build-mode-guard.js';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -2120,6 +2121,8 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       if (decision.outcome === 'refused') return sendEpicStartRefusal(res, decision.refusal);
       const second = launchEpicRefusal(agentCallerSession(req));
       if (second) return res.status(409).json({ error: second, code: 'launch_has_epic' });
+      const another = productEpicRefusal(agentCallerSession(req));
+      if (another) return res.status(409).json({ error: another, code: 'run_has_epic' });
     }
     const refusal = epicCreateRefusal(
       req as AuthenticatedRequest,
@@ -2151,6 +2154,7 @@ export default function createBoardRoutes(deps: RouteDeps): Router {
       maxPos,
       labels ?? null,
     );
+    noteProductEpic(agentCallerSession(req), id);
     if (hasEpicPrBase) {
       const p = parsePrBaseBranchInput(parsedEpic.prBaseBranch);
       if (p.ok) {

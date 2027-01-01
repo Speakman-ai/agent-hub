@@ -27,12 +27,12 @@ import { startEpicAsAgent } from '../epic-session-planning.js';
 import { launchItemMark } from '../launch-plan-items.js';
 import { LAUNCH_EPIC_LIMITS } from '../launch-plan-prompt.js';
 import { LAUNCH_SETUP_HOLD } from '../launch-run-epic.js';
+import { REPOSITORY_LIMIT_MS } from '../launch-run-steps.js';
 import {
   PLANNING_IDLE_MS,
   PLANNING_LIMIT_MS,
-  REPOSITORY_LIMIT_MS,
-  __resetLaunchPlanning,
-} from '../launch-run-steps.js';
+  __resetPlanningIdle,
+} from '../unattended-epic-plan.js';
 import { createLaunchRun, getLaunchRun, getLaunchStep } from '../launch-run-store.js';
 import { VERIFY_LIMIT_MS } from '../launch-run-live.js';
 import type { LaunchPlatform } from '../launch-run-platform.js';
@@ -92,7 +92,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   __resetApprovalWaitersForTests();
-  __resetLaunchPlanning();
+  __resetPlanningIdle();
   // A runner looks at every launch there is.
   getDb().prepare('DELETE FROM launch_runs').run();
 });
@@ -263,7 +263,7 @@ class World {
 
   /** The Hub is killed and comes back: nothing in memory survives. */
   restart(): void {
-    __resetLaunchPlanning();
+    __resetPlanningIdle();
     __resetApprovalWaitersForTests();
     if (this.epicId && pendingEpicStartApproval(this.epicId)) {
       setPendingEpicStartApproval(this.epicId, null);

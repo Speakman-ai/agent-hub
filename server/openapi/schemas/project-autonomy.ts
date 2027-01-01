@@ -39,6 +39,10 @@ export const ProjectAutonomySchema = registerComponent(
         description:
           'Kinds a person took off the list. A default kind in neither list came with a later version and is asked about.',
       }),
+      productOwner: z.record(z.string(), z.number()).optional().openapi({
+        description:
+          'What bounds the product owner: `maxTickets`, `minHoursBetweenEpics`, `maxEpicsPerWeek`, `planEveryDays`, `measureDays`. A value that is absent has its default.',
+      }),
       ownerChanges: z
         .array(
           z.object({

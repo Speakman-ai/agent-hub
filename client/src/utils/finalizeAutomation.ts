@@ -125,6 +125,7 @@ export const SKILL_BUILDER_INELIGIBLE_ROLES = [
   'reviewer',
   'docs',
   'hub-assistant',
+  'product',
 ];
 
 export function isSkillBuilderEligibleAgent(agent: any): boolean {

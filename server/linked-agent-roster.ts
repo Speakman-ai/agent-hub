@@ -53,7 +53,7 @@ const HUB_ONLY_KEYS = ['heartbeat'] as const;
 // The roles a project is seeded with once, so the project's own agent of one
 // and the Hub's are the same agent made twice. Other roles (`sub`, custom
 // ones) name kinds of agent, not one agent, and are never folded.
-const FOLDABLE_ROLES = new Set(['dev', 'qa', 'reviewer', 'docs', 'skill-builder']);
+const FOLDABLE_ROLES = new Set(['dev', 'qa', 'reviewer', 'docs', 'skill-builder', 'product']);
 
 export interface LinkedRosterPlan {
   agents: Agent[];
