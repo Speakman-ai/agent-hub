@@ -145,7 +145,7 @@ export function projectDestinationGroups(
           },
           !!project?.autonomy && {
             key: 'costs',
-            label: 'Costs',
+            label: 'Costs and revenue',
             icon: 'DollarSign',
             screen: 'ProjectCosts',
             web: prefixed('costs'),

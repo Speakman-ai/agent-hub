@@ -43,6 +43,7 @@ import {
 } from './production-environment-store.js';
 import { noteDatabaseInUse } from './production-database.js';
 import { forgetPlans } from '../billing/plan-catalog.js';
+import { forgetRevenue } from '../billing/revenue-store.js';
 import { forgetStripe } from '../billing/stripe-connection.js';
 import { forgetProjectDomains } from './production-domains.js';
 import { addressLabelOrNull } from './production-domains-store.js';
@@ -336,5 +337,6 @@ export function removeProductionEnvironment(
   forgetProjectDomains({ orgId, projectId });
   forgetStripe({ orgId, projectId });
   forgetPlans({ orgId, projectId });
+  forgetRevenue({ orgId, projectId });
   wake();
 }

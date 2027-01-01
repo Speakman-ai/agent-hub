@@ -13,6 +13,7 @@
  */
 import type { StripeKeyName, StripeMode } from '../../shared/utils/billingConnection.js';
 import type { StripeTransport } from '../billing/stripe-client.js';
+import { answerFrom, emptyAccount, type StandInData } from './stripe-stand-in-data.js';
 
 export type StandInVariant =
   | 'ok'
@@ -125,6 +126,11 @@ const list = (data: unknown[]) => ({
   body: { object: 'list', data, has_more: false },
 });
 
+const accounts = new Map<string, StandInData>();
+/** What an account holds. Without this it is empty. */
+export const setStandInAccount = (accountId: string, data: StandInData): void =>
+  void accounts.set(accountId, data);
+
 export const stripeStandIn: StripeTransport = async ({
   key,
   method,
@@ -144,10 +150,12 @@ export const stripeStandIn: StripeTransport = async ({
   if (writes && WRITABLE.test(path)) {
     return write(path, params, account, idempotencyKey);
   }
+  // Of one refund or dispute, what its list is called.
+  const resource = path.replace(/^(\/v1\/(?:refunds|disputes))\/.+$/, '$1');
   const allowed =
     method === 'GET' &&
     (MORE[variant] === path ||
-      (ALLOWED[name].includes(path) && !(variant === 'partial' && LESS[name] === path)));
+      (ALLOWED[name].includes(resource) && !(variant === 'partial' && LESS[name] === resource)));
   if (!allowed) {
     return error(
       403,
@@ -163,6 +171,9 @@ export const stripeStandIn: StripeTransport = async ({
     const count = subscribers.get(String(params.price)) ?? 0;
     return list(Array.from({ length: count }, (_, i) => ({ id: `sub_${i}` })));
   }
+  const body = answerFrom(accounts.get(account) ?? emptyAccount(), path, params);
+  if (body) return { status: 200, body };
+  if (resource !== path) return error(404, 'No such object.');
   const checkouts =
     path === '/v1/checkout/sessions' && (variant === 'managed' || variant === 'unmanaged')
       ? [

@@ -31,9 +31,9 @@ import { PROJECT_GOALS_FILE } from '../../shared/utils/projectGoals.js';
 
 /**
  * `plain`: one measure, whose number a person enters. `visitors`: visits and sign-ups, as
- * the edge counts them.
+ * the edge counts them. `revenue`: what the Stripe account of the project has.
  */
-export type SeedGoals = 'readable' | 'malformed' | 'plain' | 'visitors';
+export type SeedGoals = 'readable' | 'malformed' | 'plain' | 'visitors' | 'revenue';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -81,6 +81,18 @@ const VISITORS = goalsFileContent({
   notes: '',
 });
 
+const REVENUE = goalsFileContent({
+  audience: 'Market traders who sell from a van and take orders the day before.',
+  must: 'Show tomorrow’s orders in the order the van stops.',
+  mustNot: 'A till or an accounting program. Traders have those already.',
+  measures: [
+    { id: 'mrr', name: 'Income per month', source: 'monthly_recurring_revenue', unit: null },
+    { id: 'revenue', name: 'Revenue', source: 'revenue', unit: null },
+    { id: 'customers', name: 'Paying traders', source: 'paying_customers', unit: null },
+  ],
+  notes: '',
+});
+
 const MALFORMED = `---
 audience: Bakers who open before dawn
 must: [Print the baking list
@@ -101,7 +113,10 @@ export function commitGoals(cwd: string, kind: SeedGoals): void {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(
     file,
-    { readable: READABLE, malformed: MALFORMED, plain: PLAIN, visitors: VISITORS }[kind],
+    {
+      ...{ readable: READABLE, malformed: MALFORMED, plain: PLAIN },
+      ...{ visitors: VISITORS, revenue: REVENUE },
+    }[kind],
   );
   const who = ['-c', 'user.name=Agent Hub Preview', '-c', 'user.email=preview@example.com'];
   for (const args of [

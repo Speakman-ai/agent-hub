@@ -29,6 +29,9 @@ import {
 } from '@shared/utils/projectCosts';
 import { AUTONOMY_REFRESH_MS } from '@shared/hooks/useProjectAutonomy';
 import { useProjectCosts } from '@shared/hooks/useProjectCosts';
+import { useProjectRevenue } from '@shared/hooks/useProjectRevenue';
+import { REVENUE_COPY } from '@shared/utils/projectRevenue';
+import ProjectRevenueSections from '../components/ProjectRevenueSections';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import { useApp } from '../context/AppContext';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
@@ -71,15 +74,20 @@ function Row({ title, hint, value }: { title: string; hint?: string; value: stri
 }
 
 /**
- * What a project created with the self-running option costs, with the same
- * figures as the web page. Shows nothing for any other project.
+ * What a project created with the self-running option costs, and what its app earns once a
+ * Stripe account is connected, with the same figures as the web page. Shows nothing for
+ * any other project.
  */
 export default function ProjectCostsScreen({ route, navigation }: any) {
   const { projectId, project: routeProject } = route.params || {};
   const { projects } = useApp();
   const project = projects?.find((p: any) => p.id === projectId) || routeProject;
   const { costs, failed, reload } = useProjectCosts(api.getProjectCosts, project, projects);
-  useVisibleIntervalRefresh(reload, AUTONOMY_REFRESH_MS, { enabled: !!project?.autonomy });
+  const income = useProjectRevenue(api.getProjectRevenue, project, projects);
+  const reloadAll = async () => {
+    await Promise.all([reload(), income.reload()]);
+  };
+  useVisibleIntervalRefresh(reloadAll, AUTONOMY_REFRESH_MS, { enabled: !!project?.autonomy });
   if (!project?.autonomy) return null;
 
   const { bars, maxUsd, belowZero } = costBars(costs?.days ?? []);
@@ -88,7 +96,7 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <ProjectScreenHeader
-        title={COSTS_COPY.title}
+        title={income.revenue?.connected ? REVENUE_COPY.title : COSTS_COPY.title}
         project={project}
         onBack={() => navigation.goBack()}
       />
@@ -107,6 +115,20 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
         ) : !costs ? (
           <ActivityIndicator color={colors.gray400} />
         ) : null}
+
+        {costs && income.failed ? (
+          <View testID="revenue-failed">
+            <Text style={styles.problem}>{REVENUE_COPY.failed}</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={() => void income.reload()}
+              style={styles.button}
+            >
+              <Text style={styles.text}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+        {costs && income.revenue ? <ProjectRevenueSections read={income.revenue} /> : null}
 
         {costs ? (
           <>

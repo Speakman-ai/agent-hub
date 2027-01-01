@@ -81376,6 +81376,328 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectGroupsErrorResponse"
+  /api/projects/{projectId}/revenue:
+    get:
+      tags:
+        - Projects
+      summary: What the app of a self-running project earned, beside what it cost
+      description: Only for projects created with the self-running option. Revenue, refunds, disputes, fees, net income and subscriptions of the live Stripe account, for a period and per UTC day. Reads only what the Hub has stored and makes no call to Stripe. It holds no name, address or card of a buyer.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            format: date
+            description: First UTC day, `YYYY-MM-DD`. By default the first of the month of `to`.
+          required: false
+          description: First UTC day, `YYYY-MM-DD`. By default the first of the month of `to`.
+          name: from
+          in: query
+        - schema:
+            type: string
+            format: date
+            description: Last UTC day, included. Default today.
+          required: false
+          description: Last UTC day, included. Default today.
+          name: to
+          in: query
+      responses:
+        "200":
+          description: The income.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  from:
+                    type: string
+                  to:
+                    type: string
+                  connected:
+                    type: boolean
+                    description: Whether a live Stripe account is connected. Without one only the cost is set.
+                  sharedAccount:
+                    type: boolean
+                    description: Another project uses the account too, and the figures are of both.
+                  readUntil:
+                    type: string
+                    nullable: true
+                    description: Up to when Stripe was read.
+                  problem:
+                    type: string
+                    nullable: true
+                    description: Why the figures of this period are not known. They are null then, never zero.
+                  money:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      properties:
+                        currency:
+                          type: string
+                          description: ISO code in small letters.
+                        revenue:
+                          type: integer
+                          description: What buyers paid, without the sales tax and VAT Stripe withheld.
+                        tax:
+                          type: integer
+                          description: That tax. It is in no other figure.
+                        refunds:
+                          type: integer
+                          description: Positive, on the day of the refund.
+                        disputes:
+                          type: integer
+                          description: Positive. What came back from a dispute that was won is taken off.
+                        fees:
+                          type: integer
+                          description: Positive. All fees of Stripe, which does not name the part for Managed Payments.
+                        other:
+                          type: integer
+                          description: Adjustments that are none of these.
+                        netIncome:
+                          type: integer
+                          nullable: true
+                          description: "`revenue - refunds - disputes - fees + other`. Null when Stripe booked a kind of entry the Hub does not know."
+                        payments:
+                          type: integer
+                      required:
+                        - currency
+                        - revenue
+                        - tax
+                        - refunds
+                        - disputes
+                        - fees
+                        - other
+                        - netIncome
+                        - payments
+                    description: One per currency, in its smallest unit. Entries count on the UTC day Stripe booked them.
+                  days:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      properties:
+                        day:
+                          type: string
+                        currency:
+                          type: string
+                          description: ISO code in small letters.
+                        revenue:
+                          type: integer
+                          description: What buyers paid, without the sales tax and VAT Stripe withheld.
+                        tax:
+                          type: integer
+                          description: That tax. It is in no other figure.
+                        refunds:
+                          type: integer
+                          description: Positive, on the day of the refund.
+                        disputes:
+                          type: integer
+                          description: Positive. What came back from a dispute that was won is taken off.
+                        fees:
+                          type: integer
+                          description: Positive. All fees of Stripe, which does not name the part for Managed Payments.
+                        other:
+                          type: integer
+                          description: Adjustments that are none of these.
+                        netIncome:
+                          type: integer
+                          nullable: true
+                          description: "`revenue - refunds - disputes - fees + other`. Null when Stripe booked a kind of entry the Hub does not know."
+                      required:
+                        - day
+                        - currency
+                        - revenue
+                        - tax
+                        - refunds
+                        - disputes
+                        - fees
+                        - other
+                        - netIncome
+                    description: Days with entries, newest first.
+                  subscriptions:
+                    type: object
+                    nullable: true
+                    properties:
+                      at:
+                        type: string
+                        description: When the running subscriptions were counted.
+                      recurring:
+                        type: array
+                        nullable: true
+                        items:
+                          type: object
+                          properties:
+                            currency:
+                              type: string
+                              description: ISO code in small letters.
+                            amount:
+                              type: integer
+                          required:
+                            - currency
+                            - amount
+                        description: "Monthly recurring revenue by currency: subscriptions Stripe has as active, at the price of their plan, a yearly one as a twelfth. Null when one has no fixed price."
+                      payingCustomers:
+                        type: integer
+                        description: Customers with a subscription Stripe has as active, at a price. That is no proof that it was paid for, which the Hub cannot see.
+                      running:
+                        type: integer
+                      ending:
+                        type: integer
+                      discounted:
+                        type: integer
+                      taxInclusive:
+                        type: integer
+                      trialing:
+                        type: integer
+                        description: Trials, which count in none of the others.
+                      pastDue:
+                        type: integer
+                        description: They count in none of the others either.
+                    required:
+                      - at
+                      - recurring
+                      - payingCustomers
+                      - running
+                      - ending
+                      - discounted
+                      - taxInclusive
+                      - trialing
+                      - pastDue
+                  subscriptionsProblem:
+                    type: string
+                    nullable: true
+                  changes:
+                    type: object
+                    nullable: true
+                    properties:
+                      started:
+                        type: integer
+                      cancelled:
+                        type: integer
+                      trialsEnded:
+                        type: integer
+                      trialsConvertedAtMost:
+                        type: integer
+                        description: How many of these subscriptions went on. Whether one was then paid for is on invoices, which the Hub does not read, so it is the most that can have converted.
+                    required:
+                      - started
+                      - cancelled
+                      - trialsEnded
+                      - trialsConvertedAtMost
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        priceId:
+                          type: string
+                        name:
+                          type: string
+                          nullable: true
+                          description: Of the plan. Null for a price the Hub did not make.
+                        current:
+                          type: boolean
+                          description: False for a price new subscribers do not get any more.
+                        currency:
+                          type: string
+                          description: ISO code in small letters.
+                        amount:
+                          type: number
+                          nullable: true
+                        interval:
+                          type: string
+                          enum:
+                            - day
+                            - week
+                            - month
+                            - year
+                        intervalCount:
+                          type: integer
+                        subscriptions:
+                          type: integer
+                        monthly:
+                          type: integer
+                          nullable: true
+                      required:
+                        - priceId
+                        - name
+                        - current
+                        - currency
+                        - amount
+                        - interval
+                        - intervalCount
+                        - subscriptions
+                        - monthly
+                    description: The running subscriptions by price. Empty for a past period.
+                  costUsd:
+                    type: number
+                    description: The total cost of the same days, in US dollars.
+                  costEstimatedUsd:
+                    type: number
+                  differenceUsd:
+                    type: number
+                    nullable: true
+                    description: Net income less cost. Null unless the account is paid in US dollars only.
+                  differenceProblem:
+                    type: string
+                    nullable: true
+                required:
+                  - projectId
+                  - from
+                  - to
+                  - connected
+                  - sharedAccount
+                  - readUntil
+                  - problem
+                  - money
+                  - days
+                  - subscriptions
+                  - subscriptionsProblem
+                  - changes
+                  - plans
+                  - costUsd
+                  - costEstimatedUsd
+                  - differenceUsd
+                  - differenceProblem
+        "400":
+          description: Not a valid period.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: Unknown project, one the caller cannot open, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: The income could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/rules:
     get:
       tags:

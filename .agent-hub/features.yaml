@@ -1877,10 +1877,10 @@ features:
         cost forecast,
         spend per epic,
       ]
-    description: Only on a project created with the self-running option. The Costs page (sidebar, under Stats; mobile, the project's More menu) shows this UTC month's model, hosting, database and total cost so far and as a forecast, the use of the monthly total cap, a bar per day, where the estimates come from, model spend per epic with who started it, and model spend in the 24 hours before and after the last deploys. Hosting and database are estimates, split from what the shared machines and database service cost, from the AWS bill for days that have settled, from AWS figures that can still change for days AWS has not called final, and from an hourly rate for others. The cap (Autonomy settings, Monthly total cap) covers all three. The owner gets one notice at 80% and one at the cap; then automatic work stops with total_spend_cap until the month ends, a person raises the cap or the settled AWS bill is so much less than estimated that the total is below it (one more notice says so; figures AWS still marks estimated never end the stop), and the live app keeps running. An AWS bill of zero makes a day free, and a credit or refund is split like a cost and hangs below the line in the chart. Any other project has no entry, and its route returns 404.
+    description: Only on a project created with the self-running option. The Costs and revenue page (sidebar, under Stats; its heading is Costs until a Stripe account is connected; mobile, the project's More menu) shows this UTC month's model, hosting, database and total cost so far and as a forecast, the use of the monthly total cap, a bar per day, where the estimates come from, model spend per epic with who started it, and model spend in the 24 hours before and after the last deploys. Hosting and database are estimates, split from what the shared machines and database service cost, from the AWS bill for days that have settled, from AWS figures that can still change for days AWS has not called final, and from an hourly rate for others. The cap (Autonomy settings, Monthly total cap) covers all three. The owner gets one notice at 80% and one at the cap; then automatic work stops with total_spend_cap until the month ends, a person raises the cap or the settled AWS bill is so much less than estimated that the total is below it (one more notice says so; figures AWS still marks estimated never end the stop), and the live app keeps running. An AWS bill of zero makes a day free, and a credit or refund is split like a cost and hangs below the line in the chart. Any other project has no entry, and its route returns 404.
     route: /#/costs%3Aself-running-costs
     steps:
-      - Select a project created with the self-running option and click Costs in the sidebar (mobile, open it in the project's pages)
+      - Select a project created with the self-running option and click Costs and revenue in the sidebar (mobile, open it in the project's pages)
       - Hover a bar (mobile, read it with a screen reader) for that day's figures and what they are estimated from
       - Press Open cap settings, type an amount under Monthly total cap and press Save total cap
       - 'Or PATCH /api/projects/<id> with {"autonomy": {"totalSpend": {"monthlyUsd": 100}}}, signed in as a person; null removes it'
@@ -1895,7 +1895,7 @@ features:
       - 'From the 6th of a month on, the bar of 4 days ago of "Self-running (costs)" reads "hosting $0.00 (estimated from AWS figures that can still change)"'
       - '"Self-running (total cap, AWS bill not final)" shows $12.00 of the $50.00 cap used and stays "Stopped at the monthly total spend cap", also after minutes and a reload; the Owner has its 80% and its "reached its monthly total spend cap" notice and none that says it is below the cap again'
       - GET /api/projects/self-running-costs/costs has the same figures as the page on web and on mobile
-      - 'The ordinary project Harbor Ledger has no Costs entry, GET /api/projects/harbor-ledger/costs returns 404, and setting totalSpend on it returns 409 autonomy_only_at_creation'
+      - 'The ordinary project Harbor Ledger has no Costs and revenue entry, GET /api/projects/harbor-ledger/costs returns 404, and setting totalSpend on it returns 409 autonomy_only_at_creation'
       - 'The PATCH with an X-Agent-Hub-Session-Id header (an agent) returns 403 autonomy_requires_person'
     paths:
       - shared/utils/projectCosts.ts
@@ -1910,6 +1910,54 @@ features:
       - server/routes/project-costs.ts
       - server/preview-fixture/project-costs.ts
       - docs/deployment/production-costs.md
+
+  - id: project-revenue
+    name: Revenue beside cost
+    aliases:
+      [
+        revenue,
+        income,
+        costs and revenue,
+        profit,
+        loss,
+        net income,
+        monthly recurring revenue,
+        MRR,
+        paying customers,
+        subscribers,
+        stripe fees,
+        trial conversions,
+      ]
+    description: Only on a project created with the self-running option, once a live Stripe account is connected. The Costs and revenue page then shows, above the costs, total cost, net income and their difference for this UTC month, and below that revenue without tax, refunds, disputes, Stripe fees, net income, monthly recurring revenue, paying customers, new and cancelled subscriptions, trial conversions, the running subscriptions by price and the income per day, each with what it means. The Hub reads Stripe once an hour. What it could not read is "Not readable" with a reason, never zero. The same figures are in a Revenue section of the operations report and in what the product owner reads, and revenue, monthly recurring revenue and paying customers can measure a goal. Without a Stripe account the page shows cost only. Any other project has none of it, and the route returns 404.
+    route: /#/costs%3Aself-running-revenue
+    steps:
+      - Select a project created with the self-running option that has a Stripe account and click Costs and revenue in the sidebar (mobile, open it in the project's pages)
+      - Open Settings, Project Configuration, the Goals tab for the measures; press Edit goals to choose Revenue, Monthly recurring revenue or Paying customers as a source
+      - Open Reports in the sidebar and a report for its Revenue section
+      - GET /api/projects/<id>/revenue?from=YYYY-MM-DD&to=YYYY-MM-DD returns the figures of other days, both included
+    proof:
+      - 'Every account listed here has the same business, read twice by the real sync. Payments without tax: $10.00, $10.00, $120.00 (a yearly plan), $25.00 (a one-time purchase), $10.00 and $10.00, together $185.00; $13.00 of tax was withheld besides. Refund: $10.00. Dispute: $10.00. Stripe fees: $0.90, $0.85, $9.00, $1.45, $0.85, $0.85 and $15.00 for the dispute, together $28.90. Net income: $136.10. Running: three subscriptions at $10.00 a month and one at $120.00 a year by four customers, so $40.00 a month. New 5, cancelled 2 (one of them a trial that was not kept), trial conversions at most 1 of 2, one trial still running'
+      - '"Self-running (revenue)" (self-running-revenue) has all of it in the current UTC month, a cost of $30.25 and Profit (estimate) $105.85. Its Goals tab reads Income per month 40, Revenue 185 (both "in the currency of the Stripe account") and Paying traders "4 customers"'
+      - '"Self-running (revenue, with a report)" (self-running-revenue-reported) has all of it in the week of its newest operations report, whose Revenue section shows Cost $42.00, Net income $136.10 and Profit $94.10, and lists the other figures, with Monthly recurring revenue $40.00'
+      - 'In "Self-running (next epic, with revenue)" (self-running-next-revenue) the first message of the product owner''s planning session, there within four minutes after the boot, has a Revenue section with revenue $185.00, monthly recurring revenue $40.00 and 4 paying customers, as on its Costs and revenue page'
+      - '"Self-running (revenue, members only, at a loss)" (self-running-revenue-private) cost $180.00 and shows Loss (estimate) -$43.90. The Admin is a member. For the User it is not in the project menu, its page shows nothing and GET /api/projects/self-running-revenue-private/revenue returns 404'
+      - '"Self-running (revenue in euros)" (self-running-revenue-euro) shows 136.10 EUR beside $30.25, no difference and why'
+      - '"Self-running (revenue, Stripe does not answer)" (self-running-revenue-unread) shows its cost of $12.00, net income "Not readable" and "Stripe could not be reached.", and its goals read "Not readable"'
+      - '"Self-running (reports)" (self-running-reports) has costs, three reports and no Stripe account: its page is headed Costs and has no word about income, and its newest report has no Revenue section'
+      - 'The ordinary project Harbor Ledger has no Costs and revenue entry, and GET /api/projects/harbor-ledger/revenue returns 404'
+    paths:
+      - server/billing/revenue-*.ts
+      - server/routes/project-revenue.ts
+      - server/goal-measures/revenue.ts
+      - server/product-inputs/revenue.ts
+      - server/operations-report-sections/revenue.ts
+      - server/preview-fixture/revenue.ts
+      - server/preview-fixture/stripe-stand-in-data.ts
+      - shared/utils/projectRevenue.ts
+      - shared/hooks/useProjectRevenue.ts
+      - client/src/components/ProjectRevenueSections.tsx
+      - mobile/src/components/ProjectRevenueSections.tsx
+      - docs/deployment/revenue.md
 
   - id: visitor-sources
     name: Sources page, where visitors and sign-ups come from
@@ -1926,7 +1974,7 @@ features:
         conversion,
         landing pages,
       ]
-    description: Only on a project created with the self-running option. The Sources page (sidebar, under Costs; mobile, the project's More menu) shows visits, sign-ups and conversion of the live app per source, for the last 7, 30 or 90 days and per UTC day, where visits began, and what the numbers are. A source is a campaign tag (utm_campaign), else the referring site, else Direct. A sign-up is a visit that reached the page the app's feature map marks with signUp true; without one sign-ups are Unknown. The edge in front of the apps counts, without a cookie and without storing anything about a visitor; crawlers and Agent Hub's own checks are left out. A site with a single visit on a day counts under Other sources. The same figures are in the operations report, in what the product owner reads, and can measure a goal. Any other project has no entry, and its route returns 404.
+    description: Only on a project created with the self-running option. The Sources page (sidebar, under Costs and revenue; mobile, the project's More menu) shows visits, sign-ups and conversion of the live app per source, for the last 7, 30 or 90 days and per UTC day, where visits began, and what the numbers are. A source is a campaign tag (utm_campaign), else the referring site, else Direct. A sign-up is a visit that reached the page the app's feature map marks with signUp true; without one sign-ups are Unknown. The edge in front of the apps counts, without a cookie and without storing anything about a visitor; crawlers and Agent Hub's own checks are left out. A site with a single visit on a day counts under Other sources. The same figures are in the operations report, in what the product owner reads, and can measure a goal. Any other project has no entry, and its route returns 404.
     route: /#/sources%3Aself-running-sources
     steps:
       - Select a project created with the self-running option and click Sources in the sidebar (mobile, open it in the project's pages)

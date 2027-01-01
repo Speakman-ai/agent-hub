@@ -31,6 +31,7 @@ import { ENVIRONMENT_CLEANUP_SCHEMA } from './preview/environment-cleanup-schema
 import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
 import { PRODUCTION_DOMAINS_SCHEMA } from './preview/production-domains-schema.js';
 import { PLAN_CATALOG_SCHEMA } from './billing/plan-catalog-schema.js';
+import { REVENUE_SCHEMA } from './billing/revenue-schema.js';
 import { STRIPE_CONNECTION_SCHEMA } from './billing/stripe-connection-schema.js';
 import { PRODUCTION_ENVIRONMENT_SCHEMA } from './preview/production-environment-schema.js';
 import { PRODUCTION_HISTORY_SCHEMA } from './preview/production-history-schema.js';
@@ -382,6 +383,7 @@ export function initOrgsDb(): void {
   orgsDb.exec(PRODUCTION_DOMAINS_SCHEMA);
   orgsDb.exec(STRIPE_CONNECTION_SCHEMA);
   orgsDb.exec(PLAN_CATALOG_SCHEMA);
+  orgsDb.exec(REVENUE_SCHEMA);
   orgsDb.exec(PRODUCTION_EMAIL_SCHEMA);
   for (const column of [
     'allowed_by TEXT',

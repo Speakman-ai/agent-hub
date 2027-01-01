@@ -1,6 +1,6 @@
 # Costs of production apps
 
-What a self-running project costs per month: model runs, its place on the production hosts and its database. Shown on the project's Costs page (`GET /api/projects/:projectId/costs`), and capped by `autonomy.totalSpend.monthlyUsd`. Projects created without the self-running option have none of this.
+What a self-running project costs per month: model runs, its place on the production hosts and its database. Shown on the project's Costs and revenue page (`GET /api/projects/:projectId/costs`), and capped by `autonomy.totalSpend.monthlyUsd`. Projects created without the self-running option have none of this.
 
 ## How hosting and database are split
 

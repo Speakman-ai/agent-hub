@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import { DollarSign } from 'lucide-react';
 import { formatUsd } from '@shared/utils/infraSpend';
 import {
@@ -21,8 +20,12 @@ import {
 } from '@shared/utils/projectCosts';
 import { AUTONOMY_REFRESH_MS } from '@shared/hooks/useProjectAutonomy';
 import { useProjectCosts } from '@shared/hooks/useProjectCosts';
+import { useProjectRevenue } from '@shared/hooks/useProjectRevenue';
+import { REVENUE_COPY } from '@shared/utils/projectRevenue';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
 import { api } from '../utils/api';
+import { Row, Section } from './CostSection';
+import { ProjectRevenueSections, RevenueProblem } from './ProjectRevenueSections';
 
 const PART_COLOR: Record<CostPartKey, string> = {
   modelUsd: 'bg-sky-500',
@@ -30,39 +33,10 @@ const PART_COLOR: Record<CostPartKey, string> = {
   databaseUsd: 'bg-emerald-500',
 };
 
-function Section({
-  title,
-  testId,
-  children,
-}: {
-  title: string;
-  testId: string;
-  children: ReactNode;
-}) {
-  return (
-    <section
-      className="space-y-3 rounded-xl border border-gray-800 bg-gray-900/40 p-4"
-      data-testid={testId}
-    >
-      <h3 className="text-sm font-medium text-gray-200">{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function Row({ title, hint, value }: { title: string; hint?: string; value: string }) {
-  return (
-    <li className="flex items-baseline justify-between gap-3 text-sm">
-      <span className="min-w-0 break-words text-gray-200">
-        {title}
-        {hint && <span className="block text-xs text-gray-500">{hint}</span>}
-      </span>
-      <span className="shrink-0 tabular-nums text-gray-200">{value}</span>
-    </li>
-  );
-}
-
-/** What a project created with the self-running option costs. Nothing for any other. */
+/**
+ * What a project created with the self-running option costs, and what its app earns once a
+ * Stripe account is connected. Nothing for any other.
+ */
 export default function ProjectCostsPage({
   project,
   revision,
@@ -74,7 +48,11 @@ export default function ProjectCostsPage({
   onOpenCapSettings: () => void;
 }) {
   const { costs, failed, reload } = useProjectCosts(api.getProjectCosts, project, revision);
-  useVisibleIntervalRefresh(reload, AUTONOMY_REFRESH_MS, { enabled: !!project.autonomy });
+  const income = useProjectRevenue(api.getProjectRevenue, project, revision);
+  const reloadAll = async () => {
+    await Promise.all([reload(), income.reload()]);
+  };
+  useVisibleIntervalRefresh(reloadAll, AUTONOMY_REFRESH_MS, { enabled: !!project.autonomy });
   if (!project.autonomy) return null;
 
   const problem = failed && (
@@ -89,7 +67,7 @@ export default function ProjectCostsPage({
     <div className="flex items-center gap-2">
       <DollarSign className="text-emerald-400" size={20} />
       <h2 className="text-xl font-semibold text-gray-100">
-        {project.name} · {COSTS_COPY.title}
+        {project.name} · {income.revenue?.connected ? REVENUE_COPY.title : COSTS_COPY.title}
       </h2>
       {costs && <span className="text-sm text-gray-500">{costMonthName(costs.month)}</span>}
     </div>
@@ -110,6 +88,8 @@ export default function ProjectCostsPage({
     <div className="mx-auto max-w-5xl space-y-4" data-testid="project-costs-page">
       {header}
       {problem}
+      {income.failed && <RevenueProblem onRetry={() => void income.reload()} />}
+      {income.revenue && <ProjectRevenueSections read={income.revenue} />}
 
       <Section title={COSTS_COPY.thisMonth} testId="costs-month">
         <div className="overflow-x-auto">

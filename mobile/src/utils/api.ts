@@ -14,6 +14,7 @@ import type { OutreachCounts, OutreachWire } from '@shared/utils/outreach';
 import type { OutreachApi } from '@shared/hooks/useOutreach';
 import type { ProjectAcquisitionWire } from '@shared/utils/projectAcquisition';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
+import type { ProjectRevenueWire } from '@shared/utils/projectRevenue';
 import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
 import {
   escapedDefectsPath,
@@ -672,6 +673,9 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/product-owner`),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
+  /** The current UTC month, as the costs are. */
+  getProjectRevenue: (projectId: string): Promise<ProjectRevenueWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/revenue`),
   getProjectAcquisition: (
     projectId: string,
     period: { from: string; to: string },

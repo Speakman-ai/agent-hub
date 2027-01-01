@@ -423,6 +423,7 @@ const NEED_NOT_ASK: Record<string, HubJobName[]> = {
     'production-databases',
     'production-email',
     'stripe-connections',
+    'revenue-sync',
     'mail-retention',
     'chat-rule-retention',
     'escaped-defects',

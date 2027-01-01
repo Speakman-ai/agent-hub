@@ -19,6 +19,7 @@ import './goal-measures/support-tickets.js';
 import './goal-measures/deploys.js';
 import './goal-measures/production-app.js';
 import './goal-measures/visitor-sources.js';
+import './goal-measures/revenue.js';
 import './goal-measures/entered-number.js';
 import { correctSignUpHistory } from './goal-measures/sign-up-history.js';
 import { outsideOrg } from './org-context.js';

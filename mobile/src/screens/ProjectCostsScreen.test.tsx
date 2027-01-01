@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { COSTS, COSTS_SECTIONS, COSTS_SHOWN, COSTS_WITH_CREDIT } from '@shared/test/projectCosts';
+import {
+  NO_ACCOUNT,
+  REVENUE,
+  REVENUE_SECTIONS,
+  REVENUE_SHOWN,
+  UNREAD,
+} from '@shared/test/projectRevenue';
 
 process.env.NODE_ENV = 'development';
 
@@ -13,10 +20,10 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
-vi.mock('../components/ProjectScreenHeader', () => ({ default: () => null }));
+vi.mock('../components/ProjectScreenHeader', () => ({ default: 'ProjectScreenHeader' }));
 const app = vi.hoisted(() => ({ projects: [] as any[] }));
 vi.mock('../context/AppContext', () => ({ useApp: () => app }));
-const api = vi.hoisted(() => ({ getProjectCosts: vi.fn() }));
+const api = vi.hoisted(() => ({ getProjectCosts: vi.fn(), getProjectRevenue: vi.fn() }));
 vi.mock('../utils/api', () => ({ api }));
 
 const React = await import('react');
@@ -44,6 +51,7 @@ async function mount(project: any) {
 
 beforeEach(() => {
   api.getProjectCosts.mockReset().mockResolvedValue(COSTS);
+  api.getProjectRevenue.mockReset().mockResolvedValue(NO_ACCOUNT);
 });
 
 describe('ProjectCostsScreen', () => {
@@ -63,6 +71,33 @@ describe('ProjectCostsScreen', () => {
     });
   });
 
+  const title = (tree: any) => tree.root.findByType('ProjectScreenHeader').props.title;
+
+  it('shows the income the web page shows', async () => {
+    api.getProjectRevenue.mockResolvedValue(REVENUE);
+    const { tree, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
+    expect(title(tree)).toBe('Costs and revenue');
+    for (const [id, shown] of Object.entries(REVENUE_SHOWN)) expect(text(id), id).toBe(shown);
+    for (const [id, words] of Object.entries(REVENUE_SECTIONS)) {
+      for (const shown of words) expect(text(id)).toContain(shown);
+    }
+  });
+
+  it('shows cost only without a Stripe account', async () => {
+    const { tree, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
+    expect(api.getProjectRevenue).toHaveBeenCalledWith('p1');
+    expect(title(tree)).toBe('Costs');
+    expect(text('project-costs-page')).not.toMatch(/revenue|income/i);
+  });
+
+  it('says why income is unknown instead of showing zero', async () => {
+    api.getProjectRevenue.mockResolvedValue(UNREAD);
+    const { all, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
+    expect(text('revenue-problem')).toBe(UNREAD.problem);
+    expect(text('revenue-compare-net')).toBe('Not readable');
+    expect(all('revenue-subscriptions')).toHaveLength(0);
+  });
+
   it('draws a credit below the line', async () => {
     api.getProjectCosts.mockResolvedValue(COSTS_WITH_CREDIT);
     const { all, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
@@ -74,5 +109,6 @@ describe('ProjectCostsScreen', () => {
     const { tree } = await mount({ id: 'plain' });
     expect(tree.toJSON()).toBeNull();
     expect(api.getProjectCosts).not.toHaveBeenCalled();
+    expect(api.getProjectRevenue).not.toHaveBeenCalled();
   });
 });

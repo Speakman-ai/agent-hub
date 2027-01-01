@@ -77,6 +77,9 @@
  *     disconnect it, one whose key stopped working, one with Managed Payments off, three
  *     whose product owner did something about a price, and one whose Hub key cannot write
  *     (`stripe.ts`);
+ *   - six with a Stripe account that sells something: with goals measured by it, for
+ *     members only and at a loss, with a report, in euros, one Stripe does not answer for,
+ *     and one whose product owner reads it (`revenue.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -140,6 +143,7 @@ import {
   startSecurityStandIns,
   type SeedSecurity,
 } from './security.js';
+import { REVENUE_PROJECTS, keepReadingRevenue, seedRevenue, type SeedRevenue } from './revenue.js';
 import { seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
@@ -352,6 +356,8 @@ const PROJECTS: Array<{
   outreach?: SeedOutreach;
   /** A person took production deploys off the always-ask list. */
   deploysFreely?: true;
+  /** What its Stripe account earned. */
+  revenue?: SeedRevenue;
   /** What its Payments settings show. */
   stripe?: SeedStripe;
   /** An unattended setup of it is in Finalize. */
@@ -1586,6 +1592,71 @@ const PROJECTS: Array<{
     epics: [],
     asksToSend: 'session-gone',
   },
+  {
+    id: REVENUE_PROJECTS.shop,
+    name: 'Self-running (revenue)',
+    color: '#16A34A',
+    icon: '💶',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    goals: 'revenue',
+    revenue: 'shop',
+  },
+  {
+    id: REVENUE_PROJECTS.private,
+    name: 'Self-running (revenue, members only, at a loss)',
+    color: '#16A34A',
+    icon: '🔏',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    // What it cost may all be of today.
+    dailyCap: 1000,
+    revenue: 'private',
+  },
+  {
+    id: REVENUE_PROJECTS.reported,
+    name: 'Self-running (revenue, with a report)',
+    color: '#16A34A',
+    icon: '🧾',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    revenue: 'reported',
+  },
+  {
+    id: REVENUE_PROJECTS.euro,
+    name: 'Self-running (revenue in euros)',
+    color: '#16A34A',
+    icon: '🇪🇺',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    goals: 'revenue',
+    revenue: 'euro',
+  },
+  {
+    id: REVENUE_PROJECTS.unread,
+    name: 'Self-running (revenue, Stripe does not answer)',
+    color: '#16A34A',
+    icon: '📡',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    goals: 'revenue',
+    revenue: 'unread',
+  },
+  {
+    id: REVENUE_PROJECTS.planned,
+    name: 'Self-running (next epic, with revenue)',
+    color: '#16A34A',
+    icon: '💹',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    revenue: 'planned',
+    productOwner: 'waits',
+  },
   // Their addresses belong to projects of the second organization (`seedTakenAddresses`).
   {
     id: 'self-running-address-taken',
@@ -1944,6 +2015,8 @@ export async function seedSelfRunningProjects(opts: {
       await until(() => findProject(id)!.gitHost === 'agenthub', 60_000);
       await seedVisitorSources(findProject(id)!, broadcast);
     }
+    // Before the product owner, which reads it.
+    if (seed.revenue) await seedRevenue(findProject(id)!, seed.revenue, broadcast);
     if (seed.productOwner) {
       await seedProductOwner({
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },
@@ -1979,6 +2052,7 @@ export async function seedSelfRunningProjects(opts: {
       agentId: ordinary.agents[0]!.id,
     });
   }
+  keepReadingRevenue();
   await seedDescribedProject(send);
   await seedRecordings(opts.request);
   await seedSignUpVisit(opts.request);

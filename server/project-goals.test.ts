@@ -186,6 +186,9 @@ describe('GET goals', () => {
         'visits',
         'sign_ups',
         'sign_up_conversion',
+        'revenue',
+        'monthly_recurring_revenue',
+        'paying_customers',
         'log_error_rate',
         'support_tickets',
         'deploy_health',
@@ -229,23 +232,25 @@ describe('the registry of sources', () => {
   it('refuses a taken or malformed key, and lists by order', () => {
     expect(() => add('uptime', () => 1)).toThrow(/registered already/);
     expect(() => add('Up-Time', () => 1)).toThrow(/snake_case/);
-    add('revenue', () => 1);
+    add('donations', () => 1);
     expect(
       goalMeasureSources()
         .map((s) => s.key)
         .slice(-2),
-    ).toEqual(['revenue', 'entered_number']);
+    ).toEqual(['donations', 'entered_number']);
   });
 
   it('reads a source another module added, and holds no answer back for one that fails', async () => {
     const project = await make(null);
-    add('revenue', () => 12.3456);
+    add('donations', () => 12.3456);
     add('broken', () => {
       throw new Error('secret detail');
     });
     add('odd', () => NaN);
     mkdirSync(path.join(project.cwd!, '.agent-hub'), { recursive: true });
-    const lines = ['revenue', 'broken', 'odd', 'gone'].map((k) => `  - {name: ${k}, source: ${k}}`);
+    const lines = ['donations', 'broken', 'odd', 'gone'].map(
+      (k) => `  - {name: ${k}, source: ${k}}`,
+    );
     writeFileSync(
       path.join(project.cwd!, PROJECT_GOALS_FILE),
       `---\naudience: a\nmust: b\nmeasures:\n${lines.join('\n')}\n---\n`,
@@ -256,13 +261,13 @@ describe('the registry of sources', () => {
     const wire = await goalsOf(project);
     vi.restoreAllMocks();
     expect(values(wire)).toEqual({
-      ...{ revenue: 12.35, gone: 'Agent Hub has no source called gone.' },
+      ...{ donations: 12.35, gone: 'Agent Hub has no source called gone.' },
       ...{
         broken: 'Agent Hub could not read this now.',
         odd: 'Agent Hub could not read this now.',
       },
     });
-    expect(wire.measures[0]).toMatchObject({ sourceLabel: 'Label of revenue', valueUnit: 'usd' });
+    expect(wire.measures[0]).toMatchObject({ sourceLabel: 'Label of donations', valueUnit: 'usd' });
     expect(wire.measures[3]).toMatchObject({ sourceLabel: null });
   });
 

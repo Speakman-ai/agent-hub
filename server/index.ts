@@ -33,6 +33,7 @@ import createCiRunsRoutes from './routes/ci-runs.js';
 import createProjectStatsRoutes from './routes/project-stats.js';
 import createProjectSpendRoutes from './routes/project-spend.js';
 import createProjectCostsRoutes from './routes/project-costs.js';
+import createProjectRevenueRoutes from './routes/project-revenue.js';
 import createProjectAcquisitionRoutes from './routes/project-acquisition.js';
 import { VISITOR_SOURCES_CRON, syncSignUpPages } from './project-acquisition.js';
 import createOperationsReportsRoutes from './routes/operations-reports.js';
@@ -831,6 +832,7 @@ import {
   STRIPE_CONNECTIONS_CRON,
   createStripeConnectionWatch,
 } from './billing/stripe-connection-watch.js';
+import { REVENUE_SYNC_CRON, createRevenueSync } from './billing/revenue-sync.js';
 import { syncAddresses, watchEdge } from './preview/production-edge.js';
 import { initAnnouncementApproval } from './preview/production-email.js';
 import { mailSetup } from './preview/production-email-settings.js';
@@ -3247,6 +3249,7 @@ const stripeConnections = createStripeConnectionWatch(inProductionOrg);
 // What a person's own change ran into is told at once, also in a preview.
 onStripeNotice((sourceKey) => void stripeConnections.sendNotice(sourceKey));
 const billingPlans = createPlanReconciler(inProductionOrg);
+const revenueSync = createRevenueSync();
 
 const spendLimitNotices = createSpendLimitNotices({
   projects: getProjects,
@@ -3708,6 +3711,7 @@ app.use(createCiRunsRoutes(routeDeps));
 app.use(createProjectStatsRoutes(routeDeps));
 app.use(createProjectSpendRoutes(routeDeps));
 app.use(createProjectCostsRoutes(routeDeps));
+app.use(createProjectRevenueRoutes(routeDeps));
 app.use(createProjectAcquisitionRoutes(routeDeps));
 app.use(createOperationsReportsRoutes(routeDeps));
 app.use(createEvidenceLogRoutes(routeDeps));
@@ -5473,6 +5477,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       );
       scheduleHubJob('billing-plans', BILLING_PLANS_CRON, () => void billingPlans.tick(), {
         name: 'billing-plans',
+      });
+      scheduleHubJob('revenue-sync', REVENUE_SYNC_CRON, () => void revenueSync.tick(), {
+        name: 'revenue-sync',
       });
       runHubJob('production-databases', () =>
         onProductionDatabaseChange(() => void productionDatabases.tick()),
