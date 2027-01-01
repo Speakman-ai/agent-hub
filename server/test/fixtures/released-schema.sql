@@ -1,4 +1,4 @@
--- Schema of release 2.31.352. Written by the release workflow; do not edit.
+-- Schema of release 2.31.353. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
@@ -1585,6 +1585,22 @@ CREATE TABLE total_cap_stops (
       cleared_at INTEGER,
       PRIMARY KEY (project_id, month_start)
     );
+CREATE TABLE goal_measure_values (
+      project_id TEXT NOT NULL,
+      measure_key TEXT NOT NULL,
+      day TEXT NOT NULL,
+      value REAL NOT NULL,
+      read_at TEXT NOT NULL,
+      entered_by TEXT,
+      PRIMARY KEY (project_id, measure_key, day)
+    ) WITHOUT ROWID;
+CREATE TABLE project_goal_edits (
+      project_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      user_id TEXT,
+      blob TEXT NOT NULL,
+      saved_at TEXT NOT NULL
+    );
 CREATE TABLE epic_manager_wake_queue (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       epic_id TEXT NOT NULL,
@@ -2318,6 +2334,40 @@ CREATE TABLE setup_records (
     accepted_at      INTEGER,
     ended_at         INTEGER,
     PRIMARY KEY (project_id, kind)
+  );
+CREATE TABLE launch_runs (
+    project_id         TEXT PRIMARY KEY,
+    id                 TEXT NOT NULL,
+    state              TEXT NOT NULL CHECK (state IN ('running','waiting','failed','done')),
+    step               TEXT NOT NULL,
+    description        TEXT NOT NULL,
+    created_by         TEXT,
+    app_size           TEXT,
+    epic_id            TEXT,
+    setup_after_phases INTEGER NOT NULL DEFAULT 1,
+    told_wait          TEXT,
+    notice             TEXT,
+    created_at         INTEGER NOT NULL,
+    ended_at           INTEGER
+  );
+CREATE TABLE launch_run_steps (
+    project_id    TEXT NOT NULL REFERENCES launch_runs(project_id) ON DELETE CASCADE,
+    step          TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (state IN ('pending','running','waiting','done','skipped','failed')),
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    reason        TEXT,
+    detail        TEXT,
+    session_id    TEXT,
+    deployment_id TEXT,
+    counted       TEXT,
+    data          TEXT NOT NULL DEFAULT '{}',
+    retry_at      INTEGER NOT NULL DEFAULT 0,
+    reason_at     INTEGER,
+    active_ms     INTEGER NOT NULL DEFAULT 0,
+    started_at    INTEGER,
+    ended_at      INTEGER,
+    PRIMARY KEY (project_id, step)
   );
 CREATE TABLE qa_run_videos (
     run_id     TEXT PRIMARY KEY,
@@ -3274,6 +3324,8 @@ CREATE INDEX idx_kanban_cards_support_ticket ON kanban_cards(support_ticket_id);
 CREATE INDEX idx_kanban_cards_customer_report ON kanban_cards(customer_report_id);
 CREATE INDEX idx_kanban_cards_source ON kanban_cards(source_type, source_id);
 CREATE INDEX idx_epic_manager_offers_epic ON epic_manager_offers(epic_id);
+CREATE INDEX idx_project_goal_edits_project
+      ON project_goal_edits(project_id);
 CREATE INDEX idx_epic_manager_wake_queue_epic
       ON epic_manager_wake_queue(epic_id, id);
 CREATE INDEX idx_finalize_dispute_rulings_session
@@ -3695,6 +3747,7 @@ CREATE UNIQUE INDEX idx_qa_readiness_checks_running
 CREATE INDEX idx_qa_readiness_checks_project
     ON qa_readiness_checks(project_id, created_at DESC);
 CREATE INDEX setup_records_session ON setup_records(session_id);
+CREATE INDEX launch_run_steps_session ON launch_run_steps(session_id);
 CREATE INDEX idx_qa_run_videos_live
     ON qa_run_videos(created_at) WHERE expired_at IS NULL;
 CREATE INDEX idx_qa_run_video_parts_open
