@@ -383,6 +383,11 @@ export function initOrgsDb(): void {
   orgsDb.exec(PRODUCTION_DOMAINS_SCHEMA);
   orgsDb.exec(STRIPE_CONNECTION_SCHEMA);
   orgsDb.exec(PLAN_CATALOG_SCHEMA);
+  try {
+    orgsDb.exec('ALTER TABLE billing_plan_changes ADD COLUMN asked_about TEXT');
+  } catch {
+    /* column already present */
+  }
   orgsDb.exec(REVENUE_SCHEMA);
   orgsDb.exec(PRODUCTION_EMAIL_SCHEMA);
   for (const column of [

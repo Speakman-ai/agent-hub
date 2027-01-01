@@ -69,9 +69,16 @@ export interface PlanChange extends ProjectKey {
   liveAt: number | null;
   /** The app got a later change without ever having this one. */
   supersededAt: number | null;
-  /** The live account whose subscribers are to be moved. */
+  /** The account that confirmed it, or whose subscribers are to be moved. */
   accountId: string | null;
+  /** Who a `move_subscribers` is about, as the person was shown it. */
+  askedAbout: Payers[] | null;
 }
+
+/** So many people pay this price. */
+export type Payers = Pick<PlanPrice, 'priceId' | 'amount' | 'currency' | 'billing'> & {
+  subscribers: number;
+};
 
 const all = (sql: string, ...params: unknown[]): Row[] =>
   getOrgsDb()
@@ -256,6 +263,7 @@ const toChange = (r: Row): PlanChange => ({
   ...{ state: r.state, detail: r.detail, retryAt: r.retry_at },
   ...{ createdAt: r.created_at, endedAt: r.ended_at, liveAt: r.live_at },
   ...{ supersededAt: r.superseded_at, accountId: r.account_id },
+  askedAbout: r.asked_about === null ? null : JSON.parse(r.asked_about),
 });
 
 export type NewPlanChange = Omit<
@@ -269,10 +277,11 @@ export function insertPlanChange(c: NewPlanChange, now: number): PlanChange {
   run(
     `INSERT INTO billing_plan_changes
        (id, org_id, project_id, plan_id, kind, before_values, after_values, reason, by_kind,
-        by_user, by_name, state, account_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        by_user, by_name, state, account_id, created_at, asked_about)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...[id, c.orgId, c.projectId, c.planId, c.kind, c.before && JSON.stringify(c.before)],
     ...[JSON.stringify(c.after), c.reason, c.byKind, c.byUser, c.byName, c.state, c.accountId, now],
+    c.askedAbout && JSON.stringify(c.askedAbout),
   );
   return getPlanChange(id)!;
 }
@@ -319,7 +328,12 @@ export function movePlanChange(
   id: string,
   from: PlanChangeState | readonly PlanChangeState[],
   to: PlanChangeState,
-  patch: { detail?: string | null; allowedBy?: string | null; retryAt?: number } = {},
+  patch: {
+    detail?: string | null;
+    allowedBy?: string | null;
+    retryAt?: number;
+    accountId?: string;
+  } = {},
   now = Date.now(),
 ): boolean {
   const ended = !['waiting', 'pending', 'allowed'].includes(to);
@@ -327,10 +341,10 @@ export function movePlanChange(
     run(
       `UPDATE billing_plan_changes
           SET state = ?, detail = ?, allowed_by = COALESCE(?, allowed_by), retry_at = ?,
-              ended_at = ?
+              account_id = COALESCE(?, account_id), ended_at = ?
         WHERE id = ? AND state IN (SELECT value FROM json_each(?))`,
       ...[to, patch.detail ?? null, patch.allowedBy ?? null, patch.retryAt ?? 0],
-      ...[ended ? now : null, id, JSON.stringify([from].flat())],
+      ...[patch.accountId ?? null, ended ? now : null, id, JSON.stringify([from].flat())],
     ) === 1
   );
 }

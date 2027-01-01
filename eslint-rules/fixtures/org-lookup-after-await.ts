@@ -1,6 +1,6 @@
 import { currentDbHandle, getDb, getStmts as statements, withDbHandle } from '../db.js';
 import { outsideOrg, runInOrg } from '../org-context.js';
-import { stayInOrg } from '../org-work.js';
+import { orgBroadcast, stayInOrg } from '../org-work.js';
 import { getActiveOrgId } from '../orgs.js';
 declare const git: () => Promise<string>;
 declare const org: { orgId: string; handle: ReturnType<typeof currentDbHandle> };
@@ -68,6 +68,13 @@ export async function cleanedUp() {
   } finally {
     getDb();
   }
+}
+export async function told(broadcast: (event: object) => void) {
+  await stayInOrg(async () => {
+    await git();
+    orgBroadcast(broadcast)({});
+  });
+  orgBroadcast(broadcast)({});
 }
 
 // Fine from here on.

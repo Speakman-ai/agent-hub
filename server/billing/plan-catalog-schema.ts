@@ -16,13 +16,16 @@
  * one still leads to its plan. `current` is 0 once another took its place, `retired_at` is
  * set once it is archived in Stripe.
  *
- * `billing_price_writes`: prices that were asked for. A row without `price_id` may or may
- * not exist in Stripe, which is read before it is written again. `round` is part of the
+ * `billing_price_writes`: prices that were asked for and may or may not exist in Stripe,
+ * which is read before they are written again. `tag` names the mode, the account and the
+ * change; one that is a change alone can be about any account. `round` is part of the
  * idempotency key and goes up after Stripe stored a server error under the last one.
  *
  * `billing_plan_changes`: `live_at` is when a running app was first seen with the change,
  * `superseded_at` when one was seen that got a later change instead. `account_id` is the
- * live account whose subscribers a `move_subscribers` is about.
+ * account that confirmed it, or whose subscribers a `move_subscribers` is about, and null
+ * when Stripe had no part in it. `asked_about` is what the person was shown for such a move:
+ * how many pay which earlier price.
  *
  * `billing_app_catalogs`: the list each production instance was started with.
  * `billing_catalog_deploys`: the list a deploy was asked for, once each.
@@ -96,7 +99,8 @@ export const PLAN_CATALOG_SCHEMA = `
     ended_at        INTEGER,
     live_at         INTEGER,
     superseded_at   INTEGER,
-    account_id      TEXT
+    account_id      TEXT,
+    asked_about     TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_billing_plan_changes_project
     ON billing_plan_changes(org_id, project_id, created_at);

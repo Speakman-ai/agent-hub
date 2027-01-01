@@ -1,5 +1,5 @@
 {
-  "_comment": "How many calls of getDb, getStmts, currentDbHandle and getActiveOrgId after an await each file may have. The ESLint rule agent-guardrails/no-org-lookup-after-await fails a file that has more; a file that is not listed may have none. These were there before the rule. After fixing one, lower its number here (eslint-rules/agent-guardrails.test.js fails otherwise). Never raise one.",
+  "_comment": "How many calls of getDb, getStmts, currentDbHandle, getActiveOrgId and orgBroadcast after an await each file may have. The ESLint rule agent-guardrails/no-org-lookup-after-await fails a file that has more; a file that is not listed may have none. These were there before the rule. After fixing one, lower its number here (eslint-rules/agent-guardrails.test.js fails otherwise). Never raise one.",
   "files": {
     "server/chat.ts": {
       "allowed": 3

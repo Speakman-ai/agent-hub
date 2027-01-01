@@ -22,7 +22,8 @@
  * Entries older than the retention period are not shown. Nothing here writes.
  */
 import { listAnsweredApprovals, type ApprovalRequest } from './approvals-store.js';
-import { changeText } from './billing/plan-catalog.js';
+import { PREVIOUS_ACCOUNT_NOTE } from '../shared/utils/billingPlans.js';
+import { changeText, isOfPreviousAccount } from './billing/plan-catalog.js';
 import { listAppliedPlanChanges, type PlanChange } from './billing/plan-catalog-store.js';
 import { cleanText } from './clean-text.js';
 import { getDb } from './db.js';
@@ -270,6 +271,8 @@ function priceEntry(project: Project, c: PlanChange): Entry {
       `Made by ${BY_KIND[c.byKind]}${byPerson ? '' : c.allowedBy ? ', and a person approved it' : ', inside the limits of the owner'}.`,
       ...(c.kind === 'price' ? ['For new subscribers only.'] : []),
       ...(c.reason ? [`Reason: ${cleanText(c.reason)}`] : []),
+      ...(c.accountId ? [`Stripe account: ${c.accountId}.`] : []),
+      ...(isOfPreviousAccount(c) ? [PREVIOUS_ACCOUNT_NOTE] : []),
     ],
     ...{ controls: [], reference: c.id },
     route: viewRoute(`project-settings:${project.id}:billing`),

@@ -11,8 +11,14 @@ import { findProject } from '../project-model.js';
 import { autonomy } from '../test/autonomy.js';
 import { createProject, getRequest } from '../test/helpers.js';
 import { createUser } from '../users-store.js';
-import { PREVIEW_STRIPE_KEYS, seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
-import { stripeStandIn } from './stripe-stand-in.js';
+import {
+  PREVIEW_STRIPE_KEYS,
+  PREVIEW_STRIPE_KEYS_MEANWHILE,
+  seedStripe,
+  startStripeStandIn,
+  type SeedStripe,
+} from './stripe.js';
+import { SLOW_WRITE_MS, standInKey, stripeStandIn } from './stripe-stand-in.js';
 
 beforeAll(async () => {
   await getRequest();
@@ -81,6 +87,51 @@ it('has a price the product owner changed, one that waits, and people to move', 
   });
 });
 
+it('has a replaced account, where only its own subscribers are shown and asked about', async () => {
+  await seeded('price-replaced');
+  expect(plansOf('price-replaced')).toMatchObject({
+    plans: [{ values: { amount: 2800 }, earlier: [{ amount: 2400, subscribers: 3 }] }],
+    changes: [
+      { kind: 'move_subscribers', state: 'waiting', previousAccount: false },
+      {},
+      {},
+      {},
+      {},
+    ],
+  });
+  const details = getOrgsDb()
+    .prepare("SELECT details FROM approval_requests WHERE target LIKE '%price-replaced%'")
+    .pluck()
+    .all();
+  expect(details).toEqual([expect.stringContaining('another price: 3 at 24 USD per month.')]);
+});
+
+it('has a plan in a live account and one in a sandbox that answer late', async () => {
+  expect(await seeded('slow-live')).toMatchObject({ live: { state: 'working' }, sandbox: null });
+  expect(await seeded('slow-sandbox')).toMatchObject({ live: null, sandbox: {} });
+  for (const kind of ['slow-live', 'slow-sandbox'] as const) {
+    expect(plansOf(kind)).toMatchObject({
+      plans: [{ values: { name: 'Pro', amount: 2000 } }],
+      changes: [{ state: 'applied' }],
+    });
+  }
+  vi.useFakeTimers();
+  try {
+    let answered = false;
+    const request = {
+      ...({ method: 'POST', path: '/v1/products/x', params: {} } as const),
+      key: standInKey('live', 'hub', 'slowLive', 'slow'),
+    };
+    void stripeStandIn(request).then(() => (answered = true));
+    await vi.advanceTimersByTimeAsync(SLOW_WRITE_MS - 1);
+    expect(answered).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answered).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('has a Hub key that passes the check and cannot write', async () => {
   expect((await seeded('price-read-only')).live).toMatchObject({ state: 'working' });
   expect(plansOf('price-read-only').plans).toEqual([]);
@@ -91,7 +142,8 @@ it('names every key in the feature map, and each does what its name says', async
     path.join(import.meta.dirname, '../../.agent-hub/features.yaml'),
     'utf8',
   );
-  for (const keys of Object.values(PREVIEW_STRIPE_KEYS)) {
+  const all = [PREVIEW_STRIPE_KEYS, PREVIEW_STRIPE_KEYS_MEANWHILE].flatMap((k) => Object.values(k));
+  for (const keys of all) {
     for (const key of Object.values(keys)) expect(map, key).toContain(key);
     expect((await checkKeys(keys)).result).toBe('working');
   }

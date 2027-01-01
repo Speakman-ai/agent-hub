@@ -31,6 +31,7 @@ const change = (over: Partial<PlanChangeWire>): PlanChangeWire => ({
   text: '"Team": price 20 USD per month to 25 USD per month',
   ...{ reason: 'Nobody leaves over the price.', by: 'Product owner', allowedBy: null },
   ...{ detail: null, createdAt: AT, appliedAt: AT, liveAt: null, superseded: false },
+  previousAccount: false,
   ...over,
 });
 

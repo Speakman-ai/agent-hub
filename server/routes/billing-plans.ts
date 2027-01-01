@@ -146,6 +146,10 @@ const Body = registerComponent(
           superseded: z.boolean().openapi({
             description: 'A later change reached the app in its place, so it never was live.',
           }),
+          previousAccount: z.boolean().openapi({
+            description:
+              'It was confirmed by, or is about the subscribers of, a Stripe account the project no longer has.',
+          }),
         }),
       )
       .openapi({ description: 'The newest 20.' }),
@@ -188,7 +192,7 @@ registerPath({
     403: err('Not an Admin, or `person_required`.'),
     404: err('No such project, plan or change.'),
     409: err(
-      'Refused: `outside_limits`, `name_taken`, `another_kind_of_plan`, `stripe_not_connected`, `change_pending`, `change_waiting`, `automatic_work_held`, `nothing_changes`, `nobody_to_move`, `move_in_stripe`, `plan_not_in_stripe`, or `plan_not_changed` with what Stripe said.',
+      'Refused: `outside_limits`, `name_taken`, `another_kind_of_plan`, `stripe_not_connected`, `change_pending`, `change_waiting`, `automatic_work_held`, `nothing_changes`, `nobody_to_move`, `move_in_stripe`, `plan_not_in_stripe`, `stripe_account_changed`, or `plan_not_changed` with what Stripe said.',
     ),
     502: err('Stripe gave no answer, so nobody was asked (`stripe_no_answer`).'),
   },
@@ -270,7 +274,6 @@ export default function createBillingPlansRoutes(
         res.status(STATUS[result.code] ?? 409).json({ error: result.message, code: result.code });
         return;
       }
-      deps.broadcast({ type: 'projects_updated', projectId: project.id });
       res.status(result.waiting ? 202 : 200).json(readBillingPlans(project, canChange(req), orgId));
     } catch (e) {
       console.error(`[plans] changing a plan of ${project.id} failed:`, e);

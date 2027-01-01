@@ -1,7 +1,8 @@
 /** Plans and prices that changed in the period, who changed them and why. */
-import { changeText } from '../billing/plan-catalog.js';
+import { changeText, isOfPreviousAccount } from '../billing/plan-catalog.js';
 import { listAppliedPlanChanges } from '../billing/plan-catalog-store.js';
 import { registerReportSection, reportList } from '../operations-report-registry.js';
+import { PREVIOUS_ACCOUNT_NOTE } from '../../shared/utils/billingPlans.js';
 import { countText, viewRoute } from '../../shared/utils/operationsReport.js';
 
 registerReportSection({
@@ -25,7 +26,7 @@ registerReportSection({
         'Changes',
         changes.map((c) => ({
           title: changeText(c),
-          detail: `By ${c.byName}${c.allowedBy ? ', allowed by a person' : ''}.${c.reason ? ` ${c.reason}` : ''}`,
+          detail: `By ${c.byName}${c.allowedBy ? ', allowed by a person' : ''}.${c.reason ? ` ${c.reason}` : ''}${isOfPreviousAccount(c) ? ` ${PREVIOUS_ACCOUNT_NOTE}` : ''}`,
           at: new Date(c.endedAt!).toISOString(),
           route: viewRoute(`project-settings:${project.id}:billing`),
         })),

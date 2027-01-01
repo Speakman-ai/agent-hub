@@ -1,5 +1,5 @@
-// Which calls of `getDb`, `getStmts`, `currentDbHandle` and `getActiveOrgId` may run after the
-// function they are in has waited. Each answers for the organization that is active when it is
+// Which calls of `getDb`, `getStmts`, `currentDbHandle`, `getActiveOrgId` and `orgBroadcast` may
+// run after the function they are in has waited. Each answers for the organization that is active when it is
 // called, and any request can switch that during an await.
 //
 // The principle: a lookup is reported whenever control may reach it from a wait (`await`,
@@ -13,6 +13,7 @@
 // - a lookup inside a helper the function calls, such as a store that calls getDb() itself.
 //   That is the more common case, so a store takes the database as an argument;
 // - project lookups (`findProject`, `saveProjects`), which follow the active organization too;
+// - a plain `broadcast(...)`, which is handed in and tells whoever has the Hub open;
 // - callbacks that are stored and called later: object members, named functions, event
 //   listeners. Repeating timers are not reported either, because each round is new work that
 //   has to ask which organization is active;
@@ -23,6 +24,8 @@ const LOOKUPS = new Map([
   ['getStmts', 'db'],
   ['currentDbHandle', 'db'],
   ['getActiveOrgId', 'orgs'],
+  // Unpinned it compares the active organization with itself, and so tells any.
+  ['orgBroadcast', 'org-work'],
 ]);
 /** Hold the organization over every await of their callback. */
 const PINS = new Set(['stayInOrg', 'runInOrg']);

@@ -9,6 +9,9 @@
  *
  * Nobody moves existing subscribers here. The Hub key may read subscriptions and not write
  * them, so once a person allowed it, they do it in Stripe, and the Hub counts who is left.
+ * A request names how many pay which earlier price of one account. What was allowed is that
+ * and nothing else: when another account or other numbers stand there by the time of the
+ * answer, the person is asked again.
  */
 import { randomUUID } from 'crypto';
 import {
@@ -43,8 +46,8 @@ import {
   type PlanInput,
   type PlanValues,
 } from '../../shared/utils/billingPlans.js';
-import { leadingMode, openAccount } from './plan-catalog.js';
-import { applyPlanChange } from './plan-apply.js';
+import { isConnected, leadingMode, openAccount } from './plan-catalog.js';
+import { RETRY_MS, applyPlanChange, onAllowedMove } from './plan-apply.js';
 import {
   currentPrice,
   getPlan,
@@ -52,9 +55,9 @@ import {
   insertPlanChange,
   listOpenPlanChanges,
   listPlans,
-  listPrices,
   movePlanChange,
   type NewPlanChange,
+  type Payers,
   type Plan,
   type PlanActorKind,
   type PlanChange,
@@ -84,6 +87,11 @@ const PERSON_ONLY = (what: string) =>
 
 const NO_LIMITS = { lowest: null, highest: null, step: null };
 
+function checked(values: PlanValues): PlanValues | Refusal {
+  const problem = planProblem(values);
+  return problem ? refuse('invalid_plan', problem) : values;
+}
+
 /** The plan as it would be, or why it cannot be. */
 function valuesAfter(before: PlanValues | null, input: PlanInput): PlanValues | Refusal {
   const asked = input.billing ?? before?.billing ?? 'month';
@@ -102,10 +110,10 @@ function valuesAfter(before: PlanValues | null, input: PlanInput): PlanValues | 
   const name = (input.name ?? before?.name ?? '').trim();
   if (billing === 'free') {
     if (input.price) return refuse('invalid_plan', 'A free plan has no price.');
-    return {
-      ...{ name, billing, amount: 0, currency, trialDays: 0, taxCode: null, ...NO_LIMITS },
-      everyDays: DEFAULT_CHANGE_EVERY_DAYS,
-    };
+    return checked({
+      ...{ name, billing, amount: 0, currency, taxCode: null, ...NO_LIMITS },
+      ...{ trialDays: input.trialDays ?? 0, everyDays: DEFAULT_CHANGE_EVERY_DAYS },
+    });
   }
   const money = (value: number | null | undefined, old: number | null | undefined) =>
     value === undefined ? (old ?? null) : value === null ? null : toAmount(value, currency);
@@ -126,7 +134,7 @@ function valuesAfter(before: PlanValues | null, input: PlanInput): PlanValues | 
       return refuse('invalid_plan', 'A limit is not an amount of this currency.');
     }
   }
-  const values: PlanValues = {
+  return checked({
     ...{ name, billing, amount, currency },
     trialDays: input.trialDays ?? before?.trialDays ?? 0,
     taxCode: input.taxCode ?? before?.taxCode ?? DEFAULT_TAX_CODE,
@@ -134,9 +142,7 @@ function valuesAfter(before: PlanValues | null, input: PlanInput): PlanValues | 
     highest: money(limits.highest, before?.highest),
     step: money(limits.step, before?.step),
     everyDays: limits.everyDays ?? before?.everyDays ?? DEFAULT_CHANGE_EVERY_DAYS,
-  };
-  const problem = planProblem(values);
-  return problem ? refuse('invalid_plan', problem) : values;
+  });
 }
 
 const pick = (v: PlanValues, fields: ReadonlyArray<keyof PlanValues>): string =>
@@ -215,7 +221,7 @@ export async function changePlans(args: {
     if (no) return no;
   }
   if (command.action === 'move_subscribers') {
-    return moveSubscribers(project, key, actor, wanted, command.reason ?? null, now);
+    return moveSubscribers(project, key, actor, wanted.planId, command.reason ?? null, now);
   }
   const { plan, kind, after, broken } = wanted;
   if (plan && kind !== 'archive' && planDifferences(plan.values, after).length === 0) {
@@ -288,7 +294,7 @@ function store(
   reason: string | null,
   atOnce: boolean,
   now: number,
-  accountId: string | null = null,
+  movers: Movers | null = null,
 ): PlanChange | PlanResult {
   const open = listOpenPlanChanges(key).filter(
     (c) =>
@@ -317,7 +323,8 @@ function store(
     ...{ ...key, planId, kind, before: plan?.values ?? null, after },
     reason: reason?.trim() || null,
     ...{ byKind: actor.kind, byUser: actor.userId, byName: actor.name },
-    ...{ state: atOnce ? 'pending' : 'waiting', accountId },
+    state: atOnce ? 'pending' : 'waiting',
+    ...{ accountId: movers?.accountId ?? null, askedAbout: movers?.payers ?? null },
   };
   return insertPlanChange(change, now);
 }
@@ -343,43 +350,84 @@ function withdraw(key: ProjectKey, id: string, now: number): PlanResult {
 const NOTICE =
   'Tell them before it applies. Many places have rules for this: California, for one, asks for a notice 7 to 30 days before a subscription costs more. Check what holds for your customers; this is no legal advice.';
 
-async function moveSubscribers(
-  project: Project,
-  key: ProjectKey,
-  actor: PlanActor,
-  wanted: Wanted,
-  reason: string | null,
-  now: () => number,
-): Promise<PlanResult> {
-  const { planId, after } = wanted;
+interface Movers {
+  plan: Plan;
+  accountId: string;
+  payers: Payers[];
+}
+
+/** Who pays an earlier price of the plan in the live account, as Stripe says now. */
+async function findMovers(key: ProjectKey, planId: string): Promise<Movers | Refusal> {
   const opened = openAccount(key, 'live');
   if (!opened.ok) return refuse('stripe_not_connected', opened.reason);
   const at = opened.account;
-  const price = currentPrice(planId, 'live', at.accountId);
-  if (!price) return refuse('plan_not_in_stripe', 'The plan has no price in the live account yet.');
-  const how = `Open each subscription in the Stripe Dashboard and change its price to ${price.priceId} (${planPriceText(after)}).`;
-  if (actor.kind === 'person') {
-    return refuse(
-      'move_in_stripe',
-      `Agent Hub cannot move subscribers: its key may only read subscriptions. ${how} ${NOTICE}`,
-    );
-  }
-  let left: number;
+  let payers: Payers[];
   try {
-    left = await countOnEarlierPrices(at, planId);
+    payers = await countOnEarlierPrices(at, planId);
   } catch {
     return refuse(
       'stripe_no_answer',
       'Stripe did not say how many people this is about, so nobody was asked. Try again.',
     );
   }
-  if (left === 0) return refuse('nobody_to_move', 'Nobody pays an earlier price of this plan.');
-  const made = store(key, actor, wanted, reason, false, now(), at.accountId);
+  if (!isConnected(key, at)) {
+    return refuse(
+      'stripe_account_changed',
+      'The Stripe account was changed while the subscribers were counted, so nobody was asked. Try again.',
+    );
+  }
+  // Read after the wait, so that what a person is shown is the plan of now.
+  const plan = getPlan(key, planId);
+  if (!plan || plan.archivedAt !== null) {
+    return refuse('no_such_plan', 'This plan does not exist, or is off sale.');
+  }
+  if (!currentPrice(planId, 'live', at.accountId)) return NO_LIVE_PRICE;
+  if (payers.length === 0) {
+    return refuse('nobody_to_move', 'Nobody pays an earlier price of this plan.');
+  }
+  return { plan, accountId: at.accountId, payers };
+}
+const NO_LIVE_PRICE = refuse(
+  'plan_not_in_stripe',
+  'The plan has no price in the live account yet.',
+);
+
+async function moveSubscribers(
+  project: Project,
+  key: ProjectKey,
+  actor: PlanActor,
+  planId: string,
+  reason: string | null,
+  now: () => number,
+): Promise<PlanResult> {
+  if (actor.kind === 'person') {
+    const opened = openAccount(key, 'live');
+    if (!opened.ok) return refuse('stripe_not_connected', opened.reason);
+    const price = currentPrice(planId, 'live', opened.account.accountId);
+    if (!price) return NO_LIVE_PRICE;
+    return refuse(
+      'move_in_stripe',
+      `Agent Hub cannot move subscribers: its key may only read subscriptions. Open each subscription in the Stripe Dashboard and change its price to ${price.priceId} (${planPriceText(price)}). ${NOTICE}`,
+    );
+  }
+  const movers = await findMovers(key, planId);
+  return isRefusal(movers) ? movers : askToMove(project, key, actor, movers, reason, now());
+}
+
+function askToMove(
+  project: Project,
+  key: ProjectKey,
+  actor: PlanActor,
+  movers: Movers,
+  reason: string | null,
+  now: number,
+): PlanResult {
+  const { plan, payers } = movers;
+  const after = plan.values;
+  const wanted: Wanted = { planId: plan.id, plan, kind: 'move_subscribers', after, broken: [] };
+  const made = store(key, actor, wanted, reason, false, now, movers);
   if ('ok' in made) return made;
-  const paid = listPrices(planId)
-    .filter((p) => !p.current && p.mode === 'live' && p.subscribers)
-    .map((p) => `${p.subscribers} at ${planPriceText(p)}`)
-    .join(', ');
+  const paid = payers.map((p) => `${p.subscribers} at ${planPriceText(p)}`).join(', ');
   ask(
     project,
     made,
@@ -387,6 +435,33 @@ async function moveSubscribers(
     `This would move existing subscribers to another price: ${paid}. They would pay ${planPriceText(after)}. Agent Hub's key may only read subscriptions, so allowing this moves nobody yet: you do it in Stripe, and the Payments page says how. ${NOTICE}`,
   );
   return { ok: true, waiting: true };
+}
+
+const inWords = (payers: Payers[] | null): string =>
+  JSON.stringify((payers ?? []).map((p) => `${p.priceId} ${p.subscribers}`).sort());
+
+/** A person allowed a move. It stands only for the account and the numbers they were shown. */
+async function settleAllowedMove(project: Project, c: PlanChange, now: () => number) {
+  const movers = await findMovers(c, c.planId);
+  if (isRefusal(movers)) {
+    const again = ['stripe_no_answer', 'stripe_account_changed'].includes(movers.code);
+    const detail = again
+      ? 'Agent Hub counts once more who this is about, and Stripe has not answered yet.'
+      : `Nobody is to be moved. ${movers.message}`;
+    const retryAt = again ? now() + RETRY_MS : 0;
+    movePlanChange(c.id, 'pending', again ? 'pending' : 'failed', { detail, retryAt }, now());
+    return;
+  }
+  if (movers.accountId === c.accountId && inWords(movers.payers) === inWords(c.askedAbout)) {
+    const detail = `Move them in the Stripe Dashboard: open each subscription to an earlier price and change it to ${planPriceText(movers.plan.values)}. ${NOTICE} Agent Hub counts them again every hour.`;
+    movePlanChange(c.id, 'pending', 'allowed', { detail }, now());
+    return;
+  }
+  const detail = `${movers.accountId === c.accountId ? 'The number of people this is about' : 'The Stripe account'} changed after this was asked, so the answer does not count. A new request has the numbers of now.`;
+  // Withdrawn meanwhile.
+  if (!movePlanChange(c.id, 'pending', 'failed', { detail }, now())) return;
+  const actor = { kind: c.byKind, name: c.byName, userId: c.byUser };
+  askToMove(project, c, actor, movers, c.reason, now());
 }
 
 // Asking a person
@@ -465,6 +540,10 @@ export function initPlanChangeApproval(deps: {
       const project = deps.findProject(c.projectId);
       if (project?.autonomy) await reconcilePlans(project, c);
     });
+  onAllowedMove(async (c, now) => {
+    const project = deps.findProject(c.projectId);
+    if (project?.autonomy) await settleAllowedMove(project, c, now);
+  });
   return registerWaitingWork(PLAN_CHANGE_WAITING_TYPE, {
     tell: (approval) => {
       const c = getPlanChange(approval.waiting!.ref);
@@ -477,11 +556,6 @@ export function initPlanChangeApproval(deps: {
         return true;
       }
       const allowedBy = approval.resolvedBy;
-      if (c.kind === 'move_subscribers') {
-        const detail = `Move them in the Stripe Dashboard: open each subscription to an earlier price and change it to ${planPriceText(c.after)}. ${NOTICE} Agent Hub counts them again every hour.`;
-        movePlanChange(c.id, 'waiting', 'allowed', { detail, allowedBy });
-        return true;
-      }
       // Done by the reconciler as well, should the Hub stop here.
       movePlanChange(c.id, 'waiting', 'pending', { allowedBy });
       void carryOn(c).catch((err: unknown) =>

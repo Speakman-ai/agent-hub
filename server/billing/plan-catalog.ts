@@ -10,6 +10,16 @@
  * The app reads its list when it starts. Between a price change and the next deploy it goes
  * on selling the old price, which is therefore archived in Stripe only once no running
  * version has it.
+ *
+ * One account decides: the live one once it is connected, and the sandbox until then
+ * ({@link leadingMode}). A change counts when that account confirmed it, and every other
+ * connected account is made to match afterwards. Which account decides can change while
+ * Stripe answers, so whoever wrote something asks {@link stillDecides} before the answer
+ * counts.
+ *
+ * Plans and limits outlive an account. Prices, products and numbers of subscribers belong
+ * to one: another that takes its place gets its own, and those of before are shown only
+ * while their account is connected.
  */
 import { getActiveOrgId } from '../orgs.js';
 import type { ProductionAppPlan } from '../preview/production-app-plan.js';
@@ -34,7 +44,7 @@ import {
   type PlanChangeWire,
   type PlanWire,
 } from '../../shared/utils/billingPlans.js';
-import type { StripeMode } from '../../shared/utils/billingConnection.js';
+import { STRIPE_MODES, type StripeMode } from '../../shared/utils/billingConnection.js';
 import { stripeFor, stripeStatus } from './stripe-connection.js';
 import {
   appCatalog,
@@ -60,12 +70,21 @@ export function accountOf(key: ProjectKey, mode: StripeMode): string | null {
   return status.connected ? status.accountId : null;
 }
 
-/**
- * Where a change has to go through before it counts: the live account, or the sandbox
- * while there is no live one.
- */
+/** The mode of the account that decides, or null while nothing is connected. */
 export const leadingMode = (key: ProjectKey): StripeMode | null =>
   (['live', 'sandbox'] as const).find((mode) => accountOf(key, mode) !== null) ?? null;
+
+/** Whether the project still has this account in this mode, whatever its keys are. */
+export const isConnected = (key: ProjectKey, at: Pick<PlanAccount, 'mode' | 'accountId'>) =>
+  accountOf(key, at.mode) === at.accountId;
+
+/** Whether what this account did still settles a change. */
+export const stillDecides = (key: ProjectKey, at: Pick<PlanAccount, 'mode' | 'accountId'>) =>
+  leadingMode(key) === at.mode && isConnected(key, at);
+
+/** Confirmed by, or about the subscribers of, an account the project no longer has. */
+export const isOfPreviousAccount = (c: PlanChange): boolean =>
+  c.accountId !== null && STRIPE_MODES.every((mode) => accountOf(c, mode) !== c.accountId);
 
 export function openAccount(
   key: ProjectKey,
@@ -87,8 +106,11 @@ export interface PlanOfPrice {
   amount: number;
   currency: string;
   billing: string;
-  /** False for an earlier price that people may still pay. */
+  /** False for an earlier price that people may still pay, and for any of a previous account. */
   current: boolean;
+  accountId: string;
+  /** The project no longer has the account. Keep what was paid there out of today's figures. */
+  previousAccount: boolean;
 }
 
 /** The plan a Stripe price belongs to, or null when this project did not make that price. */
@@ -100,10 +122,12 @@ export function planOfPrice(
   const price = findPrice(mode, priceId);
   const plan = price && getPlan(key, price.planId);
   if (!price || !plan) return null;
-  const { amount, currency, billing } = price;
+  const { amount, currency, billing, accountId } = price;
+  const previousAccount = !isConnected(key, price);
   return {
     ...{ planId: plan.id, key: plan.key, name: plan.values.name, amount, currency, billing },
-    current: price.current && plan.archivedAt === null,
+    current: price.current && plan.archivedAt === null && !previousAccount,
+    ...{ accountId, previousAccount },
   };
 }
 
@@ -258,6 +282,7 @@ const changeWire = (c: PlanChange): PlanChangeWire => ({
   allowedBy: c.allowedBy && (getUserById(c.allowedBy)?.username ?? 'a person'),
   ...{ createdAt: iso(c.createdAt)!, liveAt: iso(c.liveAt) },
   superseded: c.supersededAt !== null,
+  previousAccount: isOfPreviousAccount(c),
   appliedAt: c.state === 'applied' ? iso(c.endedAt) : null,
 });
 
@@ -272,6 +297,7 @@ export function readBillingPlans(
   const given = instance && appCatalog(instance.id);
   const inApp = given ? (JSON.parse(given) as AppPlans).plans : [];
   const mode = leadingMode(key);
+  const decides = mode && accountOf(key, mode);
   return {
     plans: listPlans(key).map((plan): PlanWire => {
       const sold = inApp.find((p) => p.key === plan.key);
@@ -287,7 +313,8 @@ export function readBillingPlans(
           : null,
         // Nobody pays a price of the sandbox, which is shown only while it is all there is.
         earlier: listPrices(plan.id)
-          .filter((p) => !p.current && p.mode === (mode ?? 'live') && p.subscribers !== 0)
+          .filter((p) => !p.current && p.mode === mode && p.accountId === decides)
+          .filter((p) => p.subscribers !== 0)
           .map(({ priceId, amount, currency, billing, subscribers }) => ({
             ...{ priceId, amount, currency, billing, subscribers },
           })),

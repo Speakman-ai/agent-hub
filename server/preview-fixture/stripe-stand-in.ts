@@ -8,7 +8,8 @@
  * Variants: `ok`; `payouts` and `transfers`, which have that permission too; `partial`,
  * which lacks Payment Disputes (hub) or Customer Portal (app); `gone`, which Stripe does
  * not accept any more; `unmanaged`, whose newest checkout was made without Managed
- * Payments; `readonly`, a hub key that has Read where it needs Write; `managed`, whose newest checkout used it; `silent`, which gets no answer. Keys
+ * Payments; `readonly`, a hub key that has Read where it needs Write; `managed`, whose newest checkout used it; `silent`, which gets no answer;
+ * `slow`, whose every write is answered after {@link SLOW_WRITE_MS}. Keys
  * with the same `<account>` belong to the same account.
  */
 import type { StripeKeyName, StripeMode } from '../../shared/utils/billingConnection.js';
@@ -24,7 +25,11 @@ export type StandInVariant =
   | 'unmanaged'
   | 'readonly'
   | 'managed'
-  | 'silent';
+  | 'silent'
+  | 'slow';
+
+/** Time enough for a person to connect another account meanwhile. */
+export const SLOW_WRITE_MS = 120_000;
 
 export const standInKey = (
   mode: StripeMode,
@@ -148,6 +153,7 @@ export const stripeStandIn: StripeTransport = async ({
   const account = standInAccount(match[1] === 'live' ? 'live' : 'sandbox', match[4]!);
   const writes = method === 'POST' && name === 'hub' && variant !== 'readonly';
   if (writes && WRITABLE.test(path)) {
+    if (variant === 'slow') await new Promise((done) => setTimeout(done, SLOW_WRITE_MS));
     return write(path, params, account, idempotencyKey);
   }
   // Of one refund or dispute, what its list is called.

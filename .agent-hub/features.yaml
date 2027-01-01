@@ -1716,7 +1716,7 @@ features:
       - '"Self-running (payments, agent asks to disconnect 1)" and "2" (self-running-payments-asked-1 and -2) are connected, and a request of an agent to disconnect waits in the inbox of the Owner'
       - '"Self-running (payments, key stopped working)" (self-running-payments-key-gone) shows Key problem, "Self-running (payments, Managed Payments off)" (self-running-payments-managed-off) shows Managed Payments off, and the Owner has one notification for each, from two daily checks'
       - 'Keys of a project that is connected already ask in a second project whether both may use the account, naming the other one'
-      - 'Plans of the four projects with seeded prices are described under project-plans'
+      - 'Plans of the seven projects with seeded prices are described under project-plans'
       - 'As the User the buttons are disabled. Harbor Ledger has no Payments tab, also at /#/project-settings%3Aharbor-ledger%3Abilling, and GET /api/projects/harbor-ledger/billing/connection returns 404'
     paths:
       - client/src/components/ProjectBillingSettings.tsx
@@ -1756,6 +1756,11 @@ features:
       - '"Self-running (payments, price changed by its product owner)" (self-running-payments-price-applied): "Pro" costs 24 USD per month, 12 existing subscribers keep 20 USD, and its evidence log (/#/evidence%3Aself-running-payments-price-applied) has the change with the reason and the product owner. Nothing about it waits in the inbox'
       - '"Self-running (payments, price waits for the Owner)" (self-running-payments-price-asked): "Pro" costs 20 USD per month, the highest allowed is 30, and a request of its product owner for 40 waits in the inbox of the Owner. Allowed once, the plan costs 40 and the evidence log names who approved it'
       - '"Self-running (payments, subscribers to move)" (self-running-payments-price-move): "Pro" costs 25 USD, 12 people pay 20, and a request to move them waits in the inbox of the Owner. Allowing it moves nobody: the person does it in Stripe'
+      - '"Self-running (payments, account replaced, subscribers to move)" (self-running-payments-price-replaced): its live account took the place of another, and the price of "Pro" changed once in each. In the first 12 people pay 20 USD, which is shown nowhere. In the connected one 3 pay 24 USD, "Pro" costs 28, and a request to move those 3 waits in the inbox of the Owner'
+      - '"Self-running (payments, slow live account)" (self-running-payments-slow-live): "Pro" costs 20 USD in a live account that answers every write after two minutes. Until then a change is Pending in Stripe. Replace its keys meanwhile with Hub key rk_live_hub_readonly_other and app key rk_live_app_ok_other, and the change is not applied'
+      - '"Self-running (payments, slow sandbox only)" (self-running-payments-slow-sandbox): the same with only a sandbox connected, and a price that may go up to 25 USD. Connect a live account meanwhile with Hub key rk_live_hub_readonly_newlive and app key rk_live_app_ok_newlive, and the price change is not applied'
+      - 'A free plan needs a name too. Without one, or with spaces only, Save stays disabled'
+      - 'Replace the keys of "Self-running (payments, price changed by its product owner)" with rk_live_hub_ok_replacement and rk_live_app_ok_replacement: the plan stays at 24 USD, and the 12 subscribers at 20 USD are gone from the page until rk_live_hub_ok_priceApplied and rk_live_app_ok_priceApplied are back'
       - '"Self-running (payments, Hub key cannot write)" (self-running-payments-price-read-only): saving any paid plan fails and names the permission "Products", the live account then shows Key problem, and the Owner has one notification however often it is tried'
       - 'A plan charged "By usage" is refused, naming Stripe Managed Payments'
       - 'Harbor Ledger has no Payments tab, and GET /api/projects/harbor-ledger/billing/plans returns 404'

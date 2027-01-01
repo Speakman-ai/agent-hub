@@ -307,6 +307,8 @@ export interface PlanChangeWire {
   liveAt: string | null;
   /** A later change reached the app in its place. */
   superseded: boolean;
+  /** Of a Stripe account the project no longer has. */
+  previousAccount: boolean;
 }
 
 /**
@@ -469,11 +471,14 @@ export const earlierPriceText = (e: PlanWire['earlier'][number]): string =>
     ? `Existing subscribers at ${planPriceText(e)} keep that price. They are not counted yet.`
     : `${e.subscribers} existing ${e.subscribers === 1 ? 'subscriber keeps' : 'subscribers keep'} the earlier price of ${planPriceText(e)}.`;
 
+export const PREVIOUS_ACCOUNT_NOTE = 'In a Stripe account that is no longer connected.';
+
 export const changeNote = (c: PlanChangeWire): string =>
   [
     `By ${c.by}${c.allowedBy ? `, allowed by ${c.allowedBy}` : ''}, ${utcTime(Date.parse(c.createdAt))}.`,
     c.reason && `Reason: ${c.reason}`,
     c.detail,
+    c.previousAccount && PREVIOUS_ACCOUNT_NOTE,
     c.superseded && 'Never live in the app: a later change took its place.',
     c.liveAt && `In the app since ${utcTime(Date.parse(c.liveAt))}.`,
   ]

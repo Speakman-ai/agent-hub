@@ -206,7 +206,7 @@ describe('agent guardrails', () => {
       const found = await lint(repoLinter, file, 'server/preview/example.ts');
       const message = (name) =>
         ORG_LOOKUP_MESSAGE.replace('{{name}}', name)
-          .replace('{{found}}', '14')
+          .replace('{{found}}', '15')
           .replace('{{allowed}}', '0');
       expect(found).toEqual([
         [12, rule, message('getDb')],
@@ -223,6 +223,7 @@ describe('agent guardrails', () => {
         [50, rule, message('getDb')],
         [61, rule, message('getDb')],
         [69, rule, message('getDb')],
+        [77, rule, message('orgBroadcast')],
       ]);
       expect(await lines(createStrictGuardrailLinter(root), 'server/preview/example.ts')).toEqual(
         found.map((m) => m[0]),

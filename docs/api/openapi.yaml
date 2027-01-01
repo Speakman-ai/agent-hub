@@ -1552,6 +1552,9 @@ components:
               superseded:
                 type: boolean
                 description: A later change reached the app in its place, so it never was live.
+              previousAccount:
+                type: boolean
+                description: It was confirmed by, or is about the subscribers of, a Stripe account the project no longer has.
             required:
               - id
               - planId
@@ -1566,6 +1569,7 @@ components:
               - appliedAt
               - liveAt
               - superseded
+              - previousAccount
           description: The newest 20.
         app:
           type: string
@@ -34073,7 +34077,7 @@ paths:
                 required:
                   - error
         "409":
-          description: "Refused: `outside_limits`, `name_taken`, `another_kind_of_plan`, `stripe_not_connected`, `change_pending`, `change_waiting`, `automatic_work_held`, `nothing_changes`, `nobody_to_move`, `move_in_stripe`, `plan_not_in_stripe`, or `plan_not_changed` with what Stripe said."
+          description: "Refused: `outside_limits`, `name_taken`, `another_kind_of_plan`, `stripe_not_connected`, `change_pending`, `change_waiting`, `automatic_work_held`, `nothing_changes`, `nobody_to_move`, `move_in_stripe`, `plan_not_in_stripe`, `stripe_account_changed`, or `plan_not_changed` with what Stripe said."
           content:
             application/json:
               schema:

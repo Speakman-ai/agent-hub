@@ -73,9 +73,10 @@
  *   - eleven whose live site is looked at after a deploy by hand: one complete, four with one
  *     thing missing, one that its second deploy repairs, and five with a file too long to
  *     read. And one whose visitors are being moved to another version (`outreach.ts`);
- *   - twelve for the Payments settings: four with no Stripe account, two whose agent asked to
+ *   - fifteen for the Payments settings: four with no Stripe account, two whose agent asked to
  *     disconnect it, one whose key stopped working, one with Managed Payments off, three
- *     whose product owner did something about a price, and one whose Hub key cannot write
+ *     whose product owner did something about a price, one whose account took the place of
+ *     another, two whose account is slow to answer, and one whose Hub key cannot write
  *     (`stripe.ts`);
  *   - six with a Stripe account that sells something: with goals measured by it, for
  *     members only and at a loss, with a report, in euros, one Stripe does not answer for,
@@ -1132,6 +1133,30 @@ const PROJECTS: Array<{
     icon: '🚚',
     epics: [],
     stripe: 'price-move',
+  },
+  {
+    id: 'self-running-payments-price-replaced',
+    name: 'Self-running (payments, account replaced, subscribers to move)',
+    color: '#635BFF',
+    icon: '🔁',
+    epics: [],
+    stripe: 'price-replaced',
+  },
+  {
+    id: 'self-running-payments-slow-live',
+    name: 'Self-running (payments, slow live account)',
+    color: '#635BFF',
+    icon: '🐢',
+    epics: [],
+    stripe: 'slow-live',
+  },
+  {
+    id: 'self-running-payments-slow-sandbox',
+    name: 'Self-running (payments, slow sandbox only)',
+    color: '#635BFF',
+    icon: '🐌',
+    epics: [],
+    stripe: 'slow-sandbox',
   },
   {
     id: 'self-running-payments-price-read-only',

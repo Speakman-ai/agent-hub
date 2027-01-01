@@ -415,7 +415,7 @@ Every prompt and CLAUDE.md rule, classified by how it is enforced, is in `docs/a
 | Server tests don't spawn real CLIs; CLI binary paths come from `server/config.ts`                        | ESLint `agent-guardrails/no-real-cli-in-tests`, `no-hardcoded-cli-path` |
 | No ticket/PR/spec references in new comments; no em/en dashes in new client/mobile copy                  | `npm run check:added-lines` (added lines only, Finalize lint job)       |
 | `.js` extensions on relative server imports                                                              | `tsc` with `nodenext` (`npm run typecheck`)                             |
-| No `getDb`, `getStmts`, `currentDbHandle` or `getActiveOrgId` after an `await`; pin with `stayInOrg`     | ESLint `agent-guardrails/no-org-lookup-after-await`                     |
+| No `getDb`, `getStmts`, `currentDbHandle`, `getActiveOrgId`, `orgBroadcast` after `await`: `stayInOrg`   | ESLint `agent-guardrails/no-org-lookup-after-await`                     |
 | No bare `npx tsc` in typecheck scripts                                                                   | `server/typecheck-scripts-hermetic.test.ts`                             |
 | One branch per session, no direct push, no `--no-verify`                                                 | session git guard                                                       |
 | Route schemas and fresh `openapi.yaml`                                                                   | Finalize `openapi` job                                                  |

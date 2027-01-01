@@ -28,7 +28,7 @@ An agent's request waits under the always-ask kind `plan_change`. Taking that ki
 
 Stripe does not let anyone change the amount, currency or interval of a price. A new amount is a new price, and a subscription keeps the price it began with. So a new price applies to new subscribers, and the Hub does nothing about the others.
 
-Moving them needs Write on Subscriptions, which the Hub key does not have on purpose. When an agent asks for it, the Hub counts how many people pay which earlier price and asks the person. Allowing it moves nobody: the person changes the subscriptions in the Stripe Dashboard, the Hub counts hourly who is left in that live account, and the change is over when nobody is. While the account cannot be asked, or after another took its place, it stays open until a person withdraws it. Stripe's pages name no notice period for a higher price. Some laws do: California asks for a notice 7 to 30 days before. The request and the page say to check that, and that it is no legal advice.
+Moving them needs Write on Subscriptions, which the Hub key does not have on purpose. When an agent asks for it, the Hub counts how many people pay which earlier price and asks the person. The request names one live account and how many pay which earlier price there. When the person allows it the Hub counts again. If the account or a number is another one by then, that answer does not count and a new request has the figures of now. Allowing it moves nobody: the person changes the subscriptions in the Stripe Dashboard, the Hub counts hourly who is left in that live account, and the change is over when nobody is. While the account cannot be asked, or after another took its place, it stays open until a person withdraws it. Stripe's pages name no notice period for a higher price. Some laws do: California asks for a notice 7 to 30 days before. The request and the page say to check that, and that it is no legal advice.
 
 ## How a change reaches Stripe
 
@@ -36,9 +36,23 @@ Moving them needs Write on Subscriptions, which the Hub key does not have on pur
 - **Failed**: Stripe refused it. The plan is as before, and the page says why.
 - **Pending**: Stripe did not say. Nothing has changed for customers, and the Hub tries again every minute.
 
-Writes are safe to repeat. A product has an ID made from the plan. A price holds the ID of the change it was made for, and one that may exist already is looked for in Stripe before it is written again. The idempotency key comes from the change as well, but Stripe drops keys after a day and repeats a stored server error for them, so it is not enough alone.
+Writes are safe to repeat. A product has an ID made from the plan. A price holds the ID of the change it was made for, and one that may exist already is looked for in Stripe before it is written again. The idempotency key names the mode, the account and the change, but Stripe drops keys after a day and repeats a stored server error for them, so it is not enough alone.
 
 The live account decides. The sandbox follows, and so does an account that is connected or replaced later. Without a live account the sandbox decides.
+
+Every attempt carries the account and the mode it was sent to. What Stripe answers, a yes or a no, counts only if the project still has that account in that mode and that mode still decides. Otherwise the change stays pending, says which account it was sent to, and is done again in the one that decides now.
+
+## After an account is replaced
+
+| Carries over                                                   | Belongs to one account                                              |
+| -------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Plans with their name, price, trial, tax code and `key`        | Product and price IDs. The new account gets its own within a minute |
+| The limits, and when the price last changed                    | Earlier prices and who pays them, on the page and in a request      |
+| Changes that wait or are pending. The new account applies them | Whether the Hub key is confirmed for writing                        |
+
+Nothing of the old account is deleted here or in Stripe, and people who subscribed there go on paying there. Its changes stay in the list, the evidence log and the report, which say that the account is no longer connected. The evidence log names the account of every change. Connected again, it has its products, prices and numbers back.
+
+The running app keeps the keys and prices of the old account until its next deploy, which the Hub asks for.
 
 The first write shows whether the Hub key has Write on Products and Prices. If not, the connection shows which permission is missing and the owner is told once. Further changes are refused with the same words until the keys are entered again.
 
@@ -87,7 +101,7 @@ Old sandbox prices are not archived, because a test environment may have been st
 ## For Hub code
 
 - `changePlans` (`server/billing/price-change.ts`): the only way to change a plan
-- `planOfPrice(key, 'live' | 'sandbox', priceId)` (`plan-catalog.ts`): the plan behind a price, also an old one. Null for a price the Hub did not make
+- `planOfPrice(key, 'live' | 'sandbox', priceId)` (`plan-catalog.ts`): the plan behind a price, also an old one. Null for a price the Hub did not make. `accountId` and `previousAccount` say whose price it is; leave one of a previous account out of today's figures
 - `reconcilePlans` (`plan-reconcile.ts`): what the job `billing-plans` does every minute. Not in a second Hub
 
 ## Sources

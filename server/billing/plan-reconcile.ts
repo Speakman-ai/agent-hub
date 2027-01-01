@@ -58,6 +58,7 @@ import {
   patchRef,
   saveSubscribers,
   setCurrentPrice,
+  type Payers,
   type Plan,
   type PlanChange,
   type PlanPrice,
@@ -207,26 +208,38 @@ async function retire(key: ProjectKey, at: PlanAccount, now: number): Promise<vo
     );
     const over = (p: PlanPrice) =>
       (!p.current || plan.archivedAt !== null) && !isGivenToApp(key, `"${p.priceId}"`);
+    const { productId } = getRef(plan.id, at.mode, at.accountId);
+    // `retiredAt` can be about an account of before, so prices that are left count as well.
+    const ends =
+      plan.archivedAt !== null &&
+      productId !== null &&
+      mine.every(over) &&
+      (mine.length > 0 || plan.retiredAt === null);
     for (const price of mine.filter(over)) {
       await retirePrice(at, price, now);
-      markPriceRetired(at.mode, price.priceId, now);
+      // Kept until its product is archived too, or a stop in between would leave that.
+      if (!ends) markPriceRetired(at.mode, price.priceId, now);
     }
-    if (plan.archivedAt === null || plan.retiredAt !== null || !mine.every(over)) continue;
-    if (getRef(plan.id, at.mode, at.accountId).productId) await retireProduct(at, plan.id, now);
-    markPlanRetired(plan.id, now);
+    if (!ends) continue;
+    await retireProduct(at, plan.id, now);
+    inPlanTransaction(() => {
+      for (const { priceId } of mine) markPriceRetired(at.mode, priceId, now);
+      markPlanRetired(plan.id, now);
+    });
   }
 }
 
 // 5. Who pays an earlier price
 
-async function count(at: PlanAccount, prices: PlanPrice[], now: number): Promise<number> {
-  let total = 0;
-  for (const p of prices) {
-    const n = await countSubscribers(at, p.priceId);
-    saveSubscribers(p.mode, p.priceId, n, now);
-    total += n;
+/** Those that somebody pays. */
+async function count(at: PlanAccount, prices: PlanPrice[], now: number): Promise<Payers[]> {
+  const payers: Payers[] = [];
+  for (const { priceId, amount, currency, billing } of prices) {
+    const subscribers = await countSubscribers(at, priceId);
+    saveSubscribers(at.mode, priceId, subscribers, now);
+    if (subscribers > 0) payers.push({ priceId, amount, currency, billing, subscribers });
   }
-  return total;
+  return payers;
 }
 
 const earlierPrices = (planId: string, at: PlanAccount): PlanPrice[] =>
@@ -234,8 +247,8 @@ const earlierPrices = (planId: string, at: PlanAccount): PlanPrice[] =>
     (p) => !p.current && p.mode === at.mode && p.accountId === at.accountId,
   );
 
-/** Counted now. Throws when Stripe does not say. */
-export const countOnEarlierPrices = (at: PlanAccount, planId: string): Promise<number> =>
+/** Who pays an earlier price of this account, counted now. Throws when Stripe does not say. */
+export const countOnEarlierPrices = (at: PlanAccount, planId: string): Promise<Payers[]> =>
   count(at, earlierPrices(planId, at), Date.now());
 
 async function countDue(key: ProjectKey, at: PlanAccount, now: number): Promise<void> {
@@ -251,7 +264,7 @@ async function countDue(key: ProjectKey, at: PlanAccount, now: number): Promise<
     if (at.mode !== 'live' || at.accountId !== c.accountId) continue;
     const left = await count(at, earlierPrices(c.planId, at), now);
     const retryAt = now + HOUR;
-    if (left === 0) movePlanChange(c.id, 'allowed', 'applied', {}, now);
+    if (left.length === 0) movePlanChange(c.id, 'allowed', 'applied', {}, now);
     else movePlanChange(c.id, 'allowed', 'allowed', { detail: c.detail, retryAt }, now);
   }
 }

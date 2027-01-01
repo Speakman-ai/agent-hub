@@ -9,6 +9,10 @@
  * a second one. A price carries the change it was made for, and one that may have been made
  * already is looked for in Stripe before it is written again. Stripe keeps idempotency keys
  * for a day only, and keeps a server error under them too, so the key alone is not enough.
+ *
+ * What is remembered about a write, its idempotency key included, belongs to one account in
+ * one mode ({@link inAccount}): the same change is made again in an account that takes the
+ * place of another, and what the first one did says nothing about the second.
  */
 import type { StripeMode } from '../../shared/utils/billingConnection.js';
 import type { PlanValues } from '../../shared/utils/billingPlans.js';
@@ -39,6 +43,9 @@ interface StripeList<T> {
   data: T[];
   has_more?: boolean;
 }
+
+/** What a write is called in this account, and in no other. */
+const inAccount = (at: PlanAccount, name: string): string => `${at.mode}:${at.accountId}:${name}`;
 
 export const productIdOf = (planId: string): string => `agenthub_${planId.replaceAll('-', '')}`;
 const METADATA_WRITE = 'agent_hub_write';
@@ -76,7 +83,7 @@ export async function ensureProduct(
     patchRef(planId, at.mode, at.accountId, { productHas: null, productWrites: writes });
     return at.stripe.write(
       ...(['products', to, to ? params : { id, ...params }] as const),
-      `${tag}:${what}:${writes}`,
+      inAccount(at, `${tag}:${what}:${writes}`),
     );
   };
   if (ref.productId) await write(id, 'product-update');
@@ -115,14 +122,16 @@ export async function ensurePrice(
   tag: string,
 ): Promise<string> {
   const product = productIdOf(planId);
-  const before = getPriceWrite(tag);
-  if (before) {
+  const asked = inAccount(at, tag);
+  const before = getPriceWrite(asked);
+  // A row with the tag alone does not say which account was asked, so it can be this one.
+  if (before || getPriceWrite(tag)) {
     const made = await findMade(at, product, tag);
     if (made) return made;
   }
   const round = before?.round ?? 0;
   // Stored first, so that a Hub that stops here looks before it writes again.
-  savePriceWrite(tag, planId, round, Date.now());
+  savePriceWrite(asked, planId, round, Date.now());
   const recurring = values.billing === 'month' || values.billing === 'year';
   try {
     const made = await at.stripe.write<StripePrice>(
@@ -133,15 +142,15 @@ export async function ensurePrice(
         ...(recurring && { recurring: { interval: values.billing } }),
         metadata: { agent_hub_plan: planId, [METADATA_WRITE]: tag },
       },
-      `${tag}:price:${round}`,
+      `${asked}:price:${round}`,
     );
     if (!made?.id) throw new StripeUnreachableError();
     return made.id;
   } catch (err) {
-    if (!isUnknownOutcome(err)) forgetPriceWrite(tag);
+    if (!isUnknownOutcome(err)) forgetPriceWrite(asked);
     // Stripe would repeat a stored server error for this key. The next try looks first.
     else if (err instanceof StripeRefusedError && err.status >= 500) {
-      savePriceWrite(tag, planId, round + 1, Date.now());
+      savePriceWrite(asked, planId, round + 1, Date.now());
     }
     throw err;
   }
@@ -166,11 +175,11 @@ export async function countSubscribers(at: PlanAccount, priceId: string): Promis
 export const retirePrice = (at: PlanAccount, price: PlanPrice, now: number): Promise<unknown> =>
   at.stripe.write(
     ...(['prices', price.priceId, { active: false }] as const),
-    `retire:${price.priceId}:${hour(now)}`,
+    inAccount(at, `retire:${price.priceId}:${hour(now)}`),
   );
 export const retireProduct = (at: PlanAccount, planId: string, now: number): Promise<unknown> =>
   at.stripe.write(
     ...(['products', productIdOf(planId), { active: false }] as const),
-    `retire:${productIdOf(planId)}:${hour(now)}`,
+    inAccount(at, `retire:${productIdOf(planId)}:${hour(now)}`),
   );
 const hour = (now: number): number => Math.floor(now / 3_600_000);

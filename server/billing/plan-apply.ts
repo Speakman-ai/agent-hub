@@ -3,10 +3,14 @@
  * it. Three ends are kept apart. Applied: Stripe has it. Failed: Stripe refused it, and the
  * catalog is as before. Pending: Stripe did not say, so it is tried again, and the write
  * that may have gone through is looked for first (`plan-stripe.ts`).
+ *
+ * An attempt carries its account and mode from the moment it starts. Whatever Stripe
+ * answers counts only if that account is still connected in that mode and that mode still
+ * decides. Otherwise the change stays pending and is done again where it has to be.
  */
 import type { ProjectKey } from '../preview/production-domains-store.js';
 import { planPriceText } from '../../shared/utils/billingPlans.js';
-import { accountOf, changeText, leadingMode, openAccount } from './plan-catalog.js';
+import { changeText, isConnected, leadingMode, openAccount, stillDecides } from './plan-catalog.js';
 import {
   getPlan,
   getPlanChange,
@@ -51,7 +55,7 @@ export const needsStripe = (c: PlanChange): boolean =>
 /** Why Stripe did not do it, for people. */
 export function stripeRefusal(key: ProjectKey, at: PlanAccount, err: unknown): string {
   if (err instanceof StripeRefusedError) {
-    const now = err.keyProblem ? openAccount(key, at.mode) : null;
+    const now = err.keyProblem && isConnected(key, at) ? openAccount(key, at.mode) : null;
     // The connection names the permission.
     if (now && !now.ok) return now.reason;
     return `Stripe refused it: ${err.message}`;
@@ -72,9 +76,27 @@ export function applyPlanChange(id: string, now: () => number = Date.now): Promi
   return attempt;
 }
 
+let checkAllowedMove = async (_c: PlanChange, _now: () => number): Promise<void> => {};
+/** What to do with a move of subscribers a person allowed (`price-change.ts`). */
+export const onAllowedMove = (check: typeof checkAllowedMove): void =>
+  void (checkAllowedMove = check);
+
+/** Make the account have the plan as the change wants it. The new price, if it needs one. */
+async function write(c: PlanChange, at: PlanAccount): Promise<string | null> {
+  const { id, planId, after } = c;
+  const inAccount = getRef(planId, at.mode, at.accountId).productId !== null;
+  // A price needs its product. Otherwise the price goes first: when Stripe refuses that,
+  // the product still has its old name.
+  if (!inAccount) await ensureProduct(at, planId, after, id);
+  const priceId = samePrice(c) ? null : await ensurePrice(at, planId, after, id);
+  if (inAccount && !sameProduct(c)) await ensureProduct(at, planId, after, id);
+  return priceId;
+}
+
 async function carryOut(id: string, now: () => number): Promise<void> {
   const c = getPlanChange(id);
   if (c?.state !== 'pending') return;
+  if (c.kind === 'move_subscribers') return checkAllowedMove(c, now);
   if (!needsStripe(c)) return commit(c, null, now());
   const fail = (detail: string) => void movePlanChange(id, 'pending', 'failed', { detail }, now());
   const mode = leadingMode(c);
@@ -82,21 +104,24 @@ async function carryOut(id: string, now: () => number): Promise<void> {
   const opened = openAccount(c, mode);
   if (!opened.ok) return fail(opened.reason);
   const at = opened.account;
+  let settle: () => void;
   try {
-    const { planId, after } = c;
-    const inAccount = getRef(planId, mode, at.accountId).productId !== null;
-    // A price needs its product. Otherwise the price goes first: when Stripe refuses that,
-    // the product still has its old name.
-    if (!inAccount) await ensureProduct(at, planId, after, id);
-    const priceId = samePrice(c) ? null : await ensurePrice(at, planId, after, id);
-    if (inAccount && !sameProduct(c)) await ensureProduct(at, planId, after, id);
-    commit(c, priceId === null ? null : { at, priceId }, now());
+    const priceId = await write(c, at);
+    settle = () => commit(c, { at, priceId }, now());
   } catch (err) {
-    if (!isUnknownOutcome(err)) return fail(stripeRefusal(c, at, err));
-    const detail =
-      'Stripe did not confirm it. Nothing has changed for customers, and Agent Hub asks again by itself.';
-    movePlanChange(id, 'pending', 'pending', { detail, retryAt: now() + RETRY_MS }, now());
+    settle = () => {
+      if (!isUnknownOutcome(err)) return fail(stripeRefusal(c, at, err));
+      const detail =
+        'Stripe did not confirm it. Nothing has changed for customers, and Agent Hub asks again by itself.';
+      movePlanChange(id, 'pending', 'pending', { detail, retryAt: now() + RETRY_MS }, now());
+    };
   }
+  inPlanTransaction(() => {
+    if (stillDecides(c, at)) return settle();
+    // Neither a yes nor a no of that account counts here.
+    const detail = `It was sent to the Stripe account ${at.accountId}, which no longer decides for this project, so the answer does not count. Agent Hub does it again in the account that does.`;
+    movePlanChange(id, 'pending', 'pending', { detail }, now());
+  });
 }
 
 /** A key the app's code can use, never taken twice in a project. */
@@ -116,17 +141,13 @@ function keyFor(c: PlanChange): string {
 
 function commit(
   seen: PlanChange,
-  made: { at: PlanAccount; priceId: string } | null,
+  made: { at: PlanAccount; priceId: string | null } | null,
   now: number,
 ): void {
   inPlanTransaction(() => {
     const c = getPlanChange(seen.id);
     // Withdrawn meanwhile, or the project is gone.
     if (c?.state !== 'pending') return;
-    if (made && accountOf(c, made.at.mode) !== made.at.accountId) {
-      const detail = 'The Stripe account was changed meanwhile, so it is done again there.';
-      return void movePlanChange(c.id, 'pending', 'pending', { detail }, now);
-    }
     const { planId, after } = c;
     const plan = getPlan(c, planId);
     if (c.kind === 'create') {
@@ -146,11 +167,13 @@ function commit(
     if (made) {
       const { mode, accountId } = made.at;
       const { amount, currency, billing } = after;
-      const price = { priceId: made.priceId, mode, accountId, planId, amount, currency, billing };
-      setCurrentPrice(price, now);
+      if (made.priceId !== null) {
+        const { priceId } = made;
+        setCurrentPrice({ priceId, mode, accountId, planId, amount, currency, billing }, now);
+      }
       patchRef(planId, mode, accountId, { problem: null, retryAt: 0 });
     }
-    movePlanChange(c.id, 'pending', 'applied', {}, now);
+    movePlanChange(c.id, 'pending', 'applied', { accountId: made?.at.accountId }, now);
     if (c.byKind === 'product_owner' && c.kind === 'price') {
       const name = projectName(c);
       addStripeNotice(

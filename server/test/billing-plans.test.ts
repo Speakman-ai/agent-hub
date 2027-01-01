@@ -34,7 +34,7 @@ import { currentDbHandle, getDb, getStmts } from '../db.js';
 import { HUB_JOBS } from '../hub-jobs.js';
 import { createMembership } from '../memberships-store.js';
 import { buildReport } from '../operations-report-content.js';
-import { getActiveOrgId, getOrgsDb } from '../orgs.js';
+import { getActiveOrgId, getOrgsDb, setActiveOrgId } from '../orgs.js';
 import type { ProductionAppPlan } from '../preview/production-app-plan.js';
 import { patchInstance, savePlan } from '../preview/production-environment-store.js';
 import { getQueuedDeploy, unqueueDeploy } from '../preview/production-release-store.js';
@@ -327,6 +327,26 @@ describe('creating a plan', () => {
     expect(JSON.parse(appPlans(key(), 'live')).plans).toMatchObject([
       { key: 'hobby', amount: 0, priceId: null },
     ]);
+  });
+
+  it('needs a name for a new free plan too, and keeps the one it has', async () => {
+    const save = (plan: object, planId?: string) =>
+      put({ action: 'save', plan, ...(planId && { planId }) });
+    const refused = await save({ billing: 'free' });
+    expect([refused.status, refused.body]).toEqual([
+      400,
+      { code: 'invalid_plan', error: 'The plan needs a name.' },
+    ]);
+    expect((await save({ billing: 'free', name: '  ' })).body.code).toBe('invalid_request');
+    expect((await save({ billing: 'free', name: 'Hobby', trialDays: 7 })).body.code).toBe(
+      'invalid_plan',
+    );
+    expect(await read()).toMatchObject({ plans: [], changes: [] });
+    const made = await save({ billing: 'free', name: 'Hobby' });
+    expect(made.status).toBe(200);
+    expect((await save({ billing: 'free', name: 'hobby' })).body.code).toBe('name_taken');
+    expect((await save({ billing: 'free' }, made.body.plans[0].id)).status).toBe(200);
+    expect((await read()).plans).toMatchObject([{ values: { name: 'Hobby' } }]);
   });
 
   it('makes a one-time purchase without an interval', async () => {
@@ -721,6 +741,32 @@ describe('when Stripe does not answer', () => {
     },
   );
 
+  it('finds a price that was asked for under the change alone, and makes no second one', async () => {
+    answerAs = async (r) => {
+      if (r.path !== '/v1/prices' || r.method !== 'POST') return stripeStandIn(r);
+      const idempotencyKey = r.idempotencyKey!.replace('live:acct_liveShop:', '');
+      expect(idempotencyKey).not.toBe(r.idempotencyKey);
+      await stripeStandIn({ ...r, idempotencyKey });
+      throw new Error('timeout');
+    };
+    await put({ action: 'save', plan: TEAM });
+    const { id } = await newest();
+    expect(getOrgsDb().prepare('UPDATE billing_price_writes SET tag = ?').run(id).changes).toBe(1);
+    expect(prices()).toHaveLength(1);
+    answerAs = stripeStandIn;
+    await later(61_000);
+    expect(await only()).toMatchObject({
+      stripe: { live: { state: 'applied', priceId: prices()[0]!.id } },
+    });
+    expect(prices()).toHaveLength(1);
+
+    // In another account nothing is found, so it is made there.
+    connect('live', 'ok', 'Second');
+    await later(61_000);
+    expect((await only()).stripe.live.state).toBe('applied');
+    expect(standInObjects('/v1/prices', 'acct_liveSecond')).toHaveLength(1);
+  });
+
   it('repeats a write that did not happen with the same key', async () => {
     answerAs = (r) => (r.path === '/v1/prices' ? Promise.reject(new Error('x')) : stripeStandIn(r));
     await put({ action: 'save', plan: TEAM });
@@ -805,6 +851,294 @@ describe('when Stripe does not answer', () => {
     answerAs = stripeStandIn;
     await later(2 * 60_000);
     expect(JSON.parse(appPlans(key(), 'sandbox')).plans[0].amount).toBe(2500);
+  });
+});
+
+describe('an account that changes while Stripe answers', () => {
+  /** Holds the first write to `path` until `release`. */
+  function hold(path: RegExp) {
+    let release = () => {};
+    let reached = () => {};
+    const waits = new Promise<void>((done) => (reached = done));
+    const gate = new Promise<void>((done) => (release = done));
+    let held = false;
+    answerAs = async (r) => {
+      if (!held && r.method === 'POST' && path.test(r.path)) {
+        held = true;
+        reached();
+        await gate;
+      }
+      return stripeStandIn(r);
+    };
+    return { waits, release };
+  }
+  const during = async (path: RegExp, body: object, meanwhile: () => void) => {
+    const { waits, release } = hold(path);
+    const sent = put(body).then((res) => res);
+    await waits;
+    meanwhile();
+    release();
+    return sent;
+  };
+  const rename = (planId: string) => ({ action: 'save', planId, plan: { name: 'Crew' } });
+  const confirmed = () => readBillingConnection(project(), true).live!.unconfirmedWrites;
+
+  it('a rename confirmed by the replaced account is done again in the new one', async () => {
+    connect('live');
+    const plan = await addTeam();
+    const res = await during(/products/, rename(plan.id), () => connect('live', 'ok', 'Second'));
+    expect(res.status).toBe(200);
+    expect(await only()).toMatchObject({ values: { name: 'Team' } });
+    expect(await newest()).toMatchObject({
+      ...{ state: 'pending', detail: expect.stringContaining('acct_liveShop, which no longer') },
+    });
+    // What the first account did says nothing about the keys of the second.
+    expect(confirmed().filter((w) => w.key === 'hub')).toHaveLength(2);
+    await later(0);
+    expect(await only()).toMatchObject({
+      ...{ values: { name: 'Crew' }, stripe: { live: { state: 'applied' } } },
+    });
+    expect(await newest()).toMatchObject({ state: 'applied', previousAccount: false });
+    expect(standInObjects('/v1/products', 'acct_liveSecond')).toMatchObject([{ name: 'Crew' }]);
+  });
+
+  it('a rename is not applied when the new account cannot write', async () => {
+    connect('live');
+    const plan = await addTeam();
+    await during(/products/, rename(plan.id), () => connect('live', 'readonly', 'Second'));
+    await later(0);
+    expect(await only()).toMatchObject({ values: { name: 'Team' } });
+    expect(await newest()).toMatchObject({
+      ...{ state: 'failed', detail: expect.stringContaining('"Products"') },
+    });
+  });
+
+  it('a price made in the sandbox does not count once a live account is connected', async () => {
+    connect('sandbox');
+    const plan = await addTeam();
+    await during(/prices/, price(plan.id, 25), () => connect('live'));
+    expect((await only()).values.amount).toBe(2000);
+    expect(await newest()).toMatchObject({ state: 'pending' });
+    await later(0);
+    expect(await only()).toMatchObject({
+      values: { amount: 2500 },
+      stripe: { live: { state: 'applied' }, sandbox: { state: 'applied' } },
+    });
+    // The one that was made before is found again, not made twice.
+    const amounts = standInObjects('/v1/prices', 'acct_sandboxShop').map((p) => p.unit_amount);
+    expect(amounts).toEqual([2000, 2500]);
+  });
+
+  it('a refusal of the replaced account does not end the change', async () => {
+    connect('live');
+    const { waits, release } = hold(/prices/);
+    const held = answerAs;
+    answerAs = async (r) => {
+      const res = await held(r);
+      return r.key.endsWith('_Shop') && r.path === '/v1/prices'
+        ? { status: 400, body: { error: { message: 'No.' } } }
+        : res;
+    };
+    const sent = put({ action: 'save', plan: TEAM }).then((res) => res);
+    await waits;
+    connect('live', 'ok', 'Second');
+    release();
+    await sent;
+    expect(await newest()).toMatchObject({ state: 'pending' });
+    await later(0);
+    expect(await newest()).toMatchObject({ state: 'applied' });
+  });
+
+  it('counts when only the keys of the same account were replaced', async () => {
+    connect('live');
+    const plan = await addTeam();
+    await during(/products/, rename(plan.id), () => connect('live', 'managed'));
+    expect(await newest()).toMatchObject({ state: 'applied' });
+  });
+
+  it('never uses an idempotency key in two accounts', async () => {
+    connect('live');
+    connect('sandbox');
+    const plan = await addTeam();
+    await during(/prices/, price(plan.id, 25), () => connect('live', 'ok', 'Second'));
+    await later(0);
+    const accountOfKey = new Map<string, string>();
+    for (const w of writes()) {
+      const account = w.key.replace(/^rk_(\w+?)_hub_[a-z]+_/, '$1:');
+      expect(accountOfKey.get(w.idempotencyKey!) ?? account).toBe(account);
+      accountOfKey.set(w.idempotencyKey!, account);
+    }
+    expect(new Set(accountOfKey.values()).size).toBe(3);
+  });
+
+  it('tells only pages of its own organization when another became active', async () => {
+    connect('live');
+    const plan = await addTeam();
+    const own = getActiveOrgId();
+    const told = vi.fn();
+    const a = express();
+    a.use(express.json());
+    a.use((req, _res, next) => {
+      Object.assign(req, { authRole: 'Admin', authUserId: 'owner-1' });
+      next();
+    });
+    a.use(createBillingPlansRoutes({ findProject, broadcast: told } as never));
+    const change = (name: string) =>
+      request(a)
+        .put(urlOf())
+        .send({ action: 'save', planId: plan.id, plan: { name } })
+        .then((res) => res);
+    const { waits, release } = hold(/products/);
+    const sent = change('Crew');
+    await waits;
+    getOrgsDb()
+      .prepare(
+        "INSERT INTO orgs (id, name, mode, position) VALUES ('other-org', 'Other', 'local', 1)",
+      )
+      .run();
+    setActiveOrgId('other-org');
+    try {
+      release();
+      const res = await sent;
+      expect(res.status).toBe(200);
+      expect(res.body.plans).toMatchObject([{ values: { name: 'Crew' } }]);
+      expect(told).not.toHaveBeenCalled();
+    } finally {
+      setActiveOrgId(own);
+    }
+    await change('Squad');
+    expect(told.mock.calls).toEqual([[{ type: 'projects_updated', projectId: 'shop' }]]);
+  });
+});
+
+describe('after the account was replaced', () => {
+  let plan: PlanWire;
+  const OFTEN = { ...LIMITS, everyDays: 0 };
+  const move = () =>
+    put(
+      { action: 'move_subscribers', planId: plan.id, reason: 'Two prices confuse support.' },
+      'product_owner',
+    );
+  const moves = async () =>
+    (await read()).changes.filter((c) => c.kind === 'move_subscribers').map((c) => c.state);
+  const currentId = async () => (await only()).stripe.live.priceId!;
+  const waiting = () => approvals().filter((a) => a.status === 'pending');
+
+  /** 12 pay 20 USD in the first account, and 3 pay 24 USD in the second. */
+  async function replaced() {
+    await put(price(plan.id, 24));
+    connect('live', 'ok', 'Second');
+    await later(0);
+    standInSubscribers(await currentId(), 3);
+    await put(price(plan.id, 28));
+  }
+  beforeEach(async () => {
+    connect('live');
+    plan = await addTeam({ limits: OFTEN });
+    standInSubscribers(plan.stripe.live.priceId!, 12);
+  });
+
+  it('shows and asks about its own subscribers only, and the others once it is back', async () => {
+    await replaced();
+    expect((await only()).earlier).toMatchObject([{ amount: 2400, subscribers: 3 }]);
+    expect((await move()).status).toBe(202);
+    expect(approvals()[0]!.details).toContain('another price: 3 at 24 USD per month.');
+    expect(approvals()[0]!.details).not.toContain('12 at');
+    connect('live');
+    expect((await only()).earlier).toMatchObject([{ amount: 2000, subscribers: 12 }]);
+    disconnectStripe(key(), 'live', 'owner-1');
+    expect((await only()).earlier).toEqual([]);
+  });
+
+  it('keeps what came before and says so, and leaves it out of what is sold now', async () => {
+    await replaced();
+    const { changes, plans } = await read();
+    expect(changes.map((c) => [c.kind, c.previousAccount])).toEqual([
+      ['price', false],
+      ['price', true],
+      ['create', true],
+    ]);
+    expect(plans).toMatchObject([{ values: { amount: 2800, highest: 3000 } }]);
+    const old = listPrices(plan.id).find((p) => p.accountId === 'acct_liveShop' && p.current)!;
+    expect(planOfPrice(key(), 'live', old.priceId)).toMatchObject({
+      ...{ planId: plan.id, amount: 2400, current: false },
+      ...{ accountId: 'acct_liveShop', previousAccount: true },
+    });
+    expect(planOfPrice(key(), 'live', await currentId())).toMatchObject({
+      ...{ current: true, accountId: 'acct_liveSecond', previousAccount: false },
+    });
+    const period = { from: 0, to: Date.now() + DAY, now: Date.now() + DAY };
+    const log = readEvidenceLog(project(), getActiveOrgId(), period);
+    const [first, , last] = log.entries.filter((e) => e.kind === 'price');
+    const note = 'In a Stripe account that is no longer connected.';
+    expect(first!.details).toEqual(
+      expect.arrayContaining(['Stripe account: acct_liveShop.', note]),
+    );
+    expect(last!.details).toContain('Stripe account: acct_liveSecond.');
+    expect(last!.details).not.toContain(note);
+    const report = await buildReport({ project: project(), orgId: getActiveOrgId(), ...period });
+    const items = report.content.sections.find((s) => s.key === 'prices')!.lists![0]!.items;
+    expect(items.filter((i) => i.detail!.includes(note))).toHaveLength(2);
+  });
+
+  it('asks again when the request was about the account of before', async () => {
+    await replaced();
+    connect('live');
+    await later(0);
+    expect((await move()).status).toBe(202);
+    expect(waiting()[0]!.details).toContain('another price: 12 at 20 USD per month.');
+    connect('live', 'ok', 'Second');
+    await answer('allowed');
+    expect(await moves()).toEqual(['waiting', 'failed']);
+    expect((await read()).changes[1]!.detail).toContain('The Stripe account changed');
+    expect(waiting()).toHaveLength(1);
+    expect(waiting()[0]!.details).toContain('another price: 3 at 24 USD per month.');
+    await answer('allowed');
+    expect(await moves()).toEqual(['allowed', 'failed']);
+  });
+
+  it('asks again when other numbers pay the earlier price, and not when nobody does', async () => {
+    await put(price(plan.id, 24));
+    await move();
+    standInSubscribers(plan.stripe.live.priceId!, 13);
+    await answer('allowed');
+    expect(await moves()).toEqual(['waiting', 'failed']);
+    expect(waiting()[0]!.details).toContain('13 at 20 USD per month');
+    standInSubscribers(plan.stripe.live.priceId!, 0);
+    await answer('allowed');
+    expect(await moves()).toEqual(['failed', 'failed']);
+    expect(waiting()).toEqual([]);
+  });
+
+  it('keeps an answer until Stripe says who it is about', async () => {
+    await put(price(plan.id, 24));
+    await move();
+    answerAs = async () => Promise.reject(new Error('down'));
+    await answer('allowed');
+    expect(await moves()).toEqual(['pending']);
+    answerAs = stripeStandIn;
+    await later(2 * 60_000);
+    expect(await moves()).toEqual(['allowed']);
+  });
+
+  it('asks nobody when the account is replaced while the subscribers are counted', async () => {
+    await put(price(plan.id, 24));
+    answerAs = (r) => {
+      if (r.path === '/v1/subscriptions') connect('live', 'ok', 'Second');
+      return stripeStandIn(r);
+    };
+    expect((await move()).body.code).toBe('stripe_account_changed');
+    expect(approvals()).toEqual([]);
+  });
+
+  it('archives a plan in the account that had it, whichever is connected first', async () => {
+    connect('live', 'ok', 'Empty');
+    await put({ action: 'archive', planId: plan.id });
+    await later(0);
+    connect('live');
+    await later(0);
+    const inShop = (path: string) => standInObjects(path, 'acct_liveShop').map((o) => o.active);
+    expect([inShop('/v1/products'), inShop('/v1/prices')]).toEqual([[false], [false]]);
   });
 });
 
