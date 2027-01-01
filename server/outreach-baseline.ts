@@ -136,11 +136,14 @@ export const outreachTitle = (id: OutreachItemId): string =>
 export const isOutreachItem = (id: string): id is OutreachItemId =>
   (OUTREACH_ITEM_IDS as readonly string[]).includes(id);
 
-/** How an item stands. Only `ready` was seen on the live site. */
+/** Deploys in a row that leave an item undecided before its row asks for a person. */
+export const UNDECIDED_DEPLOYS = 3;
+
+/** How an item stands. Only `ready` was seen on the live site, and `unknown` says neither. */
 export interface OutreachStanding {
   id: OutreachItemId;
   title: string;
-  state: 'ready' | 'missing' | 'failing' | 'not_needed';
+  state: 'ready' | 'missing' | 'failing' | 'unknown' | 'not_needed';
   reason: string;
   /** The live site was looked at and lacks it, so an epic has to bring it. */
   seenMissing: boolean;
@@ -194,22 +197,28 @@ export function outreachStanding(db: Database.Database, projectId: string): Outr
         'Not seen yet. Agent Hub looks for it on the live site after each production deploy that proved healthy.',
       );
     }
+    const unknown = check.unknown[id];
+    const deploys = unknown?.deploys ?? 0;
+    const again = unknown && [
+      unknown.reason,
+      ...(deploys >= UNDECIDED_DEPLOYS
+        ? [`That was so after the last ${deploys} deploys, so somebody has to look at it by hand.`]
+        : []),
+    ];
     const faults = check.faults.filter((f) => f.item === id);
     if (faults.length > 0) {
       const state = faults.some((f) => f.state === 'failing') ? 'failing' : 'missing';
-      const again = check.unknown[id];
       return as(
         state,
         [
           ...faults.map((f) => f.text),
-          ...(again ? [`The last check could not look at all of it: ${again.reason}`] : []),
+          ...(again ? [`The last check could not look at all of it: ${again.join(' ')}`] : []),
         ].join(' '),
         true,
       );
     }
-    const unknown = check.unknown[id];
-    return unknown
-      ? as('missing', `The last check could not tell: ${unknown.reason}`)
+    return again
+      ? as('unknown', `The last check could not tell: ${again.join(' ')}`)
       : as('ready', 'The last check of the live site found it.');
   });
 }

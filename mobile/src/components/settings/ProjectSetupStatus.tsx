@@ -23,6 +23,7 @@ const STATE_COLOR: Record<SetupItemState, string> = {
   ready: colors.emerald400,
   missing: colors.amber400,
   failing: colors.red400,
+  unknown: colors.blue400,
   not_needed: colors.gray400,
 };
 

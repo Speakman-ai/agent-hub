@@ -14,15 +14,17 @@ import {
  * `ready`: it exists, and no check the Hub has on record says it is broken.
  * `missing`: it does not exist, or exists only in part.
  * `failing`: it exists and its last real check failed, or it could not be read.
+ * `unknown`: the Hub looked and could not tell whether it is there and works.
  * `not_needed`: somebody recorded that it does not apply to this project.
  */
-export const SETUP_ITEM_STATES = ['ready', 'missing', 'failing', 'not_needed'] as const;
+export const SETUP_ITEM_STATES = ['ready', 'missing', 'failing', 'unknown', 'not_needed'] as const;
 export type SetupItemState = (typeof SETUP_ITEM_STATES)[number];
 
 export const SETUP_ITEM_STATE_LABELS: Record<SetupItemState, string> = {
   ready: 'Ready',
   missing: 'Missing',
   failing: 'Failing',
+  unknown: 'Unknown',
   not_needed: 'Not needed',
 };
 

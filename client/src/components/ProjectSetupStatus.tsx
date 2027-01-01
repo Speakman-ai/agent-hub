@@ -22,6 +22,7 @@ const STATE_STYLE: Record<SetupItemState, string> = {
   ready: 'bg-emerald-900/60 text-emerald-300',
   missing: 'bg-amber-900/60 text-amber-300',
   failing: 'bg-red-900/60 text-red-300',
+  unknown: 'bg-sky-900/60 text-sky-300',
   not_needed: 'bg-gray-700 text-gray-300',
 };
 

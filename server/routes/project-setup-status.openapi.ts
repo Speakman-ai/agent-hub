@@ -10,7 +10,7 @@ const Item = z.object({
   label: z.string(),
   state: z.enum(SETUP_ITEM_STATES).openapi({
     description:
-      '`ready`: it exists and nothing on record says it is broken. `missing`: it does not exist, or only in part. `failing`: it exists and its last real check failed, or it could not be read. `not_needed`: recorded as not applying to the project.',
+      '`ready`: it exists and nothing on record says it is broken. `missing`: it does not exist, or only in part. `failing`: it exists and its last real check failed, or it could not be read. `unknown`: the Hub looked and could not tell, and `reason` says why. `not_needed`: recorded as not applying to the project.',
   }),
   reason: z.string().openapi({ description: 'One line, for people.' }),
   checkedAt: z.string().openapi({ description: 'ISO time the Hub last worked this row out.' }),

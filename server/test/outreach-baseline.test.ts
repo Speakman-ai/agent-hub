@@ -25,7 +25,7 @@ import { livePlanItems } from '../launch-plan-contract.js';
 import { createLaunchRun, patchLaunchRun } from '../launch-run-store.js';
 import { buildReport } from '../operations-report-content.js';
 import { getActiveOrgId } from '../orgs.js';
-import { MADE_WITH_PATH, outreachStanding } from '../outreach-baseline.js';
+import { MADE_WITH_PATH, UNDECIDED_DEPLOYS, outreachStanding } from '../outreach-baseline.js';
 import { OUTREACH_CARD_SOURCE } from '../outreach-site-card.js';
 import {
   OUTREACH_MAX_REQUESTS,
@@ -33,12 +33,31 @@ import {
   robotsBlocks,
   type OutreachSiteTarget,
 } from '../outreach-site-check.js';
-import { OUTREACH_ITEM_IDS, readSiteCheck } from '../outreach-site-store.js';
-import { OUTREACH_RETRY_MS, createOutreachSiteChecks, featuresOf } from '../outreach-site-watch.js';
+import {
+  OUTREACH_ITEM_IDS,
+  SITE_CHECK_CODES,
+  decidedFaults,
+  readSiteCheck,
+  type SiteCheckCode,
+  type SiteCheckResult,
+} from '../outreach-site-store.js';
+import {
+  insertInstance,
+  patchInstance,
+  setCurrentInstanceId,
+} from '../preview/production-environment-store.js';
+import { insertRelease, patchRelease } from '../preview/production-release-store.js';
+import {
+  OUTREACH_QUICK_RETRIES,
+  OUTREACH_RETRY_MS,
+  createOutreachSiteChecks,
+  featuresOf,
+} from '../outreach-site-watch.js';
 import {
   OUTREACH_PROJECTS,
   commitOutreachFeatures,
   outreachAnswer,
+  seedOutreach,
   type SeedOutreach,
 } from '../preview-fixture/outreach.js';
 import { createCheckout } from '../preview-fixture/bulk/create-hub.js';
@@ -48,7 +67,11 @@ import { buildProductPlanPrompt, productPlanProblems } from '../product-owner-pl
 import { findProject } from '../project-model.js';
 import { deleteProjectScopedRows } from '../project-owner-cascade.js';
 import { readSetupStatus, type SetupStatusDeps } from '../project-setup-status.js';
-import { setLiveSiteTransport, type SiteAnswer } from '../security-audit/live-site/transport.js';
+import {
+  LIVE_SITE_MAX_BODY,
+  setLiveSiteTransport,
+  type SiteAnswer,
+} from '../security-audit/live-site/transport.js';
 import { listFindingWork } from '../security-findings.js';
 import { epicHasToBring } from '../setup-status-registry.js';
 import type { KanbanCardRow, Project } from '../types.js';
@@ -77,6 +100,12 @@ const FEATURES = [
   { id: 'invite', route: '/invite' },
 ];
 
+/** What the transport gives of a body, and some of a script that fills it. */
+const cut = (body: string): string => body.slice(0, LIVE_SITE_MAX_BODY);
+const LONG_SCRIPT = `<script>${'x'.repeat(LIVE_SITE_MAX_BODY)}</script>`;
+const LONG_COMMENT = '# Welcome, crawler.\n'.repeat(LIVE_SITE_MAX_BODY / 16);
+const NO_ANSWER = html('', { status: 0 });
+
 function site(over: Record<string, SiteAnswer> = {}) {
   const asked: string[] = [];
   const pages = { ...GOOD, ...over };
@@ -84,7 +113,9 @@ function site(over: Record<string, SiteAnswer> = {}) {
     asked,
     get: async (url: string) => {
       asked.push(url);
-      return pages[new URL(url).pathname] ?? html('Gone', { status: 404 });
+      const answer = pages[new URL(url).pathname] ?? html('Gone', { status: 404 });
+      if (answer === NO_ANSWER) throw new Error('The operation was aborted due to timeout');
+      return answer;
     },
   };
 }
@@ -94,11 +125,19 @@ const look = (over: Record<string, SiteAnswer> = {}, target: Partial<OutreachSit
     { transport: site(over), pauseMs: 0 },
   );
 const codes = async (...args: Parameters<typeof look>) =>
-  (await look(...args)).faults.map((f) => f.code);
+  decidedFaults(await look(...args)).map((f) => f.code);
+/** The checks that could not decide, with their reasons. */
+const open = (result: SiteCheckResult): Partial<Record<SiteCheckCode, string>> =>
+  Object.fromEntries(
+    SITE_CHECK_CODES.flatMap((code) => {
+      const verdict = result[code];
+      return verdict.is === 'undecided' ? [[code, verdict.reason]] : [];
+    }),
+  );
 
 describe('the check of a site', () => {
   it('finds nothing wrong where everything is there', async () => {
-    expect(await look()).toEqual({ faults: [], unknown: {} });
+    for (const verdict of Object.values(await look())) expect(verdict).toEqual({ is: 'ok' });
   });
 
   it.each<[string, Record<string, SiteAnswer>, string[]]>([
@@ -179,7 +218,7 @@ describe('the check of a site', () => {
 
   it('says that the whole site is blocked only when it is', async () => {
     const robots = async (rules: string) =>
-      (await look({ '/robots.txt': text(`User-agent: *\n${rules}`) })).faults[0]!.text;
+      decidedFaults(await look({ '/robots.txt': text(`User-agent: *\n${rules}`) }))[0]!.text;
     expect(await robots('Disallow: /')).toContain('the whole site');
     expect(await robots('Disallow: /$')).toBe(
       'robots.txt blocks the landing page for search engines.',
@@ -209,23 +248,210 @@ describe('the check of a site', () => {
       '/a.xml': text(`<urlset><url><loc>${SITE}/</loc></url></urlset>`),
     });
     const target = { origin: SITE, leftOut: new Set<never>(), features: FEATURES };
-    expect((await checkOutreachSite(target, { transport: s, pauseMs: 0 })).faults).toEqual([]);
+    expect(decidedFaults(await checkOutreachSite(target, { transport: s, pauseMs: 0 }))).toEqual(
+      [],
+    );
     expect(s.asked.every((url) => url.startsWith(`${SITE}/`))).toBe(true);
     expect(s.asked.length).toBeLessThanOrEqual(OUTREACH_MAX_REQUESTS);
   });
 
-  it('calls a sitemap it cannot read to its end undecided', async () => {
-    const long = `<urlset>${`<url><loc>${SITE}/a</loc></url>`.repeat(5000)}`.slice(0, 128 * 1024);
-    const { faults, unknown } = await look({ '/sitemap.xml': text(long) });
-    expect(faults).toEqual([]);
-    expect(unknown.sitemap_robots!.reason).toContain('too long');
+  // What the start of a file shows is there. What it does not show may come later.
+  it.each<[string, Record<string, SiteAnswer>, SiteCheckCode[], SiteCheckCode[]]>([
+    [
+      'a landing page whose head comes too late',
+      { '/': html(cut(LONG_SCRIPT + LANDING)) },
+      [],
+      ['landing-needs-sign-in', 'title-missing', 'description-missing', 'landing-noindex'],
+    ],
+    [
+      'a landing page with its title in the start',
+      { '/': html(cut(`<title>Shop</title><p>${'Lend it. '.repeat(30)}</p>${LONG_SCRIPT}`)) },
+      [],
+      ['description-missing', 'landing-noindex'],
+    ],
+    [
+      'a landing page with noindex in the start',
+      { '/': html(cut(`<title>Shop</title><meta name=robots content=noindex>${LONG_SCRIPT}`)) },
+      ['landing-noindex'],
+      ['landing-needs-sign-in', 'description-missing'],
+    ],
+    [
+      'noindex as a header of a long page',
+      {
+        '/': html(cut(LANDING + LONG_SCRIPT), {
+          headers: { 'content-type': 'text/html', 'x-robots-tag': 'noindex' },
+        }),
+      },
+      ['landing-noindex'],
+      ['landing-needs-sign-in'],
+    ],
+    [
+      'a long page that starts as a sign-in page',
+      { '/': html(cut(`<title>Sign in</title>${LONG_SCRIPT}`)) },
+      ['landing-needs-sign-in'],
+      ['title-missing', 'description-missing', 'landing-noindex'],
+    ],
+    [
+      'a robots file with rules that come too late',
+      { '/robots.txt': text(cut(`${LONG_COMMENT}User-agent: Googlebot\nDisallow: /`)) },
+      [],
+      ['robots-blocks-landing'],
+    ],
+    [
+      'a robots file that blocks in its start',
+      { '/robots.txt': text(cut(`User-agent: *\nDisallow: /\n${LONG_COMMENT}`)) },
+      ['robots-blocks-landing'],
+      [],
+    ],
+    [
+      'a robots file cut in the middle of a rule',
+      {
+        '/robots.txt': text(
+          `User-agent: *\n${LONG_COMMENT.slice(0, LIVE_SITE_MAX_BODY - 27)}\nDisallow: /`,
+        ),
+      },
+      [],
+      ['robots-blocks-landing'],
+    ],
+    [
+      'a robots file cut before it may name the sitemap',
+      { '/robots.txt': text(cut(LONG_COMMENT)), '/sitemap.xml': html('', { status: 404 }) },
+      [],
+      ['robots-blocks-landing', 'sitemap-missing', 'sitemap-without-landing'],
+    ],
+    [
+      'a sitemap that does not list the page in its start',
+      { '/sitemap.xml': text(cut(`<urlset>${`<url><loc>${SITE}/a</loc></url>`.repeat(5000)}`)) },
+      [],
+      ['sitemap-without-landing'],
+    ],
+    [
+      'a sitemap that lists the page in its start',
+      {
+        '/sitemap.xml': text(
+          cut(`<urlset><loc>${SITE}/</loc>${`<loc>${SITE}/a</loc>`.repeat(5000)}`),
+        ),
+      },
+      [],
+      [],
+    ],
+    [
+      'an example page with no link in its start',
+      { '/p/example': html(cut(`<title>A</title>${'x'.repeat(LIVE_SITE_MAX_BODY)}`)) },
+      [],
+      ['made-with-link-missing'],
+    ],
+    [
+      'an example page with the link in its start',
+      { '/p/example': html(cut(`<a href="${MADE_WITH_PATH}">Made</a>${LONG_SCRIPT}`)) },
+      [],
+      [],
+    ],
+  ])('judges %s by what its start can show', async (_what, pages, faults, undecided) => {
+    const result = await look(pages);
+    expect(decidedFaults(result).map((f) => f.code)).toEqual(faults);
+    expect(Object.keys(open(result))).toEqual(undecided);
   });
 
-  it('calls an example page it cannot read to its end undecided', async () => {
-    const whole = `${'x'.repeat(200 * 1024)}<a href="${MADE_WITH_PATH}">Made with Shop</a>`;
-    const { faults, unknown } = await look({ '/p/example': html(whole.slice(0, 128 * 1024)) });
-    expect(faults).toEqual([]);
-    expect(unknown.made_with_link).toMatchObject({ codes: ['made-with-link-missing'] });
+  it('names the length as the reason, and nothing as missing', async () => {
+    const reasons = open(await look({ '/': html(cut(LONG_SCRIPT + LANDING)) }));
+    expect(reasons['title-missing']).toBe(
+      'the landing page is too long to read to its end: only its first 128 KiB were read.',
+    );
+  });
+
+  const loop = (path: string) => html('', { status: 302, headers: { location: path } });
+  const ROBOTS = ['robots-missing', 'robots-blocks-landing'] as const;
+  it.each<[string, Record<string, SiteAnswer>, SiteCheckCode[]]>([
+    ['a robots file that times out', { '/robots.txt': NO_ANSWER }, [...ROBOTS]],
+    ['a robots file with a 503', { '/robots.txt': html('', { status: 503 }) }, [...ROBOTS]],
+    ['robots that redirect for ever', { '/robots.txt': loop('/robots.txt') }, [...ROBOTS]],
+    ['robots on another site', { '/robots.txt': loop('https://cdn.example.org/r') }, [...ROBOTS]],
+    [
+      'a landing page that redirects for ever',
+      { '/': loop('/') },
+      [
+        ...(['landing-needs-sign-in', 'landing-missing', 'title-missing'] as const),
+        ...(['description-missing', 'landing-noindex', 'robots-blocks-landing'] as const),
+      ],
+    ],
+    [
+      'a landing page of no kind',
+      { '/': html(LANDING, { headers: {} }) },
+      [
+        ...(['landing-needs-sign-in', 'landing-missing', 'title-missing'] as const),
+        ...(['description-missing', 'landing-noindex', 'robots-blocks-landing'] as const),
+      ],
+    ],
+    [
+      'a sitemap with a 429',
+      { '/sitemap.xml': html('', { status: 429 }) },
+      ['sitemap-missing', 'sitemap-without-landing'],
+    ],
+    [
+      'a sitemap in a form it does not read',
+      { '/sitemap.xml': text(`${SITE}/`) },
+      ['sitemap-missing', 'sitemap-without-landing'],
+    ],
+    [
+      'an index with a part that does not answer',
+      {
+        '/sitemap.xml': text(`<sitemapindex><loc>${SITE}/a.xml</loc></sitemapindex>`),
+        '/a.xml': NO_ANSWER,
+      },
+      ['sitemap-without-landing'],
+    ],
+    [
+      'an index with a part on another site',
+      { '/sitemap.xml': text('<sitemapindex><loc>https://cdn.example.org/a</loc></sitemapindex>') },
+      ['sitemap-without-landing'],
+    ],
+    [
+      'an example page that times out',
+      { '/p/example': NO_ANSWER },
+      ['made-with-page-closed', 'made-with-link-missing'],
+    ],
+    [
+      'an example page that is data',
+      { '/p/example': html('{}', { headers: { 'content-type': 'application/json' } }) },
+      ['made-with-link-missing'],
+    ],
+    [
+      'an invite page with a 500',
+      { '/invite': html('', { status: 500 }) },
+      ['invite-page-missing'],
+    ],
+    [
+      'an invite page with a 400',
+      { '/invite': html('', { status: 400 }) },
+      ['invite-page-missing'],
+    ],
+  ])('does not decide on %s', async (_what, pages, undecided) => {
+    const result = await look(pages);
+    expect(decidedFaults(result)).toEqual([]);
+    expect(Object.keys(open(result))).toEqual(undecided);
+  });
+
+  it.each<[string, SiteAnswer, string]>([
+    ['data', html('{}', { headers: { 'content-type': 'application/json' } }), 'landing-missing'],
+    [
+      'redirects that end at a sign-in',
+      html('', { status: 302, headers: { location: '/login/a' } }),
+      'landing-needs-sign-in',
+    ],
+  ])('decides on a landing page that is %s', async (_what, answer, code) => {
+    const next = (path: string) => html('', { status: 302, headers: { location: path } });
+    const more = { '/login/a': next('/login/b'), '/login/b': next('/login/a') };
+    expect(await codes({ '/': answer, ...more })).toEqual([code]);
+  });
+
+  it('reads a sitemap that names the site with http, and finds the page missing there', async () => {
+    const plain = SITE.replace('https', 'http');
+    const robots = text(`User-agent: *\nAllow: /\nSitemap: ${plain}/sitemap.xml`);
+    const listed = text(`<urlset><loc>${plain}/</loc></urlset>`);
+    expect(await codes({ '/robots.txt': robots, '/sitemap.xml': listed })).toEqual([
+      'sitemap-without-landing',
+    ]);
   });
 
   it('takes a link in full, with more parameters', async () => {
@@ -233,28 +459,67 @@ describe('the check of a site', () => {
     expect(await codes({ '/p/example': html(`<a class='x' href='${href}'>Made</a>`) })).toEqual([]);
   });
 
+  it('says nothing of a landing page whose address it did not reach', async () => {
+    const to = (path: string) => html('', { status: 302, headers: { location: path } });
+    const result = await look({
+      ...{ '/': to('/en'), '/en': to('/en/'), '/en/': to('/en/home') },
+      '/sitemap.xml': text(`<urlset><loc>${SITE}/en/home</loc></urlset>`),
+      '/p/example': html('<a href="/en/home?utm_campaign=made-with">Made</a>'),
+    });
+    expect(decidedFaults(result)).toEqual([]);
+    expect(open(result)).toMatchObject({
+      'sitemap-without-landing': 'the address of the landing page is not known.',
+      'made-with-link-missing': 'the address of the landing page is not known.',
+    });
+  });
+
+  it('takes rules for previews or other crawlers for no noindex', async () => {
+    const rule = (content: string) =>
+      html(LANDING.replace('<head>', `<head><meta name="robots" content="${content}">`));
+    const header = (value: string) =>
+      html(LANDING, { headers: { 'content-type': 'text/html', 'x-robots-tag': value } });
+    expect(await codes({ '/': rule('index, follow, max-image-preview:none') })).toEqual([]);
+    expect(await codes({ '/': header('otherbot: noindex') })).toEqual([]);
+    expect(await codes({ '/': header('googlebot: noindex, nofollow') })).toEqual([
+      'landing-noindex',
+    ]);
+  });
+
+  it('reads addresses in CDATA, and no page cut at the limit as a robots file', async () => {
+    const listed = `<urlset><loc><![CDATA[${SITE}/]]></loc></urlset>`;
+    expect(await codes({ '/sitemap.xml': text(listed) })).toEqual([]);
+    const page = html(cut(`<!-- 1 --><!doctype html>${LONG_SCRIPT}`));
+    expect((await look({ '/robots.txt': page }))['robots-missing'].is).toBe('undecided');
+  });
+
   it('looks for nothing the plan left out, and says that it did not look', async () => {
     const nothing = { '/': html('', { status: 404 }), '/sitemap.xml': html('', { status: 404 }) };
     const all = await look(nothing, { leftOut: new Set(OUTREACH_ITEM_IDS), features: null });
-    expect(all.faults).toEqual([]);
-    expect(Object.keys(all.unknown).sort()).toEqual([...OUTREACH_ITEM_IDS].sort());
+    expect(Object.values(all).every((v) => v.is === 'undecided' && v.leftOut)).toBe(true);
     const noLanding = await codes(nothing, { leftOut: new Set(['landing_page'] as const) });
     expect(noLanding).toEqual(['sitemap-missing']);
   });
 
   it('tells an item the app does not claim from one that is broken', async () => {
-    const { faults } = await look({}, { features: [] });
-    expect(faults.map((f) => [f.item, f.notClaimed])).toEqual([
+    expect(
+      decidedFaults(await look({}, { features: [] })).map((f) => [f.item, f.notClaimed]),
+    ).toEqual([
       ['made_with_link', true],
       ['invite_flow', true],
     ]);
-    expect((await look({}, { features: null })).unknown).toHaveProperty('invite_flow');
+    expect(open(await look({}, { features: null }))).toHaveProperty('invite-page-missing');
   });
 
-  it('decides nothing while the site is down', async () => {
-    await expect(look({ '/': html('', { status: 503 }) })).rejects.toThrow('503');
-    await expect(look({ '/robots.txt': html('', { status: 500 }) })).rejects.toThrow('500');
-  });
+  it.each([NO_ANSWER, html('', { status: 503 })])(
+    'decides nothing while the site is down, and does not go on asking',
+    async (answer) => {
+      const s = site({ '/': answer });
+      const target = { origin: SITE, leftOut: new Set<never>(), features: FEATURES };
+      const result = await checkOutreachSite(target, { transport: s, pauseMs: 0 });
+      expect(Object.values(result).every((v) => v.is === 'undecided' && v.retry)).toBe(true);
+      expect(s.asked).toHaveLength(1);
+    },
+  );
 });
 
 describe('robots.txt', () => {
@@ -514,6 +779,53 @@ describe('after a production deploy', () => {
     expect(cards()).toHaveLength(1);
   });
 
+  it('files none for what is left of a card a person cancelled', async () => {
+    const noHead = { '/': html('<p>Hi</p>') };
+    pages = noHead;
+    await deployAndLook();
+    getDb().prepare('DELETE FROM kanban_cards WHERE id = ?').run(cards()[0]!.id);
+    pages = NO_DESCRIPTION;
+    await deployAndLook();
+    expect(cards()).toEqual([]);
+    pages = { ...NO_DESCRIPTION, ...BLOCKED };
+    await deployAndLook();
+    expect(cards()).toHaveLength(1);
+  });
+
+  it.each(['cancelled', 'deleted'])(
+    'files no second card after one was %s while an older fault is undecided',
+    async (how) => {
+      pages = BLOCKED;
+      await deployAndLook();
+      moveTo(cards()[0]!, 'Done');
+      getDb()
+        .prepare(`UPDATE kanban_cards SET completed_at = datetime('2020-01-01') WHERE id = ?`)
+        .run(cards()[0]!.id);
+      pages = { '/robots.txt': NO_ANSWER, ...NO_DESCRIPTION };
+      await deployAndLook();
+      const second = cards()[1]!;
+      expect(second.description).not.toContain('robots.txt blocks');
+      if (how === 'deleted') {
+        getDb().prepare('DELETE FROM kanban_cards WHERE id = ?').run(second.id);
+      } else {
+        getDb()
+          .prepare(
+            `INSERT INTO kanban_columns (id, board_id, name, position) VALUES (?, ?, 'Cancelled', 99)`,
+          )
+          .run(randomUUID(), second.board_id);
+        moveTo(second, 'Cancelled');
+      }
+      const left = cards().length;
+      await deployAndLook();
+      await deployAndLook();
+      expect(cards()).toHaveLength(left);
+      // The older fault is seen again, which that card never named.
+      pages = { ...BLOCKED, ...NO_DESCRIPTION };
+      await deployAndLook();
+      expect(cards()).toHaveLength(left + 1);
+    },
+  );
+
   it('files none for an item the app does not claim, which is missing all the same', async () => {
     features = [];
     await deployAndLook();
@@ -521,15 +833,78 @@ describe('after a production deploy', () => {
     expect(states()).toEqual({ ...ALL_READY, made_with_link: 'missing', invite_flow: 'missing' });
   });
 
-  it('tries a site that is down again later', async () => {
+  it('tries a site that is down again later, and says so meanwhile', async () => {
     pages = { '/': html('', { status: 503 }) };
     await deployAndLook();
     pages = {};
     await job.tick();
-    expect(readSiteCheck(getDb(), project.id)).toBeNull();
+    expect(asked).toHaveLength(1);
+    expect(new Set(Object.values(states()))).toEqual(new Set(['unknown']));
+    expect(cards()).toEqual([]);
     now += OUTREACH_RETRY_MS;
     await job.tick();
     expect(states()).toEqual(ALL_READY);
+    const done = asked.length;
+    now += OUTREACH_RETRY_MS;
+    await job.tick();
+    expect(asked).toHaveLength(done);
+  });
+
+  const BLOCKED = { '/robots.txt': text('User-agent: Googlebot\nDisallow: /') };
+  const NOINDEX = '<meta name="robots" content="noindex">';
+  it.each<[string, Record<string, SiteAnswer>, Record<string, SiteAnswer>]>([
+    [
+      'a robots file cut before its block',
+      BLOCKED,
+      { '/robots.txt': text(cut(`${LONG_COMMENT}User-agent: Googlebot\nDisallow: /`)) },
+    ],
+    [
+      'a landing page cut before its noindex',
+      { '/': html(LANDING.replace('</head>', `${NOINDEX}</head>`)) },
+      { '/': html(cut(LANDING.replace('</head>', `${LONG_SCRIPT}${NOINDEX}</head>`))) },
+    ],
+    ['a robots file that times out', BLOCKED, { '/robots.txt': NO_ANSWER }],
+    ['a site with a 500', BLOCKED, { '/': html('', { status: 500 }) }],
+  ])('leaves the card open after %s, until a later check decides', async (_what, bad, unclear) => {
+    pages = bad;
+    await deployAndLook();
+    const [card] = cards();
+    const row = () => outreachStanding(getDb(), project.id).find((s) => s.id === 'sitemap_robots')!;
+    const { reason } = row();
+    pages = unclear;
+    await deployAndLook();
+    expect(cards()).toEqual([card]);
+    expect(getStmts().getKanbanCardComments.all(card!.id)).toEqual([]);
+    expect(row()).toMatchObject({ state: 'failing', seenMissing: true });
+    expect(row().reason).toContain(`${reason} The last check could not look at all of it: `);
+    pages = {};
+    await deployAndLook();
+    expect(cards().map(columnOf)).toEqual(['Done']);
+    expect(row().state).toBe('ready');
+  });
+
+  it('files no card for a fault it could not look at again', async () => {
+    const unclear = { '/robots.txt': NO_ANSWER };
+    pages = BLOCKED;
+    await deployAndLook();
+    // Merged, deployed, and the check of that version does not see the file.
+    moveTo(cards()[0]!, 'Done');
+    getDb()
+      .prepare(`UPDATE kanban_cards SET completed_at = datetime('2020-01-01') WHERE id = ?`)
+      .run(cards()[0]!.id);
+    pages = unclear;
+    await deployAndLook();
+    expect(cards()).toHaveLength(1);
+    // Something else is wrong: the new card names that alone.
+    pages = { ...unclear, ...NO_DESCRIPTION };
+    await deployAndLook();
+    expect(cards()).toHaveLength(2);
+    expect(cards()[1]!.description).toContain('no description');
+    expect(cards()[1]!.description).not.toContain('robots.txt blocks');
+    pages = BLOCKED;
+    await deployAndLook();
+    expect(cards()).toHaveLength(2);
+    expect(cards()[1]!.description).toContain('robots.txt blocks');
   });
 
   it('goes on while the project is paused, and stops while the option is off', async () => {
@@ -547,6 +922,148 @@ describe('after a production deploy', () => {
     expect(readSiteCheck(getDb(), project.id)).toBeNull();
     const second = { secondary: 'this is a preview', copiedData: () => false };
     expect(hubJobRefusal('outreach-site-checks', second)).toContain('asks public apps');
+  });
+});
+
+describe('while visitors are moved to another version', () => {
+  const instanceFor = (commitSha: string): string => {
+    const id = randomUUID();
+    insertInstance({
+      ...{ id, orgId: getActiveOrgId(), projectId: project.id, slot: id, size: 'small' },
+      ...{ commitSha, imageId: id, copyPlanOf: null, startedBy: null, now },
+    });
+    patchInstance(id, { state: 'live', liveSince: now, hostInstanceId: 'i-1' });
+    return id;
+  };
+  const sendTo = (id: string) => setCurrentInstanceId(getActiveOrgId(), project.id, id);
+  const release = (deploymentId: string, instanceId: string, finished: boolean) =>
+    insertRelease({
+      ...{ deploymentId, projectId: project.id, kind: 'deploy', watchedBy: 'host' },
+      ...{ instanceId, finished },
+    });
+  /** A hosted app on its verified version, and the next one built beside it. */
+  function hosted() {
+    const first = instanceFor('abc');
+    release(deploy(), first, true);
+    sendTo(first);
+    const next = createDeployment({
+      ...{ projectId: project.id, environment: 'production', ref: 'def', trigger: 'push' },
+    });
+    const second = instanceFor('def');
+    release(next.id, second, false);
+    return { first, second, next: next.id };
+  }
+  /** Something that happens while the third address is asked. */
+  const during = (happens: () => void, answer?: () => Promise<SiteAnswer>) => {
+    let asks = 0;
+    restore();
+    restore = setLiveSiteTransport({
+      get: async (url) => {
+        asked.push(url);
+        asks += 1;
+        if (asks === 3) {
+          happens();
+          if (answer) return answer();
+        }
+        return site(pages).get(url);
+      },
+      certificate: async () => ({ validTo: now, problem: null }),
+    });
+  };
+  const record = () => readSiteCheck(getDb(), project.id);
+
+  it('checks the live version while the next one is only built', async () => {
+    hosted();
+    await job.tick();
+    expect(states()).toEqual(ALL_READY);
+  });
+
+  it('asks nothing while the environment still names the version before', async () => {
+    pages = NO_DESCRIPTION;
+    const { first, second, next } = hosted();
+    patchRelease(next, { switchStartedAt: now });
+    await job.tick();
+    sendTo(second);
+    await job.tick();
+    expect(asked).toEqual([]);
+    expect(record()).toBeNull();
+    expect(cards()).toEqual([]);
+    // Switched back: the edge is asked until it confirms, and then the version is checked.
+    sendTo(first);
+    await job.tick();
+    expect(asked).toEqual([]);
+    patchRelease(next, { undoneAt: now });
+    await job.tick();
+    expect(record()).not.toBeNull();
+    expect(cards()).toHaveLength(1);
+  });
+
+  it.each<[string, (s: ReturnType<typeof hosted>) => void]>([
+    ['the instance changes before the environment', ({ second }) => sendTo(second)],
+    ['a switch begins', ({ next }) => patchRelease(next, { switchStartedAt: now })],
+    ['the app goes to another host', ({ first }) => patchInstance(first, { state: 'starting' })],
+    ['another deployment is verified', () => void deploy()],
+  ])('throws a look away when %s', async (_what, happens) => {
+    pages = NO_DESCRIPTION;
+    const s = hosted();
+    during(() => happens(s));
+    await job.tick();
+    expect(asked).toHaveLength(3);
+    expect(record()).toBeNull();
+    expect(cards()).toEqual([]);
+  });
+
+  it('looks again after a person started the same version anew, and at no other', async () => {
+    pages = { '/': NO_ANSWER };
+    hosted();
+    await job.tick();
+    pages = {};
+    now += OUTREACH_RETRY_MS;
+    sendTo(instanceFor('other'));
+    await job.tick();
+    expect(asked).toHaveLength(1);
+    sendTo(instanceFor('abc'));
+    await job.tick();
+    expect(states()).toEqual(ALL_READY);
+  });
+
+  it('closes no card with the answers of two versions', async () => {
+    pages = NO_DESCRIPTION;
+    await deployAndLook();
+    pages = {};
+    const { first, second } = hosted();
+    const before = record();
+    // The address fails because of the switch, which says nothing of the site.
+    during(
+      () => sendTo(second),
+      () => Promise.reject(new Error('reset')),
+    );
+    await job.tick();
+    expect(record()).toEqual(before);
+    expect(cards().map(columnOf)).toEqual(['To Do']);
+    sendTo(first);
+    await job.tick();
+    expect(cards().map(columnOf)).toEqual(['Done']);
+  });
+
+  it('looks again at once a few times only', async () => {
+    const { first } = hosted();
+    let moves = 0;
+    restore();
+    restore = setLiveSiteTransport({
+      get: async (url) => {
+        asked.push(url);
+        patchInstance(first, { hostInstanceId: `i-${(moves += 1)}-new` });
+        return site().get(url);
+      },
+      certificate: async () => ({ validTo: now, problem: null }),
+    });
+    for (let i = 0; i < OUTREACH_QUICK_RETRIES + 3; i++) await job.tick();
+    expect(asked).toHaveLength(OUTREACH_QUICK_RETRIES);
+    now += OUTREACH_RETRY_MS;
+    await job.tick();
+    expect(asked).toHaveLength(OUTREACH_QUICK_RETRIES + 1);
+    expect(record()).toBeNull();
   });
 });
 
@@ -572,6 +1089,56 @@ describe('who reads it', () => {
       ...{ page_descriptions: 'missing', sitemap_robots: 'failing' },
     });
     expect(epicHasToBring('page_descriptions', project, currentDbHandle())).toBe(true);
+  });
+
+  it('everybody reads what could not be decided as unknown', async () => {
+    pages = { '/': html(cut(LONG_SCRIPT + LANDING)) };
+    await deployAndLook();
+    const row = async () => (await rows()).find((r) => r.id === 'page_descriptions')!;
+    expect(await row()).toMatchObject({ state: 'unknown', start: null });
+    expect((await row()).reason).toMatch(/could not tell: the landing page is too long/);
+    expect((await row()).reason).not.toMatch(/has no|by hand/);
+    expect(epicHasToBring('page_descriptions', project, currentDbHandle())).toBe(false);
+    expect(cards()).toEqual([]);
+
+    const inputs = await gatherProductInputs({ project, now, deps: deps() });
+    const textOf = (key: string) => inputs.find((i) => i.key === key)!.text;
+    expect(textOf('outreach')).toContain('`page_descriptions` is unknown');
+    expect(textOf('outreach')).toContain('Plan no ticket to build it');
+    expect(textOf('setup')).not.toContain('page_descriptions');
+    const ctx = { project, description: 'D', publicUrl: SITE };
+    const keep = livePlanItems(ctx).find((i) => i.id === 'page_descriptions')!;
+    expect(keep.text(ctx)).not.toContain('lacks');
+
+    const { content } = await buildReport({
+      ...{ project, orgId: getActiveOrgId(), from: now - 1000, to: now, now },
+    });
+    const section = content.sections.find((s) => s.key === 'outreach')!;
+    expect(section.figures.map((f) => [f.key, f.value])).toEqual([
+      ['present', 2],
+      ['missing', 0],
+      ['unknown', 3],
+    ]);
+    const list = section.lists.find((l) => l.title.startsWith('Unknown'))!;
+    expect(list.items.map((i) => i.title)).toContain('Page titles and descriptions');
+  });
+
+  it('asks for a person once an item stays unknown over several deploys', async () => {
+    pages = { '/robots.txt': NO_ANSWER };
+    const reason = () =>
+      outreachStanding(getDb(), project.id).find((s) => s.id === 'sitemap_robots')!.reason;
+    for (let i = 1; i < UNDECIDED_DEPLOYS; i++) await deployAndLook();
+    // The same version asked again is no further deploy.
+    now += OUTREACH_RETRY_MS;
+    await job.tick();
+    expect(reason()).not.toContain('by hand');
+    await deployAndLook();
+    expect(reason()).toContain(`after the last ${UNDECIDED_DEPLOYS} deploys`);
+    pages = {};
+    await deployAndLook();
+    pages = { '/robots.txt': NO_ANSWER };
+    await deployAndLook();
+    expect(reason()).not.toContain('by hand');
   });
 
   it('the product owner has to plan what is missing, before features and after incidents', async () => {
@@ -643,7 +1210,7 @@ describe('who reads it', () => {
       .expect((r) => expect(r.status).toBeLessThan(300));
     // The check before did not look for it, so nothing says that it is there.
     const row = () => outreachStanding(getDb(), project.id).find((r) => r.id === 'invite_flow')!;
-    expect(row()).toMatchObject({ state: 'missing', seenMissing: false });
+    expect(row()).toMatchObject({ state: 'unknown', seenMissing: false });
     await deployAndLook();
     expect(row()).toMatchObject({ state: 'missing', seenMissing: true });
     features = FEATURES;
@@ -665,6 +1232,7 @@ describe('who reads it', () => {
     expect(section.figures.map((f) => [f.key, f.value])).toEqual([
       ['present', 4],
       ['missing', 1],
+      ['unknown', 0],
     ]);
     expect(section.lists[0]!.items[0]).toMatchObject({ title: 'Page titles and descriptions' });
   });
@@ -707,17 +1275,63 @@ describe('the test data', () => {
     ['walled', ['landing-needs-sign-in']],
     ['unlisted', ['sitemap-without-landing']],
     ['blocked', ['robots-blocks-landing']],
+    ['robots_grows', ['robots-blocks-landing']],
+    ['noindex_late', ['landing-noindex']],
+    ['late_title', []],
+    ['long_robots', []],
+    ['switching', ['description-missing']],
   ])('has the site "%s"', async (kind, expected) => {
     const origin = `https://${OUTREACH_PROJECTS[kind]}.example-apps.com`;
     const cwd = path.join(mkdtempSync(path.join(tmpdir(), 'ah-outreach-')), 'app');
     createCheckout(cwd, 'App');
     commitOutreachFeatures(cwd, kind);
     const map = await featuresOf({ ...project, cwd } as Project, 'HEAD');
-    const { faults } = await checkOutreachSite(
+    const result = await checkOutreachSite(
       { origin, leftOut: new Set(), features: map },
       { transport: { get: async (url) => outreachAnswer(url)! }, pauseMs: 0 },
     );
+    const faults = decidedFaults(result);
     expect(faults.filter((f) => !f.notClaimed).map((f) => f.code)).toEqual(expected);
     expect(faults.some((f) => f.notClaimed)).toBe(kind !== 'complete');
+  });
+
+  const seeded = async (kind: SeedOutreach) => {
+    const id = OUTREACH_PROJECTS[kind];
+    await createProject({ id, name: id });
+    project = findProject(id)!;
+    project.autonomy = autonomy();
+    restore();
+    restore = setLiveSiteTransport({
+      get: async (url) => outreachAnswer(url)!,
+      certificate: async () => ({ validTo: now, problem: null }),
+    });
+    job = createOutreachSiteChecks({
+      ...{ broadcast, now: () => now, pauseMs: 0, features: async () => [] },
+      orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+      projectsIn: () => [project],
+      origins: () => [`https://${id}.example-apps.com`],
+    });
+  };
+
+  it.each<SeedOutreach>(['robots_grows', 'noindex_late'])(
+    'keeps the card of "%s" open after its second deploy',
+    async (kind) => {
+      await seeded(kind);
+      await deployAndLook();
+      await deployAndLook();
+      expect(cards().map(columnOf)).toEqual(['To Do']);
+      const row = outreachStanding(getDb(), project.id).find((s) => s.id === 'sitemap_robots')!;
+      expect(row.state).toBe('failing');
+      expect(row.reason).toContain('could not look at all of it');
+    },
+  );
+
+  it('has a switch that does not end, during which nothing is recorded', async () => {
+    await seeded('switching');
+    seedOutreach('switching');
+    seedOutreach('switching');
+    await job.tick();
+    expect(readSiteCheck(getDb(), project.id)).toBeNull();
+    expect(cards()).toEqual([]);
   });
 });

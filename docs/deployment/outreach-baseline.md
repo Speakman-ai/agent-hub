@@ -26,11 +26,23 @@ An invitation by mail is one message to one address through the Hub's mail relay
 
 ## The check
 
-The job `outreach-site-checks` looks at each site once after a production deploy that proved healthy, with at most 15 GET requests to the app's own address. It uses the transport of the live site security check: public addresses only, checked again when the name is resolved, and the user agent `Agent-Hub-Security-Check`, by which the Hub's requests can be told from visits. A site that does not answer is tried again after 15 minutes.
+The job `outreach-site-checks` looks at each site once after a production deploy that proved healthy, with at most 15 GET requests to the app's own address. It uses the transport of the live site security check: public addresses only, checked again when the name is resolved, and the user agent `Agent-Hub-Security-Check`, by which the Hub's requests can be told from visits. A site or file that does not answer is tried again after 15 minutes, for as long as that version is live.
 
 It is a job of its own because the security check follows the security schedule, which a person can turn off, and keeps findings. What is missing here is no security finding and no production signal.
 
-Something wrong files one card of the source `outreach_check`. Later deploys that find the same add nothing. A later check that looked at all of it again and finds nothing wrong closes it. One that could not look, for example because the feature map is unreadable, changes nothing. A card somebody works on stays open and goes on standing for the site until its merge. A card a person cancelled or deleted stays away until something else is wrong. A deploy is never rolled back and nothing is paused. An item the app never claimed to have (no entry in its feature map) is missing in the setup status and files no card.
+### What counts as decided
+
+Every single check ends as fine, wrong or undecided, and "not seen" is not "not there". Only something seen to be wrong files a card, and only something seen to be fine takes it back. Undecided changes nothing: an earlier fault and its card stay as they are, and no new one is made.
+
+- No answer in time, a failed connection, a 408, 425, 429 or 5xx, and redirects that do not end are undecided. A 404, a sign-in or a redirect of the landing page to another site is decided.
+- At most the first 128 KiB of an answer are read. What is found there is there, so a title is fine, and `noindex` or a rule that blocks is wrong. What is not found there is undecided, because it may come later. Search engines read further: Google takes the first 500 KiB of a robots file and the first 2 MB of a page, and RFC 9309 asks for at least 500 KiB of a robots file.
+- A whole look counts only for the version that gave every answer. While visitors are being moved to another version, or the app to another host, nothing is asked. A look during which that began is thrown away and made again once it is over: at once up to three times per deployment, then every 15 minutes.
+
+An undecided item is Unknown in the setup status with the reason, is listed as unknown in the report, and is no work for the product owner. After three deploys in a row the row asks for a person to look.
+
+### The card
+
+Something wrong files one card of the source `outreach_check`. Later deploys that find the same add nothing. Once later checks have seen that nothing of it is wrong any more, it is closed. A card somebody works on stays open and goes on standing for the site until its merge. A card a person cancelled or deleted stays away until something else is wrong. A deploy is never rolled back and nothing is paused. An item the app never claimed to have (no entry in its feature map) is missing in the setup status and files no card.
 
 ## Checking it by hand with a real app
 

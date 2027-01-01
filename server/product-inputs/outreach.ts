@@ -11,7 +11,7 @@ import type { KanbanCardRow, KanbanColumnRow } from '../types.js';
 
 const STATES = {
   ...{ ready: 'there', missing: 'missing', failing: 'failing' },
-  not_needed: 'left out',
+  ...{ unknown: 'unknown', not_needed: 'left out' },
 } as const;
 
 function openCard(cardId: string | null | undefined): string | null {
@@ -33,6 +33,9 @@ registerProductInput<{ items: OutreachStanding[]; cardId: string | null }>({
   render: ({ items, cardId }) =>
     [
       ...items.map((i) => `- \`${i.id}\` is ${STATES[i.state]}: ${i.title}. ${i.reason}`),
+      ...(items.some((i) => i.state === 'unknown')
+        ? ['- what is unknown may well be there. Plan no ticket to build it.']
+        : []),
       ...(cardId
         ? [
             `- card \`${cardId}\` stands for what the last check of the live site found wrong. Put it into the epic instead of writing a new ticket for that.`,

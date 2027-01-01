@@ -29,6 +29,7 @@ export const setupStatusExample = (): SetupStatusWire => ({
     item('qa_readiness', { state: 'not_needed' }),
     item('logs', { state: 'missing', start: { path: 'logs/setup-wizard', unattended: false } }),
     item('added_later'),
+    item('sitemap_robots', { state: 'unknown' }),
   ],
 });
 
@@ -39,4 +40,5 @@ export const SETUP_STATUS_EXAMPLE_ROWS: Array<[id: string, state: string, text: 
   ['qa_readiness', 'Not needed', []],
   ['logs', 'Missing', []],
   ['added_later', 'Ready', []],
+  ['sitemap_robots', 'Unknown', []],
 ];

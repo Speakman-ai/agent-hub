@@ -69,8 +69,9 @@
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
  *     critical finding on a paused project and on one at its cap, a week in the evidence
  *     log, and six whose merged fix stands in different ways (`security.ts`);
- *   - six whose live site is looked at after a deploy by hand: one complete, four with one
- *     thing missing, and one that its second deploy repairs (`outreach.ts`);
+ *   - eleven whose live site is looked at after a deploy by hand: one complete, four with one
+ *     thing missing, one that its second deploy repairs, and five with a file too long to
+ *     read. And one whose visitors are being moved to another version (`outreach.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -1193,6 +1194,60 @@ const PROJECTS: Array<{
     epics: [],
     hosted: true,
     outreach: 'repaired',
+  },
+  {
+    id: OUTREACH_PROJECTS.robots_grows,
+    name: 'Self-running (site, its robots.txt grows too long)',
+    color: '#64748B',
+    icon: '📜',
+    epics: [],
+    hosted: true,
+    outreach: 'robots_grows',
+  },
+  {
+    id: OUTREACH_PROJECTS.robots_then_description,
+    name: 'Self-running (site, robots.txt grows and the description goes)',
+    color: '#78716C',
+    icon: '🧾',
+    epics: [],
+    hosted: true,
+    outreach: 'robots_then_description',
+  },
+  {
+    id: OUTREACH_PROJECTS.noindex_late,
+    name: 'Self-running (site, its noindex moves too far down)',
+    color: '#A855F7',
+    icon: '🙈',
+    epics: [],
+    hosted: true,
+    outreach: 'noindex_late',
+  },
+  {
+    id: OUTREACH_PROJECTS.late_title,
+    name: 'Self-running (site, title too far down the page)',
+    color: '#14B8A6',
+    icon: '📏',
+    epics: [],
+    hosted: true,
+    outreach: 'late_title',
+  },
+  {
+    id: OUTREACH_PROJECTS.long_robots,
+    name: 'Self-running (site, robots.txt too long to read)',
+    color: '#64748B',
+    icon: '📚',
+    epics: [],
+    hosted: true,
+    outreach: 'long_robots',
+  },
+  {
+    id: OUTREACH_PROJECTS.switching,
+    name: 'Self-running (site, visitors being moved to a new version)',
+    color: '#0EA5E9',
+    icon: '🚦',
+    epics: [],
+    hosted: true,
+    outreach: 'switching',
   },
   // Last, so their notices are among the newest in the bell.
   {

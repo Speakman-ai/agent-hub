@@ -1,6 +1,7 @@
 /**
  * The one card for what the live site lacks of the outreach baseline. Deploys that find the
- * same add nothing to it, and it is closed once a later check finds nothing.
+ * same add nothing to it, and it is closed once later checks saw that nothing is wrong. What
+ * a check could not decide opens no card and closes none.
  *
  * It is not a production signal: nobody is kept from using the app. It names the setup rows
  * it repairs (`setup:<id>`), so the product owner plans it with setup that is missing, after
@@ -78,14 +79,17 @@ function fileCard(
 export function syncOutreachCard(
   project: Project,
   before: CardOfCheck | null,
-  found: { faults: readonly SiteFault[]; origin: string; deploymentId: string; deployedAt: number },
+  found: {
+    /** All that is wrong as far as is known. */
+    faults: readonly SiteFault[];
+    /** Codes of those the last check saw. It could not decide the others. */
+    decided: ReadonlySet<string>;
+    origin: string;
+    deploymentId: string;
+    deployedAt: number;
+  },
 ): CardOfCheck {
   const stmts = getStmts();
-  const faults = faultsForCard(found.faults);
-  const codes = faults
-    .map((f) => f.code)
-    .sort()
-    .join(',');
   const card = before?.cardId
     ? ((stmts.getKanbanCard.get(before.cardId) as KanbanCardRow | undefined) ?? null)
     : null;
@@ -94,11 +98,20 @@ export function syncOutreachCard(
     : undefined;
   const isDone = isColumnDone(column);
   const isOpen = !!card && !isDone && !isColumnCancelled(column);
+  // A card is opened for what was seen now, and an open one goes on naming what it names.
+  const known = faultsForCard(found.faults);
+  const named = new Set(isOpen ? before!.cardFaults?.split(',') : []);
+  const faults = known.filter((f) => found.decided.has(f.code) || named.has(f.code));
+  const codes = faults
+    .map((f) => f.code)
+    .sort()
+    .join(',');
   const comment = (text: string) =>
     stmts.createKanbanCardComment.run(randomUUID(), card!.id, AUTHOR, text);
 
   if (faults.length === 0) {
-    if (!isOpen) return NO_CARD;
+    // What is left is undecided, which files nothing and forgets no card.
+    if (!isOpen) return known.length > 0 && before ? before : NO_CARD;
     if (before!.cardFaults !== NOTHING_WRONG) {
       comment('A later check of the live site found none of this.');
     }
@@ -123,11 +136,24 @@ export function syncOutreachCard(
         )
         .run(body, card.id);
     }
-    comment(`The check after a later deploy found this: ${faults.map((f) => f.text).join(' ')}`);
+    const textOf = (seen: boolean) =>
+      faults
+        .filter((f) => found.decided.has(f.code) === seen)
+        .map((f) => f.text)
+        .join(' ');
+    comment(
+      [
+        textOf(true) && `The check after a later deploy found this: ${textOf(true)}`,
+        textOf(false) && `It could not tell whether this is repaired: ${textOf(false)}`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
     return { ...before!, cardFaults: codes, ...(untouched && { cardBody: body }) };
   }
+  const refused = new Set(before?.cardFaults?.split(','));
   // A person cancelled or deleted it, and nothing else is wrong since.
-  if (before?.cardId && !isDone && codes === before.cardFaults) return before;
+  if (before?.cardId && !isDone && faults.every((f) => refused.has(f.code))) return before;
   // Its change was merged after this version was chosen, so the next deploy decides.
   const doneAt = card?.completed_at ? Date.parse(`${card.completed_at.replace(' ', 'T')}Z`) : 0;
   if (isDone && doneAt > found.deployedAt + MERGE_SLACK_MS) return before!;
