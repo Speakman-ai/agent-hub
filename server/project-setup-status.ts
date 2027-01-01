@@ -28,7 +28,7 @@ import './setup-status/logs.js';
 import './setup-status/infrastructure.js';
 import './setup-status/session-replay.js';
 import type { Project } from './types.js';
-import { readSetupRecords, type SetupEndDeps } from './unattended-setup.js';
+import { readSetupRecords, readStoppedSetups, type SetupEndDeps } from './unattended-setup.js';
 import type { SetupRecord, SetupRecords } from '../shared/utils/setupRecord.js';
 import {
   setupRunNote,
@@ -165,4 +165,19 @@ export async function readSetupStatus(
   // What could not be read is no answer to keep.
   checking.then((c) => c.threw && forget(), forget);
   return entry.rows;
+}
+
+/** Setups whose last unattended run stopped and that are still not there. */
+export async function readStoppedSetupItems(project: Project): Promise<SetupStatusItem[]> {
+  const org = currentDbHandle();
+  const stopped = readStoppedSetups(project, org);
+  if (!project.autonomy || Object.keys(stopped).length === 0) return [];
+  const records = {
+    ...{ finalize: null, dev_server: null, qa: null, replay: null },
+    ...stopped,
+  } satisfies SetupRecords;
+  const { rows } = await checkAll(project, org, records);
+  return rows.filter(
+    (row) => row.lastRun?.status === 'stopped' && ['missing', 'failing'].includes(row.state),
+  );
 }

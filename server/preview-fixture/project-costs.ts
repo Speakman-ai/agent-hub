@@ -43,7 +43,12 @@ const ESTIMATED_DAY = 4;
 /** Used by every seed but `month`. */
 export const SEEDED_TOTAL_CAP_USD = 50;
 
-function run(projectId: string, usd: number | null, at: number, epicId: string | null = null) {
+export function run(
+  projectId: string,
+  usd: number | null,
+  at: number,
+  epicId: string | null = null,
+) {
   getDb()
     .prepare(
       `INSERT INTO model_spend_turns
@@ -57,7 +62,7 @@ function run(projectId: string, usd: number | null, at: number, epicId: string |
 }
 
 /** A place on the hosts, reserved since `at` and until `to`. */
-function place(projectId: string, at: number, to: number | null = null): void {
+export function place(projectId: string, at: number, to: number | null = null): void {
   const { cpus, memoryMib, diskGib } = PRODUCTION_APP_SIZES.small;
   getOrgsDb()
     .prepare(
@@ -73,7 +78,7 @@ function place(projectId: string, at: number, to: number | null = null): void {
   recordPlacements(at);
 }
 
-function database(projectId: string, at: number): void {
+export function database(projectId: string, at: number): void {
   const orgId = getActiveOrgId();
   if (getProjectDatabase(orgId, projectId)) return;
   const id = randomUUID();

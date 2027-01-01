@@ -1,5 +1,6 @@
 /** Stores a change of a project's self-running option, and pauses it for the Hub itself. */
 import { pausedAutonomy } from './project-autonomy.js';
+import { noteAutomaticWorkStops } from './project-stop-history.js';
 import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
 import type { BroadcastFn, Project } from './types.js';
 
@@ -22,6 +23,13 @@ export function storeAutonomy(
   } catch (err) {
     project.autonomy = previous;
     throw err;
+  }
+  if (previous?.paused === next.paused) return;
+  try {
+    noteAutomaticWorkStops(project);
+  } catch (err) {
+    // The job that looks every minute notes it then.
+    console.error(`[autonomy] ${project.id}: the pause was not added to the history:`, err);
   }
 }
 

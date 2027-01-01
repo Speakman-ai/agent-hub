@@ -162,6 +162,12 @@ export const NOTIFICATION_SECTIONS = [
           'QA before push cannot sign in, stopped giving results, or could not be turned on',
         defaults: QUIET,
       },
+      {
+        id: 'operations_report',
+        label: 'Operations reports',
+        description: 'The regular report of a self-running project you answer for',
+        defaults: QUIET,
+      },
     ],
   },
   {

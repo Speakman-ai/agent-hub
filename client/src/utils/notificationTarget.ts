@@ -1,4 +1,5 @@
 import { parseNavigationHash, type NavigationState } from './navigation';
+import { reportsView } from '@shared/utils/operationsReport';
 import { RUNNING_ENVIRONMENTS_TAB } from '@shared/utils/runningEnvironments';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
 
@@ -98,6 +99,10 @@ export function notificationTarget(n: InboxNotification): NotificationTarget | n
       return projectId ? { kind: 'route', route: { view: 'deployments', projectId } } : null;
     case 'environment_cleanup':
       return { kind: 'route', route: { view: `settings:${RUNNING_ENVIRONMENTS_TAB}` } };
+    case 'operations_report':
+      return projectId
+        ? { kind: 'route', route: { view: reportsView(projectId, str(data.reportId)) } }
+        : null;
     case 'qa_attention':
       if (!projectId) return null;
       // These are about the Finalize settings, with the test accounts, not a plan.

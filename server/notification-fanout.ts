@@ -91,6 +91,7 @@ import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './preview/production-environment-event.js';
 import { PRODUCTION_EMAIL_EVENT } from './preview/production-email-event.js';
 import { PRODUCTION_DATABASE_EVENT } from './preview/production-database-event.js';
+import { OPERATIONS_REPORT_EVENT } from './operations-report-event.js';
 import { DISK_SPACE_EVENT } from './disk-space-event.js';
 import { PRODUCTION_POOL_EVENT } from './preview/production-pool-event.js';
 import { ENVIRONMENT_CLEANUP_STUCK_EVENT } from './preview/environment-cleanup-event.js';
@@ -901,6 +902,31 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         sourceKey,
         recipients: { kind: 'users', userIds: notify },
         // Sent again until it is in the inbox, so a push must not go first.
+        pushAfterInbox: true,
+      };
+    }
+
+    case OPERATIONS_REPORT_EVENT: {
+      const projectId = str(data.projectId);
+      const reportId = str(data.reportId);
+      const title = str(data.title);
+      const sourceKey = str(data.sourceKey);
+      if (!projectId || !reportId || !title || !sourceKey || !Array.isArray(data.notifyUserIds)) {
+        return null;
+      }
+      return {
+        category: 'operations_report',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title,
+        body: str(data.message) ?? '',
+        data: { projectId, reportId, type: 'operations_report' },
+        projectId,
+        sourceKey,
+        recipients: {
+          kind: 'users',
+          userIds: data.notifyUserIds.filter((id): id is string => typeof id === 'string'),
+        },
         pushAfterInbox: true,
       };
     }

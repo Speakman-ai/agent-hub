@@ -30,6 +30,9 @@ import createCiRunsRoutes from './routes/ci-runs.js';
 import createProjectStatsRoutes from './routes/project-stats.js';
 import createProjectSpendRoutes from './routes/project-spend.js';
 import createProjectCostsRoutes from './routes/project-costs.js';
+import createOperationsReportsRoutes from './routes/operations-reports.js';
+import { sendEmailResult } from './email-sender.js';
+import { OPERATIONS_REPORTS_CRON, createOperationsReports } from './operations-report.js';
 import { backfillSpendLedger } from './spend-ledger.js';
 import { runStoredSecretCleanup } from './stored-secret-cleanup.js';
 import createPullsNativeRoutes from './routes/pulls-native.js';
@@ -3190,6 +3193,16 @@ const spendLimitNotices = createSpendLimitNotices({
   notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
 });
 
+const operationsReports = createOperationsReports({
+  cfg: config,
+  orgs: openOrgDatabases,
+  projectsIn: (orgId) => listProjectsIn(orgDataDir(orgId)),
+  notify: inProductionOrg.notify,
+  projectViewers: inProductionOrg.projectViewers,
+  sendEmail: sendEmailResult,
+  publicUrl: () => config.publicUrl || null,
+});
+
 const deployHealthWatch = createHubDeployHealthWatch({ broadcast, config });
 const productionDeploys = createHubProductionDeploys({ broadcast, config });
 
@@ -3622,6 +3635,7 @@ app.use(createCiRunsRoutes(routeDeps));
 app.use(createProjectStatsRoutes(routeDeps));
 app.use(createProjectSpendRoutes(routeDeps));
 app.use(createProjectCostsRoutes(routeDeps));
+app.use(createOperationsReportsRoutes(routeDeps));
 app.use(createPullsNativeRoutes(routeDeps));
 app.use(createSessionHandoffRoutes(routeDeps));
 app.use(createPrEnvironmentShareRoutes(routeDeps));
@@ -5342,6 +5356,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         GOAL_MEASURES_CRON,
         () => void recordGoalMeasures(getProjects()),
         { name: 'goal-measures' },
+      );
+      scheduleHubJob(
+        'operations-reports',
+        OPERATIONS_REPORTS_CRON,
+        () => void operationsReports.tick(),
+        { name: 'operations-reports' },
       );
       scheduleHubJob(
         'signal-cards',

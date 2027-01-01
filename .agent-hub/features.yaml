@@ -1754,6 +1754,47 @@ features:
       - server/preview-fixture/project-costs.ts
       - docs/deployment/production-costs.md
 
+  - id: operations-reports
+    name: Operations reports
+    aliases:
+      [
+        reports,
+        reports page,
+        operations report,
+        weekly report,
+        report schedule,
+        owner report,
+        waiting for you,
+      ]
+    description: Only on a project created with the self-running option, while it is on. Agent Hub sends the person automatic work reports to a report on a schedule (every Monday at 08:00 UTC unless changed), in the inbox and by email, and keeps each one on the Reports page (sidebar, under Costs; mobile, the project's More menu). First comes what is waiting for that person, then launch, shipped epics and cards, deploys and rollbacks, costs against the caps, production signals, approvals, the current epic, what the product owner planned last and why, times the project stopped itself, failed database restore tests and app email. A report covers whole UTC days since the one before it and never changes afterwards. The few sentences at the top are made from the figures, and a model chooses which ones; they are left out when that call fails or while automatic work is on hold. Reports also go out while the project is paused or at a cap. Any other project, and one with the option turned off, has no entry, gets no report, and its routes return 404.
+    route: /#/reports%3Aself-running-reports
+    steps:
+      - Select a project created with the self-running option and click Reports in the sidebar (mobile, open it in the project's pages)
+      - Click a report to open it, or the item of the report in the bell
+      - Under Schedule choose how often, the day and the hour (UTC) and press Save schedule
+    proof:
+      - '"Self-running (reports)" has three weekly reports, and the Owner has an inbox item for each that opens that report at the address the list links to'
+      - The newest has the epic "Table reservations" and 3 cards (one of them the closed signal), 2 deploys and 1 rollback, 2 signals opened and 1 closed, one stop of 3 hours after an unhealthy deploy, one failed restore test that the Database tab of its settings shows too, a deploy that waits for approval for 5 hours, and the running epic "Gift cards" with its description and who started it
+      - Its figures are those of the board, the Deployments page and, for the days of this month, the bars of the Costs page; its caps are the daily $100 model cap and the monthly $500 total cap of the Autonomy settings
+      - The one before it has 1 card, 1 deploy and costs, and says that there is no written summary
+      - The oldest says "Nothing was shipped in this period" and "Nothing was deployed in this period."
+      - Each says once that it was not sent by email, because this Hub has no outgoing email
+      - '"Self-running (report schedule)" says "Every Monday at 08:00 UTC"; a changed schedule is still there after a reload. The User cannot change it'
+      - 'No new report arrives in a preview: a second Hub sends none'
+      - 'Harbor Ledger and "Self-running (turned off)" have no Reports entry and no report, and GET /api/projects/harbor-ledger/operations-reports and /api/projects/self-running-off/operations-reports return 404'
+    paths:
+      - shared/utils/operationsReport.ts
+      - shared/hooks/useOperationsReports.ts
+      - client/src/components/OperationsReportsPage.tsx
+      - mobile/src/screens/OperationsReportsScreen.tsx
+      - server/operations-report*.ts
+      - server/operations-report-sections/**
+      - server/board-report.ts
+      - server/product-owner-report.ts
+      - server/project-stop-history.ts
+      - server/routes/operations-reports.ts
+      - server/preview-fixture/operations-reports.ts
+
   - id: project-stats
     name: Project stats and pipeline metrics
     aliases:

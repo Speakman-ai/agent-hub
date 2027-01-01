@@ -10,14 +10,19 @@
  * @typedef {{ kind: 'deployments', projectId: string }} DeploymentsRoute
  * @typedef {{ kind: 'finalizeSettings', projectId: string }} FinalizeSettingsRoute
  * @typedef {{ kind: 'qa', projectId: string, link: QaLinkTarget | null }} QaRoute
+ * @typedef {{ kind: 'reports', projectId: string, reportId: string | null }} ReportsRoute
  * @typedef {{ kind: 'reminders' }} RemindersRoute
  * @typedef {{ kind: 'runningEnvironments' }} RunningEnvironmentsRoute
  * @typedef {{ kind: 'serverAgent' }} ServerAgentRoute
  * @typedef {{ kind: 'channel', channelId: string, messageId: string | null }} ChannelRoute
- * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | QaRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
+ * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | QaRoute | ReportsRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
  */
 import { RUNNING_ENVIRONMENTS_TAB } from '../../../shared/utils/runningEnvironments';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
+import {
+  projectDestinationGroups,
+  type ProjectDestinationProject,
+} from '@shared/utils/projectDestinations';
 
 /** What a `/projects/<id>/qa?plan=&run=&case=` link names, for the QA screen to open. */
 export interface QaLinkTarget {
@@ -178,6 +183,12 @@ export function routeNotificationTap(data: any, ctx: any = {}) {
         projectId,
         link: planId ? { planId, runId: linkSegment(data.runId), caseId: null } : null,
       };
+    }
+    case 'operations_report': {
+      const projectId = linkSegment(data.projectId);
+      return projectId
+        ? { kind: 'reports' as const, projectId, reportId: linkSegment(data.reportId) }
+        : null;
     }
     case 'deploy_outcome': {
       const projectId = typeof data.projectId === 'string' ? data.projectId : null;
@@ -395,6 +406,11 @@ export function notificationRouteToNavigation(route: any) {
       return { screen: 'Hub', params: { tab: 'chat', channelId: route.channelId } };
     case 'deployments':
       return { screen: 'Deployments', params: { projectId: route.projectId } };
+    case 'reports':
+      return {
+        screen: 'OperationsReports',
+        params: { projectId: route.projectId, reportId: route.reportId ?? undefined },
+      };
     case 'qa':
       return {
         screen: 'Qa',
@@ -416,4 +432,36 @@ export function notificationRouteToNavigation(route: any) {
     default:
       return null;
   }
+}
+
+/**
+ * The screen for a link to a page of `project`, as a report carries it (`#/launch%3Ashop`,
+ * `#/deployments/shop`). Null for a page this app does not have, and for a session.
+ */
+export function projectLinkToNavigation(
+  link: string | undefined,
+  project: ProjectDestinationProject & { id: string },
+): { screen: string; params: Record<string, unknown> } | null {
+  if (!link) return null;
+  const view = decodeURIComponent(link.replace(/^#?\//, '').split('?')[0]!);
+  const params = { projectId: project.id, project };
+  if (view.startsWith(`epic:${project.id}:`)) {
+    return { screen: 'EpicDetail', params: { ...params, epicId: view.split(':')[2] } };
+  }
+  const entry = projectDestinationGroups(project)
+    .flatMap((group) => group.entries)
+    .find((e) => !e.web.scoped && `${view}:`.startsWith(`${e.web.view}:${project.id}:`));
+  return entry
+    ? { screen: entry.screen, params }
+    : notificationRouteToNavigation(routeFromWebLink(link));
+}
+
+/** The session a link opens (`#/chat?session=s&agent=a`), or null for any other link. */
+export function sessionOfLink(
+  link: string | undefined,
+): { sessionId: string; agentId: string } | null {
+  const query = /^#?\/chat\?(.*)$/.exec(link ?? '')?.[1];
+  const params = new URLSearchParams(query ?? '');
+  const [sessionId, agentId] = [params.get('session'), params.get('agent')];
+  return sessionId && agentId ? { sessionId, agentId } : null;
 }

@@ -17308,6 +17308,7 @@ components:
             card_assigned_to_you: *a3
             escalation: *a3
             qa_attention: *a3
+            operations_report: *a3
             support_ticket_created: *a3
             infra_alert: *a3
             deploy_outcome: *a3
@@ -17370,6 +17371,7 @@ components:
                     - card_assigned_to_you
                     - escalation
                     - qa_attention
+                    - operations_report
                     - support_ticket_created
                     - infra_alert
                     - deploy_outcome
@@ -17406,6 +17408,7 @@ components:
                   - card_assigned_to_you
                   - escalation
                   - qa_attention
+                  - operations_report
                   - support_ticket_created
                   - infra_alert
                   - deploy_outcome
@@ -18679,6 +18682,227 @@ components:
         - defaultBranch
         - baseChoice
         - branches
+    OperationsReports:
+      type: object
+      properties:
+        projectId:
+          type: string
+        schedule:
+          type: object
+          properties:
+            every:
+              type: string
+              enum:
+                - day
+                - week
+                - month
+              description: "`month`: on the first day of each month."
+            weekday:
+              type: integer
+              minimum: 0
+              maximum: 6
+              description: 0 is Sunday. Only used by `week`.
+            hour:
+              type: integer
+              minimum: 0
+              maximum: 23
+              description: Hour of the day in UTC.
+          required:
+            - every
+            - weekday
+            - hour
+          additionalProperties: false
+        nextAt:
+          type: string
+          description: When the next report goes out.
+        canChange:
+          type: boolean
+          description: Whether this caller may change the schedule.
+        reports:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              periodStart:
+                type: string
+                description: Midnight UTC, included.
+              periodEnd:
+                type: string
+                description: Midnight UTC, excluded.
+              createdAt:
+                type: string
+              headline:
+                type: string
+              waiting:
+                type: integer
+            required:
+              - id
+              - periodStart
+              - periodEnd
+              - createdAt
+              - headline
+              - waiting
+          description: Newest first.
+      required:
+        - projectId
+        - schedule
+        - nextAt
+        - canChange
+        - reports
+      additionalProperties: false
+    OperationsReport:
+      type: object
+      properties:
+        id:
+          type: string
+        periodStart:
+          type: string
+          description: Midnight UTC, included.
+        periodEnd:
+          type: string
+          description: Midnight UTC, excluded.
+        createdAt:
+          type: string
+        headline:
+          type: string
+        projectId:
+          type: string
+        summary:
+          type: string
+          nullable: true
+          description: Sentences made from the figures. A model chose which of them and in what order.
+        summaryNote:
+          type: string
+          nullable: true
+          description: Why there is no summary.
+        emailNote:
+          type: string
+          nullable: true
+          description: What went wrong with the email. Null when nothing did.
+        settling:
+          type: boolean
+          description: "The summary or the email is still to come. Ask again until it is false: only `summary`, `summaryNote` and `emailNote` change."
+        content:
+          type: object
+          properties:
+            waiting:
+              type: array
+              items:
+                type: object
+                properties:
+                  title:
+                    type: string
+                  detail:
+                    type: string
+                  at:
+                    type: string
+                  route:
+                    type: string
+                    description: Hash path of the page it is on.
+                required:
+                  - title
+              description: What only a person can do.
+            waitingUnknown:
+              type: array
+              items:
+                type: string
+              description: Sections that could not say whether something waits.
+            sections:
+              type: array
+              items:
+                type: object
+                properties:
+                  key:
+                    type: string
+                  title:
+                    type: string
+                  figures:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        label:
+                          type: string
+                        value:
+                          type: number
+                        unit:
+                          type: string
+                          enum:
+                            - count
+                            - usd
+                            - percent
+                        note:
+                          type: string
+                      required:
+                        - key
+                        - label
+                        - value
+                        - unit
+                  lists:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title:
+                          type: string
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              title:
+                                type: string
+                              detail:
+                                type: string
+                              at:
+                                type: string
+                              route:
+                                type: string
+                                description: Hash path of the page it is on.
+                            required:
+                              - title
+                        more:
+                          type: integer
+                          description: How many are not in `items`.
+                      required:
+                        - title
+                        - items
+                        - more
+                  notes:
+                    type: array
+                    items:
+                      type: string
+                  unavailable:
+                    type: string
+                    nullable: true
+                required:
+                  - key
+                  - title
+                  - figures
+                  - lists
+                  - notes
+                  - unavailable
+          required:
+            - waiting
+            - waitingUnknown
+            - sections
+      required:
+        - id
+        - periodStart
+        - periodEnd
+        - createdAt
+        - headline
+        - projectId
+        - summary
+        - summaryNote
+        - emailNote
+        - settling
+        - content
+      additionalProperties: false
     OrchestrateLaunchSettings:
       type: object
       properties:
@@ -65358,6 +65582,151 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/projects/{projectId}/operations-reports:
+    get:
+      tags:
+        - Projects
+      summary: The operations reports of a self-running project
+      description: The reports that were sent and the schedule. A report covers whole UTC days since the one before it and is sent to the person automatic work reports to, in the inbox and by email, also while the project is paused or at a cap.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The reports.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsReports"
+        "404":
+          description: No such project or report, or a project created without the self-running option or with it turned off.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/operations-reports/{reportId}:
+    get:
+      tags:
+        - Projects
+      summary: One operations report
+      description: "As it was when it was made: figures that settled later are not changed in it."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: reportId
+          in: path
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsReport"
+        "404":
+          description: No such project or report, or a project created without the self-running option or with it turned off.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/operations-reports/schedule:
+    put:
+      tags:
+        - Projects
+      summary: Change when the operations reports go out
+      description: For an Admin or the person the reports go to, signed in. An agent is refused. Nothing is sent before the next time of the new schedule.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                every:
+                  type: string
+                  enum:
+                    - day
+                    - week
+                    - month
+                  description: "`month`: on the first day of each month."
+                weekday:
+                  type: integer
+                  minimum: 0
+                  maximum: 6
+                  description: 0 is Sunday. Only used by `week`.
+                hour:
+                  type: integer
+                  minimum: 0
+                  maximum: 23
+                  description: Hour of the day in UTC.
+              required:
+                - every
+                - weekday
+                - hour
+              additionalProperties: false
+      responses:
+        "200":
+          description: The reports with the new schedule.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationsReports"
+        "400":
+          description: Not a schedule.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller may not change it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or report, or a project created without the self-running option or with it turned off.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
   /api/sessions/{sessionId}/orchestrate-launch:
     get:
       summary: Get Orchestrate launch settings

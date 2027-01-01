@@ -2,7 +2,7 @@
  * Every project page, grouped the way the sidebar (web, desktop) and drawer
  * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
- *   - Planning  Launch, Board, Epics, QA, Stats, Costs, Notes
+ *   - Planning  Launch, Board, Epics, QA, Stats, Costs, Reports, Notes
  *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
@@ -17,6 +17,7 @@
  * a deployed Hub, so `local` drops the whole group. A project linked to a Hub
  * through the gateway keeps it, since its project pages are served by the Hub.
  */
+import { hasReports, parseReportsView } from './operationsReport.js';
 import { parseProjectSettingsView } from './projectSettingsSections.js';
 
 export interface ProjectDestinationProject {
@@ -146,6 +147,13 @@ export function projectDestinationGroups(
             icon: 'DollarSign',
             screen: 'ProjectCosts',
             web: prefixed('costs'),
+          },
+          hasReports(project) && {
+            key: 'reports',
+            label: 'Reports',
+            icon: 'CalendarDays',
+            screen: 'OperationsReports',
+            web: prefixed('reports'),
           },
           {
             key: 'notes',
@@ -318,6 +326,7 @@ export function webDestinationActive(
   if (entry.key === 'project-settings') {
     return parseProjectSettingsView(currentView)?.projectId === projectId;
   }
+  if (entry.key === 'reports') return parseReportsView(currentView)?.projectId === projectId;
   if (entry.key === 'logs' && currentView === logSourcesView(projectId)) return true;
   return currentView === `${entry.web.view}:${projectId}`;
 }

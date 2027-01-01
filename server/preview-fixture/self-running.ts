@@ -13,6 +13,8 @@
  *   - one whose runs cost its monthly cap on the last day of last month;
  *   - three for the Costs page: a month of figures, one at 82% and one at its monthly
  *     total cap (`project-costs.ts`);
+ *   - two for the Reports page: one with three weekly reports (`operations-reports.ts`)
+ *     and one whose report schedule nobody changed;
  *   - one with nothing spent, where the message "write a long reply" and the
  *     summary of its answer cost $4.50 of its $5 cap (`fake-agent-cli.sh`);
  *   - two whose agent runs on Cursor, with nothing spent, one of them without an
@@ -118,6 +120,11 @@ import {
   seedProjectCosts,
   type SeedCosts,
 } from './project-costs.js';
+import {
+  REPORTS_OFF_PROJECT,
+  REPORTS_PROJECT,
+  seedOperationsReports,
+} from './operations-reports.js';
 import { createCheckout, createEmptyRepository } from './bulk/create-hub.js';
 import { BULK_COLLEAGUES, BULK_USERS } from './bulk/projects.js';
 import { PRODUCTION_DEPLOY, asksPersonFor, describeAlwaysAsk } from '../always-ask-kinds.js';
@@ -127,6 +134,7 @@ import type { HubRequest } from './seed.js';
 
 interface SeedEpic {
   name: string;
+  description?: string;
   phase: string;
   ticket: string;
   /** Default "To Do". */
@@ -194,6 +202,18 @@ const CAPPED_YESTERDAY_EPICS: SeedEpic[] = [
     name: 'Free again after the spend cap',
     phase: 'Build',
     ticket: 'Add a search box to the start page',
+    then: 'person-starts',
+  },
+];
+
+/** Its ticket stays In Progress, so it runs for good. */
+const REPORTS_EPICS: SeedEpic[] = [
+  {
+    name: 'Gift cards',
+    description: 'Guests buy a gift card on the site and pay with it at the table.',
+    phase: 'Build',
+    ticket: 'Sell a gift card on the start page',
+    column: 'In Progress',
     then: 'person-starts',
   },
 ];
@@ -531,6 +551,25 @@ const PROJECTS: Array<{
     epics: [],
     totalCap: SEEDED_TOTAL_CAP_USD,
     costs: 'provisional',
+  },
+  {
+    id: REPORTS_PROJECT,
+    name: 'Self-running (reports)',
+    color: '#10B981',
+    icon: '📰',
+    epics: REPORTS_EPICS,
+    totalCap: 500,
+    deploy: 'merge',
+  },
+  {
+    id: 'self-running-reports-schedule',
+    name: 'Self-running (report schedule)',
+    color: '#0EA5E9',
+    icon: '🗞️',
+    level: 'supervised',
+    // The Admin may change the schedule, the User only reads it.
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
   },
   // `fake-agent-cli.sh` knows this id.
   {
@@ -1156,6 +1195,7 @@ export async function seedSelfRunningProjects(opts: {
       if (known.some((e) => e.name === epic.name)) continue;
       const { id: epicId } = await send<{ id: string }>('POST', `${base}/board/epics`, {
         name: epic.name,
+        ...(epic.description && { description: epic.description }),
         color,
       });
       const { id: phaseId } = await send<{ id: string }>('POST', `${base}/board/phases`, {
@@ -1206,6 +1246,9 @@ export async function seedSelfRunningProjects(opts: {
       await seedProductOwner({
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },
       });
+    }
+    if (id === REPORTS_PROJECT || id === REPORTS_OFF_PROJECT) {
+      await seedOperationsReports({ send, broadcast, projectId: id });
     }
     if (seed.costs) {
       seedProjectCosts(id, findProject(id)!.autonomy!.ownerUserId, seed.costs);

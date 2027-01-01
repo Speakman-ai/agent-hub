@@ -107,6 +107,16 @@ describe('projectDestinationGroups', () => {
     expect(webDestinationView(entry(selfRunning, 'costs'), 'p1')).toBe('costs:p1');
   });
 
+  it('has Reports only while the self-running option is on', () => {
+    expect(keys({ gitHost: 'agenthub' })).not.toContain('reports');
+    expect(keys({ gitHost: 'agenthub', autonomy: { enabled: false } })).not.toContain('reports');
+    const on = { gitHost: 'agenthub', autonomy: { enabled: true } };
+    const reports = entry(on, 'reports');
+    expect(webDestinationView(reports, 'p1')).toBe('reports:p1');
+    expect(webDestinationActive(reports, 'p1', 'reports:p1:r1')).toBe(true);
+    expect(webDestinationActive(reports, 'p1', 'reports:p2')).toBe(false);
+  });
+
   it('has Launch only for a project with a launch', () => {
     expect(keys({ gitHost: 'agenthub' })).not.toContain('launch');
     // Created with the option from a folder, so never launched.

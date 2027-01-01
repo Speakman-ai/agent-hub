@@ -77,6 +77,7 @@ describe('jobs in a second Hub', () => {
       'signal-cards',
       'escaped-defects',
       'learning-triggers',
+      'operations-reports',
     ] as const) {
       expect(HUB_JOBS[name].secondHub, name).toBe('live-only');
     }
@@ -332,6 +333,8 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
   ],
   'signal-cards': [['signals/signal-sessions.ts', 'whyHeld']],
   'learning-triggers': [['learning-triggers.ts', 'runPass']],
+  // Only the summary is automatic work. The report itself also goes out during a pause.
+  'operations-reports': [['operations-report-summary.ts', 'writeReportSummary']],
   'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],
   'scheduled-security-scan': [['security-audit/autofix.ts', 'maybeAutofixAfterUnattendedScan']],
   'merge-recovery': [

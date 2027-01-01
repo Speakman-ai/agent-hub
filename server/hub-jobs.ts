@@ -135,6 +135,7 @@ export const HUB_JOBS = {
   'mail-retention': job('safe', 'database only'),
   'production-email': job('live-only', 'tells owners about the mail their public apps send'),
   'production-databases': job('live-only', 'makes, restores and deletes databases of public apps'),
+  'operations-reports': job('live-only', 'sends project owners reports by email, runs a model'),
 } as const satisfies Record<string, HubJob>;
 
 export type HubJobName = keyof typeof HUB_JOBS;

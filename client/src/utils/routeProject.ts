@@ -13,6 +13,7 @@ const PROJECT_ROUTE_HEADS = new Set([
   'runners',
   'stats',
   'costs',
+  'reports',
   'launch',
   'devserver',
   'aws',
@@ -30,8 +31,11 @@ export function projectIdFromRoute(view: string): string | null {
   const colon = view.indexOf(':');
   if (colon <= 0 || !PROJECT_ROUTE_HEADS.has(view.slice(0, colon))) return null;
   const rest = view.slice(colon + 1);
-  // `epic:<projectId>:<epicId>`, `project-settings:<projectId>:<section>`, `logs:<projectId>:sources`
-  const hasMore = ['epic:', 'project-settings:', 'logs:'].some((head) => view.startsWith(head));
+  // `epic:<projectId>:<epicId>`, `project-settings:<projectId>:<section>`, `logs:<projectId>:sources`,
+  // `reports:<projectId>:<reportId>`
+  const hasMore = ['epic:', 'project-settings:', 'logs:', 'reports:'].some((head) =>
+    view.startsWith(head),
+  );
   return (hasMore ? rest.split(':')[0] : rest) || null;
 }
 

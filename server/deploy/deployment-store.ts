@@ -116,6 +116,32 @@ export function listDeploymentsForEnvironment(
   ) as DeploymentRow[];
 }
 
+/** Deployments that ended in [from, to), and those that wait for approval, oldest first. */
+export function listDeploymentsForReport(
+  projectId: string,
+  from: number,
+  to: number,
+): { ended: DeploymentRow[]; awaitingApproval: DeploymentRow[] } {
+  const db = getDb();
+  return {
+    ended: db
+      .prepare(
+        `SELECT * FROM deployments
+          WHERE project_id = ? AND status IN ('success', 'error', 'cancelled')
+            AND datetime(completed_at) >= datetime(?, 'unixepoch')
+            AND datetime(completed_at) < datetime(?, 'unixepoch')
+          ORDER BY datetime(completed_at), rowid`,
+      )
+      .all(projectId, from / 1000, to / 1000) as DeploymentRow[],
+    awaitingApproval: db
+      .prepare(
+        `SELECT * FROM deployments WHERE project_id = ? AND status = 'awaiting_approval'
+          ORDER BY datetime(created_at), rowid`,
+      )
+      .all(projectId) as DeploymentRow[],
+  };
+}
+
 export function listRecoverableDeployments(): DeploymentRow[] {
   return getDb()
     .prepare(

@@ -122,6 +122,25 @@ export function automaticWorkStop(project: Project): AutomaticWorkStop | null {
   return reason ? { reason, detail: automaticWorkRefusalDetail(project, reason) } : null;
 }
 
+/**
+ * Everything that holds the project's automatic work now, also what is hidden behind
+ * the reason {@link automaticWorkStop} gives. Empty while the option is off.
+ */
+export function automaticWorkHolds(project: Project): AutomaticWorkStop[] {
+  if (!project.autonomy?.enabled) return [];
+  const reasons = [...checks].flatMap(([name, { check }]) => {
+    try {
+      return check(project, 'status', {}) ?? [];
+    } catch {
+      return `${name}_check_failed`;
+    }
+  });
+  return [...(project.autonomy.paused ? [PROJECT_PAUSED] : []), ...reasons].map((reason) => ({
+    reason,
+    detail: automaticWorkRefusalDetail(project, reason),
+  }));
+}
+
 /** Last reason logged per project, kind and subject. */
 const logged = new Map<string, string>();
 

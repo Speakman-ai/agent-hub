@@ -42,7 +42,7 @@ describe('notification category catalog', () => {
         'pr_environment_ready',
         'pr_merged',
       ],
-      board: ['card_assigned_to_you', 'escalation', 'qa_attention'],
+      board: ['card_assigned_to_you', 'escalation', 'qa_attention', 'operations_report'],
       support: ['support_ticket_created'],
       infra: ['infra_alert', 'deploy_outcome', 'environment_cleanup'],
       chat: ['dm', 'mention'],

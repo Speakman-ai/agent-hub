@@ -749,6 +749,10 @@ function runWire(run: ProductRunRow): ProductRunWire {
   };
 }
 
+/** Every time it planned, newest first. */
+export const readProductRuns = (projectId: string): ProductRunWire[] =>
+  listProductRuns(projectId).map(runWire);
+
 /** What the API shows, or null for a project created without the option. */
 export function productOwnerWire(
   project: Project,

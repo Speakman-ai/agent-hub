@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import os from 'os';
 import path from 'path';
 import { mkdirSync, rmSync, existsSync } from 'fs';
@@ -1070,6 +1070,9 @@ describe('segment-store Keep (extended retention)', () => {
   });
 
   it('manifest reports the Keep state', () => {
+    // Kept until a date, so the clock has to be before it.
+    vi.useFakeTimers({ now: Date.UTC(2026, 9, 2), toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
     const manifest = buildSessionSegmentManifest('s', [], {
       // Read against the real clock, so it must never pass.
       retained_until: '9999-01-01 00:00:00',

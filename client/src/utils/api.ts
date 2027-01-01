@@ -4,6 +4,11 @@ import type { ProductionDatabaseWire } from '@shared/utils/productionDatabase';
 import type { LaunchOptionsWire } from '@shared/utils/launchChoice';
 import type { LaunchRunWire } from '@shared/utils/launchRun';
 import type { ProductOwnerWire } from '@shared/utils/productOwner';
+import type {
+  OperationsReportWire,
+  OperationsReportsWire,
+  ReportSchedule,
+} from '@shared/utils/operationsReport';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
@@ -1039,6 +1044,20 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/product-owner`),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
+  getOperationsReports: (projectId: string): Promise<OperationsReportsWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/operations-reports`),
+  getOperationsReport: (projectId: string, reportId: string): Promise<OperationsReportWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/operations-reports/${encodeURIComponent(reportId)}`,
+    ),
+  saveOperationsReportSchedule: (
+    projectId: string,
+    schedule: ReportSchedule,
+  ): Promise<OperationsReportsWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/operations-reports/schedule`, {
+      method: 'PUT',
+      body: JSON.stringify(schedule),
+    }),
   getProjectAutonomy: (projectId: string) =>
     fetchJSON<AutonomyStateWire>(`/projects/${encodeURIComponent(projectId)}/autonomy`),
   getProductionApp: (projectId: string): Promise<ProductionEnvironmentResponse> =>

@@ -425,6 +425,42 @@ export function listUntoldWaiting(orgId: string): ApprovalRequest[] {
   ).map(toRequest);
 }
 
+export interface ProjectApprovals {
+  /** Nobody answered these yet. */
+  pending: ApprovalRequest[];
+  /** Denied in the period because a day passed without an answer. */
+  unanswered: ApprovalRequest[];
+  /** Answers the person heard in the period could not be passed on, and how that ended. */
+  undelivered: Array<{ approval: ApprovalRequest; how: string }>;
+}
+
+/** A self-running project's requests for its operations report, for [from, to). Oldest first. */
+export function readProjectApprovals(
+  orgId: string,
+  projectId: string,
+  from: number,
+  to: number,
+): ProjectApprovals {
+  const rows = (where: string, ...params: unknown[]) =>
+    getOrgsDb()
+      .prepare(
+        `SELECT * FROM approval_requests WHERE org_id = ? AND project_id = ? AND ${where}
+          ORDER BY requested_at, rowid`,
+      )
+      .all(orgId, projectId, ...params) as Array<RequestRow & { undelivered: string | null }>;
+  return {
+    pending: rows(`status = 'pending'`).map(toRequest),
+    unanswered: rows(
+      `resolution = 'timeout' AND resolved_at >= ? AND resolved_at < ?`,
+      from,
+      to,
+    ).map(toRequest),
+    undelivered: rows('undelivered IS NOT NULL AND told_at >= ? AND told_at < ?', from, to).map(
+      (row) => ({ approval: toRequest(row), how: row.undelivered! }),
+    ),
+  };
+}
+
 /** Where telling the work about a settled request stands. */
 export interface WaitingDelivery {
   approval: ApprovalRequest;

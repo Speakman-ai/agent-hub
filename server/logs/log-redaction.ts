@@ -70,6 +70,14 @@ const BUILTIN_VALUE_PATTERNS: readonly RegExp[] = [
   /\bah(?:log|ub)_[A-Za-z0-9_-]{20,}\b/g, // Agent Hub ingest / API tokens
 ];
 
+/**
+ * The patterns above that match nothing but a secret. The other two also match prose such
+ * as "Auth: add a login page", which is wrong for text a person reads.
+ */
+export const SECRET_FORMATS: readonly RegExp[] = BUILTIN_VALUE_PATTERNS.filter(
+  (re) => !/Bearer|password/.test(re.source),
+);
+
 export interface RedactionConfig {
   /** Key matchers (built-ins + operator extras). Value fully dropped on match. */
   keyMatchers: readonly RegExp[];

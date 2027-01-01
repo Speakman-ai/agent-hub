@@ -289,6 +289,22 @@ export function readSetupRecords(
   return records;
 }
 
+/**
+ * The latest records of unattended runs that stopped. Unlike {@link readSetupRecords} it
+ * settles nothing, so it can be asked about a project of any organization.
+ */
+export function readStoppedSetups(
+  project: Project,
+  org: DbHandle = currentDbHandle(),
+): Partial<SetupRecords> {
+  return Object.fromEntries(
+    SETUP_KINDS.flatMap((kind) => {
+      const row = readRow(org, project.id, kind);
+      return row?.status === 'stopped' ? [[kind, viewRow(org, project, row)]] : [];
+    }),
+  );
+}
+
 function changed(deps: SetupEndDeps, row: SetupRecordRow, status: string): void {
   deps.broadcast({
     type: SETUP_RECORD_EVENT,
