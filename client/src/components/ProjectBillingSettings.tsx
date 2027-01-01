@@ -23,6 +23,7 @@ import {
   type StripeConnectionWire,
   type StripeMode,
 } from '@shared/utils/billingConnection';
+import { BILLING_EVENTS_COPY } from '@shared/utils/billingEvents';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
 import { api } from '../utils/api';
 import ProjectBillingPlans from './ProjectBillingPlans';
@@ -403,6 +404,9 @@ export default function ProjectBillingSettings({
   const problem = billing.problemOf(null);
   return (
     <div className="space-y-4" data-testid="project-billing">
+      <p className="text-xs text-gray-400" data-testid="billing-escalations">
+        {BILLING_EVENTS_COPY.escalations}
+      </p>
       {!data.canChange && (
         <p className="text-xs text-amber-400" data-testid="billing-read-only">
           {BILLING_COPY.readOnly}

@@ -3944,6 +3944,7 @@ components:
             - outreach_check
             - billing_check
             - scheduled_check
+            - payment_rate
             - null
           description: "Capture provenance (spec CAPTURE-PROVENANCE): the origin this card was captured from. `todo` means it was promoted from a personal todo; `email`/`calendar`/`chat` a direct dashboard capture; `hub_chat` an Agent Hub chat message (source_meta carries channelId/messageId); `manual`/null a card with no tracked origin."
         source_id:
@@ -33837,6 +33838,373 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/billing-events:
+    get:
+      tags:
+        - Projects
+      summary: Refunds, disputes and failed renewals of an app, and how frequent they are
+      description: Only for projects created with the self-running option. Reads what the Hub has stored and makes no call to Stripe. It holds no name, address or card of a buyer. Questions of buyers that Stripe passes to the seller are in none of its API objects and not listed.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The events.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  connected:
+                    type: boolean
+                    description: Whether a live Stripe account is connected. Without one the lists are empty.
+                  sharedAccount:
+                    type: boolean
+                    description: Another project uses the account too, and the events are of both.
+                  readUntil:
+                    type: string
+                    nullable: true
+                  problem:
+                    type: string
+                    nullable: true
+                    description: Why events can be missing. An empty list then does not mean that there are none.
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        kind:
+                          type: string
+                          enum:
+                            - refund
+                            - dispute
+                            - failed_renewal
+                        at:
+                          type: string
+                        amount:
+                          type: integer
+                          nullable: true
+                          description: In the smallest unit. Null for a renewal, whose invoice cannot be read.
+                        currency:
+                          type: string
+                          nullable: true
+                        status:
+                          type: string
+                          description: Stripe's status, or `open`, `recovered` or `ended` for a renewal.
+                        reason:
+                          type: string
+                          nullable: true
+                          description: One of Stripe's codes.
+                        dueBy:
+                          type: string
+                          nullable: true
+                          description: Until when evidence can be added to a dispute.
+                        paidAt:
+                          type: string
+                          nullable: true
+                        plans:
+                          type: array
+                          items:
+                            type: string
+                          description: Plans the buyer had then. Empty when they had none or it is not known.
+                        link:
+                          type: string
+                          description: Its page in the Stripe Dashboard.
+                      required:
+                        - id
+                        - kind
+                        - at
+                        - amount
+                        - currency
+                        - status
+                        - reason
+                        - dueBy
+                        - paidAt
+                        - plans
+                        - link
+                    description: The newest 100, newest first.
+                  total:
+                    type: integer
+                  rates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - dispute_rate
+                            - refund_rate
+                        level:
+                          type: number
+                        percent:
+                          type: number
+                          nullable: true
+                          description: Null while Stripe was not read, or with fewer than 200 payments (disputes) or 50 (refunds) in the last 90 days.
+                        problem:
+                          type: string
+                          nullable: true
+                        payments:
+                          type: integer
+                          nullable: true
+                        count:
+                          type: integer
+                          nullable: true
+                        above:
+                          type: boolean
+                      required:
+                        - kind
+                        - level
+                        - percent
+                        - problem
+                        - payments
+                        - count
+                        - above
+                    description: Of the last 90 days.
+                  canChange:
+                    type: boolean
+                required:
+                  - projectId
+                  - connected
+                  - sharedAccount
+                  - readUntil
+                  - problem
+                  - events
+                  - total
+                  - rates
+                  - canChange
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "500":
+          description: The events could not be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/billing-events/levels:
+    put:
+      tags:
+        - Projects
+      summary: Set above which dispute and refund rate the owner is told (Admin)
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dispute_rate:
+                  type: number
+                  minimum: 0.1
+                  maximum: 100
+                refund_rate:
+                  type: number
+                  minimum: 0.1
+                  maximum: 100
+              required:
+                - dispute_rate
+                - refund_rate
+              additionalProperties: false
+              description: In percent of the payments.
+      responses:
+        "200":
+          description: Stored. The rates are held against it in the next round.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  connected:
+                    type: boolean
+                    description: Whether a live Stripe account is connected. Without one the lists are empty.
+                  sharedAccount:
+                    type: boolean
+                    description: Another project uses the account too, and the events are of both.
+                  readUntil:
+                    type: string
+                    nullable: true
+                  problem:
+                    type: string
+                    nullable: true
+                    description: Why events can be missing. An empty list then does not mean that there are none.
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        kind:
+                          type: string
+                          enum:
+                            - refund
+                            - dispute
+                            - failed_renewal
+                        at:
+                          type: string
+                        amount:
+                          type: integer
+                          nullable: true
+                          description: In the smallest unit. Null for a renewal, whose invoice cannot be read.
+                        currency:
+                          type: string
+                          nullable: true
+                        status:
+                          type: string
+                          description: Stripe's status, or `open`, `recovered` or `ended` for a renewal.
+                        reason:
+                          type: string
+                          nullable: true
+                          description: One of Stripe's codes.
+                        dueBy:
+                          type: string
+                          nullable: true
+                          description: Until when evidence can be added to a dispute.
+                        paidAt:
+                          type: string
+                          nullable: true
+                        plans:
+                          type: array
+                          items:
+                            type: string
+                          description: Plans the buyer had then. Empty when they had none or it is not known.
+                        link:
+                          type: string
+                          description: Its page in the Stripe Dashboard.
+                      required:
+                        - id
+                        - kind
+                        - at
+                        - amount
+                        - currency
+                        - status
+                        - reason
+                        - dueBy
+                        - paidAt
+                        - plans
+                        - link
+                    description: The newest 100, newest first.
+                  total:
+                    type: integer
+                  rates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - dispute_rate
+                            - refund_rate
+                        level:
+                          type: number
+                        percent:
+                          type: number
+                          nullable: true
+                          description: Null while Stripe was not read, or with fewer than 200 payments (disputes) or 50 (refunds) in the last 90 days.
+                        problem:
+                          type: string
+                          nullable: true
+                        payments:
+                          type: integer
+                          nullable: true
+                        count:
+                          type: integer
+                          nullable: true
+                        above:
+                          type: boolean
+                      required:
+                        - kind
+                        - level
+                        - percent
+                        - problem
+                        - payments
+                        - count
+                        - above
+                    description: Of the last 90 days.
+                  canChange:
+                    type: boolean
+                required:
+                  - projectId
+                  - connected
+                  - sharedAccount
+                  - readUntil
+                  - problem
+                  - events
+                  - total
+                  - rates
+                  - canChange
+        "400":
+          description: Not a percentage in range.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or not a person (`person_required`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/billing/plans:
     get:
       tags:
@@ -35002,6 +35370,7 @@ paths:
                         - outreach_check
                         - billing_check
                         - scheduled_check
+                        - payment_rate
                     sourceId:
                       type: string
                       nullable: true

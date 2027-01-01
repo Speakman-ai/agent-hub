@@ -33,6 +33,8 @@
  *         environment; `source_id` is the deployment or environment
  *       - `scheduled_check` (cards only) filed when a check of
  *         `.agent-hub/scheduled-checks.yaml` failed; `source_id` is its name
+ *       - `payment_rate` (cards only) filed when the dispute or refund rate of a self-running
+ *         project went above its level; `source_id` is `dispute_rate` or `refund_rate`
  *     A todo can never originate from another todo, so the todo surface uses the
  *     narrower `TODO_SOURCE_TYPES`; cards additionally allow `todo`.
  *   - `source_id`: opaque id of the origin (Gmail message id, Calendar event id,
@@ -58,6 +60,7 @@ export const CARD_SOURCE_TYPES = [
   'outreach_check',
   'billing_check',
   'scheduled_check',
+  'payment_rate',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
 

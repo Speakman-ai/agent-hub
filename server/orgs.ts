@@ -389,6 +389,15 @@ export function initOrgsDb(): void {
     /* column already present */
   }
   orgsDb.exec(REVENUE_SCHEMA);
+  for (const table of ['revenue_refunds', 'revenue_disputes']) {
+    for (const column of ['customer_id TEXT', 'paid_at INTEGER']) {
+      try {
+        orgsDb.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+      } catch {
+        /* column already present */
+      }
+    }
+  }
   orgsDb.exec(PRODUCTION_EMAIL_SCHEMA);
   for (const column of [
     'allowed_by TEXT',

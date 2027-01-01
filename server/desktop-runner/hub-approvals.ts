@@ -5,7 +5,7 @@
  * which actions always wait for a person, so on a project created with that
  * option it sends each request here (`approvals: 'hub'` on the turn). A listed
  * action goes through `runApprovalAction`, as it would for a session the Hub
- * runs. Anything else is answered `local`: the machine asks its own person.
+ * runs, and so does one the Hub never does and refuses. Anything else is answered `local`: the machine asks its own person.
  *
  * A request a person is being asked in the chat outlives the machine's
  * connection: it stays open, and the answer starts the session again.
@@ -16,6 +16,7 @@ import type {
 } from '../../shared/utils/desktopRunnerProtocol.js';
 import { leaveRequestToSession, runApprovalAction } from '../always-ask-agent.js';
 import { askedKindOfAction } from '../always-ask-kinds.js';
+import { buyerActionRefusal } from '../billing/buyer-actions.js';
 import { approvalGranted, cancelApprovalRequest } from '../approval-requests.js';
 import { currentOrg } from '../org-work.js';
 import type { Project, SessionRow } from '../types.js';
@@ -85,7 +86,8 @@ export function createDesktopApprovalsHub(deps: DesktopApprovalsHubDeps) {
     try {
       const project = ctx.projectId ? deps.findProject(ctx.projectId) : null;
       if (!project) throw new Error('its project was not found');
-      if (!askedKindOfAction(project, frame.action)) {
+      const input = { op: 'request', ...frame };
+      if (!askedKindOfAction(project, frame.action) && !buyerActionRefusal(project, input)) {
         reply({ outcome: 'local' });
         return;
       }

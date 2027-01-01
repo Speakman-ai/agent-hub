@@ -15,6 +15,8 @@ import type { OutreachApi } from '@shared/hooks/useOutreach';
 import type { ProjectAcquisitionWire } from '@shared/utils/projectAcquisition';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { ProjectRevenueWire } from '@shared/utils/projectRevenue';
+import type { BillingEventsWire } from '@shared/utils/billingEvents';
+import type { RateLevels } from '@shared/hooks/useBillingEvents';
 import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
 import {
   escapedDefectsPath,
@@ -676,6 +678,13 @@ export const api = {
   /** The current UTC month, as the costs are. */
   getProjectRevenue: (projectId: string): Promise<ProjectRevenueWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/revenue`),
+  getBillingEvents: (projectId: string): Promise<BillingEventsWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing-events`),
+  saveBillingLevels: (projectId: string, levels: RateLevels): Promise<BillingEventsWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing-events/levels`, {
+      method: 'PUT',
+      body: JSON.stringify(levels),
+    }),
   getProjectAcquisition: (
     projectId: string,
     period: { from: string; to: string },

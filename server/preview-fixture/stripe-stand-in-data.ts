@@ -170,9 +170,44 @@ export function shopAccount(at: (part: number) => number, currency = 'usd'): Sta
   };
 }
 
+/**
+ * An account with so many payments and disputes, one after the other up to `until`. The
+ * buyers of the disputed ones are subscribed.
+ */
+export function disputedAccount(until: number, payments: number, disputes: number): StandInData {
+  const HOUR = 3_600_000;
+  const at = (n: number) => until - (payments - n) * 6 * HOUR;
+  const disputed = Array.from({ length: disputes }, (_, i) => payments - 40 * (i + 1));
+  const reasons = ['subscription_canceled', 'product_unacceptable', 'unrecognized'];
+  return {
+    ...emptyAccount(),
+    balance_transactions: Array.from({ length: payments }, (_, n) =>
+      entry(`p${n}`, at(n), 1000, { fee: 85 }),
+    ),
+    disputes: disputed.map((n, i) =>
+      dispute(`p${n}`, at(n) + 72 * HOUR, 1000, {
+        reason: reasons[i % reasons.length],
+        evidence_details: { due_by: seconds(until + 6 * 24 * HOUR) },
+      }),
+    ),
+    subscriptions: disputed.map((n) => subscription(`p${n}`, at(n))),
+  };
+}
+
 const inRange = (o: Obj, created: Obj | undefined): boolean =>
   (created?.gte === undefined || o.created >= created.gte) &&
   (created?.lt === undefined || o.created < created.lt);
+
+/** With the payment in place of its id, as Stripe does when asked to `expand` it. */
+function withCharge(data: StandInData, o: Obj): Obj {
+  const paid = data.balance_transactions.find((t) => t.source === o.charge);
+  if (typeof o.charge !== 'string' || !paid) return o;
+  const customer = o.charge.replace(/^ch_/, 'cus_');
+  return {
+    ...o,
+    charge: { ...{ id: o.charge, object: 'charge', customer, created: paid.created }, ...buyer },
+  };
+}
 
 /** What Stripe would answer to a GET of this path, or null for one it does not have. */
 export function answerFrom(data: StandInData, path: string, params: StripeParams): unknown {
@@ -186,7 +221,13 @@ export function answerFrom(data: StandInData, path: string, params: StripeParams
   }
   const all = data[what as 'refunds'] as Obj[] | undefined;
   if (!Array.isArray(all)) return null;
-  if (id) return all.find((o) => o.id === id) ?? null;
+  const expand = (params.expand ?? []) as string[];
+  const shown = (o: Obj): Obj =>
+    expand.includes(id ? 'charge' : 'data.charge') ? withCharge(data, o) : o;
+  if (id) {
+    const one = all.find((o) => o.id === id);
+    return one ? shown(one) : null;
+  }
   const listed = all
     .filter((o) => inRange(o, params.created as Obj | undefined))
     .filter((o) => what !== 'subscriptions' || params.status === 'all' || o.status !== 'canceled')
@@ -196,7 +237,7 @@ export function answerFrom(data: StandInData, path: string, params: StripeParams
     : 0;
   const limit = Number(params.limit ?? 10);
   return {
-    ...{ object: 'list', data: listed.slice(start, start + limit) },
+    ...{ object: 'list', data: listed.slice(start, start + limit).map(shown) },
     has_more: listed.length > start + limit,
   };
 }

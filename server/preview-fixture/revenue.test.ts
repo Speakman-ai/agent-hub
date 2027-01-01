@@ -4,8 +4,11 @@ import { setStripeTransport } from '../billing/stripe-client.js';
 import { projectRevenue, revenueMonth } from '../billing/revenue-figures.js';
 import { listReports } from '../operations-report-store.js';
 import { findProject } from '../project-model.js';
+import { readBillingEvents } from '../billing/billing-events.js';
+import { getDb, getStmts } from '../db.js';
+import { computeSessionNeedsInput } from '../session-needs-input.js';
 import { autonomy } from '../test/autonomy.js';
-import { createProject, getRequest } from '../test/helpers.js';
+import { createAgent, createProject, getRequest } from '../test/helpers.js';
 import { REVENUE_PROJECTS, seedRevenue, type SeedRevenue } from './revenue.js';
 import { stripeStandIn } from './stripe-stand-in.js';
 
@@ -24,6 +27,7 @@ async function seeded(kind: SeedRevenue) {
   const id = REVENUE_PROJECTS[kind];
   if (findProject(id)) await request.delete(`/api/projects/${id}`).expect(204);
   await createProject({ id, name: id });
+  await createAgent({ projectId: id });
   const project = findProject(id)!;
   project.autonomy = autonomy({ ownerUserId: 'owner' });
   for (let n = 0; n < 2; n++) await seedRevenue(project, kind, () => {});
@@ -60,4 +64,36 @@ it('has a report with income and cost of its week', async () => {
   const section = JSON.parse(report!.content).sections.find((s: any) => s.key === 'revenue');
   expect(section.figures.map((f: any) => f.value)).toEqual([42, 136.1, 94.1]);
   expect(JSON.stringify(section.lists)).toContain('Monthly recurring revenue: $40.00');
+});
+
+it('has one of each billing event, in the report too, and requests no person is asked about', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-01-20T10:00:00Z') });
+  const project = await seeded('events');
+  const { events, rates } = readBillingEvents(project)!;
+  expect(events.map((e) => e.kind).sort()).toEqual(['dispute', 'failed_renewal', 'refund']);
+  expect(Date.parse(events.find((e) => e.kind === 'dispute')!.dueBy!)).toBeGreaterThan(Date.now());
+  expect(rates.map((r) => r.percent)).toEqual([null, null]);
+  const [report] = listReports(project.id, 1);
+  const section = JSON.parse(report!.content).sections.find((s: any) => s.key === 'billing_events');
+  expect(section.figures.map((f: any) => f.value)).toEqual([1, 1, 1]);
+  for (const n of [1, 2, 3]) {
+    const [, answer] = getStmts().getMessages.all(`${project.id}-buyer-${n}`) as any[];
+    expect(answer.content).toContain('Agent Hub does not');
+    expect(computeSessionNeedsInput(getStmts(), `${project.id}-buyer-${n}`)).toBeNull();
+  }
+});
+
+it('has one project above the dispute level with a card, and one below it', async () => {
+  const cards = (id: string) =>
+    getDb()
+      .prepare(
+        `SELECT COUNT(*) FROM kanban_cards c JOIN kanban_boards b ON b.id = c.board_id
+          WHERE b.project_id = ? AND c.source_type = 'payment_rate'`,
+      )
+      .pluck()
+      .get(id);
+  const [disputed, calm] = [await seeded('disputed'), await seeded('calm')];
+  expect(readBillingEvents(disputed)!.rates[0]).toMatchObject({ above: true, count: 3 });
+  expect(readBillingEvents(calm)!.rates[0]).toMatchObject({ above: false, count: 1 });
+  expect([cards(disputed.id), cards(calm.id)]).toEqual([1, 0]);
 });

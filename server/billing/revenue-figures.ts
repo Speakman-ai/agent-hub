@@ -109,7 +109,7 @@ const wireOf = (
 };
 
 /** Why the period is not known, or null when it was read. */
-function unreadBecause(sync: RevenueSync | null, from: number, to: number, now: number) {
+export function unreadBecause(sync: RevenueSync | null, from: number, to: number, now: number) {
   const last = sync?.problem ? ` ${sync.problem}` : '';
   if (!sync?.readUntil) return `Stripe was not read yet.${last}`;
   if (from < sync.readFrom) {

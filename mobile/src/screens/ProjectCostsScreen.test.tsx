@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BILLING_EVENTS,
+  BILLING_EVENTS_SECTIONS,
+  BILLING_EVENTS_SHOWN_TEXT,
+} from '@shared/test/billingEvents';
 import { COSTS, COSTS_SECTIONS, COSTS_SHOWN, COSTS_WITH_CREDIT } from '@shared/test/projectCosts';
 import {
   NO_ACCOUNT,
@@ -10,12 +15,15 @@ import {
 
 process.env.NODE_ENV = 'development';
 
+const openURL = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  Linking: { openURL },
   ScrollView: 'ScrollView',
   StyleSheet: { create: (s: any) => s },
   Text: 'Text',
+  TextInput: 'TextInput',
   TouchableOpacity: 'TouchableOpacity',
   View: 'View',
 }));
@@ -23,7 +31,12 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' 
 vi.mock('../components/ProjectScreenHeader', () => ({ default: 'ProjectScreenHeader' }));
 const app = vi.hoisted(() => ({ projects: [] as any[] }));
 vi.mock('../context/AppContext', () => ({ useApp: () => app }));
-const api = vi.hoisted(() => ({ getProjectCosts: vi.fn(), getProjectRevenue: vi.fn() }));
+const api = vi.hoisted(() => ({
+  getProjectCosts: vi.fn(),
+  getProjectRevenue: vi.fn(),
+  getBillingEvents: vi.fn(),
+  saveBillingLevels: vi.fn(),
+}));
 vi.mock('../utils/api', () => ({ api }));
 
 const React = await import('react');
@@ -46,12 +59,14 @@ async function mount(project: any) {
     tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === testID);
   const read = (n: any): string =>
     typeof n === 'string' ? n : (n?.children ?? []).map(read).join('');
-  return { tree, all, text: (testID: string) => read(all(testID)[0]) };
+  return { tree, all, read, text: (testID: string) => read(all(testID)[0]) };
 }
 
 beforeEach(() => {
   api.getProjectCosts.mockReset().mockResolvedValue(COSTS);
   api.getProjectRevenue.mockReset().mockResolvedValue(NO_ACCOUNT);
+  api.getBillingEvents.mockReset().mockResolvedValue({ ...BILLING_EVENTS, connected: false });
+  api.saveBillingLevels.mockReset().mockResolvedValue({});
 });
 
 describe('ProjectCostsScreen', () => {
@@ -98,6 +113,32 @@ describe('ProjectCostsScreen', () => {
     expect(all('revenue-subscriptions')).toHaveLength(0);
   });
 
+  it('lists the billing events the web page lists', async () => {
+    api.getBillingEvents.mockResolvedValue(BILLING_EVENTS);
+    const { all, read, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
+    const shown = all('billing-event');
+    expect(shown).toHaveLength(3);
+    BILLING_EVENTS_SHOWN_TEXT.forEach((words, i) => {
+      for (const word of words) expect(read(shown[i])).toContain(word);
+    });
+    for (const [id, words] of Object.entries(BILLING_EVENTS_SECTIONS)) {
+      for (const word of words) expect(text(id)).toContain(word);
+    }
+    shown[1].findByType('TouchableOpacity').props.onPress();
+    expect(openURL).toHaveBeenCalledWith(BILLING_EVENTS.events[1]!.link);
+  });
+
+  it('saves both levels', async () => {
+    api.getBillingEvents.mockResolvedValue(BILLING_EVENTS);
+    const { all } = await mount({ id: 'p1', autonomy: { enabled: true } });
+    act(() => all('billing-level-refund_rate')[0].props.onChangeText('5'));
+    await act(async () => all('billing-levels-save')[0].props.onPress());
+    expect(api.saveBillingLevels).toHaveBeenCalledWith('p1', {
+      dispute_rate: 0.75,
+      refund_rate: 5,
+    });
+  });
+
   it('draws a credit below the line', async () => {
     api.getProjectCosts.mockResolvedValue(COSTS_WITH_CREDIT);
     const { all, text } = await mount({ id: 'p1', autonomy: { enabled: true } });
@@ -110,5 +151,6 @@ describe('ProjectCostsScreen', () => {
     expect(tree.toJSON()).toBeNull();
     expect(api.getProjectCosts).not.toHaveBeenCalled();
     expect(api.getProjectRevenue).not.toHaveBeenCalled();
+    expect(api.getBillingEvents).not.toHaveBeenCalled();
   });
 });

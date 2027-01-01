@@ -29,8 +29,10 @@ import {
 } from '@shared/utils/projectCosts';
 import { AUTONOMY_REFRESH_MS } from '@shared/hooks/useProjectAutonomy';
 import { useProjectCosts } from '@shared/hooks/useProjectCosts';
+import { useBillingEvents } from '@shared/hooks/useBillingEvents';
 import { useProjectRevenue } from '@shared/hooks/useProjectRevenue';
 import { REVENUE_COPY } from '@shared/utils/projectRevenue';
+import ProjectBillingEvents from '../components/ProjectBillingEvents';
 import ProjectRevenueSections from '../components/ProjectRevenueSections';
 import ProjectScreenHeader from '../components/ProjectScreenHeader';
 import { useApp } from '../context/AppContext';
@@ -84,8 +86,9 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
   const project = projects?.find((p: any) => p.id === projectId) || routeProject;
   const { costs, failed, reload } = useProjectCosts(api.getProjectCosts, project, projects);
   const income = useProjectRevenue(api.getProjectRevenue, project, projects);
+  const billing = useBillingEvents(api, project, projects);
   const reloadAll = async () => {
-    await Promise.all([reload(), income.reload()]);
+    await Promise.all([reload(), income.reload(), billing.reload()]);
   };
   useVisibleIntervalRefresh(reloadAll, AUTONOMY_REFRESH_MS, { enabled: !!project?.autonomy });
   if (!project?.autonomy) return null;
@@ -129,6 +132,7 @@ export default function ProjectCostsScreen({ route, navigation }: any) {
           </View>
         ) : null}
         {costs && income.revenue ? <ProjectRevenueSections read={income.revenue} /> : null}
+        {costs ? <ProjectBillingEvents billing={billing} /> : null}
 
         {costs ? (
           <>

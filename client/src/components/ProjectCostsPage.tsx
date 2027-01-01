@@ -20,11 +20,13 @@ import {
 } from '@shared/utils/projectCosts';
 import { AUTONOMY_REFRESH_MS } from '@shared/hooks/useProjectAutonomy';
 import { useProjectCosts } from '@shared/hooks/useProjectCosts';
+import { useBillingEvents } from '@shared/hooks/useBillingEvents';
 import { useProjectRevenue } from '@shared/hooks/useProjectRevenue';
 import { REVENUE_COPY } from '@shared/utils/projectRevenue';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
 import { api } from '../utils/api';
 import { Row, Section } from './CostSection';
+import ProjectBillingEvents from './ProjectBillingEvents';
 import { ProjectRevenueSections, RevenueProblem } from './ProjectRevenueSections';
 
 const PART_COLOR: Record<CostPartKey, string> = {
@@ -49,8 +51,9 @@ export default function ProjectCostsPage({
 }) {
   const { costs, failed, reload } = useProjectCosts(api.getProjectCosts, project, revision);
   const income = useProjectRevenue(api.getProjectRevenue, project, revision);
+  const billing = useBillingEvents(api, project, revision);
   const reloadAll = async () => {
-    await Promise.all([reload(), income.reload()]);
+    await Promise.all([reload(), income.reload(), billing.reload()]);
   };
   useVisibleIntervalRefresh(reloadAll, AUTONOMY_REFRESH_MS, { enabled: !!project.autonomy });
   if (!project.autonomy) return null;
@@ -90,6 +93,7 @@ export default function ProjectCostsPage({
       {problem}
       {income.failed && <RevenueProblem onRetry={() => void income.reload()} />}
       {income.revenue && <ProjectRevenueSections read={income.revenue} />}
+      <ProjectBillingEvents billing={billing} />
 
       <Section title={COSTS_COPY.thisMonth} testId="costs-month">
         <div className="overflow-x-auto">

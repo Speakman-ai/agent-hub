@@ -1258,6 +1258,7 @@ export interface KanbanCardRow {
     | 'outreach_check'
     | 'billing_check'
     | 'scheduled_check'
+    | 'payment_rate'
     | null;
   source_id?: string | null;
   source_meta?: string | null;

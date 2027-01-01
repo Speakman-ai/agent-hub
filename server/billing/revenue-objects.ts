@@ -221,6 +221,9 @@ interface BillingRecord {
   /** One of Stripe's codes, such as `fraudulent`. */
   reason: string | null;
   createdAt: number;
+  /** Of the payment, which is asked for with it. Null when Stripe did not say. */
+  customerId: string | null;
+  paidAt: number | null;
 }
 export type RefundRow = BillingRecord;
 export interface DisputeRow extends BillingRecord {
@@ -236,6 +239,8 @@ const recordOf = (o: Obj, what: string): BillingRecord => ({
   status: typeof o.status === 'string' ? o.status : 'unknown',
   reason: typeof o.reason === 'string' ? o.reason : null,
   createdAt: ms(o, 'created', what),
+  customerId: idOf(o.charge?.customer),
+  paidAt: msOrNull(typeof o.charge === 'object' ? o.charge : null, 'created'),
 });
 export const refundRow = (o: Obj): RefundRow => recordOf(o, 'a refund');
 export const disputeRow = (o: Obj): DisputeRow => ({

@@ -13,6 +13,7 @@ export const PRODUCTION_SIGNAL_SOURCES = [
   'signal',
   'log_issue',
   'deploy_health',
+  'payment_rate',
 ] as const satisfies readonly CardSourceType[];
 
 export interface ReportedCard {

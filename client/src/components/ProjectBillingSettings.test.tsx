@@ -57,6 +57,11 @@ const sent = {
 };
 
 describe('ProjectBillingSettings', () => {
+  it('says that escalations come from Stripe and are not tracked', async () => {
+    await shown();
+    expect(byId('billing-escalations')).toHaveTextContent(/support email address.*48 hours/);
+  });
+
   it('shows and loads nothing for a project created without the option', async () => {
     const { container } = render(<ProjectBillingSettings project={{ id: 'plain' }} />);
     await act(async () => {});

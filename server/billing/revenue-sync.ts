@@ -106,10 +106,12 @@ export interface RevenueSyncDeps {
   sleep?: (ms: number) => Promise<unknown>;
   /** 0 to 1. */
   chance?: () => number;
+  /** Runs after every look, also when no account was due (`billing-events-review.ts`). */
+  review?: () => Promise<void>;
 }
 
 export function createRevenueSync(deps: RevenueSyncDeps = {}) {
-  const { now = Date.now, sleep = sleepFor, chance = Math.random } = deps;
+  const { now = Date.now, sleep = sleepFor, chance = Math.random, review } = deps;
 
   async function ask<T>(
     stripe: HubStripe,
@@ -190,13 +192,14 @@ export function createRevenueSync(deps: RevenueSyncDeps = {}) {
       rowOf: (o: Record<string, any>) => T,
       isOne: (id: string) => boolean,
     ): Promise<T[]> {
-      const rows = await listAll<T>(stripe, what, newSince, rowOf);
+      const params = { ...newSince, expand: ['data.charge'] };
+      const rows = await listAll<T>(stripe, what, params, rowOf);
       const have = new Set(rows.map((r) => r.id));
       const again = [...unsettledRecords(key, what, SETTLED[what]), ...[...moved].filter(isOne)];
       for (const id of new Set(again)) {
         if (have.has(id)) continue;
         try {
-          rows.push(rowOf(await ask(stripe, what, id)));
+          rows.push(rowOf(await ask(stripe, what, id, { expand: ['charge'] })));
         } catch (err) {
           if (!(err instanceof StripeRefusedError && err.status === 404)) throw err;
         }
@@ -267,6 +270,7 @@ export function createRevenueSync(deps: RevenueSyncDeps = {}) {
         for (const orgId of listStripeConnectionOrgs()) {
           for (const projectId of listStripeProjects(orgId)) await look({ orgId, projectId });
         }
+        await review?.();
       } catch (err) {
         console.error('[revenue] the round failed:', err);
       } finally {

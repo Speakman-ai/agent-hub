@@ -15,6 +15,7 @@ import './operations-report-sections/deploys.js';
 import './operations-report-sections/costs.js';
 import './operations-report-sections/prices.js';
 import './operations-report-sections/revenue.js';
+import './operations-report-sections/billing-events.js';
 import './operations-report-sections/signals.js';
 import './operations-report-sections/approvals.js';
 import './operations-report-sections/epics.js';

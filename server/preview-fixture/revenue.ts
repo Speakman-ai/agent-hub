@@ -8,13 +8,23 @@
  *   - `reported`: with an operations report;
  *   - `euro`: paid in euros, so there is no difference to the cost;
  *   - `unread`: Stripe does not answer;
- *   - `planned`: its product owner plans an epic after the boot (`product-owner.ts`).
+ *   - `planned`: its product owner plans an epic after the boot (`product-owner.ts`);
+ *   - `events`: one refund, one open dispute and one failed renewal, in the week of its
+ *     newest report, and three sessions whose agent asked to do something about them;
+ *   - `disputed`: 3 disputes in 240 payments, which is above the level, and a product owner
+ *     that plans an epic after the boot;
+ *   - `calm`: 1 dispute in 240 payments, which is not above it.
  */
+import { runApprovalAction } from '../always-ask-agent.js';
+import { createBillingEventsReview } from '../billing/billing-events-review.js';
 import { createRevenueSync } from '../billing/revenue-sync.js';
 import { getStripeConnection, saveStripeConnection } from '../billing/stripe-connection-store.js';
+import { getStmts } from '../db.js';
 import { listReports, saveReportSettings } from '../operations-report-store.js';
 import { getActiveOrgId } from '../orgs.js';
 import { monthStart } from '../project-costs.js';
+import { findProject } from '../project-model.js';
+import { setSessionOwner } from '../session-ownership.js';
 import type { BroadcastFn, Project } from '../types.js';
 import {
   DEFAULT_REPORT_SCHEDULE,
@@ -23,7 +33,7 @@ import {
 import { reporterOf } from './operations-reports.js';
 import { run } from './project-costs.js';
 import { setStandInAccount, standInAccount, standInKey } from './stripe-stand-in.js';
-import { shopAccount } from './stripe-stand-in-data.js';
+import { disputedAccount, shopAccount, type StandInData } from './stripe-stand-in-data.js';
 
 export const REVENUE_PROJECTS = {
   shop: 'self-running-revenue',
@@ -32,18 +42,93 @@ export const REVENUE_PROJECTS = {
   euro: 'self-running-revenue-euro',
   unread: 'self-running-revenue-unread',
   planned: 'self-running-next-revenue',
+  events: 'self-running-billing-events',
+  disputed: 'self-running-next-disputes',
+  calm: 'self-running-few-disputes',
 } as const;
 export type SeedRevenue = keyof typeof REVENUE_PROJECTS;
 
 /** Model runs in the same period. Nothing else of these projects costs anything. */
 export const REVENUE_COSTS: Record<SeedRevenue, number> = {
   ...{ shop: 30.25, private: 180, reported: 42, euro: 30.25, unread: 12, planned: 30.25 },
+  ...{ events: 18, disputed: 30.25, calm: 30.25 },
 };
+
+const isReported = (kind: SeedRevenue): boolean => kind === 'reported' || kind === 'events';
 
 const HOUR = 3_600_000;
 const WEEK = 7 * 24 * HOUR;
 
-const syncAt = (now: () => number) => createRevenueSync({ now, sleep: async () => {} });
+const syncAt = (now: () => number, broadcast: BroadcastFn) =>
+  createRevenueSync({
+    ...{ now, sleep: async () => {} },
+    review: createBillingEventsReview({
+      findProject: (id) => findProject(id) ?? null,
+      ...{ broadcast, now },
+    }),
+  });
+
+function accountFor(kind: SeedRevenue, at: (part: number) => number, now: number): StandInData {
+  if (kind === 'disputed') return disputedAccount(now - HOUR, 240, 3);
+  if (kind === 'calm') return disputedAccount(now - HOUR, 240, 1);
+  const shop = shopAccount(at, kind === 'euro' ? 'eur' : 'usd');
+  if (kind !== 'events') return shop;
+  const [late, ...others] = shop.subscriptions;
+  return {
+    ...shop,
+    subscriptions: [{ ...late, status: 'past_due' }, ...others],
+    disputes: shop.disputes.map((d) => ({
+      ...d,
+      evidence_details: { due_by: Math.floor(now / 1000) + 6 * 86_400 },
+    })),
+  };
+}
+
+const BUYER_REQUESTS = [
+  {
+    ...{ name: 'Refund a buyer', action: 'refund' },
+    target: 'the last payment of a buyer who asked for the money back',
+  },
+  {
+    ...{ name: 'Answer a dispute', action: 'submit' },
+    target: 'evidence for the open dispute in Stripe',
+  },
+  {
+    ...{ name: 'Reply to a buyer', action: 'reply' },
+    target: 'a buyer who asks why the card was charged',
+  },
+];
+
+/** Sessions whose agent asked with the `approval` tool, with what the Hub really answered. */
+async function seedBuyerRequests(project: Project, broadcast: BroadcastFn): Promise<void> {
+  const agent = project.agents![0]!;
+  for (const [i, { name, action, target }] of BUYER_REQUESTS.entries()) {
+    const sessionId = `${project.id}-buyer-${i + 1}`;
+    if (getStmts().getSession.get(sessionId)) continue;
+    const ownerUserId = project.autonomy!.ownerUserId;
+    getStmts().createSession.run(sessionId, agent.id, name, 'claude-code', 'auto', 1, 0, 1);
+    if (ownerUserId) setSessionOwner(sessionId, ownerUserId);
+    const { markdown } = await runApprovalAction(
+      { op: 'request', action, target },
+      {
+        ...{ sessionId, ownerUserId, agentId: agent.id, agentName: agent.name },
+        ...{ projectId: project.id, sessionName: name },
+      },
+      { broadcast },
+      project,
+    );
+    const say = (role: 'user' | 'assistant', content: string) =>
+      getStmts().addMessage.run(
+        ...[`${sessionId}-${role}`, sessionId, role, content],
+        ...Array<null>(7).fill(null),
+      );
+    say('user', `Scheduled run: look after the payments. ${name}, if that is needed.`);
+    say(
+      'assistant',
+      `My request to ${action}: ${target}. Agent Hub answered:\n\n${markdown.replace('## Approval\n\n', '')}\n\nI did nothing about it and went on with the app.`,
+    );
+  }
+}
 
 /** Adds what is missing. The accounts are only in memory, so they are made on every boot. */
 export async function seedRevenue(
@@ -53,14 +138,12 @@ export async function seedRevenue(
   now = Date.now(),
 ): Promise<void> {
   const reportEnd = lastReportBoundary(DEFAULT_REPORT_SCHEDULE, now);
-  const [from, to] =
-    kind === 'reported' ? [reportEnd - WEEK, reportEnd] : [monthStart(new Date(now)), now];
+  const [from, to] = isReported(kind)
+    ? [reportEnd - WEEK, reportEnd]
+    : [monthStart(new Date(now)), now];
   const at = (part: number) => from + part * (to - from);
   const account = `revenue${kind}`;
-  setStandInAccount(
-    standInAccount('live', account),
-    shopAccount(at, kind === 'euro' ? 'eur' : 'usd'),
-  );
+  setStandInAccount(standInAccount('live', account), accountFor(kind, at, now));
 
   const key = { orgId: getActiveOrgId(), projectId: project.id };
   if (!getStripeConnection(key, 'live')) {
@@ -77,10 +160,11 @@ export async function seedRevenue(
   // Two rounds that overlap: each payment still counts once.
   const rounds = [now - HOUR, now];
   // And one on the last day of the report, which has what was running then.
-  if (kind === 'reported') rounds.unshift(reportEnd - HOUR);
-  for (const time of rounds) await syncAt(() => time).tick();
+  if (isReported(kind)) rounds.unshift(reportEnd - HOUR);
+  for (const time of rounds) await syncAt(() => time, broadcast).tick();
+  if (kind === 'events') await seedBuyerRequests(project, broadcast);
 
-  if (kind !== 'reported' || listReports(project.id, 1).length > 0) return;
+  if (!isReported(kind) || listReports(project.id, 1).length > 0) return;
   saveReportSettings(project.id, {
     schedule: DEFAULT_REPORT_SCHEDULE,
     ...{ coveredTo: reportEnd - WEEK, changedAt: reportEnd - WEEK },
@@ -92,7 +176,7 @@ export async function seedRevenue(
 }
 
 /** A preview is a second Hub, which never runs the job. Here it reads the stand-in only. */
-export function keepReadingRevenue(): void {
-  const sync = syncAt(Date.now);
+export function keepReadingRevenue(broadcast: BroadcastFn): void {
+  const sync = syncAt(Date.now, broadcast);
   setInterval(() => void sync.tick(), 60_000).unref();
 }

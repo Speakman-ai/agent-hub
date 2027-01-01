@@ -55,7 +55,7 @@ The key has no access to coupons and invoices, and is not to get it. So:
 
 - **Discounts.** Monthly recurring revenue is at the full price of the plan. The page says how many subscriptions have a discount. Revenue is what was paid, so it has the discount in it.
 - **Tax inside a price** (`tax_behavior: inclusive`) is not taken off monthly recurring revenue. The page says how many subscriptions have such a price, as far as the price itself says so. Prices that add tax do not have the problem.
-- **Failed renewals** are seen by the status `past_due` of the subscription, which also stands for a payment that was not tried. One that failed and was paid between two rounds is missed. `recovered` means that the subscription is active again, not that the payment was made: an invoice can also be given up.
+- **Failed renewals** are seen by the status `past_due` of the subscription, which also stands for a payment that was not tried. One that failed and was paid between two rounds is missed. Each unpaid invoice counts once, however often Stripe tries it again. `recovered` means that the subscription is active again, not that the payment was made: an invoice can also be given up.
 - **Trials of a single item** inside a subscription are not recognized. Trials of the whole subscription are.
 
 ### A shared account
@@ -85,12 +85,12 @@ Stripe allows at least 10,000 reads a month for an account, and 500 for each pay
 
 ## Personal data
 
-Stored are ids, amounts, dates, statuses, reasons from Stripe's lists, and prices. No name, address, email or card. The ids of customers serve to count them and are in no answer, report or prompt. Stripe's error texts are not passed on. Everything is deleted with the project.
+Stored are ids, amounts, dates, statuses, reasons from Stripe's lists, and prices. No name, address, email or card. The ids of customers serve to count them and to find the plan of a refunded or disputed payment, and are in no answer, report or prompt. Stripe's error texts are not passed on. Everything is deleted with the project.
 
 ## For Hub code
 
 - `projectRevenue(project, { from, to })` in `server/billing/revenue-figures.ts`: every figure of a period
-- `billingRecords({ orgId, projectId, accountId }, since)` in `server/billing/revenue-store.ts`: refunds, disputes and failed renewals one by one
+- `billingRecords({ orgId, projectId, accountId }, since)` in `server/billing/revenue-store.ts`: refunds, disputes and failed renewals one by one. What is done about them is in [billing-events.md](billing-events.md)
 - `shopAccount` and the other makers in `server/preview-fixture/stripe-stand-in-data.ts`: a stand-in account. No test may call Stripe
 
 ## Manual check with a real account

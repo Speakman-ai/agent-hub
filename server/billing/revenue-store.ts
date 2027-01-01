@@ -223,6 +223,7 @@ export function getSnapshot(
 const RECORD = {
   ...{ charge_id: 'chargeId', amount: 'amount', currency: 'currency', status: 'status' },
   ...{ reason: 'reason', created_at: 'createdAt' },
+  ...{ customer_id: 'customerId', paid_at: 'paidAt' },
 };
 export const saveRefunds = (key: RevenueKey, rows: readonly RefundRow[]): void =>
   upsert('revenue_refunds', key, rows, RECORD);
@@ -248,6 +249,9 @@ export interface FailedRenewal {
 /**
  * Notes what the statuses of the subscriptions say. Stripe has the invoice, which the Hub
  * key may not read, so a payment that failed and was made good between two rounds is missed.
+ *
+ * One row per invoice, however often Stripe tries it again. Once it gave up (`unpaid`) it
+ * still makes an invoice per period and tries none of them, so those are no failures.
  */
 export function noteFailedRenewals(
   key: RevenueKey,
@@ -264,9 +268,15 @@ export function noteFailedRenewals(
     `UPDATE revenue_failed_renewals SET state = @state, settled_at = @at
       WHERE ${WHERE} AND subscription_id = @subscriptionId AND state = 'open'`,
   );
+  const open = db
+    .prepare(
+      `SELECT 1 FROM revenue_failed_renewals
+        WHERE ${WHERE} AND subscription_id = @subscriptionId AND state = 'open'`,
+    )
+    .pluck();
   for (const s of subscriptions) {
     const of = { ...idsOf(key), subscriptionId: s.id, at };
-    if (s.status === 'past_due' || s.status === 'unpaid') {
+    if (s.status === 'past_due' || (s.status === 'unpaid' && !open.get(of))) {
       seen.run({ ...of, id: s.latestInvoice ?? `${s.id}:${s.periodStart}`, dueAt: s.periodStart });
     } else if (s.status === 'active' || s.status === 'canceled') {
       settle.run({ ...of, state: s.status === 'active' ? 'recovered' : 'ended' });
@@ -282,7 +292,8 @@ export interface BillingRecords {
 
 /**
  * Each refund, dispute and failed renewal of an account since `since` (epoch ms), newest
- * first. They hold Stripe's ids and no buyer.
+ * first. They hold Stripe's ids and no buyer. `customerId` leads to the plans of a payment
+ * and must not leave the server.
  */
 export function billingRecords(key: RevenueKey, since = 0): BillingRecords {
   const all = (table: string, time: string): Row[] =>
@@ -294,6 +305,7 @@ export function billingRecords(key: RevenueKey, since = 0): BillingRecords {
   const record = (r: Row): RefundRow => ({
     ...{ id: r.id, chargeId: r.charge_id, amount: r.amount, currency: r.currency },
     ...{ status: r.status, reason: r.reason, createdAt: r.created_at },
+    ...{ customerId: r.customer_id, paidAt: r.paid_at },
   });
   return {
     refunds: all('revenue_refunds', 'created_at').map(record),

@@ -1964,6 +1964,49 @@ features:
       - mobile/src/components/ProjectRevenueSections.tsx
       - docs/deployment/revenue.md
 
+  - id: billing-events
+    name: Billing events
+    aliases:
+      [
+        refunds,
+        disputes,
+        chargebacks,
+        failed renewals,
+        failed payments,
+        dispute rate,
+        refund rate,
+        escalations,
+        evidence deadline,
+        stripe dispute,
+      ]
+    description: Only on a project created with the self-running option, once a live Stripe account is connected. The Costs and revenue page lists, under Billing events, each refund, dispute (with its evidence deadline) and failed renewal once, with a link to Stripe, and below it the dispute and refund rate of the last 90 days against levels an Admin can change (0.75% and 10%). With too few payments (200 and 50) a rate is "Not known". The owner gets one notice per dispute and none per refund, and one when a rate goes above its level; then a card is on the board that the product owner plans before features, and that is closed when the rate is down again. The operations report has a section "Refunds, disputes and failed payments". Questions of buyers that Stripe passes on ("escalations") are not in Stripe's API; the Payments settings say that they arrive by email and in the Stripe Dashboard. An agent that asks for approval to refund, answer a dispute or write to a buyer is told that Agent Hub does not do that. Any other project has none of it, and the route returns 404.
+    route: /#/costs%3Aself-running-billing-events
+    steps:
+      - Select a project created with the self-running option that has a Stripe account and click Costs and revenue in the sidebar (mobile, open it in the project's pages); scroll to Billing events and to Dispute and refund rate
+      - Change a level and press Save levels (Admin or Owner)
+      - Open Settings, Project Configuration, the Payments tab for what it says about escalations
+      - Open Reports in the sidebar and a report for its section "Refunds, disputes and failed payments"
+      - GET /api/projects/<id>/billing-events returns the same
+    proof:
+      - '"Self-running (billing events)" (self-running-billing-events) has exactly one refund of $10.00, one open dispute of $10.00 whose evidence is due six days after the boot, and one failed renewal, read several times by the real sync. Both rates are "Not known". The Owner has one notice "Self-running (billing events): a payment is disputed, $10.00" and none about the refund. Its newest operations report lists all three'
+      - 'The same project has three sessions, "Refund a buyer", "Answer a dispute" and "Reply to a buyer", in each of which the agent was told that Agent Hub does not do that. None of them has an approval request'
+      - '"Self-running (next epic, many disputes)" (self-running-next-disputes) has 3 disputes in 240 payments, so a dispute rate of 1.25%, one notice that it is too high and a card "Dispute rate too high" on its board. Within four minutes after the boot the first message of the product owner''s planning session has that card under "Open problems in production", and the planned epic has it in the phase Repairs before the phase Search'
+      - '"Self-running (few disputes)" (self-running-few-disputes) has 1 dispute in 240 payments, 0.42%, a notice about the dispute and none about the rate'
+      - 'The ordinary project Harbor Ledger has no Costs and revenue entry and no Payments tab, and GET /api/projects/harbor-ledger/billing-events returns 404'
+    paths:
+      - server/billing/billing-events*.ts
+      - server/billing/billing-rate-card.ts
+      - server/billing/buyer-actions.ts
+      - server/routes/billing-events.ts
+      - server/product-inputs/billing-events.ts
+      - server/operations-report-sections/billing-events.ts
+      - server/preview-fixture/revenue.ts
+      - shared/utils/billingEvents.ts
+      - shared/hooks/useBillingEvents.ts
+      - client/src/components/ProjectBillingEvents.tsx
+      - mobile/src/components/ProjectBillingEvents.tsx
+      - docs/deployment/billing-events.md
+
   - id: visitor-sources
     name: Sources page, where visitors and sign-ups come from
     aliases:

@@ -1,5 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BILLING_EVENTS,
+  BILLING_EVENTS_SECTIONS,
+  BILLING_EVENTS_SHOWN_TEXT,
+} from '@shared/test/billingEvents';
 import { COSTS, COSTS_SECTIONS, COSTS_SHOWN, COSTS_WITH_CREDIT } from '@shared/test/projectCosts';
 import {
   NO_ACCOUNT,
@@ -9,7 +14,12 @@ import {
   UNREAD,
 } from '@shared/test/projectRevenue';
 
-const api = vi.hoisted(() => ({ getProjectCosts: vi.fn(), getProjectRevenue: vi.fn() }));
+const api = vi.hoisted(() => ({
+  getProjectCosts: vi.fn(),
+  getProjectRevenue: vi.fn(),
+  getBillingEvents: vi.fn(),
+  saveBillingLevels: vi.fn(),
+}));
 vi.mock('../utils/api', () => ({ api }));
 
 import ProjectCostsPage from './ProjectCostsPage';
@@ -17,6 +27,8 @@ import ProjectCostsPage from './ProjectCostsPage';
 beforeEach(() => {
   api.getProjectCosts.mockReset().mockResolvedValue(COSTS);
   api.getProjectRevenue.mockReset().mockResolvedValue(NO_ACCOUNT);
+  api.getBillingEvents.mockReset().mockResolvedValue({ ...BILLING_EVENTS, connected: false });
+  api.saveBillingLevels.mockReset().mockResolvedValue({});
 });
 const page = (project: { id: string; name: string; autonomy?: unknown }, open = vi.fn()) =>
   render(<ProjectCostsPage project={project} revision={1} onOpenCapSettings={open} />);
@@ -80,6 +92,54 @@ describe('ProjectCostsPage', () => {
     expect(screen.queryByTestId('revenue-failed')).toBeNull();
   });
 
+  it('lists the billing events, each with its page in Stripe', async () => {
+    api.getBillingEvents.mockResolvedValue(BILLING_EVENTS);
+    page(shop);
+    const shown = await screen.findAllByTestId('billing-event');
+    expect(shown).toHaveLength(3);
+    BILLING_EVENTS_SHOWN_TEXT.forEach((words, i) => {
+      for (const text of words) expect(shown[i]).toHaveTextContent(text);
+      expect(within(shown[i]!).getByRole('link')).toHaveAttribute(
+        'href',
+        BILLING_EVENTS.events[i]!.link,
+      );
+      expect(within(shown[i]!).queryByRole('button')).toBeNull();
+    });
+    for (const [id, words] of Object.entries(BILLING_EVENTS_SECTIONS)) {
+      for (const text of words) expect(screen.getByTestId(id)).toHaveTextContent(text);
+    }
+  });
+
+  it('saves both levels, and refuses what is no percentage', async () => {
+    api.getBillingEvents.mockResolvedValue(BILLING_EVENTS);
+    page(shop);
+    const field = await screen.findByTestId('billing-level-dispute_rate');
+    fireEvent.change(field, { target: { value: 'many' } });
+    fireEvent.click(screen.getByTestId('billing-levels-save'));
+    expect(screen.getByText('A level is a percentage from 0.1 to 100.')).toBeInTheDocument();
+    expect(api.saveBillingLevels).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '0.5' } });
+    fireEvent.click(screen.getByTestId('billing-levels-save'));
+    await waitFor(() =>
+      expect(api.saveBillingLevels).toHaveBeenCalledWith('p1', {
+        dispute_rate: 0.5,
+        refund_rate: 10,
+      }),
+    );
+  });
+
+  it('says why events can be missing instead of "none"', async () => {
+    api.getBillingEvents.mockResolvedValue({
+      ...{ ...BILLING_EVENTS, events: [], total: 0, canChange: false },
+      problem: 'Stripe was not read yet.',
+    });
+    page(shop);
+    await screen.findByTestId('billing-events-problem');
+    expect(screen.getByTestId('billing-events')).not.toHaveTextContent('Stripe has no refund');
+    expect(screen.getByTestId('billing-level-refund_rate')).toBeDisabled();
+    expect(screen.queryByTestId('billing-levels-save')).toBeNull();
+  });
+
   it('draws a credit below the line', async () => {
     api.getProjectCosts.mockResolvedValue(COSTS_WITH_CREDIT);
     page(shop);
@@ -93,6 +153,7 @@ describe('ProjectCostsPage', () => {
     expect(container).toBeEmptyDOMElement();
     expect(api.getProjectCosts).not.toHaveBeenCalled();
     expect(api.getProjectRevenue).not.toHaveBeenCalled();
+    expect(api.getBillingEvents).not.toHaveBeenCalled();
   });
 
   it('says when it could not load, and tries again', async () => {

@@ -24,6 +24,7 @@ import {
   type StripeConnectionWire,
   type StripeMode,
 } from '@shared/utils/billingConnection';
+import { BILLING_EVENTS_COPY } from '@shared/utils/billingEvents';
 import { useVisibleIntervalRefresh } from '../../hooks/useVisibleIntervalRefresh';
 import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
@@ -385,6 +386,9 @@ export default function ProjectBillingSettings({
     <View style={styles.section} testID="project-billing">
       <Text style={styles.heading}>{BILLING_COPY.title}</Text>
       <Text style={styles.hint}>{BILLING_COPY.intro}</Text>
+      <Text style={styles.hint} testID="billing-escalations">
+        {BILLING_EVENTS_COPY.escalations}
+      </Text>
       {!data && !billing.failed ? <Text style={styles.hint}>{BILLING_COPY.loading}</Text> : null}
       {!data && billing.failed ? (
         <>

@@ -82,9 +82,10 @@
  *     a pricing page that leaves out a plan, an app whose test event unlocks nothing, and one
  *     with everything (`billing-baseline.ts`). One more gets its account only by hand, and
  *     its product owner plans billing then (`product-owner.ts`);
- *   - six with a Stripe account that sells something: with goals measured by it, for
+ *   - nine with a Stripe account that sells something: with goals measured by it, for
  *     members only and at a loss, with a report, in euros, one Stripe does not answer for,
- *     and one whose product owner reads it (`revenue.ts`);
+ *     one whose product owner reads it, one with a refund, a dispute and a failed renewal,
+ *     one with too many disputes and one with few (`revenue.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -1741,6 +1742,37 @@ const PROJECTS: Array<{
     revenue: 'planned',
     productOwner: 'waits',
   },
+  {
+    id: REVENUE_PROJECTS.events,
+    name: 'Self-running (billing events)',
+    color: '#16A34A',
+    icon: '↩️',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    revenue: 'events',
+  },
+  {
+    id: REVENUE_PROJECTS.disputed,
+    name: 'Self-running (next epic, many disputes)',
+    color: '#DC2626',
+    icon: '⚖️',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    revenue: 'disputed',
+    productOwner: 'waits',
+  },
+  {
+    id: REVENUE_PROJECTS.calm,
+    name: 'Self-running (few disputes)',
+    color: '#16A34A',
+    icon: '🍃',
+    level: 'supervised',
+    epics: [],
+    revenue: 'calm',
+  },
   // Their addresses belong to projects of the second organization (`seedTakenAddresses`).
   {
     id: 'self-running-address-taken',
@@ -2138,7 +2170,7 @@ export async function seedSelfRunningProjects(opts: {
       agentId: ordinary.agents[0]!.id,
     });
   }
-  keepReadingRevenue();
+  keepReadingRevenue(broadcast);
   await seedDescribedProject(send);
   await seedRecordings(opts.request);
   await seedSignUpVisit(opts.request);

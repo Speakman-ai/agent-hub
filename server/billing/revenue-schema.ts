@@ -105,6 +105,8 @@ export const REVENUE_SCHEMA = `
     status      TEXT NOT NULL,
     reason      TEXT,
     created_at  INTEGER NOT NULL,
+    customer_id TEXT,
+    paid_at     INTEGER,
     PRIMARY KEY (org_id, project_id, account_id, id)
   );
   CREATE TABLE IF NOT EXISTS revenue_disputes (${KEY},
@@ -116,6 +118,8 @@ export const REVENUE_SCHEMA = `
     reason      TEXT,
     due_by      INTEGER,
     created_at  INTEGER NOT NULL,
+    customer_id TEXT,
+    paid_at     INTEGER,
     PRIMARY KEY (org_id, project_id, account_id, id)
   );
   CREATE TABLE IF NOT EXISTS revenue_failed_renewals (${KEY},

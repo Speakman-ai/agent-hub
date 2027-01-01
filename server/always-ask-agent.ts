@@ -8,6 +8,9 @@
  * For a session that runs on a person's desktop app this still runs on the Hub
  * (`desktop-runner/hub-approvals.ts`).
  *
+ * What the Hub never does, such as a refund, is refused before anyone is asked
+ * (`billing/buyer-actions.ts`).
+ *
  * Any other request, and every request on a project without the self-running
  * option, is `runApprovalReActStep` unchanged.
  */
@@ -22,6 +25,7 @@ import {
   type ApprovalStepOutcome,
   unparkApprovalRequest,
 } from './approval-requests.js';
+import { buyerActionRefusal } from './billing/buyer-actions.js';
 import type { ApprovalRequest } from './approvals-store.js';
 import type { DesktopTurnSource } from './desktop-runner/turn-policy.js';
 import { lastMessageFromPerson } from './message-person.js';
@@ -50,6 +54,8 @@ export async function runApprovalAction(
   project: Project | null | undefined,
 ): Promise<ApprovalStepOutcome> {
   if (!project?.autonomy) return runApprovalReActStep(input, ctx, deps);
+  const refusal = buyerActionRefusal(project, input);
+  if (refusal) return refusal;
   const org = turnOrg ?? currentOrg();
   // Who sent the last message and which saved rules apply are read there too.
   return runInOrg(org, () => approvalInOrg(input, ctx, deps, project, org.orgId));

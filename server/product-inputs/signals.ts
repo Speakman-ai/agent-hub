@@ -1,6 +1,6 @@
 /**
  * Open cards that stand for a problem of the live app: filed from a signal or a log error,
- * because a deploy failed its health check, or for a critical or high security finding.
+ * because a deploy failed its health check or a dispute or refund rate is too high, or for a critical or high security finding.
  * All of them come before features in a plan. Read by the source stored on the card.
  */
 import { getStmts } from '../db.js';
@@ -16,6 +16,7 @@ const SIGNAL_CARD_SOURCES: readonly CardSourceType[] = [
   'signal',
   'log_issue',
   'deploy_health',
+  'payment_rate',
   SECURITY_CARD_SOURCE,
 ];
 const SHOWN = 40;

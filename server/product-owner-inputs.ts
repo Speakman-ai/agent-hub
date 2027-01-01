@@ -18,6 +18,7 @@ import './product-inputs/backlog.js';
 import './product-inputs/plans.js';
 import './product-inputs/costs.js';
 import './product-inputs/revenue.js';
+import './product-inputs/billing-events.js';
 
 /** Longest text of one input, in characters. */
 export const PRODUCT_INPUT_MAX = 4_000;
