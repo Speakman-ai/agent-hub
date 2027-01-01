@@ -94,7 +94,7 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
     expect(result.config.on).toContain('manual');
   });
 
-  it('fans onto the GHA-parity jobs (build, test, lint, secret-scan) plus the finalize-only openapi, formal-verify, editor-build, registries, consistency, terraform and test-data gates, with a 13-way test matrix', async () => {
+  it('fans onto the GHA-parity jobs (build, test, lint, secret-scan) plus the finalize-only openapi, formal-verify, editor-build, registries, consistency, terraform, test-data and release-images gates, with a 13-way test matrix', async () => {
     const result = await loadCiConfigFromFile(CI_YAML_PATH);
     expect(result.ok).toBe(true);
     if (!result.ok || result.config.version !== 2) return;
@@ -110,6 +110,7 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
     // `editor-build` is finalize-only: it applies the code-server patch
     // series under editor-build/ against the pinned upstream. `terraform` is
     // finalize-only: it checks ops/terraform with the version the release pins.
+    // `release-images` builds the smaller Docker images a change touches.
     const jobIds = Object.keys(result.config.jobs).sort();
     expect(jobIds).toEqual([
       'build',
@@ -119,6 +120,7 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
       'lint',
       'openapi',
       'registries',
+      'release-images',
       'secret-scan',
       'terraform',
       'test',
@@ -174,11 +176,11 @@ describe('agent-hub repo: .agent-hub/ci.yaml', () => {
 
     // The full expansion is what the orchestrator actually fans out.
     // Single-instance jobs (build, consistency, editor-build, formal-verify, lint,
-    // openapi, registries, secret-scan, terraform, test-data)
-    // + 13 test shards = 23 concurrent runners. Pin it so a future "single global runner"
+    // openapi, registries, release-images, secret-scan, terraform, test-data)
+    // + 13 test shards = 24 concurrent runners. Pin it so a future "single global runner"
     // refactor surfaces here.
     const instances = expandJobInstances(result.config, {});
-    expect(instances).toHaveLength(23);
+    expect(instances).toHaveLength(24);
   });
 
   it('passes the matrix shard flag into sharded Vitest suites', async () => {

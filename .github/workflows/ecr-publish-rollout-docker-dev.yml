@@ -289,6 +289,11 @@ jobs:
           cache-from: type=gha,scope=agent-hub-server
           cache-to: type=gha,mode=max,scope=agent-hub-server,ignore-error=true
 
+      # A failure here holds the server rollout on purpose. The Hub host pulls this
+      # image at the server's own tag and hands it to every Finalize, deploy and
+      # preview job; without that tag the Hub starts with no runner image and none
+      # of them can run. It cannot fall back to the previous release's image either:
+      # the server drives the image's entrypoint and agent, which change with it.
       - name: Build + push Finalize runner image
         id: build_runner
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0

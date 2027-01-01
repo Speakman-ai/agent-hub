@@ -267,6 +267,7 @@ jobs:
           git-exec-callers.test.ts
           hub-credentials.test.ts
           packaged-server-files.test.ts
+          release-images.test.ts
           card-epic-link-callers.test.ts
           production-mail-isolation.test.ts
           removed-qa-module.test.ts
@@ -358,3 +359,18 @@ jobs:
           project-setup-status.test.ts
           routes/production-database.test.ts
           routes/project-stats-pipeline.test.ts
+
+  # ── Docker images of the release (finalize-only) ───────────────────
+  # Really builds, without pushing, the smaller images a workflow builds when this
+  # change touches a file they use; otherwise it says so and exits 0. Which images
+  # are left out, and why, is in server/test/release-image-checks.ts. The fast
+  # check of every image is release-images.test.ts in the `consistency` job.
+  # Mapped `finalize-only` in .agent-hub/ci-mirror.yaml.
+  release-images:
+    runs-on: ubuntu-24.04
+    retries: 1
+    steps:
+      - name: Install server dependencies
+        run: cd server && npm ci --ignore-scripts --include=dev
+      - name: Build the images this change touches
+        run: npm run build:changed-images

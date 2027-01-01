@@ -71,6 +71,7 @@
     "check:openapi-coverage": "npx tsx scripts/check-openapi-coverage.ts",
     "check:openapi-freshness": "npx tsx scripts/check-openapi-freshness.ts",
     "check:openapi": "npm run check:openapi-coverage && npm run check:openapi-freshness",
+    "build:changed-images": "cd server && npx tsx test/build-changed-images.ts",
     "check:workflow-drift": "npx tsx scripts/check-workflow-drift.ts",
     "editor-build:bump": "node editor-build/scripts/editor-build.mjs bump",
     "editor-build:weekly-check": "node editor-build/scripts/editor-build.mjs weekly-check",

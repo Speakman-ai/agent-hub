@@ -64,3 +64,6 @@ jobs:
   # No GitHub counterpart: the tests that read the preview fixture, on their own
   # for commits that only add test data (.agent-hub/test-data.yaml).
   test-data: finalize-only
+  # No GitHub counterpart: builds the release's smaller Docker images before merge
+  # when a change touches their files. The release workflow builds and pushes them.
+  release-images: finalize-only
