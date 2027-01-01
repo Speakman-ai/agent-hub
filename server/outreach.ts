@@ -52,11 +52,13 @@ import { outreachPlatform } from './outreach-platform.js';
 import { buildOutreachPrompt } from './outreach-prompt.js';
 import {
   BY_SETTING,
+  fingerprintOf,
   fullTextOf,
   lapseIn,
   moveDrafts,
   readReplies,
   sendRefusal,
+  sendsFromOf,
 } from './outreach-send.js';
 import type { OutreachDraftRow, OutreachRunRow } from './outreach-schema.js';
 import { wakeOutreach } from './outreach-wake.js';
@@ -81,6 +83,7 @@ import {
   OUTREACH_KIND_LABELS,
   OUTREACH_KIND_NOTES,
   OUTREACH_SENDABLE,
+  OUTREACH_STATE_LABELS,
   outreachSettings,
   type OutreachDraftWire,
   type OutreachHold,
@@ -392,27 +395,33 @@ const iso = (at: number | null): string | null => (at === null ? null : new Date
 
 function onApproval(project: Project, row: OutreachDraftRow, now: number): OutreachOnApproval {
   if (row.state === 'unconfirmed') {
-    return { action: 'none', text: 'Look whether it arrived, and mark it as sent if it did.' };
+    return {
+      ...{ action: 'none', code: null },
+      text: 'Look whether it arrived, and mark it as sent if it did.',
+    };
   }
   if (row.state !== 'drafted' && row.state !== 'declined') {
-    return { action: 'none', text: 'Nothing is left to do.' };
+    return { action: 'none', text: 'Nothing is left to do.', code: null };
   }
   const refused = sendRefusal(project, row, now);
-  if (refused) return { action: 'copy', text: refused.message };
+  if (refused) return { action: 'copy', text: refused.message, code: refused.code };
   const target = targetOf(row);
   switch (row.kind) {
     case 'message': {
       const { email } = outreachPlatform.mailbox(outreachOwner(project));
       return {
-        action: 'send',
+        ...{ action: 'send', code: null },
         text: `Agent Hub sends it from ${email} to ${target.name}, once.`,
       };
     }
     case 'directory':
-      return { action: 'send', text: `Agent Hub fills in the form at ${target.url}.` };
+      return {
+        ...{ action: 'send', code: null },
+        text: `Agent Hub fills in the form at ${target.url}.`,
+      };
     default:
       return {
-        action: 'send',
+        ...{ action: 'send', code: null },
         text: 'Agent Hub mails it to everybody who agreed to news from the app.',
       };
   }
@@ -425,10 +434,11 @@ export function outreachDraftWire(
 ): OutreachDraftWire {
   const target = targetOf(row);
   const pending = row.approval_id ? getApprovalRequest(row.approval_id) : null;
-  const withMailbox = row.kind === 'message' || row.kind === 'directory';
   const open = row.state === 'drafted' || row.state === 'approved' || row.state === 'declined';
+  const brought = broughtByLinks(row, opts.sources);
   return {
     ...{ id: row.id, kind: row.kind, state: row.state, revision: row.revision },
+    stateLabel: OUTREACH_STATE_LABELS[row.state],
     target:
       target.address && !opts.canDecide
         ? { ...target, address: maskAddress(target.address) }
@@ -437,15 +447,18 @@ export function outreachDraftWire(
     ...{ fullText: fullTextOf(project, row), form: formOf(row), campaign: row.campaign },
     onApproval: onApproval(project, row, opts.now),
     ...{ detail: row.detail, lapse: lapseIn(row) },
-    sendsFrom:
-      row.sent_from ??
-      (withMailbox && open ? outreachPlatform.mailbox(outreachOwner(project)).email : null),
+    sendsFrom: sendsFromOf(project, row),
+    fingerprint: fingerprintOf(project, row),
+    recipients:
+      row.kind === 'announcement' && open ? outreachPlatform.announcementRecipients(project) : null,
     approvalId: pending?.status === 'pending' ? pending.id : null,
     canDecide: opts.canDecide,
     result: {
       ...{ sentAt: iso(row.sent_at), messageId: row.message_id },
       ...{ announcementId: row.announcement_id, text: row.result, repliedAt: iso(row.replied_at) },
-      ...broughtByLinks(row, opts.sources),
+      ...{ url: row.sent_url, signUps: brought.signUps },
+      // No visit found means none only where visits are counted.
+      visits: brought.visits || (opts.sources?.countedUntil ? 0 : null),
     },
     withoutAsking: row.approved_by === BY_SETTING,
     ...{ createdAt: iso(row.created_at)!, decidedAt: iso(row.decided_at) },
@@ -513,6 +526,7 @@ export function outreachWire(
       reason: r.state === 'nothing' ? r.nothing_reason : r.problem,
       ...{ createdAt: iso(r.created_at)!, endedAt: iso(r.ended_at) },
     })),
+    waiting: countWaitingDrafts(project.id),
     drafts: listDrafts(project.id).map((row) =>
       outreachDraftWire(project, row, { canDecide: opts.canDecide(row), sources, now }),
     ),

@@ -33,6 +33,7 @@ import { colors } from '../theme/colors';
 import { daysUntilPurge, parseDate } from '../utils/time';
 import { isSidebarHiddenAgent } from '@shared/utils/sidebarAgents';
 import { hubSidebarSessions, rememberPreSimpleTarget, writeShellMode } from '../utils/simpleShell';
+import OutreachWaitingBadge from './OutreachWaitingBadge';
 import { projectNavGroups } from '../utils/projectMenu';
 import { REPOSITORY_DESTINATION_KEYS } from '@shared/utils/projectDestinations';
 import { isSidebarSessionActionable } from '../utils/sidebarSchedule';
@@ -815,6 +816,7 @@ export default function DrawerContent({ navigation }: any) {
           </Text>
         </View>
       )}
+      {entry.key === 'outreach' ? <OutreachWaitingBadge project={project} /> : null}
       {entry.key === 'support' && unreadTicketCounts?.[project.id] > 0 && (
         <View style={[styles.unreadBadge, styles.countBadge]}>
           <Text style={styles.unreadBadgeText}>

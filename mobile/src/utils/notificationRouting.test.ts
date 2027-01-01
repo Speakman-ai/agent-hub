@@ -480,6 +480,10 @@ describe('routeInboxNotification — explicit route', () => {
   });
 
   it('parses the web hash and path link forms', () => {
+    const outreach = routeFromWebLink('#/outreach%3Ashop');
+    expect(notificationRouteToNavigation(outreach)).toEqual({
+      ...{ screen: 'Outreach', params: { projectId: 'shop' } },
+    });
     expect(routeFromWebLink('#/kanban:p1?card=c1')).toEqual({
       kind: 'kanban',
       projectId: 'p1',

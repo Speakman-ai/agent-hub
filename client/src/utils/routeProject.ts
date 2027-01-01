@@ -14,6 +14,7 @@ const PROJECT_ROUTE_HEADS = new Set([
   'stats',
   'costs',
   'sources',
+  'outreach',
   'reports',
   'evidence',
   'launch',

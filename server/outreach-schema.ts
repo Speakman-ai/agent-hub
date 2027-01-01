@@ -80,6 +80,8 @@ export interface OutreachDraftRow {
   retry_at: number;
   sent_at: number | null;
   sent_from: string | null;
+  /** Where a person says it can be seen. */
+  sent_url: string | null;
   message_id: string | null;
   thread_id: string | null;
   announcement_id: string | null;
@@ -163,6 +165,7 @@ export const OUTREACH_SCHEMA = `
     retry_at        INTEGER NOT NULL DEFAULT 0,
     sent_at         INTEGER,
     sent_from       TEXT,
+    sent_url        TEXT,
     message_id      TEXT,
     thread_id       TEXT,
     announcement_id TEXT,
@@ -205,4 +208,5 @@ export const OUTREACH_DRAFT_COLUMNS = [
   'approved_from',
   'lapse_json',
   'asked_account',
+  'sent_url',
 ] as const;

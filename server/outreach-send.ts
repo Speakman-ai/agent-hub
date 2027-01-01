@@ -21,6 +21,7 @@
  * did not, so a crash or a lost answer never sends a second time. Whoever gets a message is
  * written down in the same step, and that row is unique.
  */
+import { createHash } from 'crypto';
 import {
   askPerson,
   asksPersonFor,
@@ -119,6 +120,29 @@ export const fullTextOf = (project: Project, row: OutreachDraftRow): string =>
   row.kind === 'message'
     ? messageText(row.body, targetOf(row), settingsOf(project), project.name || project.id)
     : row.body;
+
+/** The account it would go out from now, or the one it left or may have left from. */
+export function sendsFromOf(project: Project, row: OutreachDraftRow): string | null {
+  if (row.kind !== 'message' && row.kind !== 'directory') return null;
+  return row.state === 'drafted' || row.state === 'declined'
+    ? outreachPlatform.mailbox(outreachOwner(project)).email
+    : (row.sent_from ?? row.approved_from);
+}
+
+/**
+ * Stands for everything that would leave, as a person reads it before they approve. The
+ * revision does not: the sender and the account can change without an edit of the draft.
+ */
+export const fingerprintOf = (project: Project, row: OutreachDraftRow): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        ...[row.revision, row.target_json, row.subject, fullTextOf(project, row), row.form_json],
+        ...[sendsFromOf(project, row), settingsOf(project).senderName],
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 32);
 
 // --- What forbids a draft ---------------------------------------------------
 
@@ -310,6 +334,9 @@ function giveBack(row: OutreachDraftRow, lapse: OutreachLapse): void {
   });
 }
 
+/** Tells open pages of a change that no route and no look of the job made. */
+let draftChanged: (projectId: string) => void = () => {};
+
 /** What the app's email asks before the relay may have an announcement of this agent. */
 const announcementAuthority = {
   lapsed: ({ id }: { id: string }, project: Project): string | null => {
@@ -321,7 +348,9 @@ const announcementAuthority = {
   takenBack: ({ id }: { id: string }, project: Project): void => {
     const row = draftOfAnnouncement(project.id, id);
     const lapse = row && lapseNow(project, row, Date.now());
-    if (lapse) giveBack(row, lapse);
+    if (!lapse) return;
+    giveBack(row, lapse);
+    draftChanged(project.id);
   },
 };
 registerAnnouncementAuthority(OUTREACH_WAITING_TYPE, announcementAuthority);
@@ -385,12 +414,15 @@ export function approveDraft(
 export function declineDraft(
   project: Project,
   row: OutreachDraftRow,
-  opts: { neverContact?: boolean; now?: number } = {},
+  opts: { reason?: string | undefined; neverContact?: boolean; now?: number } = {},
 ): OutreachResult {
   const now = opts.now ?? Date.now();
+  const reason = opts.reason?.trim();
   // One that is approved can still be stopped until it is on its way.
   const moved = moveDraft(row, ['drafted', 'approved', 'unconfirmed'], {
-    ...{ state: 'declined', detail: 'A person said no.', approval_id: null, decided_at: now },
+    ...{ state: 'declined', approval_id: null, decided_at: now },
+    // The agent reads it on its next run.
+    detail: reason ? `A person said no: ${reason}` : SAID_NO,
   });
   if (!moved) return refuse(OUTREACH_ERROR.wrongState, 'This draft cannot be declined any more.');
   closeRequest(row);
@@ -402,11 +434,12 @@ export function declineDraft(
 export function markSentByPerson(
   project: Project,
   row: OutreachDraftRow,
+  sent: { at?: number; url?: string | undefined } = {},
   now = Date.now(),
 ): OutreachResult {
   const moved = moveDraft(row, ['drafted', 'declined', 'unconfirmed'], {
     ...{ state: 'sent_by_person', detail: null, approval_id: null, lapse_json: null },
-    ...{ decided_at: now, sent_at: now },
+    ...{ decided_at: now, sent_at: sent.at ?? now, sent_url: sent.url ?? null },
   });
   if (!moved) {
     return refuse(OUTREACH_ERROR.wrongState, 'This draft was approved or sent already.');
@@ -568,6 +601,8 @@ const NOT_PASSED_ON = 'Agent Hub could not pass on the answer, so it was not sen
 /** Hear what people answer. Call it once at boot. */
 export function initOutreachApproval(deps: {
   findProject: (id: string) => Project | null;
+  /** The draft looks different now, for who has it open. */
+  changed: (projectId: string) => void;
 }): () => void {
   const rowOf = (approval: ApprovalRequest): OutreachDraftRow | null => {
     const [, id = '', revision = ''] = /^(.+):(\d+)$/.exec(approval.waiting!.ref) ?? [];
@@ -579,7 +614,12 @@ export function initOutreachApproval(deps: {
     moveDraft(row, ['drafted'], {
       ...{ state: 'declined', approval_id: null, detail, decided_at: Date.now() },
     });
-  return registerWaitingWork(OUTREACH_WAITING_TYPE, {
+  draftChanged = deps.changed;
+  const told = (row: OutreachDraftRow | null): void => {
+    const now = row && getDraft(row.id);
+    if (now && JSON.stringify(now) !== JSON.stringify(row)) draftChanged(now.project_id);
+  };
+  const handler: Parameters<typeof registerWaitingWork>[1] = {
     tell: (approval) => {
       const row = rowOf(approval);
       const project = approval.projectId ? deps.findProject(approval.projectId) : null;
@@ -615,6 +655,20 @@ export function initOutreachApproval(deps: {
       // A second try after the notice failed.
       const [id = ''] = approval.waiting!.ref.split(':');
       return getDraft(id)?.detail === how ? how : null;
+    },
+  };
+  return registerWaitingWork(OUTREACH_WAITING_TYPE, {
+    tell: (approval) => {
+      const before = rowOf(approval);
+      const done = handler.tell(approval);
+      told(before);
+      return done;
+    },
+    end: (approval) => {
+      const before = rowOf(approval);
+      const how = handler.end(approval);
+      told(before);
+      return how;
     },
   });
 }

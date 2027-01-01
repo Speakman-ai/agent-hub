@@ -36,9 +36,10 @@ export function canCopy(text: any) {
  * when the payload was empty or the underlying provider threw.
  *
  * Optional `provider` is used in tests to avoid loading expo-clipboard.
+ * `exact` copies every character as it is, for text a person edited to be sent.
  */
-export async function copyToClipboard(text: any, { provider }: any = {}) {
-  const payload = sanitizeCopyPayload(text);
+export async function copyToClipboard(text: any, { provider, exact = false }: any = {}) {
+  const payload = exact && canCopy(text) ? text : sanitizeCopyPayload(text);
   if (!payload) return false;
   const p = provider || (await getDefaultProvider());
   try {

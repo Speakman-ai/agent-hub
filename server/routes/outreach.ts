@@ -3,6 +3,7 @@
  * answers to them, and the settings. A project created without the option answers 404.
  *
  *   GET  /api/projects/:projectId/outreach/drafts
+ *   GET  /api/projects/:projectId/outreach/waiting
  *   PUT  /api/projects/:projectId/outreach/drafts/:draftId
  *   POST /api/projects/:projectId/outreach/drafts/:draftId/approve
  *   POST /api/projects/:projectId/outreach/drafts/:draftId/decline
@@ -18,12 +19,13 @@ import { isPersonStart } from '../person-caller.js';
 import { stayInOrg } from '../org-work.js';
 import { withUnaskedAccount } from '../outreach-account.js';
 import { withSendingWithoutAsking } from '../outreach-ask.js';
-import { getDraft } from '../outreach-drafts-store.js';
+import { countWaitingDrafts, getDraft } from '../outreach-drafts-store.js';
 import type { OutreachDraftRow } from '../outreach-schema.js';
 import {
   approveDraft,
   declineDraft,
   editDraft,
+  fingerprintOf,
   markSentByPerson,
   type OutreachResult,
 } from '../outreach-send.js';
@@ -38,7 +40,16 @@ import {
 } from '../../shared/utils/outreach.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import { autonomyWriteRefusal, isAutonomyOwner, outreachOwnerRefusal } from './project-autonomy.js';
-import { ApproveSchema, DeclineSchema, EditSchema, SettingsSchema } from './outreach.openapi.js';
+import {
+  ApproveSchema,
+  DeclineSchema,
+  EditSchema,
+  SentSchema,
+  SettingsSchema,
+} from './outreach.openapi.js';
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 
 const STATUS: Partial<Record<OutreachErrorCode, number>> = {
   [OUTREACH_ERROR.notFound]: 404,
@@ -115,19 +126,26 @@ export default function createOutreachRoutes(
         res.status(STATUS[result.code] ?? 409).json({ error: result.message, code: result.code });
     };
 
-  const changed = (row: OutreachDraftRow, revision: number | undefined): OutreachResult | null =>
-    revision !== undefined && revision !== row.revision
+  const changedUnless = (same: boolean): OutreachResult | null =>
+    !same
       ? {
           ...{ ok: false, code: OUTREACH_ERROR.changed },
           message: 'The draft was changed since you opened it. Read it again.',
         }
       : null;
+  const changed = (row: OutreachDraftRow, revision: number | undefined) =>
+    changedUnless(revision === undefined || revision === row.revision);
   const wrong = (error: { issues: Array<{ path: PropertyKey[]; message: string }> }): string =>
     error.issues.map((i) => `${i.path.map(String).join('.')}: ${i.message}`).join('; ');
 
   router.get('/api/projects/:projectId/outreach/drafts', (req: Request, res: Response) => {
     const project = projectOf(req, res);
     if (project) answer(req, res, project);
+  });
+
+  router.get('/api/projects/:projectId/outreach/waiting', (req: Request, res: Response) => {
+    const project = projectOf(req, res);
+    if (project) res.json({ waiting: countWaitingDrafts(project.id) });
   });
 
   router.put(
@@ -146,9 +164,11 @@ export default function createOutreachRoutes(
       const parsed = ApproveSchema.safeParse(req.body ?? {});
       if (!parsed.success) return wrong(parsed.error);
       const by = (req as AuthenticatedRequest).authUserId ?? 'local';
+      const { revision, fingerprint, sendsFrom } = parsed.data;
       return (
-        changed(row, parsed.data.revision) ??
-        approveDraft(project, row, by, Date.now(), parsed.data.sendsFrom)
+        changed(row, revision) ??
+        changedUnless(fingerprint === undefined || fingerprint === fingerprintOf(project, row)) ??
+        approveDraft(project, row, by, Date.now(), sendsFrom)
       );
     }),
   );
@@ -158,13 +178,24 @@ export default function createOutreachRoutes(
     decide((project, row, req) => {
       const parsed = DeclineSchema.safeParse(req.body ?? {});
       if (!parsed.success) return wrong(parsed.error);
-      return declineDraft(project, row, { neverContact: parsed.data.neverContact ?? false });
+      const { reason, neverContact = false } = parsed.data;
+      return declineDraft(project, row, { reason, neverContact });
     }),
   );
 
   router.post(
     '/api/projects/:projectId/outreach/drafts/:draftId/sent',
-    decide((project, row) => markSentByPerson(project, row)),
+    decide((project, row, req) => {
+      const parsed = SentSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return wrong(parsed.error);
+      const { sentAt, url } = parsed.data;
+      const now = Date.now();
+      // The clock of whoever says so may be a little ahead.
+      const at = sentAt === undefined ? now : Date.parse(sentAt);
+      if (at > now + 5 * MINUTE) return 'sentAt: the day is in the future';
+      if (at < row.created_at - DAY) return 'sentAt: the day is before the draft was written';
+      return markSentByPerson(project, row, { at: Math.min(at, now), url }, now);
+    }),
   );
 
   router.put('/api/projects/:projectId/outreach/settings', (req: Request, res: Response) => {

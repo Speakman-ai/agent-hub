@@ -39,7 +39,7 @@ import {
 } from '../outreach-drafts-store.js';
 import { setOutreachPlatform, type OutreachPlatform } from '../outreach-platform.js';
 import type { OutreachDraftRow } from '../outreach-schema.js';
-import { approveDraft } from '../outreach-send.js';
+import { approveDraft, initOutreachApproval } from '../outreach-send.js';
 import {
   MAX_WAITING,
   OUTREACH_TICK_MS,
@@ -294,6 +294,7 @@ class World {
 function as(
   who: 'owner' | 'admin' | 'owner-agent' | 'owner-key' | 'user',
   w: World,
+  broadcast: (event: Record<string, unknown>) => void = () => {},
 ): (method: 'get' | 'put' | 'post', url: string, body?: object) => supertest.Test {
   const app = express();
   app.use(express.json());
@@ -308,7 +309,7 @@ function as(
   app.use(
     createOutreachRoutes({
       ...{ findProject: (id) => (id === w.id ? w.project : null), saveProjects: () => {} },
-      ...{ broadcast: () => {}, config: routeDeps.config },
+      ...{ broadcast, config: routeDeps.config },
     }),
   );
   return (method, url, body) => {
@@ -1322,6 +1323,122 @@ describe('what others show', () => {
   });
 });
 
+describe('what the page shows and takes', () => {
+  it('counts what waits, and only that', async () => {
+    const w = await new World().make();
+    const api = as('owner', w);
+    const [first] = [w.put(), w.put({ state: 'sent_by_hub' }), w.put({ state: 'declined' })];
+    w.put({}, { name: 'Bob Marsh', address: 'bob@market.example' });
+    expect((await api('get', '/waiting').expect(200)).body).toEqual({ waiting: 2 });
+    const { body } = await api('post', `/drafts/${first!.id}/decline`, {}).expect(200);
+    expect(body.waiting).toBe(1);
+    expect((await api('get', '/waiting').expect(200)).body).toEqual({ waiting: 1 });
+  });
+
+  it('keeps the reason of a person who declines, and the agent reads it', async () => {
+    const w = await new World().make();
+    const row = w.put();
+    const reason = 'She writes about fashion, not about food.';
+    const { body } = await as('owner', w)('post', `/drafts/${row.id}/decline`, { reason });
+    expect(body.drafts[0]).toMatchObject({
+      ...{ state: 'declined', stateLabel: 'Declined' },
+      detail: `A person said no: ${reason}`,
+    });
+    await w.run();
+    expect(w.prompts[0]).toContain(reason);
+  });
+
+  it('keeps the day and the link of what a person sent', async () => {
+    const w = await new World().make();
+    const api = as('owner', w);
+    const row = w.put({ kind: 'community_post', created_at: clock - 3 * DAY });
+    const sentAt = new Date(clock - DAY).toISOString();
+    for (const wrong of [
+      { url: 'javascript:alert(1)' },
+      { url: 'not a link' },
+      { sentAt: new Date(clock + DAY).toISOString() },
+      { sentAt: new Date(clock - 9 * DAY).toISOString() },
+    ]) {
+      await api('post', `/drafts/${row.id}/sent`, wrong).expect(400);
+    }
+    expect(getDraft(row.id)!.state).toBe('drafted');
+    const url = 'https://forum.example/tools/123';
+    const { body } = await api('post', `/drafts/${row.id}/sent`, { sentAt, url }).expect(200);
+    expect(body.drafts[0]).toMatchObject({ state: 'sent_by_person', result: { sentAt, url } });
+  });
+
+  it('says why it does not send, whom an announcement reaches, and that visits are unknown', async () => {
+    const w = await new World().make();
+    const undo = setOutreachPlatform({ announcementRecipients: () => 31 });
+    w.put();
+    w.put({ kind: 'announcement' }, { name: 'Signed-up users' });
+    mailbox = unconnected;
+    const [news, message] = w.wire().drafts;
+    expect(message).toMatchObject({
+      onApproval: { action: 'copy', code: 'outreach_no_gmail', text: 'No Gmail is connected.' },
+      ...{ recipients: null, result: { visits: null, signUps: null } },
+    });
+    expect(news).toMatchObject({ onApproval: { action: 'send', code: null }, recipients: 31 });
+    undo();
+  });
+
+  it('approves only what was read, sender and Gmail account included', async () => {
+    const w = await new World().make();
+    const api = as('owner', w);
+    const row = w.put();
+    const entry = w.put({
+      ...{ kind: 'directory', body: '', subject: '' },
+      form_json: JSON.stringify({ fields: ENTRY.fields, submit: ENTRY.submit }),
+      target_json: JSON.stringify({ name: ENTRY.target, url: ENTRY.url }),
+    });
+    const read = (id: string) => {
+      const { revision, fingerprint } = w.wire().drafts.find((d) => d.id === id)!;
+      return { revision, fingerprint };
+    };
+    const [message, form] = [read(row.id), read(entry.id)];
+    const refused = async () => {
+      for (const [id, body] of [
+        [row.id, message],
+        [entry.id, form],
+      ] as const) {
+        const res = await api('post', `/drafts/${id}/approve`, body).expect(409);
+        expect(res.body.code).toBe('outreach_draft_changed');
+        expect(getDraft(id)!.state).toBe('drafted');
+      }
+    };
+    await api('put', '/settings', { senderName: 'Somebody Else' }).expect(200);
+    await refused();
+    await api('put', '/settings', { senderName: 'Owner Inc' }).expect(200);
+    mailbox = { ...connected, email: 'other@gmail.example', accountId: 'g2' };
+    await refused();
+    mailbox = { ...connected };
+    await api('post', `/drafts/${row.id}/approve`, message).expect(200);
+    await api('post', `/drafts/${entry.id}/approve`, form).expect(200);
+  });
+
+  it('tells open pages when a draft is answered here or in the approvals list', async () => {
+    const w = await new World().make();
+    const sent: Array<Record<string, unknown>> = [];
+    const event = { type: 'outreach_updated', projectId: w.id };
+    const row = w.put();
+    await as('owner', w, (e) => sent.push(e))('post', `/drafts/${row.id}/decline`, {});
+    expect(sent).toEqual([event]);
+
+    const changed: string[] = [];
+    initOutreachApproval({
+      findProject: (id) => (id === w.id ? w.project : null),
+      changed: (id) => changed.push(id),
+    });
+    w.put({}, { name: 'Bob Marsh', address: 'bob@market.example' });
+    await w.tick();
+    const waiting = w.drafts().find((d) => d.approval_id)!;
+    expect(answerApprovalRequest(waiting.approval_id!, 'deny', owner, clock).ok).toBe(true);
+    await sweepWaitingApprovals(clock);
+    expect(changed).toEqual([w.id]);
+    expect(getDraft(waiting.id)!.state).toBe('declined');
+  });
+});
+
 describe('a project created without the option', () => {
   it('has no outreach agent, no routes, and nothing runs', async () => {
     const w = await new World().make(null);
@@ -1335,6 +1452,7 @@ describe('a project created without the option', () => {
     }
     const api = as('owner', w);
     await api('get', '/drafts').expect(404);
+    await api('get', '/waiting').expect(404);
     await api('put', '/settings', { everyDays: 3 }).expect(404);
     await api('put', '/drafts/x', { text: 'a' }).expect(404);
     for (const act of ['approve', 'decline', 'sent']) {

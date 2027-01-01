@@ -93,7 +93,7 @@ beforeEach(async () => {
   initAlwaysAsk({ broadcast: () => {}, findProject });
   undo = [
     initAnnouncementApproval(),
-    initOutreachApproval({ findProject }),
+    initOutreachApproval({ findProject, changed: () => {} }),
     setOutreachPlatform({ ownHosts: () => [], announcementProblem: () => null }),
   ];
   ensureMailSender(shop);

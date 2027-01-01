@@ -324,6 +324,10 @@ import { LAUNCH_RUN_EVENT } from '@shared/utils/launchRun';
 import { LAUNCH_VIEW_COPY, type LaunchStepLink } from '@shared/utils/launchRunView';
 import ProjectCostsPage from './components/ProjectCostsPage';
 import ProjectSourcesPage from './components/ProjectSourcesPage';
+import OutreachPage from './components/OutreachPage';
+import { useOutreachWaiting } from '@shared/hooks/useOutreach';
+import { OUTREACH_EVENT } from '@shared/utils/outreach';
+import { hasOutreach, waitingTitle } from '@shared/utils/outreachView';
 import OperationsReportsPage from './components/OperationsReportsPage';
 import { hasReports, parseReportsView } from '@shared/utils/operationsReport';
 import EvidenceLogPage from './components/EvidenceLogPage';
@@ -1129,6 +1133,8 @@ function HubApp({
   // Skills sidebar badge so a captured lesson is discoverable without opening
   // the Skills page.
   const [skillImprovementCounts, setSkillImprovementCounts] = useState<Record<string, number>>({});
+  /** Counts up with each change of an outreach draft, which then loads again where it is shown. */
+  const [outreachChanges, setOutreachChanges] = useState(0);
   // Skills for the active agent (for /slash-command autocomplete)
   const [skills, setSkills] = useState<any[]>([]);
   // First-run setup
@@ -3895,6 +3901,10 @@ function HubApp({
           refreshAgents();
           break;
 
+        case OUTREACH_EVENT:
+          setOutreachChanges((n) => n + 1);
+          break;
+
         case 'skills_update': {
           // Project/global skill install/update/delete — refresh slash-command
           // autocomplete for the active agent when the change applies.
@@ -5782,6 +5792,15 @@ function HubApp({
     ? projects.find((p: any) => p.id === currentView.slice('sources:'.length) && p.autonomy)
     : null;
 
+  const outreachProject = currentView.startsWith('outreach:')
+    ? projects.find((p: any) => p.id === currentView.slice('outreach:'.length) && hasOutreach(p))
+    : null;
+  // Another object whenever drafts may look different than they were loaded.
+  const outreachRevision = useMemo(
+    () => ({ projects, outreachChanges }),
+    [projects, outreachChanges],
+  );
+
   const reportsRoute = parseReportsView(currentView);
   const reportsProject = reportsRoute
     ? projects.find((p: any) => p.id === reportsRoute.projectId && hasReports(p))
@@ -7602,6 +7621,11 @@ function HubApp({
       }),
     [currentView, routeProjectId, projects, activeAgentId, settingsProjectId, lastShownProjectId],
   );
+  const outreachWaiting = useOutreachWaiting(
+    api.getOutreachWaiting,
+    projects.find((p: any) => p.id === currentProjectId),
+    outreachRevision,
+  );
   // Any other change of the shown project is the person's choice.
   expectAutomatedProjectChangeRef.current = useProjectChoiceObserver(currentProjectId);
 
@@ -8641,6 +8665,9 @@ function HubApp({
       const count = skillImprovementCounts[topBarProjectId] || 0;
       return { count, tone: 'amber', title: `${count} skill lessons pending review` };
     }
+    if (entry.key === 'outreach') {
+      return { count: outreachWaiting, tone: 'amber', title: waitingTitle(outreachWaiting) };
+    }
     if (entry.key === 'security') {
       const counts = securityOpenCounts[topBarProjectId];
       return { count: counts ? (counts.critical || 0) + (counts.high || 0) : 0, tone: 'red' };
@@ -9428,6 +9455,14 @@ function HubApp({
               ) : sourcesProject ? (
                 <div className="flex-1 overflow-y-auto p-4 md:p-6">
                   <ProjectSourcesPage project={sourcesProject} revision={projects} />
+                </div>
+              ) : outreachProject ? (
+                <div className="flex-1 overflow-y-auto p-4 md:p-6">
+                  <OutreachPage
+                    key={outreachProject.id}
+                    project={outreachProject}
+                    revision={outreachRevision}
+                  />
                 </div>
               ) : reportsProject ? (
                 <div className="flex-1 overflow-y-auto p-4 md:p-6">

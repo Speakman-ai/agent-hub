@@ -107,6 +107,14 @@ describe('projectDestinationGroups', () => {
     expect(entry(selfRunning, 'sources').screen).toBe('ProjectSources');
   });
 
+  it('has Outreach only for a project created with the self-running option', () => {
+    expect(keys({ gitHost: 'agenthub' })).not.toContain('outreach');
+    // What was approved still goes out while the option is off.
+    const selfRunning = { gitHost: 'agenthub', autonomy: { enabled: false } };
+    expect(webDestinationView(entry(selfRunning, 'outreach'), 'p1')).toBe('outreach:p1');
+    expect(entry(selfRunning, 'outreach').screen).toBe('Outreach');
+  });
+
   it('has Costs only for a project created with the self-running option', () => {
     expect(keys({ gitHost: 'agenthub' })).not.toContain('costs');
     const selfRunning = { gitHost: 'agenthub', autonomy: { enabled: false } };

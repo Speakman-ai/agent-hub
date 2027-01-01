@@ -2,6 +2,8 @@
 import { z, registerComponent, registerPath } from '../openapi/registry.js';
 import {
   OUTREACH_DAILY_LIMITS,
+  OUTREACH_DECLINE_REASON_MAX,
+  OUTREACH_ERROR,
   OUTREACH_EVERY_DAYS,
   OUTREACH_HOLDS,
   OUTREACH_KINDS,
@@ -10,6 +12,7 @@ import {
   OUTREACH_SENDABLE,
   OUTREACH_SENDER_ADDRESS_MAX,
   OUTREACH_SENDER_NAME_MAX,
+  OUTREACH_SENT_URL_MAX,
   OUTREACH_STATES,
   type OutreachSendable,
 } from '../../shared/utils/outreach.js';
@@ -57,13 +60,36 @@ export const ApproveSchema = z
       description:
         'The Gmail account the person read in `sendsFrom`. With another one now it is refused with `outreach_account_changed`.',
     }),
+    fingerprint: z.string().max(100).optional().openapi({
+      description:
+        'The fingerprint the person read. When the text, the sender or the Gmail account is another one by now, the approval is refused with `outreach_draft_changed`.',
+    }),
   })
   .strict();
 export const DeclineSchema = z
   .object({
+    reason: z.string().trim().max(OUTREACH_DECLINE_REASON_MAX).optional().openapi({
+      description: 'Why not. The outreach agent reads it on its next run.',
+    }),
     neverContact: z.boolean().optional().openapi({
       description: 'Message: this project never writes to this person, also in later drafts.',
     }),
+  })
+  .strict();
+
+export const SentSchema = z
+  .object({
+    sentAt: z.string().datetime({ offset: true }).optional().openapi({
+      description: 'When it was sent, from a day before it was written until now. Left out: now.',
+    }),
+    url: z
+      .string()
+      .trim()
+      .max(OUTREACH_SENT_URL_MAX)
+      .url()
+      .regex(/^https?:\/\//i, 'It has to start with http:// or https://')
+      .optional()
+      .openapi({ description: 'Where it can be seen.' }),
   })
   .strict();
 
@@ -111,6 +137,7 @@ const Draft = z.object({
     description:
       '`unconfirmed`: Agent Hub tried and cannot tell whether it arrived; `detail` says what it saw. It is not tried again, and a person marks it as sent or declines it.',
   }),
+  stateLabel: z.string(),
   revision: z.number().int(),
   target: z.object({
     name: z.string(),
@@ -135,10 +162,16 @@ const Draft = z.object({
   }),
   form: Form.nullable(),
   campaign: z.string(),
-  onApproval: z.object({ action: z.enum(['send', 'copy', 'none']), text: z.string() }).openapi({
-    description:
-      'What an approval does now. `copy`: Agent Hub does not send it, a person does; `text` says why.',
-  }),
+  onApproval: z
+    .object({
+      action: z.enum(['send', 'copy', 'none']),
+      text: z.string(),
+      code: z.enum(Object.values(OUTREACH_ERROR) as [string, ...string[]]).nullable(),
+    })
+    .openapi({
+      description:
+        'What an approval does now. `copy`: Agent Hub does not send it; `text` and `code` say why.',
+    }),
   detail: z.string().nullable(),
   lapse: z
     .object({
@@ -151,6 +184,12 @@ const Draft = z.object({
         'The draft was approved before, and why that does not count any more. Only a new approval by a person sends it, also after an edit. Null once it has one.',
     }),
   sendsFrom: z.string().nullable(),
+  fingerprint: z.string().openapi({
+    description: 'Stands for all that would leave, sender and Gmail account included.',
+  }),
+  recipients: z.number().int().nullable().openapi({
+    description: 'Announcement that was not sent: how many people get it as of now.',
+  }),
   approvalId: z.string().nullable(),
   canDecide: z.boolean(),
   result: z.object({
@@ -159,7 +198,10 @@ const Draft = z.object({
     announcementId: z.string().nullable(),
     text: z.string().nullable(),
     repliedAt: z.string().nullable(),
-    visits: z.number().int().openapi({ description: 'Brought by its links in the last 30 days.' }),
+    url: z.string().nullable().openapi({ description: 'Where a person says it can be seen.' }),
+    visits: z.number().int().nullable().openapi({
+      description: 'Brought by its links in the last 30 days. Null when no visits are counted.',
+    }),
     signUps: z.number().int().nullable(),
   }),
   withoutAsking: z.boolean(),
@@ -223,6 +265,9 @@ const Outreach = registerComponent(
           endedAt: z.string().nullable(),
         }),
       ),
+      waiting: z.number().int().openapi({
+        description: 'How many drafts wait for a person: `drafted` and `unconfirmed` ones.',
+      }),
       drafts: z.array(Draft).openapi({ description: 'The latest 200, newest first.' }),
     })
     .strict(),
@@ -246,6 +291,20 @@ registerPath({
   summary: 'What the outreach agent of a self-running project drafted, and its settings',
   request: { params },
   responses: { 200: ok, 404: notFound },
+});
+registerPath({
+  method: 'get',
+  path: `${BASE}/waiting`,
+  tags: ['Projects'],
+  summary: 'How many outreach drafts wait for an answer',
+  request: { params },
+  responses: {
+    200: {
+      description: 'How many are `drafted` or `unconfirmed`.',
+      content: json(z.object({ waiting: z.number().int() })),
+    },
+    404: notFound,
+  },
 });
 registerPath({
   method: 'put',
@@ -302,9 +361,10 @@ registerPath({
   path: `${BASE}/drafts/{draftId}/sent`,
   tags: ['Projects'],
   summary: 'Say that you sent a draft yourself',
-  request: { params: draftParams },
+  request: { params: draftParams, body: { content: json(SentSchema), required: false } },
   responses: {
     200: ok,
+    400: err('The body is not valid.'),
     403: notAllowed,
     404: notFound,
     409: err('It was approved or sent already (`outreach_wrong_state`).'),

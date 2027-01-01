@@ -19,7 +19,13 @@
  *     away until the owner changes what allowed it (`outreach-relay.ts`);
  *   - `account`: a message approved for another Gmail account, waiting for its next try;
  *   - `rejects`, `phone`, `preview`: an entry for a directory that refuses it, that asks for a
- *     phone number the draft calls "Contact", and whose button only shows a preview.
+ *     phone number the draft calls "Contact", and whose button only shows a preview;
+ *   - `approve-all`: two messages, and a running epic with one open ticket after which the
+ *     stand-in agent writes more drafts;
+ *   - `reported`: three drafts that wait, one that was sent and one that was declined, and a
+ *     report made while they waited ({@link seedOutreachReport});
+ *   - `small`: a message, a directory entry and a community post that wait;
+ *   - `states`: one draft in each state, and a message that is refused.
  */
 import { randomUUID } from 'node:crypto';
 import { orgIdOfHandle } from '../org-databases.js';
@@ -45,8 +51,14 @@ import {
   moveAnnouncement,
   noteRelayAnnouncement,
 } from '../preview/production-email-store.js';
+import { listReports, saveReportSettings } from '../operations-report-store.js';
 import { getProjectDataDir, saveProjects } from '../project-model.js';
-import type { Project } from '../types.js';
+import type { BroadcastFn, Project } from '../types.js';
+import {
+  DEFAULT_REPORT_SCHEDULE,
+  lastReportBoundary,
+} from '../../shared/utils/operationsReport.js';
+import { reporterOf } from './operations-reports.js';
 import type { OutreachKind, OutreachTarget } from '../../shared/utils/outreach.js';
 
 export type SeedOutreachDrafts =
@@ -62,7 +74,11 @@ export type SeedOutreachDrafts =
   | 'account'
   | 'rejects'
   | 'phone'
-  | 'preview';
+  | 'preview'
+  | 'approve-all'
+  | 'reported'
+  | 'small'
+  | 'states';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -89,6 +105,7 @@ export function startOutreachStandIns(isGmailOwner: (userId: string) => boolean)
     readPage: async () =>
       'Nora Field, editor: nora@stallnews.example. Show your own tools in the Friday thread only.',
     submitEntry: submitToStandIn,
+    announcementRecipients: () => ANNOUNCED_TO,
     submitAnnouncement: ({ project, subject, text, allowedBy, allowedFor, authority }) => {
       const id = randomUUID();
       const key = { orgId: orgIdOfHandle(currentDbHandle()), projectId: project.id };
@@ -156,7 +173,35 @@ export function seedOutreachDrafts(
       ...more,
     });
 
-  const entry = (site: string, name: string, contact: [selector: string, value: string]) =>
+  const post = (more: Partial<OutreachDraftRow> = {}) =>
+    draft('community_post', {
+      target: { name: 'Market Forum', url: 'https://forum.example/tools' },
+      reason: 'Traders there ask every spring how others keep track of orders.',
+      body: `We sell at two markets and kept losing order slips, so we made a page that lists tomorrow's orders by stop. It is free for one van. What would you need before you gave up paper? ${link}`,
+      rules_json: JSON.stringify({
+        quotes: ['Show your own tools in the Friday thread only.'],
+        ...{ url: 'https://forum.example/rules', found: true },
+      }),
+      ...more,
+    });
+  const news = (more: Partial<OutreachDraftRow> = {}) =>
+    draft('announcement', {
+      target: { name: 'Signed-up users' },
+      reason: 'Shared lists shipped, which most of them asked for.',
+      subject: 'You can share a list now',
+      body: `Open a list and press Share. Whoever gets the link sees tomorrow's stops.\n\n${link}`,
+      ...more,
+    });
+  const sentByHub: Partial<OutreachDraftRow> = {
+    ...{ state: 'sent_by_hub', approved_by: project.autonomy.ownerUserId },
+    ...{ decided_at: now - DAY, sent_at: now - DAY },
+  };
+  const entry = (
+    site: string,
+    name: string,
+    contact: [selector: string, value: string],
+    more: Partial<OutreachDraftRow> = {},
+  ) =>
     draft('directory', {
       target: { name, url: `https://${site}/submit` },
       reason: 'It lists free tools for traders by trade.',
@@ -168,6 +213,7 @@ export function seedOutreachDrafts(
         ],
         submit: '#submit',
       }),
+      ...more,
     });
   const EMAIL: [string, string] = ['#email', '{{contact_email}}'];
 
@@ -238,30 +284,82 @@ export function seedOutreachDrafts(
       message('Lena Vogt', 'writes about small shops');
       break;
     case 'sources':
-      draft('community_post', {
-        target: { name: 'Market Forum', url: 'https://forum.example/tools' },
-        reason: 'Traders there ask every spring how others keep track of orders.',
-        body: `We sell at two markets and kept losing order slips, so we made a page that lists tomorrow's orders by stop. It is free for one van. What would you need before you gave up paper? ${link}`,
-        rules_json: JSON.stringify({
-          quotes: ['Show your own tools in the Friday thread only.'],
-          ...{ url: 'https://forum.example/rules', found: true },
-        }),
-      });
+      post();
       break;
     case 'send':
-      draft('announcement', {
-        target: { name: 'Signed-up users' },
-        reason: 'Shared lists shipped, which most of them asked for.',
-        subject: 'You can share a list now',
-        body: `Open a list and press Share. Whoever gets the link sees tomorrow's stops.\n\n${link}`,
-      });
+      news();
       entry('tools.example', 'Small Shop Tools', EMAIL);
       break;
+    case 'approve-all':
+      message('Jonas Weber', 'writes about market days');
+      message('Klara Berg', 'trains new traders');
+      break;
+    case 'reported':
+      message('Lars Holm', 'edits a market guide');
+      message('Mira Sand', 'teaches new traders');
+      post();
+      message('Nils Ekman', 'runs a traders podcast', {
+        ...sentByHub,
+        ...{ message_id: 'preview-reported', sent_from: OUTREACH_STAND_IN_GMAIL },
+      });
+      entry('tools.example', 'Small Shop Tools', EMAIL, {
+        ...{ state: 'declined', decided_at: now - DAY, detail: 'A person said no.' },
+      });
+      break;
+    case 'small':
+      message('Olga Brandt', 'leads a traders association');
+      entry('tools.example', 'Small Shop Tools', EMAIL);
+      post();
+      break;
+    case 'states': {
+      const owner = project.autonomy.ownerUserId;
+      post({
+        ...{ state: 'sent_by_person', decided_at: now - DAY, sent_at: now - DAY },
+        sent_url: 'https://forum.example/tools/77',
+      });
+      message('Paula Reich', 'writes about small shops', {
+        ...{ state: 'approved', approved_by: owner, approved_for: owner, attempts: 1 },
+        ...{ approved_account: 'preview', approved_from: OUTREACH_STAND_IN_GMAIL },
+        detail: 'It was not sent: Gmail did not answer. Agent Hub tries it again.',
+        // So that it stays in this state.
+        ...{ retry_at: now + 365 * DAY, decided_at: now - DAY },
+      });
+      message('Rosa Lind', 'edits a market guide', {
+        ...{ state: 'declined', decided_at: now - DAY },
+        detail: 'A person said no: She covers fashion, not food.',
+      });
+      message('Sven Falk', 'sells at three markets');
+      optOut(id, { address: 'sven@stallnews.example', name: 'Sven Falk' }, now - 5 * MINUTE);
+      news({ ...sentByHub, result: `Sent to ${ANNOUNCED_TO} people.` });
+      entry('tools.example', 'Small Shop Tools', EMAIL, {
+        ...{ state: 'unconfirmed', person_only: 1, sent_from: OUTREACH_STAND_IN_GMAIL },
+        detail:
+          'The page did not say whether it took the entry. Look whether it did, and mark it as sent then. Agent Hub does not try it again.',
+      });
+      break;
+    }
     case 'run':
     case 'switches':
       break;
   }
   if (kind !== 'run' && kind !== 'switches' && listDrafts(id).length === 0) {
     throw new Error(`Preview fixture: ${id} got no drafts`);
+  }
+}
+
+/** The report a person reads beside the drafts, made while they wait. */
+export async function seedOutreachReport(
+  project: Project,
+  broadcast: BroadcastFn,
+  now = Date.now(),
+): Promise<void> {
+  if (listReports(project.id, 1).length > 0) return;
+  const coveredTo = lastReportBoundary(DEFAULT_REPORT_SCHEDULE, now) - 7 * DAY;
+  saveReportSettings(project.id, {
+    ...{ schedule: DEFAULT_REPORT_SCHEDULE, coveredTo, changedAt: coveredTo },
+  });
+  await reporterOf(project.id, broadcast, { now: () => now }).tick();
+  if (listReports(project.id, 1).length !== 1) {
+    throw new Error(`Preview fixture: ${project.id} did not get its report`);
   }
 }

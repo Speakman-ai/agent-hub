@@ -97,6 +97,16 @@ An approval that lapsed is shown in `lapse`. Only a new approval by a person sen
 
 A community post cannot be approved. There is no code that could send one.
 
+## The Outreach page
+
+On the web and in the mobile app, for self-running projects only. `shared/hooks/useOutreach.ts` and `shared/utils/outreachView.ts` hold everything both share.
+
+- A draft shows all that would leave: a message with the lines Agent Hub adds and the Gmail account, an announcement with how many people get it, a directory entry with every field. It is approved only as saved, never with text that is still being typed.
+- **Approve all** takes the drafts that were on screen, each in the version that was read. Each approval carries the fingerprint of what was read, and the server refuses it when the text, the sender lines or the Gmail account changed since; such a draft is named. Drafts written in the meantime are not touched, and community posts are never part of it.
+- The page offers only what the server takes. Of a person who was messaged before or said no, a draft can only be declined. A state the page does not know is shown by its label, without actions.
+- The reason a person gives for declining is in the next run's prompt.
+- The server sends `outreach_updated` with each change, also for an answer given in the approvals list, and open pages and the count in the navigation load again.
+
 ## Directories
 
 An approved entry is filled in by the Hub without a model, in a browser without sign-ins. That browser sits behind a proxy that lets every request through to the site of the directory only, from the first one on: pages, redirects, scripts, fetches, beacons, WebSockets and other windows. So no script can take the owner's name and address elsewhere. If the page tries to when the button is pressed, the draft says that the entry may not have arrived. Before each field is filled in, the type, the autocomplete hint and the labels of the control are read from the page. What the draft calls it does not count. A forbidden field, one without a label and one of an unusual type stop it. So does a required field the draft lacks, a field that did not take the value, and a button that does not submit that form. It stops before anything is sent when the form is gone, wants an account, a payment or something the entry lacks, sends to another site, or has a CAPTCHA. Then the draft says so and is left to the person. What the page says after the button was pressed is kept with the draft.

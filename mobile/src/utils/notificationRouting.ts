@@ -12,11 +12,12 @@
  * @typedef {{ kind: 'qa', projectId: string, link: QaLinkTarget | null }} QaRoute
  * @typedef {{ kind: 'security', projectId: string }} SecurityRoute
  * @typedef {{ kind: 'reports', projectId: string, reportId: string | null }} ReportsRoute
+ * @typedef {{ kind: 'outreach', projectId: string }} OutreachRoute
  * @typedef {{ kind: 'reminders' }} RemindersRoute
  * @typedef {{ kind: 'runningEnvironments' }} RunningEnvironmentsRoute
  * @typedef {{ kind: 'serverAgent' }} ServerAgentRoute
  * @typedef {{ kind: 'channel', channelId: string, messageId: string | null }} ChannelRoute
- * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | QaRoute | ReportsRoute | SecurityRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
+ * @typedef {ChatRoute | KanbanRoute | SupportRoute | PullsRoute | InfraRoute | HubChatRoute | DeploymentsRoute | FinalizeSettingsRoute | QaRoute | OutreachRoute | ReportsRoute | SecurityRoute | RemindersRoute | RunningEnvironmentsRoute | ServerAgentRoute} Route
  */
 import { RUNNING_ENVIRONMENTS_TAB } from '../../../shared/utils/runningEnvironments';
 import type { InboxNotification } from '@shared/utils/notificationInbox';
@@ -322,6 +323,8 @@ export function routeFromWebLink(link: unknown) {
         link: planId ? { planId, runId, caseId: runId && linkSegment(params.get('case')) } : null,
       };
     }
+    case 'outreach':
+      return projectId ? { kind: 'outreach' as const, projectId } : null;
     case 'deployments':
       return projectId ? { kind: 'deployments' as const, projectId } : null;
     case 'security':
@@ -411,6 +414,8 @@ export function notificationRouteToNavigation(route: any) {
       return { screen: 'Deployments', params: { projectId: route.projectId } };
     case 'security':
       return { screen: 'Security', params: { projectId: route.projectId } };
+    case 'outreach':
+      return { screen: 'Outreach', params: { projectId: route.projectId } };
     case 'reports':
       return {
         screen: 'OperationsReports',

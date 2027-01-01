@@ -10,6 +10,8 @@ import type {
   ReportSchedule,
 } from '@shared/utils/operationsReport';
 import type { EvidenceFormat, EvidenceLogWire } from '@shared/utils/securityEvidence';
+import type { OutreachWire } from '@shared/utils/outreach';
+import type { OutreachApi } from '@shared/hooks/useOutreach';
 import type { ProjectAcquisitionWire } from '@shared/utils/projectAcquisition';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
@@ -671,6 +673,45 @@ export const api = {
     fetchJSON(
       `/projects/${encodeURIComponent(projectId)}/acquisition?${new URLSearchParams(period)}`,
     ),
+  getOutreach: (projectId: string): Promise<OutreachWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/outreach/drafts`),
+  getOutreachWaiting: (projectId: string): Promise<{ waiting: number }> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/outreach/waiting`),
+  editOutreachDraft: (
+    ...[projectId, draftId, edit]: Parameters<OutreachApi['editOutreachDraft']>
+  ): Promise<OutreachWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/outreach/drafts/${encodeURIComponent(draftId)}`,
+      { method: 'PUT', body: JSON.stringify(edit) },
+    ),
+  approveOutreachDraft: (
+    ...[projectId, draftId, body]: Parameters<OutreachApi['approveOutreachDraft']>
+  ): Promise<OutreachWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/outreach/drafts/${encodeURIComponent(draftId)}/approve`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  declineOutreachDraft: (
+    ...[projectId, draftId, body]: Parameters<OutreachApi['declineOutreachDraft']>
+  ): Promise<OutreachWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/outreach/drafts/${encodeURIComponent(draftId)}/decline`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  markOutreachDraftSent: (
+    ...[projectId, draftId, body]: Parameters<OutreachApi['markOutreachDraftSent']>
+  ): Promise<OutreachWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/outreach/drafts/${encodeURIComponent(draftId)}/sent`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  saveOutreachSettings: (
+    ...[projectId, patch]: Parameters<OutreachApi['saveOutreachSettings']>
+  ): Promise<OutreachWire> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/outreach/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
   getEvidenceLog: (
     projectId: string,
     query: { from: string; to: string },

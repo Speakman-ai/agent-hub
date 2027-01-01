@@ -1247,14 +1247,23 @@ features:
         send without asking,
         daily limit,
         marketing agent,
+        approve all,
+        mark as sent,
+        outreach page,
       ]
     description: >-
       Only on a project created with the self-running option. An agent with the role outreach drafts community posts, messages to single named people, directory entries and announcements after an
       epic ships and on a schedule, and proposes pages for the site as cards. It sends nothing. The Hub sends a message from the Gmail of the person the project runs as, an announcement through the
       app's email and a directory entry through its form, after that person approved it or while "send without asking" is on for the kind, which only they can turn on and which has a daily limit.
-      A community post is always sent by a person, who marks it as sent. Nobody gets a second message. There is no page yet; the API and the approvals list show it.
-    route: /api/projects/self-running-outreach-approve/outreach/drafts
+      A community post is always sent by a person, who marks it as sent. Nobody gets a second message.
+      The Outreach page, on the web and in the mobile app, shows each draft with its reason and what would leave, and takes edits, answers and the day and link of what a person sent. The
+      navigation has the number of drafts that wait.
+    route: /#/outreach:self-running-outreach-approve
     steps:
+      - 'Select the project in the top bar and open Outreach from the project pages (group Planning; with drafts waiting it is also pinned above the groups). On a phone, open the drawer, the project, Planning and Outreach'
+      - 'On a draft: Edit, Approve and send, Decline with a reason, Copy the text, or I sent it myself with the day and a link. "Show the draft" opens one that was answered'
+      - 'Approve all (n) asks with the count per kind and the Gmail account, and then approves the drafts that were on screen'
+      - 'Sending and schedule, at the end of the page: the switches, daily limits and sender are there for the person the project runs as only, and are saved with Save'
       - 'GET /api/projects/<id>/outreach/drafts returns the settings with their limits and counts, the Gmail account, the runs, and every draft with its target, reason, state, what an approval does and what it brought'
       - 'Answer a request in the approvals of the inbox, or POST /outreach/drafts/<draft>/approve, /decline or /sent, or PUT the draft with new text'
       - 'PUT /outreach/settings with everyDays, senderName, senderAddress, dailyLimits and sendWithoutAsking'
@@ -1271,7 +1280,11 @@ features:
       - 'self-running-outreach-account: a message approved for owner.before@gmail.example is asked about again with owner@gmail.example, and sent from that one once allowed'
       - 'self-running-outreach-rejects: the approved entry is "unconfirmed" because the site answered 422. self-running-outreach-phone: nothing is handed in, because the field the draft calls "Contact" wants a phone number. self-running-outreach-preview: nothing is handed in, because its button does not submit the form'
       - 'self-running-outreach-send: the approved announcement shows as sent in the Email settings, and the approved entry has what the directory said'
-      - 'The ordinary project Harbor Ledger has no agent with the role outreach, and its outreach routes return 404'
+      - 'self-running-outreach-approve-all: two messages wait; Approve all sends both, and after "Print the list of stops" is moved to Done the new drafts wait'
+      - 'self-running-outreach-reported: the navigation shows 3, and the newest report says "Answer 3 outreach drafts" under what is waiting'
+      - 'self-running-outreach-small: a message, a directory entry and a community post that wait, to answer on a phone'
+      - 'self-running-outreach-states: a draft in each state; nobody knows whether the directory entry arrived, so it can only be marked as sent or declined, and the message to Sven Falk can only be declined'
+      - 'The ordinary project Harbor Ledger has no agent with the role outreach, no Outreach page in its navigation, and its outreach routes return 404'
     paths:
       - shared/utils/outreach.ts
       - server/outreach*.ts
@@ -1283,6 +1296,11 @@ features:
       - server/preview-fixture/outreach-forms.ts
       - server/preview-fixture/outreach-relay.ts
       - docs/deployment/outreach.md
+      - shared/utils/outreachView.ts
+      - shared/hooks/useOutreach.ts
+      - client/src/components/OutreachPage.tsx
+      - mobile/src/screens/OutreachScreen.tsx
+      - mobile/src/components/OutreachWaitingBadge.tsx
 
   - id: launch-run
     name: Launch of a self-running project

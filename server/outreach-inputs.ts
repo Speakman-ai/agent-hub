@@ -21,7 +21,11 @@ import {
   type ProjectAcquisitionWire,
   type SourceTotals,
 } from '../shared/utils/projectAcquisition.js';
-import { OUTREACH_KIND_LABELS, OUTREACH_STATE_LABELS } from '../shared/utils/outreach.js';
+import {
+  OUTREACH_DECLINE_REASON_MAX,
+  OUTREACH_KIND_LABELS,
+  OUTREACH_STATE_LABELS,
+} from '../shared/utils/outreach.js';
 
 const SHOWN_DRAFTS = 30;
 const SHOWN_SOURCES = 12;
@@ -68,7 +72,7 @@ function draftLine(row: OutreachDraftRow, sources: ProjectAcquisitionWire | null
   // A person is known to the agent as somebody it may not write to again, not by address.
   const head = `- ${day(row.created_at)}, ${OUTREACH_KIND_LABELS[row.kind].toLowerCase()} for "${oneLineTitle(target.name)}"${target.url ? ` (${target.url})` : ''}: ${OUTREACH_STATE_LABELS[row.state].toLowerCase()}`;
   if (row.state === 'declined') {
-    return `${head}. ${oneLineTitle(row.detail ?? '', 200)} Do not write it again.`;
+    return `${head}. ${oneLineTitle(row.detail ?? '', OUTREACH_DECLINE_REASON_MAX + 50)} Do not write it again.`;
   }
   if (row.state !== 'sent_by_hub' && row.state !== 'sent_by_person') return `${head}.`;
   const site = broughtBySite(target.url, sources);

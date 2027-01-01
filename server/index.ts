@@ -457,7 +457,7 @@ import { createLaunchRunner, defaultLaunchParts, LAUNCH_RUN_TICK_MS } from './la
 import { onLaunchRunChange } from './launch-run-wake.js';
 import createOutreachRoutes from './routes/outreach.js';
 import { outreachApiGuard } from './outreach-agent.js';
-import { OUTREACH_TICK_MS, createOutreach } from './outreach.js';
+import { OUTREACH_TICK_MS, createOutreach, outreachEvent } from './outreach.js';
 import { initOutreachPlatform } from './outreach-platform.js';
 import { initOutreachApproval } from './outreach-send.js';
 import { onOutreachChange } from './outreach-wake.js';
@@ -2548,7 +2548,10 @@ initDomainChangeApproval();
 initSecurityFixApproval();
 initAnnouncementApproval();
 initOutreachPlatform(config);
-initOutreachApproval({ findProject });
+initOutreachApproval({
+  findProject,
+  changed: (projectId) => broadcast(outreachEvent(projectId)),
+});
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
     broadcast,

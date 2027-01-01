@@ -51,6 +51,7 @@ import StatsScreen from './src/screens/StatsScreen';
 import LaunchRunScreen from './src/screens/LaunchRunScreen';
 import ProjectCostsScreen from './src/screens/ProjectCostsScreen';
 import ProjectSourcesScreen from './src/screens/ProjectSourcesScreen';
+import OutreachScreen from './src/screens/OutreachScreen';
 import OperationsReportsScreen from './src/screens/OperationsReportsScreen';
 import EvidenceLogScreen from './src/screens/EvidenceLogScreen';
 import RumSettingsScreen from './src/screens/RumSettingsScreen';
@@ -297,6 +298,7 @@ function AppContent() {
             <Stack.Screen name="LaunchRun" component={LaunchRunScreen} />
             <Stack.Screen name="ProjectCosts" component={ProjectCostsScreen} />
             <Stack.Screen name="ProjectSources" component={ProjectSourcesScreen} />
+            <Stack.Screen name="Outreach" component={OutreachScreen} />
             <Stack.Screen name="OperationsReports" component={OperationsReportsScreen} />
             <Stack.Screen name="EvidenceLog" component={EvidenceLogScreen} />
             <Stack.Screen name="RumSettings" component={RumSettingsScreen} />

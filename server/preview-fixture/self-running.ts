@@ -66,7 +66,7 @@
  *     members can open, and one whose product owner reads them (`visitor-sources.ts`);
  *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
- *   - sixteen with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
+ *   - twenty with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
  *     critical finding on a paused project and on one at its cap, a week in the evidence
  *     log, and six whose merged fix stands in different ways (`security.ts`);
@@ -116,6 +116,7 @@ import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-statu
 import { seedLaunchRun, type SeedLaunch } from './launch-runs.js';
 import {
   seedOutreachDrafts,
+  seedOutreachReport,
   startOutreachStandIns,
   type SeedOutreachDrafts,
 } from './outreach-drafts.js';
@@ -1159,12 +1160,44 @@ const PROJECTS: Array<{
     outreachDrafts: 'phone',
   },
   {
+    id: 'self-running-outreach-approve-all',
+    name: 'Self-running (outreach, two to approve at once)',
+    color: '#F59E0B',
+    icon: '✅',
+    epics: OUTREACH_EPICS,
+    outreachDrafts: 'approve-all',
+  },
+  {
+    id: 'self-running-outreach-reported',
+    name: 'Self-running (outreach, waiting in a report)',
+    color: '#F59E0B',
+    icon: '📋',
+    epics: [],
+    outreachDrafts: 'reported',
+  },
+  {
+    id: 'self-running-outreach-small',
+    name: 'Self-running (outreach, to answer on a phone)',
+    color: '#F59E0B',
+    icon: '📱',
+    epics: [],
+    outreachDrafts: 'small',
+  },
+  {
     id: 'self-running-outreach-preview',
     name: 'Self-running (outreach, a directory with a preview button)',
     color: '#F59E0B',
     icon: '👓',
     epics: [],
     outreachDrafts: 'preview',
+  },
+  {
+    id: 'self-running-outreach-states',
+    name: 'Self-running (outreach, one in each state)',
+    color: '#F59E0B',
+    icon: '🗂️',
+    epics: [],
+    outreachDrafts: 'states',
   },
   // One per case: a fix, a deploy or a pause in one would change what another looks at.
   {
@@ -1809,6 +1842,7 @@ export async function seedSelfRunningProjects(opts: {
       saveProjects();
     }
     if (seed.outreachDrafts) seedOutreachDrafts(findProject(id)!, seed.outreachDrafts);
+    if (seed.outreachDrafts === 'reported') await seedOutreachReport(findProject(id)!, broadcast);
     if (seed.security) {
       // Only a hosted project is scanned by itself, and its import goes on in the background.
       if (seed.hosted) await until(() => findProject(id)!.gitHost === 'agenthub', 60_000);

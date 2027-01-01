@@ -19331,6 +19331,9 @@ components:
               - reason
               - createdAt
               - endedAt
+        waiting:
+          type: integer
+          description: "How many drafts wait for a person: `drafted` and `unconfirmed` ones."
         drafts:
           type: array
           items:
@@ -19355,6 +19358,8 @@ components:
                   - unconfirmed
                   - declined
                 description: "`unconfirmed`: Agent Hub tried and cannot tell whether it arrived; `detail` says what it saw. It is not tried again, and a person marks it as sent or declines it."
+              stateLabel:
+                type: string
               revision:
                 type: integer
               target:
@@ -19446,10 +19451,29 @@ components:
                       - none
                   text:
                     type: string
+                  code:
+                    type: string
+                    nullable: true
+                    enum:
+                      - outreach_draft_not_found
+                      - outreach_requires_person
+                      - outreach_requires_owner
+                      - outreach_draft_changed
+                      - outreach_wrong_state
+                      - outreach_refused
+                      - outreach_person_sends
+                      - outreach_no_gmail
+                      - outreach_no_sender
+                      - outreach_no_app_email
+                      - outreach_messaged_before
+                      - outreach_opted_out
+                      - outreach_account_changed
+                      - null
                 required:
                   - action
                   - text
-                description: "What an approval does now. `copy`: Agent Hub does not send it, a person does; `text` says why."
+                  - code
+                description: "What an approval does now. `copy`: Agent Hub does not send it; `text` and `code` say why."
               detail:
                 type: string
                 nullable: true
@@ -19475,6 +19499,13 @@ components:
               sendsFrom:
                 type: string
                 nullable: true
+              fingerprint:
+                type: string
+                description: Stands for all that would leave, sender and Gmail account included.
+              recipients:
+                type: integer
+                nullable: true
+                description: "Announcement that was not sent: how many people get it as of now."
               approvalId:
                 type: string
                 nullable: true
@@ -19498,9 +19529,14 @@ components:
                   repliedAt:
                     type: string
                     nullable: true
+                  url:
+                    type: string
+                    nullable: true
+                    description: Where a person says it can be seen.
                   visits:
                     type: integer
-                    description: Brought by its links in the last 30 days.
+                    nullable: true
+                    description: Brought by its links in the last 30 days. Null when no visits are counted.
                   signUps:
                     type: integer
                     nullable: true
@@ -19510,6 +19546,7 @@ components:
                   - announcementId
                   - text
                   - repliedAt
+                  - url
                   - visits
                   - signUps
               withoutAsking:
@@ -19523,6 +19560,7 @@ components:
               - id
               - kind
               - state
+              - stateLabel
               - revision
               - target
               - reason
@@ -19536,6 +19574,8 @@ components:
               - detail
               - lapse
               - sendsFrom
+              - fingerprint
+              - recipients
               - approvalId
               - canDecide
               - result
@@ -19552,6 +19592,7 @@ components:
         - hold
         - nextRunAt
         - runs
+        - waiting
         - drafts
       additionalProperties: false
     PrAutoMergeRequest:
@@ -68501,6 +68542,42 @@ paths:
                     type: string
                 required:
                   - error
+  /api/projects/{projectId}/outreach/waiting:
+    get:
+      tags:
+        - Projects
+      summary: How many outreach drafts wait for an answer
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: How many are `drafted` or `unconfirmed`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  waiting:
+                    type: integer
+                required:
+                  - waiting
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
   /api/projects/{projectId}/outreach/drafts/{draftId}:
     put:
       tags:
@@ -68671,6 +68748,10 @@ paths:
                   type: string
                   maxLength: 254
                   description: The Gmail account the person read in `sendsFrom`. With another one now it is refused with `outreach_account_changed`.
+                fingerprint:
+                  type: string
+                  maxLength: 100
+                  description: The fingerprint the person read. When the text, the sender or the Gmail account is another one by now, the approval is refused with `outreach_draft_changed`.
               additionalProperties: false
       responses:
         "200":
@@ -68767,6 +68848,10 @@ paths:
             schema:
               type: object
               properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: Why not. The outreach agent reads it on its next run.
                 neverContact:
                   type: boolean
                   description: "Message: this project never writes to this person, also in later drafts."
@@ -68846,6 +68931,23 @@ paths:
           required: true
           name: draftId
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sentAt:
+                  type: string
+                  format: date-time
+                  description: "When it was sent, from a day before it was written until now. Left out: now."
+                url:
+                  type: string
+                  maxLength: 2000
+                  pattern: ^https?:\/\//i
+                  description: Where it can be seen.
+              additionalProperties: false
       responses:
         "200":
           description: The drafts and settings as they are now.
@@ -68853,6 +68955,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectOutreach"
+        "400":
+          description: The body is not valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
         "403":
           description: "An agent (`outreach_requires_person`), or somebody who may not answer for it: a message only the person the project runs as, anything else an Admin (`outreach_requires_owner`)."
           content:

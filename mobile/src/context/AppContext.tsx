@@ -20,6 +20,7 @@ import {
 import { createUseAiSignInGuide } from '@shared/hooks/useAiSignInGuide';
 import { createUseEngineFallbackMigration } from '@shared/hooks/useEngineFallbackMigration';
 import { createUseSessionPickerSync } from '@shared/hooks/useSessionPickerSync';
+import { OUTREACH_EVENT } from '@shared/utils/outreach';
 import { epicCloseConfirmMessage } from '@shared/utils/epicCloseConfirm';
 import {
   createNavigationIntent,
@@ -423,6 +424,8 @@ export function AppProvider({ children }: any) {
   // The hook owns the fetch lifecycle (preserve-on-failure, prune-on-departure).
   const { total: skillImprovementPendingTotal, counts: skillImprovementCounts } =
     usePendingLessonTotal(projects, skillImprovementRefreshKey);
+  /** Counts up with each change of an outreach draft, which then loads again where it is shown. */
+  const [outreachChanges, setOutreachChanges] = useState(0);
   // Lead-review pills on agent rows (`lead_review` / `lead_review_complete`).
   const [activeReviews, setActiveReviews] = useState<Record<string, any>>({});
   // Ad-hoc PR creation: Map of sessionId -> { agentId, branch, hasUncommitted, hasUnpushed }
@@ -1160,6 +1163,9 @@ export function AppProvider({ children }: any) {
               prev.map((m: any) => (m.id === data.messageId ? { ...m, content: data.content } : m)),
             );
           }
+          break;
+        case OUTREACH_EVENT:
+          setOutreachChanges((n) => n + 1);
           break;
         case 'skill_improvement_update':
           setSkillImprovementRefreshKey((k: any) => (k || 0) + 1);
@@ -3174,6 +3180,7 @@ export function AppProvider({ children }: any) {
     skillImprovementRefreshKey,
     skillImprovementPendingTotal,
     skillImprovementCounts,
+    outreachChanges,
     activeReviews,
     handleRenameSession,
     handleTogglePinSession,

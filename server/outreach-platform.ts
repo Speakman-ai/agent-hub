@@ -25,6 +25,7 @@ import {
   submitAnnouncement,
   type MailResult,
 } from './preview/production-email.js';
+import { getSender } from './preview/production-email-store.js';
 import { addressLabelOrNull } from './preview/production-domains-store.js';
 import { publicUrlOf, servedNames } from './preview/production-domains.js';
 import { secondaryHubReason } from './second-hub.js';
@@ -49,6 +50,8 @@ export interface OutreachPlatform {
   submitEntry: (entry: DirectoryEntry) => Promise<DirectoryOutcome>;
   /** Why the app cannot send an announcement, or null. */
   announcementProblem: (project: Project) => string | null;
+  /** How many people an announcement would go to now. Null: not known. */
+  announcementRecipients: (project: Project) => number | null;
   submitAnnouncement: (args: {
     project: Project;
     subject: string;
@@ -84,6 +87,10 @@ const real: OutreachPlatform = {
     const key = { orgId: orgIdOfHandle(currentDbHandle()), projectId: project.id };
     const { state, detail } = mailStatus(key);
     return state === 'ready' || state === 'limited' ? null : detail;
+  },
+  announcementRecipients(project) {
+    const key = { orgId: orgIdOfHandle(currentDbHandle()), projectId: project.id };
+    return getSender(key)?.subscribers ?? null;
   },
   submitAnnouncement: (args) => submitAnnouncement({ ...args, askedBy: 'the outreach agent' }),
   readAnnouncement,

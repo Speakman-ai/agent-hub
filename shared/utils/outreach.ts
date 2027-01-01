@@ -72,6 +72,9 @@ export const OUTREACH_DAILY_LIMITS = {
   directory: { min: 1, max: 20, default: 3 },
 } as const satisfies Record<OutreachSendable, { min: number; max: number; default: number }>;
 
+/** Of what a person writes when they decline. */
+export const OUTREACH_DECLINE_REASON_MAX = 500;
+export const OUTREACH_SENT_URL_MAX = 2000;
 export const OUTREACH_EVERY_DAYS = { min: 0, max: 90, default: 7 } as const;
 export const OUTREACH_SENDER_NAME_MAX = 100;
 export const OUTREACH_SENDER_ADDRESS_MAX = 300;
@@ -182,12 +185,16 @@ export interface OutreachOnApproval {
   /** `send`: Agent Hub sends it. `copy`: a person sends it. `none`: nothing is left to do. */
   action: 'send' | 'copy' | 'none';
   text: string;
+  /** Why Agent Hub does not send it, when it does not. */
+  code: OutreachErrorCode | null;
 }
 
 export interface OutreachDraftWire {
   id: string;
   kind: OutreachKind;
   state: OutreachState;
+  /** For a client that does not know the state. */
+  stateLabel: string;
   /** Counts up with each edit. Send it along with an approval. */
   revision: number;
   target: OutreachTarget;
@@ -210,6 +217,10 @@ export interface OutreachDraftWire {
   lapse: OutreachLapse | null;
   /** The Gmail account it would go out from, or went out from. */
   sendsFrom: string | null;
+  /** Stands for all that would leave, sender included. Send it along with an approval. */
+  fingerprint: string;
+  /** Announcement that was not sent: how many people get it as of now. Null: not known. */
+  recipients: number | null;
   /** The request in the approvals list, while one waits. */
   approvalId: string | null;
   /** Whether this caller may approve, edit or decline it. */
@@ -222,8 +233,10 @@ export interface OutreachDraftWire {
     /** What the directory said, or how many people an announcement reached. */
     text: string | null;
     repliedAt: string | null;
-    /** Visits its links brought in the last 30 days, and sign-ups among them. */
-    visits: number;
+    /** Where a person says it can be seen. */
+    url: string | null;
+    /** Visits its links brought in the last 30 days, and sign-ups among them. Null: not counted. */
+    visits: number | null;
     signUps: number | null;
   };
   /** Approved without anybody being asked. */
@@ -277,6 +290,8 @@ export interface OutreachWire {
     createdAt: string;
     endedAt: string | null;
   }>;
+  /** How many drafts wait for a person: `drafted` and `unconfirmed` ones. */
+  waiting: number;
   /** Newest first. */
   drafts: OutreachDraftWire[];
 }
