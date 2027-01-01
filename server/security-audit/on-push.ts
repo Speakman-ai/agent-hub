@@ -117,6 +117,8 @@ export function maybeRunPushSecurityScan(
 
   return enqueue(project.id, async () => {
     const log = deps.log ?? ((msg: string) => console.log(msg));
+    // A self-running project has one session per finding, started by `security-fixes.ts`.
+    const autofix = project.autonomy?.enabled ? undefined : deps.autofix;
     const defaultBranch = (await hostedRepoDefaultBranch(project.id, dataDir)) ?? 'main';
     if (!updatedRefs.includes(`refs/heads/${defaultBranch}`)) return;
     const categories = enabledSecurityCategories(project, 'push');
@@ -150,14 +152,14 @@ export function maybeRunPushSecurityScan(
         maybeAutofixAfterUnattendedScan({
           project,
           result,
-          autofix: deps.autofix,
+          autofix,
           dispatchAutofix: deps.dispatchAutofix,
           log,
           tag: 'security-on-push',
         });
       }
-      if (deps.autofix) {
-        autofixScannerTabsAfterScan(deps.autofix, {
+      if (autofix) {
+        autofixScannerTabsAfterScan(autofix, {
           project,
           scan: all,
           ownerUserId: null,

@@ -1230,6 +1230,7 @@ export interface KanbanCardRow {
     | 'finalize_review'
     | 'deploy_health'
     | 'signal'
+    | 'security_finding'
     | null;
   source_id?: string | null;
   source_meta?: string | null;
@@ -4019,14 +4020,18 @@ export interface Project {
    *   `server/security-audit/scheduled-scan.ts`.
    * - `categories`: per-category on/off. A missing key means on, except
    *   `cloud`, which is on only when the project has an AWS monitoring
-   *   profile designated in Infrastructure.
+   *   profile designated in Infrastructure. `live_site` exists only on a
+   *   project created with the self-running option, where every missing key
+   *   means on and an unset `schedule` means weekly (`server/security-checks.ts`).
    * Scans respect suppressions and open a kanban card only when they surface
    * new/reopened findings.
    */
   securityScan?: {
     onPush?: boolean;
     schedule?: 'off' | 'daily' | 'weekly';
-    categories?: Partial<Record<'dependency' | 'secret' | 'code' | 'iac' | 'cloud', boolean>>;
+    categories?: Partial<
+      Record<'dependency' | 'secret' | 'code' | 'iac' | 'cloud' | 'live_site', boolean>
+    >;
     /**
      * Send high and critical code, secret and IaC findings with nearby code to
      * the project's agent for an advisory verdict after each scan. Off unless

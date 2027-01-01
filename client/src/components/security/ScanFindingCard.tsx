@@ -7,10 +7,12 @@ import {
   controlChips,
   findingCategory,
   findingLocationLabel,
+  findingPage,
   parseFindingDescription,
   tabLabel,
   triageVerdict,
 } from '../../utils/securityScanner';
+import AutomaticFixNote from './AutomaticFixNote';
 import { relativeTime, SEVERITY_BADGE, STATUS_META } from './securityUi';
 
 const CONTROL_CHIP_CLASS: Record<string, string> = {
@@ -277,6 +279,12 @@ export default function ScanFindingCard({
             </div>
           ) : null}
 
+          {findingPage(finding) ? (
+            <p className="font-mono text-gray-300 break-all" data-testid="scan-finding-page">
+              {findingPage(finding)}
+            </p>
+          ) : null}
+
           {summary ? <p className="text-gray-300 break-words">{summary}</p> : null}
 
           {finding.snippet ? (
@@ -320,6 +328,8 @@ export default function ScanFindingCard({
               ) : null}
             </div>
           ) : null}
+
+          <AutomaticFixNote finding={finding} />
 
           {finding.status === 'dismissed' && finding.dismiss_reason ? (
             <p className="text-gray-500">Dismissed: {finding.dismiss_reason}</p>

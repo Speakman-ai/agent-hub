@@ -40,7 +40,9 @@ export function readSecurityScheduleConfig(project: unknown): SecurityScheduleCo
     | { schedule?: unknown; onPush?: unknown }
     | null
     | undefined;
-  const schedule = isSecurityScanSchedule(raw?.schedule) ? raw!.schedule : '';
+  // A self-running project is scanned weekly without anyone setting it.
+  const unset = (project as { autonomy?: unknown } | null | undefined)?.autonomy ? 'weekly' : '';
+  const schedule = isSecurityScanSchedule(raw?.schedule) ? raw!.schedule : unset;
   return { schedule, onPush: raw?.onPush === true };
 }
 

@@ -13,11 +13,16 @@
  *       name: Kanban board
  *       aliases: [board, cards]
  *       route: /projects/agent-hub/board
+ *       requiresSignIn: true
  *       steps:
  *         - Click New card, type a title, press Enter
  *       proof:
  *         - The card appears at the top of To Do without a reload
  *       paths: [client/src/components/kanban/**]
+ *
+ * `requiresSignIn` is optional. True says the server answers the route of a deployed app
+ * only after signing in, so Agent Hub's check of the live site reports it when it answers
+ * without. A route without the field is unknown, and nothing is reported about it.
  *
  * Parsing never throws: a malformed file comes back as an error naming the
  * line and key path, so a bad edit cannot crash a session or a request.
@@ -56,6 +61,7 @@ const FeatureEntrySchema = z.strictObject({
   aliases: z.array(nonEmpty).optional(),
   description: z.string().optional(),
   route: z.string().trim().regex(/^\//, 'route must be a path starting with "/"').optional(),
+  requiresSignIn: z.boolean().optional(),
   steps: z.array(nonEmpty).min(1, 'steps needs at least one step'),
   proof: z.array(nonEmpty).min(1, 'proof needs at least one observable outcome'),
   paths: z.array(nonEmpty).optional(),
@@ -82,6 +88,7 @@ function toEntry(raw: z.infer<typeof FeatureEntrySchema>): FeatureEntry {
     aliases: raw.aliases ?? [],
     description: raw.description?.trim() || null,
     route: raw.route ?? null,
+    ...(raw.requiresSignIn !== undefined && { requiresSignIn: raw.requiresSignIn }),
     steps: raw.steps,
     proof: raw.proof,
     paths: raw.paths ?? [],
@@ -391,6 +398,9 @@ export function describeFeature(f: FeatureEntry): string {
   if (f.description) lines.push(f.description);
   if (f.aliases.length) lines.push(`Also called: ${f.aliases.join(', ')}`);
   if (f.route) lines.push(`Route: \`${f.route}\``);
+  if (f.requiresSignIn !== undefined) {
+    lines.push(f.requiresSignIn ? 'Only after signing in.' : 'Open without signing in.');
+  }
   lines.push('How a user reaches it:', ...f.steps.map((s, i) => `${i + 1}. ${s}`));
   lines.push('Proof it works:', ...f.proof.map((s) => `- ${s}`));
   if (f.paths.length) lines.push(`Owned paths: ${f.paths.map((p) => `\`${p}\``).join(', ')}`);

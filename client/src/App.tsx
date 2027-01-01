@@ -325,6 +325,8 @@ import { LAUNCH_VIEW_COPY, type LaunchStepLink } from '@shared/utils/launchRunVi
 import ProjectCostsPage from './components/ProjectCostsPage';
 import OperationsReportsPage from './components/OperationsReportsPage';
 import { hasReports, parseReportsView } from '@shared/utils/operationsReport';
+import EvidenceLogPage from './components/EvidenceLogPage';
+import { hasEvidenceLog } from '@shared/utils/securityEvidence';
 import DevServerSection from './components/DevServerSection';
 import RumSettingsSection from './components/RumSettingsSection';
 import LogsPage from './components/logs/LogsPage';
@@ -5780,6 +5782,10 @@ function HubApp({
     ? projects.find((p: any) => p.id === reportsRoute.projectId && hasReports(p))
     : null;
 
+  const evidenceProject = currentView.startsWith('evidence:')
+    ? projects.find((p: any) => p.id === currentView.slice('evidence:'.length) && hasEvidenceLog(p))
+    : null;
+
   const launchProject = currentView.startsWith('launch:')
     ? projects.find((p: any) => p.id === currentView.slice('launch:'.length) && p.hasLaunch)
     : null;
@@ -9421,6 +9427,10 @@ function HubApp({
                     reportId={reportsRoute?.reportId}
                     revision={projects}
                   />
+                </div>
+              ) : evidenceProject ? (
+                <div className="flex-1 overflow-y-auto p-4 md:p-6">
+                  <EvidenceLogPage project={evidenceProject} />
                 </div>
               ) : launchProject ? (
                 <div className="flex-1 overflow-y-auto p-4 md:p-6">

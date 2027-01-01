@@ -62,8 +62,11 @@
  *     allow, to deny, and to change the level of), one waiting for its first deploy to be
  *     allowed, live, stopped, paused and at its spend cap, and two whose repository
  *     was still being created when a pause or the spend cap came (`launch-runs.ts`);
- *   - six whose product owner plans the next epic by itself after the boot, or may not
+ *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
+ *   - five for security: a scan that finds something critical, scans after a deploy, a
+ *     critical finding on a paused project and on one at its cap, and a week in the
+ *     evidence log (`security.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
  *
@@ -107,6 +110,13 @@ import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-statu
 import { seedLaunchRun, type SeedLaunch } from './launch-runs.js';
 import { seedProductOwner, type SeedProductOwner } from './product-owner.js';
 import { seedSetupInFinalize, type SeedSetupInFinalize } from './setup-in-finalize.js';
+import {
+  SECURITY_PROJECTS,
+  commitFeatureMap,
+  seedSecurity,
+  startSecurityStandIns,
+  type SeedSecurity,
+} from './security.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
   ASKS_FOR_DOMAIN,
@@ -225,6 +235,17 @@ const COSTS_EPICS: SeedEpic[] = [
   { name: COST_EPICS.agent, phase: 'Build', ticket: 'Load the start page images later' },
 ];
 
+/** Its ticket stays In Progress, so it runs while a scan finds something. */
+const SECURITY_EPICS: SeedEpic[] = [
+  {
+    name: 'Opening hours',
+    phase: 'Build',
+    ticket: 'Show the opening hours on every page',
+    column: 'In Progress',
+    then: 'person-starts',
+  },
+];
+
 const OWNER_GONE_EPICS: SeedEpic[] = [
   {
     name: 'Held until someone takes over',
@@ -275,6 +296,8 @@ const PROJECTS: Array<{
   launch?: SeedLaunch;
   /** What its product owner planned, or is about to. */
   productOwner?: SeedProductOwner;
+  /** What its Security page and evidence log show. */
+  security?: SeedSecurity;
   /** A person took production deploys off the always-ask list. */
   deploysFreely?: true;
   /** An unattended setup of it is in Finalize. */
@@ -862,6 +885,65 @@ const PROJECTS: Array<{
     goals: 'plain',
     productOwner: 'busy',
   },
+  // One per case: a fix, a deploy or a pause in one would change what another looks at.
+  {
+    id: SECURITY_PROJECTS.critical,
+    name: 'Self-running (a scan finds something critical)',
+    color: '#EF4444',
+    icon: '🛡️',
+    epics: SECURITY_EPICS,
+    hosted: true,
+    security: 'critical',
+  },
+  {
+    id: SECURITY_PROJECTS.deploy,
+    name: 'Self-running (scans after a deploy)',
+    color: '#0EA5E9',
+    icon: '🔎',
+    epics: [],
+    hosted: true,
+    security: 'deploy',
+  },
+  {
+    id: SECURITY_PROJECTS.paused,
+    name: 'Self-running (critical finding, paused)',
+    color: '#8B5CF6',
+    icon: '🔒',
+    reason: 'Paused in the test data.',
+    epics: [],
+    security: 'paused',
+  },
+  {
+    id: SECURITY_PROJECTS.capped,
+    name: 'Self-running (critical finding, at its cap)',
+    color: '#F59E0B',
+    icon: '🔐',
+    epics: [],
+    dailyCap: 5,
+    spent: { usd: 5, when: 'today' },
+    security: 'capped',
+  },
+  {
+    id: SECURITY_PROJECTS.evidence,
+    name: 'Self-running (evidence log)',
+    color: '#10B981',
+    icon: '🗃️',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    hosted: true,
+    security: 'evidence',
+  },
+  {
+    id: 'self-running-next-security',
+    name: 'Self-running (next epic, security findings)',
+    color: '#0EA5E9',
+    icon: '🧱',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'security',
+  },
   // Last, so their notices are among the newest in the bell.
   {
     id: 'self-running-launch-failed',
@@ -1008,6 +1090,8 @@ export async function seedSelfRunningProjects(opts: {
     await send('POST', `${base}/autonomy/resume`);
   }
 
+  startSecurityStandIns(broadcast);
+
   // Signs the Owner in to the stand-in Cursor CLI.
   await send('PUT', '/api/auth/me/cursor-auth', { apiKey: 'preview-stand-in' });
 
@@ -1138,6 +1222,7 @@ export async function seedSelfRunningProjects(opts: {
         // A dev server setup starts only in a project that has its checks.
         commitSetupFiles(findProject(id)!.cwd!, 'ready');
       }
+      if (seed.security === 'critical') commitFeatureMap(findProject(id)!.cwd!);
       if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
       // It goes on in the background, and a switch before its end would lose what it saves.
@@ -1248,6 +1333,7 @@ export async function seedSelfRunningProjects(opts: {
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },
       });
     }
+    if (seed.security) seedSecurity(seed.security);
     if (id === REPORTS_PROJECT || id === REPORTS_OFF_PROJECT) {
       await seedOperationsReports({ send, broadcast, projectId: id });
     }

@@ -29,6 +29,10 @@ import {
   withCategoryEnabled,
   SECURITY_EMPTY_HINT,
   SECURITY_TABS,
+  SECURITY_CATEGORIES,
+  findingPage,
+  securityCategories,
+  securityTabs,
 } from './securityScanner';
 
 const sev = (o: Record<string, number> = {}) => ({
@@ -604,5 +608,39 @@ describe('fixFailureText', () => {
     );
     expect(fixFailureText(new Error('nope'))).toBe('nope');
     expect(fixFailureText(null)).toBe('Failed to start a fix session');
+  });
+});
+
+describe('the Live site category', () => {
+  const runs = (categories: string[]) => ({
+    categories: Object.fromEntries(categories.map((c) => [c, { enabled: true, latest: [] }])),
+  });
+  const ordinary = ['dependency', 'secret', 'code', 'iac', 'cloud'];
+
+  it('is shown only where the server reports it', () => {
+    for (const none of [runs(ordinary), null, undefined, {}]) {
+      expect(securityTabs(none)).toEqual(SECURITY_TABS);
+      expect(securityCategories(none)).toEqual(SECURITY_CATEGORIES);
+    }
+    const live = runs([...ordinary, 'live_site']);
+    expect(securityTabs(live).at(-1)).toEqual({ key: 'live_site', label: 'Live site' });
+    expect(scanCategoriesForTab('all', live)).toContain('live_site');
+    expect(scanCategoriesForTab('all', runs(ordinary))).not.toContain('live_site');
+  });
+
+  it('counts with the others under All', () => {
+    const counts = { critical: 1, high: 0, medium: 2, low: 0, unknown: 0 };
+    const byTab = openCountsByTab({ countsByCategory: { code: counts, live_site: counts } });
+    expect(byTab.live_site).toEqual(counts);
+    expect(byTab.all.critical).toBe(2);
+    expect(openCountsByTab({ countsByCategory: { code: counts } })).not.toHaveProperty('live_site');
+  });
+
+  it('offers a fix except for the certificate, which Agent Hub manages', () => {
+    const finding = { category: 'live_site', status: 'open', resource: 'https://a.example/' };
+    expect(canFixWithAgent({ ...finding, rule_id: 'hsts-missing' })).toBe(true);
+    expect(canFixWithAgent({ ...finding, rule_id: 'tls-certificate-expiring' })).toBe(false);
+    expect(findingPage(finding)).toBe('https://a.example/');
+    expect(findingPage({ ...finding, category: 'cloud' })).toBeNull();
   });
 });

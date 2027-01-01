@@ -393,8 +393,13 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
     return { project, autonomy: project.autonomy };
   }
 
-  const store = (project: Project, next: ProjectAutonomy) =>
-    storeAutonomy(project, next, deps.saveProjects);
+  const store = (req: Request, project: Project, next: ProjectAutonomy) =>
+    storeAutonomy(
+      project,
+      next,
+      deps.saveProjects,
+      (req as AuthenticatedRequest).authUserId ?? null,
+    );
 
   function answer(project: Project, res: Response): void {
     deps.broadcast(autonomyUpdatedEvent(project.id));
@@ -455,14 +460,14 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid reason' });
       return;
     }
-    store(found.project, pausedAutonomy(found.autonomy, parsed.data.reason ?? null));
+    store(req, found.project, pausedAutonomy(found.autonomy, parsed.data.reason ?? null));
     answer(found.project, res);
   });
 
   router.post('/api/projects/:projectId/autonomy/resume', (req: Request, res: Response) => {
     const found = writable(req, res);
     if (!found) return;
-    store(found.project, resumedAutonomy(found.project, found.autonomy));
+    store(req, found.project, resumedAutonomy(found.project, found.autonomy));
     answer(found.project, res);
     startHeldWork(found.project.id);
   });
@@ -494,7 +499,7 @@ export default function createProjectAutonomyRoutes(deps: Deps): Router {
       return;
     }
     takeOverAutomaticWork(project, userId, {
-      store: () => store(project, takenOverAutonomy(autonomy, userId)),
+      store: () => store(req, project, takenOverAutonomy(autonomy, userId)),
       broadcast: deps.broadcast,
     });
     console.log(

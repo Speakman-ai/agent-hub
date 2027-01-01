@@ -10,6 +10,7 @@
  *   - `signals`: like `waits`, with two cards from production and a feature request;
  *   - `unmoved`: like `waits`, with an earlier epic of the product owner that shipped
  *     and whose measure stayed the same;
+ *   - `security`: like `waits`, with two open high security findings;
  *   - `backlog`: like `waits`, with tickets in the backlog and nothing from production;
  *   - `busy`: self-running, with the epic the product owner started still running beside
  *     the first one, which has a single open ticket.
@@ -31,9 +32,17 @@ import { createSupportTicket } from '../support-tickets-store.js';
 import { getProjectDataDir, saveProjects } from '../project-model.js';
 import type { KanbanEpicRow, Project } from '../types.js';
 import type { ProductCase } from '../../shared/utils/productOwner.js';
+import { PATH_FINDING, REDIRECT_FINDING, seedScans } from './security.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 
-export type SeedProductOwner = 'next' | 'waits' | 'signals' | 'unmoved' | 'backlog' | 'busy';
+export type SeedProductOwner =
+  | 'next'
+  | 'waits'
+  | 'signals'
+  | 'unmoved'
+  | 'backlog'
+  | 'busy'
+  | 'security';
 
 /** In the goals of every one of these projects (`project-goals.ts`). */
 const MEASURE = {
@@ -187,6 +196,14 @@ export async function seedProductOwner(args: {
       ...{ projectId: id, type: 'feature_request', subject: 'Search for an order by number' },
       body: 'I know the number and scroll for ages.',
     });
+  }
+  if (kind === 'security') {
+    seedScans(project, [
+      {
+        ...{ at: now - DAY, trigger: 'schedule', category: 'code' },
+        findings: [REDIRECT_FINDING, PATH_FINDING],
+      },
+    ]);
   }
   if (kind === 'signals' || kind === 'backlog') {
     await loose('Show a map of the stops');

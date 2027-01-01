@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ExternalLink, ArrowUpCircle, Wrench } from 'lucide-react';
 import { api } from '../../utils/api';
+import AutomaticFixNote from './AutomaticFixNote';
 import { relativeTime, SEVERITY_BADGE, STATUS_META } from './securityUi';
 
 // Two-step dismiss control: the first click arms a Confirm/Cancel pair so a
@@ -177,6 +178,8 @@ export default function DependencyFindingCard({
           </span>
         )}
       </div>
+
+      <AutomaticFixNote finding={finding} />
 
       <div className="mt-2 flex items-center gap-2 flex-wrap">
         <span className="text-[11px] text-gray-600 font-mono break-all">

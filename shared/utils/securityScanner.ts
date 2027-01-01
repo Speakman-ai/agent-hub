@@ -6,10 +6,11 @@
 // Shapes mirror GET /api/projects/:id/security-audit/findings and /runs
 // (server/routes/security-audit.ts).
 
-export type SecurityCategory = 'dependency' | 'secret' | 'code' | 'iac' | 'cloud';
+export type SecurityCategory = 'dependency' | 'secret' | 'code' | 'iac' | 'cloud' | 'live_site';
 export type SecurityTab = 'all' | SecurityCategory;
 export type SecuritySeverity = 'critical' | 'high' | 'medium' | 'low' | 'unknown';
 
+/** What every project is scanned for. {@link securityCategories} adds Live site where it exists. */
 export const SECURITY_CATEGORIES: readonly SecurityCategory[] = [
   'dependency',
   'secret',
@@ -27,6 +28,22 @@ export const SECURITY_TABS: ReadonlyArray<{ key: SecurityTab; label: string }> =
   { key: 'cloud', label: 'Cloud' },
 ];
 
+const LIVE_SITE_TAB = { key: 'live_site', label: 'Live site' } as const;
+
+/**
+ * Only a project created with the self-running option has an app Agent Hub hosts, so the
+ * server reports the category for no other one, and nothing about it is shown there.
+ */
+const hasLiveSite = (runs: any): boolean => !!runs?.categories?.live_site;
+
+/** The categories of the project `runs` (the /runs answer) is about. */
+export const securityCategories = (runs: any): readonly SecurityCategory[] =>
+  hasLiveSite(runs) ? [...SECURITY_CATEGORIES, 'live_site'] : SECURITY_CATEGORIES;
+
+/** The tabs of the project `runs` is about. */
+export const securityTabs = (runs: any): ReadonlyArray<{ key: SecurityTab; label: string }> =>
+  hasLiveSite(runs) ? [...SECURITY_TABS, LIVE_SITE_TAB] : SECURITY_TABS;
+
 export const SEVERITY_ORDER: readonly SecuritySeverity[] = [
   'critical',
   'high',
@@ -42,11 +59,14 @@ export function emptySeverityCounts(): SeverityCounts {
 }
 
 export function tabLabel(tab: SecurityTab): string {
-  return SECURITY_TABS.find((t) => t.key === tab)?.label ?? tab;
+  return [...SECURITY_TABS, LIVE_SITE_TAB].find((t) => t.key === tab)?.label ?? tab;
 }
 
 export function isSecurityCategory(value: unknown): value is SecurityCategory {
-  return typeof value === 'string' && (SECURITY_CATEGORIES as readonly string[]).includes(value);
+  return (
+    value === 'live_site' ||
+    (typeof value === 'string' && (SECURITY_CATEGORIES as readonly string[]).includes(value))
+  );
 }
 
 /** A finding's category. Rows from before the merged list carry none and are dependencies. */
@@ -78,7 +98,8 @@ function normalizeCounts(raw: any): SeverityCounts {
 export function openCountsByTab(response: any): Record<SecurityTab, SeverityCounts> {
   const byCategory = response?.countsByCategory;
   const result = { all: emptySeverityCounts() } as Record<SecurityTab, SeverityCounts>;
-  for (const c of SECURITY_CATEGORIES) {
+  const categories = securityCategories({ categories: byCategory });
+  for (const c of categories) {
     const raw =
       byCategory && typeof byCategory === 'object'
         ? byCategory[c]
@@ -263,7 +284,7 @@ export function scanCategoriesForTab(tab: SecurityTab, runs: any): SecurityCateg
   // (no /runs answer): never guess, since the server scans what it is sent.
   const categories = runs?.categories;
   if (!categories || typeof categories !== 'object') return [];
-  return SECURITY_CATEGORIES.filter((c) => categories[c] && categories[c].enabled !== false);
+  return securityCategories(runs).filter((c) => categories[c] && categories[c].enabled !== false);
 }
 
 export function scanInProgress(runs: any): boolean {
@@ -364,9 +385,17 @@ export function triageVerdict(triage: any): TriageVerdictMeta | null {
   );
 }
 
+/**
+ * Findings about the certificate of the site. Agent Hub issues and renews it, so there is
+ * nothing to change in the app's repository.
+ */
+export const isHubManagedRule = (ruleId: unknown): boolean =>
+  typeof ruleId === 'string' && ruleId.startsWith('tls-');
+
 /** Whether Fix with agent applies. Cloud findings are fixed in AWS, not by a session. */
 export function canFixWithAgent(finding: any): boolean {
   const category = findingCategory(finding);
+  if (category === 'live_site' && isHubManagedRule(finding?.rule_id)) return false;
   return finding?.status === 'open' && category !== 'cloud' && category !== 'dependency';
 }
 
@@ -386,6 +415,7 @@ export function runStatusText(state: CategoryRunState): string {
     case 'failed':
       return state.errors.length === 1 ? `Scan failed: ${state.errors[0]}` : 'Scan failed';
     case 'unavailable':
+      if (state.category === 'live_site') return 'The site could not be checked';
       return state.category === 'cloud'
         ? 'AWS is not connected for this project'
         : 'Scanner not installed on this Hub';
@@ -568,6 +598,8 @@ export const SECURITY_EMPTY_HINT: Record<SecurityTab, string> = {
   code: 'Injection, command execution, SSRF and similar code issues appear here.',
   iac: 'Terraform, Dockerfile, Kubernetes, compose and workflow misconfigurations appear here.',
   cloud: 'AWS posture issues from the project monitoring profile appear here.',
+  live_site:
+    'Problems with the certificate, headers, cookies and pages of the public site appear here.',
 };
 
 /** Message after Fix with agent on a scanner finding. */
@@ -620,3 +652,36 @@ export function fixFailureText(err: any): string {
   const base = message ?? 'Failed to start a fix session';
   return guidance ? `${base}\n\n${guidance}` : base;
 }
+
+/** Under the title of the Security page of a self-running project. */
+export const SELF_RUNNING_SCAN_NOTE =
+  'Every category that is on is scanned on this schedule and after each production deploy. Critical and high findings get a card, and a fix for a critical one starts by itself unless the project is paused, at a cap or waits for your approval.';
+
+/** What Agent Hub does by itself about a critical finding of a self-running project. */
+export interface SecurityAutomaticFix {
+  state: 'waiting' | 'asked' | 'running' | 'merged' | 'next_epic' | 'person';
+  /** In full sentences. */
+  text: string;
+  sessionId: string | null;
+  cardId: string | null;
+}
+
+/**
+ * Whether the Auto-fix settings decide anything. Agent Hub starts the fixes of a
+ * self-running project itself, one session per finding.
+ */
+export const hasAutofixSettings = (project: any): boolean => project?.autonomy?.enabled !== true;
+
+export const AUTOMATIC_FIX_LABEL = 'Automatic fix:';
+
+/** The automatic fix of a finding, or null where the server reports none. */
+export function automaticFixOf(finding: any): SecurityAutomaticFix | null {
+  const fix = finding?.automaticFix;
+  return fix && typeof fix.text === 'string' ? (fix as SecurityAutomaticFix) : null;
+}
+
+/** Where a finding without a file is: the page of a Live site finding, or null. */
+export const findingPage = (finding: any): string | null =>
+  findingCategory(finding) === 'live_site' && typeof finding?.resource === 'string'
+    ? finding.resource
+    : null;

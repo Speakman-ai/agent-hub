@@ -130,6 +130,8 @@ export const HUB_JOBS = {
   'stale-pr-check': job('safe', 'in-app notice'),
   'scheduled-auto-merge': job('own-records', 'merges pull requests'),
   'scheduled-security-scan': job('live-only', "scans project folders and projects' AWS accounts"),
+  'security-checks': job('live-only', "asks public apps for pages, reads projects' AWS accounts"),
+  'security-fixes': job('own-records', 'files cards for findings and starts agents on them'),
   'replay-retention': job('own-records', 'deletes stored session recordings'),
   'replay-bucket-lifecycle': job('live-only', 'rewrites the expiry rules of the production bucket'),
   'mail-retention': job('safe', 'database only'),

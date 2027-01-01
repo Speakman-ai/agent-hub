@@ -131,6 +131,20 @@ export function requirePersonFor(
 ): PersonRequirement {
   if (!asksPersonFor(project, kind)) return { required: false };
   const action = request.action ?? getAlwaysAskKind(kind)!.verb;
+  return { required: true, approvalId: askPerson(project, kind, { ...request, action }) };
+}
+
+/**
+ * Ask the person automatic work reports to, also about something that is on no list, and
+ * return the id of the request. `kind` says what it is about. The handler of
+ * `request.waiting.type` hears the answer. Asking again while it waits changes nothing.
+ */
+export function askPerson(
+  project: Project,
+  kind: string,
+  request: PersonRequest & { action: string },
+): string {
+  const { action } = request;
   const target = request.target.slice(0, APPROVAL_TARGET_MAX_CHARS);
   const already = findPendingWaiting({
     askKind: kind,
@@ -138,7 +152,7 @@ export function requirePersonFor(
     action,
     target,
   });
-  if (already) return { required: true, approvalId: already.id };
+  if (already) return already.id;
 
   const askedBy = `\n\nAsked for by ${request.askedBy}.`;
   const now = Date.now();
@@ -160,7 +174,7 @@ export function requirePersonFor(
     orgId: request.orgId ?? getActiveOrgId(),
   });
   announceApproval(project, approval, request);
-  return { required: true, approvalId: approval.id };
+  return approval.id;
 }
 
 /**

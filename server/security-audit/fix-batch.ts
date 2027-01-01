@@ -6,6 +6,7 @@
  * fixed in AWS and never get a session.
  */
 
+import { hasOwnFix } from '../security-findings.js';
 import type { KanbanCardRow, Project, SessionRow, Stmts } from '../types.js';
 import type { FinalizeAutomationLevel } from '../finalize/automation.js';
 import type { SecurityAuditStore } from './findings-store.js';
@@ -239,7 +240,7 @@ export function dispatchScanBatchFixSession(
   }
 
   const pending = args.findings.filter(
-    (f) => !findActiveScanFindingFixSession(deps.stmts, project, f.id),
+    (f) => !findActiveScanFindingFixSession(deps.stmts, project, f.id) && !hasOwnFix(project, f.id),
   );
   if (pending.length === 0) return null;
   const batch = orderBatchFindings(pending).slice(0, SCAN_BATCH_MAX_FINDINGS);

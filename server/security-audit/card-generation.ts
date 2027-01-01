@@ -133,6 +133,7 @@ export function generateSecurityCard(
 }
 
 const CATEGORY_HEADINGS: Record<ScanCategory, string> = {
+  live_site: 'Live site',
   secret: 'Secrets',
   code: 'Code',
   iac: 'Infrastructure as code and config',

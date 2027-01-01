@@ -112,7 +112,6 @@ import { archiveHostedRepo, refreshBranchProtection } from '../git-host/repo-sto
 
 const execFileAsync = promisify(execFile);
 
-const SECURITY_SCAN_CATEGORY_KEYS: ReadonlySet<string> = new Set(SECURITY_RUN_CATEGORIES);
 import type {
   RouteDeps,
   Agent,
@@ -136,6 +135,7 @@ import {
 import { reserveAddress } from '../preview/production-domains.js';
 import { wireProduction } from '../preview/production-wiring.js';
 import { autonomyUpdatedEvent } from '../project-autonomy-pause.js';
+import { recordAutonomyChange } from '../security-autonomy-evidence.js';
 import type { ProjectAutonomy } from '../../shared/utils/projectAutonomy.js';
 import {
   autonomyLooseningRefusal,
@@ -153,7 +153,7 @@ import { parseBaseDriftPatch } from '../finalize/base-drift-policy.js';
 import { parsePrePushHookPatch } from '../finalize/pre-push-hook.js';
 import { isAgentCaller } from './approvals.js';
 import { hasLaunch } from '../launch-run-store.js';
-import { SECURITY_RUN_CATEGORIES } from '../security-audit/scan-types.js';
+import { securityCategoriesOf, type SecurityRunCategory } from '../security-audit/scan-types.js';
 import { MAX_AI_TRIAGE_MAX_PER_RUN } from '../security-audit/ai-triage.js';
 import {
   validateSecretsAllowlist,
@@ -2807,6 +2807,7 @@ This workspace has no git repo and no PR automation — your job is planning, or
     } else if (pendingWorkInPlace !== undefined) {
       project.workInPlace = pendingWorkInPlace;
     }
+    const autonomyBefore = project.autonomy;
     if (pendingAutonomy) project.autonomy = pendingAutonomy;
     if (pendingNoGuardrails === null) {
       delete (project as Record<string, unknown>).noGuardrails;
@@ -3285,10 +3286,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
           if (typeof categories !== 'object' || categories === null || Array.isArray(categories)) {
             return res.status(400).json({ error: 'securityScan.categories must be an object' });
           }
+          const known = securityCategoriesOf(project);
           for (const [key, value] of Object.entries(categories)) {
-            if (!SECURITY_SCAN_CATEGORY_KEYS.has(key)) {
+            if (!known.includes(key as SecurityRunCategory)) {
               return res.status(400).json({
-                error: `securityScan.categories.${key} is not a category (dependency, secret, code, iac, cloud)`,
+                error: `securityScan.categories.${key} is not a category (${known.join(', ')})`,
               });
             }
             if (typeof value !== 'boolean') {
@@ -3600,7 +3602,11 @@ This workspace has no git repo and no PR automation — your job is planning, or
     }
     if (icon.data !== undefined)
       broadcast({ type: 'projects_updated', reason: 'project-icon-updated' });
-    if (pendingAutonomy) broadcast(autonomyUpdatedEvent(project.id));
+    if (pendingAutonomy) {
+      const by = (req as AuthenticatedRequest).authUserId ?? null;
+      recordAutonomyChange(project.id, autonomyBefore, pendingAutonomy, by);
+      broadcast(autonomyUpdatedEvent(project.id));
+    }
     // Re-register the wiki background agent so schedule/enable changes take
     // effect immediately without waiting for the next full scheduler sweep.
     // Only when this PATCH actually touched backgroundAgents — avoids

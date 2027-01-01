@@ -5,7 +5,7 @@ import {
   notEvaluatedLabel,
   runStatusText,
   runSummaryLabel,
-  SECURITY_CATEGORIES,
+  securityCategories,
   tabLabel,
   type CategoryRunState,
   type SecurityCategory,
@@ -127,7 +127,7 @@ export function AllCategoriesRunSummary({
 }) {
   return (
     <View style={[styles.panel, styles.summary]} testID="security-run-summary">
-      {SECURITY_CATEGORIES.map((c) => {
+      {securityCategories(runs).map((c) => {
         const state = categoryRunState(runs, c);
         return (
           <TouchableOpacity

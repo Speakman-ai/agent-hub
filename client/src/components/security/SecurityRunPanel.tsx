@@ -14,7 +14,7 @@ import {
   notEvaluatedLabel,
   runStatusText,
   runSummaryLabel,
-  SECURITY_CATEGORIES,
+  securityCategories,
   tabLabel,
   type CategoryRunState,
   type SecurityCategory,
@@ -160,7 +160,7 @@ export function AllCategoriesRunSummary({
       data-testid="security-run-summary"
       className="px-4 py-2 border-b border-gray-800 bg-gray-900/20 flex items-center gap-x-4 gap-y-1 flex-wrap text-[11px]"
     >
-      {SECURITY_CATEGORIES.map((c) => {
+      {securityCategories(runs).map((c) => {
         const state = categoryRunState(runs, c);
         return (
           <button

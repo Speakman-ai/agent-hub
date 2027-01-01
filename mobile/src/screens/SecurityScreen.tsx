@@ -16,6 +16,7 @@ import {
   findingCategory,
   fixAllMessage,
   fixCategoriesForTab,
+  hasAutofixSettings,
   openCountsByTab,
   readSecurityAiTriage,
   buildSecurityAiTriagePatch,
@@ -23,6 +24,7 @@ import {
   scanInProgress,
   scanNowControl,
   SECURITY_EMPTY_HINT,
+  SELF_RUNNING_SCAN_NOTE,
   tabLabel,
   tabShowsAiTriage,
   tabShowsDependencyRescan,
@@ -397,7 +399,12 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
 
   const header = (
     <View>
-      <SecurityCategoryChips active={tab} counts={tabCounts} onChange={setTab} />
+      {runs?.categories?.live_site ? (
+        <Text style={styles.selfRunningNote} testID="security-self-running-note">
+          {SELF_RUNNING_SCAN_NOTE}
+        </Text>
+      ) : null}
+      <SecurityCategoryChips active={tab} counts={tabCounts} runs={runs} onChange={setTab} />
 
       <View style={[styles.actionRow, styles.wrap]}>
         <TouchableOpacity
@@ -512,7 +519,7 @@ function SecurityScreenForProject({ projectId, navigation }: any) {
       {project && tab === 'secret' ? (
         <SecretsAllowlistNote active={secretsAllowlistActive(readSecretsAllowlist(project))} />
       ) : null}
-      {autofixTab && project?.gitHost === 'agenthub' ? (
+      {autofixTab && project?.gitHost === 'agenthub' && hasAutofixSettings(project) ? (
         <AutofixTabToggle
           label={tabLabel(autofixTab)}
           enabled={tabAutofix}
@@ -712,6 +719,12 @@ const styles = StyleSheet.create({
   filterCount: { fontSize: 10, fontWeight: '600', color: colors.gray500 },
   filterCountActive: { color: colors.gray200 },
   list: { paddingBottom: 12 },
+  selfRunningNote: {
+    fontSize: 11,
+    color: colors.gray400,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+  },
   item: { paddingHorizontal: 12 },
   wrap: { flexWrap: 'wrap' },
 });

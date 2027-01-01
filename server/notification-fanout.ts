@@ -38,6 +38,7 @@ import { APPROVAL_UNDELIVERED_EVENT } from './approval-undelivered-event.js';
 import { LAUNCH_RUN_EVENT } from './launch-run-event.js';
 import { PRODUCT_OWNER_EVENT } from '../shared/utils/productOwner.js';
 import { SPEND_LIMIT_EVENT } from './spend-limit-event.js';
+import { SECURITY_CRITICAL_EVENT } from './security-fix-event.js';
 import { DEPLOY_UNHEALTHY_EVENT } from './deploy/deploy-health-event.js';
 import { SIGNAL_OWNER_SET_EVENT } from './signals/signal-owner-event.js';
 import { AUTONOMY_OWNER_CHANGED_EVENT } from './autonomy-owner-event.js';
@@ -883,6 +884,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
     case PRODUCTION_APP_UNHEALTHY_EVENT:
     case LAUNCH_RUN_EVENT:
     case PRODUCT_OWNER_EVENT:
+    case SECURITY_CRITICAL_EVENT:
     case SPEND_LIMIT_EVENT: {
       const projectId = str(data.projectId);
       const title = str(data.title);

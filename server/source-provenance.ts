@@ -23,6 +23,8 @@
  *         check; `source_id` is `<environment>:<from>..<to>`, the release range
  *       - `signal` (cards only) filed by the Hub from a production signal;
  *         `source_id` is the id in the source that `source_meta.source` names
+ *       - `security_finding` (cards only) filed for one critical or high finding of a
+ *         self-running project; `source_id` is the id of the finding
  *     A todo can never originate from another todo, so the todo surface uses the
  *     narrower `TODO_SOURCE_TYPES`; cards additionally allow `todo`.
  *   - `source_id`: opaque id of the origin (Gmail message id, Calendar event id,
@@ -44,6 +46,7 @@ export const CARD_SOURCE_TYPES = [
   'finalize_review',
   'deploy_health',
   'signal',
+  'security_finding',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
 

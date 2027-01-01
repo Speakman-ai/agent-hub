@@ -4,7 +4,7 @@
  *   - `REPORTS_PROJECT`: three weekly reports, each with an inbox item. The newest is of a
  *     full week: an epic and cards shipped, a deploy that was verified, one that was rolled
  *     back, costs against caps, signals, a pause, a failed restore test and a deploy that
- *     waits for approval. The one before has no summary, because that call failed. The
+ *     waits for approval, and security findings that are open and one that was fixed. The one before has no summary, because that call failed. The
  *     oldest is of a week in which nothing happened;
  *   - `REPORTS_OFF_PROJECT`: its option is off, and its last report was due weeks ago.
  *
@@ -38,6 +38,7 @@ import {
 import { DEPLOY_UNHEALTHY } from '../../shared/utils/projectAutonomy.js';
 import type { Send } from './always-ask.js';
 import { database, place, run } from './project-costs.js';
+import { seedReportedFindings } from './security.js';
 
 export const REPORTS_PROJECT = 'self-running-reports';
 export const REPORTS_OFF_PROJECT = 'self-running-off';
@@ -51,7 +52,7 @@ const sqlTime = (at: number): string => new Date(at).toISOString().slice(0, 19).
 /** Chooses as a model would. */
 const standInModel = async (): Promise<string> => '["shipped_1","deploys_1","costs_1"]';
 
-function seedDeploys(projectId: string, week: number): void {
+export function seedDeploys(projectId: string, week: number): void {
   const ref = (start: string) => start.padEnd(40, '0');
   const deploy = (
     at: number,
@@ -163,6 +164,7 @@ export async function seedOperationsReports(opts: {
   const week = end - WEEK;
   await seedBoard(send, projectId, week);
   seedDeploys(projectId, week);
+  seedReportedFindings(projectId, week);
   for (let day = 0; day < 14; day++) {
     run(projectId, 1.5 + (day % 4) * 0.7, week - WEEK + day * DAY + 9 * HOUR);
   }

@@ -3,6 +3,7 @@ import { currentDbHandle } from './db.js';
 import { buildRedactionConfig, redactText } from './logs/log-redaction.js';
 import { productInputs, type ProductInputContext } from './product-owner-input-registry.js';
 import './product-inputs/signals.js';
+import './product-inputs/security.js';
 import './product-inputs/setup.js';
 import './product-inputs/goals.js';
 import './product-inputs/earlier-epics.js';

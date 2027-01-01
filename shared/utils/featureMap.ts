@@ -15,6 +15,8 @@ export interface FeatureEntry {
   description: string | null;
   /** Route a user (or the preview tool) opens first, e.g. `/settings`. */
   route: string | null;
+  /** Whether the server answers the route only after signing in. Left out: not known. */
+  requiresSignIn?: boolean;
   /** How a user reaches and uses the feature, in order. */
   steps: string[];
   /** Observable outcomes that prove the feature works. */

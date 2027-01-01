@@ -127,3 +127,14 @@ describe('category and AI triage patches', () => {
     expect(buildSecurityAiTriagePatch(true)).toEqual({ aiTriage: true });
   });
 });
+
+describe('a self-running project', () => {
+  it('is scanned weekly without a setting, and keeps one that was made', () => {
+    const autonomy = { enabled: true };
+    expect(readSecurityScheduleConfig({ autonomy }).schedule).toBe('weekly');
+    expect(readSecurityScheduleConfig({ autonomy, securityScan: { schedule: 'off' } })).toEqual({
+      ...{ schedule: 'off', onPush: false },
+    });
+    expect(readSecurityScheduleConfig({}).schedule).toBe('');
+  });
+});

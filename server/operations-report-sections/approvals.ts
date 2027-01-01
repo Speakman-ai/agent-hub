@@ -9,13 +9,14 @@ import {
 import { readProjectApprovals, type ApprovalRequest } from '../approvals-store.js';
 import { registerReportSection, reportList } from '../operations-report-registry.js';
 import { automaticWorkOwner } from '../project-autonomy.js';
+import { SECURITY_FIX } from '../security-fix-event.js';
 import type { Project } from '../types.js';
 import { durationText, viewRoute, type ReportItem } from '../../shared/utils/operationsReport.js';
 
 /** Their target names something of the Hub's. Any other can hold a customer's address. */
-const NAMED_KINDS: readonly string[] = [PRODUCTION_DEPLOY, CUSTOM_DOMAIN_CHANGE];
+const NAMED_KINDS: readonly string[] = [PRODUCTION_DEPLOY, CUSTOM_DOMAIN_CHANGE, SECURITY_FIX];
 
-function titleOf({ askKind, action, target }: ApprovalRequest): string {
+export function approvalTitle({ askKind, action, target }: ApprovalRequest): string {
   if (askKind ? NAMED_KINDS.includes(askKind) : action === START_EPIC_APPROVAL_ACTION) {
     return `${action.charAt(0).toUpperCase()}${action.slice(1)} ${target}`;
   }
@@ -32,6 +33,8 @@ function routeOf(project: Project, approval: ApprovalRequest): string {
       return `#/deployments/${encodeURIComponent(project.id)}`;
     case CUSTOM_DOMAIN_CHANGE:
       return viewRoute(`project-settings:${project.id}:domain`);
+    case SECURITY_FIX:
+      return `#/security/${encodeURIComponent(project.id)}`;
     case APP_ANNOUNCEMENT:
       return viewRoute(`project-settings:${project.id}:email`);
     default:
@@ -48,12 +51,12 @@ registerReportSection({
     const owner = automaticWorkOwner(project);
     const open = (list: ApprovalRequest[]): ReportItem[] =>
       list.map((approval) => ({
-        title: titleOf(approval),
+        title: approvalTitle(approval),
         detail: `Waiting for ${durationText(now - approval.requestedAt)}. Without an answer it is denied after a day.`,
         route: routeOf(project, approval),
       }));
     const ended = (approval: ApprovalRequest, detail: string): ReportItem => ({
-      title: titleOf(approval),
+      title: approvalTitle(approval),
       detail,
       at: new Date(approval.resolvedAt ?? approval.expiresAt).toISOString(),
     });

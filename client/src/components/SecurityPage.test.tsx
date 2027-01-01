@@ -1567,3 +1567,53 @@ describe('SecurityPage category tabs and scanner findings', () => {
     expect(api.listSecurityFindings).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('the Live site of a self-running project', () => {
+  const ordinary = ['dependency', 'secret', 'code', 'iac', 'cloud'];
+  const answer = (categories: string[]) => ({
+    ...{ inProgress: null, tools: [] },
+    categories: Object.fromEntries(categories.map((c) => [c, { enabled: true, latest: [] }])),
+  });
+  const live = {
+    ...{ id: 'f1', category: 'live_site', scanner: 'live-site', rule_id: 'data-without-sign-in' },
+    ...{ severity: 'critical', title: 'A route gives its data to anyone', status: 'open' },
+    description: 'It answered without a sign-in. Fix: Check the session on the server.',
+    ...{ resource: 'https://shop.example.com/api/orders', controls: [], last_seen_at: 1 },
+    automaticFix: {
+      ...{ state: 'waiting', sessionId: null, cardId: 'c1' },
+      text: 'No fix was started, because the project is paused and no automatic work starts.',
+    },
+  };
+
+  it('has its tab, and says where a finding is and why no fix was started', async () => {
+    (api.getSecurityScanRuns as any).mockResolvedValue(answer([...ordinary, 'live_site']));
+    (api.listSecurityFindings as any).mockResolvedValue({
+      findings: [live],
+      countsByCategory: { live_site: counts({ critical: 1 }) },
+    });
+    (api.getProject as any).mockResolvedValue({
+      ...{ id: 'proj-1', gitHost: 'agenthub', autonomy: { enabled: true } },
+    });
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    fireEvent.click(await screen.findByTestId('security-tab-live_site'));
+    expect(await screen.findByTestId('security-category-enabled-live_site')).toBeChecked();
+    fireEvent.click(screen.getByTestId('scan-finding-toggle'));
+    expect(screen.getByTestId('scan-finding-page')).toHaveTextContent('/api/orders');
+    expect(screen.getByTestId('scan-finding-fix-hint')).toHaveTextContent('Check the session');
+    expect(screen.getByTestId('finding-automatic-fix')).toHaveTextContent('the project is paused');
+    expect(screen.getByTestId('security-schedule-select')).toHaveValue('weekly');
+  });
+
+  it('is nowhere on an ordinary project', async () => {
+    (api.getSecurityScanRuns as any).mockResolvedValue(answer(ordinary));
+    (api.listSecurityFindings as any).mockResolvedValue({ findings: [] });
+    (api.getProject as any).mockResolvedValue({ id: 'proj-1', gitHost: 'agenthub' });
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    await screen.findByTestId('security-run-summary');
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
+      ...['All0', 'Dependencies0', 'Secrets0', 'Code0', 'IaC0', 'Cloud0'],
+    ]);
+    expect(screen.queryByTestId('security-self-running-note')).toBeNull();
+    expect(await screen.findByTestId('security-schedule-select')).toHaveValue('');
+  });
+});

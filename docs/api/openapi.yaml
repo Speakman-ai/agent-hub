@@ -3438,6 +3438,7 @@ components:
             - finalize_review
             - deploy_health
             - signal
+            - security_finding
             - null
           description: "Capture provenance (spec CAPTURE-PROVENANCE): the origin this card was captured from. `todo` means it was promoted from a personal todo; `email`/`calendar`/`chat` a direct dashboard capture; `hub_chat` an Agent Hub chat message (source_meta carries channelId/messageId); `manual`/null a card with no tracked origin."
         source_id:
@@ -7813,6 +7814,100 @@ components:
         - suspectedCauses
         - escapedDefects
         - proposedCase
+    EvidenceLog:
+      type: object
+      properties:
+        projectId:
+          type: string
+        projectName:
+          type: string
+        periodStart:
+          type: string
+          description: Midnight UTC, included.
+        periodEnd:
+          type: string
+          description: Midnight UTC, excluded.
+        retentionDays:
+          type: integer
+          description: How long entries are kept. Older ones are not listed, whatever the period.
+        entries:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              at:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - scan
+                  - finding
+                  - change
+                  - deploy
+                  - approval
+                  - autonomy
+              title:
+                type: string
+              result:
+                type: string
+                description: How it ended.
+              people:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    role:
+                      type: string
+                      example: Merged by
+                    userId:
+                      type: string
+                      nullable: true
+                      description: Null for Agent Hub itself and for removed accounts.
+                    name:
+                      type: string
+                  required:
+                    - role
+                    - userId
+                    - name
+              details:
+                type: array
+                items:
+                  type: string
+              controls:
+                type: array
+                items:
+                  type: string
+                description: Control ids the scanner names for a finding, such as `SOC2-CC6.1`.
+              reference:
+                type: string
+                nullable: true
+                description: A commit, deployment or approval id.
+              route:
+                type: string
+                nullable: true
+                description: Hash path of its page.
+            required:
+              - id
+              - at
+              - kind
+              - title
+              - result
+              - people
+              - details
+              - controls
+              - reference
+              - route
+          description: Oldest first.
+      required:
+        - projectId
+        - projectName
+        - periodStart
+        - periodEnd
+        - retentionDays
+        - entries
+      additionalProperties: false
     FeatureMapError:
       type: object
       properties:
@@ -7860,6 +7955,9 @@ components:
           type: array
           items:
             type: string
+        requiresSignIn:
+          type: boolean
+          description: Whether the server answers the route only after signing in. Left out when the map does not say.
         description:
           type: string
           nullable: true
@@ -23838,6 +23936,33 @@ components:
         scan_ref:
           type: string
           nullable: true
+        automaticFix:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - waiting
+                - asked
+                - running
+                - merged
+                - next_epic
+                - person
+            text:
+              type: string
+              description: How it stands, or why no fix was started, in full sentences.
+            sessionId:
+              type: string
+              nullable: true
+            cardId:
+              type: string
+              nullable: true
+          required:
+            - state
+            - text
+            - sessionId
+            - cardId
+          description: What Agent Hub does by itself about an open critical finding of a self-running project. Absent for every other finding and project.
         category:
           type: string
           enum:
@@ -23874,6 +23999,8 @@ components:
             - code
             - iac
             - cloud
+            - live_site
+          description: "`live_site` exists only on a project created with the self-running option."
         scanner:
           type: string
           description: Engine, e.g. gitleaks, opengrep, opengrep-compose, trivy, zizmor, aws.
@@ -23900,7 +24027,7 @@ components:
         resource:
           type: string
           nullable: true
-          description: Cloud resource (ARN or region/id) for cloud findings.
+          description: Cloud resource (ARN or region/id) for cloud findings, the page for live_site ones.
         fingerprint:
           type: string
         controls:
@@ -23955,6 +24082,33 @@ components:
           type: number
         last_seen_at:
           type: number
+        automaticFix:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - waiting
+                - asked
+                - running
+                - merged
+                - next_epic
+                - person
+            text:
+              type: string
+              description: How it stands, or why no fix was started, in full sentences.
+            sessionId:
+              type: string
+              nullable: true
+            cardId:
+              type: string
+              nullable: true
+          required:
+            - state
+            - text
+            - sessionId
+            - cardId
+          description: What Agent Hub does by itself about an open critical finding of a self-running project. Absent for every other finding and project.
       required:
         - id
         - project_id
@@ -23995,6 +24149,8 @@ components:
               - code
               - iac
               - cloud
+              - live_site
+            description: "`live_site` exists only on a project created with the self-running option."
       required:
         - runGroupId
         - startedAt
@@ -24012,9 +24168,11 @@ components:
             - code
             - iac
             - cloud
+            - live_site
+          description: "`live_site` exists only on a project created with the self-running option."
         scanner:
           type: string
-          description: "Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, zizmor, opengrep-compose, aws."
+          description: "Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, zizmor, opengrep-compose, aws, live-site."
         status:
           type: string
           enum:
@@ -24098,6 +24256,7 @@ components:
                 - manual
                 - schedule
                 - push
+                - deploy
             categories:
               type: array
               items:
@@ -24108,6 +24267,8 @@ components:
                   - code
                   - iac
                   - cloud
+                  - live_site
+                description: "`live_site` exists only on a project created with the self-running option."
           required:
             - runGroupId
             - startedAt
@@ -24122,7 +24283,7 @@ components:
               properties:
                 enabled:
                   type: boolean
-                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.
                 latest:
                   type: array
                   items:
@@ -24136,7 +24297,7 @@ components:
               properties:
                 enabled:
                   type: boolean
-                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.
                 latest:
                   type: array
                   items:
@@ -24150,7 +24311,7 @@ components:
               properties:
                 enabled:
                   type: boolean
-                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.
                 latest:
                   type: array
                   items:
@@ -24164,7 +24325,7 @@ components:
               properties:
                 enabled:
                   type: boolean
-                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.
                 latest:
                   type: array
                   items:
@@ -24178,7 +24339,21 @@ components:
               properties:
                 enabled:
                   type: boolean
-                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.
+                latest:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/SecurityScanRun"
+                  description: Latest run of each scanner in this category.
+              required:
+                - enabled
+                - latest
+            live_site:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                  description: Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.
                 latest:
                   type: array
                   items:
@@ -24210,6 +24385,8 @@ components:
                     - code
                     - iac
                     - cloud
+                    - live_site
+                  description: "`live_site` exists only on a project created with the self-running option."
               available:
                 type: boolean
               version:
@@ -33079,6 +33256,7 @@ paths:
                         - finalize_review
                         - deploy_health
                         - signal
+                        - security_finding
                     sourceId:
                       type: string
                       nullable: true
@@ -42459,6 +42637,231 @@ paths:
                   error:
                     type: string
                   code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/evidence-log:
+    get:
+      tags:
+        - Projects
+      summary: The evidence log of a self-running project
+      description: Security scans and findings, merged changes with their review, tests and QA, deploys and rollbacks, approvals and who answered, and changes of the self-running option, for whole UTC days. For an Admin or Owner, signed in as a person. Entries cannot be changed or deleted. Also there while the option is off.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            pattern: ^\d{4}-\d{2}-\d{2}$
+            example: 2026-12-21
+            description: First day, UTC. Included.
+          required: true
+          description: First day, UTC. Included.
+          name: from
+          in: query
+        - schema:
+            type: string
+            pattern: ^\d{4}-\d{2}-\d{2}$
+            example: 2026-12-21
+            description: The day after the last one, UTC. Excluded, as in the operations report. At most 366 days after `from`.
+          required: true
+          description: The day after the last one, UTC. Excluded, as in the operations report. At most 366 days after `from`.
+          name: to
+          in: query
+      responses:
+        "200":
+          description: The entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceLog"
+        "400":
+          description: Not a period.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller is an agent, or below Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/evidence-log/export:
+    get:
+      tags:
+        - Projects
+      summary: Export the evidence log of a period
+      description: The same entries as the log, as a file. `json` is the answer of the log itself. `csv` has one line per entry with the columns id, at, kind, title, result, people, details, controls, reference, and joins lists with "; ".
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+            pattern: ^\d{4}-\d{2}-\d{2}$
+            example: 2026-12-21
+            description: First day, UTC. Included.
+          required: true
+          description: First day, UTC. Included.
+          name: from
+          in: query
+        - schema:
+            type: string
+            pattern: ^\d{4}-\d{2}-\d{2}$
+            example: 2026-12-21
+            description: The day after the last one, UTC. Excluded, as in the operations report. At most 366 days after `from`.
+          required: true
+          description: The day after the last one, UTC. Excluded, as in the operations report. At most 366 days after `from`.
+          name: to
+          in: query
+        - schema:
+            type: string
+            enum:
+              - csv
+              - json
+            description: Default `json`.
+          required: false
+          description: Default `json`.
+          name: format
+          in: query
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceLog"
+            text/csv:
+              schema:
+                type: string
+        "400":
+          description: Not a period.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller is an agent, or below Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/evidence-log/retention:
+    put:
+      tags:
+        - Projects
+      summary: Change how long evidence is kept
+      description: For an Admin or Owner, signed in as a person. A shorter time removes older entries for good.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                retentionDays:
+                  type: number
+                  description: One of 365, 730, 1095, 2555.
+              required:
+                - retentionDays
+              additionalProperties: false
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId:
+                    type: string
+                  retentionDays:
+                    type: integer
+                required:
+                  - projectId
+                  - retentionDays
+        "400":
+          description: Not a period.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: The caller is an agent, or below Admin.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, or one created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
                     type: string
                 required:
                   - error
@@ -88052,6 +88455,7 @@ paths:
               - code
               - iac
               - cloud
+              - live_site
             description: Only findings of this category. Omit for every category.
           required: false
           description: Only findings of this category. Omit for every category.
@@ -88190,6 +88594,25 @@ paths:
                           - medium
                           - low
                           - unknown
+                      live_site:
+                        type: object
+                        properties:
+                          critical:
+                            type: number
+                          high:
+                            type: number
+                          medium:
+                            type: number
+                          low:
+                            type: number
+                          unknown:
+                            type: number
+                        required:
+                          - critical
+                          - high
+                          - medium
+                          - low
+                          - unknown
                     required:
                       - dependency
                       - secret
@@ -88267,6 +88690,8 @@ paths:
                       - code
                       - iac
                       - cloud
+                      - live_site
+                    description: "`live_site` exists only on a project created with the self-running option."
                   minItems: 1
                   description: "Run a full scan of these categories in the background and answer 202 with a run group id. Requested categories run even when the project turned them off. Omit for the synchronous dependency-only scan (200 with the scan summary). Cannot be combined with `ref`: the scanners only read the default-branch tip."
               additionalProperties: false
@@ -88414,6 +88839,7 @@ paths:
                           - manual
                           - schedule
                           - push
+                          - deploy
                       categories:
                         type: array
                         items:
@@ -88424,6 +88850,8 @@ paths:
                             - code
                             - iac
                             - cloud
+                            - live_site
+                          description: "`live_site` exists only on a project created with the self-running option."
                     required:
                       - runGroupId
                       - startedAt

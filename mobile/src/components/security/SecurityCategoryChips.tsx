@@ -1,10 +1,6 @@
 import React from 'react';
 import { ScrollView, Text, TouchableOpacity, View, StyleSheet } from 'react-native';
-import {
-  SECURITY_TABS,
-  type SecurityTab,
-  type SeverityCounts,
-} from '@shared/utils/securityScanner';
+import { securityTabs, type SecurityTab, type SeverityCounts } from '@shared/utils/securityScanner';
 import { colors } from '../../theme/colors';
 import { nonZeroSeverities, severityColor } from '../../utils/securityScannerUi';
 
@@ -12,10 +8,13 @@ import { nonZeroSeverities, severityColor } from '../../utils/securityScannerUi'
 export default function SecurityCategoryChips({
   active,
   counts,
+  runs,
   onChange,
 }: {
   active: SecurityTab;
   counts: Record<SecurityTab, SeverityCounts>;
+  /** The /runs answer, which says whether the project has a Live site chip. */
+  runs?: unknown;
   onChange: (tab: SecurityTab) => void;
 }) {
   return (
@@ -25,7 +24,7 @@ export default function SecurityCategoryChips({
       style={styles.scroll}
       contentContainerStyle={styles.row}
     >
-      {SECURITY_TABS.map((t) => {
+      {securityTabs(runs).map((t) => {
         const selected = active === t.key;
         const nonZero = nonZeroSeverities(counts[t.key]);
         return (

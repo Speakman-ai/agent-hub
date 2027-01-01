@@ -113,4 +113,18 @@ describe('SecurityScreen fix actions', () => {
     expect(has(r, 'security-autofix')).toBe(false);
     expect(has(r, 'security-fixall')).toBe(false);
   });
+
+  it('has a Live site chip only where the server reports the category', async () => {
+    expect(has(await mount(), 'security-tab-live_site')).toBe(false);
+    api.getSecurityScanRuns.mockResolvedValue({
+      ...{ inProgress: null, tools: [] },
+      categories: { live_site: { enabled: true, latest: [] } },
+    });
+    const r = await mount();
+    expect(has(r, 'security-tab-live_site')).toBe(true);
+    await press(r, 'security-tab-live_site');
+    expect(has(r, 'security-fixall')).toBe(false);
+    await press(r, 'security-scan-now');
+    expect(api.startSecurityScan).toHaveBeenLastCalledWith('p', ['live_site']);
+  });
 });

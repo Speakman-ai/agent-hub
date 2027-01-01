@@ -10,7 +10,8 @@
 #
 # Fields: id (stable, kebab-case), name, aliases, description, route,
 # steps (how a user reaches and uses it), proof (what they see when it works),
-# paths (repo globs the feature owns).
+# paths (repo globs the feature owns), requiresSignIn (optional: true when the
+# server answers the route only after signing in).
 version: 1
 features:
   - id: chat-session
@@ -3288,6 +3289,69 @@ features:
       - mobile/src/screens/Log*.tsx
       - mobile/src/components/LogSpikeSetting.tsx
       - shared/utils/logIssue*.ts
+
+  - id: self-running-security
+    name: Security checks of a self-running project
+    aliases:
+      [
+        live site,
+        live site check,
+        scheduled security scan,
+        security after deploy,
+        automatic security fix,
+        critical finding,
+        security findings in the report,
+      ]
+    description: Only on a project created with the self-running option. Its Security page has one more category, Live site, and every category is scanned weekly and after each production deploy that proved healthy, without a setting. Live site asks the app's own public address a few ordinary pages (at most 20 requests) and looks at the certificate, security headers, cookies, error pages and routes the feature map marks `requiresSignIn`. Each critical or high finding gets one card, which closes once a later scan no longer finds it. For a critical one the owner gets an inbox item and a fix session starts at once on that card, also beside a running epic; on a supervised project the owner is asked first. None starts while the project is paused or at a cap, and the finding says so. At most two such sessions run at a time; after two without a merge the finding waits for the next epic. The product owner has to plan open high and critical findings before any feature, or say why not. The operations report lists open findings by severity and age, and what was fixed. Other projects keep the Security page as it was.
+    route: /#/security/self-running-security-critical
+    steps:
+      - Select a self-running project and open Security in the Support group of the sidebar (mobile, the project's More menu)
+      - Read Auto-scan at the top, then open the Live site tab and each other tab
+      - Click Scan now and wait until Scanning is over
+      - Expand a finding and read "How to fix" and "Automatic fix"
+      - Run a production deploy on Deployments, then come back to Security
+    proof:
+      - Auto-scan is Weekly and "Include in automatic scans" is ticked on every tab of a project nobody set up
+      - 'In "Self-running (a scan finds something critical)", whose epic "Opening hours" runs, Scan now lists a critical Live site finding for /api/orders. Within a minute the board has one card for it in In Progress with a session, and the epic still runs'
+      - '"Self-running (scans after a deploy)" has no Live site finding. A production deploy by hand succeeds at once, and within a minute every category has a new run and Live site lists a missing HSTS header and the session cookie "sessionid" without Secure, each with a hint'
+      - 'In "Self-running (critical finding, paused)" and "Self-running (critical finding, at its cap)" the critical finding "SQL built from what a visitor typed" stays open without a session, and "Automatic fix" gives the pause or the cap as the reason'
+      - '"Self-running (next epic, security findings)" gets its next epic a minute or two after the start: the cards of its two high findings are in the phase Repairs, before the phase with the feature'
+      - 'The newest report of "Self-running (reports)" has one high and one medium finding open, with since when, and a low one that was fixed, as its Security page does'
+      - Harbor Ledger has the tabs All, Dependencies, Secrets, Code, IaC and Cloud, and its Auto-scan reads Default
+      - 'In the QA environment no site is asked: stand-in answers are given for every address, and only "Self-running (scans after a deploy)" is scanned by itself'
+    paths:
+      - server/security-checks.ts
+      - server/security-findings.ts
+      - server/security-fixes.ts
+      - server/security-audit/live-site/**
+      - server/product-inputs/security.ts
+      - server/operations-report-sections/security.ts
+      - server/preview-fixture/security.ts
+
+  - id: evidence-log
+    name: Evidence log
+    aliases: [evidence, evidence export, security evidence, who approved, retention of evidence]
+    description: Only on a project created with the self-running option, also while it is off. Lists what happened in a period of whole UTC days, oldest first. Security scans with their result, findings that came and went, merged changes with their review, tests, QA and who approved and merged them, deploys and rollbacks, approvals and who answered, and changes of the self-running settings. For an Admin or Owner as a person; an agent and a User get 403. Nothing in it can be edited or deleted. Entries are kept for one year unless a longer time is chosen, and go with the project. The export has the same entries as CSV or JSON. It is a record and says nothing about meeting a standard.
+    route: /#/evidence%3Aself-running-evidence
+    steps:
+      - Select a self-running project and click Evidence log in the Support group of the sidebar (mobile, the project's More menu)
+      - Press Week before, or choose a first and a last day
+      - Press Export as CSV or Export as JSON
+      - Choose another time under "Keep entries for"
+    proof:
+      - 'In "Self-running (evidence log)" the week before this one has two scans, the merged change "#1 Reserve a table on the start page" with its review, 3 checks, QA and who approved it, deploys and a rollback, and one allowed and one denied approval with who answered'
+      - The week before that has one scan and one deploy, which the later week does not list
+      - The export of a week has the same entries as the page
+      - The page says how long entries are kept and has no way to change or delete one
+      - 'Harbor Ledger has no Evidence log, and GET /api/projects/harbor-ledger/evidence-log returns 404'
+    paths:
+      - shared/utils/securityEvidence.ts
+      - shared/hooks/useEvidenceLog.ts
+      - client/src/components/EvidenceLogPage.tsx
+      - mobile/src/screens/EvidenceLogScreen.tsx
+      - server/security-evidence-*.ts
+      - server/security-autonomy-evidence.ts
+      - server/routes/evidence-log*.ts
 
   - id: security
     name: Security

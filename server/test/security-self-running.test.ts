@@ -1,0 +1,871 @@
+/**
+ * The security checks of a self-running project over the real stores and routes: when it
+ * is scanned, what becomes of a finding, and what the evidence log of a week holds. The
+ * scanners, the live site and the agent are stand-ins.
+ */
+import { randomUUID } from 'crypto';
+import { mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import type supertest from 'supertest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApiKey } from '../api-keys-store.js';
+import {
+  getApprovalRequest,
+  insertApprovalRequest,
+  settleApprovalRequest,
+} from '../approvals-store.js';
+import { sweepWaitingApprovals } from '../always-ask.js';
+import config from '../config.js';
+import { currentDbHandle, getDb, getStmts, openDbHandle } from '../db.js';
+import { pinnedOrg, runInOrg } from '../org-context.js';
+import { patchHealthCheck, startHealthCheck } from '../deploy/deploy-health-store.js';
+import {
+  createDeployment,
+  ensureDeploymentEnvironment,
+  setEnvironmentCurrentRef,
+  updateDeploymentStatus,
+} from '../deploy/deployment-store.js';
+import { createMembership } from '../memberships-store.js';
+import { handleBroadcastForNotifications } from '../notification-fanout.js';
+import { listNotifications } from '../notifications-store.js';
+import { reportSections } from '../operations-report-registry.js';
+import '../operations-report-content.js';
+import { getActiveOrgId } from '../orgs.js';
+import { productPlanProblems } from '../product-owner-plan.js';
+import { gatherProductInputs } from '../product-owner-inputs.js';
+import { cardsNobodyWorksOn } from '../product-inputs/signals.js';
+import { registerAutomaticWorkCheck } from '../project-autonomy.js';
+import { findProject } from '../project-model.js';
+import { deleteProjectScopedRows } from '../project-owner-cascade.js';
+import {
+  enabledSecurityCategories,
+  runAllSecurityScans,
+  tryWithSecurityScanLock,
+  __resetSecurityScanLocks,
+} from '../security-audit/run-all.js';
+import { runScheduledSecurityScans } from '../security-audit/scheduled-scan.js';
+import type { Scanner, ScanFindingInput } from '../security-audit/scan-types.js';
+import { createSecurityChecks, dueSecurityScan } from '../security-checks.js';
+import {
+  FIX_IDLE_MS,
+  MAX_FIX_ATTEMPTS,
+  MAX_FIX_SESSIONS,
+  createSecurityFixes,
+  initSecurityFixApproval,
+} from '../security-fixes.js';
+import {
+  hasOwnFix,
+  listFindingWork,
+  onSecurityFindings,
+  syncSecurityFindings,
+} from '../security-findings.js';
+import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from '../types.js';
+import { createUser } from '../users-store.js';
+import { hubJobRefusal } from '../hub-jobs.js';
+import type { EvidenceLogWire } from '../../shared/utils/securityEvidence.js';
+import { autonomy, PAUSED } from './autonomy.js';
+import { createAgent, createProject, getRequest } from './helpers.js';
+
+const DAY = 86_400_000;
+const WEEK = 7 * DAY;
+
+vi.mock('../per-user-cli-spawn.js', async (original) => ({
+  ...(await original<typeof import('../per-user-cli-spawn.js')>()),
+  assertEngineCredsOrThrow: vi.fn(),
+}));
+
+let request: supertest.Agent;
+let ownerId: string;
+let project: Project;
+let found: ScanFindingInput[];
+let now: number;
+let restore: Array<() => void>;
+const handleChat = vi.fn(async () => {});
+const busy = new Set<string>();
+
+const finding = (over: Partial<ScanFindingInput> = {}): ScanFindingInput => ({
+  ...{ ruleId: 'sql-injection', severity: 'critical', title: 'SQL built from input' },
+  description: 'A query is put together from what a visitor typed. Fix: Use parameters.',
+  ...{ filePath: 'server/orders.ts', line: 12, fingerprint: 'orders', controls: ['SOC2-CC6.1'] },
+  ...over,
+});
+const scanner = (category: Scanner['category'] = 'code'): Scanner => ({
+  ...{ category, scanner: `stand-in-${category}` },
+  run: async () => ({ findings: found }),
+});
+const scan = (trigger: 'manual' | 'schedule' = 'manual', category: Scanner['category'] = 'code') =>
+  runAllSecurityScans(
+    {
+      ...{ stmts: getStmts(), broadcast: () => {}, now: () => now, log: () => {} },
+      ...{ scanners: [scanner(category)], isHosted: () => true },
+      ...{ defaultBranch: async () => 'main', branchTip: async () => 'c0mm1t' },
+      exportRepo: async () => ({ dir: '/nowhere', commit: 'c0mm1t', cleanup: async () => {} }),
+    },
+    { project, categories: [category], trigger },
+  );
+
+const deps = () => ({
+  ...{ stmts: getStmts(), config, handleChat, broadcast: () => {} },
+  findAgent: (id: string) => {
+    const agent = project.agents.find((a) => a.id === id);
+    return agent ? { agent, project } : null;
+  },
+  findProject: () => project,
+  orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+  projectsIn: () => [project],
+  isSessionBusy: (id: string) => busy.has(id),
+  isSessionFinalizing: () => false,
+  notify: (event: Record<string, unknown>) => handleBroadcastForNotifications(event, {}),
+  ...{ projectViewers: () => [], now: () => now },
+});
+let fixes: ReturnType<typeof createSecurityFixes>;
+
+const cards = (): KanbanCardRow[] =>
+  getDb()
+    .prepare(
+      `SELECT c.* FROM kanban_cards c JOIN kanban_boards b ON b.id = c.board_id
+        WHERE b.project_id = ? ORDER BY c.rowid`,
+    )
+    .all(project.id) as KanbanCardRow[];
+const columnOf = (card: KanbanCardRow): string =>
+  (getStmts().getKanbanColumn.get(card.column_id) as { name: string }).name;
+const moveTo = (card: KanbanCardRow, name: string): void => {
+  const column = getDb()
+    .prepare('SELECT id FROM kanban_columns WHERE board_id = ? AND name = ?')
+    .pluck()
+    .get(card.board_id, name) as string;
+  getStmts().moveKanbanCard.run(column, 0, card.id);
+};
+const work = () => listFindingWork(project.id);
+const sessions = (): SessionRow[] =>
+  getDb()
+    .prepare('SELECT s.* FROM sessions s WHERE s.agent_id = ? ORDER BY s.rowid')
+    .all(project.agents.find((a) => a.role === 'dev')!.id) as SessionRow[];
+const notices = () =>
+  listNotifications(ownerId, {}).items.filter((n) => n.projectId === project.id);
+const listed = async () =>
+  (await request.get(`/api/projects/${project.id}/security-audit/findings`).expect(200)).body;
+
+beforeAll(async () => {
+  request = await getRequest();
+}, 60_000);
+
+beforeEach(async () => {
+  ownerId = createUser({
+    username: `security-${randomUUID().slice(0, 8)}@example.com`,
+    passwordHash: 'h',
+  }).id;
+  createMembership(ownerId, getActiveOrgId(), 'Admin');
+  const { id } = await createProject({ name: 'Shop' });
+  await createAgent({ projectId: id as string, role: 'dev' } as never);
+  project = findProject(id as string)!;
+  project.gitHost = 'agenthub';
+  project.autonomy = autonomy({ ownerUserId: ownerId });
+  found = [finding()];
+  now = Date.now();
+  busy.clear();
+  handleChat.mockReset().mockResolvedValue(undefined);
+  __resetSecurityScanLocks();
+  fixes = createSecurityFixes(deps());
+  restore = [initSecurityFixApproval()];
+});
+afterEach(() => {
+  for (const undo of restore) undo();
+  delete project.autonomy;
+  config.apiKey = null;
+});
+
+function deploy(at: number, state: 'checking' | 'verified' | 'unhealthy' = 'verified'): string {
+  const made = createDeployment({
+    ...{ projectId: project.id, environment: 'production', ref: 'abc', trigger: 'push' },
+  });
+  const deployment = updateDeploymentStatus(made.id, 'success', {})!;
+  const sql = new Date(at).toISOString().slice(0, 19).replace('T', ' ');
+  getDb()
+    .prepare('UPDATE deployments SET created_at = ?, completed_at = ? WHERE id = ?')
+    .run(sql, sql, made.id);
+  const health = {
+    ...{ url: 'https://shop.example.com/up', status: 200 },
+    ...{ startTimeoutSeconds: 30, windowSeconds: 30 },
+  };
+  startHealthCheck({ deployment, health, from: null, rangeLinks: null, deployLog: '', now: at });
+  if (state !== 'checking') patchHealthCheck(made.id, { state, finished: 1 });
+  ensureDeploymentEnvironment(project.id, 'production');
+  setEnvironmentCurrentRef(project.id, 'production', 'abc', made.id);
+  return made.id;
+}
+
+describe('when it is scanned', () => {
+  const checks = (run = vi.fn(async () => ({ findings: [] }))) => ({
+    run,
+    checks: createSecurityChecks({
+      broadcast: () => {},
+      orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
+      projectsIn: () => [project],
+      scan: {
+        scanners: [{ category: 'live_site', scanner: 'live-site', run }],
+        runDependencyScan: vi.fn(async () => {
+          throw new Error('no network here');
+        }) as never,
+        ...{ isHosted: () => false, log: () => {} },
+      },
+      now: () => now,
+    }),
+  });
+
+  it('weekly and after a verified production deploy, with every category and no setting', async () => {
+    expect(project.securityScan).toBeUndefined();
+    expect(enabledSecurityCategories(project)).toEqual([
+      ...['dependency', 'secret', 'code', 'iac', 'cloud', 'live_site'],
+    ]);
+    const { checks: job, run } = checks();
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(1);
+    now += DAY;
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(1);
+
+    const id = deploy(now, 'checking');
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(1);
+    patchHealthCheck(id, { state: 'verified', finished: 1 });
+    await job.tick();
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(2);
+
+    now += WEEK;
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it('also while it is paused, and never because a deploy turned out unhealthy', async () => {
+    project.autonomy = { ...PAUSED, ownerUserId: ownerId };
+    const { checks: job, run } = checks();
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(1);
+    deploy(now, 'unhealthy');
+    expect(dueSecurityScan(project, now)).toBeNull();
+  });
+
+  it('not again while a scan runs, but after it', async () => {
+    const { checks: job, run } = checks();
+    let end = () => {};
+    const other = tryWithSecurityScanLock(
+      { projectId: project.id, trigger: 'manual' },
+      ['code'],
+      () => new Promise<void>((resolve) => (end = resolve)),
+    )!;
+    await job.tick();
+    expect(run).not.toHaveBeenCalled();
+    end();
+    await other.done;
+    await job.tick();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps to a schedule a person set, and runs in the live Hub only', async () => {
+    project.securityScan = { schedule: 'off' };
+    expect(dueSecurityScan(project, now)).toBeNull();
+    project.securityScan = { categories: { live_site: false } };
+    expect(enabledSecurityCategories(project)).not.toContain('live_site');
+    const second = { secondary: 'a second Hub', copiedData: () => false };
+    expect(hubJobRefusal('security-checks', second)).toBeTruthy();
+  });
+});
+
+describe('a finding', () => {
+  it('is one card and one finding over several scans, and closes itself', async () => {
+    found = [finding({ severity: 'high' }), finding({ severity: 'low', fingerprint: 'other' })];
+    await scan();
+    now += 1000;
+    await scan();
+    expect(cards().map((c) => [c.source_type, c.priority])).toEqual([['security_finding', 'high']]);
+    expect((await listed()).findings).toHaveLength(2);
+
+    found = [];
+    now += 1000;
+    await scan();
+    expect(columnOf(cards()[0]!)).toBe('Done');
+    expect(work().every((w) => w.status === 'fixed' && w.closed_at === now)).toBe(true);
+
+    found = [finding({ severity: 'high' })];
+    now += 60_000;
+    await scan();
+    expect(cards()).toHaveLength(1);
+    expect(columnOf(cards()[0]!)).toBe('To Do');
+    expect(work().find((w) => w.severity === 'high')).toMatchObject({
+      ...{ status: 'open', opened_at: now },
+    });
+  });
+
+  it('never puts the value of a secret anywhere', async () => {
+    const secret = 'sk_live_51H8xUnmaskedValue';
+    found = [finding({ ruleId: 'stripe-key', title: `Key ${secret}`, snippet: secret })];
+    await scan('manual', 'secret');
+    await fixes.tick();
+    const everywhere = JSON.stringify([
+      ...[cards(), work(), notices(), handleChat.mock.calls],
+      getDb().prepare('SELECT data FROM evidence_events WHERE project_id = ?').all(project.id),
+    ]);
+    expect(everywhere).toContain('stripe-key');
+    expect(everywhere).not.toContain(secret);
+  });
+
+  it('about the cloud or the certificate gets no fix session', async () => {
+    found = [finding({ ruleId: 'tls-certificate-invalid', filePath: undefined })];
+    await scan('manual', 'live_site');
+    await fixes.tick();
+    expect(handleChat).not.toHaveBeenCalled();
+    expect((await listed()).findings[0].automaticFix.state).toBe('person');
+    expect(cardsNobodyWorksOn(project.id)).toEqual([]);
+  });
+});
+
+describe('a critical finding', () => {
+  const runningEpic = (): string => {
+    const boardId = (getStmts().getKanbanBoard.get(project.id) as { id: string }).id;
+    const id = randomUUID();
+    getDb()
+      .prepare(
+        `INSERT INTO kanban_epics (id, board_id, name, autonomous) VALUES (?, ?, 'Running', 1)`,
+      )
+      .run(id, boardId);
+    return id;
+  };
+
+  it('starts one fix session on its card at once, also beside a running epic', async () => {
+    await scan();
+    const epicId = runningEpic();
+    await fixes.tick();
+    await fixes.tick();
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    expect(cards()).toHaveLength(1);
+    const [card] = cards();
+    expect(columnOf(card!)).toBe('In Progress');
+    expect(sessions()).toHaveLength(1);
+    expect(sessions()[0]).toMatchObject({
+      ...{ id: card!.session_id, finalize_automation: 'merge', owner_user_id: ownerId },
+    });
+    expect((getStmts().getKanbanEpic.get(epicId) as KanbanEpicRow).autonomous).toBe(1);
+    expect(notices().map((n) => n.title)).toEqual(['Shop: a critical security finding']);
+    expect((await listed()).findings[0].automaticFix).toMatchObject({
+      ...{ state: 'running', sessionId: card!.session_id, cardId: card!.id },
+    });
+  });
+
+  it('starts none while paused or at the cap, says why, and does once that is over', async () => {
+    project.autonomy = { ...PAUSED, ownerUserId: ownerId };
+    await scan();
+    await fixes.tick();
+    expect((await listed()).findings[0].automaticFix).toMatchObject({
+      ...{ state: 'waiting', text: expect.stringContaining('the project is paused') },
+    });
+    // The owner hears of it all the same.
+    expect(notices()).toHaveLength(1);
+
+    project.autonomy = autonomy({ ownerUserId: ownerId });
+    const open = registerAutomaticWorkCheck(
+      'model_spend_cap_test',
+      () => 'model_spend_cap',
+      () => 'The daily model spend cap of $5.00 is reached.',
+    );
+    restore.push(open);
+    await fixes.tick();
+    expect((await listed()).findings[0].automaticFix.text).toContain('spend cap of $5.00');
+    expect(handleChat).not.toHaveBeenCalled();
+    open();
+    await fixes.tick();
+    expect(handleChat).toHaveBeenCalledTimes(1);
+  });
+
+  describe('on a supervised project', () => {
+    const ask = async () => {
+      project.autonomy = autonomy({ ownerUserId: ownerId, level: 'supervised' });
+      await scan();
+      await fixes.tick();
+      expect(handleChat).not.toHaveBeenCalled();
+      const approval = getApprovalRequest(work()[0]!.approval_id!)!;
+      expect(approval).toMatchObject({ userId: ownerId, status: 'pending' });
+      return approval.id;
+    };
+
+    it('starts once the owner allows it', async () => {
+      const id = await ask();
+      await fixes.tick();
+      expect(work()[0]!.approval_id).toBe(id);
+      settleApprovalRequest(id, { status: 'allowed', resolution: 'allow_once' });
+      await sweepWaitingApprovals();
+      await fixes.tick();
+      expect(handleChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for the next epic when it is denied, and does not ask again', async () => {
+      const id = await ask();
+      settleApprovalRequest(id, { status: 'denied', resolution: 'deny', resolvedBy: ownerId });
+      await sweepWaitingApprovals();
+      await fixes.tick();
+      expect(work()[0]).toMatchObject({ fix_state: 'next_epic', approval_id: id });
+      expect(handleChat).not.toHaveBeenCalled();
+      expect(cardsNobodyWorksOn(project.id)).toEqual([cards()[0]!.id]);
+    });
+
+    it('asks nobody any more once the level is self-running', async () => {
+      const id = await ask();
+      project.autonomy = autonomy({ ownerUserId: ownerId });
+      await fixes.tick();
+      expect(getApprovalRequest(id)!.status).toBe('cancelled');
+      expect(handleChat).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('runs only so many fix sessions at a time', async () => {
+    found = Array.from({ length: 5 }, (_, i) => finding({ fingerprint: `f${i}` }));
+    await scan();
+    await fixes.tick();
+    await fixes.tick();
+    expect(handleChat).toHaveBeenCalledTimes(MAX_FIX_SESSIONS);
+  });
+
+  it('is left to the next epic after so many sessions without a merge, and the owner told', async () => {
+    await scan();
+    const idleFor = async (ms: number) => {
+      for (let passed = 0; passed <= ms; passed += 60_000) {
+        now += 60_000;
+        await fixes.tick();
+      }
+    };
+    for (let i = 0; i < MAX_FIX_ATTEMPTS + 2; i++) await idleFor(FIX_IDLE_MS);
+    expect(handleChat).toHaveBeenCalledTimes(MAX_FIX_ATTEMPTS);
+    expect(work()[0]).toMatchObject({ fix_state: 'next_epic', session_id: null });
+    expect(cards()[0]).toMatchObject({ session_id: null });
+    expect(columnOf(cards()[0]!)).toBe('To Do');
+    expect(notices()).toHaveLength(2);
+    expect(cardsNobodyWorksOn(project.id)).toEqual([cards()[0]!.id]);
+  });
+
+  it('does not give up on a session that works', async () => {
+    await scan();
+    await fixes.tick();
+    busy.add(cards()[0]!.session_id!);
+    for (let i = 0; i < 100; i++) {
+      now += 60_000;
+      await fixes.tick();
+    }
+    expect(work()[0]).toMatchObject({ fix_state: 'running', attempts: 1 });
+  });
+
+  it('counts a merge that did not repair it as a try', async () => {
+    await scan();
+    await fixes.tick();
+    moveTo(cards()[0]!, 'Done');
+    now += 1000;
+    await fixes.tick();
+    expect(work()[0]!.fix_state).toBe('merged');
+    await fixes.tick();
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    now += 60_000;
+    await scan();
+    await fixes.tick();
+    expect(work()[0]).toMatchObject({ fix_state: 'running', attempts: 2 });
+  });
+
+  it('gets one session when a person presses Fix as well', async () => {
+    await scan();
+    await fixes.tick();
+    const { body } = await request
+      .post(`/api/projects/${project.id}/security-audit/findings/${work()[0]!.finding_id}/fix`)
+      .expect(200);
+    expect(body).toMatchObject({ reused: true, sessionId: cards()[0]!.session_id });
+    expect(cards()).toHaveLength(1);
+  });
+});
+
+it('a batch fix leaves a finding alone that has its own session', async () => {
+  found = [finding(), finding({ severity: 'high', fingerprint: 'other' })];
+  await scan();
+  await fixes.tick();
+  const [own, other] = ['critical', 'high'].map((s) => work().find((w) => w.severity === s)!);
+  expect([hasOwnFix(project, own!.finding_id), hasOwnFix(project, other!.finding_id)]).toEqual([
+    ...[true, false],
+  ]);
+});
+
+describe('with several organizations', () => {
+  it('follows up a scan of one that is not active with its own project and owner only', async () => {
+    const other = {
+      orgId: 'other-org',
+      handle: openDbHandle(mkdtempSync(path.join(tmpdir(), 'security-org-'))),
+    };
+    const active = { orgId: getActiveOrgId(), handle: currentDbHandle() };
+    // The same id in both, as an id can be.
+    const theirs: Project = {
+      ...structuredClone(project),
+      name: 'Their shop',
+      autonomy: autonomy({ ownerUserId: 'their-owner' }),
+    };
+    const notify = vi.fn(async (event: Record<string, unknown>) => ({
+      settled: event.notifyUserIds as string[],
+    }));
+    const job = createSecurityFixes({
+      ...deps(),
+      orgs: () => [active, other].map((org) => ({ ...org, error: null })),
+      projectsIn: (orgId) => [orgId === other.orgId ? theirs : project],
+      notify,
+    });
+    restore.push(onSecurityFindings(() => void job.tick()));
+    const ours = project;
+    project = theirs;
+    await runInOrg(other, () => scan());
+    project = ours;
+    await job.tick();
+
+    expect(work()).toEqual([]);
+    expect(cards()).toEqual([]);
+    const [row] = runInOrg(other, work);
+    expect(row).toMatchObject({ fix_state: 'waiting', session_id: null, notice: null });
+    expect(runInOrg(other, cards)).toMatchObject([{ created_by: 'their-owner', session_id: null }]);
+    expect(notify.mock.calls.map(([e]) => [e.title, e.notifyUserIds])).toEqual([
+      ['Their shop: a critical security finding', ['their-owner']],
+    ]);
+    // No session runs in an organization that is not active.
+    expect(handleChat).not.toHaveBeenCalled();
+
+    await scan();
+    await job.tick();
+    expect(handleChat).toHaveBeenCalledTimes(1);
+    expect(work()[0]).toMatchObject({ fix_state: 'running' });
+    expect(sessions()[0]).toMatchObject({ owner_user_id: ownerId });
+    expect(runInOrg(other, work)[0]).toMatchObject({ fix_state: 'waiting' });
+  });
+
+  it('runs the turn of a fix outside the organization it was started in', async () => {
+    let pinned: unknown = 'not called';
+    handleChat.mockImplementation(async () => void (pinned = pinnedOrg()));
+    await scan();
+    await fixes.tick();
+    expect(pinned).toBeUndefined();
+  });
+});
+
+describe('the next epic', () => {
+  it('has the high findings before any feature, or is not taken', async () => {
+    found = [finding({ severity: 'high' })];
+    await scan();
+    await fixes.tick();
+    expect(handleChat).not.toHaveBeenCalled();
+    const [card] = cards();
+    const boardId = card!.board_id;
+    const epicId = randomUUID();
+    const phases = [randomUUID(), randomUUID()];
+    const db = getDb();
+    db.prepare('INSERT INTO kanban_epics (id, board_id, name) VALUES (?, ?, ?)').run(
+      ...[epicId, boardId, 'Next'],
+    );
+    phases.forEach((id, i) =>
+      db
+        .prepare(
+          'INSERT INTO kanban_phases (id, epic_id, board_id, name, position) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(id, epicId, boardId, `Phase ${i + 1}`, i),
+    );
+    const feature = randomUUID();
+    db.prepare(
+      `INSERT INTO kanban_cards (id, column_id, board_id, title, description, epic_id, phase_id)
+       VALUES (?, ?, ?, 'Gift cards', 'Acceptance criteria: sells one', ?, ?)`,
+    ).run(feature, card!.column_id, boardId, epicId, phases[0]);
+    const problems = () =>
+      productPlanProblems({
+        ...{ projectId: project.id, epicId, leftOut: [], maxTickets: 10 },
+        required: { signals: cardsNobodyWorksOn(project.id), setup: [] },
+      }).join('\n');
+    const put = (cardId: string, phase: string) =>
+      db
+        .prepare('UPDATE kanban_cards SET epic_id = ?, phase_id = ? WHERE id = ?')
+        .run(epicId, phase, cardId);
+
+    expect(problems()).toContain('The security card');
+    put(card!.id, phases[0]!);
+    expect(problems()).toContain('"Gift cards"');
+    put(feature, phases[1]!);
+    expect(problems()).not.toMatch(/security card|not in a later phase/);
+  });
+
+  it('is planned knowing what is open and for how long', async () => {
+    found = [finding({ severity: 'high' }), finding({ severity: 'low', fingerprint: 'low' })];
+    await scan();
+    const inputs = await gatherProductInputs({
+      ...{ project, now: now + 3 * DAY, deps: deps() as never },
+    });
+    const text = inputs.find((i) => i.key === 'security_findings')!.text;
+    expect(text).toContain('high, Code, open for 3 days');
+    expect(text).toContain(cards()[0]!.id);
+    expect(inputs.find((i) => i.key === 'production_signals')!.text).toContain('None');
+  });
+});
+
+describe('the operations report', () => {
+  it('lists what is open by severity and age, and what was fixed', async () => {
+    const start = now;
+    found = [finding({ severity: 'high' }), finding({ severity: 'medium', fingerprint: 'm' })];
+    await scan();
+    found = [finding({ severity: 'high' })];
+    now += 2 * DAY;
+    await scan();
+    const section = reportSections().find((s) => s.key === 'security')!;
+    const content = (await section.read({
+      ...{ project, orgId: getActiveOrgId(), from: start, to: now + 1, now: now + DAY },
+    }))!;
+    expect(content.lists!.map((l) => [l.title, l.items.length, l.items[0]!.detail])).toEqual([
+      ['Open: high', 1, 'Open for 3 days.'],
+      ['Fixed', 1, 'Medium. It was open for 2 days.'],
+    ]);
+    expect(reportSections().map((s) => s.key)).toContain('product_owner');
+  });
+});
+
+describe('the evidence log', () => {
+  const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+  const url = (rest = '') => `/api/projects/${project.id}/evidence-log${rest}`;
+  /** A whole week that is over. */
+  const from = () => Math.floor(now / DAY) * DAY - 8 * DAY;
+  const period = () => `?from=${day(from())}&to=${day(from() + WEEK)}`;
+  const read = async (): Promise<EvidenceLogWire> =>
+    (await request.get(url(period())).expect(200)).body;
+
+  function merge(number: number, at: number, by = ownerId): void {
+    const id = randomUUID();
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO pull_requests (id, project_id, number, title, head_branch, base_branch, head_sha,
+                                  status, author, merged_sha, merged_by, created_at, updated_at, merged_at)
+       VALUES (?, ?, ?, ?, 'work', 'main', ?, 'merged', ?, 'm3rg3d', ?, ?, ?, ?)`,
+    ).run(
+      ...[id, project.id, number, 'Sell gift cards to jo@customer.example', `head${number}`],
+      ...[ownerId, by, at - DAY, at, at],
+    );
+    const runId = randomUUID();
+    db.prepare(
+      `INSERT INTO finalize_runs (id, card_id, project_id, branch, head_sha, idempotency_key, status,
+                                  trigger_source, triggered_by_user_id, author_name, author_email,
+                                  reviewer_verdict, started_at, pr_url, qa_outcome)
+       VALUES (?, 'c', ?, 'work', ?, ?, 'passed', 'manual', ?, 'a', 'a@b', 'approved', ?, ?, ?)`,
+    ).run(
+      ...[runId, project.id, `head${number}`, runId, ownerId, at - 1000],
+      `/projects/${project.id}/pulls/${number}`,
+      JSON.stringify({ status: 'passed', mode: 'required', headSha: 'x', cases: [{}, {}] }),
+    );
+    db.prepare(
+      `INSERT INTO finalize_run_steps (run_id, step_index, name, state) VALUES (?, 0, 'test', 'passed')`,
+    ).run(runId);
+    db.prepare(
+      `INSERT INTO pull_request_reviews (id, project_id, pr_number, reviewer, state, created_at)
+       VALUES (?, ?, ?, ?, 'approved', ?)`,
+    ).run(randomUUID(), project.id, number, ownerId, at - 500);
+  }
+
+  async function aWeek(): Promise<void> {
+    const real = now;
+    const start = from();
+    merge(1, start + DAY);
+    merge(2, start - 1);
+    merge(3, start + WEEK);
+    deploy(start + 2 * DAY);
+    deploy(start + WEEK + DAY);
+    found = [];
+    for (const at of [start + 3 * DAY, start + 5 * DAY, start - DAY]) {
+      now = at;
+      await scan('schedule');
+    }
+    now = real;
+    project.autonomy!.level = 'supervised';
+    found = [finding({ fingerprint: 'a' }), finding({ fingerprint: 'b' })];
+    now = start + 6 * DAY;
+    await scan();
+    now = real;
+    await fixes.tick();
+    const [a, b] = work().map((w) => w.approval_id!);
+    const answer = { resolvedBy: ownerId };
+    settleApprovalRequest(
+      a!,
+      { status: 'allowed', resolution: 'allow_once', ...answer },
+      start + 1,
+    );
+    settleApprovalRequest(
+      b!,
+      { status: 'denied', resolution: 'deny', ...answer },
+      start + WEEK - 1,
+    );
+  }
+
+  it('of a week has its scans, merges, deploys and approvals, each once, with who did it', async () => {
+    await aWeek();
+    const log = await read();
+    const of = (kind: string) => log.entries.filter((e) => e.kind === kind);
+    expect(of('scan')).toHaveLength(3);
+    expect(of('deploy')).toHaveLength(1);
+    expect(of('approval').map((e) => e.result)).toEqual(['Allowed', 'Denied']);
+    expect(of('approval')[0]!.people).toContainEqual(
+      expect.objectContaining({ role: 'Answered by', userId: ownerId }),
+    );
+    expect(of('change')).toHaveLength(1);
+    const [change] = of('change');
+    expect(change!.details).toEqual([
+      'Review by the reviewer agent: approved',
+      'Tests: 1 check passed',
+      'QA: passed (2 cases)',
+    ]);
+    expect(change!.people.map((p) => [p.role, p.userId])).toEqual([
+      ['Opened by', ownerId],
+      ['Approved by', ownerId],
+      ['Merged by', ownerId],
+    ]);
+    // A customer's address is no evidence.
+    expect(change!.title).toBe('#1 Sell gift cards to [address]');
+    expect(of('finding')[0]).toMatchObject({ result: 'Found', controls: ['SOC2-CC6.1'] });
+    expect(new Set(log.entries.map((e) => e.id)).size).toBe(log.entries.length);
+    expect([...log.entries].sort((a, b) => a.at.localeCompare(b.at))).toEqual(log.entries);
+  });
+
+  it('exports what the page shows, as JSON and as CSV', async () => {
+    await aWeek();
+    const log = await read();
+    const json = await request.get(url(`/export${period()}`)).expect(200);
+    expect(json.body).toEqual(log);
+    const csv = await request.get(url(`/export${period()}&format=csv`)).expect(200);
+    expect(csv.headers['content-disposition']).toContain('.csv');
+    expect(csv.text.trim().split('\r\n')).toHaveLength(log.entries.length + 1);
+  });
+
+  it('records who changed the option, and cannot be changed', async () => {
+    await request.post(`/api/projects/${project.id}/autonomy/pause`).send({}).expect(200);
+    await request
+      .patch(`/api/projects/${project.id}`)
+      .send({ autonomy: { level: 'supervised' } })
+      .expect(200);
+    const today = `?from=${day(Date.now())}&to=${day(Date.now() + DAY)}`;
+    const { entries } = (await request.get(url(today)).expect(200)).body as EvidenceLogWire;
+    expect(entries.filter((e) => e.kind === 'autonomy').map((e) => e.result)).toEqual([
+      'Paused',
+      'Level: Self-running to Supervised',
+    ]);
+    expect(() =>
+      getDb().prepare(`UPDATE evidence_events SET at = 1 WHERE project_id = ?`).run(project.id),
+    ).toThrow('never changed');
+  });
+
+  it('is kept for the time that is set, and starts empty for a project that reuses the id', async () => {
+    await aWeek();
+    expect((await read()).retentionDays).toBe(365);
+    await request.put(url('/retention')).send({ retentionDays: 30 }).expect(400);
+    await request.put(url('/retention')).send({ retentionDays: 730 }).expect(200);
+    expect((await read()).retentionDays).toBe(730);
+    deleteProjectScopedRows(getStmts(), { ...project, agents: [] });
+    expect((await read()).entries).toEqual([]);
+  });
+
+  it('loses what a shorter time leaves out for good, in every source', async () => {
+    const old = now - 500 * DAY;
+    await request.put(url('/retention')).send({ retentionDays: 730 }).expect(200);
+    // As if it had been two years from the start.
+    getDb().prepare('UPDATE evidence_settings SET since = 0 WHERE project_id = ?').run(project.id);
+    merge(7, old);
+    deploy(old);
+    settleApprovalRequest(
+      insertApprovalRequest({
+        ...{ sessionId: '', userId: ownerId, agentId: '', projectId: project.id, profileId: null },
+        ...{ action: 'deploy', target: 'production', domain: null, details: '' },
+        ...{ requestedAt: old - 1, expiresAt: old + DAY, orgId: getActiveOrgId() },
+      }).id,
+      { status: 'allowed', resolution: 'allow_once', resolvedBy: ownerId },
+      old,
+    );
+    found = [finding()];
+    const real = now;
+    now = old;
+    await scan('schedule');
+    now = real;
+    const kinds = async () => {
+      const { entries } = (
+        await request.get(url(`?from=${day(old)}&to=${day(old + DAY)}`)).expect(200)
+      ).body as EvidenceLogWire;
+      return entries.map((e) => e.kind).sort();
+    };
+    expect(await kinds()).toEqual(['approval', 'change', 'deploy', 'finding', 'scan']);
+    await request.put(url('/retention')).send({ retentionDays: 365 }).expect(200);
+    await request.put(url('/retention')).send({ retentionDays: 2555 }).expect(200);
+    expect(await kinds()).toEqual([]);
+  });
+
+  it('is for an Admin in person, never for an agent', async () => {
+    config.apiKey = 'global-key';
+    await request.get(url(period())).set('x-api-key', 'global-key').expect(403);
+    const member = createUser({ username: `m-${randomUUID()}@example.com`, passwordHash: 'h' }).id;
+    createMembership(member, getActiveOrgId(), 'User');
+    const { token } = createApiKey(member, 'test');
+    await request
+      .get(url(`/export${period()}`))
+      .set('x-api-key', token)
+      .expect(403);
+  });
+
+  it('refuses what is no period', async () => {
+    await request.get(url()).expect(400);
+    await request.get(url('?from=2026-12-28&to=2026-12-21')).expect(400);
+    await request.get(url('?from=2020-01-01&to=2026-01-01')).expect(400);
+  });
+});
+
+describe('a project created without the option', () => {
+  beforeEach(() => {
+    delete project.autonomy;
+  });
+
+  it('keeps its Security page: categories, settings and the one card per scan', async () => {
+    found = [finding(), finding({ fingerprint: 'b' })];
+    const { cardId } = await scan();
+    expect(cards().map((c) => [c.id, c.source_type])).toEqual([[cardId, null]]);
+    await fixes.tick();
+    syncSecurityFindings(project);
+    expect(handleChat).not.toHaveBeenCalled();
+    for (const table of ['security_finding_work', 'evidence_events', 'security_check_state']) {
+      const count = getDb().prepare(`SELECT COUNT(*) FROM ${table} WHERE project_id = ?`).pluck();
+      expect(count.get(project.id)).toBe(0);
+    }
+    const page = await listed();
+    expect(Object.keys(page.countsByCategory)).not.toContain('live_site');
+    expect(page.findings.some((f: object) => 'automaticFix' in f)).toBe(false);
+    const runs = await request.get(`/api/projects/${project.id}/security-audit/runs`).expect(200);
+    expect(Object.keys(runs.body.categories)).toEqual([
+      ...['dependency', 'secret', 'code', 'iac', 'cloud'],
+    ]);
+    expect(enabledSecurityCategories(project)).toEqual(['dependency', 'secret', 'code', 'iac']);
+  });
+
+  it('can neither be scanned for nor set to the live site, and has no evidence log', async () => {
+    const base = `/api/projects/${project.id}`;
+    await request
+      .post(`${base}/security-audit/scan`)
+      .send({ categories: ['live_site'] })
+      .expect(400);
+    await request
+      .patch(base)
+      .send({ securityScan: { categories: { live_site: true } } })
+      .expect(400);
+    await request.get(`${base}/evidence-log?from=2026-12-21&to=2026-12-28`).expect(404);
+    await request.get(`${base}/evidence-log/export?from=2026-12-21&to=2026-12-28`).expect(404);
+    expect(dueSecurityScan(project, now)).toBeNull();
+  });
+
+  it('is still scanned by the schedule it always had, which skips self-running ones', async () => {
+    const runAll = vi.fn(async () => ({ dependency: null }) as never);
+    const sweep = () =>
+      runScheduledSecurityScans({
+        ...{ stmts: getStmts(), broadcast: () => {}, getProjects: () => [project] },
+        ...{ runAll, lastRunAt: new Map(), defaultSchedule: 'weekly' as const, log: () => {} },
+      });
+    expect(await sweep()).toBe(1);
+    project.autonomy = autonomy({ ownerUserId: ownerId });
+    expect(await sweep()).toBe(0);
+  });
+});

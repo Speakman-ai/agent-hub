@@ -78,6 +78,7 @@ describe('jobs in a second Hub', () => {
       'escaped-defects',
       'learning-triggers',
       'operations-reports',
+      'security-checks',
     ] as const) {
       expect(HUB_JOBS[name].secondHub, name).toBe('live-only');
     }
@@ -181,6 +182,7 @@ const NOT_A_JOB: Record<string, string> = {
   initAlwaysAskAgent: 'wiring',
   initDeployPersonApproval: 'wiring',
   initDomainChangeApproval: 'wiring',
+  initSecurityFixApproval: 'wiring',
   initAnnouncementApproval: 'wiring',
   initBackgroundAgentSessionHook: 'wiring',
   initAgentChannels: 'wiring',
@@ -335,6 +337,9 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
   'learning-triggers': [['learning-triggers.ts', 'runPass']],
   // Only the summary is automatic work. The report itself also goes out during a pause.
   'operations-reports': [['operations-report-summary.ts', 'writeReportSummary']],
+  // Scanning goes on during a pause. Only the advice of a model about a finding asks.
+  'security-checks': [['security-audit/run-all.ts', 'executeScan']],
+  'security-fixes': [['security-fixes.ts', 'begin']],
   'push-ci-rerun': [['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix']],
   'scheduled-security-scan': [['security-audit/autofix.ts', 'maybeAutofixAfterUnattendedScan']],
   'merge-recovery': [

@@ -14,10 +14,12 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import type { RouteDeps, Project } from '../types.js';
+import type { RouteDeps, Project, SessionRow } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { requireRole } from '../roles.js';
 import { getDb } from '../db.js';
+import { runInOrg } from '../org-context.js';
+import { currentOrg } from '../org-work.js';
 import {
   createSecurityAuditStore,
   type SecurityAuditStore,
@@ -39,7 +41,10 @@ import {
   tryWithSecurityScanLock,
   type RunAllDeps,
 } from '../security-audit/run-all.js';
-import { SECURITY_RUN_CATEGORIES, type SecurityRunCategory } from '../security-audit/scan-types.js';
+import { securityCategoriesOf, type SecurityRunCategory } from '../security-audit/scan-types.js';
+import { automaticFixes, fixFindingForPerson } from '../security-fixes.js';
+import { noteSecurityScan, syncSecurityFindings } from '../security-findings.js';
+import { hasAutofixSettings, isHubManagedRule } from '../../shared/utils/securityScanner.js';
 import { OsvAdvisorySource } from '../security-audit/osv.js';
 import type { AdvisorySource, Severity } from '../security-audit/types.js';
 import { runSecurityScan, SecurityScanError } from '../security-audit/run.js';
@@ -292,6 +297,9 @@ export default function createSecurityAuditRoutes(
       return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid query' });
     }
     const { status, category } = parsed.data;
+    if (category && !securityCategoriesOf(project).includes(category)) {
+      return res.status(400).json({ error: `${category} is not a category of this project` });
+    }
     const dependencyFindings =
       !category || category === 'dependency'
         ? store()
@@ -302,18 +310,21 @@ export default function createSecurityAuditRoutes(
       category === 'dependency'
         ? []
         : scanStore().listFindings(project.id, { status, category }).map(toScanFindingDto);
-    const findings: Array<SecurityFindingDto | ScanFindingDto> = [
-      ...dependencyFindings,
-      ...scanFindings,
-    ];
+    const fixes = automaticFixes(project);
+    const findings = [...dependencyFindings, ...scanFindings].map((finding) => {
+      const automaticFix = fixes.get(finding.id);
+      return automaticFix ? { ...finding, automaticFix } : finding;
+    });
     // Newest activity first across both tables; id breaks ties so the order is
     // stable between requests.
     findings.sort((a, b) => b.last_seen_at - a.last_seen_at || a.id.localeCompare(b.id));
     // openCounts keeps its dependency-only meaning for existing clients.
     const openCounts = store().countOpenBySeverity(project.id);
+    const { live_site: liveSite, ...scanCounts } = scanStore().countOpenByCategory(project.id);
     const countsByCategory = {
       dependency: { ...emptySeverityCounts(), ...openCounts },
-      ...scanStore().countOpenByCategory(project.id),
+      ...scanCounts,
+      ...(project.autonomy && { live_site: liveSite }),
     };
     res.json({ findings, openCounts, countsByCategory });
   });
@@ -370,6 +381,10 @@ export default function createSecurityAuditRoutes(
           });
         }
         const categories = parsed.data.categories as SecurityRunCategory[];
+        const unknown = categories.find((c) => !securityCategoriesOf(project).includes(c));
+        if (unknown) {
+          return res.status(400).json({ error: `${unknown} is not a category of this project` });
+        }
         if (project.gitHost !== 'agenthub' && categories.some((c) => c !== 'cloud')) {
           return res.status(409).json({ error: 'Project is not Agent Hub-hosted.' });
         }
@@ -395,6 +410,8 @@ export default function createSecurityAuditRoutes(
         void started.done
           .then((all) => {
             if (!explicitAutofix) {
+              // `security-fixes.ts` starts its fixes, one session per finding.
+              if (!hasAutofixSettings(project)) return;
               if (all.dependency) autofixAfter(all.dependency);
               autofixScannerTabsAfterScan(
                 {
@@ -446,6 +463,7 @@ export default function createSecurityAuditRoutes(
 
       // Dependency-only, synchronous: the contract the web and mobile Rescan /
       // Autofix buttons use. It holds the same per-project lock as full scans.
+      const org = project.autonomy ? currentOrg() : null;
       const locked = tryWithSecurityScanLock(
         { projectId: project.id, trigger: 'manual' },
         ['dependency'],
@@ -461,13 +479,26 @@ export default function createSecurityAuditRoutes(
               scanStore: scanStore(),
               runScan,
             },
-            { project, ref, generateCard, createdBy },
+            {
+              ...{ project, ref, createdBy },
+              // A self-running project gets a card per finding instead.
+              generateCard: generateCard && !project.autonomy?.enabled,
+            },
           ),
       );
       if (!locked) return busy();
       try {
-        const result = await locked.done;
-        const autofix = autofixAfter(result);
+        const result = await locked.done.finally(() => {
+          const { runGroupId: id, trigger, startedAt } = locked.lock;
+          if (!org) return;
+          runInOrg(org, () =>
+            noteSecurityScan(project, { id, trigger, startedAt }, { broadcast: deps.broadcast }),
+          );
+        });
+        const autofix =
+          explicitAutofix || hasAutofixSettings(project)
+            ? autofixAfter(result)
+            : { session: null, error: null };
         const fixSession = autofix.session;
         const fixSessionError = autofix.error;
         res.json({
@@ -508,7 +539,7 @@ export default function createSecurityAuditRoutes(
       try {
         const latest = scanStore().latestRuns(project.id).map(toScanRunDto);
         const categories = Object.fromEntries(
-          SECURITY_RUN_CATEGORIES.map((c) => [
+          securityCategoriesOf(project).map((c) => [
             c,
             {
               enabled: securityCategoryEnabled(project, c),
@@ -528,11 +559,21 @@ export default function createSecurityAuditRoutes(
   router.post(
     '/api/projects/:projectId/security-audit/findings/:id/fix',
     requireRole('Admin'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const project = findProjectOr404(req, res);
       if (!project) return;
       const id = req.params.id as string;
       const createdBy = (req as AuthenticatedRequest).authUserId ?? null;
+      // On a self-running project the finding has a card, and its one session goes there.
+      const own = await fixFindingForPerson(deps, project, id, createdBy);
+      if (own) {
+        if (!own.ok) return res.status(409).json({ error: own.error });
+        const session = deps.stmts.getSession.get(own.sessionId) as SessionRow;
+        return res.status(own.reused ? 200 : 201).json({
+          ...{ sessionId: own.sessionId, agentId: session.agent_id, findingCount: 1 },
+          ...{ reused: own.reused, session, cardId: own.cardId },
+        });
+      }
       // Ids are uuids from two tables, resolved the same way as dismiss. A
       // scanner finding gets a session of its own; a dependency finding keeps
       // the batch flow below.
@@ -543,6 +584,11 @@ export default function createSecurityAuditRoutes(
           return res.status(409).json({
             error: `Finding is ${scanFinding.status}; only open findings can be fixed.`,
           });
+        }
+        if (isHubManagedRule(scanFinding.rule_id)) {
+          return res
+            .status(409)
+            .json({ error: 'Agent Hub manages this certificate, so no session can repair it.' });
         }
         if (scanFinding.category === 'cloud') {
           return res.status(409).json({
@@ -672,7 +718,10 @@ export default function createSecurityAuditRoutes(
         createdBy,
         suppress: parsed.data.suppress !== false,
       });
-      if (updated) return res.json(toFindingDto(updated));
+      if (updated) {
+        syncSecurityFindings(project, { broadcast: deps.broadcast });
+        return res.json(toFindingDto(updated));
+      }
       const scanUpdated = scanStore().dismissFinding({
         projectId: project.id,
         id,
@@ -680,6 +729,7 @@ export default function createSecurityAuditRoutes(
         dismissedBy: createdBy,
       });
       if (!scanUpdated) return res.status(404).json({ error: 'Finding not found' });
+      syncSecurityFindings(project, { broadcast: deps.broadcast });
       res.json(toScanFindingDto(scanUpdated));
     },
   );

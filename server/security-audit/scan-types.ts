@@ -6,12 +6,20 @@
  * own OSV pipeline in `types.ts` / `findings-store.ts`.
  */
 
+import type { Project } from '../types.js';
 import type { Severity } from './types.js';
 import type { SecretsAllowlistConfig } from '../../shared/utils/secretsAllowlist.js';
 
-export type ScanCategory = 'secret' | 'code' | 'iac' | 'cloud';
+/** `live_site` exists only on a project created with the self-running option. */
+export type ScanCategory = 'secret' | 'code' | 'iac' | 'cloud' | 'live_site';
 
-export const SCAN_CATEGORIES: readonly ScanCategory[] = ['secret', 'code', 'iac', 'cloud'];
+export const SCAN_CATEGORIES: readonly ScanCategory[] = [
+  'secret',
+  'code',
+  'iac',
+  'cloud',
+  'live_site',
+];
 
 /**
  * Every category a full scan covers: the OSV dependency audit plus the
@@ -23,6 +31,14 @@ export const SECURITY_RUN_CATEGORIES: readonly SecurityRunCategory[] = [
   'dependency',
   ...SCAN_CATEGORIES,
 ];
+
+/** The categories this project can be scanned for, whether they are on or not. */
+export const securityCategoriesOf = (
+  project: Pick<Project, 'autonomy'>,
+): readonly SecurityRunCategory[] =>
+  project.autonomy
+    ? SECURITY_RUN_CATEGORIES
+    : SECURITY_RUN_CATEGORIES.filter((c) => c !== 'live_site');
 
 /** One finding as a scanner reports it, before persistence. */
 export interface ScanFindingInput {

@@ -30,7 +30,7 @@ import { launchPlatform } from './launch-run-platform.js';
 import { getLaunchRun } from './launch-run-store.js';
 import { listUserIdsBySourceKey } from './notifications-store.js';
 import { stayInOrg } from './org-work.js';
-import { openSignalCards } from './product-inputs/signals.js';
+import { cardsNobodyWorksOn } from './product-inputs/signals.js';
 import { ensureProductAgent } from './product-owner-agent.js';
 import { gatherProductInputs } from './product-owner-inputs.js';
 import {
@@ -447,9 +447,7 @@ export function createProductOwner(deps: ProductOwnerDeps): { tick: () => Promis
     const now = deps.now();
     judgeShippedEpics(project, settingsOf(project).measureDays, now);
     // Asked before the inputs, so that they are of one moment with the board.
-    const signals = openSignalCards(project.id)
-      .filter((c) => !c.inWork)
-      .map((c) => c.id);
+    const signals = cardsNobodyWorksOn(project.id);
     const goals = (await readProjectGoals(project, { fresh: true }).catch(() => null))?.document;
     const setup = (await deps.readSetupStatus(deps, project, { fresh: true }).catch(() => null))
       ?.filter((row) => row.state === 'failing')

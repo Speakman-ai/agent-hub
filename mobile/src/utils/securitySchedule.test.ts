@@ -78,3 +78,14 @@ describe('mobile nextScheduleConfig (schedule-press → next config or no-op)', 
     expect(nextScheduleConfig({ schedule: 'daily', onPush: false }, 'monthly')).toBeNull();
   });
 });
+
+describe('a self-running project', () => {
+  it('is scanned weekly without a setting, and keeps one that was made', () => {
+    const autonomy = { enabled: true };
+    expect(readSecurityScheduleConfig({ autonomy }).schedule).toBe('weekly');
+    expect(readSecurityScheduleConfig({ autonomy, securityScan: { schedule: 'off' } })).toEqual({
+      ...{ schedule: 'off', onPush: false },
+    });
+    expect(readSecurityScheduleConfig({}).schedule).toBe('');
+  });
+});

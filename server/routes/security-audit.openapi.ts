@@ -15,6 +15,22 @@ const ErrorResponse = z.object({ error: z.string() });
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low', 'unknown']);
 
+/** On findings of a project with the self-running option on. */
+export const AutomaticFixSchema = z
+  .object({
+    state: z.enum(['waiting', 'asked', 'running', 'merged', 'next_epic', 'person']),
+    text: z.string().openapi({
+      description: 'How it stands, or why no fix was started, in full sentences.',
+    }),
+    sessionId: z.string().nullable(),
+    cardId: z.string().nullable(),
+  })
+  .optional()
+  .openapi({
+    description:
+      'What Agent Hub does by itself about an open critical finding of a self-running project. Absent for every other finding and project.',
+  });
+
 export const SecurityFindingSchema = registerComponent(
   'SecurityFinding',
   z.object({
@@ -33,6 +49,7 @@ export const SecurityFindingSchema = registerComponent(
     first_seen_at: z.number(),
     last_seen_at: z.number(),
     scan_ref: z.string().nullable(),
+    automaticFix: AutomaticFixSchema,
     category: z.literal('dependency').openapi({
       description: 'Always `dependency` for OSV dependency findings.',
     }),
@@ -50,8 +67,14 @@ export const SeverityCountsSchema = z.object({
   unknown: z.number(),
 });
 
-export const ScanCategorySchema = z.enum(['secret', 'code', 'iac', 'cloud']);
-export const FindingCategorySchema = z.enum(['dependency', 'secret', 'code', 'iac', 'cloud']);
+export const ScanCategorySchema = z.enum(['secret', 'code', 'iac', 'cloud', 'live_site']).openapi({
+  description: '`live_site` exists only on a project created with the self-running option.',
+});
+export const FindingCategorySchema = z
+  .enum(['dependency', 'secret', 'code', 'iac', 'cloud', 'live_site'])
+  .openapi({
+    description: '`live_site` exists only on a project created with the self-running option.',
+  });
 
 export const ScanFindingTriageSchema = z.object({
   verdict: z.enum(['likely_real', 'likely_false_positive', 'needs_review']),
@@ -76,10 +99,10 @@ export const SecurityScanFindingSchema = registerComponent(
     description: z.string(),
     file_path: z.string().nullable(),
     line: z.number().nullable(),
-    resource: z
-      .string()
-      .nullable()
-      .openapi({ description: 'Cloud resource (ARN or region/id) for cloud findings.' }),
+    resource: z.string().nullable().openapi({
+      description:
+        'Cloud resource (ARN or region/id) for cloud findings, the page for live_site ones.',
+    }),
     fingerprint: z.string(),
     controls: z.array(z.string()).openapi({ description: 'Mapped CIS AWS / SOC 2 control ids.' }),
     snippet: z.string().nullable().openapi({
@@ -94,6 +117,7 @@ export const SecurityScanFindingSchema = registerComponent(
     }),
     first_seen_at: z.number(),
     last_seen_at: z.number(),
+    automaticFix: AutomaticFixSchema,
   }),
 );
 
@@ -116,6 +140,7 @@ export const FindingsListSchema = z.object({
       code: SeverityCountsSchema,
       iac: SeverityCountsSchema,
       cloud: SeverityCountsSchema,
+      live_site: SeverityCountsSchema.optional(),
     })
     .openapi({
       description: 'Open findings by category and severity, independent of the filters.',
@@ -328,7 +353,7 @@ export const ScanStartedSchema = registerComponent(
 export const ScanInProgressSchema = z.object({
   runGroupId: z.string(),
   startedAt: z.number(),
-  trigger: z.enum(['manual', 'schedule', 'push']),
+  trigger: z.enum(['manual', 'schedule', 'push', 'deploy']),
   categories: z.array(FindingCategorySchema),
 });
 
@@ -346,7 +371,7 @@ export const SecurityScanRunSchema = registerComponent(
     category: FindingCategorySchema,
     scanner: z.string().openapi({
       description:
-        'Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, zizmor, opengrep-compose, aws.',
+        'Engine: osv (dependency), gitleaks, gitleaks-repo-rules, opengrep, trivy, zizmor, opengrep-compose, aws, live-site.',
     }),
     status: z.enum(['succeeded', 'failed', 'unavailable']),
     ref: z
@@ -375,7 +400,7 @@ export const SecurityScanRunSchema = registerComponent(
 const CategoryRunsSchema = z.object({
   enabled: z.boolean().openapi({
     description:
-      'Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated).',
+      'Whether scheduled and push scans include this category (securityScan.categories, with cloud on by default only when an AWS monitoring profile is designated). On a self-running project every category is on unless turned off.',
   }),
   latest: z
     .array(SecurityScanRunSchema)
@@ -394,6 +419,7 @@ export const SecurityRunsResponseSchema = registerComponent(
       code: CategoryRunsSchema,
       iac: CategoryRunsSchema,
       cloud: CategoryRunsSchema,
+      live_site: CategoryRunsSchema.optional(),
     }),
     tools: z
       .array(

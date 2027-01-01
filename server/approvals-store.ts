@@ -434,6 +434,23 @@ export interface ProjectApprovals {
   undelivered: Array<{ approval: ApprovalRequest; how: string }>;
 }
 
+/** A self-running project's requests that ended in [from, to), however they did. Oldest first. */
+export const listAnsweredApprovals = (
+  orgId: string,
+  projectId: string,
+  from: number,
+  to: number,
+): ApprovalRequest[] =>
+  (
+    getOrgsDb()
+      .prepare(
+        `SELECT * FROM approval_requests
+          WHERE org_id = ? AND project_id = ? AND status != 'pending'
+            AND resolved_at >= ? AND resolved_at < ? ORDER BY resolved_at, rowid`,
+      )
+      .all(orgId, projectId, from, to) as RequestRow[]
+  ).map(toRequest);
+
 /** A self-running project's requests for its operations report, for [from, to). Oldest first. */
 export function readProjectApprovals(
   orgId: string,

@@ -31,6 +31,16 @@ import createProjectStatsRoutes from './routes/project-stats.js';
 import createProjectSpendRoutes from './routes/project-spend.js';
 import createProjectCostsRoutes from './routes/project-costs.js';
 import createOperationsReportsRoutes from './routes/operations-reports.js';
+import createEvidenceLogRoutes from './routes/evidence-log.js';
+import { SECURITY_CHECKS_CRON, createSecurityChecks } from './security-checks.js';
+import {
+  SECURITY_FIXES_TICK_MS,
+  createSecurityFixes,
+  initSecurityFixApproval,
+  onSecurityFixChange,
+} from './security-fixes.js';
+import { onSecurityFindings } from './security-findings.js';
+import { orgBroadcast } from './org-work.js';
 import { sendEmailResult } from './email-sender.js';
 import { OPERATIONS_REPORTS_CRON, createOperationsReports } from './operations-report.js';
 import { backfillSpendLedger } from './spend-ledger.js';
@@ -2511,6 +2521,7 @@ initAlwaysAskAgent({
     postSessionSystemNote({ stmts: stmts!, broadcast }, sessionId, text),
 });
 initDomainChangeApproval();
+initSecurityFixApproval();
 initAnnouncementApproval();
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
@@ -3203,6 +3214,12 @@ const operationsReports = createOperationsReports({
   publicUrl: () => config.publicUrl || null,
 });
 
+const securityChecks = createSecurityChecks({
+  broadcast: orgBroadcast(broadcast),
+  orgs: openOrgDatabases,
+  projectsIn: (orgId) => listProjectsIn(orgDataDir(orgId)),
+});
+
 const deployHealthWatch = createHubDeployHealthWatch({ broadcast, config });
 const productionDeploys = createHubProductionDeploys({ broadcast, config });
 
@@ -3636,6 +3653,7 @@ app.use(createProjectStatsRoutes(routeDeps));
 app.use(createProjectSpendRoutes(routeDeps));
 app.use(createProjectCostsRoutes(routeDeps));
 app.use(createOperationsReportsRoutes(routeDeps));
+app.use(createEvidenceLogRoutes(routeDeps));
 app.use(createPullsNativeRoutes(routeDeps));
 app.use(createSessionHandoffRoutes(routeDeps));
 app.use(createPrEnvironmentShareRoutes(routeDeps));
@@ -5409,6 +5427,28 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
       });
       runHubJob('launch-runs', () => onLaunchRunChange(() => void launchRuns.tick()));
       hubJobInterval('launch-runs', () => void launchRuns.tick(), LAUNCH_RUN_TICK_MS).unref?.();
+      scheduleHubJob('security-checks', SECURITY_CHECKS_CRON, () => void securityChecks.tick(), {
+        name: 'security-checks',
+      });
+      const securityFixes = createSecurityFixes({
+        ...routeDeps,
+        isSessionBusy: qaReadinessWakeDeps.isSessionBusy,
+        isSessionFinalizing: qaReadinessWakeDeps.isSessionFinalizing,
+        broadcast: orgBroadcast(broadcast),
+        orgs: openOrgDatabases,
+        projectsIn: (orgId) => listProjectsIn(orgDataDir(orgId)),
+        notify: inProductionOrg.notify,
+        projectViewers: inProductionOrg.projectViewers,
+      });
+      runHubJob('security-fixes', () => {
+        onSecurityFixChange(() => void securityFixes.tick());
+        onSecurityFindings(() => void securityFixes.tick());
+      });
+      hubJobInterval(
+        'security-fixes',
+        () => void securityFixes.tick(),
+        SECURITY_FIXES_TICK_MS,
+      ).unref?.();
       const productOwner = createProductOwner({
         ...routeDeps,
         ...defaultProductOwnerParts,

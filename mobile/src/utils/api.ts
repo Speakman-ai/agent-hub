@@ -9,6 +9,7 @@ import type {
   OperationsReportsWire,
   ReportSchedule,
 } from '@shared/utils/operationsReport';
+import type { EvidenceFormat, EvidenceLogWire } from '@shared/utils/securityEvidence';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import { checkProposalsPath, type CheckProposal } from '@shared/utils/checkProposals';
 import {
@@ -662,6 +663,25 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/product-owner`),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
+  getEvidenceLog: (
+    projectId: string,
+    query: { from: string; to: string },
+  ): Promise<EvidenceLogWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/evidence-log?${new URLSearchParams(query)}`,
+    ),
+  saveEvidenceRetention: (projectId: string, retentionDays: number) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/evidence-log/retention`, {
+      method: 'PUT',
+      body: JSON.stringify({ retentionDays }),
+    }),
+  /** Under the API base, for a download. */
+  evidenceExportPath: (
+    projectId: string,
+    query: { from: string; to: string },
+    format: EvidenceFormat,
+  ): string =>
+    `/projects/${encodeURIComponent(projectId)}/evidence-log/export?from=${query.from}&to=${query.to}&format=${format}`,
   getOperationsReports: (projectId: string): Promise<OperationsReportsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/operations-reports`),
   getOperationsReport: (projectId: string, reportId: string): Promise<OperationsReportWire> =>

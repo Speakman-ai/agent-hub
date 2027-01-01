@@ -42,7 +42,10 @@ import {
   hostedRepoExists,
 } from '../git-host/repo-store.js';
 import { revParse } from '../native-pr/git-read.js';
+import { automaticWorkRefusal } from '../project-autonomy.js';
 import { getProjectAwsMonitoringProfile } from '../project-aws-spawn.js';
+import { stayInOrg } from '../org-work.js';
+import { noteSecurityScan } from '../security-findings.js';
 import type { BroadcastFn, Project, Stmts } from '../types.js';
 import {
   aiTriageEnabled,
@@ -67,9 +70,15 @@ import {
   type ScanFindingsStore,
   type ScanRun,
 } from './scan-findings-store.js';
-import { SECURITY_RUN_CATEGORIES, type Scanner, type SecurityRunCategory } from './scan-types.js';
+import {
+  SECURITY_RUN_CATEGORIES,
+  securityCategoriesOf,
+  type Scanner,
+  type SecurityRunCategory,
+} from './scan-types.js';
 import { createActionsScanner } from './scanners/actions.js';
 import { createComposeScanner } from './scanners/compose.js';
+import { createLiveSiteScanner } from './live-site/scanner.js';
 import { createIacScanner } from './scanners/iac.js';
 import { createSastScanner } from './scanners/sast.js';
 import { createRepoRulesSecretsScanner, createSecretsScanner } from './scanners/secrets.js';
@@ -81,7 +90,8 @@ import {
 import { toolVersion } from './tool-runner.js';
 import type { AdvisorySource } from './types.js';
 
-export type SecurityScanTrigger = 'manual' | 'schedule' | 'push';
+/** `deploy`: after a verified production deploy of a self-running project. */
+export type SecurityScanTrigger = 'manual' | 'schedule' | 'push' | 'deploy';
 
 /** Categories whose scanners read the repo export. */
 const REPO_CATEGORIES: ReadonlySet<SecurityRunCategory> = new Set(['secret', 'code', 'iac']);
@@ -108,6 +118,7 @@ export function defaultScanners(): Scanner[] {
     createActionsScanner(),
     createComposeScanner(),
     createAwsCloudScanner(),
+    createLiveSiteScanner(),
   ];
 }
 
@@ -120,20 +131,27 @@ export function projectHasInfraProfile(project: Project): boolean {
  * Whether one category is on for the project. An explicit boolean in
  * `securityScan.categories` wins; otherwise every category is on except
  * `cloud`, which defaults on only when an infra profile is designated.
+ * A project created with the self-running option has all of them on, and only
+ * such a project has `live_site`.
  */
 export function securityCategoryEnabled(project: Project, category: SecurityRunCategory): boolean {
+  if (!securityCategoriesOf(project).includes(category)) return false;
   const explicit = project.securityScan?.categories?.[category];
   if (typeof explicit === 'boolean') return explicit;
+  // Nobody sets up the scans of a self-running project, so all of them are on.
+  if (project.autonomy) return true;
   return category === 'cloud' ? projectHasInfraProfile(project) : true;
 }
 
-/** Enabled categories for a trigger. A push never scans `cloud`. */
+/** Enabled categories for a trigger. A push changes neither `cloud` nor the `live_site`. */
 export function enabledSecurityCategories(
   project: Project,
   trigger: SecurityScanTrigger = 'schedule',
 ): SecurityRunCategory[] {
   return SECURITY_RUN_CATEGORIES.filter(
-    (c) => securityCategoryEnabled(project, c) && !(trigger === 'push' && c === 'cloud'),
+    (c) =>
+      securityCategoryEnabled(project, c) &&
+      !(trigger === 'push' && (c === 'cloud' || c === 'live_site')),
   );
 }
 
@@ -328,6 +346,8 @@ export interface RunAllArgs {
   /** Open the scan's card for new findings. Default true. */
   generateCard?: boolean;
   createdBy?: string | null;
+  /** The production deployment this scan follows, for the evidence log. */
+  deploymentId?: string | null;
 }
 
 export interface RunAllResult {
@@ -368,7 +388,9 @@ export function beginSecurityScan(
     async (lock) => {
       broadcastScan(deps, args.project.id, lock, 'started');
       try {
-        return await executeScan(deps, args, lock, categories);
+        const scan = () => executeScan(deps, args, lock, categories);
+        // What follows a scan of a self-running project belongs to its organization.
+        return await (args.project.autonomy ? stayInOrg(scan) : scan());
       } finally {
         broadcastScan(deps, args.project.id, lock, 'finished');
       }
@@ -448,7 +470,8 @@ async function executeScan(
     cardId: null,
   };
 
-  const queueCards = args.generateCard !== false;
+  // A self-running project has a card per finding instead (`security-findings.ts`).
+  const queueCards = args.generateCard !== false && !project.autonomy?.enabled;
   if (wanted.has('dependency')) {
     try {
       result.dependency = await runDependencyScanRecorded(
@@ -560,6 +583,13 @@ async function executeScan(
 
   const triage = async (exportDir: string): Promise<void> => {
     if (!aiTriageEnabled(project)) return;
+    // It calls a model, which a pause or a reached cap rules out. The scanners need none.
+    const held =
+      args.trigger === 'manual' ? null : automaticWorkRefusal(project, 'security_triage');
+    if (held) {
+      log(`[security-triage] ${project.id} skipped: ${held}`);
+      return;
+    }
     // Open findings with no verdict yet in the categories this scan just read
     // also qualify: otherwise findings that predate turning triage on, or
     // whose turn failed, would never get one. New findings stay first.
@@ -623,6 +653,12 @@ async function executeScan(
     }
   }
 
+  if (wanted.has('live_site') && project.autonomy) {
+    for (const scanner of scanners.filter((s) => s.category === 'live_site')) {
+      await runOne(scanner, 'live');
+    }
+  }
+
   if (queueCards) {
     try {
       result.cardId = deliverScanCard(deps, project.id, scanStore, args.createdBy ?? null);
@@ -635,6 +671,17 @@ async function executeScan(
   }
 
   result.finishedAt = now();
+  noteSecurityScan(
+    project,
+    {
+      ...{ id: lock.runGroupId, trigger: lock.trigger, startedAt: lock.startedAt },
+      commit: result.commit,
+    },
+    {
+      ...{ broadcast: deps.broadcast, now: result.finishedAt },
+      deploymentId: args.deploymentId ?? null,
+    },
+  );
   const counted = result.runs.map((r) => `${r.scanner}:${r.status}`).join(', ');
   log(
     `[security-scan] ${project.id} (${lock.trigger}) finished: ${counted || 'no scanner runs'}` +

@@ -10,6 +10,7 @@ import { epicIsRunning } from './epic-worker-manager.js';
 import { livePlanItems } from './launch-plan-contract.js';
 import type { LaunchPlanContext } from './launch-plan-items.js';
 import { isSignalCard, openSignalCards } from './product-inputs/signals.js';
+import { SECURITY_CARD_SOURCE } from './security-findings.js';
 import { boundedInputText, type GatheredInput } from './product-owner-inputs.js';
 import {
   epicPlanProblems,
@@ -36,7 +37,7 @@ export const setupMark = (id: string): string => `setup:${id}`;
 
 /** What was open when the planning began. Anything newer the planner was not told of. */
 export interface RequiredItems {
-  /** Ids of open production cards nobody works on. */
+  /** Ids of open cards from production and security scans nobody works on. */
   signals: string[];
   /** Setup rows whose last real check failed. */
   setup: Array<{ id: string; label: string }>;
@@ -78,7 +79,7 @@ export function uncoveredItems(
   return [
     ...signals.map(
       (c) =>
-        `The production card "${c.title}" (${c.id}) is not in the epic. Move it there, or give the reason in leftOut.`,
+        `The ${c.source === SECURITY_CARD_SOURCE ? 'security' : 'production'} card "${c.title}" (${c.id}) is not in the epic. Move it there, or give the reason in leftOut.`,
     ),
     ...setup.map(
       (row) =>
@@ -114,7 +115,7 @@ export function productPlanProblems(args: {
   const early = cards.filter((c) => !repairs(c, required) && at(c) <= lastRepair);
   if (early.length > 0) {
     problems.push(
-      `Problems in production, failing setup and bugs come before features. These tickets are not in a later phase than all of them: ${quotedTitles(early.map((c) => c.title))}. Move them to a later phase, or label a ticket "${BUG_LABEL}" when it repairs something.`,
+      `Problems in production, security findings, failing setup and bugs come before features. These tickets are not in a later phase than all of them: ${quotedTitles(early.map((c) => c.title))}. Move them to a later phase, or label a ticket "${BUG_LABEL}" when it repairs something.`,
     );
   }
   return problems;
@@ -220,8 +221,8 @@ export function buildProductPlanPrompt(
     '## What to plan',
     '',
     `- One epic with at most ${PRODUCT_EPIC_PHASES} phases and ${maxTickets} tickets, as small as it can be while it still serves one goal.`,
-    `- Order: first the open problems in production${required.signals.length > 0 ? ` (${required.signals.length} nobody works on)` : ''}, then setup that is failing, then bugs, then features. A feature is in a later phase than all of those. Agent Hub checks it.`,
-    '- Put the production cards themselves into the epic: set `epicId` and `phaseId` on them instead of writing new ones, and add a section `Acceptance criteria` to their description.',
+    `- Order: first the open problems in production and the critical and high security findings${required.signals.length > 0 ? ` (${required.signals.length} nobody works on)` : ''}, then setup that is failing, then bugs, then features. A feature is in a later phase than all of those. Agent Hub checks it.`,
+    '- Put the production and security cards themselves into the epic: set `epicId` and `phaseId` on them instead of writing new ones, and add a section `Acceptance criteria` to their description.',
     ...required.setup.map(
       (row) => `- The ticket that repairs "${row.label}" names \`${setupMark(row.id)}\`.`,
     ),
@@ -246,7 +247,7 @@ export function buildProductPlanPrompt(
     `ah-api.sh PUT ${plan} -d '${JSON.stringify(EXAMPLE).replace(/'/g, '’')}'`,
     '```',
     '',
-    '`leftOut` holds only production cards nobody works on and failing setup that is not in the epic, each with its reason. `boundary` says how the plan keeps to what the product must not become.',
+    '`leftOut` holds only production and security cards nobody works on and failing setup that is not in the epic, each with its reason. `boundary` says how the plan keeps to what the product must not become.',
     '',
     'If nothing is worth building:',
     '',

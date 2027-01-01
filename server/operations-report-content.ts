@@ -2,7 +2,7 @@
  * Puts the registered sections together into the content of one report. A section that
  * throws is shown as unavailable, and what it could have said is waiting is named.
  */
-import { SECRET_FORMATS } from './logs/log-redaction.js';
+import { cleanText } from './clean-text.js';
 import {
   reportSections,
   type ReportContext,
@@ -19,20 +19,10 @@ import './operations-report-sections/epics.js';
 import './operations-report-sections/pauses.js';
 import './operations-report-sections/restore-drills.js';
 import './operations-report-sections/app-email.js';
+import './operations-report-sections/security.js';
 import './product-owner-report.js';
 import { waitingFact, type ReportFact } from './operations-report-summary.js';
-import { getUserByUsername } from './users-store.js';
 import { REPORTS_COPY, type ReportContent } from '../shared/utils/operationsReport.js';
-
-const EMAIL_ADDRESS = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
-
-/** Titles are typed by people and agents, so an address or a key can be in one. */
-const cleanText = (text: string): string =>
-  SECRET_FORMATS.reduce((t, format) => t.replace(format, '[removed]'), text).replace(
-    EMAIL_ADDRESS,
-    // People of this Hub are known by theirs.
-    (address) => (getUserByUsername(address) ? address : '[address]'),
-  );
 
 function clean<T>(value: T, key = ''): T {
   if (typeof value === 'string') return (key === 'route' ? value : cleanText(value)) as T;

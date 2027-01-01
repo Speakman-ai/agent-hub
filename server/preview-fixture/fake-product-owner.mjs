@@ -1,7 +1,7 @@
 /**
  * The planning turn of a product owner in the preview, where no model runs.
  * `fake-agent-cli.sh` hands it the prompt on stdin. It plans through the same API a real
- * agent uses: production cards first, then one feature, with a written case that names a
+ * agent uses: cards from production and security scans first, then one feature, with a written case that names a
  * measure of the goals. Prints one sentence for the chat.
  */
 import { readFileSync } from 'node:fs';
@@ -32,7 +32,12 @@ async function plan() {
   const signals = section('Open problems in production')
     .split('\n')
     .filter((line) => !line.includes('somebody works on it already'))
-    .flatMap((line) => /^- card `([^`]+)`/.exec(line)?.[1] ?? []);
+    .flatMap((line) => /^- card `([^`]+)`/.exec(line)?.[1] ?? [])
+    .concat(
+      [...section('Open security findings').matchAll(/card `([^`]+)` has to be in this epic/g)].map(
+        (m) => m[1],
+      ),
+    );
   const setup = [...prompt.matchAll(/names `setup:([a-z0-9_]+)`/g)].map((m) => m[1]);
   const measure = /^- `([^`]+)` (.+?) \(/m.exec(section('Goals and their measures'));
 

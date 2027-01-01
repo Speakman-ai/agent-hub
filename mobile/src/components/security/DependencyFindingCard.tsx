@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Alert, Linking, Text, TouchableOpacity, View, StyleSheet } from 'react-native';
 import { api } from '../../utils/api';
+import { AUTOMATIC_FIX_LABEL, automaticFixOf } from '@shared/utils/securityScanner';
 import { colors } from '../../theme/colors';
 import { relativeTime, severityColor } from '../../utils/securityScannerUi';
 
@@ -91,6 +92,12 @@ export default function DependencyFindingCard({
       </View>
 
       {item.summary ? <Text style={styles.summary}>{item.summary}</Text> : null}
+
+      {automaticFixOf(item) ? (
+        <Text style={styles.summary} testID="finding-automatic-fix">
+          {`${AUTOMATIC_FIX_LABEL} ${automaticFixOf(item)!.text}`}
+        </Text>
+      ) : null}
 
       <View style={styles.metaRow}>
         {item.advisory_url ? (

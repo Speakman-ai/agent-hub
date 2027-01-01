@@ -1,5 +1,5 @@
 import {
-  SECURITY_TABS,
+  securityTabs,
   SEVERITY_ORDER,
   totalCount,
   type SecurityTab,
@@ -18,10 +18,13 @@ const DOT_CLASS: Record<string, string> = {
 export default function SecurityCategoryTabs({
   active,
   counts,
+  runs,
   onChange,
 }: {
   active: SecurityTab;
   counts: Record<SecurityTab, SeverityCounts>;
+  /** The /runs answer, which says whether the project has a Live site tab. */
+  runs?: unknown;
   onChange: (tab: SecurityTab) => void;
 }) {
   return (
@@ -30,7 +33,7 @@ export default function SecurityCategoryTabs({
       aria-label="Finding categories"
       className="flex items-center gap-1 px-4 py-2 border-b border-gray-800 bg-gray-900/40 overflow-x-auto"
     >
-      {SECURITY_TABS.map((t) => {
+      {securityTabs(runs).map((t) => {
         const c = counts[t.key];
         const nonZero = SEVERITY_ORDER.filter((s) => (c?.[s] ?? 0) > 0);
         const selected = active === t.key;

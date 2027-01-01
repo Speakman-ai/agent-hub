@@ -39,10 +39,12 @@ import {
   findingCategory,
   fixAllMessage,
   fixCategoriesForTab,
+  hasAutofixSettings,
   openCountsByTab,
   scanInProgress,
   scanNowControl,
   SECURITY_EMPTY_HINT,
+  SELF_RUNNING_SCAN_NOTE,
   tabLabel,
   tabShowsAiTriage,
   tabShowsDependencyRescan,
@@ -205,7 +207,7 @@ function ScheduleControl({ projectId, onNotify }: any) {
         if (cancelled) return;
         setHosted(project?.gitHost === 'agenthub');
         setConfig(readSecurityScheduleConfig(project));
-        setAutofix(readSecurityAutofixConfig(project));
+        setAutofix(hasAutofixSettings(project) ? readSecurityAutofixConfig(project) : null);
       } catch {
         // Non-fatal: leave the control hidden if the project can't be read.
         if (!cancelled) setConfig(null);
@@ -787,7 +789,15 @@ function SecurityPageForProject({
         </div>
       </div>
 
-      <SecurityCategoryTabs active={tab} counts={tabCounts} onChange={setTab} />
+      {runs?.categories?.live_site && (
+        <p
+          className="border-b border-gray-800 px-4 py-2 text-[11px] text-gray-400"
+          data-testid="security-self-running-note"
+        >
+          {SELF_RUNNING_SCAN_NOTE}
+        </p>
+      )}
+      <SecurityCategoryTabs active={tab} counts={tabCounts} runs={runs} onChange={setTab} />
 
       {runs ? (
         tab === 'all' ? (
@@ -803,7 +813,7 @@ function SecurityPageForProject({
         )
       ) : null}
 
-      {autofixTab && project?.gitHost === 'agenthub' ? (
+      {autofixTab && project?.gitHost === 'agenthub' && hasAutofixSettings(project) ? (
         <AutofixTabToggle
           label={tabLabel(autofixTab)}
           enabled={tabAutofix}

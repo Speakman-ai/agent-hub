@@ -1,5 +1,6 @@
 /** Stores a change of a project's self-running option, and pauses it for the Hub itself. */
 import { pausedAutonomy } from './project-autonomy.js';
+import { recordAutonomyChange } from './security-autonomy-evidence.js';
 import { noteAutomaticWorkStops } from './project-stop-history.js';
 import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
 import type { BroadcastFn, Project } from './types.js';
@@ -15,6 +16,8 @@ export function storeAutonomy(
   project: Project,
   next: ProjectAutonomy,
   saveProjects: () => void,
+  /** The person who changed it. Null: Agent Hub did. */
+  by: string | null = null,
 ): void {
   const previous = project.autonomy;
   project.autonomy = next;
@@ -24,6 +27,7 @@ export function storeAutonomy(
     project.autonomy = previous;
     throw err;
   }
+  recordAutonomyChange(project.id, previous, next, by);
   if (previous?.paused === next.paused) return;
   try {
     noteAutomaticWorkStops(project);

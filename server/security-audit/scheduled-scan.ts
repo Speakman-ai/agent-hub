@@ -151,6 +151,8 @@ export async function runScheduledSecurityScans(deps: ScheduledSecurityScanDeps)
   let dispatched = 0;
   for (const project of projects) {
     if (project.gitHost !== 'agenthub') continue;
+    // Those have their own schedule, which also follows deploys (`security-checks.ts`).
+    if (project.autonomy) continue;
     const schedule = resolveEffectiveSchedule(project, defaultSchedule);
     if (!schedule) continue;
 

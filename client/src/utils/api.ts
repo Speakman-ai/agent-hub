@@ -9,6 +9,7 @@ import type {
   OperationsReportsWire,
   ReportSchedule,
 } from '@shared/utils/operationsReport';
+import type { EvidenceFormat, EvidenceLogWire } from '@shared/utils/securityEvidence';
 import type { ProjectCostsWire } from '@shared/utils/projectCosts';
 import type { AlwaysAskKindWire, AutonomyStateWire } from '@shared/utils/projectAutonomySettings';
 import type { LandingWaitRuns } from '@shared/utils/finalizeTimeline';
@@ -1044,6 +1045,31 @@ export const api = {
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/product-owner`),
   getProjectCosts: (projectId: string): Promise<ProjectCostsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/costs`),
+  getEvidenceLog: (
+    projectId: string,
+    query: { from: string; to: string },
+  ): Promise<EvidenceLogWire> =>
+    fetchJSON(
+      `/projects/${encodeURIComponent(projectId)}/evidence-log?${new URLSearchParams(query)}`,
+    ),
+  saveEvidenceRetention: (projectId: string, retentionDays: number) =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/evidence-log/retention`, {
+      method: 'PUT',
+      body: JSON.stringify({ retentionDays }),
+    }),
+  exportEvidenceLog: async (
+    projectId: string,
+    query: { from: string; to: string },
+    format: EvidenceFormat,
+  ): Promise<Blob> => {
+    const params = new URLSearchParams({ ...query, format });
+    const res = await fetch(
+      `${getApiBase()}/projects/${encodeURIComponent(projectId)}/evidence-log/export?${params}`,
+      { headers: getAuthHeaders() },
+    );
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    return res.blob();
+  },
   getOperationsReports: (projectId: string): Promise<OperationsReportsWire> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/operations-reports`),
   getOperationsReport: (projectId: string, reportId: string): Promise<OperationsReportWire> =>

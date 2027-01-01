@@ -14,6 +14,7 @@ import {
 import { DATABASE_RULE } from './preview/production-database.js';
 import { MAIL_RULE } from './preview/production-email.js';
 import { mailSetup } from './preview/production-email-settings.js';
+import './security-audit/live-site/plan-rule.js';
 import { MIGRATION_RULE } from '../shared/utils/productionDeploy.js';
 import { PROJECT_GOALS_FILE } from '../shared/utils/projectGoals.js';
 

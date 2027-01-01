@@ -15,7 +15,10 @@ import {
   cloudResourceRegion,
   controlChips,
   findingCategory,
+  AUTOMATIC_FIX_LABEL,
+  automaticFixOf,
   findingLocationLabel,
+  findingPage,
   fixFailureText,
   fixWithAgentMessage,
   parseFindingDescription,
@@ -178,6 +181,12 @@ export default function ScanFindingDetailSheet({
               </View>
             ) : null}
 
+            {findingPage(finding) ? (
+              <Text style={[styles.value, styles.mono]} testID="scan-finding-page" selectable>
+                {findingPage(finding)}
+              </Text>
+            ) : null}
+
             {summary ? <Text style={styles.value}>{summary}</Text> : null}
 
             {finding.snippet ? (
@@ -212,6 +221,13 @@ export default function ScanFindingDetailSheet({
                   <Text style={styles.muted}>Suggested fix: {finding.triage.suggestedFix}</Text>
                 ) : null}
               </View>
+            ) : null}
+
+            {automaticFixOf(finding) ? (
+              <Text style={styles.value} testID="finding-automatic-fix">
+                <Text style={styles.bold}>{AUTOMATIC_FIX_LABEL} </Text>
+                {automaticFixOf(finding)!.text}
+              </Text>
             ) : null}
 
             {finding.status === 'dismissed' && finding.dismiss_reason ? (

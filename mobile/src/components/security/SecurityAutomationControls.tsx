@@ -18,6 +18,7 @@ import {
   SECURITY_AUTOFIX_OPTIONS,
   type SecurityAutofixConfig,
 } from '@shared/utils/securityAutofix';
+import { hasAutofixSettings } from '@shared/utils/securityScanner';
 
 /**
  * Dependency scan automation: cadence, on push, and auto-fix. Only Hub-hosted
@@ -164,31 +165,34 @@ export default function SecurityAutomationControls({
         </TouchableOpacity>
       </View>
 
-      <View style={styles.scheduleRow} testID="security-autofix-mode">
-        <Text style={styles.scheduleLabel}>Auto-fix</Text>
-        {SECURITY_AUTOFIX_OPTIONS.map((opt) => (
-          <TouchableOpacity
-            key={opt.value}
-            testID={`security-autofix-mode-${opt.value}`}
-            onPress={() => setAutofixMode(opt.value)}
-            disabled={scheduleSaving}
-            style={[
-              styles.scheduleButton,
-              securityAutofixMode(autofixConfig) === opt.value && styles.scheduleButtonActive,
-              scheduleSaving && styles.actionDisabled,
-            ]}
-          >
-            <Text
+      {hasAutofixSettings(project) ? (
+        <View style={styles.scheduleRow} testID="security-autofix-mode">
+          <Text style={styles.scheduleLabel}>Auto-fix</Text>
+          {SECURITY_AUTOFIX_OPTIONS.map((opt) => (
+            <TouchableOpacity
+              key={opt.value}
+              testID={`security-autofix-mode-${opt.value}`}
+              onPress={() => setAutofixMode(opt.value)}
+              disabled={scheduleSaving}
               style={[
-                styles.scheduleButtonText,
-                securityAutofixMode(autofixConfig) === opt.value && styles.scheduleButtonTextActive,
+                styles.scheduleButton,
+                securityAutofixMode(autofixConfig) === opt.value && styles.scheduleButtonActive,
+                scheduleSaving && styles.actionDisabled,
               ]}
             >
-              {opt.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
+              <Text
+                style={[
+                  styles.scheduleButtonText,
+                  securityAutofixMode(autofixConfig) === opt.value &&
+                    styles.scheduleButtonTextActive,
+                ]}
+              >
+                {opt.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
     </>
   );
 }

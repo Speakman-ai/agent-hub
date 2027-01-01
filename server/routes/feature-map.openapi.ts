@@ -46,6 +46,10 @@ const FeatureEntry = registerComponent(
       id: z.string().openapi({ description: 'Stable kebab-case id.' }),
       name: z.string().openapi({ description: "Feature name from the user's point of view." }),
       aliases: z.array(z.string()),
+      requiresSignIn: z.boolean().optional().openapi({
+        description:
+          'Whether the server answers the route only after signing in. Left out when the map does not say.',
+      }),
       description: z.string().nullable(),
       route: z.string().nullable().openapi({ description: 'Route a user opens first.' }),
       steps: z.array(z.string()).openapi({ description: 'How a user reaches and uses it.' }),

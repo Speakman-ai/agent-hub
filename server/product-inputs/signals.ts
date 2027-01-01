@@ -1,16 +1,23 @@
 /**
- * Open cards that stand for a problem in production: filed from a signal or a log error,
- * or because a deploy failed its health check. Read by the source stored on the card.
+ * Open cards that stand for a problem of the live app: filed from a signal or a log error,
+ * because a deploy failed its health check, or for a critical or high security finding.
+ * All of them come before features in a plan. Read by the source stored on the card.
  */
 import { getStmts } from '../db.js';
 import { epicIsRunning } from '../epic-worker-manager.js';
 import { isColumnCancelled, isColumnDone, isColumnNotStarted } from '../kanban-blockers.js';
 import { registerProductInput } from '../product-owner-input-registry.js';
+import { SECURITY_CARD_SOURCE, cardsBeingFixed } from '../security-findings.js';
 import { parseSourceMeta, type CardSourceType } from '../source-provenance.js';
 import type { KanbanBoardRow, KanbanCardRow, KanbanColumnRow, KanbanEpicRow } from '../types.js';
 import { oneLineTitle } from './one-line.js';
 
-const SIGNAL_CARD_SOURCES: readonly CardSourceType[] = ['signal', 'log_issue', 'deploy_health'];
+const SIGNAL_CARD_SOURCES: readonly CardSourceType[] = [
+  'signal',
+  'log_issue',
+  'deploy_health',
+  SECURITY_CARD_SOURCE,
+];
 const SHOWN = 40;
 
 export interface SignalCard {
@@ -35,6 +42,7 @@ export function openSignalCards(projectId: string): SignalCard[] {
   const columns = stmts.getKanbanColumns.all(board.id) as KanbanColumnRow[];
   const columnName = new Map(columns.map((c) => [c.id, c.name]));
   const epics = stmts.getKanbanEpics.all(board.id) as KanbanEpicRow[];
+  const beingFixed = cardsBeingFixed(projectId);
   const running = new Set(epics.filter((e) => epicIsRunning(stmts, e)).map((e) => e.id));
   return (stmts.getKanbanCards.all(board.id) as KanbanCardRow[])
     .filter(isSignalCard)
@@ -42,17 +50,29 @@ export function openSignalCards(projectId: string): SignalCard[] {
       const column = columnName.get(card.column_id);
       if (isColumnDone(column) || isColumnCancelled(column)) return [];
       const meta = parseSourceMeta(card.source_meta);
+      // No epic can repair what no change of the repository does.
+      if (meta?.personOnly === true) return [];
       const source = typeof meta?.source === 'string' ? meta.source : (card.source_type ?? '');
       return [
         {
           ...{ id: card.id, title: card.title, source, priority: card.priority ?? 'medium' },
           count: null,
-          inWork: !isColumnNotStarted(column) || !!card.session_id || running.has(card.epic_id!),
+          inWork:
+            !isColumnNotStarted(column) ||
+            !!card.session_id ||
+            running.has(card.epic_id!) ||
+            beingFixed.has(card.id),
         },
       ];
     })
     .sort((a, b) => Number(a.inWork) - Number(b.inWork));
 }
+
+/** The ids a plan has to hold, or say why not. */
+export const cardsNobodyWorksOn = (projectId: string): string[] =>
+  openSignalCards(projectId)
+    .filter((c) => !c.inWork)
+    .map((c) => c.id);
 
 registerProductInput<SignalCard[]>({
   key: 'production_signals',
@@ -63,7 +83,9 @@ registerProductInput<SignalCard[]>({
       .prepare('SELECT card_id, count FROM signal_cards WHERE project_id = ? AND is_current = 1')
       .all(project.id) as Array<{ card_id: string | null; count: number }>;
     const counts = new Map(counted.map((s) => [s.card_id, s.count]));
-    return openSignalCards(project.id).map((c) => ({ ...c, count: counts.get(c.id) ?? null }));
+    // Security findings have an input of their own (`security.ts`).
+    const cards = openSignalCards(project.id).filter((c) => c.source !== SECURITY_CARD_SOURCE);
+    return cards.map((c) => ({ ...c, count: counts.get(c.id) ?? null }));
   },
   render: (cards) => {
     if (cards.length === 0) return 'None: no card on the board was filed from production.';

@@ -3,7 +3,7 @@
  * (mobile) show them:
  *   - Git       Repository, Pulls, Deployments
  *   - Planning  Launch, Board, Epics, QA, Stats, Costs, Reports, Notes
- *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security
+ *   - Support   Customer Issues, Logs, Signals, RUM, Replays, AWS, Infrastructure, Security, Evidence log
  *   - AI        Reviewer, Agents, Background Agents, Skills, Wiki
  *   - Settings  Project Configuration, Finalize CI, Previews
  *
@@ -18,6 +18,7 @@
  * through the gateway keeps it, since its project pages are served by the Hub.
  */
 import { hasReports, parseReportsView } from './operationsReport.js';
+import { hasEvidenceLog } from './securityEvidence.js';
 import { parseProjectSettingsView } from './projectSettingsSections.js';
 
 export interface ProjectDestinationProject {
@@ -224,6 +225,13 @@ export function projectDestinationGroups(
             icon: 'ShieldAlert',
             screen: 'Security',
             web: scoped('security'),
+          },
+          hasEvidenceLog(project) && {
+            key: 'evidence',
+            label: 'Evidence log',
+            icon: 'ClipboardCheck',
+            screen: 'EvidenceLog',
+            web: prefixed('evidence'),
           },
         ],
       },
