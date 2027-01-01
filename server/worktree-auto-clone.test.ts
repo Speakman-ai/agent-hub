@@ -3,6 +3,7 @@ import { execSync } from 'child_process';
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'fs';
 import path from 'path';
 import os from 'os';
+import { fakeGithubToken } from './security-audit/github-token-samples.mjs';
 
 vi.mock('./config.js', () => ({
   default: { defaultCwd: '/tmp' },
@@ -135,7 +136,7 @@ describe('ensureProjectRepoCloned — auto-clone behaviour', () => {
   });
 
   it('redacts the installation token from clone failure messages', async () => {
-    const FAKE_TOKEN = 'ghs_thisIsAFakeTokenABCDEFG1234567890zzzz';
+    const FAKE_TOKEN = fakeGithubToken('ghs_');
     const tokenFn = vi.fn(async () => FAKE_TOKEN);
 
     let captured: Error | null = null;

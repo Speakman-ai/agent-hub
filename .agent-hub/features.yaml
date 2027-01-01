@@ -3404,6 +3404,7 @@ features:
       - A dismissed finding leaves the Open list and appears under Dismissed with its reason
       - The Cloud tab without an AWS profile shows "Connect AWS in Infrastructure" with a link to the Infrastructure page
       - The IaC tab lists zizmor findings for workflow files (privileged triggers, script injection, unpinned actions, broad permissions) and opengrep-compose findings for compose files (privileged, host network or PID, Docker socket, added capabilities, literal secrets shown masked), and its header lists the trivy, zizmor and opengrep versions
+      - 'In the preview and QA environment, Scan Secrets on agent-hub lists a critical "GitHub token" finding for fixtures/encoded-token/mirror-settings.ts line 3 and one for fixtures/encoded-token/clone-login.test.ts line 3. Both hold a made-up token only as base64, and the finding says that the value on the line is encoded'
       - The Allowlist refuses .* with "would match every file", saves a real pattern, its badge reads Active, and after a scan matching secrets show under Dismissed with an "allowlisted:" reason and a count next to the entry
     paths:
       - client/src/components/SecurityPage.tsx

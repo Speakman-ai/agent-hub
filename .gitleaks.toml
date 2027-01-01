@@ -1,7 +1,12 @@
 # gitleaks configuration for the agent-hub repo.
 #
-# Run a working-tree scan:      gitleaks dir . --config .gitleaks.toml
-# Run a full git-history scan:  gitleaks git . --config .gitleaks.toml
+# Run a working-tree scan:      gitleaks dir . --config .gitleaks.toml --max-decode-depth 5
+# Run a full git-history scan:  gitleaks git . --config .gitleaks.toml --max-decode-depth 5
+#
+# --max-decode-depth is what finds a token inside base64. 5 is the default of
+# the pinned version, but its README says 0, so it is spelled out. The CI job
+# checks that its own flags and this file still catch such a token
+# (scripts/secret-scan-selftest.mjs).
 #
 # The per-change CI gate (.github/workflows/ci.yml `secret-scan` +
 # .agent-hub/ci.yaml `secret-scan`) runs the working-tree scan (`gitleaks dir`)
@@ -9,20 +14,21 @@
 # contains known leaks (see below), so it would fail every run until the
 # history is rewritten.
 #
-# The allowlist below only covers *confirmed* false positives — test
-# fixtures and documentation example keys. Real credentials must never be
-# added here; rotate and scrub them instead. Files that once held real
-# secrets (server/remote-orgs.json, the removed legacy server/index.js) are
-# intentionally NOT allowlisted so a history scan keeps flagging them until
-# the history is scrubbed.
+# The allowlists below cover only *confirmed* false positives, each by its
+# exact value. Test files are scanned like any other: a real token once sat in
+# one that a path entry hid. A fake GitHub token needs no entry here; take it
+# from server/security-audit/github-token-samples.mjs. Real credentials must
+# never be added; rotate them instead. Files that once held real secrets
+# (server/remote-orgs.json, the removed legacy server/index.js) keep being
+# flagged by a history scan until the history is scrubbed.
 
 title = "agent-hub"
 
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Confirmed false positives: test fixtures and documentation example keys."
+[[allowlists]]
+description = "Git's own files, which are history and not the working tree."
 paths = [
   # The .git directory itself. In `gitleaks dir` (working-tree) mode gitleaks
   # walks .git as raw files, so packed objects / loose blobs from git history
@@ -35,19 +41,39 @@ paths = [
   # gate into a (failing) history scan. It does NOT weaken `gitleaks git`,
   # whose finding paths are repo-relative (e.g. `server/foo.ts`), not `.git/…`.
   '''(^|/)\.git/''',
-  # Unit/integration test fixtures use throwaway/fake credentials by design.
-  '''.*\.test\.(ts|tsx|js|jsx)$''',
-  '''server/test/.*''',
-  # Generated OpenAPI spec + its Zod source use documentation example values.
-  '''docs/api/openapi\.yaml''',
-  '''server/routes/.*\.openapi\.ts''',
+]
+
+[[allowlists]]
+description = "Symbol names in the vendored xterm bundle."
+targetRules = ["generic-api-key"]
+paths = [
   # Vendored @xterm/xterm browser bundle. Its minified internal symbol
   # assignments (for example `TwoKeyMap` and `Sequencer`) trigger the generic
   # API-key detector, but the file is generated solely from the pinned public
   # npm package and contains no project credentials.
   '''mobile/src/utils/xtermBundle\.generated\.ts''',
 ]
+
+[[allowlists]]
+description = "Confirmed false positives, one exact value each."
 regexes = [
-  # The canonical AWS documentation example access key id (not a real key).
-  '''AKIAIOSFODNN7EXAMPLE''',
+  # Documentation examples: AWS's key id, and the WebSocket key of RFC 6455.
+  '''^AKIAIOSFODNN7EXAMPLE$''',
+  '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+  # Made-up values, and one variable name, in tests.
+  '''^ops_eyJzaWduSW5BZGRyZXNzIjoibXkuMXBhc3N3b3JkLmNvbSJ9secretpart$''',
+  '''^abcd1234efgh5678$''',
+  '''^sk-proj-replacementkey0000$''',
+  '''^pkcs1PrivateKey$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.abcdefghijKLMNOP$''',
+  '''^abcdefghij1234567890$''',
+  '''^sk_live_0123456789abcdefABCDEFG$''',
+  '''^xai-RoundTrip-1234$''',
+  '''^AKIAABCDEFGHIJKLMNOP$''',
+  '''^AKIAQWERTYUIOPASDF12$''',
+  '''^AKIAQWERTYUIOPASDF7Z$''',
+  '''^AKIAZXCVBNMASDFGHJ2K$''',
+  '''^hunter2-correct-horse-battery$''',
+  '''^AKIAFIXTURESECRET0001$''',
+  '''^sk_live_51H8xUnmaskedValue$''',
 ]

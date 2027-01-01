@@ -79,7 +79,7 @@ export function gitleaksReportTemplate(entries: readonly AllowlistEntry[] = []):
     ? `,"Allow":"${entries.map((e, i) => `{{ if ${allowlistCondition(e)} }}${i},{{ end }}`).join('')}"`
     : '';
   return `[{{- range $i, $f := . }}{{ if $i }},{{ end }}
-{"RuleID":{{ toJson $f.RuleID }},"Description":{{ toJson $f.Description }},"File":{{ toJson $f.File }},"StartLine":{{ $f.StartLine }},"EndLine":{{ $f.EndLine }},"SecretSha256":{{ toJson (sha256sum $f.Secret) }},"SecretLength":{{ len $f.Secret }},"SecretPrefix":{{ if ge (len $f.Secret) 12 }}{{ toJson (trunc 4 $f.Secret) }}{{ else }}""{{ end }}${allow}}
+{"RuleID":{{ toJson $f.RuleID }},"Description":{{ toJson $f.Description }},"File":{{ toJson $f.File }},"StartLine":{{ $f.StartLine }},"EndLine":{{ $f.EndLine }},"SecretSha256":{{ toJson (sha256sum $f.Secret) }},"SecretLength":{{ len $f.Secret }},"SecretPrefix":{{ if ge (len $f.Secret) 12 }}{{ toJson (trunc 4 $f.Secret) }}{{ else }}""{{ end }},"Encoded":{{ if $f.Tags }}{{ regexMatch "(^| )decoded:" (join " " $f.Tags) }}{{ else }}false{{ end }}${allow}}
 {{- end }}]
 `;
 }
@@ -99,6 +99,8 @@ export interface GitleaksResult {
   SecretLength?: number;
   /** First 4 bytes of a secret of 12 bytes or more, else empty. */
   SecretPrefix?: string;
+  /** True when gitleaks had to decode the text to find the secret. */
+  Encoded?: boolean;
   /** Indexes of the allowlist entries that match, comma-terminated. */
   Allow?: string;
 }
@@ -203,6 +205,10 @@ function normalizePath(file: string): string {
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
+/** Without it, the line a finding points at shows no credential. */
+export const ENCODED_NOTE =
+  ' The value on this line is encoded; the credential shows once decoded.';
+
 /**
  * Built-in rules carry gitleaks' own descriptions. A repo rule's description
  * is the repo's text, which could hold the very credential the rule finds, so
@@ -277,7 +283,7 @@ export function mapGitleaksReport(
       ruleId,
       severity,
       title: filePath ? `${label} in ${filePath}` : label,
-      description: findingDescription(entry, ruleId, source),
+      description: `${findingDescription(entry, ruleId, source)}${entry.Encoded === true ? ENCODED_NOTE : ''}`,
       ...(filePath ? { filePath } : {}),
       ...(line !== undefined ? { line } : {}),
       fingerprint: secretFingerprint(filePath, ruleId, entry.SecretSha256),

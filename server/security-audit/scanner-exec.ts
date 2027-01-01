@@ -95,6 +95,14 @@ export const OPENGREP_OFFLINE_ENV: Readonly<Record<string, string>> = {
 const GITLEAKS_DEFAULT_CONFIG = '[extend]\nuseDefault = true\n';
 
 /**
+ * How many layers of base64, hex or percent encoding gitleaks looks through.
+ * At 0 it misses a token in an `Authorization: basic` value. Its README and
+ * its binary disagree on the default (0 and 5), so the scan does not rely on
+ * it. It stops as soon as a layer holds nothing encoded.
+ */
+export const GITLEAKS_DECODE_DEPTH = 5;
+
+/**
  * Trivy config scanners to run. Ansible is left out: its fetch behaviour on
  * untrusted playbooks is unverified. Plan snapshots are left out: they are
  * zip archives of Terraform sources the scan tree cannot check (archives
@@ -239,6 +247,8 @@ export async function buildScannerArgs(
       '--gitleaks-ignore-path',
       ignoreDir,
       '--ignore-gitleaks-allow',
+      '--max-decode-depth',
+      String(GITLEAKS_DECODE_DEPTH),
       '--no-banner',
       ...(await gitleaksReportArgs(opts.gitleaksReportTemplate, targetReal)),
       '--report-path',

@@ -99,6 +99,35 @@ describe('countBySeverity', () => {
 });
 
 describe('SecurityPage', () => {
+  it('keeps a finding expanded while a refresh loads, and shows a changed one after it', async () => {
+    const secret = finding({
+      ...{ category: 'secret', scanner: 'gitleaks', rule_id: 'github-pat', severity: 'critical' },
+      ...{ title: 'GitHub token in src/a.ts', file_path: 'src/a.ts', line: 3, description: 'A.' },
+    });
+    const list = api.listSecurityFindings as any;
+    list.mockResolvedValue({ findings: [secret], openCounts: counts() });
+    const { rerender } = render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    fireEvent.click(await screen.findByTestId('scan-finding-toggle'));
+    const detail = screen.getByTestId('scan-finding-detail');
+
+    let answer: (data: unknown) => void = () => {};
+    list.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    rerender(<SecurityPage projectId="proj-1" refreshNonce={1} />);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('scan-finding-detail')).toBe(detail);
+
+    await act(async () =>
+      answer({ findings: [{ ...secret, title: 'Moved' }], openCounts: counts() }),
+    );
+    expect(screen.getByTestId('scan-finding-title').textContent).toBe('Moved');
+    expect(screen.getByTestId('scan-finding-detail')).toBe(detail);
+
+    // Another filter is another list, so that one does show as loading.
+    list.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismissed' }));
+    expect(screen.queryByTestId('scan-finding-card')).toBeNull();
+  });
+
   it('shows a per-severity count on each severity filter chip', async () => {
     (api.listSecurityFindings as any).mockResolvedValue({
       findings: [

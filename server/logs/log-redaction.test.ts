@@ -6,6 +6,7 @@ import {
   redactStructured,
   REDACTION_PLACEHOLDER,
 } from './log-redaction.js';
+import { fakeGithubToken } from '../security-audit/github-token-samples.mjs';
 
 const cfg = buildRedactionConfig();
 
@@ -31,7 +32,7 @@ describe('redactText — built-in secret value patterns', () => {
     ['auth Bearer', 'Authorization: Bearer abcdef0123456789ABCDEF'],
     ['jwt', 'token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcDEF123_-'],
     ['aws key', 'key AKIAIOSFODNN7EXAMPLE here'],
-    ['github pat', 'ghp_0123456789abcdef0123456789abcdefABCD'],
+    ['github pat', fakeGithubToken('ghp_')],
     ['stripe', 'sk_live_0123456789abcdefABCDEFG'],
     ['ahlog token', 'ahlog_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'],
     ['kv password', 'db connect password=hunter2secret host=x'],
@@ -81,7 +82,7 @@ describe('redactStructured — key-based redaction', () => {
 
   it('recurses into arrays and nested objects redacting string leaves', () => {
     const { value, redactions } = redactStructured(
-      { items: [{ msg: 'ghp_0123456789abcdef0123456789abcdefABCD' }] },
+      { items: [{ msg: fakeGithubToken('ghp_') }] },
       cfg,
     );
     const v = value as { items: Array<{ msg: string }> };

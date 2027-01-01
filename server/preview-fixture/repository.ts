@@ -9,6 +9,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { encodedGithubLogin, randomGithubToken } from '../security-audit/github-token-samples.mjs';
 import type { HubRequest, HubResponse } from './seed.js';
 
 export const FIXTURE_PULL_REQUEST = {
@@ -46,6 +47,28 @@ const VULNERABLE_LOCKFILE_TEXT = `${JSON.stringify(
   null,
   2,
 )}\n`;
+
+/**
+ * Files on main that each hold a made-up GitHub token only as base64, on line
+ * {@link ENCODED_TOKEN_LINE}, for the Secrets scan to find. The tokens are
+ * random and made here, so neither this repo nor the hosted one holds one in
+ * plain text.
+ */
+export const ENCODED_TOKEN_SOURCE = 'fixtures/encoded-token/mirror-settings.ts';
+export const ENCODED_TOKEN_TEST = 'fixtures/encoded-token/clone-login.test.ts';
+export const ENCODED_TOKEN_LINE = 3;
+
+const encodedTokenSource = () => `// Settings of the repository mirror.
+export const mirrorUrl = 'https://github.com/example/mirror.git';
+export const mirrorAccess = '${Buffer.from(randomGithubToken('ghp_')).toString('base64')}';
+`;
+const encodedTokenTest = () => `it('sends the login as a header', () => {
+  const sent = headerOf(
+    'Authorization: basic ${encodedGithubLogin(randomGithubToken('gho_'))}',
+  );
+  expect(sent).toBeTruthy();
+});
+`;
 
 function git(cwd: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -87,13 +110,12 @@ async function createBranch(cwd: string): Promise<void> {
   );
 }
 
-/** Commit {@link VULNERABLE_LOCKFILE} on the base branch once, leaving the checkout clean. */
-async function addVulnerableLockfile(cwd: string): Promise<void> {
+/** Commit a file on the base branch once, leaving the checkout clean. */
+async function addToBase(cwd: string, file: string, text: string, message: string): Promise<void> {
   const { baseBranch } = FIXTURE_PULL_REQUEST;
   const ref = `refs/heads/${baseBranch}`;
-  if (await succeeds(git(cwd, ['cat-file', '-e', `${ref}:${VULNERABLE_LOCKFILE}`]))) return;
-  const blob = await git(cwd, ['hash-object', '-w', '--stdin'], VULNERABLE_LOCKFILE_TEXT);
-  const message = 'Add a lockfile with a known-vulnerable dependency';
+  if (await succeeds(git(cwd, ['cat-file', '-e', `${ref}:${file}`]))) return;
+  const blob = await git(cwd, ['hash-object', '-w', '--stdin'], text);
   const stamp = `${Math.floor(Date.now() / 1000)} +0000`;
   await git(
     cwd,
@@ -104,14 +126,14 @@ async function addVulnerableLockfile(cwd: string): Promise<void> {
       `data ${Buffer.byteLength(message)}`,
       message,
       `from ${ref}^0`,
-      `M 100644 ${blob} ${VULNERABLE_LOCKFILE}`,
+      `M 100644 ${blob} ${file}`,
       '',
     ].join('\n'),
   );
   // The branch moved under a checkout that may have it checked out: put the
   // new file in the index and working tree so the checkout stays clean.
   const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD']).catch(() => '');
-  if (head === ref) await git(cwd, ['checkout', 'HEAD', '--', VULNERABLE_LOCKFILE]);
+  if (head === ref) await git(cwd, ['checkout', 'HEAD', '--', file]);
 }
 
 function expectStatus(step: string, res: HubResponse, status: number): void {
@@ -147,7 +169,19 @@ export async function seedFixtureRepository(opts: {
   if ((await status()).enabled) return false;
   if (await succeeds(git(cwd, ['remote', 'get-url', 'origin']))) return false;
 
-  await addVulnerableLockfile(cwd);
+  await addToBase(
+    cwd,
+    ENCODED_TOKEN_SOURCE,
+    encodedTokenSource(),
+    'Add the settings of the repository mirror',
+  );
+  await addToBase(cwd, ENCODED_TOKEN_TEST, encodedTokenTest(), 'Test the login of a clone');
+  await addToBase(
+    cwd,
+    VULNERABLE_LOCKFILE,
+    VULNERABLE_LOCKFILE_TEXT,
+    'Add a lockfile with a known-vulnerable dependency',
+  );
   await createBranch(cwd);
   await hostFixtureCheckout(opts);
 

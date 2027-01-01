@@ -13,6 +13,7 @@ import { getRequest, createProject } from '../test/helpers.js';
 import { queryLogRecords } from '../logs/logs-db.js';
 import { MAX_REQUEST_BYTES } from '../logs/logs-schema.js';
 import { flushLogWriteQueue, resetLogWriteQueueForTests } from '../logs/log-write-queue.js';
+import { fakeGithubToken } from '../security-audit/github-token-samples.mjs';
 import {
   _ipRateBuckets,
   _resetLogIngestRateLimit,
@@ -145,7 +146,7 @@ describe('POST /api/logs/ingest (Agent Hub JSON batch)', () => {
               body: {
                 event: 'connecting',
                 password: 'hunter2',
-                note: 'token ghp_0123456789abcdef0123456789abcdefABCD',
+                note: `token ${fakeGithubToken('ghp_')}`,
               },
               attributes: { password: 'hunter2', ok: 'visible' },
             },

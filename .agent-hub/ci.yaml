@@ -224,7 +224,9 @@ jobs:
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
           echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
-          /tmp/gitleaks dir . --config .gitleaks.toml --redact --no-banner --exit-code 1
+          # Plants random encoded tokens and fails when the flags below miss one.
+          node scripts/secret-scan-selftest.mjs /tmp/gitleaks
+          /tmp/gitleaks dir . --config .gitleaks.toml --max-decode-depth 5 --redact --no-banner --exit-code 1
 
   # ── Shared registry files (finalize-only) ───────────────────────────
   # Checks the files most branches add an entry to: the feature map, this file

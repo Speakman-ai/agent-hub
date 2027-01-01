@@ -8,6 +8,7 @@ import {
   isGitAuthCloneFailure,
   SSH_NOT_SUPPORTED_MESSAGE,
 } from './clone-url-auth.js';
+import { encodedGithubLogin, fakeGithubToken } from './security-audit/github-token-samples.mjs';
 
 describe('classifyCloneUrl', () => {
   it('recognizes plain https github URLs', () => {
@@ -128,13 +129,11 @@ describe('redactToken', () => {
 
 describe('redactAuthHeader', () => {
   it('strips the base64 value from a basic-auth extraheader argv echo', () => {
-    // Real-world shape from the leaked production log at 17:16:40 on
-    // 2026-05-14: `x-access-token:gho_…` base64-encoded after `basic `.
-    const leakedBase64 =
-      'eC1hY2Nlc3MtdG9rZW46Z2hvXzBOZU5jQWtKMU9WV3J4NkxLT1lOM002R2JsNUlTNDBlMlZ0aw==';
-    const input = `Command failed: git -c http.https://github.com/.extraheader=Authorization: basic ${leakedBase64} clone --depth 1 --quiet https://github.com/foo/bar.git /tmp/x`;
+    // git sends `x-access-token:<token>` base64-encoded after `basic `.
+    const encodedLogin = encodedGithubLogin(fakeGithubToken('gho_'));
+    const input = `Command failed: git -c http.https://github.com/.extraheader=Authorization: basic ${encodedLogin} clone --depth 1 --quiet https://github.com/foo/bar.git /tmp/x`;
     const out = redactAuthHeader(input);
-    expect(out).not.toContain(leakedBase64);
+    expect(out).not.toContain(encodedLogin);
     expect(out).toContain('Authorization: basic ***');
     // Non-secret parts of the command are preserved so the error is still useful.
     expect(out).toContain('clone --depth 1 --quiet');
@@ -175,8 +174,8 @@ describe('redactAuthHeader', () => {
   it('composes with redactToken — token-value AND header-shape stripped', () => {
     // When both the raw token (anywhere in the message) and a base64
     // header form appear, layering the two helpers removes both.
-    const token = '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';
-    const base64 = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+    const token = fakeGithubToken('gho_');
+    const base64 = encodedGithubLogin(token);
     const input = `attempt with ${token}: git -c http.https://github.com/.extraheader=Authorization: basic ${base64} clone …`;
     const out = redactAuthHeader(redactToken(input, token));
     expect(out).not.toContain(token);

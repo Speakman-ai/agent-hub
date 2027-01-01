@@ -113,6 +113,7 @@ describe('runScanner: gitleaks', () => {
     expect(seen.files[cfg]).toBe('[extend]\nuseDefault = true\n');
     expect(after(seen.args, '--gitleaks-ignore-path').startsWith(target)).toBe(false);
     expect(seen.args).toContain('--ignore-gitleaks-allow');
+    expect(Number(after(seen.args, '--max-decode-depth'))).toBeGreaterThan(0);
     // gitleaks loads the scan root's .gitleaksignore regardless of flags.
     expect(seen.files[path.join(seen.cwd, '.gitleaksignore')]).toBe('');
     expect(seen.args.slice(0, 2)).toEqual(['dir', '.']);

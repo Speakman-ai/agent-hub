@@ -419,6 +419,11 @@ function SecurityPageForProject({
     };
   }, []);
 
+  // The project and filter whose findings are listed now. Board and scan updates reload the
+  // same one in the background: a spinner in its place would unmount the cards
+  // and collapse the finding being read.
+  const listedRef = useRef<string | null>(null);
+
   const load = useCallback(
     async (signal?: any) => {
       const gen = ++findingsGenRef.current;
@@ -426,13 +431,15 @@ function SecurityPageForProject({
       // A response for a filter that is no longer selected is stale too.
       const stale = () =>
         signal?.cancelled || gen !== findingsGenRef.current || status !== activeStatusRef.current;
-      setLoading(true);
+      const listing = `${projectId} ${status ?? 'all'}`;
+      if (listedRef.current !== listing) setLoading(true);
       setError(null);
       try {
         const data = await api.listSecurityFindings(projectId, status);
         if (stale()) return;
         const list = Array.isArray(data?.findings) ? data.findings : [];
         setFindings(sortFindings(list));
+        listedRef.current = listing;
         setFindingsResponse(data);
         const counts = data?.openCounts || EMPTY_COUNTS;
         onOpenCountsRef.current?.(counts);

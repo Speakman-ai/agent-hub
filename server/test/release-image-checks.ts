@@ -26,6 +26,7 @@ export const RELEASE_IMAGES: Record<string, ImageCheck & { finalizeBuild: Finali
       'server/index.ts',
       'server/scripts/prune-onnxruntime.mjs',
     ],
+    generated: ['/usr/local/bin/gitleaks'],
     finalizeBuild: {
       wholeFor: [
         '.dockerignore',

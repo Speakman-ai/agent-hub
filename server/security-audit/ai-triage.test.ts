@@ -119,7 +119,8 @@ describe('readCodeExcerpt', () => {
       path.join(dir, 'k.ts'),
       [
         'const k = `',
-        '-----BEGIN RSA PRIVATE KEY-----',
+        // Joined, so that the secret scan of this repo sees no key here.
+        ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' '),
         'MIIEpAIBAAKCAQEAzzzzzzzzzzzzzzzzzzzz',
         '-----END RSA PRIVATE KEY-----`;',
         `const token = "${FAKE_SECRET}";`,

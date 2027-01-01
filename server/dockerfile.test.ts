@@ -313,6 +313,13 @@ describe('server/Dockerfile — chromedriver for Playwright Chromium', () => {
         expect(dockerfile).toMatch(new RegExp(`ARG ${tool}_SHA256_${arch}=[0-9a-f]{64}\\n`));
       }
     }
+    // Production and the preview QA tests in take the one pinned gitleaks.
+    for (const stage of ['preview', 'runtime']) {
+      const body = dockerfile.split(/^FROM /m).find((s) => s.includes(` AS ${stage}\n`));
+      expect(body, stage).toContain(
+        'COPY --from=gitleaks /usr/local/bin/gitleaks /usr/local/bin/gitleaks\n',
+      );
+    }
     expect(dockerfile.match(/sha256sum -c -/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
     expect(dockerfile).toContain('zizmor --version');
     const trivy = dockerfile.match(/ARG TRIVY_VERSION=(\S+)/)?.[1];

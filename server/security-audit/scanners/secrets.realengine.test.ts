@@ -13,8 +13,14 @@ import path from 'path';
 import { describe, expect, it } from 'vitest';
 import config from '../../config.js';
 import {
+  encodedGithubLogin,
+  fakeGithubToken,
+  randomGithubToken,
+} from '../github-token-samples.mjs';
+import {
   createRepoRulesSecretsScanner,
   createSecretsScanner,
+  ENCODED_NOTE,
   secretFingerprint,
 } from './secrets.js';
 
@@ -73,6 +79,28 @@ describe.skipIf(!existsSync(config.gitleaksBin))('secrets scanners (real gitleak
     expect(aws.map((f) => f.fingerprint).sort()).toEqual(
       [KEY_A, KEY_B].map((k) => secretFingerprint('u.py', 'aws-access-token', sha(k))).sort(),
     );
+  });
+
+  it('finds GitHub tokens inside base64, in test files too', async () => {
+    const [bare, login] = [randomGithubToken('ghp_'), randomGithubToken('gho_')];
+    const result = await scan(
+      tree({
+        'src/a.ts': `// one\n// two\nconst a = '${Buffer.from(bare).toString('base64')}';\n`,
+        'src/b.test.ts': `// one\nconst h = 'Authorization: basic ${encodedGithubLogin(login)}';\n`,
+        'src/fake.test.ts': `const f = '${fakeGithubToken('gho_')}';\nconst e = '${encodedGithubLogin(fakeGithubToken('gho_'))}';\n`,
+      }),
+    );
+    const github = result.findings.filter((f) => f.ruleId.startsWith('github-'));
+    expect(github.map((f) => [f.filePath, f.line, f.ruleId, f.fingerprint]).sort()).toEqual([
+      ['src/a.ts', 3, 'github-pat', secretFingerprint('src/a.ts', 'github-pat', sha(bare))],
+      [
+        ...['src/b.test.ts', 2, 'github-oauth'],
+        secretFingerprint('src/b.test.ts', 'github-oauth', sha(login)),
+      ],
+    ]);
+    for (const f of github) expect(f.description.endsWith(ENCODED_NOTE)).toBe(true);
+    const out = JSON.stringify(result);
+    for (const s of [bare, login, encodedGithubLogin(login)]) expect(out).not.toContain(s);
   });
 
   it('never emits a raw secret, from either scanner', async () => {

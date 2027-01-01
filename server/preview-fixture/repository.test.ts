@@ -4,7 +4,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type supertest from 'supertest';
 import { createProject, getRequest } from '../test/helpers.js';
-import { FIXTURE_PULL_REQUEST, seedFixtureRepository, VULNERABLE_LOCKFILE } from './repository.js';
+import { hasGithubChecksum } from '../security-audit/github-token-samples.mjs';
+import {
+  ENCODED_TOKEN_LINE,
+  ENCODED_TOKEN_SOURCE,
+  ENCODED_TOKEN_TEST,
+  FIXTURE_PULL_REQUEST,
+  seedFixtureRepository,
+  VULNERABLE_LOCKFILE,
+} from './repository.js';
 import type { HubRequest } from './seed.js';
 
 let request: supertest.Agent;
@@ -64,6 +72,26 @@ describe('preview fixture repository', () => {
     expect(git('diff', '--name-only', 'main', FIXTURE_PULL_REQUEST.headBranch)).toBe(
       'docs/board-card-order.md',
     );
+  }, 30_000);
+
+  it('puts GitHub tokens on main that show only once decoded', async () => {
+    const project = await createProject({ cwd });
+    const projectId = project.id as string;
+    expect(await seedFixtureRepository({ request: hub, projectId, cwd, pollMs: 20 })).toBe(true);
+
+    for (const [file, login] of [
+      [ENCODED_TOKEN_SOURCE, ''],
+      [ENCODED_TOKEN_TEST, 'x-access-token:'],
+    ] as const) {
+      const text = git('show', `main:${file}`);
+      const line = text.split('\n')[ENCODED_TOKEN_LINE - 1]!;
+      const decoded = Buffer.from(/[\w+/]{40,}=*/.exec(line)![0], 'base64').toString();
+      expect(decoded.startsWith(login)).toBe(true);
+      // Compared as a boolean, so a failure prints no token.
+      expect(hasGithubChecksum(decoded.slice(login.length))).toBe(true);
+      expect(/gh[pousr]_/.test(text)).toBe(false);
+    }
+    expect(git('status', '--porcelain')).toBe('');
   }, 30_000);
 
   it('leaves a checkout that has an origin alone', async () => {

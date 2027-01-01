@@ -68,10 +68,35 @@ RUN cd client && VITE_API_PORT="" \
     VITE_RELEASE_BUCKET_BASE="${VITE_RELEASE_BUCKET_BASE}" \
     npm run build
 
+# ─── gitleaks stage ─────────────────────────────────────────────────────────
+# The secrets scanner, for both the runtime and the preview image. An exact
+# version, checked against the sha256 published on its GitHub release.
+FROM node:22-slim AS gitleaks
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu \
+ && arch="$(dpkg --print-architecture)" \
+ && case "$arch" in \
+      amd64) gl_arch=x64; gl_sha="$GITLEAKS_SHA256_AMD64" ;; \
+      arm64) gl_arch=arm64; gl_sha="$GITLEAKS_SHA256_ARM64" ;; \
+      *) echo "gitleaks: unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+ && tmp="$(mktemp -d)" \
+ && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl_arch}.tar.gz" -o "$tmp/gitleaks.tar.gz" \
+ && echo "${gl_sha}  $tmp/gitleaks.tar.gz" | sha256sum -c - \
+ && tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks \
+ && install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks \
+ && rm -rf "$tmp" \
+ && gitleaks --version
+
 # ─── Preview stage ──────────────────────────────────────────────────────────
 # Booted by docker-compose.preview.yml: the built client and server with fixture
-# data. Leaves out the agent CLIs and scanners the runtime image carries, so it
-# builds fast from an empty cache and cannot run a real agent.
+# data. Leaves out the agent CLIs and the other scanners the runtime image
+# carries, so it builds fast from an empty cache and cannot run a real agent.
+# gitleaks is in, so that the Secrets scan runs on the fixture's repository.
 FROM node:22-slim AS preview
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -87,6 +112,8 @@ COPY --from=build /app/server/node_modules/playwright-core /opt/playwright-core
 RUN node /opt/playwright-core/cli.js install --with-deps --no-shell chromium \
  && rm -rf /var/lib/apt/lists/*
 
+COPY --from=gitleaks /usr/local/bin/gitleaks /usr/local/bin/gitleaks
+
 # `node` writes the database to /data and git metadata to /app. The instance
 # backup looks for agent workspaces beside the data folder, and the fixture puts
 # some there (preview-fixture/agent-workspaces.ts).
@@ -100,7 +127,8 @@ COPY --chown=node:node --from=build /app/package.json ./
 # Served by /api/docs.
 COPY --chown=node:node docs/api/openapi.yaml ./docs/api/openapi.yaml
 COPY --chown=node:node --from=client-build /app/client/dist ./client/dist
-COPY --chown=node:node .gitignore ./
+# Part of the fixture's repository; the Secrets scan can take its allowlist.
+COPY --chown=node:node .gitignore .gitleaks.toml ./
 
 USER node
 # The fixture project points at /app, and sessions branch worktrees from it. The
@@ -309,10 +337,8 @@ RUN npm install -g @openai/codex@0.156.1
 # Security scanner engines (secrets, SAST, IaC, GitHub Actions workflows). Exact versions, each checked
 # against the sha256 published on its GitHub release; never `latest`, never an
 # install script. Trivy 0.69.4-0.69.6 were compromised (GHSA-69fq-xp46-6x23),
-# so stay off that range when bumping.
-ARG GITLEAKS_VERSION=8.30.1
-ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+# so stay off that range when bumping. gitleaks comes from its own stage.
+COPY --from=gitleaks /usr/local/bin/gitleaks /usr/local/bin/gitleaks
 ARG OPENGREP_VERSION=2.1.0
 ARG OPENGREP_SHA256_AMD64=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
 ARG OPENGREP_SHA256_ARM64=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092
@@ -331,15 +357,11 @@ ENV TRIVY_CACHE_DIR=/opt/trivy-cache
 RUN set -eu \
  && arch="$(dpkg --print-architecture)" \
  && case "$arch" in \
-      amd64) gl_arch=x64; gl_sha="$GITLEAKS_SHA256_AMD64"; og_asset=opengrep_linux_x86; og_sha="$OPENGREP_SHA256_AMD64"; tv_arch=64bit; tv_sha="$TRIVY_SHA256_AMD64"; zz_arch=x86_64; zz_sha="$ZIZMOR_SHA256_AMD64" ;; \
-      arm64) gl_arch=arm64; gl_sha="$GITLEAKS_SHA256_ARM64"; og_asset=opengrep_linux_aarch64; og_sha="$OPENGREP_SHA256_ARM64"; tv_arch=ARM64; tv_sha="$TRIVY_SHA256_ARM64"; zz_arch=aarch64; zz_sha="$ZIZMOR_SHA256_ARM64" ;; \
+      amd64) og_asset=opengrep_linux_x86; og_sha="$OPENGREP_SHA256_AMD64"; tv_arch=64bit; tv_sha="$TRIVY_SHA256_AMD64"; zz_arch=x86_64; zz_sha="$ZIZMOR_SHA256_AMD64" ;; \
+      arm64) og_asset=opengrep_linux_aarch64; og_sha="$OPENGREP_SHA256_ARM64"; tv_arch=ARM64; tv_sha="$TRIVY_SHA256_ARM64"; zz_arch=aarch64; zz_sha="$ZIZMOR_SHA256_ARM64" ;; \
       *) echo "security scanners: unsupported architecture: $arch" >&2; exit 1 ;; \
     esac \
  && tmp="$(mktemp -d)" \
- && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl_arch}.tar.gz" -o "$tmp/gitleaks.tar.gz" \
- && echo "${gl_sha}  $tmp/gitleaks.tar.gz" | sha256sum -c - \
- && tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks \
- && install -m 0755 "$tmp/gitleaks" /usr/local/bin/gitleaks \
  && curl -fsSL "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/${og_asset}" -o "$tmp/opengrep" \
  && echo "${og_sha}  $tmp/opengrep" | sha256sum -c - \
  && install -m 0755 "$tmp/opengrep" /usr/local/bin/opengrep \
