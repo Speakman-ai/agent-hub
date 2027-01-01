@@ -828,6 +828,8 @@ describe('editing the list', () => {
       'deployed_data_deletion',
       'raise_spend_cap',
       'app_announcement',
+      'outreach_message',
+      'outreach_directory',
     ]);
     expect(body.alwaysAsk.every((k: { asks: boolean; label: string }) => k.asks && k.label)).toBe(
       true,
@@ -862,7 +864,12 @@ describe('editing the list', () => {
       await edit(id, bare, change).expect(403);
     }
     await edit(id, bare, { level: 'supervised' }).expect(200);
-    await edit(id, person(adminKey), { alwaysAsk: [] }).expect(200);
+    // What leaves in the owner's name is not for another Admin to let go (outreach-ask.ts).
+    const outreach = ['app_announcement', 'outreach_message', 'outreach_directory'];
+    await edit(id, person(adminKey), { alwaysAsk: [] })
+      .expect(403)
+      .expect((r) => expect(r.body.code).toBe('outreach_requires_owner'));
+    await edit(id, person(adminKey), { alwaysAsk: outreach }).expect(200);
   });
 
   it('does not exist on a project created without the option', async () => {

@@ -5,6 +5,7 @@
  * Only project creation writes the field. A project without it never shows the
  * option, and the server refuses to add it later.
  */
+import type { StoredOutreachSettings } from './outreach.js';
 import type { ProductOwnerSettings } from './productOwner.js';
 
 /**
@@ -65,6 +66,8 @@ export interface ProjectAutonomy {
   alwaysAskRemoved?: string[];
   /** What bounds the product owner. A value that is left out has its default. */
   productOwner?: Partial<ProductOwnerSettings>;
+  /** The schedule, sender and daily limits of the outreach agent. What it may send without asking is in `alwaysAsk`. */
+  outreach?: StoredOutreachSettings;
   /** Every takeover, oldest first. Absent: the project still has its first owner. */
   ownerChanges?: AutonomyOwnerChange[];
 }

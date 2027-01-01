@@ -35,6 +35,8 @@ export interface Announcement extends ProjectKey {
   detail: string | null;
   relayOpen: boolean;
   asked: boolean;
+  /** Allowed before it was handed in, so nobody is asked again. Who did. */
+  allowedBy: string | null;
   createdAt: number;
 }
 
@@ -174,6 +176,7 @@ const toAnnouncement = (r: Row): Announcement => ({
   detail: r.detail,
   relayOpen: r.relay_open === 1,
   asked: r.asked === 1,
+  allowedBy: r.allowed_by ?? null,
   createdAt: r.created_at,
 });
 
@@ -205,14 +208,15 @@ export function insertAnnouncement(
     Announcement,
     | ('id' | 'orgId' | 'projectId' | 'subject' | 'text' | 'recipients')
     | ('askedBy' | 'state' | 'relayOpen' | 'createdAt')
-  >,
+  > & { allowedBy?: string | null },
 ): void {
   run(
     `INSERT INTO production_mail_announcements
-       (id, org_id, project_id, subject, text, recipients, asked_by, state, relay_open, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, org_id, project_id, subject, text, recipients, asked_by, state, relay_open, created_at,
+        allowed_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ...[a.id, a.orgId, a.projectId, a.subject, a.text, a.recipients, a.askedBy, a.state],
-    ...[a.relayOpen ? 1 : 0, a.createdAt],
+    ...[a.relayOpen ? 1 : 0, a.createdAt, a.allowedBy ?? null],
   );
 }
 

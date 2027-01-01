@@ -455,6 +455,12 @@ import createLaunchOptionsRoutes from './routes/launch-options.js';
 import createLaunchRunRoutes from './routes/launch-run.js';
 import { createLaunchRunner, defaultLaunchParts, LAUNCH_RUN_TICK_MS } from './launch-run.js';
 import { onLaunchRunChange } from './launch-run-wake.js';
+import createOutreachRoutes from './routes/outreach.js';
+import { outreachApiGuard } from './outreach-agent.js';
+import { OUTREACH_TICK_MS, createOutreach } from './outreach.js';
+import { initOutreachPlatform } from './outreach-platform.js';
+import { initOutreachApproval } from './outreach-send.js';
+import { onOutreachChange } from './outreach-wake.js';
 import createProductOwnerRoutes from './routes/product-owner.js';
 import {
   createProductOwner,
@@ -2137,6 +2143,15 @@ app.use(
 runHubJob('fleet-scaler', () => startFleetScaler());
 
 app.use(authMiddleware);
+// The outreach agent reads pages of strangers, so its sessions may not use the Hub.
+app.use(
+  outreachApiGuard({
+    agentOfSession: (id) => {
+      const session = stmts!.getSession.get(id) as SessionRow | undefined;
+      return session ? (findAgent(session.agent_id)?.agent ?? null) : null;
+    },
+  }),
+);
 // Another person's desktop machine is never named in a response.
 app.use(machinePrivacyMiddleware());
 
@@ -2532,6 +2547,8 @@ initAlwaysAskAgent({
 initDomainChangeApproval();
 initSecurityFixApproval();
 initAnnouncementApproval();
+initOutreachPlatform(config);
+initOutreachApproval({ findProject });
 initDeployPersonApproval(
   buildDeployOrchestratorDeps({
     broadcast,
@@ -3777,6 +3794,7 @@ app.use(createProjectGoalsRoutes(routeDeps));
 app.use(createLaunchOptionsRoutes());
 app.use(createLaunchRunRoutes(routeDeps));
 app.use(createProductOwnerRoutes(routeDeps));
+app.use(createOutreachRoutes(routeDeps));
 app.use(createProductionDatabaseRoutes(routeDeps));
 initUnattendedSetups(routeDeps);
 app.use(createCorrectionCheckRoutes(routeDeps));
@@ -5524,6 +5542,16 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
         projectViewers: (id) => listProjectViewerUserIds(id, findProject),
       });
+      const outreach = createOutreach({
+        ...routeDeps,
+        now: () => Date.now(),
+        isSessionBusy: qaReadinessWakeDeps.isSessionBusy,
+        willResume: (id) => backgroundShellRuntime.listWatched(id).length > 0,
+        notify: (event) => handleBroadcastForNotifications(event, { broadcast }),
+        projectViewers: (id) => listProjectViewerUserIds(id, findProject),
+      });
+      runHubJob('outreach', () => onOutreachChange(() => void outreach.tick()));
+      hubJobInterval('outreach', () => void outreach.tick(), OUTREACH_TICK_MS).unref?.();
       runHubJob('product-owner', () => onProductOwnerChange(() => void productOwner.tick()));
       hubJobInterval(
         'product-owner',

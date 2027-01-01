@@ -174,6 +174,14 @@ else
           ;;
       esac
       ;;
+    # An outreach agent writes drafts (outreach.ts). Its next turn gets the canned reply, which ends the run.
+    "# Write outreach drafts for "*)
+      case " $* " in
+        *" --output-format stream-json "*)
+          text="$(printf '%s' "$prompt" | node "$(dirname "$0")/fake-outreach.mjs")"
+          ;;
+      esac
+      ;;
     # A question in a setup that is in Finalize (setup-in-finalize.ts).
     *"ask which key to use"*)
       text="I need a decision.\\n\\n\`\`\`agenthub:ask\\n{\\\"question\\\":\\\"Which key should CI use?\\\",\\\"header\\\":\\\"Key\\\",\\\"options\\\":[{\\\"label\\\":\\\"The shared key\\\",\\\"description\\\":\\\"Used by every project.\\\"},{\\\"label\\\":\\\"A new key\\\",\\\"description\\\":\\\"Only for this project.\\\"}]}\\n\`\`\`"

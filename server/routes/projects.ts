@@ -141,6 +141,7 @@ import {
   autonomyLooseningRefusal,
   autonomyPersonRefusal,
   autonomyWriteRefusal,
+  outreachOwnerRefusal,
   spendCapRefusal,
 } from './project-autonomy.js';
 import {
@@ -2426,6 +2427,8 @@ This workspace has no git repo and no PR automation — your job is planning, or
       const loosening = autonomyLooseningRefusal(req, parsed.data);
       if (loosening) return res.status(loosening.status).json(loosening.body);
       pendingAutonomy = patchedAutonomy(project.autonomy!, parsed.data);
+      const notOwner = outreachOwnerRefusal(req, project, pendingAutonomy);
+      if (notOwner) return res.status(notOwner.status).json(notOwner.body);
       const uncapped = spendCapRefusal(pendingAutonomy, parsed.data);
       if (uncapped) return res.status(uncapped.status).json(uncapped.body);
     }

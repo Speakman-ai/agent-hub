@@ -31,7 +31,11 @@ import {
   getBrowserIdleTimeoutMs,
   getBrowserMaxConcurrentContexts,
 } from './browser-host-policy.js';
-import { startBrowserEgressProxy, type BrowserEgressProxy } from './browser-egress-proxy.js';
+import {
+  startBrowserEgressProxy,
+  type BrowserConfinement,
+  type BrowserEgressProxy,
+} from './browser-egress-proxy.js';
 import { installBrowserSessionHardening } from './browser-session-hardening.js';
 import { installContextFetchGuard, type CdpSessionLike } from './browser-context-fetch-guard.js';
 import {
@@ -99,7 +103,7 @@ export interface BrowserSessionOptions {
    * Keep pages off this machine's own addresses, except the returned origin
    * (see browser-egress-proxy.ts). For a browser whose app runs elsewhere.
    */
-  hubGuard?: { allowedOrigin: () => string };
+  hubGuard?: { allowedOrigin: () => string; confine?: BrowserConfinement };
   /**
    * Device to emulate from this step on; null is the browser's own size. Unlike
    * the other options it is applied before every step, not only at launch.
@@ -749,7 +753,11 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
     let page: PlaywrightPage | undefined;
     let egressProxy: BrowserEgressProxy | undefined;
     try {
-      if (opts.hubGuard) egressProxy = await startBrowserEgressProxy(opts.hubGuard.allowedOrigin);
+      if (opts.hubGuard) {
+        egressProxy = await startBrowserEgressProxy(opts.hubGuard.allowedOrigin, {
+          confine: opts.hubGuard.confine,
+        });
+      }
       const artifactsDir = resolveArtifactsDir(id);
       browser = await chromium.launch({
         headless:

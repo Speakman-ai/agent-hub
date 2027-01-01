@@ -60,7 +60,7 @@ import {
 } from '../session-handoff-origin.js';
 
 /** Agents that never take implementation work, so never run a handoff. */
-const NON_DEV_ROLES = new Set(['docs', 'reviewer', 'skill-builder', 'qa', 'product']);
+const NON_DEV_ROLES = new Set(['docs', 'reviewer', 'skill-builder', 'qa', 'product', 'outreach']);
 
 export interface SessionHandoffRouteOptions {
   /** Finalize kickoff; tests swap it so no real run starts. */

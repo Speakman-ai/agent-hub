@@ -43,6 +43,18 @@ export const ProjectAutonomySchema = registerComponent(
         description:
           'What bounds the product owner: `maxTickets`, `minHoursBetweenEpics`, `maxEpicsPerWeek`, `planEveryDays`, `measureDays`. A value that is absent has its default.',
       }),
+      outreach: z
+        .object({
+          everyDays: z.number().optional(),
+          dailyLimits: z.record(z.string(), z.number()).optional(),
+          senderName: z.string().optional(),
+          senderAddress: z.string().optional(),
+        })
+        .optional()
+        .openapi({
+          description:
+            'Settings of the outreach agent, changed with `PUT /api/projects/{projectId}/outreach/settings`. What is absent has its default.',
+        }),
       ownerChanges: z
         .array(
           z.object({

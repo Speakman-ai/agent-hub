@@ -409,6 +409,15 @@ function recordAnnouncement(
 // Announcements and the person who has to allow them
 
 function askForAnnouncement(a: Announcement, project: Project | null, now: number): void {
+  if (a.allowedBy) {
+    markAnnouncementAsked(a.id);
+    // Its app can have lost the right to send since.
+    if (!project?.autonomy || !getSender(a)) {
+      moveAnnouncement(a.id, ['waiting'], 'failed', NOT_SET_UP.message, now);
+    } else moveAnnouncement(a.id, ['waiting'], 'allowed', null, now);
+    mailChanged();
+    return;
+  }
   // Turned off, nobody is asked. It waits on the Email page, where a person can send it.
   if (!project?.autonomy?.enabled) return;
   const people = `${a.recipients} ${a.recipients === 1 ? 'person' : 'people'}`;
@@ -449,6 +458,11 @@ export function submitAnnouncement(args: {
   text: string;
   /** Who wrote it, for the person who has to judge it. */
   askedBy: string;
+  /**
+   * Who allowed exactly this text already, when a person answered elsewhere or its kind is
+   * off the always-ask list. The Hub's own code only: an app cannot say so.
+   */
+  allowedBy?: string;
   orgId?: string;
   now?: number;
 }): MailResult<{ id: string }> {
@@ -475,6 +489,7 @@ export function submitAnnouncement(args: {
   insertAnnouncement({
     ...{ ...key, id, ...parsed.value, recipients: null, askedBy },
     ...{ state: 'submitted', relayOpen: false, createdAt: now },
+    allowedBy: args.allowedBy ?? null,
   });
   mailChanged();
   return { ok: true, id };

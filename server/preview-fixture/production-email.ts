@@ -70,6 +70,8 @@ export const EMAIL_SEEDS: Record<string, SeedEmail> = {
       ['eve@example.org', 'delivered'],
     ],
   },
+  // For an announcement of its outreach agent (`outreach-drafts.ts`).
+  'self-running-outreach-send': { sentToday: 2, messages: [['ann@example.org', 'delivered']] },
 };
 
 export function seedProductionEmail(projectId: string, name: string, now = Date.now()): void {

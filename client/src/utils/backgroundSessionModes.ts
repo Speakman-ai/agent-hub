@@ -27,6 +27,7 @@ const INELIGIBLE_ROLES = new Set([
   'skill-builder',
   'qa',
   'product',
+  'outreach',
 ]);
 
 export function backgroundSessionModeOptions(project: { mode?: string } | null | undefined) {

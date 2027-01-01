@@ -118,3 +118,26 @@ it('isOwnAddress leaves other private addresses alone', () => {
   expect(isOwnAddress('10.0.3.5', ['10.0.3.5'])).toBe(true);
   expect(isOwnAddress('fe80::1', ['fe80::1%eth0'])).toBe(true);
 });
+
+describe('a confined browser', () => {
+  it('reaches only what is allowed, over HTTP and through a tunnel', async () => {
+    const refused: string[] = [];
+    const site = `http://127.0.0.1:${portOf(app)}`;
+    proxy.close();
+    proxy = await startBrowserEgressProxy(() => site, {
+      resolve: async () => ['10.0.0.5'],
+      confine: {
+        allows: (origin) => origin === site || origin === 'https://inside.test',
+        onRefused: (host) => void refused.push(host),
+      },
+    });
+    expect(await viaProxy(`${site}/a`)).toMatchObject({ status: 200 });
+    expect(await viaProxy(`http://localhost:${portOf(hub)}/`)).toMatchObject({ status: 403 });
+    expect(await viaProxy('http://other.test/')).toMatchObject({ status: 403 });
+    expect(await connect('other.test:443')).toContain('403 Forbidden');
+    expect(refused).toEqual(['localhost', 'other.test', 'other.test']);
+    // An allowed name that leads into a private network.
+    expect(await connect('inside.test:443')).toContain('403 Forbidden');
+    expect(hubHits).toBe(0);
+  });
+});

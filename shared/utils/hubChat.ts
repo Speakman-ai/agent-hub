@@ -825,6 +825,7 @@ const NON_CHAT_AGENT_ROLES = new Set([
   'hub-assistant',
   'skill-builder',
   'product',
+  'outreach',
 ]);
 
 /** Agents of a project that can be bound to an agent channel. */

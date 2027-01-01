@@ -159,6 +159,7 @@ const DIGEST_INELIGIBLE_ROLES = new Set([
   'hub-assistant',
   'skill-builder',
   'product',
+  'outreach',
 ]);
 
 /** A project's agents that can run an agent digest. */

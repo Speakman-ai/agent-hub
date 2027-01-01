@@ -587,6 +587,17 @@ import {
 } from './setup-record-block.js';
 import { openUnattendedSetup } from './unattended-setup.js';
 import { endUnattendedTurn, isUnattendedPlanning, isUnattendedSession } from './unattended-turn.js';
+import {
+  OUTREACH_AGENT_CHAT_REFUSAL,
+  OUTREACH_ENGINE,
+  OUTREACH_ENGINE_REFUSAL,
+  isOutreachAgent,
+  outreachActionRefusal,
+  outreachBrowserGate,
+  outreachClaudeArgs,
+} from './outreach-agent.js';
+import { handInOutreach } from './outreach-drafting.js';
+import { outreachRunIn } from './outreach-drafts-store.js';
 import { productAgentModeRefusal } from './product-owner-agent.js';
 import { isVotingScaffolderSession } from './voting-integration/scaffolder-session.js';
 import { mergeAllowlistedExtraEnv } from './extra-env-allowlist.js';
@@ -1146,10 +1157,13 @@ type ReActTool =
   | 'editor'
   | 'chrome'
   | 'features'
-  | 'rule';
+  | 'rule'
+  | 'outreach';
 
 interface ReActAction {
   tool: ReActTool;
+  /** outreach: what the outreach agent hands in; see server/outreach-drafting.ts */
+  input?: unknown;
   /** devtools — validated debug browser op; see server/devtools/devtools-react.ts */
   devtools?: DevtoolsAction;
   /** editor: open a file in the Code view's editor; see server/devtools/editor-react.ts */
@@ -2628,6 +2642,11 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       });
       continue;
     }
+    if (a.tool === 'outreach') {
+      const op = typeof a.op === 'string' ? a.op.trim().toLowerCase() : '';
+      actions.push({ tool: 'outreach', op, input: a.input });
+      continue;
+    }
     if (a.tool === 'rule') {
       const ruleName = typeof a.name === 'string' ? a.name.trim() : '';
       if (!ruleName) {
@@ -3628,6 +3647,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         reportUserMessagePersisted(false);
         return;
       }
+      // Only the Hub starts it, and only while its run is open.
+      const isOutreach = isOutreachAgent(agent);
+      if (isOutreach && (ws || !inTurnOrg(() => outreachRunIn(sessionId)))) {
+        refuseTurn(OUTREACH_AGENT_CHAT_REFUSAL.error);
+        reportUserMessagePersisted(false);
+        return;
+      }
       const plansOnly = productAgentModeRefusal(
         agent,
         (stmts.getSession.get(sessionId) as SessionRow | undefined)?.session_mode,
@@ -3676,6 +3702,13 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         // to the org owner in the local-bypass / system-spawn path).
         setSessionOwner(sessionId, ownerUserIdForChatSpawn(ws));
         session = stmts.getSession.get(sessionId) as SessionRow | undefined;
+      }
+
+      // Asked before anything of another engine is set up, and again at the spawn.
+      if (isOutreach && (session?.engine || 'claude-code') !== OUTREACH_ENGINE) {
+        refuseTurn(OUTREACH_ENGINE_REFUSAL);
+        reportUserMessagePersisted(false);
+        return;
       }
 
       if (session) {
@@ -6065,7 +6098,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // Codex Ask Mode on a host where Codex's read-only sandbox cannot start:
       // run without it, under the Landlock launcher. Decided per turn.
       let codexAskModeGuarded = false;
-      // Set when an Ask Mode turn has no way to read files read-only here.
+      // Set when this turn may not run here: an Ask Mode turn with no way to read files
+      // read-only, or the outreach agent on an engine that keeps its tools.
       let askModeUnreadable: string | null = null;
       // A SideBar runs in its parent's checkout but owns none of it: no commit
       // reminder, no hook config written into the parent's tree.
@@ -6092,6 +6126,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         askMode: readOnlyCliSession,
         blockCodeMutationTools: cliAccess.blockCodeMutationTools,
       });
+      // Any other engine would bring tools the Hub cannot take away.
+      if (isOutreach && engine !== OUTREACH_ENGINE) askModeUnreadable = OUTREACH_ENGINE_REFUSAL;
       if (engine === 'cursor-agent') {
         // Cursor has no --system-prompt-file, no stdin, and no per-invocation
         // rules flag — rules only load from `.cursor/rules` in cwd. We write the
@@ -6395,6 +6431,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // Agent Hub provides skills via the `<agenthub:skill>` block protocol;
           // disable Claude Code's native `Skill` tool so agents don't fall back
           // to it for skills outside the bundled list (see claude-cli-args.ts).
+          ...(isOutreach ? outreachClaudeArgs() : []),
           ...disableNativeSkillToolArgs({ codeMutationTools: cliAccess.blockCodeMutationTools }),
         ];
         if (sidebarForkFrom) {
@@ -8378,6 +8415,28 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 continue;
               }
 
+              const outreachRefusal = isOutreach ? outreachActionRefusal(action) : null;
+              if (outreachRefusal || action.tool === 'outreach') {
+                const handedIn = outreachRefusal
+                  ? { ok: false, message: outreachRefusal }
+                  : isOutreach
+                    ? await inTurnOrg(() =>
+                        handInOutreach(project, sessionId, action.op ?? '', action.input, {
+                          broadcast,
+                        }),
+                      )
+                    : { ok: false, message: 'Only the outreach agent hands in drafts.' };
+                const what = `${action.tool}(${action.op ?? ''})`;
+                const md = `## ${what}: ${handedIn.ok ? 'done' : 'refused'}\n\n${handedIn.message}`;
+                assistantContextToAppend = assistantContextToAppend
+                  ? `${assistantContextToAppend}\n\n${md}`
+                  : md;
+                reactObservations.push(`- ${what} ${handedIn.ok ? 'done' : 'refused'}.`);
+                hostExit = handedIn.ok ? 0 : 1;
+                hostDetail = handedIn.ok ? action.op : 'refused';
+                continue;
+              }
+
               if (action.tool === 'skill') {
                 const injection = loadSkillByName({
                   name: action.name!,
@@ -8985,7 +9044,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         reason: browserInput.reason,
                       },
                       withBrowserProfile(stepLaunchOpts(), {
-                        ownerUserId: session!.owner_user_id ?? null,
+                        // Without the sign-ins of its owner.
+                        ownerUserId: isOutreach ? null : (session!.owner_user_id ?? null),
                         agentId: agent.id,
                         projectId: project?.id ?? null,
                       }),
@@ -8999,20 +9059,22 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         sessionName: session!.name ?? null,
                         ownerUserId: session!.owner_user_id ?? null,
                       }),
-                      createBrowserDomainGate(
-                        {
-                          sessionId,
-                          ownerUserId: session!.owner_user_id ?? null,
-                          agentId: agent.id,
-                          agentName: agent.name,
-                          projectId: project?.id ?? null,
-                          sessionName: session!.name ?? null,
-                        },
-                        {
-                          broadcast,
-                          isCancelled: () => isReactChainCancelRequested(sessionId),
-                        },
-                      ),
+                      isOutreach
+                        ? outreachBrowserGate()
+                        : createBrowserDomainGate(
+                            {
+                              sessionId,
+                              ownerUserId: session!.owner_user_id ?? null,
+                              agentId: agent.id,
+                              agentName: agent.name,
+                              projectId: project?.id ?? null,
+                              sessionName: session!.name ?? null,
+                            },
+                            {
+                              broadcast,
+                              isCancelled: () => isReactChainCancelRequested(sessionId),
+                            },
+                          ),
                     ),
                   );
                 } catch (err: unknown) {

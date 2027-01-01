@@ -83,7 +83,7 @@ const MAX_FINDINGS = 12;
 const REFLECTOR_TIMEOUT_MS = 3 * 60 * 1000;
 
 /** Agents whose sessions are never reflected on. */
-const EXCLUDED_AGENT_ROLES: ReadonlySet<string> = new Set(['qa', 'docs']);
+const EXCLUDED_AGENT_ROLES: ReadonlySet<string> = new Set(['qa', 'docs', 'outreach']);
 /** Finalize failure reasons that are about infrastructure, not the agent's work. */
 const INFRA_FAILURE_REASONS: ReadonlySet<string> = new Set([
   'spot_reclaimed',

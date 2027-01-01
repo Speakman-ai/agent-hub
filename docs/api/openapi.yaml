@@ -7436,6 +7436,20 @@ components:
           additionalProperties:
             type: number
           description: "What bounds the product owner: `maxTickets`, `minHoursBetweenEpics`, `maxEpicsPerWeek`, `planEveryDays`, `measureDays`. A value that is absent has its default."
+        outreach:
+          type: object
+          properties:
+            everyDays:
+              type: number
+            dailyLimits:
+              type: object
+              additionalProperties:
+                type: number
+            senderName:
+              type: string
+            senderAddress:
+              type: string
+          description: Settings of the outreach agent, changed with `PUT /api/projects/{projectId}/outreach/settings`. What is absent has its default.
         ownerChanges:
           type: array
           items:
@@ -19166,6 +19180,342 @@ components:
         - apiKey
         - createdAt
         - updatedAt
+    ProjectOutreach:
+      type: object
+      properties:
+        projectId:
+          type: string
+        settings:
+          type: object
+          properties:
+            everyDays:
+              type: integer
+            senderName:
+              type: string
+            senderAddress:
+              type: string
+            kinds:
+              type: array
+              items:
+                type: object
+                properties:
+                  kind:
+                    type: string
+                    enum:
+                      - message
+                      - announcement
+                      - directory
+                  label:
+                    type: string
+                  sendWithoutAsking:
+                    type: boolean
+                  dailyLimit:
+                    type: integer
+                    description: Most per UTC day without asking. What a person approves goes out beyond it.
+                  sentToday:
+                    type: integer
+                  note:
+                    type: string
+                    description: To show beside the switch.
+                required:
+                  - kind
+                  - label
+                  - sendWithoutAsking
+                  - dailyLimit
+                  - sentToday
+                  - note
+          required:
+            - everyDays
+            - senderName
+            - senderAddress
+            - kinds
+        canChange:
+          type: boolean
+        canSendWithoutAsking:
+          type: boolean
+          description: Whether the caller is the person the project runs as.
+        gmail:
+          type: object
+          properties:
+            email:
+              type: string
+              nullable: true
+            problem:
+              type: string
+              nullable: true
+            seesReplies:
+              type: boolean
+          required:
+            - email
+            - problem
+            - seesReplies
+        hold:
+          type: object
+          nullable: true
+          properties:
+            code:
+              type: string
+              enum:
+                - project_held
+                - launch
+                - no_address
+                - engine
+                - week_limit
+                - too_many_waiting
+                - not_due
+            text:
+              type: string
+          required:
+            - code
+            - text
+        nextRunAt:
+          type: string
+          nullable: true
+        runs:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              trigger:
+                type: string
+                enum:
+                  - epic_completed
+                  - schedule
+              state:
+                type: string
+                enum:
+                  - drafting
+                  - done
+                  - nothing
+                  - failed
+              sessionId:
+                type: string
+                nullable: true
+              drafts:
+                type: integer
+              refused:
+                type: integer
+              reason:
+                type: string
+                nullable: true
+              createdAt:
+                type: string
+              endedAt:
+                type: string
+                nullable: true
+            required:
+              - id
+              - trigger
+              - state
+              - sessionId
+              - drafts
+              - refused
+              - reason
+              - createdAt
+              - endedAt
+        drafts:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - community_post
+                  - message
+                  - directory
+                  - announcement
+              state:
+                type: string
+                enum:
+                  - drafted
+                  - approved
+                  - sent_by_person
+                  - sent_by_hub
+                  - declined
+              revision:
+                type: integer
+              target:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  url:
+                    type: string
+                  address:
+                    type: string
+                    description: Shortened for a caller who may not decide about the draft.
+                  sourceUrl:
+                    type: string
+                required:
+                  - name
+              reason:
+                type: string
+              rules:
+                type: object
+                nullable: true
+                properties:
+                  quotes:
+                    type: array
+                    items:
+                      type: string
+                  url:
+                    type: string
+                  found:
+                    type: boolean
+                    nullable: true
+                required:
+                  - quotes
+                  - url
+                  - found
+                description: The rules of the community. `found` is null when Agent Hub did not look, as on a social platform.
+              subject:
+                type: string
+              text:
+                type: string
+              fullText:
+                type: string
+                description: Exactly what goes out, with the lines Agent Hub adds to a message.
+              form:
+                type: object
+                nullable: true
+                properties:
+                  fields:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        selector:
+                          type: string
+                          minLength: 1
+                          maxLength: 300
+                        label:
+                          type: string
+                          minLength: 1
+                          maxLength: 200
+                        value:
+                          type: string
+                          maxLength: 3000
+                      required:
+                        - selector
+                        - label
+                        - value
+                      additionalProperties: false
+                    minItems: 1
+                    maxItems: 30
+                  submit:
+                    type: string
+                    minLength: 1
+                    maxLength: 300
+                required:
+                  - fields
+                  - submit
+                additionalProperties: false
+              campaign:
+                type: string
+              onApproval:
+                type: object
+                properties:
+                  action:
+                    type: string
+                    enum:
+                      - send
+                      - copy
+                      - none
+                  text:
+                    type: string
+                required:
+                  - action
+                  - text
+                description: "What an approval does now. `copy`: Agent Hub does not send it, a person does; `text` says why."
+              detail:
+                type: string
+                nullable: true
+              sendsFrom:
+                type: string
+                nullable: true
+              approvalId:
+                type: string
+                nullable: true
+              canDecide:
+                type: boolean
+              result:
+                type: object
+                properties:
+                  sentAt:
+                    type: string
+                    nullable: true
+                  messageId:
+                    type: string
+                    nullable: true
+                  announcementId:
+                    type: string
+                    nullable: true
+                  text:
+                    type: string
+                    nullable: true
+                  repliedAt:
+                    type: string
+                    nullable: true
+                  visits:
+                    type: integer
+                    description: Brought by its links in the last 30 days.
+                  signUps:
+                    type: integer
+                    nullable: true
+                required:
+                  - sentAt
+                  - messageId
+                  - announcementId
+                  - text
+                  - repliedAt
+                  - visits
+                  - signUps
+              withoutAsking:
+                type: boolean
+              createdAt:
+                type: string
+              decidedAt:
+                type: string
+                nullable: true
+            required:
+              - id
+              - kind
+              - state
+              - revision
+              - target
+              - reason
+              - rules
+              - subject
+              - text
+              - fullText
+              - form
+              - campaign
+              - onApproval
+              - detail
+              - sendsFrom
+              - approvalId
+              - canDecide
+              - result
+              - withoutAsking
+              - createdAt
+              - decidedAt
+          description: The latest 200, newest first.
+      required:
+        - projectId
+        - settings
+        - canChange
+        - canSendWithoutAsking
+        - gmail
+        - hold
+        - nextRunAt
+        - runs
+        - drafts
+      additionalProperties: false
     PrAutoMergeRequest:
       type: object
       properties:
@@ -68079,6 +68429,528 @@ paths:
                 type: object
                 properties:
                   error:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/outreach/drafts:
+    get:
+      tags:
+        - Projects
+      summary: What the outreach agent of a self-running project drafted, and its settings
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The drafts and settings as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOutreach"
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/outreach/drafts/{draftId}:
+    put:
+      tags:
+        - Projects
+      summary: Change a draft
+      description: A person only. The text, the subject and the form can be changed, whom it goes to cannot. The same rules hold as for the agent, and the draft has to be approved anew.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: draftId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revision:
+                  type: integer
+                  description: The revision the person read. A draft that was changed since is refused with `outreach_draft_changed`.
+                subject:
+                  type: string
+                  maxLength: 300
+                text:
+                  type: string
+                  maxLength: 12000
+                form:
+                  type: object
+                  properties:
+                    fields:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          selector:
+                            type: string
+                            minLength: 1
+                            maxLength: 300
+                          label:
+                            type: string
+                            minLength: 1
+                            maxLength: 200
+                          value:
+                            type: string
+                            maxLength: 3000
+                        required:
+                          - selector
+                          - label
+                          - value
+                        additionalProperties: false
+                      minItems: 1
+                      maxItems: 30
+                    submit:
+                      type: string
+                      minLength: 1
+                      maxLength: 300
+                  required:
+                    - fields
+                    - submit
+                  additionalProperties: false
+              additionalProperties: false
+      responses:
+        "200":
+          description: The drafts and settings as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOutreach"
+        "400":
+          description: The body is not valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "An agent (`outreach_requires_person`), or somebody who may not answer for it: a message only the person the project runs as, anything else an Admin (`outreach_requires_owner`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: It was approved, sent or changed meanwhile.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "422":
+          description: A rule forbids it (`outreach_refused`); the error says which.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/outreach/drafts/{draftId}/approve:
+    post:
+      tags:
+        - Projects
+      summary: Approve a draft, which Agent Hub then sends
+      description: "A person only. A community post cannot be approved: no part of Agent Hub can send one."
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: draftId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revision:
+                  type: integer
+                  description: The revision the person read. A draft that was changed since is refused with `outreach_draft_changed`.
+              additionalProperties: false
+      responses:
+        "200":
+          description: The drafts and settings as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOutreach"
+        "400":
+          description: The body is not valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "An agent (`outreach_requires_person`), or somebody who may not answer for it: a message only the person the project runs as, anything else an Admin (`outreach_requires_owner`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "It is not sent: `outreach_messaged_before`, `outreach_opted_out`, `outreach_no_gmail`, `outreach_no_sender`, `outreach_no_app_email`, `outreach_person_sends`, `outreach_wrong_state` or `outreach_draft_changed`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "422":
+          description: A rule forbids it (`outreach_refused`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/outreach/drafts/{draftId}/decline:
+    post:
+      tags:
+        - Projects
+      summary: Decline a draft
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: draftId
+          in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                neverContact:
+                  type: boolean
+                  description: "Message: this project never writes to this person, also in later drafts."
+              additionalProperties: false
+      responses:
+        "200":
+          description: The drafts and settings as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOutreach"
+        "400":
+          description: The body is not valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: "An agent (`outreach_requires_person`), or somebody who may not answer for it: a message only the person the project runs as, anything else an Admin (`outreach_requires_owner`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: It is on its way or was sent (`outreach_wrong_state`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/outreach/drafts/{draftId}/sent:
+    post:
+      tags:
+        - Projects
+      summary: Say that you sent a draft yourself
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+        - schema:
+            type: string
+          required: true
+          name: draftId
+          in: path
+      responses:
+        "200":
+          description: The drafts and settings as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOutreach"
+        "403":
+          description: "An agent (`outreach_requires_person`), or somebody who may not answer for it: a message only the person the project runs as, anything else an Admin (`outreach_requires_owner`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: It was approved or sent already (`outreach_wrong_state`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/outreach/settings:
+    put:
+      tags:
+        - Projects
+      summary: Change the schedule, the sender, the limits and what goes out without asking
+      description: What is left out stays.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                everyDays:
+                  type: integer
+                  minimum: 0
+                  maximum: 90
+                  description: "Days without a run after which it runs again. 0: only after an epic ships."
+                senderName:
+                  type: string
+                  maxLength: 100
+                senderAddress:
+                  type: string
+                  maxLength: 300
+                  description: Postal address. No message is sent without one.
+                dailyLimits:
+                  type: object
+                  properties:
+                    message:
+                      type: integer
+                      minimum: 1
+                      maximum: 100
+                    announcement:
+                      type: integer
+                      minimum: 1
+                      maximum: 5
+                    directory:
+                      type: integer
+                      minimum: 1
+                      maximum: 20
+                  additionalProperties: false
+                sendWithoutAsking:
+                  type: object
+                  properties:
+                    message:
+                      type: boolean
+                    announcement:
+                      type: boolean
+                    directory:
+                      type: boolean
+                  additionalProperties: false
+                  description: Takes the kind off the list of actions that always wait for a person (`autonomy.alwaysAsk`), or puts it back. Only the person the project runs as may take one off.
+              additionalProperties: false
+      responses:
+        "200":
+          description: The drafts and settings as they are now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectOutreach"
+        "400":
+          description: The body is not valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: An agent or a bare API key, below Admin, or not the person the project runs as for `sendWithoutAsking` (`outreach_requires_owner`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project or draft, or a project created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
                     type: string
                 required:
                   - error

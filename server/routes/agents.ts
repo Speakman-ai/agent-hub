@@ -1,3 +1,4 @@
+import { outreachRoleRefusal } from '../outreach-agent.js';
 import { productRoleRefusal } from '../product-owner-agent.js';
 import { isInternalSystemProject } from '../../shared/utils/hub.js';
 import { Router, Request, Response } from 'express';
@@ -399,7 +400,10 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     // true }` or `{ role: 'dev', isDev: false }` must be judged against the
     // candidate role, not the current one — otherwise the guard is bypassed.
     const roleRefusal =
-      parsed.role !== undefined ? productRoleRefusal(agent.role, parsed.role) : null;
+      parsed.role !== undefined
+        ? (productRoleRefusal(agent.role, parsed.role) ??
+          outreachRoleRefusal(agent.role, parsed.role))
+        : null;
     if (roleRefusal) return res.status(400).json({ error: roleRefusal });
     if (parsed.isDev !== undefined) {
       const nextRole = parsed.role !== undefined ? parsed.role : agent.role;
@@ -530,7 +534,7 @@ export default function createAgentRoutes(deps: RouteDeps): Router {
     if (!canViewProject(project, caller)) {
       return res.status(404).json({ error: 'Project not found' });
     }
-    const roleRefusal = productRoleRefusal(undefined, role);
+    const roleRefusal = productRoleRefusal(undefined, role) ?? outreachRoleRefusal(undefined, role);
     if (roleRefusal) return res.status(400).json({ error: roleRefusal });
     if (findAgent(id)) {
       return res.status(409).json({ error: 'Agent id already exists' });

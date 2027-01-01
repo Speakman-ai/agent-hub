@@ -80,6 +80,6 @@ it('shows email with an announcement that waits, at the daily limit and stopped'
   expect(full!.today!.sent).toBe(full!.today!.limit);
   expect(full!.domain).toMatchObject({ ready: false, detail: expect.stringMatching(/^Missing: /) });
   expect(stopped).toMatchObject({ state: 'stopped', rates: { complaints: 2, sent: 3 } });
-  expect(Object.keys(EMAIL_SEEDS).map(read)).toEqual([ready, full, stopped]);
+  expect(Object.keys(EMAIL_SEEDS).slice(0, 3).map(read)).toEqual([ready, full, stopped]);
   expect(read('self-running-supervised')).toMatchObject({ state: 'no_app', today: null });
 });

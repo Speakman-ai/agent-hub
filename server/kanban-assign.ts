@@ -34,6 +34,7 @@ import {
   type FinalizeAutomationLevel,
 } from './finalize/automation.js';
 import { resolveShouldAutoMerge } from './auto-merge.js';
+import { OUTREACH_AGENT_CHAT_REFUSAL, isOutreachAgent } from './outreach-agent.js';
 import { isProductAgent, PRODUCT_AGENT_NO_TICKETS } from './product-owner-agent.js';
 import { isQaAgent, QA_AGENT_CHAT_REFUSAL } from './session-mode.js';
 import { setSessionOwner } from './session-ownership.js';
@@ -115,6 +116,7 @@ export async function assignKanbanCard(
   const { agent } = found;
   if (isQaAgent(agent)) return fail(400, QA_AGENT_CHAT_REFUSAL);
   if (isProductAgent(agent)) return fail(400, PRODUCT_AGENT_NO_TICKETS);
+  if (isOutreachAgent(agent)) return fail(400, OUTREACH_AGENT_CHAT_REFUSAL);
   const project = findProject(projectId);
   if (!project) return fail(404, { error: 'Project not found' });
 

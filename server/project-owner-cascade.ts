@@ -40,6 +40,7 @@ import { deleteProjectSpend } from './spend-ledger.js';
 import { forgetProjectCosts } from './project-costs.js';
 import { forgetProjectGoals } from './project-goals-store.js';
 import { deleteLaunchRun } from './launch-run-store.js';
+import { deleteOutreachRows } from './outreach-drafts-store.js';
 import { deleteProductOwnerRows } from './product-owner-store.js';
 import { deleteSiteCheck } from './outreach-site-store.js';
 import { deleteProjectReports } from './operations-report-store.js';
@@ -136,6 +137,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteLaunchRun(project.id);
   deleteProductOwnerRows(project.id);
   deleteSiteCheck(getDb(), project.id);
+  deleteOutreachRows(project.id);
   deleteProjectReports(project.id);
   deleteAutomaticWorkStops(project.id);
   if (project.autonomy) forgetEvidence(project.id);

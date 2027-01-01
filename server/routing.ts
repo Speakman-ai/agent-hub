@@ -147,7 +147,8 @@ export function pickMainDevAgent(project: Project): Agent | null {
         a.role !== 'reviewer' &&
         a.role !== 'skill-builder' &&
         a.role !== 'qa' &&
-        a.role !== 'product',
+        a.role !== 'product' &&
+        a.role !== 'outreach',
     ) ??
     null
   );

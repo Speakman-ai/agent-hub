@@ -121,6 +121,7 @@ const OUT_OF_BAND_ROLES = new Set([
   'hub-assistant',
   'qa',
   'product',
+  'outreach',
 ]);
 const DEFAULT_DEV_ROLES = new Set(['dev', 'lead']);
 function autonomyRoleOf(agent: any) {

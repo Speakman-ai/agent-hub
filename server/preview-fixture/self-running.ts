@@ -66,6 +66,7 @@
  *     members can open, and one whose product owner reads them (`visitor-sources.ts`);
  *   - seven whose product owner plans the next epic by itself after the boot, or may not
  *     because one is running (`product-owner.ts`);
+ *   - nine with drafts of an outreach agent, or about to get some (`outreach-drafts.ts`);
  *   - eleven for security: a scan that finds something critical, scans after a deploy, a
  *     critical finding on a paused project and on one at its cap, a week in the evidence
  *     log, and six whose merged fix stands in different ways (`security.ts`);
@@ -113,6 +114,11 @@ import {
 } from './recordings.js';
 import { commitSetupFiles, seedSetupStatus, type SeedSetup } from './setup-status.js';
 import { seedLaunchRun, type SeedLaunch } from './launch-runs.js';
+import {
+  seedOutreachDrafts,
+  startOutreachStandIns,
+  type SeedOutreachDrafts,
+} from './outreach-drafts.js';
 import { seedProductOwner, type SeedProductOwner } from './product-owner.js';
 import {
   OUTREACH_PROJECTS,
@@ -266,6 +272,18 @@ const SECURITY_EPICS: SeedEpic[] = [
   },
 ];
 
+/** Once its ticket is done the outreach agent has news. */
+const OUTREACH_EPICS: SeedEpic[] = [
+  {
+    name: 'List of stops',
+    description: 'Traders see the stops of tomorrow in the order the van drives.',
+    phase: 'Build',
+    ticket: 'Print the list of stops',
+    column: 'In Progress',
+    then: 'person-starts',
+  },
+];
+
 const OWNER_GONE_EPICS: SeedEpic[] = [
   {
     name: 'Held until someone takes over',
@@ -316,6 +334,10 @@ const PROJECTS: Array<{
   launch?: SeedLaunch;
   /** What its product owner planned, or is about to. */
   productOwner?: SeedProductOwner;
+  /** What its outreach agent wrote, or is about to. */
+  outreachDrafts?: SeedOutreachDrafts;
+  /** Who it runs as instead of the Owner, who made it. */
+  ownedBy?: string;
   /** What its Security page and evidence log show. */
   security?: SeedSecurity;
   /** Visits of its app were counted. */
@@ -1009,6 +1031,84 @@ const PROJECTS: Array<{
     goals: 'plain',
     productOwner: 'busy',
   },
+  {
+    id: 'self-running-outreach-approve-supervised',
+    name: 'Self-running (outreach, to approve, supervised)',
+    color: '#F59E0B',
+    icon: '📨',
+    level: 'supervised',
+    epics: [],
+    outreachDrafts: 'approve',
+  },
+  {
+    id: 'self-running-outreach-approve',
+    name: 'Self-running (outreach, to approve)',
+    color: '#F59E0B',
+    icon: '✉️',
+    epics: [],
+    outreachDrafts: 'approve',
+  },
+  {
+    id: 'self-running-outreach-run',
+    name: 'Self-running (outreach, about to write)',
+    color: '#F59E0B',
+    icon: '✍️',
+    epics: OUTREACH_EPICS,
+    outreachDrafts: 'run',
+  },
+  {
+    id: 'self-running-outreach-limit',
+    name: 'Self-running (outreach, daily limit)',
+    color: '#F59E0B',
+    icon: '🔢',
+    epics: [],
+    outreachDrafts: 'limit',
+  },
+  {
+    id: 'self-running-outreach-people',
+    name: 'Self-running (outreach, people messaged before)',
+    color: '#F59E0B',
+    icon: '🙅',
+    epics: [],
+    outreachDrafts: 'people',
+  },
+  {
+    id: 'self-running-outreach-switches',
+    name: 'Self-running (outreach, settings)',
+    color: '#F59E0B',
+    icon: '🎚️',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    outreachDrafts: 'switches',
+  },
+  {
+    id: 'self-running-outreach-no-gmail',
+    name: 'Self-running (outreach, no Gmail)',
+    color: '#F59E0B',
+    icon: '📭',
+    members: [BULK_USERS.admin.id],
+    epics: [],
+    ownedBy: BULK_USERS.admin.id,
+    outreachDrafts: 'no-gmail',
+  },
+  {
+    id: 'self-running-outreach-sources',
+    name: 'Self-running (outreach, results of a post)',
+    color: '#F59E0B',
+    icon: '📣',
+    epics: OUTREACH_EPICS,
+    hosted: true,
+    sources: true,
+    outreachDrafts: 'sources',
+  },
+  {
+    id: 'self-running-outreach-send',
+    name: 'Self-running (outreach, news and a directory)',
+    color: '#F59E0B',
+    icon: '📰',
+    epics: [],
+    outreachDrafts: 'send',
+  },
   // One per case: a fix, a deploy or a pause in one would change what another looks at.
   {
     id: SECURITY_PROJECTS.critical,
@@ -1396,6 +1496,8 @@ export async function seedSelfRunningProjects(opts: {
   }
 
   startSecurityStandIns(broadcast);
+  // Everybody but the Admin: only the Owner has an account connected.
+  startOutreachStandIns((userId) => userId !== BULK_USERS.admin.id);
 
   // Signs the Owner in to the stand-in Cursor CLI.
   await send('PUT', '/api/auth/me/cursor-auth', { apiKey: 'preview-stand-in' });
@@ -1645,6 +1747,11 @@ export async function seedSelfRunningProjects(opts: {
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },
       });
     }
+    if (seed.ownedBy && findProject(id)!.autonomy!.ownerUserId !== seed.ownedBy) {
+      findProject(id)!.autonomy!.ownerUserId = seed.ownedBy;
+      saveProjects();
+    }
+    if (seed.outreachDrafts) seedOutreachDrafts(findProject(id)!, seed.outreachDrafts);
     if (seed.security) {
       // Only a hosted project is scanned by itself, and its import goes on in the background.
       if (seed.hosted) await until(() => findProject(id)!.gitHost === 'agenthub', 60_000);

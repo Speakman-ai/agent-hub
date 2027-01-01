@@ -115,7 +115,8 @@ function pickMainDevAgent(agents: any[]) {
         agent.role !== 'docs' &&
         agent.role !== 'reviewer' &&
         agent.role !== 'skill-builder' &&
-        agent.role !== 'product',
+        agent.role !== 'product' &&
+        agent.role !== 'outreach',
     ) ||
     null
   );

@@ -36,6 +36,7 @@ import { DEPLOY_SCHEDULE_NOTICE_EVENT } from './deploy/deploy-schedule-notice.js
 import { QA_HEALTH_EVENT } from './qa-health-event.js';
 import { APPROVAL_UNDELIVERED_EVENT } from './approval-undelivered-event.js';
 import { LAUNCH_RUN_EVENT } from './launch-run-event.js';
+import { OUTREACH_EVENT } from '../shared/utils/outreach.js';
 import { PRODUCT_OWNER_EVENT } from '../shared/utils/productOwner.js';
 import { SPEND_LIMIT_EVENT } from './spend-limit-event.js';
 import { SECURITY_CRITICAL_EVENT } from './security-fix-event.js';
@@ -884,6 +885,7 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
     case PRODUCTION_APP_UNHEALTHY_EVENT:
     case LAUNCH_RUN_EVENT:
     case PRODUCT_OWNER_EVENT:
+    case OUTREACH_EVENT:
     case SECURITY_CRITICAL_EVENT:
     case SPEND_LIMIT_EVENT: {
       const projectId = str(data.projectId);

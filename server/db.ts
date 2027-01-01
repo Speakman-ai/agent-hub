@@ -149,6 +149,7 @@ import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { LAUNCH_RUN_SCHEMA } from './launch-run-schema.js';
 import { OUTREACH_SITE_SCHEMA } from './outreach-site-schema.js';
+import { OUTREACH_SCHEMA } from './outreach-schema.js';
 import { PRODUCT_OWNER_SCHEMA } from './product-owner-schema.js';
 import { OPERATIONS_REPORT_SCHEMA } from './operations-report-schema.js';
 import { SECURITY_EVIDENCE_SCHEMA } from './security-evidence-schema.js';
@@ -5171,6 +5172,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     /* column already present */
   }
   db.exec(OUTREACH_SITE_SCHEMA);
+  db.exec(OUTREACH_SCHEMA);
   db.exec(OPERATIONS_REPORT_SCHEMA);
   db.exec(SECURITY_EVIDENCE_SCHEMA);
   try {

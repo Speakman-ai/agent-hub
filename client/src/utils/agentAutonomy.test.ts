@@ -15,6 +15,7 @@ describe('agentAutonomy (client)', () => {
     expect(isAutonomyLockedOff({ role: 'intake' })).toBe(false);
     expect(isAutonomyLockedOff({ role: 'skill-builder' })).toBe(true); // coach, not Dev
     expect(isAutonomyLockedOff({ role: 'product' })).toBe(true);
+    expect(isAutonomyLockedOff({ role: 'outreach' })).toBe(true);
     expect(isAutonomyLocked({ role: 'sub' })).toBe(false);
     expect(isAutonomyLocked({ role: 'frontend' })).toBe(false);
   });

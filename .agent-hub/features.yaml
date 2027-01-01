@@ -1235,6 +1235,50 @@ features:
       - server/unattended-epic-plan.ts
       - server/routes/product-owner*.ts
 
+  - id: outreach
+    name: Outreach of a self-running project
+    aliases:
+      [
+        outreach agent,
+        outreach drafts,
+        community post,
+        cold message,
+        directory entry,
+        send without asking,
+        daily limit,
+        marketing agent,
+      ]
+    description: >-
+      Only on a project created with the self-running option. An agent with the role outreach drafts community posts, messages to single named people, directory entries and announcements after an
+      epic ships and on a schedule, and proposes pages for the site as cards. It sends nothing. The Hub sends a message from the Gmail of the person the project runs as, an announcement through the
+      app's email and a directory entry through its form, after that person approved it or while "send without asking" is on for the kind, which only they can turn on and which has a daily limit.
+      A community post is always sent by a person, who marks it as sent. Nobody gets a second message. There is no page yet; the API and the approvals list show it.
+    route: /api/projects/self-running-outreach-approve/outreach/drafts
+    steps:
+      - 'GET /api/projects/<id>/outreach/drafts returns the settings with their limits and counts, the Gmail account, the runs, and every draft with its target, reason, state, what an approval does and what it brought'
+      - 'Answer a request in the approvals of the inbox, or POST /outreach/drafts/<draft>/approve, /decline or /sent, or PUT the draft with new text'
+      - 'PUT /outreach/settings with everyDays, senderName, senderAddress, dailyLimits and sendWithoutAsking'
+      - 'Project settings, Autonomy, has the three kinds on the list of actions that always wait for a person; Setup has the row Gmail for outreach'
+    proof:
+      - 'self-running-outreach-approve and self-running-outreach-approve-supervised: one message each stays drafted until it is approved, and then has a message id within a minute'
+      - 'self-running-outreach-run: move "Print the list of stops" to Done; within four minutes there are four drafts, one of each kind, and a card "Add a page to the site: Orders for market traders"'
+      - 'self-running-outreach-limit: with a limit of 2 and sending without asking on, two of three messages are sent and the third waits'
+      - 'self-running-outreach-people: approving either waiting message is refused, one because Greta Olsen was messaged before and one because Hugo Brandt asked not to be contacted'
+      - 'self-running-outreach-switches: the Admin gets 403 outreach_requires_owner for sendWithoutAsking, the Owner can turn it on'
+      - 'self-running-outreach-no-gmail belongs to the Admin: Setup says that no Gmail is connected, and approving returns 409 outreach_no_gmail'
+      - 'self-running-outreach-sources: after the post for Market Forum is marked as sent and "Print the list of stops" is moved to Done, the first message of the new "[Outreach]" session has the visits and sign-ups of forum.example as on the Sources page'
+      - 'self-running-outreach-send: the approved announcement shows as sent in the Email settings, and the approved entry has what the directory said'
+      - 'The ordinary project Harbor Ledger has no agent with the role outreach, and its outreach routes return 404'
+    paths:
+      - shared/utils/outreach.ts
+      - server/outreach*.ts
+      - server/routes/outreach*.ts
+      - server/setup-status/outreach-gmail.ts
+      - server/operations-report-sections/outreach-drafts.ts
+      - server/product-inputs/outreach-drafts.ts
+      - server/preview-fixture/outreach-drafts.ts
+      - docs/deployment/outreach.md
+
   - id: launch-run
     name: Launch of a self-running project
     aliases:

@@ -16,6 +16,7 @@ import type { Agent } from './types.js';
  * and shows as Dev-on). `hub-assistant` is the org/user Hub operating agent
  * — never a ticket recipient. `qa` validates the running app in read-only QA
  * sessions and never ships code. `product` plans epics for other agents to build.
+ * `outreach` drafts messages and posts, and has no tools to build with.
  */
 const OUT_OF_BAND_ROLES = new Set([
   'docs',
@@ -24,6 +25,7 @@ const OUT_OF_BAND_ROLES = new Set([
   'hub-assistant',
   'qa',
   'product',
+  'outreach',
 ]);
 
 /**

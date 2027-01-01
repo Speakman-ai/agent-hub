@@ -1,8 +1,13 @@
 /** Records a change of a project's self-running option for its evidence log. */
-import { getAlwaysAskKind } from './always-ask-kinds.js';
+import { describeAlwaysAsk, getAlwaysAskKind } from './always-ask-kinds.js';
 import { recordEvidence } from './security-evidence-store.js';
 import { getUserById } from './users-store.js';
 import type { ProjectAutonomy } from '../shared/utils/projectAutonomy.js';
+import {
+  OUTREACH_KIND_LABELS,
+  OUTREACH_SENDABLE,
+  outreachSettings,
+} from '../shared/utils/outreach.js';
 import { PRODUCT_OWNER_LIMITS, PRODUCT_OWNER_SETTING_KEYS } from '../shared/utils/productOwner.js';
 
 const usd = (cap: number | null | undefined): string => (cap == null ? 'none' : `$${cap}`);
@@ -26,7 +31,12 @@ export function autonomyChanges(before: ProjectAutonomy, after: ProjectAutonomy)
     ['Monthly total cap', before.totalSpend?.monthlyUsd, after.totalSpend?.monthlyUsd],
   ] as const;
   for (const [what, from, to] of caps) change(what, usd(from), usd(to));
-  const asks = (autonomy: ProjectAutonomy) => new Set(autonomy.alwaysAsk ?? []);
+  const asks = (autonomy: ProjectAutonomy) =>
+    new Set([
+      ...(autonomy.alwaysAsk ?? []),
+      // A kind that came with a later version is asked about without being in the list.
+      ...describeAlwaysAsk(autonomy).flatMap((k) => (k.asks ? [k.kind] : [])),
+    ]);
   const [asked, asksNow] = [asks(before), asks(after)];
   const label = (kind: string) => getAlwaysAskKind(kind)?.label ?? kind;
   for (const kind of asksNow) if (!asked.has(kind)) changes.push(`Always asks: ${label(kind)}`);
@@ -35,6 +45,15 @@ export function autonomyChanges(before: ProjectAutonomy, after: ProjectAutonomy)
     const { label: what, default: fallback } = PRODUCT_OWNER_LIMITS[key];
     const value = (autonomy: ProjectAutonomy) => String(autonomy.productOwner?.[key] ?? fallback);
     change(what, value(before), value(after));
+  }
+  const [was, is] = [outreachSettings(before.outreach), outreachSettings(after.outreach)];
+  for (const kind of OUTREACH_SENDABLE) {
+    const what = `${OUTREACH_KIND_LABELS[kind]}s a day without asking`;
+    change(what, String(was.dailyLimits[kind]), String(is.dailyLimits[kind]));
+  }
+  change('Outreach runs every (days)', String(was.everyDays), String(is.everyDays));
+  if (was.senderName !== is.senderName || was.senderAddress !== is.senderAddress) {
+    changes.push('Sender of outreach messages changed');
   }
   return changes;
 }

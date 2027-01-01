@@ -122,6 +122,7 @@ export const SKILL_BUILDER_INELIGIBLE_ROLES = [
   'docs',
   'hub-assistant',
   'product',
+  'outreach',
 ];
 /** Whether an agent (by role) is eligible to run Skill Builder mode. */
 export function isSkillBuilderEligibleAgent(agent: any): boolean {

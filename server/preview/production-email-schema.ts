@@ -60,6 +60,7 @@ export const PRODUCTION_EMAIL_SCHEMA = `
     detail     TEXT,
     relay_open INTEGER NOT NULL DEFAULT 0,
     asked      INTEGER NOT NULL DEFAULT 0,
+    allowed_by TEXT,
     created_at INTEGER NOT NULL,
     ended_at   INTEGER
   );

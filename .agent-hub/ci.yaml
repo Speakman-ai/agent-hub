@@ -274,6 +274,7 @@ jobs:
           packaged-server-files.test.ts
           release-images.test.ts
           card-epic-link-callers.test.ts
+          outreach-send-callers.test.ts
           production-mail-isolation.test.ts
           removed-qa-module.test.ts
           removed-rooms.test.ts

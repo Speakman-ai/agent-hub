@@ -10,19 +10,33 @@
  * origin under test. A name is resolved first and the checked address is the
  * one dialled, so DNS cannot point past the rule.
  *
- * This is not an egress policy: any other address is passed through.
+ * This is not an egress policy: any other address is passed through, unless the caller
+ * confines the browser ({@link BrowserConfinement}).
  */
 import { lookup } from 'node:dns/promises';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
+import { isRestrictedAddress } from './browser-navigation-url.js';
 import { isLoopbackHost } from './loopback-host.js';
+
+/**
+ * Keeps every request of a browser, whatever made it, to the addresses `allows` accepts:
+ * pages, redirects, scripts, fetches, beacons, WebSockets, workers and other windows. Names
+ * that lead to an address that is not public are refused as well.
+ */
+export interface BrowserConfinement {
+  /** Asked with the origin, such as `https://example.com`. The path is not known for HTTPS. */
+  allows: (origin: string) => boolean;
+  onRefused?: (hostname: string) => void;
+}
 
 export interface BrowserEgressProxyDeps {
   resolve?: (hostname: string) => Promise<string[]>;
   /** Addresses of this machine's interfaces. */
   ownAddresses?: () => string[];
+  confine?: BrowserConfinement | undefined;
 }
 
 export interface BrowserEgressProxy {
@@ -35,6 +49,8 @@ const REFUSED =
   'Refused: this address is the Hub machine, not the environment under test. ' +
   "The app must reach its other ports on the page's own origin, under " +
   '/api/sessions/<id>/preview/proxy/p/<port>/ (take the prefix from document.baseURI).';
+
+const OUTSIDE = 'Refused: this browser is kept on one site, and this address is not on it.';
 
 const HOP_BY_HOP = new Set([
   'connection',
@@ -90,10 +106,19 @@ export async function startBrowserEgressProxy(
     deps.resolve ??
     (async (host: string) => (await lookup(host, { all: true })).map((a) => a.address));
   const ownAddresses = deps.ownAddresses ?? interfaceAddresses;
+  const { confine } = deps;
 
   /** The address to dial, or null when it is this machine. Throws when the name does not resolve. */
   async function target(hostname: string, port: number): Promise<string | null> {
     const host = bareHost(hostname);
+    if (confine) {
+      const scheme = port === 443 ? 'https' : 'http';
+      const origin = new URL(`${scheme}://${hostname}:${port}`).origin;
+      if (!confine.allows(origin)) {
+        confine.onRefused?.(host);
+        return null;
+      }
+    }
     try {
       const allowed = new URL(allowedOrigin());
       if (bareHost(allowed.hostname) === host && portOf(allowed) === port) return host;
@@ -103,6 +128,7 @@ export async function startBrowserEgressProxy(
     if (isLoopbackHost(host) || host.endsWith('.localhost')) return null;
     const addresses = net.isIP(host) ? [host] : await resolve(host);
     if (addresses.length === 0) throw new Error(`${host} did not resolve`);
+    if (confine && addresses.some(isRestrictedAddress)) return null;
     const own = ownAddresses();
     return addresses.some((a) => isOwnAddress(a, own)) ? null : addresses[0];
   }
@@ -126,7 +152,7 @@ export async function startBrowserEgressProxy(
       }
       if (url.protocol !== 'http:') return fail(400, 'Unsupported scheme.');
       const address = await target(url.hostname, portOf(url));
-      if (!address) return fail(403, REFUSED);
+      if (!address) return fail(403, confine ? OUTSIDE : REFUSED);
       const headers: http.OutgoingHttpHeaders = {};
       for (const [key, value] of Object.entries(req.headers)) {
         if (!HOP_BY_HOP.has(key)) headers[key] = value;

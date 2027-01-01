@@ -336,6 +336,7 @@ export const SKILL_BUILDER_INELIGIBLE_ROLES: readonly string[] = [
   'hub-assistant',
   'qa',
   'product',
+  'outreach',
 ];
 
 /**

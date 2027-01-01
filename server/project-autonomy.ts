@@ -22,6 +22,7 @@ import {
   type ProductOwnerSettingKey,
 } from '../shared/utils/productOwner.js';
 import { defaultAlwaysAsk, getAlwaysAskKind, withAlwaysAsk } from './always-ask-kinds.js';
+import { askAboutOutreachAgain } from './outreach-ask.js';
 import type { Project } from './types.js';
 
 /** What is about to start. Open, so another module can name its own kind. */
@@ -373,11 +374,11 @@ export function takenOverAutonomy(
   now: Date = new Date(),
 ): ProjectAutonomy {
   const change = { fromUserId: current.ownerUserId, toUserId: userId, at: now.toISOString() };
-  return {
+  return askAboutOutreachAgain({
     ...current,
     ownerUserId: userId,
     ownerChanges: [...(current.ownerChanges ?? []), change],
-  };
+  });
 }
 
 /** Test seam. */

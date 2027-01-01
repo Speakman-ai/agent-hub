@@ -1332,6 +1332,7 @@ export class ProjectBundleImporter {
           this.ctx.runnerMachine &&
           this.ctx.importingUserId &&
           role !== 'qa' &&
+          role !== 'outreach' &&
           role !== 'reviewer'
         ) {
           row.runner_kind = 'desktop';

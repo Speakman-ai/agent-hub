@@ -184,6 +184,8 @@ const NOT_A_JOB: Record<string, string> = {
   initDeployPersonApproval: 'wiring',
   initDomainChangeApproval: 'wiring',
   initSecurityFixApproval: 'wiring',
+  initOutreachPlatform: 'wires dependencies',
+  initOutreachApproval: 'hears answers; the drafts are sent by the job',
   initAnnouncementApproval: 'wiring',
   initBackgroundAgentSessionHook: 'wiring',
   initAgentChannels: 'wiring',
@@ -329,6 +331,12 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
   ],
   // Every step that starts something goes through it.
   'launch-runs': [['launch-run.ts', 'lookAt']],
+  // What a person allowed goes out during a pause. `moveDrafts` asks for everything else.
+  outreach: [
+    ['outreach.ts', 'begin'],
+    ['outreach.ts', 'draft'],
+    ['outreach-send.ts', 'moveDrafts'],
+  ],
   'product-owner': [
     ['product-owner.ts', 'plan'],
     ['product-owner.ts', 'start'],

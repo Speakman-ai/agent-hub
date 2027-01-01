@@ -31,7 +31,8 @@ export function defaultBranchFixAgentOptions(project: unknown): AutoFixAgentOpti
         a.id !== '' &&
         a.active !== false &&
         a.role !== 'reviewer' &&
-        a.role !== 'qa',
+        a.role !== 'qa' &&
+        a.role !== 'outreach',
     )
     .map((a) => ({ id: a.id, name: a.name || a.id }));
 }

@@ -347,6 +347,26 @@ describe('an announcement', () => {
     expect(readAnnouncement(id)!.state).toBe('sent');
   });
 
+  it('is sent without a second question when it was allowed before it came in', async () => {
+    const submit = () =>
+      submitAnnouncement({
+        ...{ project: shop(), subject: 'Allowed', text: 'Hello', askedBy: 'Outreach' },
+        allowedBy: 'owner-1',
+      }) as { id: string };
+    const { id } = submit();
+    await mail.sync();
+    await mail.sync();
+    expect(approvals()).toEqual([]);
+    expect(mail.sent).toHaveLength(2);
+    expect(readAnnouncement(id)!.state).toBe('sent');
+    // An app that is not self-running any more may send nothing, whoever allowed it.
+    const late = submit();
+    projects[0] = project('shop', { autonomy: undefined });
+    await mail.sync();
+    expect(mail.sent).toHaveLength(2);
+    expect(readAnnouncement(late.id)!.state).toBe('failed');
+  });
+
   it('ends for good when the relay lost it', async () => {
     const id = announce();
     await mail.sync();

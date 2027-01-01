@@ -266,6 +266,7 @@ describe('agent autonomy flag (mobile)', () => {
     expect(isAutonomyLockedOff({ role: 'skill-builder' })).toBe(true); // coach, not Dev
     expect(isAutonomyLockedOff({ role: 'qa' })).toBe(true);
     expect(isAutonomyLockedOff({ role: 'product' })).toBe(true);
+    expect(isAutonomyLockedOff({ role: 'outreach' })).toBe(true);
     expect(isAutonomyLocked({ role: 'sub' })).toBe(false);
     expect(isAutonomyLocked({ role: 'frontend' })).toBe(false);
   });

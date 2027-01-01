@@ -180,7 +180,7 @@ export const CASE_APPROVAL_LABELS: Record<AcceptanceCaseApproval, string> = {
   auto: 'Auto approve',
 };
 
-const NO_CODE_AGENT_ROLES: ReadonlySet<string> = new Set(['qa', 'reviewer', 'docs']);
+const NO_CODE_AGENT_ROLES: ReadonlySet<string> = new Set(['qa', 'reviewer', 'docs', 'outreach']);
 
 /** Anything unknown needs a person. */
 export function caseApprovalOf(value: unknown): AcceptanceCaseApproval {

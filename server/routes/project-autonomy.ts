@@ -15,6 +15,8 @@
  */
 import { Router, type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../auth.js';
+import { getAuthRecord } from '../auth-store.js';
+import { letsOutreachOut } from '../outreach-ask.js';
 import { hasAtLeastRole } from '../roles.js';
 import { z, registerPath } from '../openapi/registry.js';
 import { ProjectAutonomySchema } from '../openapi/schemas/project-autonomy.js';
@@ -43,6 +45,7 @@ import {
   hasModelSpendCap,
   type ProjectAutonomy,
 } from '../../shared/utils/projectAutonomy.js';
+import { OUTREACH_ERROR } from '../../shared/utils/outreach.js';
 import type { Project, RouteDeps } from '../types.js';
 
 export interface AutonomyRefusal {
@@ -132,6 +135,34 @@ export function autonomyLooseningRefusal(
         403,
         AUTONOMY_ERROR.requiresPerson,
         'A change that can loosen a limit of a self-running project must be made by a person signed in to Agent Hub, not with an API key.',
+      )
+    : null;
+}
+
+/** Whether this is the person automatic work runs as, sitting there themselves. */
+export function isAutonomyOwner(req: Request, project: Project): boolean {
+  const { authUserId, authLocalOrgBypass } = req as AuthenticatedRequest;
+  const owner = project.autonomy?.ownerUserId;
+  if (!project.autonomy || !isPersonStart(req)) return false;
+  // An install without sign-in has one person, who is everybody.
+  if (authLocalOrgBypass || (!authUserId && !getAuthRecord())) return true;
+  return !!owner && owner === authUserId;
+}
+
+/**
+ * Why `next` may not be stored, or null: what the outreach agent drafts may leave without
+ * asking only when the person whose name and mailbox it uses says so, and no other Admin.
+ */
+export function outreachOwnerRefusal(
+  req: Request,
+  project: Project,
+  next: ProjectAutonomy,
+): AutonomyRefusal | null {
+  return letsOutreachOut(project.autonomy!, next) && !isAutonomyOwner(req, project)
+    ? refusal(
+        403,
+        OUTREACH_ERROR.requiresOwner,
+        'Only the person this project runs as, signed in themselves, can let outreach go out without asking, raise its daily limits or change who messages are from.',
       )
     : null;
 }

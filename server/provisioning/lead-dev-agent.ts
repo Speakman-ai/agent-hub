@@ -1,6 +1,7 @@
 /** The agents a provisioned project starts with. Its roster is empty until then. */
 import { mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
+import { ensureOutreachAgent, isOutreachAgent } from '../outreach-agent.js';
 import { ensureProductAgent, isProductAgent } from '../product-owner-agent.js';
 import type { Agent, Project, RouteDeps } from '../types.js';
 
@@ -8,7 +9,9 @@ export type AgentSeedDeps = Pick<RouteDeps, 'saveProjects' | 'getProjectDataDir'
 
 /** Seed the lead dev agent when the roster is empty. Returns the agent. */
 export function seedLeadDevAgent(project: Project, deps: AgentSeedDeps): Agent {
-  const existing = project.agents.find((a) => a.role !== 'reviewer' && !isProductAgent(a));
+  const existing = project.agents.find(
+    (a) => a.role !== 'reviewer' && !isProductAgent(a) && !isOutreachAgent(a),
+  );
   if (existing) return existing;
 
   const agentId = `${project.id}-dev`;
@@ -39,7 +42,8 @@ export function seedLeadDevAgent(project: Project, deps: AgentSeedDeps): Agent {
 
 /**
  * The dev agent of a project that is being launched, with the Reviewer and the QA agent
- * its changes need, and the product owner that plans after the launch. Seeds what is missing, so it can be called again. `mayWrite` throws
+ * its changes need, the product owner that plans after the
+ * launch and the outreach agent. Seeds what is missing, so it can be called again. `mayWrite` throws
  * when the project is no longer among the loaded ones.
  */
 export async function ensureLeadDevAgent(
@@ -54,5 +58,6 @@ export async function ensureLeadDevAgent(
   ensureReviewerAgents();
   ensureQaAgents(project.id);
   ensureProductAgent(project, deps);
+  ensureOutreachAgent(project, deps);
   return agent;
 }

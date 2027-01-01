@@ -1,3 +1,4 @@
+import { OUTREACH_AGENT_CHAT_REFUSAL, isOutreachAgent } from '../outreach-agent.js';
 import {
   isProductAgent,
   productAgentModeRefusal,
@@ -898,6 +899,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       }
       desktopRunner = runnerCheck;
     }
+    if (isOutreachAgent(found?.agent)) return res.status(403).json(OUTREACH_AGENT_CHAT_REFUSAL);
     const { engine, model } = resolveEffectiveEngineAndModel(config, {
       agentId: agentIdParam,
       agentEngine: found?.agent?.engine || 'claude-code',
@@ -1310,6 +1312,7 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     }
     if (isQaAgent(found.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
     if (isProductAgent(found.agent)) return res.status(403).json(PRODUCT_AGENT_NO_TICKETS);
+    if (isOutreachAgent(found.agent)) return res.status(403).json(OUTREACH_AGENT_CHAT_REFUSAL);
 
     const taskId = uuidv4();
     const sessionId = uuidv4();
@@ -4380,6 +4383,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (isProductAgent(targetFound.agent)) {
         return res.status(403).json(PRODUCT_AGENT_NO_TICKETS);
       }
+      if (isOutreachAgent(targetFound.agent)) {
+        return res.status(403).json(OUTREACH_AGENT_CHAT_REFUSAL);
+      }
       // An Orchestrate chat starts Dev-agent workers only, the same rule
       // /sessions/dispatch enforces.
       if (
@@ -4695,6 +4701,9 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
       if (isQaAgent(targetFound.agent)) return res.status(403).json(QA_AGENT_CHAT_REFUSAL);
       if (isProductAgent(targetFound.agent)) {
         return res.status(403).json(PRODUCT_AGENT_NO_TICKETS);
+      }
+      if (isOutreachAgent(targetFound.agent)) {
+        return res.status(403).json(OUTREACH_AGENT_CHAT_REFUSAL);
       }
 
       if (autoStart && !handleChat) {
