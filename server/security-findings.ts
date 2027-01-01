@@ -24,6 +24,7 @@ import {
   type ScanEvidence,
   type ScannedVersion,
 } from './security-evidence-store.js';
+import { findingState, statusOfState, type ScanStatus } from './security-finding-state.js';
 import {
   foundInMergedCode,
   mergeOfFinding,
@@ -53,6 +54,7 @@ import {
   isHubManagedRule,
   tabLabel,
   type SecurityCategory,
+  type SecurityFindingState,
 } from '../shared/utils/securityScanner.js';
 
 export const SECURITY_CARD_SOURCE: CardSourceType = 'security_finding';
@@ -94,6 +96,8 @@ export interface FindingWork {
    * last look. `fix_note` says it in words. Null when no such fix is waited for.
    */
   fix_standing: FixStanding | null;
+  /** Whether visitors got the merged fix at that look. Null: git could not tell. */
+  fix_live: 0 | 1 | null;
   /** JSON of what its owner has yet to be told. */
   notice: string | null;
 }
@@ -129,18 +133,13 @@ export const listFindingWork = (projectId: string): FindingWork[] =>
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'unknown'];
 
-/** Open ones, the most severe first and then the oldest. */
-export const openFindingWork = (projectId: string): FindingWork[] =>
-  rows(`project_id = ? AND status = 'open'`, projectId).sort(
-    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity),
-  );
+/** The most severe first. */
+const bySeverity = (a: Pick<FindingWork, 'severity'>, b: Pick<FindingWork, 'severity'>): number =>
+  SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity);
 
-/** Findings that were fixed in [from, to). */
-export const fixedFindingWork = (projectId: string, from: number, to: number): FindingWork[] =>
-  rows(
-    `project_id = ? AND status = 'fixed' AND closed_at >= ? AND closed_at < ?`,
-    ...[projectId, from, to],
-  );
+/** What is still to be followed up, the most severe first and then the oldest. */
+export const openFindingWork = (projectId: string): FindingWork[] =>
+  rows(`project_id = ? AND status = 'open'`, projectId).sort(bySeverity);
 
 const BEING_FIXED: readonly string[] = ['waiting', 'asked', 'running', 'merged'];
 
@@ -148,13 +147,13 @@ const BEING_FIXED: readonly string[] = ['waiting', 'asked', 'running', 'merged']
 export const isBeingFixed = (row: Pick<FindingWork, 'fix_state'>): boolean =>
   BEING_FIXED.includes(row.fix_state ?? '');
 
-/** Whether a session works on the card of this finding, on a self-running project. */
+/**
+ * Whether a self-running project has a fix of this finding already: a session works on its
+ * card, or one was merged and no scan has confirmed it yet.
+ */
 export function hasOwnFix(project: Project, findingId: string): boolean {
-  if (!project.autonomy?.enabled) return false;
-  const card = findingCard({
-    card_id: getFindingWork(project.id, findingId)?.card_id ?? null,
-  });
-  return !!card?.session_id && !cardIsDone(card);
+  const row = project.autonomy?.enabled ? getFindingWork(project.id, findingId) : null;
+  return !!row && (sessionWorksOn(row) || mergedFix(row) !== null);
 }
 
 /** Cards whose finding Agent Hub fixes now by itself, or asks a person about. */
@@ -248,10 +247,20 @@ export const findingCard = (row: Pick<FindingWork, 'card_id'>): KanbanCardRow | 
 const isRepairedByDeploy = (row: Pick<FindingWork, 'category' | 'agent_fixes'>): boolean =>
   row.category === 'live_site' && row.agent_fixes === 1;
 
-/** The merged fix of a live site finding that is waited for (`security-fix-outcome.ts`). */
-export function fixToJudge(row: FindingWork): FixMerge | null {
-  const card = findingCard(row);
-  if (!card || !isRepairedByDeploy(row)) return null;
+/** The merged fix of an open finding that nothing is decided about yet. */
+export function mergedFix(row: FindingWork): FixMerge | null {
+  const card = row.status === 'open' && row.agent_fixes ? findingCard(row) : null;
+  if (!card) return null;
+  const merge = mergeSince(row, card);
+  const foundAgain = merge && !isRepairedByDeploy(row) && foundInMergedCode(row, merge.at);
+  return foundAgain ? null : merge;
+}
+
+/** The one of the live site, which `security-fix-outcome.ts` decides about. */
+export const fixToJudge = (row: FindingWork): FixMerge | null =>
+  isRepairedByDeploy(row) ? mergedFix(row) : null;
+
+function mergeSince(row: FindingWork, card: KanbanCardRow): FixMerge | null {
   if (row.fix_state === 'merged') {
     return mergeOfFinding(row, card) ?? { at: row.merged_at ?? row.opened_at, sha: null };
   }
@@ -259,6 +268,68 @@ export function fixToJudge(row: FindingWork): FixMerge | null {
   const merge = mergeOfFinding(row, card);
   return merge && merge.at > row.opened_at ? merge : null;
 }
+
+function sessionWorksOn(row: FindingWork): boolean {
+  const card = findingCard(row);
+  return !!card?.session_id && !cardIsDone(card);
+}
+
+// How each finding stands
+
+export interface TrackedFinding {
+  work: FindingWork;
+  scanStatus: ScanStatus;
+  state: SecurityFindingState;
+}
+
+function stateOf(project: Project, work: FindingWork, scanStatus: ScanStatus) {
+  if (!project.autonomy?.enabled) return findingState(scanStatus, null);
+  const merged = mergedFix(work);
+  return findingState(scanStatus, {
+    merged: merged && (isRepairedByDeploy(work) ? 'live_site' : 'code'),
+    inWork: work.fix_state === 'running' || sessionWorksOn(work),
+  });
+}
+
+/**
+ * The findings of a project with the state every reader uses, the most severe first and then
+ * the oldest. Empty on a project created without the self-running option.
+ */
+export function trackedFindings(project: Project): TrackedFinding[] {
+  if (!project.autonomy) return [];
+  const scans = new Map(
+    getDb()
+      .prepare(
+        `SELECT id, status FROM security_scan_findings WHERE project_id = @id
+         UNION ALL SELECT id, status FROM security_findings WHERE project_id = @id`,
+      )
+      .raw()
+      .all({ id: project.id }) as Array<[string, ScanStatus]>,
+  );
+  return listFindingWork(project.id)
+    .sort(bySeverity)
+    .map((work) => {
+      const scanStatus = scans.get(work.finding_id) ?? work.status;
+      return { work, scanStatus, state: stateOf(project, work, scanStatus) };
+    });
+}
+
+/** What is known about a merged fix that is not confirmed, in full sentences. */
+export const unverifiedText = (work: FindingWork): string =>
+  work.fix_standing && work.fix_note
+    ? work.fix_note
+    : 'A fix was merged. The next scan shows whether it worked.';
+
+/** Those no scan has confirmed as repaired, and nobody dismissed. */
+export const openFindings = (project: Project): TrackedFinding[] =>
+  trackedFindings(project).filter((f) => statusOfState(f.state) === 'open');
+
+/** Findings that were fixed in [from, to). */
+export const fixedFindings = (project: Project, from: number, to: number): TrackedFinding[] =>
+  trackedFindings(project).filter(
+    ({ state, work }) =>
+      state === 'fixed' && work.closed_at !== null && work.closed_at >= from && work.closed_at < to,
+  );
 
 export const cardIsDone = (card: KanbanCardRow): boolean => isColumnDone(columnName(card));
 export const cardNotStarted = (card: KanbanCardRow): boolean =>
@@ -390,7 +461,8 @@ function lastRunOf(projectId: string, scanner: string): number | null {
 
 const NO_FIX: FindingWorkPatch = {
   ...{ fix_state: null, fix_note: null, attempts: 0, session_id: null, idle_ms: 0, retry_at: 0 },
-  ...{ merged_at: null, approval_id: null, approved: 0, fix_standing: null },
+  ...{ merged_at: null, approval_id: null, approved: 0 },
+  ...{ fix_standing: null, fix_live: null },
 };
 
 export function syncSecurityFindings(
@@ -452,8 +524,8 @@ export function syncSecurityFindings(
       const status = before?.status ?? 'open';
       if (status === found.status) continue;
       // A scan of the version before the fix may miss it as well.
-      const byDeploy = found.status === 'fixed' && found.id !== deps.repaired;
-      if (byDeploy && project.autonomy!.enabled && before && fixToJudge(before)) continue;
+      const unverified = before && stateOf(project, before, found.status) === 'fix_unverified';
+      if (unverified && found.id !== deps.repaired) continue;
       const key = { project_id: project.id, finding_id: found.id };
       if (found.status === 'open') {
         patchFindingWork(key, {
@@ -504,7 +576,7 @@ export function syncSecurityFindings(
         const notRepaired = !isRepairedByDeploy(row) && foundInMergedCode(row, doneAt);
         if (doneAt <= row.opened_at || notRepaired) {
           releaseFindingCard(project.id, card, STILL_FOUND_NOTE);
-          patch.fix_standing = null;
+          Object.assign(patch, { fix_standing: null, fix_live: null });
           boardChanged = true;
         }
       }
@@ -535,6 +607,17 @@ export function onSecurityFindings(fn: (project: Project) => void): () => void {
   return () => void listeners.delete(fn);
 }
 
+/** The findings the runs since then saw on the live site. Ask before the next scan. */
+const seenOnSite = (projectId: string, startedAt: number): string[] =>
+  getDb()
+    .prepare(
+      `SELECT f.id FROM security_scan_findings f
+         JOIN security_scan_runs r ON r.id = f.last_scan_id
+        WHERE f.project_id = ? AND r.category = 'live_site' AND r.started_at >= ?`,
+    )
+    .pluck()
+    .all(projectId, startedAt) as string[];
+
 /**
  * A scan ended, whatever started it: keep its result for the evidence log and act on what
  * it found. Never throws, since the scan itself is done.
@@ -564,6 +647,7 @@ export function noteSecurityScan(
       .all(project.id, scan.startedAt) as ScanEvidence['runs'];
     const runs = since.filter((run) => scan.categories.includes(run.category));
     // A scan of another branch says nothing about the project, and stores no run.
+    const ofSite = runs.some((run) => run.category === 'live_site');
     if (runs.length > 0) {
       recordEvidence(project.id, {
         ...{ kind: 'scan', at: deps.now ?? Date.now(), sourceKey: `scan:${scan.id}` },
@@ -571,6 +655,7 @@ export function noteSecurityScan(
           ...{ trigger: scan.trigger, startedAt: scan.startedAt, commit: scan.commit ?? null },
           ...{ deploymentId: deps.deploymentId ?? null, runs },
           ...(scan.live !== undefined && { live: scan.live }),
+          ...(ofSite && { found: seenOnSite(project.id, scan.startedAt) }),
         },
       });
     }

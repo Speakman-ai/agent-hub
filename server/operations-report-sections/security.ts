@@ -4,7 +4,12 @@
  */
 import { registerReportSection, reportList } from '../operations-report-registry.js';
 import { mergedChangeEvidence } from '../security-evidence-changes.js';
-import { fixedFindingWork, openFindingWork, type FindingWork } from '../security-findings.js';
+import {
+  fixedFindings,
+  openFindings,
+  unverifiedText,
+  type TrackedFinding,
+} from '../security-findings.js';
 import { countText, durationText, type ReportItem } from '../../shared/utils/operationsReport.js';
 
 const LEVELS = [
@@ -20,25 +25,25 @@ registerReportSection({
   title: 'Security findings',
   order: 55,
   read({ project, from, to, now }) {
-    const open = openFindingWork(project.id);
-    const fixed = fixedFindingWork(project.id, from, to);
+    const open = openFindings(project);
+    const fixed = fixedFindings(project, from, to).map((f) => f.work);
     const unchecked = mergedChangeEvidence(project.id, from, to).filter((c) => !c.checked);
     const route = `#/security/${encodeURIComponent(project.id)}`;
-    const ofLevel = (level: string) => open.filter((f) => f.severity === level);
-    const openItem = (f: FindingWork): ReportItem => ({
+    const ofLevel = (level: string) => open.filter((f) => f.work.severity === level);
+    const openItem = ({ work: f, state }: TrackedFinding): ReportItem => ({
       title: f.title,
-      detail: `Open for ${durationText(now - f.opened_at)}.${f.fix_standing ? ` ${f.fix_note}` : ''}`,
+      detail: `Open for ${durationText(now - f.opened_at)}.${state === 'fix_unverified' ? ` ${unverifiedText(f)}` : ''}`,
       at: new Date(f.opened_at).toISOString(),
       route,
     });
-    const unverified = open.filter((f) => f.fix_standing === 'unverified');
+    const unverified = open.filter((f) => f.state === 'fix_unverified');
     const urgent = ofLevel('critical').length + ofLevel('high').length;
     return {
       facts: [
         `Security findings open when this report was made: ${open.length}, of which ${urgent} are critical or high. Fixed in this period: ${fixed.length}.`,
         ...(unverified.length > 0
           ? [
-              `Open findings with a merged fix that could not be verified: ${unverified.length}. They are neither repaired nor work for the next epic.`,
+              `Open findings with a merged fix that no scan has confirmed: ${unverified.length}. They are neither repaired nor work for the next epic.`,
             ]
           : []),
         ...(unchecked.length > 0
@@ -85,7 +90,7 @@ registerReportSection({
       ],
       notes: open.length === 0 ? ['No security finding is open.'] : [],
       waiting: open
-        .filter((f) => !f.agent_fixes && ['critical', 'high'].includes(f.severity))
+        .filter(({ work: f }) => !f.agent_fixes && ['critical', 'high'].includes(f.severity))
         .map((f) => ({ ...openItem(f), detail: 'No change of the repository repairs this.' })),
     };
   },

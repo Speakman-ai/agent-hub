@@ -19,7 +19,12 @@
  *     day;
  *   - `oldscan`: the same, but its last scan is from right after the merge;
  *   - `working`: as `unscanned`, but the site no longer gives its orders to anyone, so the
- *     next scan finds nothing.
+ *     next scan finds nothing;
+ *   - `unconfirmed`: merged and deployed like these, but a scan of the version before the fix
+ *     missed the finding, and the only scan since could not run the check, because the
+ *     feature map is unreadable. No later scan can run it either;
+ *   - `confirmable`: the same without that last scan and with a readable map, so the next scan
+ *     confirms the fix.
  *
  * `self-running-next-security` (`product-owner.ts`) has two high findings its product owner
  * plans first, and the reports project (`operations-reports.ts`) findings in its report.
@@ -77,7 +82,9 @@ export type SeedSecurity =
   | 'unscanned'
   | 'neverdeployed'
   | 'oldscan'
-  | 'working';
+  | 'working'
+  | 'unconfirmed'
+  | 'confirmable';
 
 export const SECURITY_PROJECTS: Record<SeedSecurity, string> = {
   critical: 'self-running-security-critical',
@@ -91,10 +98,13 @@ export const SECURITY_PROJECTS: Record<SeedSecurity, string> = {
   neverdeployed: 'self-running-security-never-deployed',
   oldscan: 'self-running-security-old-scan',
   working: 'self-running-security-working',
+  unconfirmed: 'self-running-security-unconfirmed',
+  confirmable: 'self-running-security-confirmable',
 };
 
 const MERGED_FIXES = [
-  ...(['refound', 'undeployed', 'unscanned', 'neverdeployed', 'oldscan', 'working'] as const),
+  ...(['refound', 'undeployed', 'unscanned', 'neverdeployed', 'oldscan'] as const),
+  ...(['working', 'unconfirmed', 'confirmable'] as const),
 ];
 type MergedFix = (typeof MERGED_FIXES)[number];
 const isMergedFix = (kind: SeedSecurity): kind is MergedFix =>
@@ -103,6 +113,9 @@ const isMergedFix = (kind: SeedSecurity): kind is MergedFix =>
 /** Their feature map says that the orders need signing in. */
 export const guardsOrders = (kind: SeedSecurity): boolean =>
   kind === 'critical' || isMergedFix(kind);
+
+/** Those whose site asks for a sign-in by now. */
+const REPAIRED: readonly SeedSecurity[] = ['working', 'unconfirmed', 'confirmable'];
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
@@ -132,7 +145,7 @@ function answer(url: string): SiteAnswer {
   const of = (kind: SeedSecurity) => hostname.startsWith(`${SECURITY_PROJECTS[kind]}.`);
   const kinds = Object.keys(SECURITY_PROJECTS) as SeedSecurity[];
   const asked = pathname === ORDERS ? kinds.find((kind) => guardsOrders(kind) && of(kind)) : null;
-  if (asked === 'working') return page({ status: 401, body: 'Sign in first' });
+  if (asked && REPAIRED.includes(asked)) return page({ status: 401, body: 'Sign in first' });
   if (asked) {
     headers['content-type'] = 'application/json';
     return page({ body: '[{"id":1041,"total":"18.50"}]' });
@@ -169,6 +182,8 @@ interface SeededScan {
   trigger: 'schedule' | 'deploy';
   category: ScanCategory;
   findings: ScanFindingInput[];
+  /** The rules it could not check. */
+  skipped?: string[];
   /** The deployment it followed. */
   deploymentId?: string;
 }
@@ -231,11 +246,14 @@ const ORDERS_FINDING: ScanFindingInput = {
 /** Scans as the Hub made them then, oldest first. */
 export function seedScans(project: Project, scans: SeededScan[]): void {
   const store = createScanFindingsStore(getDb());
-  for (const { at, trigger, category, findings, deploymentId } of scans) {
+  for (const { at, trigger, category, findings, deploymentId, skipped } of scans) {
     const startedAt = at - 2 * MINUTE;
+    const notEvaluated = skipped?.map((ruleId) => ({
+      ...{ ruleId, reason: '.agent-hub/features.yaml could not be read' },
+    }));
     store.recordRun({
       ...{ projectId: project.id, scanner: SCANNERS[category]!, category, ref: 'main' },
-      ...{ startedAt, finishedAt: at, result: { findings } },
+      ...{ startedAt, finishedAt: at, result: { findings, notEvaluated } },
     });
     noteSecurityScan(
       project,
@@ -260,14 +278,14 @@ export function seedReportedFindings(projectId: string, week: number): void {
 
 // The projects
 
-/** Before the repository is hosted. */
-export function commitFeatureMap(cwd: string): void {
+/** Before the repository is hosted. The map of `unconfirmed` cannot be read. */
+export function commitFeatureMap(cwd: string, kind?: SeedSecurity): void {
   mkdirSync(path.join(cwd, '.agent-hub'), { recursive: true });
   writeFileSync(
     path.join(cwd, '.agent-hub', 'features.yaml'),
     [
       'version: 1',
-      'features:',
+      kind === 'unconfirmed' ? 'features: [' : 'features:',
       '  - id: orders',
       '    name: Orders',
       `    route: ${ORDERS}`,
@@ -406,17 +424,28 @@ function seedMergedFix(project: Project, kind: MergedFix, now: number): void {
     kind === 'refound'
       ? seedProductionDeployAt(project, headOf(project), merged + 5000)
       : undefined;
+  const missed = kind === 'unconfirmed' || kind === 'confirmable';
   seedScans(project, [
     {
       ...{ ...scan, at: merged + 10 * MINUTE, deploymentId },
+      ...(missed && { findings: [] }),
       trigger: deploymentId ? 'deploy' : 'schedule',
     },
     ...(kind === 'neverdeployed'
       ? [{ ...scan, at: merged + DAY + 60 * MINUTE, trigger: 'schedule' as const }]
       : []),
   ]);
-  if (kind === 'unscanned' || kind === 'working') {
-    seedProductionDeployAt(project, headOf(project), merged + 23 * 60 * MINUTE);
+  if (kind === 'unscanned' || kind === 'working' || missed) {
+    const at = merged + 23 * 60 * MINUTE;
+    const live = seedProductionDeployAt(project, headOf(project), at);
+    if (kind !== 'unconfirmed') return;
+    const skipped = [ORDERS_FINDING.ruleId];
+    seedScans(project, [
+      {
+        ...{ ...scan, findings: [], skipped, at: at + 10 * MINUTE },
+        ...{ trigger: 'deploy', deploymentId: live },
+      },
+    ]);
   }
 }
 

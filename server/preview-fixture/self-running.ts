@@ -989,6 +989,24 @@ const PROJECTS: Array<{
     security: 'working',
   },
   {
+    id: SECURITY_PROJECTS.unconfirmed,
+    name: 'Self-running (critical finding, its fix live and its check skipped)',
+    color: '#D97706',
+    icon: '🌫️',
+    epics: [],
+    hosted: true,
+    security: 'unconfirmed',
+  },
+  {
+    id: SECURITY_PROJECTS.confirmable,
+    name: 'Self-running (critical finding, its fix missed by an older scan)',
+    color: '#65A30D',
+    icon: '🔎',
+    epics: [],
+    hosted: true,
+    security: 'confirmable',
+  },
+  {
     id: 'self-running-next-security',
     name: 'Self-running (next epic, security findings)',
     color: '#0EA5E9',
@@ -1277,7 +1295,8 @@ export async function seedSelfRunningProjects(opts: {
         // A dev server setup starts only in a project that has its checks.
         commitSetupFiles(findProject(id)!.cwd!, 'ready');
       }
-      if (seed.security && guardsOrders(seed.security)) commitFeatureMap(findProject(id)!.cwd!);
+      if (seed.security && guardsOrders(seed.security))
+        commitFeatureMap(findProject(id)!.cwd!, seed.security);
       if (seed.goals) commitGoals(findProject(id)!.cwd!, seed.goals);
       await send('POST', `${base}/git-host/enable`, { importFrom: 'cwd' });
       // It goes on in the background, and a switch before its end would lose what it saves.

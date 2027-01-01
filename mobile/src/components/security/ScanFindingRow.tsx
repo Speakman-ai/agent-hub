@@ -1,6 +1,11 @@
 import React from 'react';
 import { Text, TouchableOpacity, View, StyleSheet } from 'react-native';
-import { findingCategory, tabLabel, triageVerdict } from '@shared/utils/securityScanner';
+import {
+  findingCategory,
+  findingStatusLabel,
+  tabLabel,
+  triageVerdict,
+} from '@shared/utils/securityScanner';
 import { colors } from '../../theme/colors';
 import {
   findingRowSubtitle,
@@ -8,12 +13,6 @@ import {
   severityColor,
   TRIAGE_TONE_COLOR,
 } from '../../utils/securityScannerUi';
-
-const STATUS_LABEL: Record<string, string> = {
-  open: 'Open',
-  fixed: 'Fixed',
-  dismissed: 'Dismissed',
-};
 
 /** A secret, code, IaC or cloud finding in the list. Tapping opens the detail sheet. */
 export default function ScanFindingRow({
@@ -46,7 +45,9 @@ export default function ScanFindingRow({
           </View>
         ) : null}
         <View style={styles.category}>
-          <Text style={styles.categoryText}>{STATUS_LABEL[finding.status] || finding.status}</Text>
+          <Text style={styles.categoryText} testID="scan-finding-status">
+            {findingStatusLabel(finding)}
+          </Text>
         </View>
         <Text style={styles.time}>{relativeTime(finding.last_seen_at)}</Text>
       </View>

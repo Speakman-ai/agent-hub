@@ -5146,6 +5146,11 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   } catch (_e) {
     /* column already present */
   }
+  try {
+    db.exec('ALTER TABLE security_finding_work ADD COLUMN fix_live INTEGER');
+  } catch (_e) {
+    /* column already present */
+  }
   db.exec(STOP_HISTORY_SCHEMA);
   db.exec(LAUNCH_RUN_SCHEMA);
   try {

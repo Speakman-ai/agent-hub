@@ -36,6 +36,44 @@ export const AutomaticFixSchema = z
       'What Agent Hub does by itself about an open critical finding of a self-running project. Absent for every other finding and project.',
   });
 
+/** On findings of a project with the self-running option on. */
+export const FindingTrackingSchema = z
+  .object({
+    state: z.enum(['open', 'fix_in_progress', 'fix_unverified', 'fixed', 'dismissed']).openapi({
+      description:
+        '`fix_unverified`: a fix was merged, and no scan has confirmed yet that it worked. Its `status` is `open`.',
+    }),
+    scanStatus: z.enum(['open', 'fixed', 'dismissed']).openapi({
+      description:
+        'What the scans alone say. Can be `fixed` while `status` is `open`: a scan of a version without the fix missed the finding, and none has confirmed the fix.',
+    }),
+    fixLive: z.boolean().nullable().openapi({
+      description: 'Whether the merged fix is live. Null: not known, or no fix is waited for.',
+    }),
+    text: z.string().nullable(),
+    scans: z
+      .array(
+        z.object({
+          at: z.number(),
+          result: z
+            .enum(['found', 'not_found', 'rule_skipped', 'failed', 'unknown'])
+            .openapi({ description: '`unknown`: what this scan said was not kept.' }),
+          commit: z.string().nullable(),
+          deploymentId: z.string().nullable(),
+          hasFix: z.boolean().nullable(),
+        }),
+      )
+      .openapi({
+        description:
+          'What the newest scans of the live site since the merge saw, and of which version.',
+      }),
+  })
+  .optional()
+  .openapi({
+    description:
+      'How a finding of a self-running project stands. `status`, the status filter and the counts follow it. Absent for every other project, where `status` is what the scans say.',
+  });
+
 export const SecurityFindingSchema = registerComponent(
   'SecurityFinding',
   z.object({
@@ -55,6 +93,7 @@ export const SecurityFindingSchema = registerComponent(
     last_seen_at: z.number(),
     scan_ref: z.string().nullable(),
     automaticFix: AutomaticFixSchema,
+    tracking: FindingTrackingSchema,
     category: z.literal('dependency').openapi({
       description: 'Always `dependency` for OSV dependency findings.',
     }),
@@ -123,6 +162,7 @@ export const SecurityScanFindingSchema = registerComponent(
     first_seen_at: z.number(),
     last_seen_at: z.number(),
     automaticFix: AutomaticFixSchema,
+    tracking: FindingTrackingSchema,
   }),
 );
 

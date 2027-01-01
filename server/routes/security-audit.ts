@@ -28,6 +28,7 @@ import {
 import {
   createScanFindingsStore,
   emptySeverityCounts,
+  type CategorySeverityCounts,
   type ScanFinding,
   type ScanFindingsStore,
   type ScanRun,
@@ -41,8 +42,13 @@ import {
   tryWithSecurityScanLock,
   type RunAllDeps,
 } from '../security-audit/run-all.js';
-import { securityCategoriesOf, type SecurityRunCategory } from '../security-audit/scan-types.js';
-import { automaticFixes, fixFindingForPerson } from '../security-fixes.js';
+import {
+  SCAN_CATEGORIES,
+  securityCategoriesOf,
+  type SecurityRunCategory,
+} from '../security-audit/scan-types.js';
+import { statusOfState } from '../security-finding-state.js';
+import { findingWires, fixFindingForPerson } from '../security-fixes.js';
 import { noteSecurityScan, syncSecurityFindings } from '../security-findings.js';
 import { hasAutofixSettings, isHubManagedRule } from '../../shared/utils/securityScanner.js';
 import { OsvAdvisorySource } from '../security-audit/osv.js';
@@ -286,6 +292,47 @@ export default function createSecurityAuditRoutes(
     return project;
   };
 
+  type FindingsFilter = { status?: ScanFinding['status']; category?: SecurityRunCategory };
+
+  const scannedFindings = (projectId: string, { status, category }: FindingsFilter) => ({
+    findings: [
+      ...(!category || category === 'dependency'
+        ? store()
+            .listFindings(projectId, status ? { status } : undefined)
+            .map(toFindingDto)
+        : []),
+      ...(category === 'dependency'
+        ? []
+        : scanStore().listFindings(projectId, { status, category }).map(toScanFindingDto)),
+    ],
+    openCounts: store().countOpenBySeverity(projectId),
+    scanCounts: scanStore().countOpenByCategory(projectId),
+  });
+
+  const reconciledFindings = (
+    projectId: string,
+    wires: NonNullable<ReturnType<typeof findingWires>>,
+    { status, category }: FindingsFilter,
+  ) => {
+    const all = scannedFindings(projectId, {}).findings.map((finding) => {
+      const wire = wires.get(finding.id);
+      return wire ? { ...finding, ...wire, status: statusOfState(wire.tracking.state) } : finding;
+    });
+    const openCounts = emptySeverityCounts();
+    const scanCounts = Object.fromEntries(
+      SCAN_CATEGORIES.map((c) => [c, emptySeverityCounts()]),
+    ) as CategorySeverityCounts;
+    for (const finding of all) {
+      if (finding.status !== 'open') continue;
+      const counts = finding.category === 'dependency' ? openCounts : scanCounts[finding.category];
+      counts[finding.severity in counts ? finding.severity : 'unknown'] += 1;
+    }
+    const findings = all.filter(
+      (f) => (!status || f.status === status) && (!category || f.category === category),
+    );
+    return { findings, openCounts, scanCounts };
+  };
+
   router.get('/api/projects/:projectId/security-audit/findings', (req: Request, res: Response) => {
     const project = findProjectOr404(req, res);
     if (!project) return;
@@ -300,30 +347,20 @@ export default function createSecurityAuditRoutes(
     if (category && !securityCategoriesOf(project).includes(category)) {
       return res.status(400).json({ error: `${category} is not a category of this project` });
     }
-    const dependencyFindings =
-      !category || category === 'dependency'
-        ? store()
-            .listFindings(project.id, status ? { status } : undefined)
-            .map(toFindingDto)
-        : [];
-    const scanFindings =
-      category === 'dependency'
-        ? []
-        : scanStore().listFindings(project.id, { status, category }).map(toScanFindingDto);
-    const fixes = automaticFixes(project);
-    const findings = [...dependencyFindings, ...scanFindings].map((finding) => {
-      const automaticFix = fixes.get(finding.id);
-      return automaticFix ? { ...finding, automaticFix } : finding;
-    });
+    // Where fixes are tracked, the scans are only half of the answer: filter and count what
+    // was made of both. Everywhere else the scanner tables decide, as they always did.
+    const wires = findingWires(project);
+    const { findings, openCounts, scanCounts } = wires
+      ? reconciledFindings(project.id, wires, { status, category })
+      : scannedFindings(project.id, { status, category });
     // Newest activity first across both tables; id breaks ties so the order is
     // stable between requests.
     findings.sort((a, b) => b.last_seen_at - a.last_seen_at || a.id.localeCompare(b.id));
     // openCounts keeps its dependency-only meaning for existing clients.
-    const openCounts = store().countOpenBySeverity(project.id);
-    const { live_site: liveSite, ...scanCounts } = scanStore().countOpenByCategory(project.id);
+    const { live_site: liveSite, ...otherCounts } = scanCounts;
     const countsByCategory = {
       dependency: { ...emptySeverityCounts(), ...openCounts },
-      ...scanCounts,
+      ...otherCounts,
       ...(project.autonomy && { live_site: liveSite }),
     };
     res.json({ findings, openCounts, countsByCategory });

@@ -1062,6 +1062,66 @@ describe('GET /security-audit/findings (merged with scanner findings)', () => {
   });
 });
 
+describe('GET /security-audit/findings of a project without the self-running option', () => {
+  it('answers exactly what the scanner tables say, for every filter', async () => {
+    const run = (at: number, category: 'code' | 'secret', rules: string[]) =>
+      scanStore.recordRun({
+        ...{ projectId: 'p1', scanner: `s-${category}`, category, startedAt: at, finishedAt: at },
+        result: {
+          findings: rules.map((ruleId) => ({
+            ...{ ruleId, severity: 'high' as const, title: ruleId, description: 'd' },
+            ...{ fingerprint: ruleId, controls: [] },
+          })),
+        },
+      });
+    run(1000, 'code', ['gone', 'stays', 'refused']);
+    run(1500, 'secret', ['key']);
+    run(2000, 'code', ['stays', 'refused']);
+    const idOf = (rule: string) => scanStore.listFindings('p1').find((f) => f.rule_id === rule)!.id;
+    scanStore.dismissFinding({ projectId: 'p1', id: idOf('refused'), reason: 'r', now: 2500 });
+    const row = (rule: string, category: string, status: string, seen: [number, number]) => ({
+      ...{ id: idOf(rule), project_id: 'p1', category, scanner: `s-${category}`, rule_id: rule },
+      ...{ severity: 'high', title: rule, description: 'd', file_path: null, line: null },
+      ...{ resource: null, fingerprint: rule, controls: [], snippet: null, status },
+      ...{ dismiss_reason: null, dismissed_by: null, dismissed_at: null, triage: null },
+      ...{ first_seen_at: seen[0], last_seen_at: seen[1] },
+    });
+    const open = [
+      row('stays', 'code', 'open', [1000, 2000]),
+      row('key', 'secret', 'open', [1500, 1500]),
+    ];
+    const fixed = [row('gone', 'code', 'fixed', [1000, 1000])];
+    const dismissed = [
+      {
+        ...row('refused', 'code', 'dismissed', [1000, 2000]),
+        ...{ dismiss_reason: 'r', dismissed_at: 2500 },
+      },
+    ];
+    const none = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
+    const one = { ...none, high: 1 };
+    const counts = {
+      openCounts: none,
+      countsByCategory: { dependency: none, secret: one, code: one, iac: none, cloud: none },
+    };
+    const get = async (query: string) =>
+      (
+        await request(makeApp({ store, scanStore }))
+          .get(`/api/projects/p1/security-audit/findings${query}`)
+          .expect(200)
+      ).text;
+    const newestFirst = [...open, ...fixed, ...dismissed].sort(
+      (a, b) => b.last_seen_at - a.last_seen_at || a.id.localeCompare(b.id),
+    );
+    expect(await get('?status=open')).toBe(JSON.stringify({ findings: open, ...counts }));
+    expect(await get('?status=fixed')).toBe(JSON.stringify({ findings: fixed, ...counts }));
+    expect(await get('?status=dismissed')).toBe(JSON.stringify({ findings: dismissed, ...counts }));
+    expect(await get('?category=code&status=open')).toBe(
+      JSON.stringify({ findings: open.slice(0, 1), ...counts }),
+    );
+    expect(await get('')).toBe(JSON.stringify({ findings: newestFirst, ...counts }));
+  });
+});
+
 describe('POST /security-audit/findings/:id/dismiss (scanner findings)', () => {
   it('dismisses a scanner finding and records the reason', async () => {
     const { secret } = seedScan();

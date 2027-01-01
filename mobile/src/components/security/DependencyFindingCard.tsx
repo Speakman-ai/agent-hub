@@ -1,11 +1,10 @@
 import React, { useState } from 'react';
 import { Alert, Linking, Text, TouchableOpacity, View, StyleSheet } from 'react-native';
 import { api } from '../../utils/api';
-import { AUTOMATIC_FIX_LABEL, automaticFixOf } from '@shared/utils/securityScanner';
+import { findingStatusLabel } from '@shared/utils/securityScanner';
+import FindingFixNotes from './FindingFixNotes';
 import { colors } from '../../theme/colors';
 import { relativeTime, severityColor } from '../../utils/securityScannerUi';
-
-const STATUS_LABEL: Record<string, any> = { open: 'Open', fixed: 'Fixed', dismissed: 'Dismissed' };
 
 /** A vulnerable dependency: package, advisory, fixed version, Fix and Dismiss. */
 export default function DependencyFindingCard({
@@ -86,18 +85,14 @@ export default function DependencyFindingCard({
           {item.package_name}@{item.package_version}
         </Text>
         <View style={styles.statusBadge}>
-          <Text style={styles.statusText}>{STATUS_LABEL[item.status] || item.status}</Text>
+          <Text style={styles.statusText}>{findingStatusLabel(item)}</Text>
         </View>
         <Text style={styles.time}>{relativeTime(item.last_seen_at)}</Text>
       </View>
 
       {item.summary ? <Text style={styles.summary}>{item.summary}</Text> : null}
 
-      {automaticFixOf(item) ? (
-        <Text style={styles.summary} testID="finding-automatic-fix">
-          {`${AUTOMATIC_FIX_LABEL} ${automaticFixOf(item)!.text}`}
-        </Text>
-      ) : null}
+      <FindingFixNotes finding={item} />
 
       <View style={styles.metaRow}>
         {item.advisory_url ? (

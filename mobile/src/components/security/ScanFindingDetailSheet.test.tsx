@@ -23,6 +23,7 @@ process.env.NODE_ENV = 'development';
 const React = await import('react');
 const TestRenderer = (await import('react-test-renderer')).default;
 const { default: ScanFindingDetailSheet } = await import('./ScanFindingDetailSheet');
+const { default: ScanFindingRow } = await import('./ScanFindingRow');
 process.env.NODE_ENV = originalNodeEnv;
 const act = TestRenderer.act;
 
@@ -82,6 +83,29 @@ describe('ScanFindingDetailSheet (mobile)', () => {
     expect(t).toContain('Reachable from a route.');
     expect(r.root.findAllByProps({ testID: 'scan-finding-fix' })).toHaveLength(1);
     r.unmount();
+  });
+
+  it('says that a fix is not confirmed, what each scan saw, and offers no Fix', async () => {
+    const finding = {
+      ...{ ...codeFinding, category: 'live_site', file_path: null },
+      tracking: {
+        ...{ state: 'fix_unverified', scanStatus: 'fixed', fixLive: true, text: 'A fix is live.' },
+        scans: [
+          { at: 1, result: 'not_found', commit: 'abcdef0123', deploymentId: null, hasFix: false },
+        ],
+      },
+    };
+    const r = await render(finding);
+    expect(texts(r)).toContain('A fix is live.');
+    expect(texts(r)).toContain('Scan of commit abcdef0, without the fix: did not find it');
+    expect(r.root.findAllByProps({ testID: 'scan-finding-fix' })).toHaveLength(0);
+    r.unmount();
+    let row!: ReactTestRenderer;
+    await act(async () => {
+      row = TestRenderer.create(<ScanFindingRow finding={finding} onPress={() => {}} />);
+    });
+    expect(texts(row)).toContain('Fix live, not confirmed by a scan');
+    row.unmount();
   });
 
   it('shows the resource and region for cloud findings and offers no Fix', async () => {

@@ -15,8 +15,6 @@ import {
   cloudResourceRegion,
   controlChips,
   findingCategory,
-  AUTOMATIC_FIX_LABEL,
-  automaticFixOf,
   findingLocationLabel,
   findingPage,
   fixFailureText,
@@ -27,6 +25,7 @@ import {
 } from '@shared/utils/securityScanner';
 import { api } from '../../utils/api';
 import { colors } from '../../theme/colors';
+import FindingFixNotes from './FindingFixNotes';
 import {
   CONTROL_FRAMEWORK_COLOR,
   cweUrl,
@@ -223,12 +222,7 @@ export default function ScanFindingDetailSheet({
               </View>
             ) : null}
 
-            {automaticFixOf(finding) ? (
-              <Text style={styles.value} testID="finding-automatic-fix">
-                <Text style={styles.bold}>{AUTOMATIC_FIX_LABEL} </Text>
-                {automaticFixOf(finding)!.text}
-              </Text>
-            ) : null}
+            <FindingFixNotes finding={finding} />
 
             {finding.status === 'dismissed' && finding.dismiss_reason ? (
               <Text style={styles.muted}>Dismissed: {finding.dismiss_reason}</Text>

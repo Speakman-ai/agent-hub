@@ -1604,6 +1604,33 @@ describe('the Live site of a self-running project', () => {
     expect(screen.getByTestId('security-schedule-select')).toHaveValue('weekly');
   });
 
+  it('shows a fix no scan confirmed under Open, with what each scan saw', async () => {
+    (api.getSecurityScanRuns as any).mockResolvedValue(answer([...ordinary, 'live_site']));
+    const scan = { at: 1, commit: 'abcdef0123', deploymentId: null };
+    const tracking = {
+      ...{ state: 'fix_unverified', scanStatus: 'fixed', fixLive: true, text: 'A fix is live.' },
+      scans: [
+        { ...scan, at: 2, result: 'rule_skipped', hasFix: true },
+        { ...scan, result: 'not_found', hasFix: false },
+      ],
+    };
+    (api.listSecurityFindings as any).mockResolvedValue({
+      findings: [{ ...live, automaticFix: undefined, tracking }],
+      countsByCategory: { live_site: counts({ critical: 1 }) },
+    });
+    (api.getProject as any).mockResolvedValue({ id: 'proj-1', autonomy: { enabled: true } });
+    render(<SecurityPage projectId="proj-1" refreshNonce={0} />);
+    expect(await screen.findByTestId('scan-finding-status')).toHaveTextContent(
+      'Fix live, not confirmed by a scan',
+    );
+    fireEvent.click(screen.getByTestId('scan-finding-toggle'));
+    expect(screen.getByTestId('finding-state-note')).toHaveTextContent('A fix is live.');
+    const scans = screen.getByTestId('finding-fix-scans');
+    expect(scans).toHaveTextContent('with the fix: could not run this check');
+    expect(scans).toHaveTextContent('without the fix: did not find it');
+    expect(screen.queryByTestId('scan-finding-fix')).toBeNull();
+  });
+
   it('is nowhere on an ordinary project', async () => {
     (api.getSecurityScanRuns as any).mockResolvedValue(answer(ordinary));
     (api.listSecurityFindings as any).mockResolvedValue({ findings: [] });

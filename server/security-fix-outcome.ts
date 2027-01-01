@@ -55,6 +55,7 @@ import type { ScanEvidence, ScannedVersion } from './security-evidence-store.js'
 import type { FindingWork } from './security-findings.js';
 import { liveVersion, sqlMs, versionOf, type LiveVersion } from './security-live-version.js';
 import type { DeploymentRow, KanbanCardRow } from './types.js';
+import type { SecurityFixScan } from '../shared/utils/securityScanner.js';
 
 export const FIX_LIVE_WAIT_MS = 24 * 60 * 60_000;
 /** Scans of a live fix that gave no answer before the owner is told. */
@@ -73,11 +74,11 @@ export interface FixMerge {
 /** How a merged fix stands that nothing is decided about. All but `waiting` are told. */
 export type FixStanding = 'waiting' | 'approval' | 'held' | 'unverified';
 
-/** `note`: what is known, in full sentences. */
+/** `note`: what is known, in full sentences. `live`: whether the fix is, null if unknown. */
 export type FixOutcome =
   | { kind: 'fixed' }
   | { kind: 'still_found' | 'not_live'; note: string }
-  | { kind: FixStanding; note: string; scan: boolean };
+  | { kind: FixStanding; note: string; scan: boolean; live: boolean | null };
 
 export const STILL_FOUND_NOTE = 'A scan after the merge still finds this.';
 
@@ -124,8 +125,10 @@ export interface FixQuestion {
 interface SiteScan {
   startedAt: number;
   at: number;
-  /** It came after the last sighting, evaluated the rule, and did not find it. */
-  absent: boolean;
+  /** What it said about the finding, whatever later scans said. */
+  result: SecurityFixScan['result'];
+  /** It began after the last sighting. Only then can it say that the finding is gone. */
+  sinceLastSeen: boolean;
   /** Null when it cannot be said which version it looked at. */
   version: ScannedVersion | null;
 }
@@ -155,8 +158,14 @@ function versionThen(projectId: string, scan: ScanEvidence): ScannedVersion | nu
   return deployment ? versionOf(deployment) : null;
 }
 
-/** Whether the finding's scanner ran in this time and evaluated its rule. */
-function evaluatedRule(question: FixQuestion, from: number, to: number): boolean {
+type OfFinding = Pick<FixQuestion, 'projectId' | 'findingId' | 'lastSeenAt'>;
+
+/** What the finding's scanner says in a scan that did not report it. */
+function answerOfScan(
+  question: OfFinding,
+  from: number,
+  to: number,
+): 'not_found' | 'rule_skipped' | 'failed' {
   const runs = getDb()
     .prepare(
       `SELECT r.status, r.not_evaluated AS skipped, f.rule_id AS rule
@@ -171,10 +180,12 @@ function evaluatedRule(question: FixQuestion, from: number, to: number): boolean
   }>;
   const skips = (skipped: string | null, rule: string): boolean =>
     (JSON.parse(skipped ?? '[]') as ScanNotEvaluated[]).some((n) => n.ruleId === rule);
-  return runs.some((r) => r.status === 'succeeded' && !skips(r.skipped, r.rule));
+  const ended = runs.filter((r) => r.status === 'succeeded');
+  if (ended.length === 0) return 'failed';
+  return ended.some((r) => !skips(r.skipped, r.rule)) ? 'not_found' : 'rule_skipped';
 }
 
-function scansSince(question: FixQuestion, from: number): SiteScan[] {
+function scansSince(question: OfFinding, from: number): SiteScan[] {
   const { projectId, lastSeenAt } = question;
   const rows = getDb()
     .prepare(
@@ -186,10 +197,16 @@ function scansSince(question: FixQuestion, from: number): SiteScan[] {
     const scan = JSON.parse(data) as ScanEvidence;
     const runs = scan.runs.filter((r) => r.category === 'live_site');
     if (runs.length === 0) return [];
+    const { startedAt } = scan;
+    const sinceLastSeen = startedAt > lastSeenAt;
+    const found = scan.found?.includes(question.findingId) || (!sinceLastSeen && lastSeenAt <= at);
+    const answer = found ? 'found' : answerOfScan(question, startedAt, at);
+    // An older row does not say what it saw, unless it saw nothing at all.
+    const kept = sinceLastSeen || scan.found || runs.every((r) => r.findings === 0);
     return [
       {
-        ...{ startedAt: scan.startedAt, at },
-        absent: scan.startedAt > lastSeenAt && evaluatedRule(question, scan.startedAt, at),
+        ...{ startedAt, at, sinceLastSeen },
+        result: answer === 'not_found' && !kept ? 'unknown' : answer,
         version: scan.live !== undefined ? scan.live : versionThen(projectId, scan),
       },
     ];
@@ -228,30 +245,55 @@ function readFacts(question: FixQuestion): Facts {
 /** Answers of git about two commits, which never change. */
 const ancestry = new Map<string, boolean>();
 
+const fixCommit = (merge: FixMerge): string | null =>
+  merge.sha && isFullSha(merge.sha) ? merge.sha : null;
+
 /**
- * Git decides. Without its answer, a version chosen before the merge cannot contain it, and
- * one chosen after it does when nobody knows which commit was merged. Else null: unknown.
+ * What can be said without asking git: what it answered before. Else a version chosen before
+ * the merge cannot contain it, and one chosen after it does when nobody knows which commit
+ * was merged. Else null: unknown.
  */
+function containsAsKnown(merge: FixMerge, version: ScannedVersion): boolean | null {
+  const sha = fixCommit(merge);
+  const answer = sha ? ancestry.get(`${sha}:${version.ref}`) : undefined;
+  if (answer !== undefined) return answer;
+  // Deployments are stored in whole seconds.
+  if (version.chosenAt < merge.at - SECOND) return false;
+  return sha ? null : true;
+}
+
+/** Git decides, where it can. */
 async function containsFix(
   projectId: string,
   merge: FixMerge,
   version: ScannedVersion,
 ): Promise<boolean | null> {
-  const sha = merge.sha && isFullSha(merge.sha) ? merge.sha : null;
-  if (sha && isFullSha(version.ref)) {
-    const key = `${sha}:${version.ref}`;
-    const known =
-      ancestry.get(key) ?? (await plainIsAncestor(bareRepoPath(projectId), sha, version.ref));
-    if (known !== null) {
+  const sha = fixCommit(merge);
+  if (sha && isFullSha(version.ref) && !ancestry.has(`${sha}:${version.ref}`)) {
+    const answer = await plainIsAncestor(bareRepoPath(projectId), sha, version.ref);
+    if (answer !== null) {
       if (ancestry.size >= 5000) ancestry.clear();
-      ancestry.set(key, known);
-      return known;
+      ancestry.set(`${sha}:${version.ref}`, answer);
     }
   }
-  // Deployments are stored in whole seconds.
-  if (version.chosenAt < merge.at - SECOND) return false;
-  return sha ? null : true;
+  return containsAsKnown(merge, version);
 }
+
+/** What the scans since the merge of a fix saw, for a person. The newest first. */
+export const scansOfFix = (
+  question: OfFinding,
+  merge: FixMerge,
+  limit: number,
+  until = Infinity,
+): SecurityFixScan[] =>
+  scansSince(question, merge.at)
+    .filter((scan) => scan.startedAt <= until)
+    .slice(0, limit)
+    .map(({ at, result, version }) => ({
+      ...{ at, result, commit: version?.ref ?? null },
+      deploymentId: version?.deploymentId ?? null,
+      hasFix: version && containsAsKnown(merge, version),
+    }));
 
 type Contains = (version: ScannedVersion | null) => boolean | null;
 
@@ -278,9 +320,12 @@ function whyNotLive(row: DeploymentRow | undefined): string {
 function decide(facts: Facts, contains: Contains): FixOutcome {
   const { now, merge, lastSeenAt, gone, live, scans, canScan } = facts;
   const overdue = now - merge.at >= FIX_LIVE_WAIT_MS;
-  const waiting = (note: string, scan = false): FixOutcome => ({ kind: 'waiting', note, scan });
+  const fixIsLive = live ? contains(live) : false;
+  const waiting = (note: string, scan = false): FixOutcome => ({
+    ...{ kind: 'waiting', note, scan, live: fixIsLive },
+  });
   const unverified = (because: string, scan = false): FixOutcome => ({
-    ...{ kind: 'unverified', scan },
+    ...{ kind: 'unverified', scan, live: fixIsLive },
     note: `${MERGED}, but it could not be verified: ${because.replace(/\.$/, '')}. It counts neither as repaired nor as open work until a scan can tell.`,
   });
   /** Whether to scan for an answer now, or null when that was tried often enough. */
@@ -290,11 +335,11 @@ function decide(facts: Facts, contains: Contains): FixOutcome {
   };
 
   const sawIt = scans.find((s) => s.startedAt <= lastSeenAt && lastSeenAt <= s.at);
+  const missedIt = (s: SiteScan): boolean => s.sinceLastSeen && s.result === 'not_found';
   if (!gone && sawIt && contains(sawIt.version)) {
     return { kind: 'still_found', note: STILL_FOUND_NOTE };
   }
 
-  const fixIsLive = live ? contains(live) : false;
   if (fixIsLive) {
     const overdueCheck = now - live!.since >= FIX_LIVE_WAIT_MS;
     if (live!.health === 'failed') {
@@ -308,10 +353,13 @@ function decide(facts: Facts, contains: Contains): FixOutcome {
           );
     }
     const ofFix = scans.filter((s) => contains(s.version));
-    if (gone && ofFix.some((s) => s.absent)) return { kind: 'fixed' };
+    if (gone && ofFix.some(missedIt)) return { kind: 'fixed' };
     const scan = askScan(ofFix);
     if (scan !== null) {
-      return waiting(`${MERGED} and is live. The next scan shows whether it worked.`, scan);
+      return waiting(
+        `${MERGED} and is live, but no scan has confirmed yet that it worked. The next scan shows that.`,
+        scan,
+      );
     }
     return unverified(
       canScan
@@ -323,7 +371,7 @@ function decide(facts: Facts, contains: Contains): FixOutcome {
   const soon = `${MERGED}. Once it is deployed, the next scan shows whether it worked.`;
   const recent = merge.at + FIX_LIVE_WAIT_MS;
   const recentScans = scans.filter((s) => s.startedAt >= recent);
-  if (gone && recentScans.some((s) => s.absent)) return { kind: 'fixed' };
+  if (gone && recentScans.some(missedIt)) return { kind: 'fixed' };
   const seenRecently = !gone && lastSeenAt >= recent;
   const scan = seenRecently ? null : askScan(recentScans);
   if (fixIsLive === null) {
@@ -334,7 +382,7 @@ function decide(facts: Facts, contains: Contains): FixOutcome {
   const ofFix = facts.deployments.find((d) => contains(d.version))?.row;
   const queued = !!facts.queued && contains(facts.queued) === true;
   const tell = (kind: 'approval' | 'held', note: string): FixOutcome => ({
-    ...{ kind: overdue ? kind : 'waiting', note, scan: false },
+    ...{ kind: overdue ? kind : 'waiting', note, scan: false, live: fixIsLive },
   });
   if (ofFix?.status === 'awaiting_approval') {
     return tell('approval', `${MERGED}. Its deploy waits for a person to allow it.`);

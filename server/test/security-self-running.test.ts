@@ -168,8 +168,30 @@ const sessions = (): SessionRow[] =>
     .all(project.agents.find((a) => a.role === 'dev')!.id) as SessionRow[];
 const notices = () =>
   listNotifications(ownerId, {}).items.filter((n) => n.projectId === project.id);
-const listed = async () =>
-  (await request.get(`/api/projects/${project.id}/security-audit/findings`).expect(200)).body;
+const listed = async (query = '') =>
+  (await request.get(`/api/projects/${project.id}/security-audit/findings${query}`).expect(200))
+    .body;
+type Listed = { category: string; severity: string; status: string };
+/** What each filter shows. The counts have to be the same under all, and match the rows. */
+const page = async () => {
+  const all = await listed();
+  const shown: Record<string, string[]> = {};
+  for (const status of ['open', 'fixed', 'dismissed']) {
+    const body = await listed(`?status=${status}`);
+    expect(body.countsByCategory).toEqual(all.countsByCategory);
+    expect(body.findings).toEqual(all.findings.filter((f: Listed) => f.status === status));
+    shown[status] = body.findings.map((f: { title: string }) => f.title);
+  }
+  for (const [category, counts] of Object.entries(all.countsByCategory)) {
+    for (const [severity, count] of Object.entries(counts as Record<string, number>)) {
+      const rows = all.findings.filter(
+        (f: Listed) => f.category === category && f.severity === severity && f.status === 'open',
+      );
+      expect([category, severity, rows.length]).toEqual([category, severity, count]);
+    }
+  }
+  return { ...shown, critical: all.countsByCategory.live_site.critical, findings: all.findings };
+};
 
 beforeAll(async () => {
   request = await getRequest();
@@ -701,6 +723,11 @@ describe('a critical finding', () => {
         expect(state()).toMatchObject({ fix_state: 'merged' });
         return { merged, before };
       };
+      const rawStatus = () =>
+        getDb()
+          .prepare('SELECT status FROM security_scan_findings WHERE project_id = ?')
+          .pluck()
+          .get(project.id);
       const expectWaiting = () => {
         expect(state()).toMatchObject({ status: 'open', fix_state: 'merged', attempts: 1 });
         expect(columnOf(cards()[0]!)).toBe('Done');
@@ -718,7 +745,7 @@ describe('a critical finding', () => {
         expectWaiting();
         expect(told()).toEqual([]);
         expect(await fixText()).toBe(
-          'A fix was merged and is live. The next scan shows whether it worked.',
+          'A fix was merged and is live, but no scan has confirmed yet that it worked. The next scan shows that.',
         );
 
         found = [];
@@ -760,7 +787,18 @@ describe('a critical finding', () => {
         skipped = ['sql-injection'];
         await scanSite();
         await fixes.tick();
-        expect((await listed()).findings[0].status).toBe('fixed');
+        // The scans say fixed, and that is kept. The finding is not, and the page says so.
+        expect(rawStatus()).toBe('fixed');
+        const before = await page();
+        expect(before).toMatchObject({ open: ['SQL built from input'], fixed: [], critical: 1 });
+        expect(before.findings[0].tracking).toMatchObject({
+          ...{ state: 'fix_unverified', scanStatus: 'fixed', fixLive: true },
+          scans: [
+            { result: 'rule_skipped', hasFix: true, commit: 'abc' },
+            { result: 'not_found', hasFix: false },
+            { result: 'found', hasFix: false },
+          ],
+        });
         expectWaiting();
 
         now += FIX_SCAN_RETRY_MS;
@@ -769,6 +807,131 @@ describe('a critical finding', () => {
         await job().tick();
         await fixes.tick();
         expect(state().status).toBe('fixed');
+        const after = await page();
+        expect(after).toMatchObject({ open: [], fixed: ['SQL built from input'], critical: 0 });
+        expect(after.findings[0].tracking).toMatchObject({
+          ...{ state: 'fixed', scanStatus: 'fixed', fixLive: null },
+          scans: [{ result: 'not_found', hasFix: true }, {}, {}, {}],
+        });
+      });
+
+      it('is open and counted while every scan of the fix fails, in every reader', async () => {
+        const { merged } = await merge();
+        found = [];
+        now += HOUR;
+        await scanSite();
+        deploy(merged + 3 * HOUR);
+        broken = true;
+        for (let i = 0; i < MAX_FIX_SCANS; i++) {
+          now += FIX_SCAN_RETRY_MS * 4;
+          await scanSite();
+          await fixes.tick();
+          expect(rawStatus()).toBe('fixed');
+          expect(await page()).toMatchObject({
+            open: [expect.any(String)],
+            fixed: [],
+            critical: 1,
+          });
+        }
+        const [listedNow] = (await page()).findings;
+        expect(listedNow.tracking).toMatchObject({ state: 'fix_unverified', fixLive: true });
+        expect(listedNow.tracking.scans[0]).toMatchObject({ result: 'failed', hasFix: true });
+        expect(listedNow.automaticFix.state).toBe('unverified');
+
+        const inputs = await gatherProductInputs({ ...{ project, now, deps: deps() as never } });
+        expect(inputs.find((i) => i.key === 'security_findings')!.text).toContain(
+          'not work for this epic',
+        );
+        const report = (await reportSections()
+          .find((s) => s.key === 'security')!
+          .read({ ...{ project, orgId: getActiveOrgId(), from: merged, to: now + 1, now } }))!;
+        const figure = (key: string) => report.figures!.find((f) => f.key === key)!.value;
+        expect([figure('open_critical'), figure('fixed')]).toEqual([1, 0]);
+        expect(report.facts!.join()).toContain('no scan has confirmed: 1');
+        // None of it was a failed try, and the log has no fix either.
+        expectWaiting();
+        const changes = getDb()
+          .prepare(
+            `SELECT data ->> 'change' FROM evidence_events WHERE project_id = ? AND kind = 'finding'`,
+          )
+          .pluck()
+          .all(project.id);
+        expect(changes).toEqual(['opened']);
+      });
+
+      it('keeps what each scan said when a later one finds it again', async () => {
+        const { merged } = await merge();
+        const again = found;
+        const rescan = async (over: { finds?: boolean; skips?: boolean; fails?: boolean }) => {
+          now += HOUR;
+          found = over.finds ? again : [];
+          skipped = over.skips ? ['sql-injection'] : [];
+          broken = !!over.fails;
+          await scanSite();
+        };
+        const results = async () =>
+          (await page()).findings[0].tracking.scans.map((s: { result: string }) => s.result);
+        await rescan({});
+        await rescan({ fails: true });
+        expect(await results()).toEqual(['failed', 'not_found', 'found']);
+        await rescan({ finds: true });
+        expect(await results()).toEqual(['found', 'failed', 'not_found', 'found']);
+        deploy(merged + 4 * HOUR);
+        now += HOUR;
+        await rescan({ skips: true });
+        await fixes.tick();
+        expect(await results()).toEqual(['rule_skipped', 'found', 'failed', 'not_found', 'found']);
+        expect((await page()).findings[0].tracking.state).toBe('fix_unverified');
+      });
+
+      it('takes a miss from before the last sighting for no proof', async () => {
+        const { merged, before } = await merge();
+        const again = found;
+        deploy(merged + HOUR);
+        now = merged + 2 * HOUR;
+        found = [];
+        // Scans of the version with the fix, the older one and that with the fix again.
+        await scanSite();
+        deploy(now + 5000, 'verified', before);
+        now += HOUR;
+        found = again;
+        await scanSite();
+        now += HOUR;
+        found = [];
+        await scanSite();
+        deploy(now + 5000);
+        now += HOUR;
+        await fixes.tick();
+        expect(rawStatus()).toBe('fixed');
+        expectWaiting();
+        expect(await page()).toMatchObject({ fixed: [], critical: 1 });
+      });
+
+      it('starts no other fix while no scan finds it, and can be dismissed', async () => {
+        await merge();
+        found = [];
+        now += HOUR;
+        await scanSite();
+        const url = `/api/projects/${project.id}/security-audit/findings/${state().finding_id}`;
+        const { body } = await request.post(`${url}/fix`).expect(409);
+        expect(body.error).toContain('A scan has to confirm the fix first');
+        expectWaiting();
+        expect(hasOwnFix(project, state().finding_id)).toBe(true);
+        await request.post(`${url}/dismiss`).send({}).expect(200);
+        expect(await page()).toMatchObject({ open: [], fixed: [], critical: 0 });
+        expect((await page()).findings[0].tracking.state).toBe('dismissed');
+      });
+
+      it('follows the scans alone while the option is off', async () => {
+        await merge();
+        found = [];
+        now += HOUR;
+        await scanSite();
+        expect((await page()).critical).toBe(1);
+        project.autonomy!.enabled = false;
+        const off = await page();
+        expect(off).toMatchObject({ open: [], critical: 0 });
+        expect(off.findings[0]).not.toHaveProperty('tracking');
       });
 
       it('needs a scan from after the day also to say that it is gone', async () => {
@@ -961,7 +1124,7 @@ describe('a critical finding', () => {
         const content = (await reportSections()
           .find((s) => s.key === 'security')!
           .read({ ...{ project, orgId: getActiveOrgId(), from: merged, to: now + 1, now } }))!;
-        expect(content.facts!.join()).toContain('could not be verified: 1');
+        expect(content.facts!.join()).toContain('no scan has confirmed: 1');
         expect(content.figures!.find((f) => f.key === 'fixed')!.value).toBe(0);
 
         // A scan that can tell still decides.
@@ -1076,6 +1239,30 @@ describe('a critical finding', () => {
       await fixes.tick();
       expect(state()).toMatchObject({ fix_state: 'running', attempts: 2 });
     });
+  });
+
+  it('has one state per step, and is under Open until a scan confirms the fix', async () => {
+    project.autonomy!.level = 'supervised';
+    const seen = async () => {
+      const [f] = (await page()).findings;
+      return [f.tracking.state, f.tracking.scanStatus, f.status];
+    };
+    await scan();
+    expect(await seen()).toEqual(['open', 'open', 'open']);
+    project.autonomy!.level = 'self_running';
+    await fixes.tick();
+    expect(await seen()).toEqual(['fix_in_progress', 'open', 'open']);
+    now += 60_000;
+    moveTo(cards()[0]!, 'Done');
+    getDb()
+      .prepare(`UPDATE kanban_cards SET completed_at = datetime(?, 'unixepoch') WHERE id = ?`)
+      .run(Math.floor(now / 1000), cards()[0]!.id);
+    expect(await seen()).toEqual(['fix_unverified', 'open', 'open']);
+    now += 60_000;
+    // A scan of the repository reads the merged code, so it decides by itself.
+    found = [];
+    await scan();
+    expect(await seen()).toEqual(['fixed', 'fixed', 'fixed']);
   });
 
   it('gets one session when a person presses Fix as well', async () => {

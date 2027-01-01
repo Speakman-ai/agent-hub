@@ -22,7 +22,10 @@ import {
   autofixControl,
   fixAllMessage,
   fixWithAgentMessage,
+  findingStateNote,
+  findingStatusLabel,
   fixFailureText,
+  fixScanLines,
   buildSecurityCategoryPatch,
   buildSecurityAiTriagePatch,
   readSecurityAiTriage,
@@ -642,5 +645,53 @@ describe('the Live site category', () => {
     expect(canFixWithAgent({ ...finding, rule_id: 'tls-certificate-expiring' })).toBe(false);
     expect(findingPage(finding)).toBe('https://a.example/');
     expect(findingPage({ ...finding, category: 'cloud' })).toBeNull();
+  });
+});
+
+describe('the state of a finding of a self-running project', () => {
+  const tracked = (tracking: object, status = 'open') => ({
+    ...{ category: 'live_site', status, rule_id: 'data-without-sign-in' },
+    tracking: { scanStatus: 'open', fixLive: null, text: null, scans: [], ...tracking },
+  });
+
+  it('has a label of its own while a fix is not confirmed', () => {
+    const unverified = { state: 'fix_unverified' };
+    expect(findingStatusLabel(tracked({ ...unverified, fixLive: true }))).toBe(
+      'Fix live, not confirmed by a scan',
+    );
+    expect(findingStatusLabel(tracked({ ...unverified, fixLive: false }))).toBe(
+      'Fix merged, not confirmed by a scan',
+    );
+    expect(findingStatusLabel(tracked({ state: 'fix_in_progress' }))).toBe('Open, fix in progress');
+    expect(findingStatusLabel(tracked({ state: 'fixed' }, 'fixed'))).toBe('Fixed');
+  });
+
+  it('leaves the labels of other projects as they are', () => {
+    expect(['open', 'fixed', 'dismissed'].map((status) => findingStatusLabel({ status }))).toEqual([
+      ...['Open', 'Fixed', 'Dismissed'],
+    ]);
+    expect(fixScanLines({ status: 'open' })).toEqual([]);
+    expect(findingStateNote({ status: 'open' })).toBeNull();
+  });
+
+  it('says what each scan saw, and of which version', () => {
+    const scan = { at: 1, commit: 'abcdef0123', deploymentId: 'd1234567890', hasFix: false };
+    const scans = [
+      { ...scan, result: 'rule_skipped', hasFix: true },
+      { ...scan, result: 'not_found' },
+      { ...scan, result: 'failed', commit: null, hasFix: null },
+    ];
+    const lines = fixScanLines(tracked({ state: 'fix_unverified', scans })).map((l) => l.text);
+    expect(lines).toEqual([
+      'Scan of commit abcdef0 (deployment d1234567), with the fix: could not run this check',
+      'Scan of commit abcdef0 (deployment d1234567), without the fix: did not find it',
+      'Scan of a version that is not known: failed',
+    ]);
+  });
+
+  it('offers no fix when no scan finds it any more', () => {
+    const state = 'fix_unverified';
+    expect(canFixWithAgent(tracked({ state, scanStatus: 'fixed' }))).toBe(false);
+    expect(canFixWithAgent(tracked({ state, scanStatus: 'open' }))).toBe(true);
   });
 });

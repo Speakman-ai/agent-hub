@@ -315,7 +315,7 @@ export function autofixScopeAfterScan(
 }
 
 export const FINDINGS_ALREADY_IN_PROGRESS_ERROR =
-  'Every matching finding already has its own fix session running.';
+  'Every matching finding already has a fix: its own session is running, or a scan has yet to confirm one.';
 
 /**
  * Dispatch a fix session for each category that has matching open findings. A

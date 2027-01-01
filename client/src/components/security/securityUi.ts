@@ -1,4 +1,5 @@
 // Presentation helpers shared by the Security page and its finding cards.
+import { findingStatusLabel, findingTracking } from '../../utils/securityScanner';
 
 export function relativeTime(ms: any): string {
   if (!ms) return '';
@@ -21,9 +22,18 @@ export const SEVERITY_BADGE = {
   unknown: 'bg-gray-700/30 text-gray-400 border-gray-700/50',
 } as Record<string, any>;
 
-// Status → human label + badge tint.
-export const STATUS_META = {
-  open: { label: 'Open', className: 'bg-gray-800 text-gray-300' },
-  fixed: { label: 'Fixed', className: 'bg-emerald-500/15 text-emerald-300' },
-  dismissed: { label: 'Dismissed', className: 'bg-gray-800/60 text-gray-500' },
-} as Record<string, any>;
+const STATUS_CLASS: Record<string, string> = {
+  open: 'bg-gray-800 text-gray-300',
+  fix_unverified: 'bg-amber-500/15 text-amber-300',
+  fixed: 'bg-emerald-500/15 text-emerald-300',
+  dismissed: 'bg-gray-800/60 text-gray-500',
+};
+
+/** Label and badge tint of a finding's status. */
+export const statusMetaOf = (finding: any): { label: string; className: string } => ({
+  label: findingStatusLabel(finding),
+  className:
+    STATUS_CLASS[findingTracking(finding)?.state ?? ''] ??
+    STATUS_CLASS[finding.status] ??
+    STATUS_CLASS.open!,
+});

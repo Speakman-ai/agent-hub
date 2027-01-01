@@ -142,6 +142,52 @@ describe('the security test data', () => {
     expect(outcome).toMatchObject({ kind: 'not_live' });
   });
 
+  it('has a fix no scan confirmed, and only the one with a readable map can be confirmed', async () => {
+    const shown = async (id: string) => {
+      const url = `/api/projects/${id}/security-audit/findings`;
+      const read = async (query: string) => (await request.get(url + query).expect(200)).body;
+      const [open, fixed] = [await read('?status=open'), await read('?status=fixed')];
+      const { critical } = open.countsByCategory.live_site;
+      return { critical, open: open.findings, fixed: fixed.findings.length };
+    };
+    for (const kind of ['unconfirmed', 'confirmable'] as const) {
+      const { id, cwd } = await make(kind);
+      expect(await shown(id)).toMatchObject({
+        ...{ critical: 1, fixed: 0 },
+        open: [{ resource: '/api/orders', tracking: { scanStatus: 'fixed' } }],
+      });
+      const [{ tracking }] = (await shown(id)).open;
+      expect(tracking.state).toBe('fix_unverified');
+      expect(tracking.scans.map((s: { result: string }) => s.result)).toEqual(
+        kind === 'unconfirmed' ? ['rule_skipped', 'not_found'] : ['not_found'],
+      );
+      commitFeatureMap(cwd, kind);
+      const text = execFileSync('git', ['show', 'HEAD:.agent-hub/features.yaml'], { cwd });
+      const readable = parseFeatureMap(text.toString()).ok;
+      expect(readable).toBe(kind === 'confirmable');
+      await runAllSecurityScans(
+        {
+          ...{ stmts: getStmts(), broadcast: () => {}, log: () => {} },
+          scanners: [
+            createLiveSiteScanner({
+              ...{ origins: () => [`https://${id}.example-apps.com`], pauseMs: 0 },
+              signInRoutes: async () => (readable ? ['/api/orders'] : null),
+            }),
+          ],
+        },
+        { project: findProject(id)!, categories: ['live_site'], trigger: 'manual' },
+      );
+      const row = listFindingWork(id)[0]!;
+      const outcome = await fixOutcome(() => ({
+        ...{ projectId: id, findingId: row.finding_id, lastSeenAt: row.last_seen_at },
+        ...{ merge: mergeOfFinding(row, findingCard(row)!)!, hold: null, canScan: true },
+        now: Date.now(),
+      }));
+      expect(outcome!.kind).toBe(readable ? 'fixed' : 'waiting');
+      expect(await shown(id)).toMatchObject({ critical: 1, fixed: 0 });
+    }
+  });
+
   it('has a week of evidence, and a scan and a deploy before it', async () => {
     const { id } = await make('evidence');
     const today = Math.floor(Date.now() / DAY) * DAY;

@@ -13,7 +13,7 @@ import {
   triageVerdict,
 } from '../../utils/securityScanner';
 import AutomaticFixNote from './AutomaticFixNote';
-import { relativeTime, SEVERITY_BADGE, STATUS_META } from './securityUi';
+import { relativeTime, SEVERITY_BADGE, statusMetaOf } from './securityUi';
 
 const CONTROL_CHIP_CLASS: Record<string, string> = {
   'SOC 2': 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40',
@@ -139,7 +139,7 @@ export default function ScanFindingCard({
   const [expanded, setExpanded] = useState(!!defaultExpanded);
   const category = findingCategory(finding);
   const severityClass = SEVERITY_BADGE[finding.severity] || SEVERITY_BADGE.unknown;
-  const statusMeta = STATUS_META[finding.status] || STATUS_META.open;
+  const statusMeta = statusMetaOf(finding);
   const { summary, fixHint, cwes } = parseFindingDescription(finding.description);
   const controls = controlChips(finding.controls);
   const location = findingLocationLabel(finding);
@@ -190,7 +190,10 @@ export default function ScanFindingCard({
                 {verdict.label}
               </span>
             ) : null}
-            <span className={`text-[10px] px-1.5 py-0.5 rounded ${statusMeta.className}`}>
+            <span
+              className={`text-[10px] px-1.5 py-0.5 rounded ${statusMeta.className}`}
+              data-testid="scan-finding-status"
+            >
               {statusMeta.label}
             </span>
             <span className="text-[11px] text-gray-600 ml-auto">

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ExternalLink, ArrowUpCircle, Wrench } from 'lucide-react';
 import { api } from '../../utils/api';
 import AutomaticFixNote from './AutomaticFixNote';
-import { relativeTime, SEVERITY_BADGE, STATUS_META } from './securityUi';
+import { relativeTime, SEVERITY_BADGE, statusMetaOf } from './securityUi';
 
 // Two-step dismiss control: the first click arms a Confirm/Cancel pair so a
 // single misclick can't suppress an advisory. On success the parent drops the
@@ -112,7 +112,7 @@ export default function DependencyFindingCard({
   onNotify,
 }: any) {
   const severityClass = SEVERITY_BADGE[finding.severity] || SEVERITY_BADGE.unknown;
-  const statusMeta = STATUS_META[finding.status] || STATUS_META.open;
+  const statusMeta = statusMetaOf(finding);
   const advisoryLabel = finding.advisory_id || 'advisory';
 
   return (

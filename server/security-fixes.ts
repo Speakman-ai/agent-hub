@@ -51,6 +51,7 @@ import {
   fixOutcome,
   foundInMergedCode,
   mergeOfFinding,
+  scansOfFix,
   STILL_FOUND_NOTE,
   type FixOutcome,
   type FixQuestion,
@@ -62,17 +63,24 @@ import {
   findingCard,
   fixToJudge,
   getFindingWork,
+  mergedFix,
   openFindingWork,
   patchFindingWork,
   releaseFindingCard,
   syncSecurityFindings,
   cardNotStarted,
+  trackedFindings,
+  unverifiedText,
   type FindingWork,
+  type TrackedFinding,
 } from './security-findings.js';
 import { localAutomationOwner } from './session-ownership.js';
 import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from './types.js';
 import { PROJECT_PAUSED } from '../shared/utils/projectAutonomy.js';
-import type { SecurityAutomaticFix } from '../shared/utils/securityScanner.js';
+import type {
+  SecurityAutomaticFix,
+  SecurityFindingTracking,
+} from '../shared/utils/securityScanner.js';
 
 export const SECURITY_FIXES_TICK_MS = 30_000;
 /** Sessions for one finding before it waits for the next epic. */
@@ -164,10 +172,14 @@ async function startSession(
   if (!result.ok) return { ok: false, error: String(result.body.error ?? result.status) };
   patchFindingWork(row, {
     ...{ fix_state: 'running', session_id: result.sessionId, attempts: row.attempts + 1 },
-    ...{ idle_ms: 0, fix_note: null, merged_at: null, fix_standing: null },
+    ...{ idle_ms: 0, fix_note: null, merged_at: null },
+    ...{ fix_standing: null, fix_live: null },
   });
   return { ok: true, sessionId: result.sessionId };
 }
+
+const NOTHING_TO_FIX =
+  'A fix was merged, and no scan finds this any more. A scan has to confirm the fix first.';
 
 /**
  * A person pressed Fix on a finding that has a card of its own: the session goes on that
@@ -184,6 +196,10 @@ export async function fixFindingForPerson(
   if (!card || !row.agent_fixes || row.status !== 'open') return null;
   if (card.session_id && !cardIsDone(card)) {
     return { ok: true, sessionId: card.session_id, reused: true, cardId: card.id };
+  }
+  const now = trackedFindings(project).find((f) => f.work.finding_id === findingId);
+  if (now?.state === 'fix_unverified' && now.scanStatus === 'fixed') {
+    return { ok: false, error: NOTHING_TO_FIX, reused: false, cardId: card.id };
   }
   settleWaitingWork({ type: SECURITY_FIX, ref: findingId }, 'withdrawn');
   const started = await stayInOrg(() => startSession(deps, project, row, card, userId, true));
@@ -214,7 +230,8 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
     const state = over ? 'next_epic' : 'waiting';
     patchFindingWork(row, {
       ...{ fix_state: critical ? state : null, fix_note: why, session_id: null },
-      ...{ idle_ms: 0, merged_at: null, fix_standing: null },
+      ...{ idle_ms: 0, merged_at: null },
+      ...{ fix_standing: null, fix_live: null },
       ...(over && {
         notice: JSON.stringify({
           key: `security_gave_up:${row.finding_id}:${row.opened_at}`,
@@ -251,11 +268,18 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
   }
 
   /** Keeps how the fix stands, and says so once when that needs the owner to know. */
-  function stand(project: Project, row: FindingWork, standing: FixStanding, note: string): void {
-    if (row.fix_standing === standing && row.fix_note === note) return;
+  function stand(
+    project: Project,
+    row: FindingWork,
+    standing: FixStanding,
+    { note, live }: { note: string; live: boolean | null },
+  ): void {
+    const fix_live = live === null ? null : live ? 1 : 0;
+    const same = row.fix_standing === standing && row.fix_note === note;
+    if (same && row.fix_live === fix_live) return;
     const tell = standing !== 'waiting' && row.fix_standing !== standing;
     patchFindingWork(row, {
-      ...{ fix_standing: standing, fix_note: note },
+      ...{ fix_standing: standing, fix_note: note, fix_live },
       ...(tell &&
         row.severity === 'critical' && {
           notice: JSON.stringify({
@@ -265,8 +289,7 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
           }),
         }),
     });
-    if (!tell || !row.card_id) return;
-    commentOnFindingCard(row.card_id, note);
+    if (tell && row.card_id) commentOnFindingCard(row.card_id, note);
     deps.broadcast({ type: 'kanban_update', projectId: project.id });
   }
 
@@ -276,6 +299,8 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
         syncSecurityFindings(project, {
           ...{ broadcast: deps.broadcast, now: clock(), repaired: row.finding_id },
         });
+        // Its card was done already, and an open Security page has to list it as fixed.
+        deps.broadcast({ type: 'kanban_update', projectId: project.id });
         return;
       case 'still_found':
       case 'not_live': {
@@ -287,14 +312,14 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
         const card = findingCard(row);
         if (card) releaseFindingCard(project.id, card, outcome.note);
         patchFindingWork(row, {
-          fix_standing: null,
+          ...{ fix_standing: null, fix_live: null },
           fix_note: row.fix_state ? outcome.note : null,
         });
         deps.broadcast({ type: 'kanban_update', projectId: project.id });
         return;
       }
       default:
-        stand(project, row, outcome.kind, outcome.note);
+        stand(project, row, outcome.kind, outcome);
     }
   }
 
@@ -317,7 +342,7 @@ export function createSecurityFixes(deps: SecurityFixDeps): { tick: () => Promis
         settle(project, current, outcome);
         scan ||= 'scan' in outcome && outcome.scan;
       } else if (current.fix_standing && !fixToJudge(current)) {
-        patchFindingWork(current, { fix_standing: null, fix_note: null });
+        patchFindingWork(current, { fix_standing: null, fix_live: null, fix_note: null });
       }
     }
     askLiveSiteScan(orgId, projectId, scan);
@@ -546,16 +571,15 @@ export const initSecurityFixApproval = (): (() => void) =>
 
 // What a page shows
 
-/** How the automatic fix of a critical finding stands, or null when there is none. */
-export function automaticFixWire(project: Project, row: FindingWork): SecurityAutomaticFix | null {
-  if (!project.autonomy?.enabled || row.status !== 'open' || !row.fix_state) return null;
+/** How the automatic fix of an open critical finding stands. Null when there is none. */
+function automaticFixWire(project: Project, { work: row, state }: TrackedFinding) {
+  if (state === 'fixed' || state === 'dismissed' || !row.fix_state) return null;
   const wire = (state: SecurityAutomaticFix['state'], text: string): SecurityAutomaticFix => ({
     ...{ state, text, sessionId: row.session_id, cardId: row.card_id },
   });
   const note = row.fix_note ? ` ${row.fix_note}` : '';
-  if (row.fix_standing) {
-    const state = row.fix_standing === 'unverified' ? 'unverified' : 'merged';
-    return wire(state, note.trim());
+  if (state === 'fix_unverified') {
+    return wire(row.fix_standing === 'unverified' ? 'unverified' : 'merged', unverifiedText(row));
   }
   switch (row.fix_state) {
     case 'person':
@@ -570,7 +594,7 @@ export function automaticFixWire(project: Project, row: FindingWork): SecurityAu
           : 'A fix session is working on this.',
       );
     case 'merged':
-      return wire('merged', 'A fix was merged. The next scan shows whether it worked.');
+      return wire('merged', unverifiedText(row));
     case 'next_epic':
       return wire('next_epic', `It comes first in the next epic.${note}`);
     case 'waiting':
@@ -591,13 +615,46 @@ function waitingText(project: Project, row: FindingWork): string {
   return 'A fix session starts shortly.';
 }
 
-/** The findings of a project by id, with how their fix stands. For the findings list. */
-export function automaticFixes(project: Project): Map<string, SecurityAutomaticFix> {
-  if (!project.autonomy?.enabled) return new Map();
+/** Scans listed for one finding. */
+const SHOWN_SCANS = 5;
+
+function trackingWire({ work, scanStatus, state }: TrackedFinding): SecurityFindingTracking {
+  const unverified = state === 'fix_unverified';
+  const ofSite = work.category === 'live_site' && (unverified || state === 'fixed');
+  const card = ofSite ? findingCard(work) : null;
+  const merge = unverified ? mergedFix(work) : card && mergeOfFinding(work, card);
+  const question = {
+    ...{ projectId: work.project_id, findingId: work.finding_id, lastSeenAt: work.last_seen_at },
+  };
+  const text = {
+    ...{ open: null, dismissed: null, fix_in_progress: 'A session works on its card.' },
+    fix_unverified: unverifiedText(work),
+    fixed: 'A later scan no longer found this.',
+  }[state];
+  return {
+    ...{ state, scanStatus, text },
+    fixLive: unverified && work.fix_live !== null ? work.fix_live === 1 : null,
+    scans:
+      ofSite && merge ? scansOfFix(question, merge, SHOWN_SCANS, work.closed_at ?? undefined) : [],
+  };
+}
+
+export interface FindingWire {
+  tracking: SecurityFindingTracking;
+  automaticFix?: SecurityAutomaticFix;
+}
+
+/**
+ * How the findings of a self-running project stand, by id, for the findings list. Null on
+ * any other project and while the option is off: there the scans alone decide.
+ */
+export function findingWires(project: Project): Map<string, FindingWire> | null {
+  if (!project.autonomy?.enabled) return null;
   return new Map(
-    openFindingWork(project.id).flatMap((row) => {
-      const fix = automaticFixWire(project, row);
-      return fix ? [[row.finding_id, fix] as const] : [];
+    trackedFindings(project).map((finding) => {
+      const automaticFix = automaticFixWire(project, finding);
+      const tracking = trackingWire(finding);
+      return [finding.work.finding_id, { tracking, ...(automaticFix && { automaticFix }) }];
     }),
   );
 }

@@ -80,7 +80,7 @@ function scanEntry({ id, at }: { id: string; at: number }, data: ScanEvidence): 
     data.runs.reduce((sum, run) => sum + run[key], 0);
   return {
     ...{ id, at, kind: 'scan', title: 'Security scan', controls: [] },
-    result: `${countText(total('findings'), 'finding')}, ${total('new') + total('reopened')} new, ${total('fixed')} fixed${failed > 0 ? `, ${countText(failed, 'scanner')} failed` : ''}`,
+    result: `${countText(total('findings'), 'finding')}, ${total('new') + total('reopened')} new, ${total('fixed')} no longer found${failed > 0 ? `, ${countText(failed, 'scanner')} failed` : ''}`,
     people: [],
     details: [
       `${SCAN_STARTS[data.trigger] ?? upperFirst(data.trigger)}.`,

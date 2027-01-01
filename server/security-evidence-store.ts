@@ -24,6 +24,11 @@ export interface ScanEvidence {
    * scan. Absent when the live site was not scanned.
    */
   live?: ScannedVersion | null;
+  /**
+   * Ids of the findings it saw on the live site. The findings themselves only keep their
+   * last sighting. Absent when the live site was not scanned, and on older rows.
+   */
+  found?: string[];
   runs: Array<{
     category: string;
     scanner: string;

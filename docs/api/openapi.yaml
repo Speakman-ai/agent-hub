@@ -23965,6 +23965,71 @@ components:
             - sessionId
             - cardId
           description: What Agent Hub does by itself about an open critical finding of a self-running project. Absent for every other finding and project.
+        tracking:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - open
+                - fix_in_progress
+                - fix_unverified
+                - fixed
+                - dismissed
+              description: "`fix_unverified`: a fix was merged, and no scan has confirmed yet that it worked. Its `status` is `open`."
+            scanStatus:
+              type: string
+              enum:
+                - open
+                - fixed
+                - dismissed
+              description: "What the scans alone say. Can be `fixed` while `status` is `open`: a scan of a version without the fix missed the finding, and none has confirmed the fix."
+            fixLive:
+              type: boolean
+              nullable: true
+              description: "Whether the merged fix is live. Null: not known, or no fix is waited for."
+            text:
+              type: string
+              nullable: true
+            scans:
+              type: array
+              items:
+                type: object
+                properties:
+                  at:
+                    type: number
+                  result:
+                    type: string
+                    enum:
+                      - found
+                      - not_found
+                      - rule_skipped
+                      - failed
+                      - unknown
+                    description: "`unknown`: what this scan said was not kept."
+                  commit:
+                    type: string
+                    nullable: true
+                  deploymentId:
+                    type: string
+                    nullable: true
+                  hasFix:
+                    type: boolean
+                    nullable: true
+                required:
+                  - at
+                  - result
+                  - commit
+                  - deploymentId
+                  - hasFix
+              description: What the newest scans of the live site since the merge saw, and of which version.
+          required:
+            - state
+            - scanStatus
+            - fixLive
+            - text
+            - scans
+          description: How a finding of a self-running project stands. `status`, the status filter and the counts follow it. Absent for every other project, where `status` is what the scans say.
         category:
           type: string
           enum:
@@ -24113,6 +24178,71 @@ components:
             - sessionId
             - cardId
           description: What Agent Hub does by itself about an open critical finding of a self-running project. Absent for every other finding and project.
+        tracking:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - open
+                - fix_in_progress
+                - fix_unverified
+                - fixed
+                - dismissed
+              description: "`fix_unverified`: a fix was merged, and no scan has confirmed yet that it worked. Its `status` is `open`."
+            scanStatus:
+              type: string
+              enum:
+                - open
+                - fixed
+                - dismissed
+              description: "What the scans alone say. Can be `fixed` while `status` is `open`: a scan of a version without the fix missed the finding, and none has confirmed the fix."
+            fixLive:
+              type: boolean
+              nullable: true
+              description: "Whether the merged fix is live. Null: not known, or no fix is waited for."
+            text:
+              type: string
+              nullable: true
+            scans:
+              type: array
+              items:
+                type: object
+                properties:
+                  at:
+                    type: number
+                  result:
+                    type: string
+                    enum:
+                      - found
+                      - not_found
+                      - rule_skipped
+                      - failed
+                      - unknown
+                    description: "`unknown`: what this scan said was not kept."
+                  commit:
+                    type: string
+                    nullable: true
+                  deploymentId:
+                    type: string
+                    nullable: true
+                  hasFix:
+                    type: boolean
+                    nullable: true
+                required:
+                  - at
+                  - result
+                  - commit
+                  - deploymentId
+                  - hasFix
+              description: What the newest scans of the live site since the merge saw, and of which version.
+          required:
+            - state
+            - scanStatus
+            - fixLive
+            - text
+            - scans
+          description: How a finding of a self-running project stands. `status`, the status filter and the counts follow it. Absent for every other project, where `status` is what the scans say.
       required:
         - id
         - project_id

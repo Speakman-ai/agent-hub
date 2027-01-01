@@ -49,6 +49,7 @@ export const SECURITY_EVIDENCE_SCHEMA = `
     approval_id  TEXT,
     approved     INTEGER NOT NULL DEFAULT 0,
     fix_standing TEXT,
+    fix_live     INTEGER,
     notice       TEXT,
     PRIMARY KEY (project_id, finding_id)
   );

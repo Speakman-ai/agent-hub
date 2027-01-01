@@ -395,6 +395,9 @@ export const isHubManagedRule = (ruleId: unknown): boolean =>
 /** Whether Fix with agent applies. Cloud findings are fixed in AWS, not by a session. */
 export function canFixWithAgent(finding: any): boolean {
   const category = findingCategory(finding);
+  const tracking = findingTracking(finding);
+  // No scan finds it any more, so there is nothing to repair until one does.
+  if (tracking?.state === 'fix_unverified' && tracking.scanStatus === 'fixed') return false;
   if (category === 'live_site' && isHubManagedRule(finding?.rule_id)) return false;
   return finding?.status === 'open' && category !== 'cloud' && category !== 'dependency';
 }
@@ -666,6 +669,90 @@ export interface SecurityAutomaticFix {
   sessionId: string | null;
   cardId: string | null;
 }
+
+/**
+ * How a finding of a self-running project stands. `fix_unverified`: a fix was merged, and
+ * no scan has confirmed yet that it worked. Only a confirmed one is `fixed`.
+ */
+export type SecurityFindingState =
+  | 'open'
+  | 'fix_in_progress'
+  | 'fix_unverified'
+  | 'fixed'
+  | 'dismissed';
+
+/** What one scan of the live site since the merge of a fix says about the finding. */
+export interface SecurityFixScan {
+  at: number;
+  /** `unknown`: what it said was not kept. */
+  result: 'found' | 'not_found' | 'rule_skipped' | 'failed' | 'unknown';
+  /** The version visitors got. Null when it changed during the scan or is not known. */
+  commit: string | null;
+  deploymentId: string | null;
+  /** Whether that version has the fix. Null: not known. */
+  hasFix: boolean | null;
+}
+
+/** Only on findings of a project with the self-running option on. */
+export interface SecurityFindingTracking {
+  state: SecurityFindingState;
+  /** What the scans alone say. Can be `fixed` while nobody knows whether the fix worked. */
+  scanStatus: 'open' | 'fixed' | 'dismissed';
+  /** Whether the merged fix is live. Null: not known, or no fix is waited for. */
+  fixLive: boolean | null;
+  /** Why it is in this state, in full sentences, or null when the state says it all. */
+  text: string | null;
+  /** Newest first. */
+  scans: SecurityFixScan[];
+}
+
+export function findingTracking(finding: any): SecurityFindingTracking | null {
+  const tracking = finding?.tracking;
+  return tracking && typeof tracking.state === 'string' ? tracking : null;
+}
+
+const FINDING_STATUS_LABELS: Record<string, string> = {
+  open: 'Open',
+  fixed: 'Fixed',
+  dismissed: 'Dismissed',
+};
+
+/** The status of a finding as the lists show it. */
+export function findingStatusLabel(finding: any): string {
+  const tracking = findingTracking(finding);
+  if (tracking?.state === 'fix_in_progress') return 'Open, fix in progress';
+  if (tracking?.state === 'fix_unverified') {
+    return tracking.fixLive
+      ? 'Fix live, not confirmed by a scan'
+      : 'Fix merged, not confirmed by a scan';
+  }
+  return FINDING_STATUS_LABELS[finding?.status] ?? 'Open';
+}
+
+/** Why the finding is in its state, where no automatic fix says it already. */
+export const findingStateNote = (finding: any): string | null =>
+  automaticFixOf(finding) ? null : (findingTracking(finding)?.text ?? null);
+
+export const FIX_SCANS_LABEL = 'Scans since the fix was merged:';
+
+const FIX_SCAN_RESULTS: Record<SecurityFixScan['result'], string> = {
+  found: 'found it',
+  not_found: 'did not find it',
+  rule_skipped: 'could not run this check',
+  failed: 'failed',
+  unknown: 'its answer was not kept',
+};
+
+/** What each scan since the merge saw, and of which version. Newest first. */
+export const fixScanLines = (finding: any): Array<{ at: number; text: string }> =>
+  (findingTracking(finding)?.scans ?? []).map(({ at, result, commit, deploymentId, hasFix }) => {
+    const deployment = deploymentId ? ` (deployment ${deploymentId.slice(0, 8)})` : '';
+    const version = commit
+      ? `commit ${commit.slice(0, 7)}${deployment}`
+      : 'a version that is not known';
+    const fix = hasFix === null ? '' : hasFix ? ', with the fix' : ', without the fix';
+    return { at, text: `Scan of ${version}${fix}: ${FIX_SCAN_RESULTS[result]}` };
+  });
 
 /**
  * Whether the Auto-fix settings decide anything. Agent Hub starts the fixes of a
