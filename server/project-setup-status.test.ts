@@ -23,6 +23,7 @@ import {
   seedSetupStatus,
   type SeedSetup,
 } from './preview-fixture/setup-status.js';
+import { BILLING_ITEM_IDS } from './billing/billing-check-store.js';
 import { OUTREACH_ITEM_IDS } from './outreach-site-store.js';
 import { SETUP_STATUS_CACHE_MS, readSetupStatus } from './project-setup-status.js';
 import { recordQaNotApplicable } from './qa-setup-turn-on.js';
@@ -119,6 +120,9 @@ function record(project: Project, kind: string, over: Record<string, unknown> = 
     .run(row);
 }
 
+/** Not needed while no Stripe account is connected. */
+const BILLING_ROWS = [...BILLING_ITEM_IDS, 'billing_live_check', 'billing_sandbox_check'];
+
 describe('GET /api/projects/:projectId/setup-status', () => {
   it('is not there for a project created without the option', async () => {
     const project = await make('ready', { autonomy: undefined });
@@ -146,6 +150,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['billing_plans', 'missing', undefined, undefined],
       ['infrastructure', 'missing', undefined, undefined],
       ['session_replay', 'missing', 'rum/setup-wizard', true],
+      ...BILLING_ROWS.map((id) => [id, 'not_needed', undefined, undefined]),
       ...OUTREACH_ITEM_IDS.map((id) => [id, 'missing', undefined, undefined]),
     ]);
     expect(body.items[0]!.reason).toMatch(/placeholder/);
@@ -167,6 +172,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ...{ app_email: 'missing', outreach_gmail: 'missing' },
       ...{ stripe_account: 'missing', stripe_sandbox: 'missing' },
       billing_plans: 'missing',
+      ...Object.fromEntries(BILLING_ROWS.map((id) => [id, 'not_needed'])),
       ...{ deploy_trigger: 'ready', infrastructure: 'missing' },
       ...{ logs: 'ready', session_replay: 'ready' },
       // No site is live, so none was looked at.
@@ -506,7 +512,7 @@ describe('the registry', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const project = await make('fresh');
     const first = await status(project);
-    expect(first.items).toHaveLength(16 + OUTREACH_ITEM_IDS.length);
+    expect(first.items).toHaveLength(16 + BILLING_ROWS.length + OUTREACH_ITEM_IDS.length);
     expect(first.items[1]).toMatchObject({ state: 'failing', start: null });
     await status(project);
     expect(check).toHaveBeenCalledTimes(2);

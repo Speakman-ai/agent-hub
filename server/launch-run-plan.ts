@@ -14,10 +14,12 @@ import {
   leftOutReason,
   type LaunchPlanContext,
 } from './launch-plan-items.js';
+import { unwantedBilling } from './billing/billing-baseline.js';
 import { launchPlanItems } from './launch-plan-contract.js';
 import { LAUNCH_EPIC_LIMITS, buildLaunchPlanPrompt } from './launch-plan-prompt.js';
 import type { LaunchRunRow } from './launch-run-schema.js';
 import { getStmts } from './db.js';
+import { getActiveOrgId } from './orgs.js';
 import { getLaunchStep, launchPlannedIn, patchLaunchStep } from './launch-run-store.js';
 import { wakeLaunchRuns } from './launch-run-wake.js';
 import {
@@ -121,5 +123,7 @@ export function launchPlanProblem(ctx: LaunchPlanContext, epicId: string | null)
   if (both.length > 0) {
     problems.push(`These are left out and have a ticket as well: ${both.join(', ')}.`);
   }
+  const unwanted = unwantedBilling({ orgId: getActiveOrgId(), projectId: ctx.project.id }, cards);
+  if (unwanted) problems.push(unwanted);
   return problems.length > 0 ? problems.join('\n') : null;
 }

@@ -69,6 +69,7 @@ import {
   DEFAULT_REPORT_SCHEDULE,
   lastReportBoundary,
 } from '../../shared/utils/operationsReport.js';
+import { billingAnswer } from './billing-baseline.js';
 import { outreachAnswer, startOutreachChecks } from './outreach.js';
 import { seedDeploys } from './operations-reports.js';
 
@@ -161,7 +162,7 @@ function answer(url: string): SiteAnswer {
 /** At every start of the preview. */
 export function startSecurityStandIns(broadcast: BroadcastFn): void {
   setLiveSiteTransport({
-    get: async (url) => outreachAnswer(url) ?? answer(url),
+    get: async (url) => outreachAnswer(url) ?? billingAnswer(url) ?? answer(url),
     certificate: async () => ({ validTo: Date.now() + 60 * DAY, problem: null }),
   });
   const checks = createSecurityChecks({

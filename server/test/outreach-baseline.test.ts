@@ -47,12 +47,7 @@ import {
   setCurrentInstanceId,
 } from '../preview/production-environment-store.js';
 import { insertRelease, patchRelease } from '../preview/production-release-store.js';
-import {
-  OUTREACH_QUICK_RETRIES,
-  OUTREACH_RETRY_MS,
-  createOutreachSiteChecks,
-  featuresOf,
-} from '../outreach-site-watch.js';
+import { createOutreachSiteChecks, featuresOf } from '../outreach-site-watch.js';
 import {
   OUTREACH_PROJECTS,
   commitOutreachFeatures,
@@ -74,6 +69,7 @@ import {
 } from '../security-audit/live-site/transport.js';
 import { listFindingWork } from '../security-findings.js';
 import { epicHasToBring } from '../setup-status-registry.js';
+import { SITE_QUICK_RETRIES, SITE_RETRY_MS } from '../site-check-watch.js';
 import type { KanbanCardRow, Project } from '../types.js';
 import { PAUSED, autonomy } from './autonomy.js';
 import { createAgent, createProject, getRequest } from './helpers.js';
@@ -841,11 +837,11 @@ describe('after a production deploy', () => {
     expect(asked).toHaveLength(1);
     expect(new Set(Object.values(states()))).toEqual(new Set(['unknown']));
     expect(cards()).toEqual([]);
-    now += OUTREACH_RETRY_MS;
+    now += SITE_RETRY_MS;
     await job.tick();
     expect(states()).toEqual(ALL_READY);
     const done = asked.length;
-    now += OUTREACH_RETRY_MS;
+    now += SITE_RETRY_MS;
     await job.tick();
     expect(asked).toHaveLength(done);
   });
@@ -1018,7 +1014,7 @@ describe('while visitors are moved to another version', () => {
     hosted();
     await job.tick();
     pages = {};
-    now += OUTREACH_RETRY_MS;
+    now += SITE_RETRY_MS;
     sendTo(instanceFor('other'));
     await job.tick();
     expect(asked).toHaveLength(1);
@@ -1058,11 +1054,11 @@ describe('while visitors are moved to another version', () => {
       },
       certificate: async () => ({ validTo: now, problem: null }),
     });
-    for (let i = 0; i < OUTREACH_QUICK_RETRIES + 3; i++) await job.tick();
-    expect(asked).toHaveLength(OUTREACH_QUICK_RETRIES);
-    now += OUTREACH_RETRY_MS;
+    for (let i = 0; i < SITE_QUICK_RETRIES + 3; i++) await job.tick();
+    expect(asked).toHaveLength(SITE_QUICK_RETRIES);
+    now += SITE_RETRY_MS;
     await job.tick();
-    expect(asked).toHaveLength(OUTREACH_QUICK_RETRIES + 1);
+    expect(asked).toHaveLength(SITE_QUICK_RETRIES + 1);
     expect(record()).toBeNull();
   });
 });
@@ -1129,7 +1125,7 @@ describe('who reads it', () => {
       outreachStanding(getDb(), project.id).find((s) => s.id === 'sitemap_robots')!.reason;
     for (let i = 1; i < UNDECIDED_DEPLOYS; i++) await deployAndLook();
     // The same version asked again is no further deploy.
-    now += OUTREACH_RETRY_MS;
+    now += SITE_RETRY_MS;
     await job.tick();
     expect(reason()).not.toContain('by hand');
     await deployAndLook();

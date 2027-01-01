@@ -78,6 +78,10 @@
  *     whose product owner did something about a price, one whose account took the place of
  *     another, two whose account is slow to answer, and one whose Hub key cannot write
  *     (`stripe.ts`);
+ *   - four for the billing tickets and their checks: a launch planned with a Stripe account,
+ *     a pricing page that leaves out a plan, an app whose test event unlocks nothing, and one
+ *     with everything (`billing-baseline.ts`). One more gets its account only by hand, and
+ *     its product owner plans billing then (`product-owner.ts`);
  *   - six with a Stripe account that sells something: with goals measured by it, for
  *     members only and at a loss, with a report, in euros, one Stripe does not answer for,
  *     and one whose product owner reads it (`revenue.ts`);
@@ -107,6 +111,12 @@ import {
   seedGoalMeasures,
   type SeedGoals,
 } from './project-goals.js';
+import {
+  BILLING_PROJECTS,
+  seedBilling,
+  startBillingChecks,
+  type SeedBilling,
+} from './billing-baseline.js';
 import { seedDeployHealth } from './deploy-health.js';
 import { seedProductionDatabase } from './production-database.js';
 import { seedLostDomainMail, seedProductionEmail } from './production-email.js';
@@ -359,6 +369,8 @@ const PROJECTS: Array<{
   deploysFreely?: true;
   /** What its Stripe account earned. */
   revenue?: SeedRevenue;
+  /** What its app has of the billing baseline. */
+  billing?: SeedBilling;
   /** What its Payments settings show. */
   stripe?: SeedStripe;
   /** An unattended setup of it is in Finalize. */
@@ -882,6 +894,16 @@ const PROJECTS: Array<{
     epics: [],
     launch: 'approval',
   },
+  {
+    id: BILLING_PROJECTS.launch,
+    name: 'Self-running (launch, plan with billing)',
+    color: '#635BFF',
+    icon: '🧮',
+    level: 'supervised',
+    epics: [],
+    billing: 'launch',
+    launch: 'approval',
+  },
   // One each for denying the plan and for changing the level, which use up the request.
   {
     id: 'self-running-launch-deny',
@@ -1045,6 +1067,43 @@ const PROJECTS: Array<{
     hosted: true,
     goals: 'plain',
     productOwner: 'busy',
+  },
+  {
+    id: 'self-running-next-billing',
+    name: 'Self-running (next epic, Stripe account to connect)',
+    color: '#635BFF',
+    icon: '🪪',
+    epics: [],
+    hosted: true,
+    goals: 'plain',
+    productOwner: 'next',
+  },
+  {
+    id: BILLING_PROJECTS.missing_plan,
+    name: 'Self-running (billing, a plan missing on the site)',
+    color: '#635BFF',
+    icon: '🏷️',
+    epics: [],
+    hosted: true,
+    billing: 'missing_plan',
+  },
+  {
+    id: BILLING_PROJECTS.no_unlock,
+    name: 'Self-running (billing, paid but not unlocked)',
+    color: '#635BFF',
+    icon: '🔒',
+    epics: [],
+    hosted: true,
+    billing: 'no_unlock',
+  },
+  {
+    id: BILLING_PROJECTS.complete,
+    name: 'Self-running (billing, everything there)',
+    color: '#635BFF',
+    icon: '🔓',
+    epics: [],
+    hosted: true,
+    billing: 'complete',
   },
   {
     id: 'self-running-payments-connect',
@@ -1794,6 +1853,7 @@ export async function seedSelfRunningProjects(opts: {
 
   startSecurityStandIns(broadcast);
   startStripeStandIn();
+  startBillingChecks(broadcast);
   // Everybody but the Admin: only the Owner has an account connected.
   startOutreachStandIns((userId) => userId !== BULK_USERS.admin.id);
 
@@ -2030,6 +2090,7 @@ export async function seedSelfRunningProjects(opts: {
         await send('PATCH', base, { autonomy: { alwaysAsk } });
       }
     }
+    if (seed.billing) await seedBilling(findProject(id)!, seed.billing, send);
     if (seed.launch) {
       await seedLaunchRun({
         ...{ send, project: findProject(id)!, kind: seed.launch, agentId },

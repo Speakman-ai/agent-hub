@@ -60,7 +60,7 @@ An account has at most five. A person creates one in the Dashboard; the Stripe C
 
 ## Webhooks
 
-The person creates the endpoint in the live account and pastes its signing secret, so neither key gets the webhook permission. Write on it would also let a key read every event of the account. The endpoint is `<address of the app>/api/stripe/webhook` with the Snapshot payload. The Payments page shows the address and the events once the app has one. Test environments have a new address each time and get no webhook; an app should also read the session when the buyer returns from Checkout.
+The person creates the endpoint in the live account and pastes its signing secret, so neither key gets the webhook permission. Write on it would also let a key read every event of the account. The endpoint is `<address of the app>/api/stripe/webhook` with the Snapshot payload. The Payments page shows the address and the events once the app has one. Test environments have a new address each time and get no webhook; an app should also read the session when the buyer returns from Checkout. Their `STRIPE_WEBHOOK_SECRET` is one the Hub derives from the sandbox's app key, unless one is stored, and the [billing check](billing-baseline.md) signs its test event with it.
 
 ## For apps
 
@@ -73,7 +73,7 @@ services:
       STRIPE_MANAGED_PAYMENTS: ${STRIPE_MANAGED_PAYMENTS:-off}
 ```
 
-Do not list them under `secrets:` of the `preview` block. `STRIPE_SECRET_KEY` is the app key. What the app sells comes as `BILLING_PLANS` ([plans-and-prices.md](plans-and-prices.md)). With `STRIPE_MANAGED_PAYMENTS=on` every Checkout Session has to set `managed_payments[enabled]=true`. An empty key means that the app is free.
+Do not list them under `secrets:` of the `preview` block. `STRIPE_SECRET_KEY` is the app key. What the app sells comes as `BILLING_PLANS` ([plans-and-prices.md](plans-and-prices.md)). What an app builds with them is in [billing-baseline.md](billing-baseline.md). With `STRIPE_MANAGED_PAYMENTS=on` every Checkout Session has to set `managed_payments[enabled]=true`. An empty key means that the app is free.
 
 A production build gets placeholders, because builds run code agents wrote. The real values are put in when a production host starts the app. They are in no secret store, so no environment can copy them. Test environments get the sandbox's values last, after every other variable, and any variable with a live Stripe key in it is dropped. In production any with a sandbox key is dropped.
 

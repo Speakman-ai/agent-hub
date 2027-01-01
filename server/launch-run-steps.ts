@@ -9,6 +9,7 @@
  * phase, and fails only when no phase is left that could bring it.
  */
 import { cancelApprovalRequest } from './approval-requests.js';
+import { noteNoBilling } from './billing/billing-baseline.js';
 import { getApprovalRequest } from './approvals-store.js';
 import { AGENT_EPIC_ALREADY_RUNNING, PERSON_REQUIRED } from './agent-epic-start.js';
 import { getStmts } from './db.js';
@@ -40,6 +41,7 @@ import {
   type StepContext,
 } from './launch-run-types.js';
 import { isAgentHubHosted } from './native-pr/host.js';
+import { getActiveOrgId } from './orgs.js';
 import {
   automaticWorkRefusal,
   automaticWorkRefusalDetail,
@@ -114,6 +116,7 @@ function judgePlan(ctx: StepContext, ended: NonNullable<PlanStepData['ended']>):
     if (asked) return fail('plan_asked', sessionId, asked);
     return fail(error ? 'plan_session_failed' : 'plan_incomplete', sessionId, error ?? problem);
   }
+  noteNoBilling({ orgId: getActiveOrgId(), projectId: ctx.project.id }, epicId!);
   armEpicPhases(epicId!);
   return done({ sessionId });
 }

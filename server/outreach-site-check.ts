@@ -25,7 +25,6 @@
  * the end of the head decide: Google follows a robots `meta` in the body too, and some
  * frameworks send title and description there.
  */
-import { setTimeout as pause } from 'node:timers/promises';
 import { INVITE_FEATURE, MADE_WITH_FEATURE, MADE_WITH_SOURCE } from './outreach-baseline.js';
 import {
   SITE_CHECKS,
@@ -33,17 +32,29 @@ import {
   type OutreachItemId,
   type SiteCheckCode,
   type SiteCheckResult,
-  type SiteVerdict,
 } from './outreach-site-store.js';
-import { LIVE_SITE_PAUSE_MS, routeOnSite } from './security-audit/live-site/check.js';
+import { routeOnSite } from './security-audit/live-site/check.js';
+import type { LiveSiteTransport, SiteAnswer } from './security-audit/live-site/transport.js';
+import type { SiteVerdict } from './site-check-results.js';
 import {
-  LIVE_SITE_MAX_BODY,
-  type LiveSiteTransport,
-  type SiteAnswer,
-} from './security-audit/live-site/transport.js';
+  OK,
+  asksToSignIn,
+  attribute,
+  failing,
+  isCut,
+  isHtml,
+  isOk,
+  isRedirect,
+  missing,
+  plainText,
+  siteVisitor,
+  titleOf,
+  tooLong,
+  undecided,
+  withoutCode,
+} from './site-visit.js';
 
 export const OUTREACH_MAX_REQUESTS = 15;
-const MAX_REDIRECTS = 2;
 const MAX_SITEMAP_PARTS = 3;
 const CRAWLERS = ['googlebot', 'bingbot'];
 
@@ -56,36 +67,7 @@ export interface OutreachSiteTarget {
   features: ReadonlyArray<{ id: string; route: string | null }> | null;
 }
 
-/** Thrown by a transport when visitors got another version meanwhile. Nothing seen counts. */
-export class SiteVersionChanged extends Error {}
-
-const OK: SiteVerdict = { is: 'ok' };
-const undecided = (reason: string): SiteVerdict => ({ is: 'undecided', reason });
-const noAnswer = (reason: string): SiteVerdict => ({ is: 'undecided', reason, retry: true });
-const missing = (text: string): SiteVerdict => ({ is: 'fault', state: 'missing', text });
-const failing = (text: string): SiteVerdict => ({ is: 'fault', state: 'failing', text });
-
 // Reading a page
-
-const withoutCode = (html: string): string =>
-  html
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .replace(/<(script|style|svg|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
-
-const plainText = (html: string): string =>
-  html
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;|&#160;/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-const titleOf = (html: string): string =>
-  plainText(/<title\b[^>]*>([\s\S]*?)(?:<\/title|$)/i.exec(withoutCode(html))?.[1] ?? '');
-
-function attribute(tag: string, key: string): string | null {
-  const found = new RegExp(`\\s${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(tag);
-  return found ? (found[1] ?? found[2] ?? found[3] ?? '') : null;
-}
 
 /** The `content` of each `<meta name="...">` with this name. */
 function metaContents(html: string, name: string): string[] {
@@ -95,34 +77,10 @@ function metaContents(html: string, name: string): string[] {
     .map((tag) => plainText(attribute(tag, 'content') ?? ''));
 }
 
-const isHtml = (answer: SiteAnswer): boolean =>
-  /\bx?html\b/i.test(answer.headers['content-type'] ?? '');
-
-const SIGN_IN_PATH = /(?:^|\/)(?:(?:sign|log)[-_]?in|auth)(?:[/.]|$)/i;
-const SIGN_IN_TITLE = /^(?:sign|log)[ -]?in\b|[-|:·–—]\s*(?:sign|log)[ -]?in$/i;
-
-const isCut = (answer: SiteAnswer): boolean =>
-  Buffer.byteLength(answer.body) >= LIVE_SITE_MAX_BODY - 4;
-
 /** A page where a file was asked for, such as an app that answers every path with its start. */
 const isPage = (answer: SiteAnswer): boolean =>
   /^\s*<(?:!doctype|html)\b/i.test(answer.body) || (isHtml(answer) && !isCut(answer));
 const hasRules = (robots: string): boolean => /^\s*user-agent\s*:/im.test(robots);
-
-const tooLong = (what: string): string =>
-  `${what} is too long to read to its end: only its first ${LIVE_SITE_MAX_BODY / 1024} KiB were read.`;
-
-/** Null when the part that was read does not say. */
-function asksToSignIn(path: string, answer: SiteAnswer): boolean | null {
-  if (answer.status === 401 || answer.status === 403) return true;
-  const title = titleOf(answer.body);
-  if (SIGN_IN_PATH.test(path) || SIGN_IN_TITLE.test(title)) return true;
-  // A page that is only a form. One that explains the app may have the form as well.
-  const body = withoutCode(answer.body).replace(/<head\b[\s\S]*?<\/head\s*>/i, '');
-  const saysMore = plainText(body.replace(/<[^>]*$/, '')).length >= 200;
-  if (isCut(answer)) return title && saysMore ? false : null;
-  return !saysMore && /type\s*=\s*["']?password/i.test(body);
-}
 
 /** A header may name the crawler it is for. `max-image-preview:none` is another rule. */
 const refusesIndex = (rules: string): boolean =>
@@ -224,18 +182,6 @@ const wholeLines = (answer: SiteAnswer): string =>
 
 // The check
 
-type Visit =
-  /** The answer after redirects within the site, and the address that gave it. */
-  | { url: URL; answer: SiteAnswer; none?: undefined }
-  /** Why there is none that says anything. */
-  | { none: SiteVerdict };
-
-const isOk = ({ status }: SiteAnswer): boolean => status >= 200 && status < 300;
-const isRedirect = ({ status }: SiteAnswer): boolean => status >= 300 && status < 400;
-/** The server had no time or had a fault of its own, which passes. */
-const isBusy = ({ status }: SiteAnswer): boolean =>
-  status >= 500 || status === 408 || status === 425 || status === 429;
-
 /** Throws only what the transport says of the version: `SiteVersionChanged`. */
 export async function checkOutreachSite(
   target: OutreachSiteTarget,
@@ -260,40 +206,7 @@ export async function checkOutreachSite(
     return result;
   };
 
-  let asked = 0;
-  const visit = async (path: string): Promise<Visit> => {
-    let url = new URL(path, origin);
-    for (let hops = 0; ; hops++) {
-      if (asked >= OUTREACH_MAX_REQUESTS) {
-        return { none: undecided('the limit of requests was reached.') };
-      }
-      if (asked > 0) await pause(deps.pauseMs ?? LIVE_SITE_PAUSE_MS);
-      asked += 1;
-      let answer: SiteAnswer;
-      try {
-        answer = await deps.transport.get(url.href);
-      } catch (err) {
-        if (err instanceof SiteVersionChanged) throw err;
-        return { none: noAnswer(`${url.pathname} did not answer.`) };
-      }
-      if (isBusy(answer)) {
-        return { none: noAnswer(`${url.pathname} answered ${answer.status}.`) };
-      }
-      if (!isRedirect(answer)) return { url, answer };
-      const to = answer.headers.location;
-      const next = to && URL.canParse(to, url) ? new URL(to, url) : null;
-      if (!next) {
-        return { none: undecided(`${url.pathname} answered ${answer.status} and names no page.`) };
-      }
-      if (next.origin !== origin) return { url, answer };
-      if (hops === MAX_REDIRECTS) {
-        // Wherever it ends, a visitor is asked to sign in.
-        if (SIGN_IN_PATH.test(next.pathname)) return { url: next, answer };
-        return { none: undecided(`${path} redirects more than ${MAX_REDIRECTS} times.`) };
-      }
-      url = next;
-    }
-  };
+  const visit = siteVisitor({ origin, ...deps, maxRequests: OUTREACH_MAX_REQUESTS });
 
   // The landing page
 

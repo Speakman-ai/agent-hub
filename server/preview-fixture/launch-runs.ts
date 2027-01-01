@@ -1,7 +1,8 @@
 /**
  * Launches at different points (`launch-run.ts`), each in a project of its own:
  *
- *   - `approval`: supervised, planned, and waiting for the Owner to approve the plan. The
+ *   - `approval`: supervised, planned, and waiting for the Owner to approve the plan, which
+ *     has billing tickets where a Stripe account is connected (`billing-baseline.ts`). The
  *     Hub raises that request itself, also after a restart;
  *   - `deploy-approval`: built, with its first production deploy waiting for the Owner. The
  *     caller makes that deployment first;
@@ -17,6 +18,12 @@
  * Only the past is written here. From there on the Hub drives them as it does any launch.
  */
 import { randomUUID } from 'node:crypto';
+import {
+  BILLING_BASELINE,
+  billingWanted,
+  isBillingItem,
+  noteNoBilling,
+} from '../billing/billing-baseline.js';
 import { getDb } from '../db.js';
 import { patchHealthCheck, startHealthCheck } from '../deploy/deploy-health-store.js';
 import {
@@ -30,6 +37,7 @@ import {
 import { recordEpicStart } from '../epic-plan-approval.js';
 import { launchPlanItems } from '../launch-plan-contract.js';
 import { launchItemMark, leftOutMark } from '../launch-plan-items.js';
+import { getActiveOrgId } from '../orgs.js';
 import { isOutreachItem } from '../outreach-baseline.js';
 import type { OutreachItemId } from '../outreach-site-store.js';
 import {
@@ -73,6 +81,8 @@ const PHASES: Array<[phase: string, tickets: Array<[title: string, ...items: Out
       ],
     ],
   ];
+/** Only where a Stripe account is connected. One ticket per item of the billing baseline. */
+const BILLING_PHASE = 'Getting paid';
 const LEFT_OUT =
   'The tools of a street are shown only to its neighbours after signing in, so nobody creates a page that others can open.';
 const MINUTE = 60_000;
@@ -81,19 +91,25 @@ type Send = <T>(method: 'GET' | 'POST', url: string, json?: unknown) => Promise<
 
 async function planEpic(send: Send, project: Project, merged: boolean) {
   const base = `/api/projects/${project.id}/board`;
+  const key = { orgId: getActiveOrgId(), projectId: project.id };
+  const withBilling = billingWanted(key);
   const { columns } = await send<{ columns: Array<{ id: string; name: string }> }>('GET', base);
   const columnId = columns.find((c) => c.name === (merged ? 'Done' : 'To Do'))!.id;
   const { id: epicId } = await send<{ id: string }>('POST', `${base}/epics`, {
     name: LAUNCH_EPIC,
-    description: `${DESCRIPTION}\n\n**Left out**\n\n- ${leftOutMark('made_with_link')} ${LEFT_OUT}\n\n**Out of scope**\n\n- Payments`,
+    description: `${DESCRIPTION}\n\n**Left out**\n\n- ${leftOutMark('made_with_link')} ${LEFT_OUT}\n\n**Out of scope**\n\n- ${withBilling ? 'Deposits' : 'Payments'}`,
   });
+  noteNoBilling(key, epicId);
   await send('POST', `${base}/spec-items`, {
     ...{ epicId, tag: 'stack', title: 'Which stack?', status: 'chosen' },
     decision: 'Node with server-rendered pages: the smallest thing that serves a list.',
   });
   const items = launchPlanItems({ project, description: DESCRIPTION, publicUrl: null });
   const markOf = (i: { id: string; title: string }) => `- ${i.title} (${launchItemMark(i.id)})`;
-  const marks = items.filter((i) => i.kind === 'requirement' && !isOutreachItem(i.id)).map(markOf);
+  const marks = items
+    .filter((i) => i.kind === 'requirement')
+    .filter((i) => !isOutreachItem(i.id) && !isBillingItem(i.id))
+    .map(markOf);
   for (const [i, [name, tickets]] of PHASES.entries()) {
     const { id: phaseId } = await send<{ id: string }>('POST', `${base}/phases`, { epicId, name });
     for (const [title, ...delivers] of tickets) {
@@ -105,6 +121,17 @@ async function planEpic(send: Send, project: Project, merged: boolean) {
       await send('POST', `${base}/cards`, {
         ...{ title, columnId, epicId, phaseId, priority: 'medium' },
         description: `In \`src/tools.js\`.\n\n## Acceptance criteria\n\n${criteria.join('\n')}`,
+      });
+    }
+  }
+  if (withBilling) {
+    const { id: phaseId } = await send<{ id: string }>('POST', `${base}/phases`, {
+      ...{ epicId, name: BILLING_PHASE },
+    });
+    for (const { id, title, text } of BILLING_BASELINE) {
+      await send('POST', `${base}/cards`, {
+        ...{ title, columnId, epicId, phaseId, priority: 'medium' },
+        description: `In \`src/billing.js\`.\n\n${text}\n\n## Acceptance criteria\n\n- It works in the browser\n${markOf({ id, title })}`,
       });
     }
   }

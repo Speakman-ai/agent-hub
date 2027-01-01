@@ -1256,6 +1256,7 @@ export interface KanbanCardRow {
     | 'signal'
     | 'security_finding'
     | 'outreach_check'
+    | 'billing_check'
     | 'scheduled_check'
     | null;
   source_id?: string | null;

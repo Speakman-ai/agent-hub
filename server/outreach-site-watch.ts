@@ -15,20 +15,14 @@
  * is paused. A pause or a cap does not hold it, since it costs no model run. It stops while
  * the option is off.
  */
-import { currentDbHandle, getDb } from './db.js';
+import { getDb } from './db.js';
 import { getDeployment } from './deploy/deployment-store.js';
 import { FEATURE_MAP_RELATIVE_PATH, parseFeatureMap } from './feature-map.js';
 import { worktreeGitRunner } from './finalize/base-drift.js';
 import { defaultBranchCommit } from './finalize/qa-setup.js';
-import { runInOrg } from './org-context.js';
-import type { OrgDatabase } from './org-databases.js';
 import { outreachLeftOut } from './outreach-baseline.js';
-import { syncOutreachCard } from './outreach-site-card.js';
-import {
-  SiteVersionChanged,
-  checkOutreachSite,
-  type OutreachSiteTarget,
-} from './outreach-site-check.js';
+import { OUTREACH_CARD } from './outreach-site-card.js';
+import { checkOutreachSite, type OutreachSiteTarget } from './outreach-site-check.js';
 import {
   decidedFaults,
   readSiteCheck,
@@ -44,13 +38,11 @@ import { liveSiteOrigins } from './security-audit/live-site/scanner.js';
 import { liveSiteTransport } from './security-audit/live-site/transport.js';
 import { verifiedDeployment } from './security-checks.js';
 import { liveVersion, sqlMs } from './security-live-version.js';
-import type { BroadcastFn, Project } from './types.js';
+import { syncCheckCard } from './site-check-card.js';
+import { createSiteChecks, whileSame, type SiteChecksDeps } from './site-check-watch.js';
+import type { Project } from './types.js';
 
 export const OUTREACH_CHECKS_CRON = '* * * * *';
-/** After a site that did not answer. */
-export const OUTREACH_RETRY_MS = 15 * 60_000;
-/** Looks thrown away for one deployment before the next one waits as long as that. */
-export const OUTREACH_QUICK_RETRIES = 3;
 
 /**
  * The verified deployment all visitors get now, and a key that is another one as soon as
@@ -78,13 +70,7 @@ export function servingVersion(projectId: string): { deploymentId: string; key: 
   return { deploymentId, key: [deploymentId, id, hostInstanceId, liveSince].join(' ') };
 }
 
-export interface OutreachChecksDeps {
-  broadcast: BroadcastFn;
-  orgs: () => OrgDatabase[];
-  /** The stored projects of any organization. */
-  projectsIn: (orgId: string) => readonly Project[];
-  now?: () => number;
-  pauseMs?: number;
+export interface OutreachChecksDeps extends SiteChecksDeps {
   origins?: typeof liveSiteOrigins;
   features?: typeof featuresOf;
 }
@@ -120,7 +106,7 @@ export function recordSiteCheck(
       const faults = unresolvedFaults(before?.faults ?? [], result);
       const decided = new Set(decidedFaults(result).map((f) => f.code));
       const deployment = getDeployment(deploymentId);
-      const card = syncOutreachCard(project, before, {
+      const card = syncCheckCard(OUTREACH_CARD, project, before, {
         ...{ faults, decided, origin, deploymentId },
         deployedAt: deployment ? sqlMs(deployment.created_at) : now,
       });
@@ -139,92 +125,30 @@ export function recordSiteCheck(
 }
 
 export function createOutreachSiteChecks(deps: OutreachChecksDeps): { tick: () => Promise<void> } {
-  const clock = deps.now ?? (() => Date.now());
-  const retryAt = new Map<string, number>();
-  const thrownAway = new Map<string, number>();
-
-  async function check(orgId: string, project: Project): Promise<void> {
-    const serving = servingVersion(project.id);
-    if (!serving) return;
-    const { deploymentId } = serving;
-    const key = `${orgId}:${project.id}:${deploymentId}`;
-    if (clock() < (retryAt.get(key) ?? 0)) return;
-    const { db } = currentDbHandle();
-    const last = readSiteCheck(db, project.id);
-    const silent = Object.values(last?.unknown ?? {}).some((u) => u.retry);
-    if (last?.deploymentId === deploymentId && !silent) return;
-    const origin = (deps.origins ?? liveSiteOrigins)(project.id, orgId)[0];
-    if (!origin) return;
-    const leftOut = outreachLeftOut(db, project.id);
-    const ref = getDeployment(deploymentId)?.ref;
-    const features = ref
-      ? await (deps.features ?? featuresOf)(project, ref).catch(() => null)
-      : null;
-    const transport = liveSiteTransport();
-    const assertSame = (): void => {
-      if (servingVersion(project.id)?.key !== serving.key) throw new SiteVersionChanged();
-    };
-    let result: SiteCheckResult;
-    try {
-      result = await checkOutreachSite(
-        { origin, leftOut, features },
-        {
-          pauseMs: deps.pauseMs,
-          transport: {
-            get: async (url) => {
-              assertSame();
-              // Also an address that fails may have failed because of the switch.
-              return await transport.get(url).finally(assertSame);
-            },
-          },
-        },
-      );
-    } catch (err) {
-      if (!(err instanceof SiteVersionChanged)) {
-        retryAt.set(key, clock() + OUTREACH_RETRY_MS);
-        throw err;
-      }
-      const times = (thrownAway.get(key) ?? 0) + 1;
-      thrownAway.set(key, times);
-      if (times >= OUTREACH_QUICK_RETRIES) retryAt.set(key, clock() + OUTREACH_RETRY_MS);
-      console.warn(`[outreach] visitors of ${project.id} got another version during its check`);
-      return;
-    }
-    retryAt.delete(key);
-    thrownAway.delete(key);
-    // The option was turned off or the project deleted.
-    const current = deps.projectsIn(orgId).find((p) => p.id === project.id);
-    if (!current?.autonomy?.enabled) return;
-    const noAnswer = Object.values(result).find((v) => v.is === 'undecided' && v.retry);
-    if (noAnswer?.is === 'undecided') {
-      retryAt.set(key, clock() + OUTREACH_RETRY_MS);
-      console.warn(`[outreach] ${project.id} could not be checked in full: ${noAnswer.reason}`);
-    }
-    const { cardChanged } = recordSiteCheck(current, {
-      ...{ deploymentId, origin, result, now: clock() },
-    });
-    if (cardChanged) deps.broadcast({ type: 'kanban_update', projectId: project.id });
-  }
-
-  let running: Promise<void> | null = null;
-  return {
-    /** Joins a look that is still going. Never rejects. */
-    tick() {
-      running ??= (async () => {
-        for (const { orgId, handle } of deps.orgs()) {
-          if (!handle) continue;
-          for (const project of deps.projectsIn(orgId).filter((p) => p.autonomy?.enabled)) {
-            await runInOrg({ orgId, handle }, () => check(orgId, project)).catch((err: unknown) =>
-              console.error(`[outreach] ${project.id}:`, err),
-            );
-          }
-        }
-      })()
-        .catch((err: unknown) => console.error('[outreach] the look failed:', err))
-        .finally(() => {
-          running = null;
-        });
-      return running;
+  return createSiteChecks(deps, {
+    label: 'outreach',
+    serving: (project) => {
+      const serving = servingVersion(project.id);
+      return serving && { id: serving.deploymentId, key: serving.key };
     },
-  };
+    last: (project) => readSiteCheck(getDb(), project.id),
+    async look({ project, orgId, id, same }) {
+      const origin = (deps.origins ?? liveSiteOrigins)(project.id, orgId)[0];
+      if (!origin) return null;
+      const leftOut = outreachLeftOut(getDb(), project.id);
+      const ref = getDeployment(id)?.ref;
+      const features = ref
+        ? await (deps.features ?? featuresOf)(project, ref).catch(() => null)
+        : null;
+      const result = await checkOutreachSite(
+        { origin, leftOut, features },
+        { pauseMs: deps.pauseMs, transport: whileSame(liveSiteTransport(), same) },
+      );
+      return {
+        result,
+        record: (current, now) =>
+          recordSiteCheck(current, { deploymentId: id, origin, result, now }),
+      };
+    },
+  });
 }

@@ -144,6 +144,7 @@ export const HUB_JOBS = {
   'production-databases': job('live-only', 'makes, restores and deletes databases of public apps'),
   'operations-reports': job('live-only', 'sends project owners reports by email, runs a model'),
   'visitor-sources': job('live-only', 'keeps what the live edge counts and how it counts'),
+  'billing-site-checks': job('live-only', 'asks public and test apps, files cards about them'),
   'outreach-site-checks': job('live-only', 'asks public apps for pages and files cards about them'),
 } as const satisfies Record<string, HubJob>;
 

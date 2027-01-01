@@ -3,6 +3,7 @@
  * after it. Each text comes from the module that enforces it. Baselines of other areas are
  * imported here too.
  */
+import './billing/billing-baseline.js';
 import { hostedDeployYamlExample } from './deploy/deploy-config.js';
 import './outreach-baseline.js';
 import { registerLaunchPlanItem } from './launch-plan-items.js';

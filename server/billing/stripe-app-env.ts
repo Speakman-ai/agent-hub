@@ -10,6 +10,7 @@
  * variable, and lose anything that looks like a live Stripe key, wherever they copied it
  * from. A session, its preview and a worker get neither. The Hub key is given to nobody.
  */
+import { createHmac } from 'node:crypto';
 import { getActiveOrgId } from '../orgs.js';
 import type { ProductionAppPlan } from '../preview/production-app-plan.js';
 import type { ProjectKey } from '../preview/production-domains-store.js';
@@ -30,6 +31,14 @@ export const STRIPE_MANAGED_PAYMENTS = 'STRIPE_MANAGED_PAYMENTS';
 const KEY_PLACEHOLDER = 'agent-hub-stripe-app-key';
 const WEBHOOK_PLACEHOLDER = 'agent-hub-stripe-webhook-secret';
 
+/**
+ * What events in a test environment are signed with when nobody stored a secret for the
+ * sandbox: Stripe sends none there, and Agent Hub's billing check signs its own. It follows
+ * from the sandbox's app key, which the environment has as well, and opens nothing at Stripe.
+ */
+const ownSandboxSecret = (appKey: string): string =>
+  `whsec_${createHmac('sha256', appKey).update('agent-hub billing check').digest('hex')}`;
+
 const onOff = (on: boolean): string => (on ? 'on' : 'off');
 
 const LIVE_KEY = /(?:sk|rk)_(?:org_)?live_/;
@@ -46,6 +55,18 @@ function appSecrets(key: ProjectKey, mode: StripeMode) {
   // A key someone widened since could move money, so no app is started with it.
   const unsafe = c.problems.some((p) => p.key === 'app' && p.what === 'forbidden');
   return { app: unsafe ? '' : keys.app, webhook: keys.webhook ?? '', managed: c.managedExpected };
+}
+
+const sandboxSecretOf = ({ app, webhook }: { app: string; webhook: string }): string =>
+  webhook || (app && ownSandboxSecret(app));
+
+/**
+ * What the events of a test environment are signed with. Null while such an environment
+ * could not start a checkout. For the billing check alone.
+ */
+export function sandboxWebhookSecret(key: ProjectKey): string | null {
+  const sandbox = appSecrets(key, 'sandbox');
+  return sandbox?.app ? sandboxSecretOf(sandbox) : null;
 }
 
 /** The variables of a production build: never a key, and nothing of a sandbox. */
@@ -111,7 +132,7 @@ export function withTestStripe(
     ? {
         ...rest,
         [STRIPE_SECRET_KEY]: sandbox.app,
-        [STRIPE_WEBHOOK_SECRET]: sandbox.webhook,
+        [STRIPE_WEBHOOK_SECRET]: sandboxSecretOf(sandbox),
         [STRIPE_MANAGED_PAYMENTS]: onOff(sandbox.managed),
       }
     : rest;

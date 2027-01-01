@@ -38,7 +38,9 @@ async function plan() {
         (m) => m[1],
       ),
     );
-  const setup = [...prompt.matchAll(/names `setup:([a-z0-9_]+)`/g)].map((m) => m[1]);
+  const setup = [...prompt.matchAll(/repairs "([^"\n]+)" names `setup:([a-z0-9_]+)`/g)].map(
+    ([, label, id]) => ({ id, label }),
+  );
   const measure = /^- `([^`]+)` (.+?) \(/m.exec(section('Goals and their measures'));
 
   const { columns, cards } = await call('GET', '/board');
@@ -67,10 +69,12 @@ async function plan() {
           description: `${card?.description ?? ''}\n\n${ACCEPTANCE}`,
         });
       }
-      for (const id of setup) {
+      for (const { id, label } of setup) {
+        // What a part of the platform has to be stands under its name among the rules.
+        const rules = section(label);
         await call('POST', '/board/cards', {
-          ...{ title: `Repair ${id.replace(/_/g, ' ')}`, columnId, epicId, phaseId: repairs.id },
-          description: `${ACCEPTANCE}\n- setup:${id}`,
+          ...{ title: label, columnId, epicId, phaseId: repairs.id },
+          description: `${rules && `${rules}\n\n`}${ACCEPTANCE}\n- setup:${id}`,
         });
       }
     }

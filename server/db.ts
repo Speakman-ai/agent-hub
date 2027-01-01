@@ -148,6 +148,7 @@ import {
 import { QA_SETUP_SCHEMA } from './qa-setup-schema.js';
 import { SETUP_RECORD_SCHEMA } from './unattended-setup-schema.js';
 import { LAUNCH_RUN_SCHEMA } from './launch-run-schema.js';
+import { BILLING_CHECK_SCHEMA } from './billing/billing-check-schema.js';
 import { OUTREACH_SITE_SCHEMA } from './outreach-site-schema.js';
 import { OUTREACH_DRAFT_COLUMNS, OUTREACH_SCHEMA } from './outreach-schema.js';
 import { OUTREACH_STATES } from '../shared/utils/outreach.js';
@@ -963,7 +964,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','scheduled_check')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','billing_check','scheduled_check')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -3506,7 +3507,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.prepare('SELECT source_type FROM kanban_cards LIMIT 1').get();
   } catch {
     db.exec(
-      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','scheduled_check'))",
+      "ALTER TABLE kanban_cards ADD COLUMN source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','billing_check','scheduled_check'))",
     );
   }
   try {
@@ -5173,6 +5174,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     /* column already present */
   }
   db.exec(OUTREACH_SITE_SCHEMA);
+  db.exec(BILLING_CHECK_SCHEMA);
   db.exec(OUTREACH_SCHEMA);
   for (const column of OUTREACH_DRAFT_COLUMNS) {
     try {

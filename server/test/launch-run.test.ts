@@ -24,6 +24,9 @@ import {
   setPendingEpicStartApproval,
 } from '../epic-plan-approval.js';
 import { startEpicAsAgent } from '../epic-session-planning.js';
+import { BILLING_ITEM_IDS } from '../billing/billing-check-store.js';
+import { saveStripeConnection } from '../billing/stripe-connection-store.js';
+import { STRIPE_REFUSAL_FORMAT } from '../billing/stripe-refusal-line.js';
 import { outreachStanding } from '../outreach-baseline.js';
 import { OUTREACH_ITEM_IDS } from '../outreach-site-store.js';
 import { launchItemMark } from '../launch-plan-items.js';
@@ -687,6 +690,53 @@ describe('the outreach baseline in the plan', () => {
     // What the platform itself needs is never left out.
     const needed = all.filter((id) => id !== 'deploy_config');
     expect(await detail(`skip:deploy_config: ${REASON}`, needed)).toContain('launch:deploy_config');
+  });
+});
+
+describe('the billing baseline in the plan', () => {
+  const base = ['runnable_app', 'deploy_config', ...OUTREACH_ITEM_IDS];
+  const planned = async (marks: string[], connected: boolean) => {
+    const w = await world();
+    if (connected) {
+      const at = Date.now();
+      saveStripeConnection({
+        ...{ orgId: getActiveOrgId(), projectId: w.id, mode: 'live' },
+        ...{ accountId: `acct_${w.id}`, accountFrom: 'stripe', webhookSecret: null },
+        ...{ hubKey: 'rk_live_hub_ok_a', appKey: 'rk_live_app_ok_a', connectedBy: null },
+        ...{ managedExpected: true, managedState: 'active', managedFrom: 'person' },
+        ...{ managedAt: at, now: at, nextCheckAt: at + 1 },
+      });
+    }
+    const phases = [[{ title: 'Skeleton', description: TICKET(marks.map(launchItemMark)) }]];
+    w.planner = [(s) => w.plan(s, { phases, description: 'What it does.' })];
+    await w.tick();
+    await w.tick();
+    return w;
+  };
+  const described = (w: World) =>
+    (getStmts().getKanbanEpic.get(w.epicId!) as { description: string }).description;
+
+  it('is asked for and has to be there once a Stripe account is connected', async () => {
+    const w = await planned([...base, ...BILLING_ITEM_IDS], true);
+    expect(w.step('plan').state).toBe('done');
+    for (const id of BILLING_ITEM_IDS) expect(w.planned[0]).toContain(`launch:${id}`);
+    expect(w.planned[0]).toContain(STRIPE_REFUSAL_FORMAT);
+    expect(described(w)).not.toContain('Billing is left out');
+
+    const silent = await planned([...base, ...BILLING_ITEM_IDS.slice(1)], true);
+    expect(silent.step('plan')).toMatchObject({ reason: 'retry' });
+    expect(silent.step('plan').detail).toContain('launch:pricing_page');
+  });
+
+  it('is left out with the reason without one, and tickets for it are not taken', async () => {
+    const w = await planned(base, false);
+    expect(w.step('plan').state).toBe('done');
+    expect(w.planned[0]).not.toMatch(/launch:(?:pricing_page|stripe_checkout|paywall)/);
+    expect(w.planned[0]).toContain('No Stripe account is connected');
+    expect(described(w)).toMatch(/^What it does\.[^]*No Stripe account is connected/);
+
+    const billing = await planned([...base, 'paywall'], false);
+    expect(billing.step('plan').detail).toContain('nothing to charge with');
   });
 });
 

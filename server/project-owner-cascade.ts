@@ -42,6 +42,7 @@ import { forgetProjectGoals } from './project-goals-store.js';
 import { deleteLaunchRun } from './launch-run-store.js';
 import { deleteOutreachRows } from './outreach-drafts-store.js';
 import { deleteProductOwnerRows } from './product-owner-store.js';
+import { deleteBillingChecks } from './billing/billing-check-store.js';
 import { deleteSiteCheck } from './outreach-site-store.js';
 import { deleteProjectReports } from './operations-report-store.js';
 import { forgetEvidence } from './security-evidence-store.js';
@@ -137,6 +138,7 @@ export function deleteProjectScopedRows(stmts: Stmts, project: Project): void {
   deleteLaunchRun(project.id);
   deleteProductOwnerRows(project.id);
   deleteSiteCheck(getDb(), project.id);
+  deleteBillingChecks(getDb(), project.id);
   deleteOutreachRows(project.id);
   deleteProjectReports(project.id);
   deleteAutomaticWorkStops(project.id);

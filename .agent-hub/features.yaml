@@ -3586,6 +3586,46 @@ features:
       - server/operations-report-sections/outreach.ts
       - server/preview-fixture/outreach.ts
 
+  - id: billing-baseline
+    name: Pricing page, checkout, portal and paywall of a self-running project
+    aliases:
+      [
+        pricing page,
+        checkout,
+        customer portal,
+        paywall,
+        stripe webhook,
+        billing check,
+        billing baseline,
+        sandbox check,
+        AGENT_HUB_STRIPE_REFUSED,
+      ]
+    description: Only on a project created with the self-running option. Once a Stripe account is connected, every plan has a ticket for a pricing page built from the plan catalog, Stripe's hosted Checkout, the customer portal, a webhook that keeps who has paid, and a paywall, with the rules for them in the tickets. Without an account the epic says that billing is left out and why, and the setup rows are Not needed. Agent Hub checks two things. After a production deploy that proved healthy it looks whether the pricing page has every plan, and starts no checkout there. In the newest pull request or QA environment it starts a checkout in the sandbox and sends a signed test event that has to turn an account to paid. Each check files at most one card. The results are in the Setup list, in the rows "Billing check of the live site" and "Billing check in a test environment" and in a row per item.
+    route: /#/project-settings%3Aself-running-billing-complete%3Asetup
+    steps:
+      - Open /#/launch:self-running-launch-billing and follow the link to the epic to see the billing tickets
+      - Open /#/project-settings%3Aself-running-billing-complete%3Asetup to see the results of both checks
+      - Run a production deploy on Deployments of a project named here, wait up to half a minute, then open its board and its Setup tab
+    proof:
+      - 'The epic of "Self-running (launch, plan with billing)" (self-running-launch-billing) has a phase "Getting paid" with five tickets. "Stripe''s hosted Checkout" has the line AGENT_HUB_STRIPE_REFUSED with its places for status, type and code'
+      - 'The epic of "Self-running (launch, plan to approve)" (self-running-launch-approval), which has no Stripe account, has no billing ticket, and its description says "Billing is left out" and why'
+      - '"Self-running (billing, a plan missing on the site)" (self-running-billing-missing-plan) sells Starter, Pro and Team, and its pricing page leaves out Team. A production deploy files one card "Billing check of the live site: the pricing page" that names Team. A second deploy adds none'
+      - '"Self-running (billing, paid but not unlocked)" (self-running-billing-no-unlock) has a sandbox alone. Its checks run by themselves: three environments follow each other in the first three minutes after the boot, each fails, and there is one card "Billing check in a test environment: ..." that says a signed test subscription event did not turn the account to paid'
+      - '"Self-running (billing, everything there)" (self-running-billing-complete) has no card. Its Setup tab says that the check in a test environment passed, and after a production deploy that the one of the live site did. Only the customer portal is Unknown, since no check can open it'
+      - '"Self-running (next epic, Stripe account to connect)" (self-running-next-billing) has the epic "First version" with one open ticket and no account. Connect it in Payments with the keys rk_live_hub_ok_later and rk_live_app_ok_later, then move the ticket to Done. Within four minutes the next epic has the five billing tickets in the phase Repairs, with the rules in their text'
+      - 'Harbor Ledger has no Launch page, no Setup tab, no Payments tab and no such tickets or cards'
+      - 'In the QA environment no site, app or Stripe is asked: stand-ins answer'
+    paths:
+      - server/billing/billing-*.ts
+      - server/billing/stripe-refusal-line.ts
+      - server/site-check-*.ts
+      - server/site-visit.ts
+      - server/setup-status/billing-baseline.ts
+      - server/product-inputs/billing-baseline.ts
+      - server/operations-report-sections/billing-baseline.ts
+      - server/preview-fixture/billing-baseline.ts
+      - docs/deployment/billing-baseline.md
+
   - id: self-running-security
     name: Security checks of a self-running project
     aliases:

@@ -4,11 +4,13 @@
  * for: open problems in production and setup that fails come before features, or the
  * written case says why not.
  */
+import { unwantedBilling } from './billing/billing-baseline.js';
 import { getStmts } from './db.js';
 import { epicStart } from './epic-plan-approval.js';
 import { epicIsRunning } from './epic-worker-manager.js';
 import { livePlanItems } from './launch-plan-contract.js';
 import { leftOutMark, leftOutReason, type LaunchPlanContext } from './launch-plan-items.js';
+import { getActiveOrgId } from './orgs.js';
 import { isOutreachItem } from './outreach-baseline.js';
 import { isSignalCard, openSignalCards } from './product-inputs/signals.js';
 import { SECURITY_CARD_SOURCE } from './security-findings.js';
@@ -120,11 +122,13 @@ export function productPlanProblems(args: {
   }
   const problems = epicPlanProblems(epicId, { phases: PRODUCT_EPIC_PHASES, tickets: maxTickets });
   problems.push(...uncoveredItems(projectId, epicId, required, leftOut));
+  const cards = stmts.getKanbanCardsByEpic.all(epicId) as KanbanCardRow[];
+  const unwanted = unwantedBilling({ orgId: getActiveOrgId(), projectId }, cards);
+  if (unwanted) problems.push(unwanted);
 
   const phases = stmts.getKanbanPhasesByEpic.all(epicId) as KanbanPhaseRow[];
   const phaseOf = new Map(phases.map((p, i) => [p.id, i]));
   const at = (c: KanbanCardRow) => phaseOf.get(c.phase_id ?? '') ?? 0;
-  const cards = stmts.getKanbanCardsByEpic.all(epicId) as KanbanCardRow[];
   const lastRepair = Math.max(-1, ...cards.filter((c) => repairs(c, required)).map(at));
   const early = cards.filter((c) => !repairs(c, required) && at(c) <= lastRepair);
   if (early.length > 0) {

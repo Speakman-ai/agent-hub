@@ -6,6 +6,7 @@ import './product-inputs/signals.js';
 import './product-inputs/security.js';
 import './product-inputs/setup.js';
 import './product-inputs/outreach.js';
+import './product-inputs/billing-baseline.js';
 import './product-inputs/goals.js';
 import './product-inputs/earlier-epics.js';
 import './product-inputs/support.js';

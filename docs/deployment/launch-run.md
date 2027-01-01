@@ -35,17 +35,17 @@ flowchart TD
 
 ```ts
 registerLaunchPlanItem({
-  id: 'pricing_page',
+  id: 'help_page',
   kind: 'requirement', // a ticket has to name it; 'rule' for what tickets have to keep to
-  title: 'Pricing page',
-  order: 200,
+  title: 'Help page',
+  order: 300,
   applies: ({ project }) => true,
-  mayLeaveOut: 'the app is free', // without it a ticket has to deliver it
+  mayLeaveOut: 'the app explains itself', // without it a ticket has to deliver it
   text: () => 'What it has to be, in Markdown.',
 });
 ```
 
-Import the file in `launch-plan-contract.ts`. The landing page, search basics and sharing links are in the [outreach baseline](outreach-baseline.md). A rule also goes to every epic the product owner plans later, and so does the `keep` text of a requirement: what of it a live app has to keep.
+Import the file in `launch-plan-contract.ts`. The landing page, search basics and sharing links are in the [outreach baseline](outreach-baseline.md). Pricing page, checkout, portal, webhook and paywall are in the [billing baseline](billing-baseline.md) and apply only with a Stripe account connected. A rule also goes to every epic the product owner plans later, and so does the `keep` text of a requirement: what of it a live app has to keep.
 
 ## After a restart
 

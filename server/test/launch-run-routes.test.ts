@@ -275,19 +275,19 @@ describe('what a plan has to contain', () => {
 
   it('takes items of other modules, each where it applies', () => {
     const remove = registerLaunchPlanItem({
-      ...{ id: 'pricing_page', kind: 'requirement', title: 'Pricing', order: 25 },
-      text: () => 'There is a pricing page.',
-      applies: ({ description }) => description === 'paid',
+      ...{ id: 'help_page', kind: 'requirement', title: 'Help', order: 25 },
+      text: () => 'There is a help page.',
+      applies: ({ description }) => description === 'helped',
     });
     const ids = (description: string) =>
       launchPlanItems({ ...ctx(), description }).map((i) => i.id);
-    expect(ids('D')).not.toContain('pricing_page');
-    expect(ids('paid').slice(0, 3)).toEqual(['runnable_app', 'deploy_config', 'pricing_page']);
+    expect(ids('D')).not.toContain('help_page');
+    expect(ids('helped').slice(0, 3)).toEqual(['runnable_app', 'deploy_config', 'help_page']);
     expect(() =>
       registerLaunchPlanItem({ id: 'data', kind: 'rule', title: '', order: 1, text: () => '' }),
     ).toThrow('registered already');
     remove();
-    expect(ids('paid')).not.toContain('pricing_page');
+    expect(ids('helped')).not.toContain('help_page');
   });
 
   it('knows a mark from a longer one', () => {

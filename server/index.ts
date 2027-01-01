@@ -38,6 +38,7 @@ import createProjectAcquisitionRoutes from './routes/project-acquisition.js';
 import { VISITOR_SOURCES_CRON, syncSignUpPages } from './project-acquisition.js';
 import createOperationsReportsRoutes from './routes/operations-reports.js';
 import createEvidenceLogRoutes from './routes/evidence-log.js';
+import { BILLING_CHECKS_CRON, createBillingSiteChecks } from './billing/billing-site-watch.js';
 import { OUTREACH_CHECKS_CRON, createOutreachSiteChecks } from './outreach-site-watch.js';
 import { SECURITY_CHECKS_CRON, createSecurityChecks } from './security-checks.js';
 import {
@@ -3279,6 +3280,12 @@ const outreachSiteChecks = createOutreachSiteChecks({
   projectsIn: (orgId) => listProjectsIn(orgDataDir(orgId)),
 });
 
+const billingSiteChecks = createBillingSiteChecks({
+  broadcast: orgBroadcast(broadcast),
+  orgs: openOrgDatabases,
+  projectsIn: (orgId) => listProjectsIn(orgDataDir(orgId)),
+});
+
 const deployHealthWatch = createHubDeployHealthWatch({ broadcast, config });
 const productionDeploys = createHubProductionDeploys({ broadcast, config });
 
@@ -5556,6 +5563,12 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         OUTREACH_CHECKS_CRON,
         () => void outreachSiteChecks.tick(),
         { name: 'outreach-site-checks' },
+      );
+      scheduleHubJob(
+        'billing-site-checks',
+        BILLING_CHECKS_CRON,
+        () => void billingSiteChecks.tick(),
+        { name: 'billing-site-checks' },
       );
       const securityFixes = createSecurityFixes({
         ...routeDeps,

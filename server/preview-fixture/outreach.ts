@@ -195,8 +195,8 @@ export function commitOutreachFeatures(cwd: string, kind: SeedOutreach): void {
 }
 
 /** Its address, and a production environment the Owner can deploy to by hand. */
-export function seedOutreach(kind: SeedOutreach): void {
-  const project = findProject(OUTREACH_PROJECTS[kind])!;
+export function letOwnerDeploy(projectId: string): void {
+  const project = findProject(projectId)!;
   if (getDeploySettings(project.id)) return;
   ensureAddressLabel({ orgId: getActiveOrgId(), projectId: project.id });
   saveDeploySettings(
@@ -210,7 +210,13 @@ export function seedOutreach(kind: SeedOutreach): void {
     null,
     automaticWorkOwner(project),
   );
-  if (kind === 'switching') seedSwitch(project.id);
+}
+
+export function seedOutreach(kind: SeedOutreach): void {
+  const projectId = OUTREACH_PROJECTS[kind];
+  if (getDeploySettings(projectId)) return;
+  letOwnerDeploy(projectId);
+  if (kind === 'switching') seedSwitch(projectId);
 }
 
 /**

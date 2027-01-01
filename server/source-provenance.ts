@@ -28,6 +28,9 @@
  *       - `outreach_check` (cards only) filed when the live site of a self-running project
  *         lacks something of the outreach baseline; `source_id` is the deployment it was
  *         first seen after
+ *       - `billing_check` (cards only) filed when a self-running project's app fails the
+ *         check of its pricing page after a deploy, or of its checkout in a test
+ *         environment; `source_id` is the deployment or environment
  *       - `scheduled_check` (cards only) filed when a check of
  *         `.agent-hub/scheduled-checks.yaml` failed; `source_id` is its name
  *     A todo can never originate from another todo, so the todo surface uses the
@@ -53,6 +56,7 @@ export const CARD_SOURCE_TYPES = [
   'signal',
   'security_finding',
   'outreach_check',
+  'billing_check',
   'scheduled_check',
 ] as const;
 export type CardSourceType = (typeof CARD_SOURCE_TYPES)[number];
