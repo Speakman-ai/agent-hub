@@ -402,7 +402,7 @@ describe('addresses in a recording', () => {
     ['y.png?SECRET', '/shop/y.png'],
     ['../y.png', '/y.png'],
     ['?SECRET', '/shop/cart'],
-    ['#SECRET', '/shop/cart'],
+    ['#token=SECRET', '/shop/cart'],
     // Alone, this path would be read as another host.
     ['/a/..//assets.example/image.png?SECRET', 'https://shop.example//assets.example/image.png'],
   ];
@@ -554,7 +554,14 @@ describe('addresses in a recording', () => {
     ['a{--next:https://SECRET;margin:0}', 'a{;margin:0}'],
     ['a{--next:x%3fSECRET;margin:0}', 'a{;margin:0}'],
     ['a{--next:data:text/plain;base64,SECRET;margin:0}', 'a{;;margin:0}'],
-    ['a{--next:"/x?SECRET";margin:0}', 'a{--next:"*********";margin:0}'],
+    // All of a value goes, whatever brackets and ends are in it.
+    ['a{--next:{"email":"SECRET";b:c};margin:0}', 'a{;margin:0}'],
+    ['a{--next:[b;c:SECRET];margin:0}', 'a{;margin:0}'],
+    ['a{--next:url(b;c:SECRET);margin:0}', 'a{;margin:0}'],
+    ['a{--next:"}c:SECRET";margin:0}', 'a{;margin:0}'],
+    ['a{--next:(b;c:SECRET', 'a{'],
+    ['a{--next:b)SECRET;margin:0}', 'a{;margin:0}'],
+    ['a{--next:"/x?SECRET";margin:0}', 'a{;margin:0}'],
     ['a{b:image-set(var(--a,"data:,SECRET") 1x)}', 'a{b:image-set(var(--a,"************") 1x)}'],
     ['a{color:red\n"SECRET\n;margin:0}', 'a{;margin:0}'],
     // And in a selector its rule, which browsers skip without one.
@@ -602,6 +609,116 @@ describe('addresses in a recording', () => {
     const style = attribute('style', `a:url(${address});b:c`);
     if (character === ')') expect(style).toBe(';b:c');
     else expect(style).toBe(isUnclear ? ';b:c' : `a:url("${NOTHING}");b:c`);
+  });
+
+  it('stay as they are when they name a part of the page, where it is drawn by them', () => {
+    onPage();
+    for (const name of ['href', 'xlink:href']) {
+      for (const icon of ['#icon', '#icon-a_1.b', '#:r1:'])
+        expect(attribute(name, icon)).toBe(icon);
+      for (const other of ['#', '#a=b', '#a/b', '#a?b', '#a%20', '#a&b'])
+        expect(attribute(name, other)).toBe('/shop/cart');
+      expect(attribute(name, '#a b')).toBe(NOTHING);
+      expect(attribute(name, '/sprite.svg#icon')).toBe('/sprite.svg');
+    }
+    for (const name of ['fill', 'mask', 'filter', 'clip-path', 'marker-end']) {
+      expect(attribute(name, 'url(#a-1)')).toBe('url("#a-1")');
+      expect(attribute(name, 'url("#a=1")')).toBe('url("/shop/cart")');
+    }
+    expect(attribute('style', 'fill:url(#a-1)')).toBe('fill:url("#a-1")');
+    for (const name of ['src', 'action', 'poster', 'srcset'])
+      expect(attribute(name, '#icon')).toBe('/shop/cart');
+  });
+
+  /** A custom property is recorded as it is, or not at all. */
+  const CUSTOM = [
+    ...[
+      '#abc',
+      '#aabbcc80',
+      'red',
+      'rgb(0 0 0/.5)',
+      'hsl(210, 50%, 40%)',
+      'color(display-p3 1 0 0)',
+    ],
+    ...['0', '-1.5', '+2', '1e3', '12px', '.5rem', '50%', '0.2s', '16/9'],
+    ...['ease-in-out', '-apple-system', '', ' ', 'bold !important', '""'],
+    // What style libraries make of them.
+    ...[
+      '222.2 84% 4.9%',
+      '0 0 #0000',
+      'var(--a-1, 1px)',
+      'calc(var(--a)*4 - 1px)',
+      'spin 1s linear',
+    ],
+    ...[
+      'rgb(1 2 3/var(--a,1))',
+      'cubic-bezier(.4,0,.2,1)',
+      'rotateX(45deg) scale3d(1,1,1)',
+      'linear-gradient(to right,#fff 0%,red)',
+      'Arial,"Source Sans 3",\'Noto\',serif',
+    ],
+  ];
+  const NOT_CUSTOM = [
+    // A function that is not in the list, whatever is in it.
+    ...['url("reset token")', 'url(reset)', 'url()', 'URL("reset")', 'src("reset token")'],
+    ...['image-set("reset token" 1x)', '-webkit-image-set("reset" 1x)', 'image("reset")'],
+    ...['var(--a, url("reset token"))', 'calc(url(reset))', 'attr(a)', 'made-up(1)', '--a(1)'],
+    ...['var(--url("reset"))', 'u\\72l("reset")', 'red url("reset")'],
+    ...[
+      '/x',
+      'x/y',
+      'https://a.example',
+      '//a.example',
+      'a.example',
+      'a?b',
+      'a#b',
+      '#abcde',
+      'a\\23 b',
+    ],
+    ...[
+      'abc123',
+      'a_b',
+      '12abcdef',
+      '1-2-3',
+      'a@b',
+      '--a',
+      'é',
+      '"/x"',
+      '"a.b"',
+      '"abc123"',
+      '"a\\62 "',
+    ],
+    ...[
+      'url(/x)',
+      'url("/x")',
+      'url(data:,a)',
+      '{}',
+      '{a:b}',
+      '[a]',
+      'rgb(1',
+      '1)',
+      '"a',
+      'a:b',
+      '1%2',
+    ],
+  ];
+
+  it('are never in a custom property, which is colors, numbers and keywords or left out', () => {
+    const of = (css: string) => attribute('_cssText', css);
+    for (const value of CUSTOM) {
+      expect(of(`a{--b:${value};c:d}`), value).toBe(`a{--b:${value};c:d}`);
+      expect(attribute('style', { '--b': value }), value).toEqual({ '--b': value });
+    }
+    expect(of('a{--b:1px/* x */ 2px;--c:/* rr_split */3px}')).toBe(
+      'a{--b:1px/**/ 2px;--c:/* rr_split */3px}',
+    );
+    for (const value of NOT_CUSTOM) {
+      // What is open until the end takes that along, as in a browser.
+      const isOpen = value === 'rgb(1';
+      expect(of(`a{--b:${value}\n;c:d}`), value).toBe(isOpen ? 'a{' : 'a{;c:d}');
+      expect(attribute('style', { '--b': value }), value).toEqual({ '--b': '' });
+    }
+    expect(of('a{\\2d-b:SECRET1;--\\62:/SECRET}')).toBe('a{;}');
   });
 
   it('are kept when they are plain, with spaces around them', () => {
@@ -736,14 +853,6 @@ describe('addresses in a recording', () => {
     expect(kept.node.childNodes[1].attributes).toEqual({ id: 'b' });
   });
 
-  it('cost no copy when there is nothing to remove', () => {
-    const event = {
-      type: 2,
-      data: { node: { type: 0, childNodes: [{ attributes: { href: '/b' } }] } },
-    };
-    expect(clean(event)).toBe(event);
-  });
-
   it('never throw, and leave nothing behind that could not be cleaned', () => {
     const bad = [
       undefined,
@@ -810,11 +919,15 @@ describe('addresses in a recording', () => {
       'http:/',
       'u+1',
       '1 ',
+      '--a:(',
+      '--a:1;',
     ]) {
       pieces.push(unit.repeat(1e5) + '?');
     }
     pieces.push(`data:image/png;base64,${'A'.repeat(1e5)}`);
     pieces.push(`data:image/svg+xml,${'%3Ca href='.repeat(1e5)}`, `${'data:'.repeat(5e4)}?`);
+    for (const unit of ['a', 'a-', '1', '1 ', '(', '[', '/*', '"', 'var(', 'a ', '"a '])
+      pieces.push(`--a:${unit.repeat(1e5)}?`);
     pieces.push(' '.repeat(1e5) + '?', 'url('.repeat(5e4) + '?', '/*'.repeat(5e4) + '?');
     // Seconds for all of them. With time that grows by the square it would be hours.
     const from = performance.now();

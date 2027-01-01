@@ -15,6 +15,9 @@
  *                              browsers reject, next to ones they accept.
  *                              A fourth, /odd-addresses, has links written with unusual
  *                              characters, and styles that do not close.
+ *                              A fifth, /menu, has a click on a button, an icon drawn by
+ *                              reference, and colors and sizes in custom properties, next
+ *                              to properties that hold addresses.
  *   harbor-ledger              one page that failed, in an ordinary project, whose
  *                              addresses and text the Hub leaves as they are.
  *
@@ -33,6 +36,8 @@ const SIGN_UP_KEY_NAME = 'Sign-up visit of the test data';
 const OFFERS_KEY_NAME = 'Offers page of the test data';
 const BROKEN_STYLES_KEY_NAME = 'Broken styles page of the test data';
 const ODD_ADDRESSES_KEY_NAME = 'Odd addresses page of the test data';
+
+const MENU_KEY_NAME = 'Menu page of the test data';
 
 const RECORDED_AGO_MS = 5 * 60_000;
 const PAGE = { width: 960, height: 600 };
@@ -343,6 +348,51 @@ export function oddAddressesPage(at: number) {
   ];
 }
 
+/** A page drawn with custom properties, on whose orange button the visitor clicks. */
+export function menuPage(at: number) {
+  const { text, element, page } = nodes();
+  const svg = { isSVG: true };
+  const styles = [
+    ':root{--brand:#1d4ed8;--accent:24 95% 53%;--gap:16px;--next:https://shop.example.com/x?token=SECRET}',
+    'body{margin:0;font-family:sans-serif;--props:{"reset":"SECRET"}}',
+    '.top{background:var(--brand);color:#ffffff;padding:var(--gap) 24px;font-size:22px}',
+    'main{padding:var(--gap) 24px}',
+    '.buy{background:hsl(var(--accent));border:0;width:200px;height:60px}',
+  ].join('\n');
+  const check = element('path', { d: 'M4 12l5 5L20 6', fill: 'none', stroke: '#16a34a' }, [], svg);
+  const icon = element(
+    'svg',
+    { width: '96', height: '96', viewBox: '0 0 24 24' },
+    [
+      element('symbol', { id: 'check', viewBox: '0 0 24 24' }, [check], svg),
+      element('use', { href: '#check' }, [], svg),
+    ],
+    svg,
+  );
+  const handler = { onclick: "buy('SECRET')", 'data-props': '{"next":"/x?SECRET"}' };
+  const button = element('button', { type: 'button', class: 'buy', ...handler }, [text('Order')]);
+  const main = element('main', {}, [element('p', {}, [button]), icon]);
+  const body = [element('header', { class: 'top' }, [text('Corner Shop menu')]), main];
+  const over = { x: 120, y: 120, id: button.id };
+  // rrweb's numbers for the button going down, up, and the click.
+  const clicks = [1, 0, 2].map((type, n) => ({
+    type: 3,
+    timestamp: at + 4000 + n * 50,
+    data: { source: 2, type, ...over, pointerType: 0 },
+  }));
+  return [
+    ...opening(at, 'https://shop.example.com/menu', page('Corner Shop menu', styles, body)),
+    ...mouseMoves(at + 1000, main.id),
+    {
+      type: 3,
+      timestamp: at + 3500,
+      data: { source: 1, positions: [{ ...over, timeOffset: 0 }] },
+    },
+    ...clicks,
+    ...mouseMoves(at + 5500, main.id),
+  ];
+}
+
 export function ordinaryPage(at: number) {
   const { text, element, page } = nodes();
   const card = element('div', { class: 'card' }, [
@@ -428,5 +478,11 @@ export async function seedOddAddressesPage(request: HubRequest, now = Date.now()
   const url = 'https://shop.example.com/odd-addresses';
   await upload(request, SELF_RUNNING, ODD_ADDRESSES_KEY_NAME, url, [
     ['/api/replays', oddAddressesPage(now - RECORDED_AGO_MS)],
+  ]);
+}
+
+export async function seedMenuPage(request: HubRequest, now = Date.now()): Promise<void> {
+  await upload(request, SELF_RUNNING, MENU_KEY_NAME, 'https://shop.example.com/menu', [
+    ['/api/replays', menuPage(now - RECORDED_AGO_MS)],
   ]);
 }

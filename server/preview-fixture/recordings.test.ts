@@ -8,8 +8,10 @@ import { TRANSFER_CONTENT_TYPE } from '../project-transfer.js';
 import { listSessionSegments } from '../replays/segment-store.js';
 import {
   failedPage,
+  menuPage,
   ordinaryPage,
   seedBrokenStylesPage,
+  seedMenuPage,
   seedRecordings,
   visitParts,
 } from './recordings.js';
@@ -53,7 +55,7 @@ it('uploads recordings with secrets, once, that the Hub cleans only in the self-
   const text = JSON.stringify(failed);
   for (const kept of [
     ...['"/reset"', '"https://a.example/x"', '"/i.png 1x, /i@2x.png 2x"', '"/search"', '/bg.png'],
-    ...['"/i.png 1x"', '"/orders/1042"', '"src":"about:blank"', '"href":"/account"'],
+    ...['"/i.png 1x"', '"/orders/1042"', '"src":"about:blank"', '"href":"#icon"'],
     ...['image', 'changed-hash', 'changed-query'].map(
       (name) => `"https://example.com/${name}.png"`,
     ),
@@ -84,4 +86,18 @@ it('uploads a page with malformed references in its styles, of which nothing is 
   for (const kept of ['/plain.png', '/quoted.png', '.top{background:#1d4ed8', 'about:blank']) {
     expect(text).toContain(kept);
   }
+});
+
+it('uploads a page with a click, which is stored with what the page is drawn by', async () => {
+  await seedMenuPage(send);
+  const { body } = await request.get(`/api/replays/${ids.at(-1)}/events`);
+  const text = JSON.stringify(body.events);
+  expect(text).not.toMatch(/SECRET|--next|--props/);
+  for (const kept of ['--brand:#1d4ed8', '--accent:24 95% 53%', '--gap:16px', '"href":"#check"']) {
+    expect(text).toContain(kept);
+  }
+  const clicks = (events: Array<{ data: object }>) =>
+    events.map((e) => e.data as { source?: number }).filter((data) => data.source === 2);
+  expect(clicks(body.events)).toHaveLength(3);
+  expect(clicks(body.events)).toEqual(clicks(menuPage(0)));
 });

@@ -97,6 +97,7 @@ import { seedProductionDeploys, seedStartedApp } from './production-deploys.js';
 import { seedProductionObservations } from './production-observations.js';
 import {
   seedBrokenStylesPage,
+  seedMenuPage,
   seedOddAddressesPage,
   seedOffersPage,
   seedRecordings,
@@ -1270,4 +1271,5 @@ export async function seedSelfRunningProjects(opts: {
   await seedOffersPage(opts.request);
   await seedBrokenStylesPage(opts.request);
   await seedOddAddressesPage(opts.request);
+  await seedMenuPage(opts.request);
 }
