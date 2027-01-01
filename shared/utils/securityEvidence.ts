@@ -17,6 +17,7 @@ export const EVIDENCE_KINDS = [
   'change',
   'deploy',
   'approval',
+  'price',
   'autonomy',
 ] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
@@ -27,6 +28,7 @@ export const EVIDENCE_KIND_LABELS: Record<EvidenceKind, string> = {
   change: 'Change',
   deploy: 'Deploy',
   approval: 'Approval',
+  price: 'Plan or price',
   autonomy: 'Self-running settings',
 };
 
@@ -84,7 +86,7 @@ export const retentionText = (days: number): string => {
 
 export const EVIDENCE_COPY = {
   title: 'Evidence log',
-  hint: 'What was scanned, changed, deployed and approved in this project, and by whom.',
+  hint: 'What was scanned, changed, deployed, priced and approved in this project, and by whom.',
   from: 'First day',
   to: 'Last day',
   previous: 'Week before',

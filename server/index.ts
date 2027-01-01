@@ -46,7 +46,7 @@ import {
   onSecurityFixChange,
 } from './security-fixes.js';
 import { onSecurityFindings } from './security-findings.js';
-import { orgBroadcast } from './org-work.js';
+import { inOrgFindProject, orgBroadcast } from './org-work.js';
 import { sendEmailResult } from './email-sender.js';
 import { OPERATIONS_REPORTS_CRON, createOperationsReports } from './operations-report.js';
 import { backfillSpendLedger } from './spend-ledger.js';
@@ -382,6 +382,7 @@ import createFinalizeTestInventoryRoutes from './routes/finalize-test-inventory.
 import createDefaultBranchHealthRoutes from './routes/finalize-default-branch-health.js';
 import createProductionEnvironmentRoutes from './routes/production-environment.js';
 import createProductionDomainRoutes from './routes/production-domain.js';
+import createBillingPlansRoutes from './routes/billing-plans.js';
 import createBillingConnectionRoutes from './routes/billing-connection.js';
 import createProductionEdgeRoutes from './routes/production-edge.js';
 import createProductionMailRelayRoutes from './routes/production-mail-relay.js';
@@ -821,6 +822,10 @@ import {
   onProductionEnvironmentChange,
 } from './preview/production-environment.js';
 import { checkDueDomains, initDomainChangeApproval } from './preview/production-domains.js';
+import { onStripeNotice } from './billing/stripe-connection-store.js';
+import { initPlanCatalog } from './billing/plan-apply.js';
+import { BILLING_PLANS_CRON, createPlanReconciler } from './billing/plan-reconcile.js';
+import { initPlanChangeApproval } from './billing/price-change.js';
 import { initStripeChangeApproval, initStripeConnections } from './billing/stripe-connection.js';
 import {
   STRIPE_CONNECTIONS_CRON,
@@ -2551,11 +2556,12 @@ initAlwaysAskAgent({
     postSessionSystemNote({ stmts: stmts!, broadcast }, sessionId, text),
 });
 initDomainChangeApproval();
-initStripeConnections({
-  projectName: ({ orgId, projectId }) =>
-    listProjectsIn(orgDataDir(orgId)).find((p) => p.id === projectId)?.name ?? projectId,
-});
+const nameOfProject = ({ orgId, projectId }: { orgId: string; projectId: string }): string =>
+  listProjectsIn(orgDataDir(orgId)).find((p) => p.id === projectId)?.name ?? projectId;
+initStripeConnections({ projectName: nameOfProject });
 initStripeChangeApproval();
+initPlanCatalog({ projectName: nameOfProject });
+initPlanChangeApproval({ findProject: inOrgFindProject(findProject) });
 initSecurityFixApproval();
 initAnnouncementApproval();
 initOutreachPlatform(config);
@@ -3238,6 +3244,9 @@ const productionDatabases = createProductionDatabaseSupervisor({
 
 const productionEmail = createProductionEmailWatch(inProductionOrg);
 const stripeConnections = createStripeConnectionWatch(inProductionOrg);
+// What a person's own change ran into is told at once, also in a preview.
+onStripeNotice((sourceKey) => void stripeConnections.sendNotice(sourceKey));
+const billingPlans = createPlanReconciler(inProductionOrg);
 
 const spendLimitNotices = createSpendLimitNotices({
   projects: getProjects,
@@ -3711,6 +3720,7 @@ app.use(createRunningEnvironmentsRoutes(routeDeps));
 app.use(createProductionEnvironmentRoutes(routeDeps));
 app.use(createProductionDomainRoutes(routeDeps));
 app.use(createBillingConnectionRoutes(routeDeps));
+app.use(createBillingPlansRoutes(routeDeps));
 app.use(createProductionEmailRoutes(routeDeps));
 app.use(createPreviewSecretsRoutes(routeDeps));
 app.use(createProjectAwsRoutes(routeDeps));
@@ -5461,6 +5471,9 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         () => void stripeConnections.tick(),
         { name: 'stripe-connections' },
       );
+      scheduleHubJob('billing-plans', BILLING_PLANS_CRON, () => void billingPlans.tick(), {
+        name: 'billing-plans',
+      });
       runHubJob('production-databases', () =>
         onProductionDatabaseChange(() => void productionDatabases.tick()),
       );

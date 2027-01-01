@@ -13,6 +13,8 @@
  *              it ended.
  *   approval   `approval_requests` (orgs.db): a row per request, final once answered. A
  *              deploy approved on the Deployments page has one in `deployment_approvals`.
+ *   price      `billing_plan_changes` (orgs.db): a row per change of a plan, final once applied.
+ *              Only deleting the project deletes them.
  *   scan, finding, autonomy
  *              `evidence_events`. The scan tables do not say which runs were one scan and
  *              a finding only has its newest state, and so has `Project.autonomy`.
@@ -20,6 +22,8 @@
  * Entries older than the retention period are not shown. Nothing here writes.
  */
 import { listAnsweredApprovals, type ApprovalRequest } from './approvals-store.js';
+import { changeText } from './billing/plan-catalog.js';
+import { listAppliedPlanChanges, type PlanChange } from './billing/plan-catalog-store.js';
 import { cleanText } from './clean-text.js';
 import { getDb } from './db.js';
 import { DEPLOYMENT_WAITING_TYPE } from './deploy/deploy-orchestrator.js';
@@ -245,6 +249,33 @@ function approvals(project: Project, orgId: string, from: number, to: number): E
   ];
 }
 
+// Plans and prices
+
+const BY_KIND: Record<PlanChange['byKind'], string> = {
+  person: 'a person',
+  product_owner: 'the product owner agent',
+  agent: 'an agent or a script',
+};
+
+function priceEntry(project: Project, c: PlanChange): Entry {
+  const byPerson = c.byKind === 'person';
+  return {
+    ...{ id: `price:${c.id}`, at: c.endedAt!, kind: 'price', result: 'Applied' },
+    title: cleanText(changeText(c)),
+    people: [
+      person(byPerson ? 'Changed by' : 'Proposed by', byPerson ? (c.byUser ?? c.byName) : c.byName),
+      ...(c.allowedBy ? [person('Approved by', c.allowedBy)] : []),
+    ],
+    details: [
+      `Made by ${BY_KIND[c.byKind]}${byPerson ? '' : c.allowedBy ? ', and a person approved it' : ', inside the limits of the owner'}.`,
+      ...(c.kind === 'price' ? ['For new subscribers only.'] : []),
+      ...(c.reason ? [`Reason: ${cleanText(c.reason)}`] : []),
+    ],
+    ...{ controls: [], reference: c.id },
+    route: viewRoute(`project-settings:${project.id}:billing`),
+  };
+}
+
 /** What happened in [from, to), oldest first. `from` and `to` are midnights in UTC. */
 export function readEvidenceLog(
   project: Project,
@@ -265,6 +296,9 @@ export function readEvidenceLog(
             deployEntry(project, d),
           ),
           ...approvals(project, orgId, from, to),
+          ...listAppliedPlanChanges({ orgId, projectId: project.id }, from, to).map((c) =>
+            priceEntry(project, c),
+          ),
         ];
   return {
     ...{ projectId: project.id, projectName: project.name, retentionDays },

@@ -38,6 +38,7 @@ import type {
   ConnectStripeInput,
   StripeMode,
 } from '../../../shared/utils/billingConnection';
+import type { BillingPlansResponse, PlanCommand } from '../../../shared/utils/billingPlans';
 import type { ProductionEmailResponse } from '../../../shared/utils/productionEmail';
 import type {
   RunningEnvironmentKind,
@@ -804,6 +805,13 @@ export const api = {
   checkBillingConnection: (projectId: string): Promise<BillingConnectionResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/connection/check`, {
       method: 'POST',
+    }),
+  getBillingPlans: (projectId: string): Promise<BillingPlansResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/plans`),
+  changeBillingPlans: (projectId: string, command: PlanCommand): Promise<BillingPlansResponse> =>
+    fetchJSON(`/projects/${encodeURIComponent(projectId)}/billing/plans`, {
+      method: 'PUT',
+      body: JSON.stringify(command),
     }),
   getProductionEmail: (projectId: string): Promise<ProductionEmailResponse> =>
     fetchJSON(`/projects/${encodeURIComponent(projectId)}/production/email`),

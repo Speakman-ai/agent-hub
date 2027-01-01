@@ -73,8 +73,9 @@
  *   - eleven whose live site is looked at after a deploy by hand: one complete, four with one
  *     thing missing, one that its second deploy repairs, and five with a file too long to
  *     read. And one whose visitors are being moved to another version (`outreach.ts`);
- *   - eight for the Payments settings: four with no Stripe account, two whose agent asked to
- *     disconnect it, one whose key stopped working and one with Managed Payments off
+ *   - twelve for the Payments settings: four with no Stripe account, two whose agent asked to
+ *     disconnect it, one whose key stopped working, one with Managed Payments off, three
+ *     whose product owner did something about a price, and one whose Hub key cannot write
  *     (`stripe.ts`);
  *   - one with a request left waiting while the Hub had another organization
  *     active, and in that second organization one whose agent asks to send.
@@ -1101,6 +1102,38 @@ const PROJECTS: Array<{
     icon: '📴',
     epics: [],
     stripe: 'managed-off',
+  },
+  {
+    id: 'self-running-payments-price-applied',
+    name: 'Self-running (payments, price changed by its product owner)',
+    color: '#635BFF',
+    icon: '📈',
+    epics: [],
+    stripe: 'price-applied',
+  },
+  {
+    id: 'self-running-payments-price-asked',
+    name: 'Self-running (payments, price waits for the Owner)',
+    color: '#635BFF',
+    icon: '🙋',
+    epics: [],
+    stripe: 'price-asked',
+  },
+  {
+    id: 'self-running-payments-price-move',
+    name: 'Self-running (payments, subscribers to move)',
+    color: '#635BFF',
+    icon: '🚚',
+    epics: [],
+    stripe: 'price-move',
+  },
+  {
+    id: 'self-running-payments-price-read-only',
+    name: 'Self-running (payments, Hub key cannot write)',
+    color: '#635BFF',
+    icon: '🔏',
+    epics: [],
+    stripe: 'price-read-only',
   },
   {
     id: 'self-running-outreach-approve-supervised',

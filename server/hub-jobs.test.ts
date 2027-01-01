@@ -185,6 +185,8 @@ const NOT_A_JOB: Record<string, string> = {
   initDomainChangeApproval: 'wiring',
   initStripeConnections: 'wires dependencies',
   initStripeChangeApproval: 'wiring',
+  initPlanCatalog: 'wires dependencies',
+  initPlanChangeApproval: 'wiring',
   initSecurityFixApproval: 'wiring',
   initOutreachPlatform: 'wires dependencies',
   initOutreachApproval: 'hears answers; the drafts are sent by the job',
@@ -326,6 +328,7 @@ const ASKS_THE_PROJECT: Partial<Record<HubJobName, Array<[file: string, fn: stri
   'deploy-schedules': [['deploy/deploy-schedule-ticker.ts', 'runScheduledDeployment']],
   // Finishing a deploy, watching it and switching back go on during a pause.
   'production-deploys': [['preview/production-deploy.ts', 'startQueued']],
+  'billing-plans': [['preview/production-release.ts', 'requestProductionDeploy']],
   'release-gates': [['deploy/release-gate-ticker.ts', 'fireReleaseGate']],
   'default-branch-watch': [
     ['finalize/default-branch-autofix.ts', 'maybeDispatchDefaultBranchFix'],

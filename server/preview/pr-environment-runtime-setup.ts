@@ -9,6 +9,7 @@ import type { Project } from '../types.js';
 import { parseDeployConfig } from '../deploy/deploy-config.js';
 import { readDeployYamlAtCommit } from '../deploy/deployment-checkout.js';
 import { loadStoredDeployConfig } from '../deploy/deploy-settings-lazy.js';
+import { withTestPlans } from '../billing/plan-catalog.js';
 import { withTestStripe } from '../billing/stripe-app-env.js';
 import { resolvePreviewSecretEnv } from '../deploy/deploy-preview-secrets.js';
 import type { PreviewConfig } from '../deploy/deploy-preview-config.js';
@@ -74,9 +75,12 @@ export function registerPrEnvironmentRuntime(): RunnerPrEnvironmentRuntime | nul
     runner,
     readPreviewConfig: (project, headSha) => readPreviewConfigAtSha(project, headSha),
     resolveSecrets: (preview, project, label) =>
-      withTestStripe(
+      withTestPlans(
         project,
-        withTestMail(project, label, resolvePreviewSecretEnv(preview, project.id)),
+        withTestStripe(
+          project,
+          withTestMail(project, label, resolvePreviewSecretEnv(preview, project.id)),
+        ),
       ),
     orgId: () => {
       try {

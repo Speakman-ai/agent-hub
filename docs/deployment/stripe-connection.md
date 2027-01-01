@@ -73,7 +73,7 @@ services:
       STRIPE_MANAGED_PAYMENTS: ${STRIPE_MANAGED_PAYMENTS:-off}
 ```
 
-Do not list them under `secrets:` of the `preview` block. `STRIPE_SECRET_KEY` is the app key. With `STRIPE_MANAGED_PAYMENTS=on` every Checkout Session has to set `managed_payments[enabled]=true`. An empty key means that the app is free.
+Do not list them under `secrets:` of the `preview` block. `STRIPE_SECRET_KEY` is the app key. What the app sells comes as `BILLING_PLANS` ([plans-and-prices.md](plans-and-prices.md)). With `STRIPE_MANAGED_PAYMENTS=on` every Checkout Session has to set `managed_payments[enabled]=true`. An empty key means that the app is free.
 
 A production build gets placeholders, because builds run code agents wrote. The real values are put in when a production host starts the app. They are in no secret store, so no environment can copy them. Test environments get the sandbox's values last, after every other variable, and any variable with a live Stripe key in it is dropped. In production any with a sandbox key is dropped.
 
@@ -85,6 +85,7 @@ In `server/billing/`:
 
 - `stripeFor(key, 'live' | 'sandbox')`: a client with the Hub key, or why there is none. It reads, and writes products and prices.
 - `stripeStatus(key, mode)`: connected or not, problems, Managed Payments, last check.
+- `planOfPrice(key, mode, priceId)` in `plan-catalog.ts`: the plan behind a price. Plans are described in [plans-and-prices.md](plans-and-prices.md).
 - `withStripePlaceholders`, `withStripeKeys`, `withTestStripe` in `stripe-app-env.ts`: the app key's way into environments.
 - `setStripeTransport`: a stand-in for tests. None may call Stripe.
 

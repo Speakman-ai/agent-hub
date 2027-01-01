@@ -4,6 +4,7 @@ import {
   APP_ANNOUNCEMENT,
   CUSTOM_DOMAIN_CHANGE,
   PAYMENT_ACCOUNT_CHANGE,
+  PLAN_CHANGE,
   PRODUCTION_DEPLOY,
   getAlwaysAskKind,
 } from '../always-ask-kinds.js';
@@ -19,6 +20,7 @@ const NAMED_KINDS: readonly string[] = [
   PRODUCTION_DEPLOY,
   CUSTOM_DOMAIN_CHANGE,
   PAYMENT_ACCOUNT_CHANGE,
+  PLAN_CHANGE,
   SECURITY_FIX,
 ];
 
@@ -40,6 +42,7 @@ function routeOf(project: Project, approval: ApprovalRequest): string {
     case CUSTOM_DOMAIN_CHANGE:
       return viewRoute(`project-settings:${project.id}:domain`);
     case PAYMENT_ACCOUNT_CHANGE:
+    case PLAN_CHANGE:
       return viewRoute(`project-settings:${project.id}:billing`);
     case SECURITY_FIX:
       return `#/security/${encodeURIComponent(project.id)}`;

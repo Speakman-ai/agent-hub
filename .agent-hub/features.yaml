@@ -1716,6 +1716,7 @@ features:
       - '"Self-running (payments, agent asks to disconnect 1)" and "2" (self-running-payments-asked-1 and -2) are connected, and a request of an agent to disconnect waits in the inbox of the Owner'
       - '"Self-running (payments, key stopped working)" (self-running-payments-key-gone) shows Key problem, "Self-running (payments, Managed Payments off)" (self-running-payments-managed-off) shows Managed Payments off, and the Owner has one notification for each, from two daily checks'
       - 'Keys of a project that is connected already ask in a second project whether both may use the account, naming the other one'
+      - 'Plans of the four projects with seeded prices are described under project-plans'
       - 'As the User the buttons are disabled. Harbor Ledger has no Payments tab, also at /#/project-settings%3Aharbor-ledger%3Abilling, and GET /api/projects/harbor-ledger/billing/connection returns 404'
     paths:
       - client/src/components/ProjectBillingSettings.tsx
@@ -1726,6 +1727,49 @@ features:
       - server/routes/billing-connection.ts
       - server/setup-status/stripe-account.ts
       - server/preview-fixture/stripe*.ts
+
+  - id: project-plans
+    name: Plans and prices of a self-running project
+    aliases:
+      [
+        plans,
+        prices,
+        pricing,
+        price change,
+        price limits,
+        plan catalog,
+        free trial,
+        subscribers,
+        plan_change,
+        BILLING_PLANS,
+      ]
+    description: Only in projects created with the self-running option, in the Plans section of Project settings, Payments. An Admin adds a free plan, a monthly or yearly plan or a one-time purchase, with a trial, a software tax code and limits for its price (lowest, highest, largest step, days between changes). Agent Hub creates it in Stripe, live and sandbox, and it counts only once Stripe confirmed it. The product owner agent changes a price alone inside the limits, for new subscribers only; anything else an agent asks for waits for the Owner, and limits it cannot change. Usage-based prices and invoices are refused, because Stripe Managed Payments does not support them. The page shows apart what is in Stripe and what the running app sells, which gets a new price with its next deploy. Every change is listed with its reason, and is in the evidence log and the operations report. In the preview Stripe is a stand-in.
+    route: /#/project-settings%3Aself-running-payments-price-applied%3Abilling
+    steps:
+      - Select a self-running project with a connected Stripe account, then open Settings, Project Configuration and the Payments tab, and go to Plans (mobile, scroll to Payments, then Plans)
+      - Press Add plan, fill in the name, price, trial, tax code and limits, and press Save
+      - Press Change on a plan to edit it or its limits, or Take off sale
+      - Answer what an agent asked for in the approvals of the inbox, or press Withdraw under Changes
+      - 'PUT /api/projects/<id>/billing/plans with {"action":"save","plan":{"name":"Team","price":20}}'
+    proof:
+      - '"Self-running (payments, to connect)", "(payments, masked keys)" and "(payments, live and sandbox)" have no plan. Connect them with the keys named under project-payments first. Saving the first plan there takes Products and Prices out of "Not yet confirmed for writing"'
+      - '"Self-running (payments, price changed by its product owner)" (self-running-payments-price-applied): "Pro" costs 24 USD per month, 12 existing subscribers keep 20 USD, and its evidence log (/#/evidence%3Aself-running-payments-price-applied) has the change with the reason and the product owner. Nothing about it waits in the inbox'
+      - '"Self-running (payments, price waits for the Owner)" (self-running-payments-price-asked): "Pro" costs 20 USD per month, the highest allowed is 30, and a request of its product owner for 40 waits in the inbox of the Owner. Allowed once, the plan costs 40 and the evidence log names who approved it'
+      - '"Self-running (payments, subscribers to move)" (self-running-payments-price-move): "Pro" costs 25 USD, 12 people pay 20, and a request to move them waits in the inbox of the Owner. Allowing it moves nobody: the person does it in Stripe'
+      - '"Self-running (payments, Hub key cannot write)" (self-running-payments-price-read-only): saving any paid plan fails and names the permission "Products", the live account then shows Key problem, and the Owner has one notification however often it is tried'
+      - 'A plan charged "By usage" is refused, naming Stripe Managed Payments'
+      - 'Harbor Ledger has no Payments tab, and GET /api/projects/harbor-ledger/billing/plans returns 404'
+    paths:
+      - client/src/components/ProjectBillingPlans.tsx
+      - mobile/src/components/settings/ProjectBillingPlans.tsx
+      - shared/utils/billingPlans*.ts
+      - shared/hooks/useBillingPlans.ts
+      - server/billing/plan-*.ts
+      - server/billing/price-change.ts
+      - server/routes/billing-plans.ts
+      - server/setup-status/billing-plans.ts
+      - server/product-inputs/plans.ts
+      - server/operations-report-sections/prices.ts
 
   - id: project-self-running
     name: Self-running project, Autonomy settings, pause and resume

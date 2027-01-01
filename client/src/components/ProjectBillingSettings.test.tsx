@@ -5,6 +5,10 @@ import {
   BILLING_WALKTHROUGH_TEXTS,
   billingConnectionExample,
 } from '../../../shared/utils/billingConnection.testkit';
+import {
+  BILLING_PLANS_EXAMPLE_TEXTS,
+  billingPlansExample,
+} from '../../../shared/utils/billingPlans.testkit';
 
 const api = vi.hoisted(() => ({
   getBillingConnection: vi.fn(),
@@ -12,6 +16,8 @@ const api = vi.hoisted(() => ({
   saveStripeWebhookSecret: vi.fn(),
   disconnectStripe: vi.fn(),
   checkBillingConnection: vi.fn(),
+  getBillingPlans: vi.fn(),
+  changeBillingPlans: vi.fn(),
 }));
 vi.mock('../utils/api', () => ({ api }));
 
@@ -26,6 +32,7 @@ const refusal = (body: { error: string; code: string; sharedWith?: unknown }) =>
 beforeEach(() => {
   vi.resetAllMocks();
   api.getBillingConnection.mockResolvedValue(billingConnectionExample());
+  api.getBillingPlans.mockResolvedValue(billingPlansExample());
 });
 
 async function shown() {
@@ -148,8 +155,104 @@ describe('ProjectBillingSettings', () => {
 
   it('gives someone who may not change it no working button', async () => {
     api.getBillingConnection.mockResolvedValue({ ...billingConnectionExample(), canChange: false });
+    api.getBillingPlans.mockResolvedValue({ ...billingPlansExample(), canChange: false });
     await shown();
+    await screen.findByTestId('plan-add');
     expect(byId('billing-read-only')).toHaveTextContent('Only an Admin or Owner');
     for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
+  });
+});
+
+describe('plans', () => {
+  const TEAM = {
+    ...{ name: 'Team', billing: 'month', price: 20, currency: 'usd', trialDays: 14 },
+    taxCode: 'txcd_10103001',
+    limits: { lowest: 15, highest: 30, step: 5, everyDays: 30 },
+  };
+  const withPlans = async () => {
+    await shown();
+    await screen.findByTestId('plan-add');
+  };
+
+  it('shows nothing for a project created without the option', async () => {
+    render(<ProjectBillingSettings project={{ id: 'plain' }} />);
+    await act(async () => {});
+    expect(api.getBillingPlans).not.toHaveBeenCalled();
+  });
+
+  it('shows prices, limits, Stripe and the app apart, and every change with its reason', async () => {
+    await withPlans();
+    for (const [id, texts] of BILLING_PLANS_EXAMPLE_TEXTS) {
+      for (const text of texts) expect(byId(id)).toHaveTextContent(text);
+    }
+    expect(screen.queryByTestId('plan-withdraw-c1')).toBeNull();
+    fireEvent.click(byId('plan-withdraw-c2'));
+    await waitFor(() =>
+      expect(api.changeBillingPlans).toHaveBeenCalledWith('p1', {
+        ...{ action: 'withdraw', changeId: 'c2' },
+      }),
+    );
+  });
+
+  it('adds a plan with its limits and looks at the connection again', async () => {
+    await withPlans();
+    fireEvent.click(byId('plan-add'));
+    for (const [field, value] of [
+      ...[['name', 'Team'] as const, ['price', '20'] as const, ['trialDays', '14'] as const],
+      ...[['lowest', '15'] as const, ['highest', '30'] as const, ['step', '5'] as const],
+    ]) {
+      type(`plan-${field}-new`, value);
+    }
+    api.changeBillingPlans.mockResolvedValueOnce({});
+    fireEvent.click(byId('plan-save-new'));
+    await waitFor(() => expect(screen.queryByTestId('plan-form-new')).toBeNull());
+    expect(api.changeBillingPlans).toHaveBeenCalledWith('p1', { action: 'save', plan: TEAM });
+    expect(api.getBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a usage price to be refused, and shows why beside the form', async () => {
+    await withPlans();
+    fireEvent.click(byId('plan-add'));
+    type('plan-name-new', 'Metered');
+    type('plan-billing-new', 'usage');
+    const error = 'Usage-based prices are not possible: Stripe Managed Payments does not.';
+    api.changeBillingPlans.mockRejectedValueOnce(refusal({ error, code: 'not_supported' }));
+    fireEvent.click(byId('plan-save-new'));
+    await waitFor(() => expect(byId('plan-problem-new')).toHaveTextContent(error));
+    expect(byId('plan-name-new')).toHaveValue('Metered');
+  });
+
+  it('looks again once an account was connected', async () => {
+    const mode = { ...billingPlansExample(), plans: [], changes: [] };
+    api.getBillingPlans.mockResolvedValue({ ...mode, mode: null });
+    await fill();
+    await waitFor(() => expect(byId('project-plans')).toHaveTextContent('Connect a Stripe'));
+    api.getBillingPlans.mockResolvedValue({ ...mode, mode: 'live' });
+    api.getBillingConnection.mockResolvedValue(billingConnectionExample());
+    api.connectStripe.mockResolvedValueOnce({});
+    fireEvent.click(byId('billing-submit-live'));
+    await waitFor(() => expect(byId('project-plans')).not.toHaveTextContent('Connect a Stripe'));
+  });
+
+  it('sends nothing that is no number', async () => {
+    await withPlans();
+    fireEvent.click(byId('plan-edit-plan-1'));
+    expect(byId('plan-price-plan-1')).toHaveValue('25');
+    type('plan-price-plan-1', 'a lot');
+    fireEvent.click(byId('plan-save-plan-1'));
+    await waitFor(() => expect(byId('plan-problem-plan-1')).toHaveTextContent('as numbers'));
+    expect(api.changeBillingPlans).not.toHaveBeenCalled();
+  });
+
+  it('asks before a plan goes off sale, and offers nothing to who may not change it', async () => {
+    await withPlans();
+    fireEvent.click(byId('plan-archive-plan-1'));
+    expect(api.changeBillingPlans).not.toHaveBeenCalled();
+    api.getBillingPlans.mockResolvedValue({ ...billingPlansExample(), canChange: false });
+    await act(async () => void fireEvent.click(byId('plan-archive-confirm-plan-1')));
+    expect(api.changeBillingPlans).toHaveBeenCalledWith('p1', {
+      ...{ action: 'archive', planId: 'plan-1' },
+    });
+    await waitFor(() => expect(byId('plan-add')).toBeDisabled());
   });
 });

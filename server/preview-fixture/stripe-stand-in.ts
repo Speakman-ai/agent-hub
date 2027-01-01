@@ -1,13 +1,14 @@
 /**
- * A stand-in for Stripe, for the test data of a preview and for tests. It answers read
- * requests only, and a key says itself what it can do:
+ * A stand-in for Stripe, for the test data of a preview and for tests. A Hub key can read
+ * and can write products and prices, which are kept in memory. A key says itself what it
+ * can do:
  *
  *   rk_<live|test>_<hub|app>_<variant>_<account>
  *
  * Variants: `ok`; `payouts` and `transfers`, which have that permission too; `partial`,
  * which lacks Payment Disputes (hub) or Customer Portal (app); `gone`, which Stripe does
  * not accept any more; `unmanaged`, whose newest checkout was made without Managed
- * Payments; `managed`, whose newest checkout used it; `silent`, which gets no answer. Keys
+ * Payments; `readonly`, a hub key that has Read where it needs Write; `managed`, whose newest checkout used it; `silent`, which gets no answer. Keys
  * with the same `<account>` belong to the same account.
  */
 import type { StripeKeyName, StripeMode } from '../../shared/utils/billingConnection.js';
@@ -20,6 +21,7 @@ export type StandInVariant =
   | 'partial'
   | 'gone'
   | 'unmanaged'
+  | 'readonly'
   | 'managed'
   | 'silent';
 
@@ -61,7 +63,75 @@ const error = (status: number, message: string) => ({
   body: { error: { type: 'invalid_request_error', message } },
 });
 
-export const stripeStandIn: StripeTransport = async ({ key, method, path }) => {
+type StandInObject = Record<string, unknown> & { id: string; active: boolean };
+const objects = new Map<string, StandInObject>();
+const answered = new Map<string, { params: string; body: StandInObject }>();
+const subscribers = new Map<string, number>();
+let made = 0;
+
+/** Start with an empty account. */
+export function emptyStripeStandIn(): void {
+  for (const map of [objects, answered, subscribers]) map.clear();
+}
+/** Of one kind, such as `/v1/prices`, in every account or in the one named. */
+export const standInObjects = (path: string, account = ''): StandInObject[] =>
+  [...objects]
+    .filter(([at]) => at.startsWith(account) && at.includes(`${path}/`))
+    .map(([, object]) => object);
+/** So many people have a subscription to this price. */
+export const standInSubscribers = (priceId: string, count: number): void =>
+  void subscribers.set(priceId, count);
+
+const WRITABLE = /^\/v1\/(products|prices)(?:\/([^/]+))?$/;
+
+/** As Stripe does: the same idempotency key gives the same answer. */
+function write(
+  path: string,
+  params: Record<string, unknown>,
+  account: string,
+  idempotencyKey = '',
+) {
+  const [, kind, id] = WRITABLE.exec(path)!;
+  const replay = `${account}:${idempotencyKey}`;
+  const before = idempotencyKey ? answered.get(replay) : undefined;
+  const sent = JSON.stringify([path, params]);
+  if (before) {
+    return before.params === sent
+      ? { status: 200, body: before.body }
+      : error(400, 'Keys for idempotent requests can only be used with the same parameters.');
+  }
+  const at = (one: string) => `${account}:/v1/${kind}/${one}`;
+  if (!id && typeof params.id === 'string' && objects.has(at(params.id))) {
+    const body = { error: { code: 'resource_already_exists', message: 'Product already exists.' } };
+    return { status: 400, body };
+  }
+  if (id && kind === 'prices' && ('unit_amount' in params || 'currency' in params)) {
+    return error(400, 'Received unknown parameter: unit_amount');
+  }
+  const own =
+    id ??
+    (typeof params.id === 'string'
+      ? params.id
+      : `price_${account.replace('acct_', '')}${Date.now().toString(36)}${++made}`);
+  // One from before the container was started again is taken as it comes.
+  const object = { ...objects.get(at(own)), active: true, ...params, id: own };
+  objects.set(at(own), object);
+  if (idempotencyKey) answered.set(replay, { params: sent, body: object });
+  return { status: 200, body: object };
+}
+
+const list = (data: unknown[]) => ({
+  status: 200,
+  body: { object: 'list', data, has_more: false },
+});
+
+export const stripeStandIn: StripeTransport = async ({
+  key,
+  method,
+  path,
+  params,
+  idempotencyKey,
+}) => {
   const match = KEY.exec(key);
   const masked = `${key.slice(0, 8)}****${key.slice(-4)}`;
   if (!match) return error(401, `Invalid API Key provided: ${masked}`);
@@ -69,16 +139,29 @@ export const stripeStandIn: StripeTransport = async ({ key, method, path }) => {
   if (variant === 'gone') return error(401, `Expired API Key provided: ${masked}`);
   if (variant === 'silent') throw new Error(`connect ETIMEDOUT for ${key}`);
   const name = match[2] as StripeKeyName;
+  const account = standInAccount(match[1] === 'live' ? 'live' : 'sandbox', match[4]!);
+  const writes = method === 'POST' && name === 'hub' && variant !== 'readonly';
+  if (writes && WRITABLE.test(path)) {
+    return write(path, params, account, idempotencyKey);
+  }
   const allowed =
     method === 'GET' &&
     (MORE[variant] === path ||
       (ALLOWED[name].includes(path) && !(variant === 'partial' && LESS[name] === path)));
   if (!allowed) {
-    const account = standInAccount(match[1] === 'live' ? 'live' : 'sandbox', match[4]!);
     return error(
       403,
       `The provided key '${masked}' does not have the required permissions for this endpoint on account '${account}'.`,
     );
+  }
+  if (path === '/v1/prices' && params.product) {
+    return list(
+      standInObjects(path, `${account}:`).filter((p) => p.product === params.product && p.active),
+    );
+  }
+  if (path === '/v1/subscriptions' && params.price) {
+    const count = subscribers.get(String(params.price)) ?? 0;
+    return list(Array.from({ length: count }, (_, i) => ({ id: `sub_${i}` })));
   }
   const checkouts =
     path === '/v1/checkout/sessions' && (variant === 'managed' || variant === 'unmanaged')
@@ -90,5 +173,5 @@ export const stripeStandIn: StripeTransport = async ({ key, method, path }) => {
           },
         ]
       : [];
-  return { status: 200, body: { object: 'list', data: checkouts, has_more: false } };
+  return list(checkouts);
 };

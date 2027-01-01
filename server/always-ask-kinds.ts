@@ -102,6 +102,7 @@ export const DEPLOYED_DATA_DELETION = 'deployed_data_deletion';
 export const RAISE_SPEND_CAP = 'raise_spend_cap';
 export const APP_ANNOUNCEMENT = 'app_announcement';
 export const PAYMENT_ACCOUNT_CHANGE = 'payment_account_change';
+export const PLAN_CHANGE = 'plan_change';
 
 registerAlwaysAskKind(PRODUCTION_DEPLOY, {
   label: 'Production deploy',
@@ -162,4 +163,12 @@ registerAlwaysAskKind(PAYMENT_ACCOUNT_CHANGE, {
   verb: 'change the Stripe account of',
   default: true,
   actionWords: ['stripe'],
+});
+registerAlwaysAskKind(PLAN_CHANGE, {
+  label: 'Price change outside your limits',
+  description:
+    "Changing a price past the plan's limits, adding, renaming or ending a plan, or moving existing subscribers to another price.",
+  verb: 'change a plan of',
+  default: true,
+  actionWords: ['price', 'plan'],
 });

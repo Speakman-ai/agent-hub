@@ -42,6 +42,7 @@ import {
   type ProductionInstance,
 } from './production-environment-store.js';
 import { noteDatabaseInUse } from './production-database.js';
+import { forgetPlans } from '../billing/plan-catalog.js';
 import { forgetStripe } from '../billing/stripe-connection.js';
 import { forgetProjectDomains } from './production-domains.js';
 import { addressLabelOrNull } from './production-domains-store.js';
@@ -334,5 +335,6 @@ export function removeProductionEnvironment(
   purgeEnvironment(orgId, projectId);
   forgetProjectDomains({ orgId, projectId });
   forgetStripe({ orgId, projectId });
+  forgetPlans({ orgId, projectId });
   wake();
 }

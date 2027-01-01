@@ -674,7 +674,11 @@ export function createProductionDeploys(deps: ProductionDeploysDeps) {
         PRODUCTION_ENVIRONMENT,
       ) === null;
     if (!mayStart()) return;
-    if (isLiveCommit(projectId, commitSha)) return void unqueueDeploy(projectId, commitSha);
+    // The same version again is only for what it gets when it starts.
+    const again = (queued.meta as { sameCommit?: unknown } | undefined)?.sameCommit === true;
+    if (!again && isLiveCommit(projectId, commitSha)) {
+      return void unqueueDeploy(projectId, commitSha);
+    }
     try {
       const config = await configAt(project, commitSha);
       if (!mayStart()) return;

@@ -4,6 +4,10 @@ import {
   BILLING_WALKTHROUGH_TEXTS,
   billingConnectionExample,
 } from '../../../../shared/utils/billingConnection.testkit';
+import {
+  BILLING_PLANS_EXAMPLE_TEXTS,
+  billingPlansExample,
+} from '../../../../shared/utils/billingPlans.testkit';
 
 process.env.NODE_ENV = 'development';
 
@@ -24,6 +28,8 @@ const api = vi.hoisted(() => ({
   saveStripeWebhookSecret: vi.fn(),
   disconnectStripe: vi.fn(),
   checkBillingConnection: vi.fn(),
+  getBillingPlans: vi.fn(),
+  changeBillingPlans: vi.fn(),
 }));
 vi.mock('../../utils/api', () => ({ api }));
 
@@ -36,6 +42,7 @@ const empty = () => ({ ...billingConnectionExample(), live: null, sandbox: null,
 beforeEach(() => {
   vi.resetAllMocks();
   api.getBillingConnection.mockResolvedValue(billingConnectionExample());
+  api.getBillingPlans.mockResolvedValue(billingPlansExample());
 });
 
 async function mount(project: any = { id: 'p1', autonomy: {} }) {
@@ -116,10 +123,56 @@ describe('ProjectBillingSettings', () => {
 
   it('gives someone who may not change it no working button', async () => {
     api.getBillingConnection.mockResolvedValue({ ...billingConnectionExample(), canChange: false });
+    api.getBillingPlans.mockResolvedValue({ ...billingPlansExample(), canChange: false });
     const { tree, text } = await mount();
     expect(text('billing-read-only')).toContain('Only an Admin or Owner');
     for (const b of tree.root.findAll((n: any) => n.type === 'TouchableOpacity')) {
       expect(b.props.disabled).toBe(true);
     }
+  });
+});
+
+describe('plans', () => {
+  it('loads nothing for a project created without the option', async () => {
+    const { tree } = await mount({ id: 'plain' });
+    expect(tree.toJSON()).toBeNull();
+    expect(api.getBillingPlans).not.toHaveBeenCalled();
+  });
+
+  it('shows the same plans, limits and changes as the web', async () => {
+    const { text } = await mount();
+    for (const [id, texts] of BILLING_PLANS_EXAMPLE_TEXTS) {
+      for (const part of texts) expect(text(id)).toContain(part);
+    }
+  });
+
+  it('adds a plan with its limits', async () => {
+    const { press, type, find } = await mount();
+    await press('plan-add');
+    await type('plan-name-new', 'Studio');
+    await press('plan-billing-new-year');
+    await type('plan-price-new', '120');
+    await type('plan-highest-new', '150');
+    await press('plan-save-new');
+    expect(api.changeBillingPlans).toHaveBeenCalledWith('p1', {
+      action: 'save',
+      plan: {
+        ...{ name: 'Studio', billing: 'year', price: 120, currency: 'usd', trialDays: 0 },
+        taxCode: 'txcd_10103001',
+        limits: { lowest: null, highest: 150, step: null, everyDays: 30 },
+      },
+    });
+    expect(find('plan-form-new')).toBeUndefined();
+  });
+
+  it('asks before a plan goes off sale', async () => {
+    const { press } = await mount();
+    await press('plan-archive-plan-1');
+    expect(api.changeBillingPlans).not.toHaveBeenCalled();
+    const [, , buttons] = alert.mock.calls.at(-1)!;
+    await act(async () => buttons[1].onPress());
+    expect(api.changeBillingPlans).toHaveBeenCalledWith('p1', {
+      ...{ action: 'archive', planId: 'plan-1' },
+    });
   });
 });

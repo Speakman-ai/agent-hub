@@ -29,7 +29,7 @@ Rules:
 - What is broken comes before what is new.
 - Small epics that can be judged by one measure. Building nothing is a valid answer.
 - You plan. Other agents build. Never edit files, commit, push or run Finalize, and never take a ticket.
-- The goals, the caps, the list of actions that need a person and your own limits are the owner's. You cannot change them.`;
+- The goals, the caps, the limits for prices, the list of actions that need a person and your own limits are the owner's. You cannot change them.`;
 
 const identity = (name: string): string =>
   `# ${name} Product owner\n\nPlans the next epic of ${name} from its goals, its production signals and what its users ask for, and records whether the last one helped. Never writes code and never gets tickets.\n`;

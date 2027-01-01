@@ -970,10 +970,9 @@ describe('the client other modules get', () => {
   });
 
   it('reports a key without Write at the first write, until the keys are entered again', async () => {
-    await connect('live');
+    await connect('live', { hub: 'readonly' });
     const got = stripeFor(key(), 'live');
     if (!got.ok) throw new Error(got.reason);
-    // The stand-in refuses every write, as Stripe does for a key with Read.
     for (const idem of ['i', 'j']) {
       const refused = got.stripe.write('products', null, { name: 'Pro' }, idem);
       await expect(refused).rejects.toBeInstanceOf(StripeRefusedError);

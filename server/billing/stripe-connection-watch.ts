@@ -42,11 +42,15 @@ export function createStripeConnectionWatch(deps: StripeWatchDeps) {
     }
   }
 
-  async function sendNotices(): Promise<void> {
+  const sending = new Set<string>();
+
+  async function sendNotices(only?: string): Promise<void> {
     for (const n of listUnsentStripeNotices()) {
-      const org = orgs().find((o) => o.orgId === n.orgId);
-      if (!org?.handle) continue;
+      if ((only && n.sourceKey !== only) || sending.has(n.sourceKey)) continue;
+      sending.add(n.sourceKey);
       try {
+        const org = orgs().find((o) => o.orgId === n.orgId);
+        if (!org?.handle) continue;
         await runInOrg({ orgId: n.orgId, handle: org.handle }, async () => {
           const project = deps.findProject(n.projectId);
           // Nobody is left to tell.
@@ -63,11 +67,20 @@ export function createStripeConnectionWatch(deps: StripeWatchDeps) {
         });
       } catch (err) {
         console.error(`[stripe] a notice about ${n.projectId} was not sent:`, err);
+      } finally {
+        sending.delete(n.sourceKey);
       }
     }
   }
 
   return {
+    /** Send one notice that was just stored. Never throws. */
+    async sendNotice(sourceKey: string): Promise<void> {
+      await sendNotices(sourceKey).catch((err: unknown) =>
+        console.error('[stripe] a notice waits for the next round:', err),
+      );
+    },
+
     /** Never throws. */
     async tick(): Promise<void> {
       if (running) return;

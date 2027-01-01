@@ -48,10 +48,15 @@ export function setUpEdgeHub(): { tearDown: () => void } {
 }
 
 /** An app that runs, as its host would have reported it. */
-export function runningApp(projectId: string, port: number, id = `run-${projectId}`): string {
+export function runningApp(
+  projectId: string,
+  port: number,
+  id = `run-${projectId}`,
+  slot = 'live',
+): string {
   const orgId = getActiveOrgId();
   insertInstance({
-    ...{ id, orgId, projectId, slot: 'live', size: 'small', commitSha: 'c'.repeat(40) },
+    ...{ id, orgId, projectId, slot, size: 'small', commitSha: 'c'.repeat(40) },
     ...{ imageId: id, copyPlanOf: null, startedBy: null, now: 1 },
   });
   patchInstance(id, { state: 'live', edgeHost: '10.0.153.7', edgePort: port });

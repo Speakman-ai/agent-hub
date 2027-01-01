@@ -320,14 +320,23 @@ export const deleteStripeRequest = (id: string): void =>
 
 // What owners are told
 
-export const addStripeNotice = (n: StripeNotice, now: number): void =>
-  void getOrgsDb()
+let toldOfNotice: (sourceKey: string) => void = () => {};
+/** Called after a notice was stored. One that does not get through is sent by the next round. */
+export function onStripeNotice(fn: typeof toldOfNotice): void {
+  toldOfNotice = fn;
+}
+
+export function addStripeNotice(n: StripeNotice, now: number): void {
+  const { changes: added } = getOrgsDb()
     .prepare(
       `INSERT OR IGNORE INTO stripe_connection_notices
          (source_key, org_id, project_id, title, body, created_at)
        VALUES (@sourceKey, @orgId, @projectId, @title, @body, @now)`,
     )
     .run({ ...n, now });
+  // After the transaction this may be part of.
+  if (added) queueMicrotask(() => toldOfNotice(n.sourceKey));
+}
 
 export const listUnsentStripeNotices = (): StripeNotice[] =>
   (

@@ -78,6 +78,7 @@ import {
   releaseMigration,
   reserveMigration,
 } from './production-database-store.js';
+import { withPlansPlaceholder, withProductionPlans } from '../billing/plan-catalog.js';
 import { withStripeKeys, withStripePlaceholders } from '../billing/stripe-app-env.js';
 import { ensureMailSender, withMailCredentials, withMailPlaceholders } from './production-email.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './production-environment-event.js';
@@ -263,9 +264,12 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
     i: ProductionInstance,
     env = secretsOf(i.projectId).env,
   ): Record<string, string> =>
-    withStripePlaceholders(
+    withPlansPlaceholder(
       i,
-      withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, env)),
+      withStripePlaceholders(
+        i,
+        withMailPlaceholders(i, withBuildPlaceholder(i.orgId, i.projectId, env)),
+      ),
     );
   const prepareBuild =
     deps.prepareBuild ??
@@ -858,7 +862,12 @@ export function createProductionSupervisor(deps: ProductionSupervisorDeps) {
           ...{ commitSha: i.commitSha ?? '', hostInstanceId: i.hostInstanceId! },
           ...{ plan: loadPlan(i.id), now: now() },
         });
-        const filled = withStripeKeys(i, withMailCredentials(i, plan));
+        const filled = withProductionPlans(
+          i,
+          i.id,
+          withStripeKeys(i, withMailCredentials(i, plan)),
+          now(),
+        );
         noteSecretsGiven(i.id, hostedSecretsOf(i));
         const archiveUrl = await store.downloadUrl(imageKey);
         const productionStart = {

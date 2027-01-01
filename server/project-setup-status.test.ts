@@ -143,6 +143,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ['stripe_account', 'missing', undefined, undefined],
       ['stripe_sandbox', 'missing', undefined, undefined],
       ['logs', 'missing', undefined, undefined],
+      ['billing_plans', 'missing', undefined, undefined],
       ['infrastructure', 'missing', undefined, undefined],
       ['session_replay', 'missing', 'rum/setup-wizard', true],
       ...OUTREACH_ITEM_IDS.map((id) => [id, 'missing', undefined, undefined]),
@@ -165,6 +166,7 @@ describe('GET /api/projects/:projectId/setup-status', () => {
       ...{ production_environment: 'missing', database: 'missing', custom_domain: 'not_needed' },
       ...{ app_email: 'missing', outreach_gmail: 'missing' },
       ...{ stripe_account: 'missing', stripe_sandbox: 'missing' },
+      billing_plans: 'missing',
       ...{ deploy_trigger: 'ready', infrastructure: 'missing' },
       ...{ logs: 'ready', session_replay: 'ready' },
       // No site is live, so none was looked at.
@@ -504,7 +506,7 @@ describe('the registry', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const project = await make('fresh');
     const first = await status(project);
-    expect(first.items).toHaveLength(15 + OUTREACH_ITEM_IDS.length);
+    expect(first.items).toHaveLength(16 + OUTREACH_ITEM_IDS.length);
     expect(first.items[1]).toMatchObject({ state: 'failing', start: null });
     await status(project);
     expect(check).toHaveBeenCalledTimes(2);

@@ -6,8 +6,14 @@
  *
  *   - `connect`, `refused`, `sandbox`, `masked`: nothing connected;
  *   - `asked`: connected, and an agent asked to disconnect it, which waits for the Owner;
+ *   - `price-applied`, `price-asked`, `price-move`: connected, with one plan inside limits. Its
+ *     product owner changed the price, asked for one above the highest, or asked to move the
+ *     people who pay an earlier one;
+ *   - `price-read-only`: connected and without a plan, with a Hub key that cannot write;
  *   - `key-gone`, `managed-off`: connected, and two daily checks found the fault.
  */
+import { currentPrice, listPlans } from '../billing/plan-catalog-store.js';
+import { changePlans, type PlanActor } from '../billing/price-change.js';
 import { setStripeTransport } from '../billing/stripe-client.js';
 import { createStripeConnectionWatch } from '../billing/stripe-connection-watch.js';
 import {
@@ -20,9 +26,12 @@ import { handleBroadcastForNotifications } from '../notification-fanout.js';
 import { getActiveOrgId } from '../orgs.js';
 import { findProject } from '../project-model.js';
 import type { BroadcastFn, Project } from '../types.js';
+import { getUserById } from '../users-store.js';
+import type { PlanCommand, PlanInput } from '../../shared/utils/billingPlans.js';
 import {
   standInAccount,
   standInKey,
+  standInSubscribers,
   stripeStandIn,
   type StandInVariant,
 } from './stripe-stand-in.js';
@@ -33,6 +42,10 @@ export type SeedStripe =
   | 'sandbox'
   | 'masked'
   | 'asked'
+  | 'price-applied'
+  | 'price-asked'
+  | 'price-move'
+  | 'price-read-only'
   | 'key-gone'
   | 'managed-off';
 
@@ -100,7 +113,7 @@ export async function seedStripe(
   saveStripeConnection({
     ...{ ...key, mode: 'live', accountId: standInAccount('live', account) },
     ...{ accountFrom: 'stripe', webhookSecret: null, connectedBy: project.autonomy!.ownerUserId },
-    hubKey: standInKey('live', 'hub', account),
+    hubKey: standInKey('live', 'hub', account, kind === 'price-read-only' ? 'readonly' : 'ok'),
     appKey: standInKey('live', 'app', account, fault),
     ...{ managedExpected: true, managedState: 'active', managedFrom: 'person' },
     ...{ managedAt: since, now: since, nextCheckAt: since + DAY },
@@ -116,9 +129,56 @@ export async function seedStripe(
       }).tick();
     }
   }
+  if (kind === 'price-applied' || kind === 'price-asked' || kind === 'price-move') {
+    await seedPrices(project, kind);
+  }
   if (kind === 'asked') {
     await deps.send('DELETE', `/api/projects/${project.id}/billing/connection/live`, undefined, {
       [AGENT_HUB_SESSION_ID_HEADER]: `${project.id}-payments`,
+    });
+  }
+}
+
+/** Twelve people subscribed to "Pro" at 20 USD before anything happened to its price. */
+export const SEEDED_SUBSCRIBERS = 12;
+const PRO: PlanInput = {
+  ...{ name: 'Pro', billing: 'month', price: 20, currency: 'usd', trialDays: 14 },
+  ...{ taxCode: 'txcd_10103001', limits: { lowest: 15, highest: 30, step: 5, everyDays: 30 } },
+};
+
+async function seedPrices(
+  project: Project,
+  kind: 'price-applied' | 'price-asked' | 'price-move',
+): Promise<void> {
+  const key = { orgId: getActiveOrgId(), projectId: project.id };
+  const change = async (kindOf: PlanActor['kind'], command: PlanCommand) => {
+    const person = kindOf === 'person';
+    const userId = person ? project.autonomy!.ownerUserId : null;
+    const name = person
+      ? ((userId && getUserById(userId)?.username) ?? 'a person')
+      : `${project.name} Product owner`;
+    const result = await changePlans({ project, actor: { kind: kindOf, name, userId }, command });
+    if (!result.ok) throw new Error(`[preview-fixture] ${project.id}: ${result.message}`);
+  };
+  await change('person', { action: 'save', plan: PRO });
+  const plan = listPlans(key)[0]!;
+  const account = getStripeConnection(key, 'live')!.accountId;
+  standInSubscribers(currentPrice(plan.id, 'live', account)!.priceId, SEEDED_SUBSCRIBERS);
+  const save = (price: number, reason: string): PlanCommand => ({
+    ...{ action: 'save', planId: plan.id, plan: { price }, reason },
+  });
+  if (kind === 'price-applied') {
+    await change(
+      'product_owner',
+      save(24, 'Most trials end in a subscription, and nobody asked for a discount.'),
+    );
+  } else if (kind === 'price-asked') {
+    await change('product_owner', save(40, 'Comparable apps ask between 45 and 60 USD.'));
+  } else {
+    await change('person', save(25, 'The app does more than it did.'));
+    await change('product_owner', {
+      ...{ action: 'move_subscribers', planId: plan.id },
+      reason: 'Two prices for the same plan confuse people who ask for help.',
     });
   }
 }

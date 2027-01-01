@@ -1268,6 +1268,328 @@ components:
         - request
         - webhookUrl
         - canChange
+    BillingPlans:
+      type: object
+      properties:
+        plans:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              key:
+                type: string
+                description: What the app's code knows it by.
+              values:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  amount:
+                    type: integer
+                    description: In the smallest unit of the currency.
+                  currency:
+                    type: string
+                    enum:
+                      - usd
+                      - eur
+                      - gbp
+                      - aud
+                      - cad
+                      - chf
+                      - czk
+                      - dkk
+                      - hkd
+                      - jpy
+                      - nok
+                      - nzd
+                      - pln
+                      - sek
+                      - sgd
+                  billing:
+                    type: string
+                    enum:
+                      - free
+                      - month
+                      - year
+                      - once
+                  trialDays:
+                    type: integer
+                  taxCode:
+                    type: string
+                    nullable: true
+                    enum:
+                      - txcd_10103001
+                      - txcd_10103000
+                      - txcd_10103101
+                      - txcd_10103100
+                      - txcd_10105002
+                      - txcd_10105001
+                      - txcd_10105004
+                      - txcd_10105003
+                      - txcd_10202003
+                      - txcd_10202000
+                      - txcd_10202001
+                      - txcd_10102000
+                      - txcd_10102001
+                      - txcd_10101000
+                      - txcd_10010001
+                      - null
+                  lowest:
+                    type: integer
+                    nullable: true
+                  highest:
+                    type: integer
+                    nullable: true
+                  step:
+                    type: integer
+                    nullable: true
+                  everyDays:
+                    type: integer
+                required:
+                  - name
+                  - amount
+                  - currency
+                  - billing
+                  - trialDays
+                  - taxCode
+                  - lowest
+                  - highest
+                  - step
+                  - everyDays
+              stripe:
+                type: object
+                properties:
+                  live:
+                    type: object
+                    properties:
+                      state:
+                        type: string
+                        enum:
+                          - applied
+                          - pending
+                          - problem
+                          - off
+                          - none
+                      priceId:
+                        type: string
+                        nullable: true
+                      detail:
+                        type: string
+                        nullable: true
+                    required:
+                      - state
+                      - priceId
+                      - detail
+                  sandbox:
+                    type: object
+                    properties:
+                      state:
+                        type: string
+                        enum:
+                          - applied
+                          - pending
+                          - problem
+                          - off
+                          - none
+                      priceId:
+                        type: string
+                        nullable: true
+                      detail:
+                        type: string
+                        nullable: true
+                    required:
+                      - state
+                      - priceId
+                      - detail
+                required:
+                  - live
+                  - sandbox
+              inApp:
+                type: object
+                nullable: true
+                properties:
+                  amount:
+                    type: integer
+                    description: In the smallest unit of the currency.
+                  currency:
+                    type: string
+                    enum:
+                      - usd
+                      - eur
+                      - gbp
+                      - aud
+                      - cad
+                      - chf
+                      - czk
+                      - dkk
+                      - hkd
+                      - jpy
+                      - nok
+                      - nzd
+                      - pln
+                      - sek
+                      - sgd
+                  billing:
+                    type: string
+                    enum:
+                      - free
+                      - month
+                      - year
+                      - once
+                required:
+                  - amount
+                  - currency
+                  - billing
+                description: What the running app sells. It gets a new price with its next deploy.
+              earlier:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    amount:
+                      type: integer
+                      description: In the smallest unit of the currency.
+                    currency:
+                      type: string
+                      enum:
+                        - usd
+                        - eur
+                        - gbp
+                        - aud
+                        - cad
+                        - chf
+                        - czk
+                        - dkk
+                        - hkd
+                        - jpy
+                        - nok
+                        - nzd
+                        - pln
+                        - sek
+                        - sgd
+                    billing:
+                      type: string
+                      enum:
+                        - free
+                        - month
+                        - year
+                        - once
+                    priceId:
+                      type: string
+                    subscribers:
+                      type: integer
+                      nullable: true
+                      description: Null while they are not counted.
+                  required:
+                    - amount
+                    - currency
+                    - billing
+                    - priceId
+                    - subscribers
+              nextChangeAt:
+                type: string
+                nullable: true
+            required:
+              - id
+              - key
+              - values
+              - stripe
+              - inApp
+              - earlier
+              - nextChangeAt
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              planId:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - create
+                  - price
+                  - details
+                  - limits
+                  - archive
+                  - move_subscribers
+              state:
+                type: string
+                enum:
+                  - waiting
+                  - pending
+                  - allowed
+                  - applied
+                  - denied
+                  - failed
+                  - withdrawn
+                description: "`pending`: Stripe has not confirmed it and it is tried again. `allowed`: a person still has to move the subscribers in Stripe."
+              text:
+                type: string
+              reason:
+                type: string
+                nullable: true
+              by:
+                type: string
+              allowedBy:
+                type: string
+                nullable: true
+              detail:
+                type: string
+                nullable: true
+              createdAt:
+                type: string
+              appliedAt:
+                type: string
+                nullable: true
+              liveAt:
+                type: string
+                nullable: true
+              superseded:
+                type: boolean
+                description: A later change reached the app in its place, so it never was live.
+            required:
+              - id
+              - planId
+              - kind
+              - state
+              - text
+              - reason
+              - by
+              - allowedBy
+              - detail
+              - createdAt
+              - appliedAt
+              - liveAt
+              - superseded
+          description: The newest 20.
+        app:
+          type: string
+          enum:
+            - none
+            - unread
+            - behind
+            - current
+          description: Whether the running app has the plans as they stand here.
+        mode:
+          type: string
+          nullable: true
+          enum:
+            - live
+            - sandbox
+            - null
+        canChange:
+          type: boolean
+      required:
+        - plans
+        - changes
+        - app
+        - mode
+        - canChange
     LevelApprovalRequiredError:
       type: object
       properties:
@@ -8050,6 +8372,7 @@ components:
                   - change
                   - deploy
                   - approval
+                  - price
                   - autonomy
               title:
                 type: string
@@ -33498,6 +33821,272 @@ paths:
                   - error
         "404":
           description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+  /api/projects/{projectId}/billing/plans:
+    get:
+      tags:
+        - Environments
+      summary: The plans and prices of an app, and their limits
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      responses:
+        "200":
+          description: The catalog.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingPlans"
+        "404":
+          description: No such project, or it was created without the self-running option.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+    put:
+      tags:
+        - Environments
+      summary: Change one plan (Admin)
+      description: A person's change is applied in Stripe first. The product owner agent changes a price alone inside the plan's limits, for new subscribers only. Anything else not sent by a person waits for one.
+      parameters:
+        - schema:
+            type: string
+          required: true
+          name: projectId
+          in: path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - save
+                    planId:
+                      type: string
+                      description: Left out for a new plan.
+                    plan:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 80
+                        billing:
+                          type: string
+                          enum:
+                            - free
+                            - month
+                            - year
+                            - once
+                            - usage
+                            - invoice
+                          description: "`usage` and `invoice` are refused: Stripe Managed Payments supports neither (`not_supported_by_provider`)."
+                        price:
+                          type: number
+                          minimum: 0
+                          description: "As people write it: 20 or 9.99."
+                        currency:
+                          type: string
+                          enum:
+                            - usd
+                            - eur
+                            - gbp
+                            - aud
+                            - cad
+                            - chf
+                            - czk
+                            - dkk
+                            - hkd
+                            - jpy
+                            - nok
+                            - nzd
+                            - pln
+                            - sek
+                            - sgd
+                        trialDays:
+                          type: integer
+                          minimum: 0
+                          maximum: 730
+                        taxCode:
+                          type: string
+                          enum:
+                            - txcd_10103001
+                            - txcd_10103000
+                            - txcd_10103101
+                            - txcd_10103100
+                            - txcd_10105002
+                            - txcd_10105001
+                            - txcd_10105004
+                            - txcd_10105003
+                            - txcd_10202003
+                            - txcd_10202000
+                            - txcd_10202001
+                            - txcd_10102000
+                            - txcd_10102001
+                            - txcd_10101000
+                            - txcd_10010001
+                        limits:
+                          type: object
+                          properties:
+                            lowest:
+                              type: number
+                              nullable: true
+                              minimum: 0
+                            highest:
+                              type: number
+                              nullable: true
+                              minimum: 0
+                            step:
+                              type: number
+                              nullable: true
+                              minimum: 0
+                            everyDays:
+                              type: integer
+                              minimum: 0
+                              maximum: 3650
+                          additionalProperties: false
+                          description: Only for a person signed in to Agent Hub.
+                      additionalProperties: false
+                    reason:
+                      type: string
+                      maxLength: 1000
+                  required:
+                    - action
+                    - plan
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - archive
+                    planId:
+                      type: string
+                    reason:
+                      type: string
+                      maxLength: 1000
+                  required:
+                    - action
+                    - planId
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - move_subscribers
+                    planId:
+                      type: string
+                    reason:
+                      type: string
+                      maxLength: 1000
+                  required:
+                    - action
+                    - planId
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - withdraw
+                    changeId:
+                      type: string
+                  required:
+                    - action
+                    - changeId
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Applied, or `pending` in `changes` while Stripe has not confirmed it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingPlans"
+        "202":
+          description: It waits for a person.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingPlans"
+        "400":
+          description: "Not a plan: `invalid_request`, `invalid_plan`, `not_supported_by_provider`, `reason_required`."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "403":
+          description: Not an Admin, or `person_required`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "404":
+          description: No such project, plan or change.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "409":
+          description: "Refused: `outside_limits`, `name_taken`, `another_kind_of_plan`, `stripe_not_connected`, `change_pending`, `change_waiting`, `automatic_work_held`, `nothing_changes`, `nobody_to_move`, `move_in_stripe`, `plan_not_in_stripe`, or `plan_not_changed` with what Stripe said."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                required:
+                  - error
+        "502":
+          description: Stripe gave no answer, so nobody was asked (`stripe_no_answer`).
           content:
             application/json:
               schema:

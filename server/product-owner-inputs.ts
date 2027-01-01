@@ -14,6 +14,7 @@ import './product-inputs/visitor-sources.js';
 import './product-inputs/outreach-drafts.js';
 import './product-inputs/pipeline.js';
 import './product-inputs/backlog.js';
+import './product-inputs/plans.js';
 import './product-inputs/costs.js';
 
 /** Longest text of one input, in characters. */

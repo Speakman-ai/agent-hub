@@ -72,6 +72,7 @@ import {
 import { createEnvironmentReaper } from './environment-reaper.js';
 import { APP_PORT_RANGE } from './production-app-ports.js';
 import { getInstance, loadRedactionValues, patchInstance } from './production-environment-store.js';
+import { PLANS_PLACEHOLDER } from '../billing/plan-catalog.js';
 import { saveStripeConnection } from '../billing/stripe-connection-store.js';
 import { purgeProjectMail, saveSender, senderToken } from './production-email-store.js';
 import { redactProductionOutput } from './production-redaction.js';
@@ -1296,6 +1297,7 @@ describe('a secret that was changed after the app got it', () => {
       STRIPE_SECRET_KEY: 'agent-hub-stripe-app-key',
       STRIPE_WEBHOOK_SECRET: 'agent-hub-stripe-webhook-secret',
       STRIPE_MANAGED_PAYMENTS: 'on',
+      BILLING_PLANS: PLANS_PLACEHOLDER,
     });
     await machinesCome();
     let given = '';

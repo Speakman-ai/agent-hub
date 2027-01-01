@@ -25,6 +25,7 @@ import {
 } from '@shared/utils/billingConnection';
 import { useVisibleIntervalRefresh } from '../hooks/useVisibleIntervalRefresh';
 import { api } from '../utils/api';
+import ProjectBillingPlans from './ProjectBillingPlans';
 
 const source = billingConnectionSourceFrom(api);
 type Billing = ReturnType<typeof useBillingConnection>;
@@ -431,6 +432,7 @@ export default function ProjectBillingSettings({
           {problem}
         </p>
       )}
+      <ProjectBillingPlans project={project} revision={data} onChanged={billing.reload} />
     </div>
   );
 }

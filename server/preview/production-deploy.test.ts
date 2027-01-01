@@ -1389,6 +1389,23 @@ describe('a switch that another one took the place of', () => {
     expect(asked.filter((id) => id !== a)).toHaveLength(1);
   });
 
+  it('deploys the version that runs again only when asked for the same commit', async () => {
+    await verifiedA();
+    const first = getCurrentInstanceId(orgId(), PROJECT);
+    const count = hub.deployments().length;
+    hub.request(A);
+    await hub.run(20);
+    expect(hub.deployments()).toHaveLength(count);
+    requestProductionDeploy({
+      ...{ project: hub.project, environment: hostedEnvironment(), commit: A },
+      meta: { triggeredByEvent: 'plans', sameCommit: true },
+    });
+    await hub.run(100);
+    expect(hub.deployments()).toHaveLength(count + 1);
+    expect(hub.last()).toMatchObject({ ref: A, status: 'success' });
+    expect(getCurrentInstanceId(orgId(), PROJECT)).not.toBe(first);
+  });
+
   it('leaves a third version alone, and its own until the edge sends nobody there', async () => {
     await verifiedA();
     const a = hub.instanceOf(hub.last().id).id;

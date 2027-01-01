@@ -2,17 +2,22 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { setStripeTransport } from '../billing/stripe-client.js';
+import { readBillingPlans } from '../billing/plan-catalog.js';
 import { checkKeys } from '../billing/stripe-key-check.js';
 import { readBillingConnection } from '../billing/stripe-connection.js';
-import { getOrgsDb } from '../orgs.js';
+import { createMembership } from '../memberships-store.js';
+import { getActiveOrgId, getOrgsDb } from '../orgs.js';
 import { findProject } from '../project-model.js';
 import { autonomy } from '../test/autonomy.js';
 import { createProject, getRequest } from '../test/helpers.js';
+import { createUser } from '../users-store.js';
 import { PREVIEW_STRIPE_KEYS, seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
 import { stripeStandIn } from './stripe-stand-in.js';
 
 beforeAll(async () => {
   await getRequest();
+  createUser({ id: 'owner', username: 'preview-owner', passwordHash: 'x' });
+  createMembership('owner', getActiveOrgId(), 'Owner');
   startStripeStandIn();
 }, 60_000);
 afterAll(() => setStripeTransport(stripeStandIn)());
@@ -54,6 +59,31 @@ it('has an account an agent asked to disconnect', async () => {
     undefined,
     expect.anything(),
   );
+});
+
+const plansOf = (kind: SeedStripe) =>
+  readBillingPlans(findProject(`self-running-payments-${kind}`)!, true);
+
+it('has a price the product owner changed, one that waits, and people to move', async () => {
+  await seeded('price-applied');
+  expect(plansOf('price-applied')).toMatchObject({
+    plans: [{ values: { amount: 2400 }, earlier: [{ amount: 2000, subscribers: 12 }] }],
+    changes: [{ state: 'applied', allowedBy: null }, { kind: 'create' }],
+  });
+  await seeded('price-asked');
+  expect(plansOf('price-asked')).toMatchObject({
+    ...{ plans: [{ values: { amount: 2000 } }], changes: [{ state: 'waiting' }, {}] },
+  });
+  await seeded('price-move');
+  expect(plansOf('price-move')).toMatchObject({
+    plans: [{ values: { amount: 2500 }, earlier: [{ subscribers: 12 }] }],
+    changes: [{ kind: 'move_subscribers', state: 'waiting' }, {}, {}],
+  });
+});
+
+it('has a Hub key that passes the check and cannot write', async () => {
+  expect((await seeded('price-read-only')).live).toMatchObject({ state: 'working' });
+  expect(plansOf('price-read-only').plans).toEqual([]);
 });
 
 it('names every key in the feature map, and each does what its name says', async () => {

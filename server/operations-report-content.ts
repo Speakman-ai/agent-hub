@@ -13,6 +13,7 @@ import './operations-report-sections/setups.js';
 import './operations-report-sections/shipped.js';
 import './operations-report-sections/deploys.js';
 import './operations-report-sections/costs.js';
+import './operations-report-sections/prices.js';
 import './operations-report-sections/signals.js';
 import './operations-report-sections/approvals.js';
 import './operations-report-sections/epics.js';

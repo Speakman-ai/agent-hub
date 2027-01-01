@@ -1859,6 +1859,7 @@ function describeDeploySource(
   const { triggeredByEvent, branch } = isRecord(meta) ? meta : {};
   switch (trigger) {
     case 'push':
+      if (triggeredByEvent === 'plans') return "a change of the app's plans or prices";
       return typeof branch === 'string'
         ? `a ${triggeredByEvent === 'merge' ? 'merge' : 'push'} to ${branch}`
         : 'a push';

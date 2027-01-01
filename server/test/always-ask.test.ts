@@ -829,6 +829,7 @@ describe('editing the list', () => {
       'raise_spend_cap',
       'app_announcement',
       'payment_account_change',
+      'plan_change',
       'outreach_message',
       'outreach_directory',
     ]);
