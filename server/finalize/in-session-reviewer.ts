@@ -1890,7 +1890,11 @@ export async function runReviewerCliTurn(args: OneTurnArgs): Promise<string> {
           }
         }
         const assembled = (finalText || partialFallback).trim();
-        if (code !== 0 && !assembled) {
+        // Claude Code writes an API error as its reply too, so text alone does not
+        // make a review. One that reached its verdict stands.
+        const failedWithoutVerdict =
+          !!streamErrorMessage && !detectReviewVerdictBlock(assembled).present;
+        if ((code !== 0 && !assembled) || failedWithoutVerdict) {
           reject(
             new Error(
               streamErrorMessage ||

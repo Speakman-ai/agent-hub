@@ -88,6 +88,11 @@ import { getDb } from '../db.js';
 import { buildSessionBoardProgress } from '../session-board-progress.js';
 import { scheduleAutonomousEpic, scheduleAutonomousPhase } from '../autonomous.js';
 import { getEpicManager } from '../epic-manager.js';
+import {
+  clearExhaustedEngine,
+  parseExhaustedEngines,
+  serializeExhaustedEngines,
+} from '../session-failover-memory.js';
 import { promptSender } from '../message-person.js';
 import { closeEpicManagedBySession, epicCloseImpact } from '../epic-session-close.js';
 import { cancelSessionChatRun } from '../session-chat-cancel.js';
@@ -3175,6 +3180,12 @@ export default function createSessionRoutes(deps: RouteDeps): Router {
     getDb().transaction(() => {
       stmts.updateSessionEngine.run(engine, sessionId);
       stmts.updateSessionEngineSessionId.run(null, sessionId);
+      // A person who picks an engine says it works again.
+      const exhausted = parseExhaustedEngines(existing.failover_exhausted_engines);
+      const cleared = clearExhaustedEngine(exhausted, engine);
+      if (cleared !== exhausted) {
+        stmts.updateSessionFailoverExhausted.run(serializeExhaustedEngines(cleared), sessionId);
+      }
       if (!existing.model || !allowedForNewEngine.includes(existing.model)) {
         const af = existing.agent_id ? findAgent(existing.agent_id) : null;
         const agentModel = (af?.agent as { model?: string } | undefined)?.model ?? null;

@@ -251,7 +251,8 @@ export interface FixDispatchTrigger {
  *   - `'cancelled'` — the caller (or a parent abort signal) requested
  *     cancellation. Watchdog timers cleared; no terminal status written
  *     here — the cancel path owns that.
- *   - `'spawn_failed'` — the agent CLI never started (E2BIG, ENOENT, …).
+ *   - `'spawn_failed'` — the agent CLI never started (E2BIG, ENOENT, …), or
+ *     its turn was killed or ended in an engine error.
  *     Orchestrator should fail the run — not re-enter the loop with no fix.
  */
 export type FixDispatchOutcome =
@@ -267,6 +268,8 @@ export interface FixDispatchResult {
    * start: why the Hub terminated it (`user_cancel`, `chat_wall_timeout`, …).
    */
   terminationReason?: ProcessTerminationReason;
+  /** Set on `spawn_failed` when the turn ended in an engine or API error. */
+  engineError?: FixTurnEngineError;
   /** Inserted session message id (the §7 prompt). */
   messageId: string;
   /** Active-seconds billed on entry. The orchestrator may have already paid; see {@link FixDispatchOptions.skipActiveSecondsCharge}. */
@@ -284,6 +287,15 @@ export interface FixDispatchResult {
  */
 export interface TurnEndDetail {
   terminationReason?: ProcessTerminationReason;
+  engineError?: FixTurnEngineError;
+}
+
+/** The engine error that ended a turn after chat's own retries and failover. */
+export interface FixTurnEngineError {
+  text: string;
+  engine: string;
+  /** Out of quota or signed out with no other engine left: asking again cannot work. */
+  outOfService: boolean;
 }
 
 export interface TurnEndSubscriber {
@@ -591,6 +603,7 @@ export async function dispatchFixMessage(
         messageId,
         activeSecondsBilled,
         ...(detail?.terminationReason ? { terminationReason: detail.terminationReason } : {}),
+        ...(detail?.engineError ? { engineError: detail.engineError } : {}),
       });
     };
 
@@ -995,6 +1008,7 @@ export async function dispatchFixWithRecovery(
   let result = await dispatch(deps, opts);
   for (let attempt = 1; attempt <= recovery.maxRedispatches; attempt += 1) {
     if (!isRecoverableFixTurnFailure(result) || opts.signal?.aborted) return result;
+    if (result.engineError?.outOfService) return result;
     log(
       `[finalize-fix-dispatch] fix turn did not finish for session=${opts.sessionId} run=${
         opts.runId

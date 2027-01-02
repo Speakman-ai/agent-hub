@@ -95,6 +95,19 @@ describe('FinalizeTerminalBlock', () => {
     expect(screen.queryByTestId('finalize-terminal-pr-link')).not.toBeInTheDocument();
   });
 
+  it('names the engine error that ended a fix turn', () => {
+    renderTerminal({
+      status: 'failed',
+      failureReason: 'fix_engine_error',
+      failureDetail: 'API Error: 400 You have reached your specified API usage limits.',
+    });
+    expect(screen.getByText('Failed (fix_engine_error)')).toBeInTheDocument();
+    expect(screen.getByTestId('finalize-terminal-detail')).toHaveTextContent('usage limits');
+    expect(screen.getByTestId('finalize-terminal-explanation')).toHaveTextContent(
+      'no other engine could take over',
+    );
+  });
+
   it('pairs a failure reason code with a human explanation', () => {
     renderTerminal({ status: 'failed', failureReason: 'fix_no_progress' });
     // The bare code stays for operators who know the vocabulary...

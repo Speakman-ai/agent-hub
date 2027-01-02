@@ -360,7 +360,9 @@ describe('subscription usage-limit reset parsing', () => {
       'resets in about 2h 10m',
     );
     expect(formatUsageResetHint(now + 45 * 60_000, now)).toBe('resets in about 45m');
-    expect(formatUsageResetHint(now + 26 * 3600_000, now)).toBe('resets in about 1d 2h');
+    expect(formatUsageResetHint(now + 26 * 3600_000, now)).toBe(
+      'resets in about 1d 2h, on 2025-07-04 01:46 UTC',
+    );
     expect(formatUsageResetHint(now - 5000, now)).toContain('may already have reset');
     expect(formatUsageResetHint(null, now)).toBeNull();
   });
@@ -403,5 +405,76 @@ describe('subscription-limit notices are humanized', () => {
     );
     expect(notice).toContain('Claude Code usage resets in about 3h');
     expect(notice).not.toContain('1751500000');
+  });
+});
+
+/** What Claude Code answers from the moment an API spend limit is reached. */
+const SPEND_LIMIT =
+  'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.';
+
+describe('the API spend limit, which arrives as a 400', () => {
+  it('is out of quota, and fails over', () => {
+    expect(classifyEngineFailure(SPEND_LIMIT)).toBe('usage-exhausted');
+    expect(
+      planEngineFailover({
+        errorText: SPEND_LIMIT,
+        currentEngine: 'claude-code',
+        availability: availability({ 'codex-cli': true }),
+      }),
+    ).toMatchObject({ failover: true, trigger: 'usage-exhausted', toEngine: 'codex-cli' });
+  });
+
+  it('is out of quota when a 400 reports a spent credit balance', () => {
+    expect(
+      classifyEngineFailure(
+        'API Error: 400 Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing.',
+      ),
+    ).toBe('usage-exhausted');
+  });
+
+  it.each([
+    'API Error: 400 prompt is too long: 250000 tokens > 200000 maximum',
+    'API Error: 400 You have reached your specified API usage limits. Also, prompt is too long.',
+    'usage limit: input exceeds the context window',
+    'API Error: 400 Output blocked by content filtering policy',
+    'API Error: 400 messages.3.content: Input should be a valid list',
+    'API Error: 404 model not found. Upgrade your plan to use it.',
+    'API Error: 422 unknown field "billing"',
+    'API Error: 413 request_too_large',
+  ])('stays permanent: %s', (text) => {
+    expect(classifyEngineFailure(text)).toBe('permanent');
+  });
+
+  it('reads when access returns', () => {
+    expect(parseUsageResetAtMs(SPEND_LIMIT)).toBe(Date.UTC(2027, 1, 1));
+    expect(parseUsageResetAtMs('You will regain access on 2027-02-01 at 13:30 UTC.')).toBe(
+      Date.UTC(2027, 1, 1, 13, 30),
+    );
+    expect(parseUsageResetAtMs('You will regain access on 2027-02-31 at 00:00 UTC.')).toBeNull();
+    expect(parseUsageResetAtMs('You will regain access on 2027-02-01 at 25:00 UTC.')).toBeNull();
+    expect(parseUsageResetAtMs('The release of 2027-02-01 at 00:00 UTC failed')).toBeNull();
+  });
+
+  it('says so in both notices', () => {
+    const nowMs = Date.UTC(2027, 0, 1, 22, 18);
+    const notice = buildEngineFailoverNotice({
+      trigger: 'usage-exhausted',
+      fromEngine: 'claude-code',
+      toEngine: 'codex-cli',
+      errorText: SPEND_LIMIT,
+      nowMs,
+    });
+    expect(notice).toContain(SPEND_LIMIT);
+    expect(notice).toContain('resets in about 30d 1h, on 2027-02-01 00:00 UTC');
+
+    const stopped = buildNoFailoverEngineNotice(
+      'usage-exhausted',
+      'claude-code',
+      availability({ 'codex-cli': true }),
+      { errorText: SPEND_LIMIT, nowMs },
+    );
+    expect(stopped).toContain('2027-02-01 00:00 UTC');
+    // Signed in, so it can only have been passed over for an earlier failure.
+    expect(stopped).toContain('Codex: already ran out or failed in this session');
   });
 });

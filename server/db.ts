@@ -3001,8 +3001,8 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
   }
 
   // Cross-turn engine-exhaustion memory for in-session failover. JSON
-  // `{ "<engine>": <epochMs> }` of engines a usage/auth failover moved off,
-  // so a later turn's failover walk skips straight past a dead engine instead
+  // `{ "<engine>": { "at": <epochMs>, "until": <epochMs> } }` of engines a
+  // usage/auth failure put out of service until the time the provider named, so a later turn's failover walk skips straight past a dead engine instead
   // of bouncing back onto it (e.g. Codex → grok directly, not Codex → Claude →
   // grok when Claude is itself exhausted). Cleared per-engine on a clean turn.
   // See server/session-failover-memory.ts.

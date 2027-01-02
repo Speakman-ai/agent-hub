@@ -31,6 +31,7 @@ import {
   type SupportedEngine,
 } from './engine-availability.js';
 import {
+  classifyEngineFailure,
   planEngineFailover,
   formatFailoverLogLine,
   type FailoverTrigger,
@@ -160,9 +161,13 @@ export async function runOneShotPromptWithFailover(
       // Non-zero exit: the provider's complaint lands on stderr for every CLI
       // we support, but Claude's --print mode sometimes prints it to stdout,
       // so consider both before classifying.
+      // Its stderr may hold an unrelated warning at the same time.
+      const said = [detailed.stderr, detailed.stdout].filter((text) => text?.trim());
       errorText = detailed.timedOut
         ? `Timed out after ${Math.round(spawnInput.timeoutMs / 60000)} minutes`
-        : detailed.stderr || detailed.stdout || `Exited with code ${detailed.code}`;
+        : (said.find((text) => classifyEngineFailure(text) !== 'unknown') ??
+          said[0] ??
+          `Exited with code ${detailed.code}`);
     } catch (err: unknown) {
       thrown = err;
       errorText = errorTextOf(err);

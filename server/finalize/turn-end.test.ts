@@ -3,6 +3,7 @@ import {
   __testFinalizeTurnEndListenerCount,
   __testResetFinalizeTurnEndListeners,
   finalizeTurnEndSubscriber,
+  holdFinalizeTurnWaits,
   notifyFinalizeSessionTurnEnd,
   notifyFinalizeSessionSpawnFailed,
   shouldNotifyFinalizeOfTermination,
@@ -74,5 +75,38 @@ describe('finalize turn-end bus: termination detail', () => {
     expect(shouldNotifyFinalizeOfTermination('server_shutdown')).toBe(false);
     expect(shouldNotifyFinalizeOfTermination('user_cancel')).toBe(true);
     expect(shouldNotifyFinalizeOfTermination('chat_wall_timeout')).toBe(true);
+  });
+});
+
+describe('a turn that replied and then failed', () => {
+  afterEach(() => {
+    __testResetFinalizeTurnEndListeners();
+  });
+
+  const engineError = { text: 'out of quota', engine: 'claude-code', outOfService: true };
+
+  it('ends its own waits, and not one that was opened for the next turn', () => {
+    const mine = vi.fn();
+    const next = vi.fn();
+    const all = vi.fn();
+    finalizeTurnEndSubscriber.subscribe('sess-1', mine);
+    subscribeAllTurnEnds(all);
+    const fail = holdFinalizeTurnWaits('sess-1');
+    finalizeTurnEndSubscriber.subscribe('sess-1', next);
+    expect(mine).not.toHaveBeenCalled();
+
+    fail({ engineError });
+    expect(mine).toHaveBeenCalledExactlyOnceWith('spawn_failed', { engineError });
+    expect(next).not.toHaveBeenCalled();
+    expect(all).toHaveBeenCalledExactlyOnceWith('sess-1', 'spawn_failed', { engineError });
+  });
+
+  it('leaves a wait alone that has settled since', () => {
+    const mine = vi.fn();
+    const unsubscribe = finalizeTurnEndSubscriber.subscribe('sess-1', mine);
+    const fail = holdFinalizeTurnWaits('sess-1');
+    unsubscribe();
+    fail();
+    expect(mine).not.toHaveBeenCalled();
   });
 });

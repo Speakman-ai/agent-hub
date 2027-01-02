@@ -238,6 +238,8 @@ import {
   planEngineFailover,
   buildEngineFailoverNotice,
   buildNoFailoverEngineNotice,
+  classifyEngineFailure,
+  parseUsageResetAtMs,
   formatFailoverLogLine,
 } from './engine-failover.js';
 import {
@@ -455,6 +457,7 @@ import {
   markSessionTermination,
   resolveChatTerminationOnClose,
   settleActiveTaskOnClose,
+  type ProcessTerminationReason,
 } from './process-termination.js';
 import { ensureSpawnCwd } from './spawn-cwd.js';
 import { shouldPinLocalCommitReminder, withLocalCommitReminder } from './local-commit-reminder.js';
@@ -488,9 +491,10 @@ import { heldFinalizeTurnPhaseDetail } from './finalize/machine-wait.js';
 import {
   notifyFinalizeSessionTurnEnd,
   notifyFinalizeSessionSpawnFailed,
-  notifySessionTurnHalted,
+  holdFinalizeTurnWaits,
   shouldNotifyFinalizeOfTermination,
 } from './finalize/turn-end.js';
+import type { FixTurnEngineError } from './finalize/fix-dispatch.js';
 import { applySessionGitGuards } from './finalize/spawn-ship-guards.js';
 import { buildNoGuardrailsPreamble, sessionRunsWithoutGuardrails } from './no-guardrails.js';
 import { worktreeHasFinalizeCi } from './finalize/worktree-has-ci.js';
@@ -3065,6 +3069,16 @@ export function buildInlineHubPrompt(args: {
 
 // createChatHandler (factory)
 
+type SessionFailoverOutcome =
+  | { kind: 'switched'; engine: SupportedEngine; model: string; tried: string[] }
+  | { kind: 'no_engine' };
+
+/** What a Finalize run is told about the engine error that ended its fix turn. */
+function describeEngineError(text: string, engine: string): FixTurnEngineError {
+  const kind = classifyEngineFailure(text);
+  return { text, engine, outOfService: kind === 'usage-exhausted' || kind === 'engine-auth' };
+}
+
 export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerResult {
   const {
     broadcast,
@@ -3299,8 +3313,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
    * — which is exactly why this posts a loud transcript notice instead of
    * switching silently.
    *
-   * Returns the chosen engine/model when the session was switched, or `null`
-   * when the caller should fall through to its normal error/halt handling.
+   * Returns `switched` with the chosen engine/model, `no_engine` when a switch
+   * was needed but nothing could take over (the transcript already says so), or
+   * `null` when the caller should fall through to its normal error/halt handling.
    */
   async function attemptSessionEngineFailover(params: {
     sessionId: string;
@@ -3312,7 +3327,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
     transientRetries: number;
     triedEngines: readonly string[];
     projectMode?: ProjectMode | null;
-  }): Promise<{ engine: SupportedEngine; model: string; tried: string[] } | null> {
+  }): Promise<SessionFailoverOutcome | null> {
     const {
       sessionId,
       agentId,
@@ -3350,14 +3365,36 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (!plan.failover) {
         // Only announce the dead end when a switch was actually warranted;
         // a `retry-first` / `not-failoverable` outcome is not news.
-        if (plan.reason === 'no-engine-available' && plan.trigger) {
-          persistCloseCardGateSystemMessage(
+        if (plan.reason !== 'no-engine-available' || !plan.trigger) return null;
+        // The mark is also what holds back an epic manager's wake-ups
+        // (`sessionEngineOut`), so it is written before anyone can look.
+        if (plan.trigger !== 'transient-exhausted') {
+          stmts.updateSessionFailoverExhausted.run(
+            serializeExhaustedEngines(
+              recordExhaustedEngine(
+                exhaustedMap,
+                currentEngine,
+                nowMs,
+                parseUsageResetAtMs(errorText),
+              ),
+            ),
             sessionId,
-            buildNoFailoverEngineNotice(plan.trigger, currentEngine, availability, { errorText }),
-            { kind: 'engine_failover_unavailable', trigger: plan.trigger, from: currentEngine },
           );
         }
-        return null;
+        const managesEpic =
+          plan.trigger !== 'transient-exhausted' &&
+          getEpicManager()?.noteEngineOut(sessionId, currentEngine) === true;
+        persistCloseCardGateSystemMessage(
+          sessionId,
+          buildNoFailoverEngineNotice(plan.trigger, currentEngine, availability, {
+            errorText,
+            note: managesEpic
+              ? "This epic's manager is not woken until access returns or another engine can take over. Updates from the epic are kept for it. Send a message to try again sooner."
+              : 'Finalize automation (auto-review/push/merge) is blocked for this session until a turn completes cleanly or you run Finalize manually. Send a message to continue the work.',
+          }),
+          { kind: 'engine_failover_unavailable', trigger: plan.trigger, from: currentEngine },
+        );
+        return { kind: 'no_engine' };
       }
 
       const toModel = resolveEffectiveModel(config, plan.toEngine, {
@@ -3373,7 +3410,12 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // engine is unusable, so re-selecting it next turn is correct.
       const nextExhausted =
         plan.trigger === 'usage-exhausted' || plan.trigger === 'engine-auth'
-          ? recordExhaustedEngine(exhaustedMap, plan.fromEngine, nowMs)
+          ? recordExhaustedEngine(
+              exhaustedMap,
+              plan.fromEngine,
+              nowMs,
+              parseUsageResetAtMs(errorText),
+            )
           : exhaustedMap;
 
       getDb().transaction(() => {
@@ -3413,7 +3455,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       if (updated) {
         broadcast({ type: 'session-updated', session: enrichSessionForClient(updated, stmts) });
       }
-      return { engine: plan.toEngine, model: toModel, tried: plan.tried };
+      return { kind: 'switched', engine: plan.toEngine, model: toModel, tried: plan.tried };
     } catch (err: unknown) {
       // Failover is best-effort: a probe or DB hiccup must never swallow the
       // original turn error, so fall through to the normal halt path.
@@ -3446,9 +3488,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
    * the next continuation) gets no close-handler cancel line; post the
    * recorded reason here. One-shot, so a later check never repeats it.
    */
-  function postReactChainCancelNotice(sessionId: string): void {
+  function postReactChainCancelNotice(sessionId: string): ProcessTerminationReason | null {
     const reason = takeReactChainCancelNotice(sessionId);
     if (reason) appendRunCancelledSystemMessage({ stmts, broadcast }, sessionId, reason);
+    return reason;
   }
 
   /**
@@ -3554,8 +3597,15 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       // that supersedes any pending Stop, so clear the stale flag.
       if (isAutoContinuation) {
         if (isReactChainCancelRequested(sessionId)) {
-          postReactChainCancelNotice(sessionId);
+          const terminationReason = postReactChainCancelNotice(sessionId) ?? 'user_cancel';
           clearReactChainCancel(sessionId);
+          // An errored turn left its Finalize wait to this continuation.
+          if (
+            msg._transientErrorRetry !== undefined &&
+            shouldNotifyFinalizeOfTermination(terminationReason)
+          ) {
+            notifyFinalizeSessionSpawnFailed(sessionId, { terminationReason });
+          }
           console.info(
             `[auto-continuation] session ${sessionId}: run cancelled by user; dropping continuation.`,
           );
@@ -7936,6 +7986,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 } as InternalChatMessage).catch((err: unknown) => {
                   const message = err instanceof Error ? err.message : String(err);
                   console.error('[turn-error-retry] Retry dispatch failed:', message);
+                  notifyFinalizeSessionSpawnFailed(sessionId);
                   drainQueue(sessionId);
                 });
               });
@@ -7959,7 +8010,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   transientRetries,
                   triedEngines: msg._engineFailoverTried ?? [],
                 });
-            if (failover) {
+            if (failover?.kind === 'switched') {
               scheduleContinuation(0, (resume) => {
                 void resume({
                   ...msg,
@@ -7980,13 +8031,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 } as InternalChatMessage).catch((err: unknown) => {
                   const message = err instanceof Error ? err.message : String(err);
                   console.error('[engine-failover] Failover dispatch failed:', message);
+                  notifyFinalizeSessionSpawnFailed(sessionId);
                   drainQueue(sessionId);
                 });
               });
               return;
             }
 
-            if (transientRetries > 0 && !cliVersionMessage) {
+            if (transientRetries > 0 && !cliVersionMessage && !failover) {
               // Retries exhausted — make the give-up explicit in the
               // transcript (the ⚠️ Error message below carries the error
               // itself; this explains why no further retry happens and that
@@ -8070,7 +8122,9 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           // the ~60-min budget. Signal spawn-failed to settle the run promptly.
           // No-op unless a Finalize wait subscriber is registered for the id.
           try {
-            notifyFinalizeSessionSpawnFailed(sessionId);
+            notifyFinalizeSessionSpawnFailed(sessionId, {
+              engineError: describeEngineError(errorMsg, engine),
+            });
           } catch (err) {
             console.warn(
               `[chat] finalize spawn-failed notify (errored close) threw for ${sessionId}: ${
@@ -9632,9 +9686,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
           },
         });
 
-        // Finalize fix-dispatch + rebase conflict waits resolve on turn-end.
+        // Finalize fix-dispatch + rebase conflict waits resolve on turn-end. A
+        // turn that errored is not over yet: a retry or another engine may
+        // still do the work, and settling now would start the next Finalize
+        // round on the same commit. The error branch below settles instead.
+        const erroredTurnPending = !!turnEndError && !awaitingUserInput && !shouldAutoContinue;
+        const failWaitsOfThisTurn = holdFinalizeTurnWaits(sessionId);
         try {
-          notifyFinalizeSessionTurnEnd(sessionId);
+          if (!erroredTurnPending) notifyFinalizeSessionTurnEnd(sessionId);
         } catch (err) {
           console.warn(
             `[chat] finalize turn-end notify threw for ${sessionId}: ${
@@ -10014,6 +10073,24 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         if (turnEndError) {
           const transientRetries = msg._transientErrorRetry ?? 0;
           const retryPlan = planTransientErrorRetry(transientRetries, turnEndError.errorText);
+          // Same-engine retry is out (or was never viable): switch engines and
+          // continue the interrupted work there. The continuation prompt tells
+          // the new engine to verify in-flight work rather than assume it
+          // finished — it cannot see the dead engine's internal context. Decided
+          // before the tail, which lets the next queued turn start.
+          const failover = retryPlan.retry
+            ? null
+            : await attemptSessionEngineFailover({
+                sessionId,
+                agentId: agent?.id ?? null,
+                agentModel: (agent as AgentWithModel | undefined)?.model ?? null,
+                currentEngine: engine,
+                currentModel: model,
+                errorText: turnEndError.errorText,
+                transientRetries,
+                triedEngines: msg._engineFailoverTried ?? [],
+                projectMode: getProjectMode(project as Project),
+              });
           await runWorktreeAutoCommitAndDrainTail(false);
           if (retryPlan.retry) {
             const attempt = transientRetries + 1;
@@ -10041,6 +10118,10 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 _chainStartedAtMs: chainStartedAtMs,
                 _chainUserContent: chainUserContent,
                 _spawnCwd: effectiveCwd,
+                // Finalize holds the worktree through its fix turn; without this the
+                // continuation would queue behind the run that waits for it.
+                _finalizeInternal: msg._finalizeInternal,
+                _desktopTurnSource: msg._desktopTurnSource,
                 _transientErrorRetry: attempt,
                 // Carry the failover history across same-engine retries so a
                 // later switch doesn't revisit an engine already exhausted.
@@ -10049,28 +10130,14 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
               } as InternalChatMessage).catch((err: unknown) => {
                 const message = err instanceof Error ? err.message : String(err);
                 console.error('[turn-error-retry] Continuation dispatch failed:', message);
+                failWaitsOfThisTurn();
                 drainQueue(sessionId);
               });
             });
             return;
           }
 
-          // Same-engine retry is out (or was never viable): switch engines and
-          // continue the interrupted work there. The continuation prompt tells
-          // the new engine to verify in-flight work rather than assume it
-          // finished — it cannot see the dead engine's internal context.
-          const failover = await attemptSessionEngineFailover({
-            sessionId,
-            agentId: agent?.id ?? null,
-            agentModel: (agent as AgentWithModel | undefined)?.model ?? null,
-            currentEngine: engine,
-            currentModel: model,
-            errorText: turnEndError.errorText,
-            transientRetries,
-            triedEngines: msg._engineFailoverTried ?? [],
-            projectMode: getProjectMode(project as Project),
-          });
-          if (failover) {
+          if (failover?.kind === 'switched') {
             scheduleContinuation(0, (resume) => {
               void resume({
                 type: 'chat',
@@ -10082,24 +10149,32 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                 _chainStartedAtMs: chainStartedAtMs,
                 _chainUserContent: chainUserContent,
                 _spawnCwd: effectiveCwd,
+                // Finalize holds the worktree through its fix turn; without this the
+                // continuation would queue behind the run that waits for it.
+                _finalizeInternal: msg._finalizeInternal,
+                _desktopTurnSource: msg._desktopTurnSource,
                 _transientErrorRetry: 0,
                 _engineFailoverTried: failover.tried,
                 _ephemeralBashRecovery: msg._ephemeralBashRecovery,
               } as InternalChatMessage).catch((err: unknown) => {
                 const message = err instanceof Error ? err.message : String(err);
                 console.error('[engine-failover] Continuation dispatch failed:', message);
+                failWaitsOfThisTurn();
                 drainQueue(sessionId);
               });
             });
             return;
           }
 
-          persistCloseCardGateSystemMessage(
-            sessionId,
-            buildTurnErrorHaltNotice(turnEndError.errorText, transientRetries),
-            { kind: 'turn_error_halt', retries: transientRetries },
-          );
-          notifySessionTurnHalted(sessionId);
+          // Without an engine the notice posted above already explains the stop.
+          if (!failover) {
+            persistCloseCardGateSystemMessage(
+              sessionId,
+              buildTurnErrorHaltNotice(turnEndError.errorText, transientRetries),
+              { kind: 'turn_error_halt', retries: transientRetries },
+            );
+          }
+          failWaitsOfThisTurn({ engineError: describeEngineError(turnEndError.errorText, engine) });
           return;
         }
 

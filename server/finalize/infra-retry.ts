@@ -95,6 +95,9 @@ export const CI_FAILURE_REASONS = [
   // Orchestrator-only terminal codes
   'max_fix_iterations',
   'fix_no_progress',
+  // The fix turn ended in an engine error that no retry or other engine got
+  // past. A retry would review and check the same commit and hit it again.
+  'fix_engine_error',
   'combined_gate_invariant_violated',
   'cancelled',
   // A `git bundle` failure while shipping the worktree to a remote runner (e.g.

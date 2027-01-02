@@ -89,7 +89,10 @@ import {
 } from '../shared/utils/notificationCategories.js';
 import type { BroadcastFn } from './types.js';
 import { NO_VIEWER, redactForeignMachines } from './desktop-runner/machine-privacy.js';
-import { EPIC_MANAGER_STALLED_EVENT } from './epic-manager-events.js';
+import {
+  EPIC_MANAGER_ENGINE_OUT_EVENT,
+  EPIC_MANAGER_STALLED_EVENT,
+} from './epic-manager-events.js';
 import { PRODUCTION_APP_UNHEALTHY_EVENT } from './preview/production-environment-event.js';
 import { STRIPE_CONNECTION_EVENT } from './billing/stripe-connection-event.js';
 import { PRODUCTION_EMAIL_EVENT } from './preview/production-email-event.js';
@@ -756,6 +759,24 @@ export function mapBroadcastToNotification(data: BroadcastData): NotificationInt
         },
         projectId: str(data.projectId) ?? null,
         sourceKey: `epic_manager_stalled:${sessionId}:${cardId}`,
+        recipients: { kind: 'users', userIds: [owner] },
+      };
+    }
+
+    case EPIC_MANAGER_ENGINE_OUT_EVENT: {
+      const owner = str(data.ownerUserId);
+      const sessionId = str(data.sessionId);
+      if (!owner || !sessionId) return null;
+      const epicName = str(data.epicName);
+      return {
+        category: 'escalation',
+        pushEvent: null,
+        deviceScope: 'recipients',
+        title: epicName ? `Epic stands still: ${epicName}` : 'Epic stands still',
+        body: `${str(data.engine) ?? 'The engine'} of its manager gave out and no other engine is available. The manager's chat says when access returns.`,
+        data: { projectId: data.projectId, sessionId, epicId: data.epicId, type: 'escalation' },
+        projectId: str(data.projectId) ?? null,
+        sourceKey: `epic_manager_engine_out:${sessionId}:${String(data.at)}`,
         recipients: { kind: 'users', userIds: [owner] },
       };
     }

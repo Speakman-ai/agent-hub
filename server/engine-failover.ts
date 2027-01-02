@@ -112,8 +112,14 @@ const PERMANENT_PATTERNS: RegExp[] = [
   /max.?turns/i,
   /prompt is too long|context (length|window)|input is too long|too many tokens/i,
   /content.?(policy|filter)/i,
-  /\b(400|404|413|422)\b/,
 ];
+
+/**
+ * A refused request. Says nothing about why: Anthropic answers a spent spend
+ * limit or credit balance with 400 too, so {@link SPENT_LIMIT_PATTERNS} are
+ * checked before it.
+ */
+const REFUSED_REQUEST_STATUS = /\b(400|404|413|422)\b/;
 
 /**
  * Usage / quota exhaustion across the four CLIs. These strings come from what
@@ -121,20 +127,24 @@ const PERMANENT_PATTERNS: RegExp[] = [
  * window notice, OpenAI's plan limits, xAI/Cursor credit messages, and the
  * `limit: 0` shape Google returns for a zeroed free tier.
  */
-const USAGE_EXHAUSTED_PATTERNS: RegExp[] = [
+const SPENT_LIMIT_PATTERNS: RegExp[] = [
   /usage limit/i,
   /\b\d+\s*-?\s*hour limit (reached|exceeded)/i,
   /limit (reached|exceeded).*\bresets?\b/i,
   /quota (exceeded|exhausted)|exhausted your .*quota|out of quota/i,
   /\blimit:\s*0\b/,
   /credit balance/i,
-  /billing/i,
   /insufficient (credits?|quota|balance|funds)/i,
   /out of (credits?|tokens)/i,
   /(monthly|daily|weekly) limit/i,
-  /plan limit|upgrade (your plan|to a paid)/i,
   /you'?ve (reached|hit) your/i,
 ];
+
+/**
+ * Wording that usually means a spent plan but also turns up in a refused
+ * request ("this model needs a paid plan"), so a 4xx status outranks it.
+ */
+const PLAN_HINT_PATTERNS: RegExp[] = [/billing/i, /plan limit|upgrade (your plan|to a paid)/i];
 
 /**
  * Auth failures. `401`/`403` are included as bare status codes because the
@@ -171,7 +181,9 @@ export function classifyEngineFailure(errorText: string | null | undefined): Eng
   // An outdated CLI is fixed by updating it; another engine would not run this model either.
   if (isCliVersionError(text)) return 'permanent';
   if (PERMANENT_PATTERNS.some((p) => p.test(text))) return 'permanent';
-  if (USAGE_EXHAUSTED_PATTERNS.some((p) => p.test(text))) return 'usage-exhausted';
+  if (SPENT_LIMIT_PATTERNS.some((p) => p.test(text))) return 'usage-exhausted';
+  if (REFUSED_REQUEST_STATUS.test(text)) return 'permanent';
+  if (PLAN_HINT_PATTERNS.some((p) => p.test(text))) return 'usage-exhausted';
   if (ENGINE_AUTH_PATTERNS.some((p) => p.test(text))) return 'engine-auth';
   if (isTransientTurnError(text) || EXTRA_TRANSIENT_PATTERNS.some((p) => p.test(text))) {
     return 'transient';
@@ -189,17 +201,32 @@ export function classifyEngineFailure(errorText: string | null | undefined): Eng
  */
 const USAGE_RESET_MARKER = /\|\s*(\d{9,13})\s*$/;
 
+/** The API spend limit names its end in words: "regain access on 2027-02-01 at 00:00 UTC". */
+const USAGE_RESET_DATE =
+  /regain access on (\d{4})-(\d{2})-(\d{2})(?:(?: at |[ T])(\d{2}):(\d{2}))?(?::\d{2})?\s*(?:UTC|GMT|Z)?/i;
+
+function parseResetDate(text: string): number | null {
+  const match = USAGE_RESET_DATE.exec(text);
+  if (!match) return null;
+  const [year, month, day, hour, minute] = match.slice(1).map((part) => Number(part ?? 0));
+  if (hour > 23 || minute > 59) return null;
+  const at = new Date(Date.UTC(year, month - 1, day, hour, minute));
+  // Date.UTC rolls 2027-02-31 over into March.
+  return at.getUTCMonth() === month - 1 && at.getUTCDate() === day ? at.getTime() : null;
+}
+
 /**
- * Parse the reset epoch (ms) a usage-limit error carries, if any. Accepts the
- * `|<epoch>` tail Claude emits; interprets a value below 1e12 as seconds
- * (Claude's shape) and anything larger as already-milliseconds. Returns `null`
- * when there is no marker or it is unparseable. Pure — never throws.
+ * Parse the reset time (epoch ms) a usage-limit error carries, if any. Accepts
+ * the `|<epoch>` tail Claude emits; interprets a value below 1e12 as seconds
+ * (Claude's shape) and anything larger as already-milliseconds. Also accepts
+ * the date the API spend limit names. Returns `null` when there is neither or
+ * it is unparseable. Pure — never throws.
  */
 export function parseUsageResetAtMs(errorText: string | null | undefined): number | null {
   const text = typeof errorText === 'string' ? errorText.trim() : '';
   if (!text) return null;
   const match = USAGE_RESET_MARKER.exec(text);
-  if (!match) return null;
+  if (!match) return parseResetDate(text);
   const value = Number(match[1]);
   if (!Number.isFinite(value) || value <= 0) return null;
   return value < 1e12 ? value * 1000 : value;
@@ -220,7 +247,8 @@ export function cleanUsageErrorText(errorText: string | null | undefined): strin
  * Human-readable "when does the plan window reopen" hint from a reset epoch.
  * Relative (timezone-independent, so it reads the same for every user) and
  * deliberately coarse — the provider windows are hourly/daily/weekly, so
- * minute precision would imply a false exactness. Returns `null` when there is
+ * minute precision would imply a false exactness. A reset days away also names
+ * the date in UTC. Returns `null` when there is
  * nothing useful to say. Pure: the caller supplies `nowMs`.
  */
 export function formatUsageResetHint(
@@ -238,7 +266,9 @@ export function formatUsageResetHint(
   if (days >= 1) span = hours > 0 ? `${days}d ${hours}h` : `${days}d`;
   else if (hours >= 1) span = minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   else span = `${minutes}m`;
-  return `resets in about ${span}`;
+  const date =
+    days >= 1 ? `, on ${new Date(resetAtMs).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+  return `resets in about ${span}${date}`;
 }
 
 /** Why a failover fired — carried into the user-facing notice. */
@@ -400,12 +430,16 @@ export function buildNoFailoverEngineNotice(
   trigger: FailoverTrigger,
   fromEngine: string,
   availability: Record<SupportedEngine, EngineAvailability>,
-  opts?: { errorText?: string; nowMs?: number },
+  opts?: { errorText?: string; nowMs?: number; note?: string },
 ): string {
   const chain = failoverChainFor(fromEngine).filter((e) => e !== fromEngine);
-  const lines = chain.map(
-    (e) => `  • ${engineLabel(e)}: ${availability[e]?.detail ?? 'unavailable'}`,
-  );
+  const lines = chain.map((e) => {
+    const entry = availability[e];
+    const why = entry?.available
+      ? 'already ran out or failed in this session'
+      : (entry?.detail ?? 'unavailable');
+    return `  • ${engineLabel(e)}: ${why}`;
+  });
   // For a subscription/usage limit specifically, lead with when the plan window
   // reopens (if the provider told us) — that is the answer the user actually
   // wants, not "add another engine". Falls back cleanly when no reset is known.
@@ -418,7 +452,7 @@ export function buildNoFailoverEngineNotice(
     `**${engineLabel(fromEngine)} ${triggerPhrase(trigger)} and no fallback engine is available.**\n\n` +
     `Tried, in order:\n${lines.join('\n')}\n\n` +
     `${resetLine}Add credentials for one of these under Account settings to keep runs going when ` +
-    `${engineLabel(fromEngine)} is out.`
+    `${engineLabel(fromEngine)} is out.${opts?.note ? `\n\n${opts.note}` : ''}`
   );
 }
 

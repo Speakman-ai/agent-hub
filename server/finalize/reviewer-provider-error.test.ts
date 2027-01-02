@@ -102,6 +102,10 @@ describe('classifyReviewerProviderError: not transient', () => {
       'usage_exhausted',
     ],
     ['Claude AI usage limit reached|1751500000', 'usage_exhausted'],
+    [
+      'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.',
+      'usage_exhausted',
+    ],
     ['API Error: 400 prompt is too long: 250000 tokens > 200000 maximum', 'context_too_long'],
     ['reviewer turn ended without a parseable review verdict (run=r1)', 'other'],
     ['reviewer tail block was malformed (run=r1, reason=bad json)', 'other'],

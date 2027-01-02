@@ -30,7 +30,7 @@ import {
 import {
   notifyFinalizeSessionSpawnFailed,
   notifyFinalizeSessionTurnEnd,
-  notifySessionTurnHalted,
+  holdFinalizeTurnWaits,
 } from './finalize/turn-end.js';
 import { writeFinalizeRunTerminalTimeline } from './finalize/timeline-message.js';
 import { computeIdempotencyKey } from './finalize/orchestrator.js';
@@ -663,7 +663,7 @@ describe('ReapedRunNeverStrandsCard: a turn that cannot be resumed', () => {
       'ran out of time',
       () => notifyFinalizeSessionSpawnFailed(S, { terminationReason: 'chat_wall_timeout' }),
     ],
-    ['used up its retries', () => notifySessionTurnHalted(S)],
+    ['used up its retries', () => holdFinalizeTurnWaits(S)()],
   ])('starts Finalize when the resumed turn %s', async (_name, fail) => {
     fixTurn();
     stopHub();

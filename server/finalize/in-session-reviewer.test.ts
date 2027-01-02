@@ -289,7 +289,15 @@ function makeGrokSpawnFake(assistantText: string): {
  * text to stream cleanly.
  */
 function makeDispatchSpawnFake(
-  behaviours: Array<{ bin: string; fail?: string; text?: string; codex?: boolean; grok?: boolean }>,
+  behaviours: Array<{
+    bin: string;
+    fail?: string;
+    /** An API error the way Claude Code reports it: as its reply and as a failed result. */
+    apiError?: string;
+    text?: string;
+    codex?: boolean;
+    grok?: boolean;
+  }>,
 ): {
   spawnFn: typeof import('child_process').spawn;
   capturedArgs: Array<{ bin: string; args: string[] }>;
@@ -302,6 +310,17 @@ function makeDispatchSpawnFake(
     setImmediate(() => {
       if (behaviour.fail) {
         proc.stderr.emit('data', Buffer.from(behaviour.fail));
+        proc.emit('close', 1);
+        return;
+      }
+      if (behaviour.apiError) {
+        const text = behaviour.apiError;
+        for (const event of [
+          { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+          { type: 'result', subtype: 'success', is_error: true, result: text },
+        ]) {
+          proc.stdout.emit('data', Buffer.from(JSON.stringify(event) + '\n'));
+        }
         proc.emit('close', 1);
         return;
       }
@@ -1466,6 +1485,33 @@ describe('runReviewerTurn — engine failover', () => {
     expect(messages[0]?.content).toContain('Switched to Codex');
     expect(messages[0]?.content).toContain('Looks fine.');
     expect(probeAvailability).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches when the API spend limit arrives as the reviewer reply', async () => {
+    const spendLimit =
+      'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.';
+    const { spawnFn, capturedArgs } = makeDispatchSpawnFake([
+      { bin: '/fake/claude', apiError: spendLimit },
+      { bin: '/fake/codex', codex: true, text: VERDICT_OK },
+    ]);
+    const { deps, messages } = makeDeps(spawnFn, {
+      probeAvailability: vi.fn().mockResolvedValue(availabilityWith(['claude-code', 'codex-cli'])),
+    });
+
+    const result = await runReviewerTurn(deps, {
+      runId: 'run-spend-limit',
+      worktreePath: '/tmp/wt',
+      card: fakeCard,
+      project: fakeProject,
+      inputs: fakeInputs,
+      sessionId: 'sess-1',
+    });
+
+    expect(result.verdict).toBe('approved');
+    // Not asked again for a verdict by an engine that cannot answer.
+    expect(capturedArgs.map((c) => c.bin)).toEqual(['/fake/claude', '/fake/codex']);
+    expect(messages[0]?.content).toContain('Switched to Codex');
+    expect(messages[0]?.content).toContain('2027-02-01');
   });
 
   it('retries the same engine in place on a timeout with no output (no engine switch)', async () => {

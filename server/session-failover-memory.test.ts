@@ -1,99 +1,68 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  FAILOVER_EXHAUSTED_COOLDOWN_MS,
-  parseExhaustedEngines,
-  serializeExhaustedEngines,
   activeExhaustedEngines,
-  recordExhaustedEngine,
   clearExhaustedEngine,
+  FAILOVER_EXHAUSTED_COOLDOWN_MS as COOLDOWN,
+  parseExhaustedEngines,
+  recordExhaustedEngine,
+  serializeExhaustedEngines,
 } from './session-failover-memory.js';
 
+const mark = (at: number, until = at + COOLDOWN) => ({ at, until });
+
 describe('session-failover-memory', () => {
-  describe('parseExhaustedEngines', () => {
-    it('parses a well-formed blob', () => {
-      expect(parseExhaustedEngines('{"claude-code":100,"codex-cli":200}')).toEqual({
-        'claude-code': 100,
-        'codex-cli': 200,
-      });
-    });
+  it('reads nothing from empty or broken input', () => {
+    for (const json of [null, undefined, '', '   ', '{not json', '42', '"claude-code"', '[1,2]']) {
+      expect(parseExhaustedEngines(json)).toEqual({});
+    }
+  });
 
-    it('collapses null / empty / malformed input to {}', () => {
-      for (const bad of [null, undefined, '', '   ', 'not json', '[1,2]', '42', '"x"']) {
-        expect(parseExhaustedEngines(bad as string | null)).toEqual({});
-      }
-    });
+  it('reads a bare time as a mark with the default cooldown and drops what is no mark', () => {
+    expect(
+      parseExhaustedEngines(
+        '{"a":1,"b":"x","c":null,"d":true,"e":{"at":2,"until":9},"f":{"at":2}}',
+      ),
+    ).toEqual({ a: mark(1), e: mark(2, 9) });
+  });
 
-    it('drops entries whose value is not a finite number', () => {
-      expect(parseExhaustedEngines('{"a":1,"b":"x","c":null,"d":true,"e":1.5}')).toEqual({
-        a: 1,
-        e: 1.5,
-      });
+  it('round-trips, and stores nothing for an empty map', () => {
+    const map = { 'claude-code': mark(5) };
+    expect(parseExhaustedEngines(serializeExhaustedEngines(map))).toEqual(map);
+    expect(serializeExhaustedEngines({})).toBeNull();
+  });
+
+  it('skips an engine for the cooldown when nobody said when access returns', () => {
+    const map = recordExhaustedEngine({}, 'claude-code', 1000);
+    expect(activeExhaustedEngines(map, 1000 + COOLDOWN - 1)).toEqual(['claude-code']);
+    expect(activeExhaustedEngines(map, 1000 + COOLDOWN)).toEqual([]);
+  });
+
+  it('skips an engine until the date the provider named, be it a month or an hour', () => {
+    const now = Date.UTC(2027, 0, 1, 22, 18);
+    const month = recordExhaustedEngine({}, 'claude-code', now, Date.UTC(2027, 1, 1));
+    expect(activeExhaustedEngines(month, now + 7 * 3600_000)).toEqual(['claude-code']);
+    expect(activeExhaustedEngines(month, Date.UTC(2027, 0, 31, 23, 59))).toEqual(['claude-code']);
+    expect(activeExhaustedEngines(month, Date.UTC(2027, 1, 1))).toEqual([]);
+
+    const hour = recordExhaustedEngine({}, 'claude-code', now, now + 3600_000);
+    expect(activeExhaustedEngines(hour, now + 3600_000)).toEqual([]);
+  });
+
+  it('falls back to the cooldown when the named date is already past', () => {
+    expect(recordExhaustedEngine({}, 'claude-code', 5000, 4000)).toEqual({
+      'claude-code': mark(5000),
     });
   });
 
-  describe('serializeExhaustedEngines', () => {
-    it('returns null for an empty map so the column stays NULL', () => {
-      expect(serializeExhaustedEngines({})).toBeNull();
-    });
-
-    it('round-trips a non-empty map', () => {
-      const map = { 'claude-code': 5 };
-      expect(parseExhaustedEngines(serializeExhaustedEngines(map))).toEqual(map);
-    });
+  it('records without changing its input, and prunes marks that are over', () => {
+    const map = { a: mark(0, 10), b: mark(0, 100) };
+    expect(recordExhaustedEngine(map, 'c', 50)).toEqual({ b: mark(0, 100), c: mark(50) });
+    expect(map).toEqual({ a: mark(0, 10), b: mark(0, 100) });
   });
 
-  describe('activeExhaustedEngines', () => {
-    it('returns only engines still within the cooldown window', () => {
-      const now = 1_000_000;
-      const map = {
-        'claude-code': now - 1000, // fresh
-        'codex-cli': now - (FAILOVER_EXHAUSTED_COOLDOWN_MS + 1), // expired
-      };
-      expect(activeExhaustedEngines(map, now).sort()).toEqual(['claude-code']);
-    });
-
-    it('honors an explicit cooldown override', () => {
-      const now = 100;
-      const map = { a: 50, b: 90 };
-      expect(activeExhaustedEngines(map, now, 20).sort()).toEqual(['b']);
-    });
-  });
-
-  describe('recordExhaustedEngine', () => {
-    it('adds the engine at nowMs and does not mutate the input', () => {
-      const map = { 'claude-code': 10 };
-      const next = recordExhaustedEngine(map, 'codex-cli', 500);
-      expect(next).toEqual({ 'claude-code': 10, 'codex-cli': 500 });
-      expect(map).toEqual({ 'claude-code': 10 }); // unchanged
-    });
-
-    it('prunes entries past the cooldown while recording', () => {
-      const now = 10_000_000;
-      const map = {
-        'claude-code': now - (FAILOVER_EXHAUSTED_COOLDOWN_MS + 1), // expired -> dropped
-        'grok-cli': now - 1, // fresh -> kept
-      };
-      const next = recordExhaustedEngine(map, 'codex-cli', now);
-      expect(Object.keys(next).sort()).toEqual(['codex-cli', 'grok-cli']);
-    });
-
-    it('refreshes the timestamp when the engine is already present', () => {
-      const next = recordExhaustedEngine({ 'codex-cli': 1 }, 'codex-cli', 999);
-      expect(next).toEqual({ 'codex-cli': 999 });
-    });
-  });
-
-  describe('clearExhaustedEngine', () => {
-    it('removes the engine and returns a new object', () => {
-      const map = { 'claude-code': 1, 'codex-cli': 2 };
-      const next = clearExhaustedEngine(map, 'codex-cli');
-      expect(next).toEqual({ 'claude-code': 1 });
-      expect(map).toEqual({ 'claude-code': 1, 'codex-cli': 2 }); // unchanged
-    });
-
-    it('returns the SAME reference when the engine is absent (no-op signal)', () => {
-      const map = { 'claude-code': 1 };
-      expect(clearExhaustedEngine(map, 'grok-cli')).toBe(map);
-    });
+  it('clears one engine, and returns the same map when it has no mark', () => {
+    const map = { a: mark(1), b: mark(2) };
+    expect(clearExhaustedEngine(map, 'a')).toEqual({ b: mark(2) });
+    expect(clearExhaustedEngine(map, 'x')).toBe(map);
   });
 });

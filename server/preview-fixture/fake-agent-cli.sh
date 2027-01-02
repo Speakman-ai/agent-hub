@@ -15,6 +15,11 @@
 # Three phrases make a chat turn go wrong the way the real CLI can: "stop without a
 # reply" exits cleanly with only a diagnostic line, "break off halfway" exits cleanly
 # after a few words, and "reply with a diagnostic" prints that line beside its reply.
+#
+# Five more end a turn in an API error, the way the real CLI reports one: as its reply
+# and as a failed result. "reach the usage limit", "send a prompt that is too long",
+# "break the content policy", "send an invalid request" and "reach the limit with a
+# long prompt". In the system prompt the first one counts too, for a Finalize review.
 for a in "$@"; do
   if [ "$a" = "--version" ] || [ "$a" = "-v" ]; then
     echo "0.0.0-preview (stand-in agent CLI)"
@@ -69,6 +74,26 @@ case " $* " in
     esac
     ;;
 esac
+
+api_error=""
+case " $* " in
+  *" --output-format stream-json "*)
+    case "$prompt" in
+      *"reach the usage limit"*) api_error="$("$(dirname "$0")/usage-limit-error.sh")" ;;
+      *"send a prompt that is too long"*) api_error="API Error: 400 prompt is too long: 250000 tokens > 200000 maximum" ;;
+      *"break the content policy"*) api_error="API Error: 400 Output blocked by content filtering policy" ;;
+      *"send an invalid request"*) api_error="API Error: 400 messages.3.content: Input should be a valid list" ;;
+      *"reach the limit with a long prompt"*) api_error="API Error: 400 You have reached your specified API usage limits, and the prompt is too long: 250000 tokens > 200000 maximum" ;;
+      *) [ -f "$system" ] && grep -q "Sample: the reviewer will reach the usage limit" "$system" &&
+        api_error="$("$(dirname "$0")/usage-limit-error.sh")" ;;
+    esac
+    ;;
+esac
+if [ -n "$api_error" ]; then
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$api_error"
+  printf '{"type":"result","subtype":"success","is_error":true,"result":"%s","session_id":"%s","total_cost_usd":0}\n' "$api_error" "$sid"
+  exit 1
+fi
 
 # Text below is spliced into JSON strings, so quotes and newlines are escaped.
 # forward <agentId> <name> [cardId]

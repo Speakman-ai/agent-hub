@@ -61,7 +61,7 @@ import {
 import type { CiConfigParseResult } from './ci-config.js';
 import { judgeCarryOver } from './drift-carry-over.js';
 import { runRebasePhase } from './rebase.js';
-import { FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './infra-retry.js';
+import { classifyFailureReason, FINALIZE_INFRA_RETRY_NOT_OPENED_EVENT } from './infra-retry.js';
 import { jobInstanceKey } from './base-drift-policy.js';
 import { __resetFleetPrewarmForTests, fleetPrewarmDemand } from './runner-fleet-prewarm.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
@@ -2833,6 +2833,78 @@ describe('runFinalize — MAX_FIX_DISPATCH_LOOPS', () => {
     expect(runSteps).toHaveBeenCalledTimes(2);
     expect(deps.dispatchFixMessage).toHaveBeenCalledTimes(2);
     expect(deps.runRebasePhase).toHaveBeenCalledTimes(3);
+  });
+
+  describe('a fix turn that dies on an engine error', () => {
+    const SPEND_LIMIT =
+      'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.';
+    const died = (outOfService: boolean): FixDispatchResult => ({
+      outcome: 'spawn_failed',
+      messageId: 'm-1',
+      activeSecondsBilled: 0,
+      engineError: { text: SPEND_LIMIT, engine: 'claude-code', outOfService },
+    });
+
+    it('stops with that error, without another round on the same commit', async () => {
+      const runSteps = fakeRunSteps(FROZEN_FAILED_STEPS);
+      const dispatchFix = vi.fn().mockResolvedValue(died(true));
+      const { deps } = makeDeps({
+        runJobPhase: runSteps,
+        dispatchFixMessage: dispatchFix,
+        resolveHeadSha: vi.fn().mockResolvedValue('frozen-sha'),
+      });
+
+      const result = await runFinalize(deps, baseOpts());
+
+      expect(result).toMatchObject({
+        kind: 'failed',
+        status: 'failed',
+        failureReason: 'fix_engine_error',
+        detail: SPEND_LIMIT,
+      });
+      expect(runSteps).toHaveBeenCalledTimes(1);
+      expect(deps.runRebasePhase).toHaveBeenCalledTimes(1);
+      // Asking an engine that is out of quota again cannot work either.
+      expect(dispatchFix).toHaveBeenCalledTimes(1);
+      expect(classifyFailureReason('fix_engine_error')).toBe('ci');
+    });
+
+    it('asks again after an error that may pass, then stops with it', async () => {
+      const dispatchFix = vi.fn().mockResolvedValue(died(false));
+      const { deps } = makeDeps({
+        runJobPhase: fakeRunSteps(FROZEN_FAILED_STEPS),
+        dispatchFixMessage: dispatchFix,
+        resolveHeadSha: vi.fn().mockResolvedValue('frozen-sha'),
+      });
+
+      const result = await runFinalize(deps, baseOpts());
+
+      expect(result).toMatchObject({ kind: 'failed', failureReason: 'fix_engine_error' });
+      expect(dispatchFix).toHaveBeenCalledTimes(3);
+      expect(deps.runRebasePhase).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates a fix that was committed before the engine died', async () => {
+      let head = 'sha-1';
+      const green = { status: 'success', stepResults: [], activeSecondsBilled: 1 } as StepRunResult;
+      const runSteps = vi
+        .fn()
+        .mockImplementationOnce(fakeRunSteps(FROZEN_FAILED_STEPS))
+        .mockImplementation(fakeRunSteps(green));
+      const { deps } = makeDeps({
+        runJobPhase: runSteps,
+        dispatchFixMessage: vi.fn().mockImplementation(async () => {
+          head = 'sha-2';
+          return died(true);
+        }),
+        resolveHeadSha: vi.fn().mockImplementation(async () => head),
+      });
+
+      const result = await runFinalize(deps, baseOpts());
+
+      expect(result.kind).not.toBe('failed');
+      expect(runSteps).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('FINALIZE_MAX_SAME_SHA_RERUNS=0 restores strict immediate fix_no_progress', async () => {

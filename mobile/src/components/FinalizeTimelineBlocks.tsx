@@ -679,6 +679,11 @@ export function FinalizeTerminalBlock({ message, hosted = false, onOpenPrDetail 
           {failureExplanation}
         </Text>
       ) : null}
+      {meta.failureDetail ? (
+        <Text style={styles.subRed} testID="finalize-terminal-detail" selectable>
+          {meta.failureDetail}
+        </Text>
+      ) : null}
       {prUrl ? (
         <TouchableOpacity
           onPress={openPr}

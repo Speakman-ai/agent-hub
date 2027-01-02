@@ -11,6 +11,9 @@ import {
   EpicManager,
   type EpicManagerDeps,
 } from './epic-manager.js';
+import { EPIC_MANAGER_ENGINE_OUT_EVENT } from './epic-manager-events.js';
+import { sessionEngineOut } from './session-engine-out.js';
+import { recordExhaustedEngine, serializeExhaustedEngines } from './session-failover-memory.js';
 import { registerAutomaticWorkCheck, takenOverAutonomy } from './project-autonomy.js';
 import { PAUSED, autonomy } from './test/autonomy.js';
 import type { KanbanCardRow, KanbanEpicRow, Project, SessionRow } from './types.js';
@@ -2605,5 +2608,83 @@ describe('who the automatic manager runs as', () => {
     const { h, owners } = await wakeOwner(option);
     expect(owners).toEqual([OWNER]);
     expect(h.persistSystemMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('EpicManager without an engine to run on', () => {
+  const START = Date.UTC(2027, 0, 1, 22, 18);
+  const RESET = Date.UTC(2027, 1, 1);
+  const MINUTE = 60_000;
+
+  function outOfEngines() {
+    let codex = false;
+    const now = { value: START };
+    const h = setup({
+      now: () => now.value,
+      managerEngineOut: (manager) =>
+        sessionEngineOut(manager, (engine) => codex && engine === 'codex-cli', now.value),
+    });
+    getStmts().updateSessionFailoverExhausted.run(
+      serializeExhaustedEngines(recordExhaustedEngine({}, 'claude-code', START, RESET)),
+      h.managerId,
+    );
+    const ready = h.card('Ready card');
+    const inProgress = h.card('Worker card', 'In Progress');
+    const offer = () =>
+      h.manager.offerReady({
+        projectId: h.projectId,
+        epic: h.epic(),
+        phase: null,
+        ready: [{ card: ready, agentId: 'dev-1', phaseId: null }],
+        ownerUserId: OWNER,
+      });
+    /** What the autonomous tick does, once a minute. */
+    const pass = async (minutes: number) => {
+      for (let i = 0; i < minutes; i++) {
+        now.value += MINUTE;
+        h.manager.observeCards(h.epic(), epicCards(h), columnNames(h));
+        offer();
+        await h.runTimers();
+      }
+    };
+    return { h, now, ready, inProgress, pass, signInToCodex: () => (codex = true) };
+  }
+
+  it('is not woken before access returns, and keeps what happened for then', async () => {
+    const { h, now, ready, inProgress, pass } = outOfEngines();
+    h.manager.noteWorkerEvent(h.epic().id, { kind: 'finalize_failed', cardId: inProgress.id });
+    await pass(24 * 60);
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    // Nor is a card given up because offers the manager never saw ran out.
+    expect(h.persistSystemMessage).not.toHaveBeenCalled();
+    expect(h.manager.isHeld(ready.id)).toBe(false);
+
+    now.value = RESET;
+    await pass(1);
+    expect(h.dispatchChat).toHaveBeenCalledTimes(1);
+    expect(h.dispatchChat.mock.calls[0]![0].content).toContain(inProgress.title);
+  });
+
+  it('is woken as soon as another engine can take over', async () => {
+    const { h, pass, signInToCodex } = outOfEngines();
+    await pass(65);
+    expect(h.dispatchChat).not.toHaveBeenCalled();
+    signInToCodex();
+    await pass(1);
+    expect(h.dispatchChat).toHaveBeenCalled();
+  });
+
+  it('notifies the owner, and only for a session that manages an epic', () => {
+    const { h } = outOfEngines();
+    expect(h.manager.noteEngineOut(h.managerId!, 'claude-code')).toBe(true);
+    expect(h.broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: EPIC_MANAGER_ENGINE_OUT_EVENT,
+        sessionId: h.managerId,
+        ownerUserId: OWNER,
+        engine: 'Claude Code',
+      }),
+    );
+    expect(h.manager.noteEngineOut('some-other-session', 'claude-code')).toBe(false);
   });
 });

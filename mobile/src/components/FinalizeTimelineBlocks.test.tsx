@@ -231,6 +231,18 @@ describe('renderTimelineSystemMessage', () => {
     expect(byTestId(r, 'finalize-terminal-explanation')).toHaveLength(1);
   });
 
+  it('names the engine error that ended a fix turn', () => {
+    const msg = systemMessage({
+      kind: 'finalize_run_terminal',
+      status: 'failed',
+      failureReason: 'fix_engine_error',
+      failureDetail: 'API Error: 400 You have reached your specified API usage limits.',
+    });
+    const r = render(renderTimelineSystemMessage(msg));
+    expect(byTestId(r, 'finalize-terminal-detail')).toHaveLength(1);
+    expect(allText(r)).toContain('You have reached your specified API usage limits.');
+  });
+
   it('opens a hub-hosted PR in-app from the terminal block', () => {
     const onOpenPrDetail = vi.fn();
     const msg = systemMessage({

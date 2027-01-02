@@ -170,6 +170,7 @@ import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
 import { seedFixtureDiskAlerts } from './preview-fixture/disk-full.js';
+import { seedFixtureEngineLimits } from './preview-fixture/engine-limits.js';
 import { seedFixtureGithubAuthor } from './preview-fixture/github-author.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRestartResumes } from './preview-fixture/restart-resumes.js';
@@ -947,6 +948,7 @@ import {
   resumeEpicDispatchOnRunnerChanges,
 } from './autonomous.js';
 import { EpicManager, setEpicManager } from './epic-manager.js';
+import { sessionEngineOutForOwner } from './session-engine-out.js';
 import { epicWorkerCommitsAhead } from './epic-worker-commits.js';
 import { getSessionOwner, setSessionOwner, validClientMachineId } from './session-ownership.js';
 import { configureReflector } from './reflector.js';
@@ -2690,6 +2692,7 @@ const epicManager = new EpicManager({
       ? null
       : machineLabel(target);
   },
+  managerEngineOut: (manager) => sessionEngineOutForOwner(config, manager),
   workerCommitsAhead: (worker) => epicWorkerCommitsAhead(stmts!, worker),
   // A board change (often the manager's own override) re-runs readiness for
   // projects with a running epic. Debounced: one change usually broadcasts
@@ -5233,6 +5236,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
             await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
             await seedFixtureGithubAuthor({ request, projectId: seeded.projectId });
             await seedSelfRunningProjects({ request, dataDir: config.dataDir, broadcast });
+            await seedFixtureEngineLimits({ request, routeDeps });
           }
           await seedFixtureDiskAlerts();
           await seedFixtureRestartResumes({

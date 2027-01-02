@@ -93,6 +93,14 @@ export default function FinalizeTerminalBlock({ message, hosted = false, onOpenP
             {failureExplanation}
           </p>
         ) : null}
+        {meta.failureDetail ? (
+          <p
+            className="text-[12px] text-red-200/90 mt-1 break-words"
+            data-testid="finalize-terminal-detail"
+          >
+            {meta.failureDetail}
+          </p>
+        ) : null}
         {prUrl ? (
           /^https?:\/\//i.test(prUrl) ? (
             <a

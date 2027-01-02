@@ -638,6 +638,27 @@ describe('mapBroadcastToNotification: new producers', () => {
     ).toBeNull();
   });
 
+  it('epic_manager_engine_out tells the owner that the epic stands still', () => {
+    const event = { type: 'epic_manager_engine_out', sessionId: 'mgr', at: 5 };
+    expect(
+      mapBroadcastToNotification({
+        ...event,
+        ownerUserId: 'u1',
+        projectId: 'p1',
+        epicId: 'e1',
+        epicName: 'Checkout',
+        engine: 'Claude Code',
+      }),
+    ).toMatchObject({
+      category: 'escalation',
+      title: 'Epic stands still: Checkout',
+      body: expect.stringContaining('Claude Code of its manager gave out'),
+      recipients: { kind: 'users', userIds: ['u1'] },
+      sourceKey: 'epic_manager_engine_out:mgr:5',
+    });
+    expect(mapBroadcastToNotification(event)).toBeNull();
+  });
+
   it('default_branch_ci_failed notifies project viewers and links the breakage card', () => {
     expect(
       mapBroadcastToNotification({

@@ -13,6 +13,8 @@
 const FINALIZE_FAILURE_REASON_DESCRIPTIONS = {
   fix_no_progress:
     'The automated fix did not land a new commit, so re-running the checks would fail the same way. The fixer may have committed to a different branch or made no commit.',
+  fix_engine_error:
+    'The AI engine failed while fixing the findings, and no other engine could take over. The checks were not run again, because nothing was committed. This is not a problem with your code. Run Finalize again once the engine works.',
   ci_config_invalid:
     'Your .agent-hub/ci.yaml could not be parsed. Fix the config and run Finalize again.',
   // A run with a reviewer phase no longer fails on an absent config — it goes

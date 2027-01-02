@@ -51,11 +51,17 @@ export function subscribeAllTurnEnds(onTurnEnd: GlobalTurnEndListener): () => vo
   };
 }
 
-function notifyListeners(sessionId: string, outcome: TurnEndOutcome, detail?: TurnEndDetail): void {
+function notifyListeners(
+  sessionId: string,
+  outcome: TurnEndOutcome,
+  detail?: TurnEndDetail,
+  only?: readonly TurnEndListener[],
+): void {
   if (!sessionId) return;
   const set = listenersBySession.get(sessionId);
   if (set && set.size > 0) {
     for (const listener of [...set]) {
+      if (only && !only.includes(listener)) continue;
       try {
         if (detail) listener(outcome, detail);
         else listener(outcome);
@@ -101,12 +107,14 @@ export function notifyFinalizeSessionSpawnFailed(sessionId: string, detail?: Tur
 }
 
 /**
- * A turn that replied and then failed, with every retry used up. The waits of
- * this session already settled when its reply was stored, and a wait opened
- * since belongs to the next turn, so only the session-wide listeners hear it.
+ * For a turn that replied and then failed: whether it is over is known only
+ * once a retry and another engine were tried. Returns what ends it. The waits
+ * open now are this turn's; one opened later belongs to the next turn and is
+ * left alone. Waits a retry already settled are not told twice.
  */
-export function notifySessionTurnHalted(sessionId: string): void {
-  if (sessionId) notifyGlobalListeners(sessionId, 'spawn_failed');
+export function holdFinalizeTurnWaits(sessionId: string): (detail?: TurnEndDetail) => void {
+  const mine = [...(listenersBySession.get(sessionId) ?? [])];
+  return (detail) => notifyListeners(sessionId, 'spawn_failed', detail, mine);
 }
 
 /**

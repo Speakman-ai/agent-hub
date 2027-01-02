@@ -596,6 +596,8 @@ export function writeFinalizeRunTerminalTimeline(
     runId: string;
     status: string;
     failureReason?: string | null;
+    /** What the failure reason refers to, when the code alone does not say. */
+    failureDetail?: string | null;
     round?: number;
     /**
      * True when the push skipped the review + checks gate (an operator
@@ -618,6 +620,7 @@ export function writeFinalizeRunTerminalTimeline(
     prUrl?: string | null;
   },
 ): string | null {
+  const failureDetail = args.failureDetail?.trim().slice(0, 500) || null;
   const bypassedGates = Boolean(args.bypassedGates);
   const baseDrifted = Boolean(args.baseDrifted);
   const prUrl = typeof args.prUrl === 'string' && args.prUrl.length > 0 ? args.prUrl : null;
@@ -634,7 +637,7 @@ export function writeFinalizeRunTerminalTimeline(
         : args.status === 'ready_to_push'
           ? 'Finalize run ready to push'
           : args.failureReason
-            ? `Finalize run ${args.status} (${args.failureReason})${diskFullNote(args.failureReason)}`
+            ? `Finalize run ${args.status} (${args.failureReason})${diskFullNote(args.failureReason)}${failureDetail ? `: ${failureDetail}` : ''}`
             : `Finalize run ${args.status}`;
   return writeFinalizeTimelineMessage(deps, {
     sessionId: args.sessionId,
@@ -644,6 +647,7 @@ export function writeFinalizeRunTerminalTimeline(
       runId: args.runId,
       status: args.status,
       failureReason: args.failureReason ?? null,
+      ...(failureDetail ? { failureDetail } : {}),
       round: args.round ?? 0,
       bypassedGates,
       baseDrifted,

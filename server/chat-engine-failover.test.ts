@@ -19,6 +19,8 @@ import { mkdtempSync, writeFileSync, rmSync, chmodSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { getStmts } from './db.js';
+import { finalizeTurnEndSubscriber } from './finalize/turn-end.js';
+import { parseExhaustedEngines } from './session-failover-memory.js';
 import createChatHandler, { type ChatHandlerDeps } from './chat.js';
 import type { ChildProcess } from 'child_process';
 import type { ActiveChatProcess } from './active-chat-process.js';
@@ -57,6 +59,10 @@ let usageLimitBin: string;
 let contextOverflowBin: string;
 let codexUsageLimitBin: string;
 let grokSuccessBin: string;
+let spendLimitBin: string;
+
+const SPEND_LIMIT =
+  'API Error: 400 You have reached your specified API usage limits. You will regain access on 2999-02-01 at 00:00 UTC.';
 
 beforeAll(() => {
   binDir = mkdtempSync(path.join(tmpdir(), 'engine-failover-'));
@@ -104,6 +110,24 @@ beforeAll(() => {
     `#!/bin/sh\ncat > /dev/null 2>&1\ncat <<'JSON'\n${okMsg}\n${okDone}\nJSON\nexit 0\n`,
   );
   chmodSync(grokSuccessBin, 0o755);
+
+  // Claude Code writes an API error as its reply, then reports the turn failed.
+  spendLimitBin = path.join(binDir, 'spend-limit.sh');
+  const reply = JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: SPEND_LIMIT }] },
+  });
+  const failed = JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: true,
+    result: SPEND_LIMIT,
+  });
+  writeFileSync(
+    spendLimitBin,
+    `#!/bin/sh\ncat > /dev/null 2>&1\ncat <<'JSON'\n${reply}\n${failed}\nJSON\nexit 1\n`,
+  );
+  chmodSync(spendLimitBin, 0o755);
 });
 
 afterAll(() => {
@@ -384,5 +408,63 @@ describe('cross-turn engine-exhaustion memory', () => {
     const map = JSON.parse(session(sessionId).failover_exhausted_engines ?? '{}');
     // codex-cli is recorded (usage-exhausted); grok-cli is NOT (clean turn cleared it).
     expect(Object.keys(map)).toEqual(['codex-cli']);
+  });
+});
+
+describe('an API spend limit that arrives as a reply and a 400', () => {
+  const RESET = Date.UTC(2999, 1, 1);
+  const kinds = (sessionId: string) =>
+    systemMessages(sessionId).flatMap((m) => (m.metadata ? [JSON.parse(m.metadata).kind] : []));
+  const onClaude = (agentId: string): ChatHandlerDeps => ({
+    ...makeDeps(agentId, spendLimitBin),
+    getCodexBin: () => grokSuccessBin,
+  });
+
+  it('goes on with the next engine, and remembers the old one until access returns', async () => {
+    availableEngines = ['claude-code', 'codex-cli'];
+    const { agentId, sessionId } = seedSession('spend-limit');
+    const ends: string[] = [];
+    finalizeTurnEndSubscriber.subscribe(sessionId, (outcome) => {
+      ends.push(`${outcome} on ${session(sessionId).engine}`);
+    });
+    const { handleChat } = createChatHandler(onClaude(agentId));
+
+    await handleChat(null, { type: 'chat', agentId, sessionId, content: 'do work' });
+    await waitFor(() => ends.length > 0);
+
+    // One end, and only after the other engine did the work: a Finalize run
+    // waiting for this turn must not start its next round on the old commit.
+    expect(ends).toEqual(['turn_ended on codex-cli']);
+    expect(kinds(sessionId)).toEqual(['engine_failover']);
+    expect(failoverNotice(sessionId)!.content).toContain('2999-02-01 00:00 UTC');
+    const marks = parseExhaustedEngines(session(sessionId).failover_exhausted_engines);
+    expect(marks['claude-code']?.until).toBe(RESET);
+    const replies = (getStmts().getMessages.all(sessionId) as MessageRow[]).filter(
+      (m) => m.role === 'assistant',
+    );
+    expect(replies.at(-1)?.content).toBe('done on grok');
+  });
+
+  it('says once that no engine is left, and ends the Finalize wait with the error', async () => {
+    availableEngines = ['claude-code'];
+    const { agentId, sessionId } = seedSession('spend-limit-alone');
+    const ends: unknown[] = [];
+    finalizeTurnEndSubscriber.subscribe(sessionId, (...args) => ends.push(args));
+    const { handleChat } = createChatHandler(onClaude(agentId));
+
+    await handleChat(null, { type: 'chat', agentId, sessionId, content: 'do work' });
+    await waitFor(() => ends.length > 0);
+
+    expect(ends).toEqual([
+      [
+        'spawn_failed',
+        { engineError: { text: SPEND_LIMIT, engine: 'claude-code', outOfService: true } },
+      ],
+    ]);
+    expect(kinds(sessionId)).toEqual(['engine_failover_unavailable']);
+    expect(systemMessages(sessionId)[0]!.content).toContain('2999-02-01 00:00 UTC');
+    expect(session(sessionId).engine).toBe('claude-code');
+    const marks = parseExhaustedEngines(session(sessionId).failover_exhausted_engines);
+    expect(marks['claude-code']?.until).toBe(RESET);
   });
 });

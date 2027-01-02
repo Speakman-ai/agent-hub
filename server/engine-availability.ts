@@ -122,6 +122,15 @@ export async function probeEngineAvailability(
   cfg: AppConfig,
   opts: ProbeOptions = {},
 ): Promise<EngineAvailability> {
+  return readEngineAvailability(engine, cfg, opts);
+}
+
+/** {@link probeEngineAvailability} for callers that cannot wait. */
+export function readEngineAvailability(
+  engine: SupportedEngine,
+  cfg: AppConfig,
+  opts: ProbeOptions = {},
+): EngineAvailability {
   const env = opts.env ?? process.env;
   const userId = opts.userId ?? null;
 

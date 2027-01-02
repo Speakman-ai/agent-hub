@@ -108,6 +108,21 @@ describe('runOneShotPromptWithFailover', () => {
     });
   });
 
+  it('switches on the API spend limit, printed to stdout beside a warning on stderr', async () => {
+    const spendLimit =
+      'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC.';
+    const deps = makeDeps(
+      [
+        () => detailed({ stdout: spendLimit, stderr: 'warning: using a cached login', code: 1 }),
+        () => detailed({ stdout: 'done on codex', code: 0 }),
+      ],
+      ['codex-cli'],
+    );
+    const out = await runOneShotPromptWithFailover(BASE, CFG, deps);
+    expect(out.engine).toBe('codex-cli');
+    expect(out.failovers[0]).toMatchObject({ trigger: 'usage-exhausted', errorText: spendLimit });
+  });
+
   it('rebuilds the spawn env for the engine that takes over', async () => {
     // The fallback CLI needs its own per-account credentials — reusing the
     // failed engine's env would spawn it logged out.

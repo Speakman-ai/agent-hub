@@ -39,6 +39,7 @@
  * promise — phase runners that throw are caught here and surfaced as
  * `infra_error` for the trigger to log + present.
  */
+import { cleanUsageErrorText } from '../engine-failover.js';
 import { execGit } from '../git-exec.js';
 import { makeOutcomeCreditor } from '../lesson-credit.js';
 import { requestReflectionForFinalizeRun } from '../reflector.js';
@@ -1537,6 +1538,16 @@ export async function runFinalize(
       if (fix.outcome === 'cancelled') {
         return cancelTerminal(deps, runId, log);
       }
+      if (fix.outcome === 'spawn_failed' && fix.engineError) {
+        return terminate(
+          deps,
+          runId,
+          'failed',
+          'fix_engine_error',
+          cleanUsageErrorText(fix.engineError.text),
+          log,
+        );
+      }
       if (fix.outcome === 'spawn_failed') {
         return terminate(
           deps,
@@ -1586,6 +1597,14 @@ export async function runFinalize(
       );
       // The dispatch bills its entry charge and the turn-end hook the turn.
       broadcastActiveSeconds(deps, runId);
+      // An engine that died after the fix was committed left work to validate.
+      if (
+        result.engineError &&
+        prevValidatedHead !== null &&
+        (await headMovedFrom(prevValidatedHead))
+      ) {
+        return { ...result, outcome: 'turn_ended' };
+      }
       return result;
     };
 
@@ -4434,6 +4453,7 @@ function terminate(
       runId,
       status,
       failureReason,
+      failureDetail: failureReason === 'fix_engine_error' ? detail : null,
       round: readFinalizeLoopRound(row),
     });
   } catch {

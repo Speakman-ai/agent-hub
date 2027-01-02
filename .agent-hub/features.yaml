@@ -38,6 +38,34 @@ features:
       - server/websocket.ts
       - server/stream-parser.ts
 
+  - id: engine-failover
+    name: Switching engines when one reaches its limit
+    aliases: [engine failover, usage limit, spend limit, out of quota, fallback engine]
+    description: When a session's engine is out of quota or signed out, the turn goes on with the next engine its owner is signed in to. The same holds for Finalize fix turns and reviews. Without another engine the work stops with the reason and the date access returns.
+    route: /#/chat
+    steps:
+      - In the QA environment, sign in as the Owner and open the project "Engine Limits"
+      - Start a session on Claude Code and send a message with one of the phrases below; the stand-in agent then ends its turn in that error
+      - '"reach the usage limit": the API spend limit, with access back on 2027-02-01 (after that date, on the first of the next month)'
+      - '"send a prompt that is too long", "break the content policy", "send an invalid request", and "reach the limit with a long prompt" for a message that mentions both'
+      - 'On a session that runs on Codex, "reach the Codex limit" ends the turn in a usage limit error of Codex'
+      - 'The Owner is signed in to stand-ins of Claude Code, Codex, Grok and Cursor. The member "team-user@example.com" (password "preview-team-user") can open the project too and has only Claude Code, so nothing can take over for them'
+    proof:
+      - A notice says the session switched, from which engine to which, quotes the error and says when access returns; the other engine replies without a new message, and the session stays on it after a reload
+      - Without another engine one notice says so, with the date access returns, and the session stays on its engine
+      - After one of the four permanent errors the chat reads "Turn ended in an error" with the error, and the engine stays
+      - 'The session "Name the harbor on the map" switched from Claude Code to Codex seven hours ago. "reach the Codex limit" moves it on to Grok, not back to Claude Code'
+      - 'The session "Alert before high water" has a Finalize run whose fix turn hit the limit with no engine left: the run reads "Failed (fix_engine_error)" with the error under it, and no round follows the error'
+      - 'In the session "Alert before low water" the fix turn went on with Codex, and the next round starts after its commit'
+      - 'In the session "Explain the alert colors" the review moved to Codex in the same round and approved'
+      - 'The session "Epic: Tide alerts" manages the running epic "Tide alerts" and hit the limit with no engine left. It says so once, and is not woken again until access returns or another engine can take over'
+    paths:
+      - server/engine-failover.ts
+      - server/session-failover-memory.ts
+      - server/session-engine-out.ts
+      - server/one-shot-failover.ts
+      - server/turn-error.ts
+
   - id: project-switcher
     name: Project switcher
     aliases: [switch project, project picker, project groups, group labels]

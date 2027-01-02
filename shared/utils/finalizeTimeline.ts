@@ -420,6 +420,7 @@ export function parseFinalizeTerminalMetadata(metadataString: any) {
     runId: parsed.runId ?? parsed.run_id ?? null,
     status: parsed.status ?? null,
     failureReason: parsed.failureReason ?? parsed.failure_reason ?? null,
+    failureDetail: typeof parsed.failureDetail === 'string' ? parsed.failureDetail : null,
     round: typeof parsed.round === 'number' ? parsed.round : 0,
     bypassedGates: Boolean(parsed.bypassedGates ?? parsed.bypassed_gates),
     prUrl: typeof rawPrUrl === 'string' && rawPrUrl ? rawPrUrl : null,

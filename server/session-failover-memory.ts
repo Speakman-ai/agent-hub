@@ -15,10 +15,11 @@
  *
  * Persistence-agnostic seam that closes the gap. The
  * chat close-handler serializes the returned map into
- * `sessions.failover_exhausted_engines` (JSON `{ "<engine>": <epochMs> }`) and:
+ * `sessions.failover_exhausted_engines` (JSON
+ * `{ "<engine>": { "at": <epochMs>, "until": <epochMs> } }`) and:
  *
- *   1. seeds the failover walk's tried-set with engines exhausted within the
- *      cooldown window, so the walk skips straight past a dead engine, and
+ *   1. seeds the failover walk's tried-set with engines whose `until`
+ *      has not passed, so the walk skips straight past a dead engine, and
  *   2. records an engine when a `usage-exhausted` / `engine-auth` failover
  *      moves off it, and
  *   3. clears an engine the moment a turn completes cleanly on it (it recovered).
@@ -30,23 +31,41 @@
  */
 
 /**
- * How long an engine stays on the skip-list after a usage/auth failover moved
- * off it, absent a clean turn to clear it sooner. A safety cap so a stale mark
- * can never *permanently* blacklist an engine whose quota window reset or whose
- * credentials were fixed but which never happened to run a clean turn. Sized to
- * the longest common rolling quota window we retry across (Anthropic's is ~5h);
- * after this, the walk will probe the engine again. Recovery is normally
- * detected precisely by {@link clearExhaustedEngine} on the next clean turn, so
- * this only matters when that never happens.
+ * How long an engine stays on the skip-list when the provider did not say when
+ * access returns. A safety cap so a stale mark can never *permanently*
+ * blacklist an engine whose quota window reset or whose credentials were fixed
+ * but which never happened to run a clean turn. Sized to the longest common
+ * rolling quota window we retry across (Anthropic's is ~5h). Recovery is
+ * normally detected precisely by {@link clearExhaustedEngine} on the next clean
+ * turn, so this only matters when that never happens.
  */
 export const FAILOVER_EXHAUSTED_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
-export type ExhaustedEngineMap = Record<string, number>;
+export interface ExhaustedEngineMark {
+  /** When the engine gave out. */
+  at: number;
+  /** When it is worth trying again. */
+  until: number;
+}
+
+export type ExhaustedEngineMap = Record<string, ExhaustedEngineMark>;
+
+const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /**
- * Parse the stored JSON blob into a `{ engine: epochMs }` map. Never throws:
- * malformed / non-object / non-numeric-value input collapses to `{}`, so a
- * corrupt column can never break a turn.
+ * When an engine that gave out at `nowMs` is worth trying again: the time the
+ * provider named, or the cooldown when it named none or one already past.
+ */
+export function engineUsableAgainAt(nowMs: number, resetAtMs: number | null | undefined): number {
+  return isTime(resetAtMs) && resetAtMs > nowMs
+    ? resetAtMs
+    : nowMs + FAILOVER_EXHAUSTED_COOLDOWN_MS;
+}
+
+/**
+ * Parse the stored JSON blob. Never throws: malformed input collapses to `{}`,
+ * so a corrupt column can never break a turn. A bare number is a mark without a
+ * known end.
  */
 export function parseExhaustedEngines(json: string | null | undefined): ExhaustedEngineMap {
   if (typeof json !== 'string' || !json.trim()) return {};
@@ -58,9 +77,15 @@ export function parseExhaustedEngines(json: string | null | undefined): Exhauste
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
   const out: ExhaustedEngineMap = {};
-  for (const [engine, ts] of Object.entries(parsed as Record<string, unknown>)) {
-    if (typeof engine === 'string' && engine && typeof ts === 'number' && Number.isFinite(ts)) {
-      out[engine] = ts;
+  for (const [engine, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!engine) continue;
+    if (isTime(value)) {
+      out[engine] = { at: value, until: engineUsableAgainAt(value, null) };
+      continue;
+    }
+    const mark = value as Partial<ExhaustedEngineMark> | null;
+    if (mark && isTime(mark.at) && isTime(mark.until)) {
+      out[engine] = { at: mark.at, until: mark.until };
     }
   }
   return out;
@@ -71,40 +96,35 @@ export function parseExhaustedEngines(json: string | null | undefined): Exhauste
  * stays `NULL` rather than holding a useless `"{}"`.
  */
 export function serializeExhaustedEngines(map: ExhaustedEngineMap): string | null {
-  const keys = Object.keys(map);
-  if (keys.length === 0) return null;
-  return JSON.stringify(map);
+  return Object.keys(map).length === 0 ? null : JSON.stringify(map);
 }
 
 /**
- * Engines whose exhaustion mark is still within the cooldown window as of
- * `nowMs`. These are the ones the failover walk should treat as already tried.
+ * Engines still out as of `nowMs`. These are the ones the failover walk should
+ * treat as already tried.
  */
-export function activeExhaustedEngines(
-  map: ExhaustedEngineMap,
-  nowMs: number,
-  cooldownMs: number = FAILOVER_EXHAUSTED_COOLDOWN_MS,
-): string[] {
+export function activeExhaustedEngines(map: ExhaustedEngineMap, nowMs: number): string[] {
   return Object.entries(map)
-    .filter(([, ts]) => nowMs - ts < cooldownMs)
+    .filter(([, mark]) => nowMs < mark.until)
     .map(([engine]) => engine);
 }
 
 /**
- * Return a new map with `engine` marked exhausted at `nowMs`. Also drops any
- * entries already past the cooldown so the blob does not grow without bound.
+ * Return a new map with `engine` marked exhausted at `nowMs`, until the time
+ * the provider named. Also drops entries that are over so the blob does not
+ * grow without bound.
  */
 export function recordExhaustedEngine(
   map: ExhaustedEngineMap,
   engine: string,
   nowMs: number,
-  cooldownMs: number = FAILOVER_EXHAUSTED_COOLDOWN_MS,
+  resetAtMs?: number | null,
 ): ExhaustedEngineMap {
   const next: ExhaustedEngineMap = {};
-  for (const [e, ts] of Object.entries(map)) {
-    if (nowMs - ts < cooldownMs) next[e] = ts;
+  for (const [e, mark] of Object.entries(map)) {
+    if (nowMs < mark.until) next[e] = mark;
   }
-  next[engine] = nowMs;
+  next[engine] = { at: nowMs, until: engineUsableAgainAt(nowMs, resetAtMs) };
   return next;
 }
 

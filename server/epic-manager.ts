@@ -65,6 +65,7 @@ import { readDisputedFindings, summarizeDisputesForManager } from './finalize/di
 import { listEpicWorkers } from './epic-session-close.js';
 import {
   EPIC_MANAGER_HOLD_LABEL,
+  EPIC_MANAGER_ENGINE_OUT_EVENT,
   EPIC_MANAGER_STALLED_EVENT,
   hasHoldLabel,
 } from './epic-manager-events.js';
@@ -102,7 +103,7 @@ export const EPIC_MANAGER_KICKOFF_DELAY_MS = 3_000;
 /** Safety net, checked by the autonomous tick, after this long without activity. */
 export const EPIC_MANAGER_IDLE_MS = 30 * 60_000;
 
-/** How often a wake its project holds back checks whether it may go out. */
+/** How often a wake held back by its project or a dead engine checks whether it may go out. */
 export const EPIC_MANAGER_HELD_RECHECK_MS = 60_000;
 /**
  * An offer the manager neither forwarded nor withdrew lapses this long after
@@ -165,6 +166,8 @@ export interface EpicManagerDeps {
    * null for Hub sessions and connected machines.
    */
   managerMachineWait?: (manager: SessionRow) => string | null;
+  /** The manager's engine gave out and no other can take over, so a wake would only fail. */
+  managerEngineOut?: (manager: SessionRow) => boolean;
   /** What a session waits on a person for, or null. Defaults to the live needs-input state. */
   sessionNeedsInput?: (sessionId: string) => NeedsInputKind | null;
   /**
@@ -649,6 +652,8 @@ export class EpicManager implements EpicManagerPort {
     const { epic, ready } = args;
     const manager = this.currentManager(epic.id);
     if (!manager) return;
+    // It cannot use an offer now, and one that lapses would count against the card.
+    if (this.engineOut(manager)) return;
     let queuedAny = false;
     // offer_count counts offers that lapsed unanswered, the only sign the
     // manager is stuck on a card. An offer that was withdrawn (pause, hold,
@@ -755,10 +760,14 @@ export class EpicManager implements EpicManagerPort {
 
   /** Periodic readiness checks are a safety net, not themselves activity. */
   private checkInactivity(epic: KanbanEpicRow): void {
-    if (!this.managerFor(epic) || !epicIsRunning(this.deps.stmts, epic)) {
+    const manager = this.managerFor(epic);
+    if (!manager || !epicIsRunning(this.deps.stmts, epic)) {
       this.lastActivity.delete(epic.id);
       return;
     }
+    // The quiet period is not reset, so the first check after the engine works
+    // again wakes the manager, which may have died on news nobody will repeat.
+    if (this.engineOut(manager)) return;
     // Waiting for the manager's machine is not the manager being stuck.
     if (this.machineWaits.has(epic.id)) {
       this.noteActivity(epic.id);
@@ -1245,6 +1254,10 @@ export class EpicManager implements EpicManagerPort {
       return;
     }
     wake.waitingForTurn = false;
+    if (this.engineOut(manager)) {
+      this.schedule(epicId, EPIC_MANAGER_HELD_RECHECK_MS);
+      return;
+    }
     // Read before a handover, whose notice would count as a message.
     const unbriefed = !this.hasMessages(manager.id);
     // The turn uses the sign-ins of the chat's owner, so the chat changes hands
@@ -1357,6 +1370,32 @@ export class EpicManager implements EpicManagerPort {
     } catch (err) {
       failed(err);
     }
+  }
+
+  private engineOut(manager: SessionRow): boolean {
+    return this.deps.managerEngineOut?.(manager) === true;
+  }
+
+  /**
+   * A turn of this session found no engine to run on. When the session manages
+   * an epic, its owner is notified: the epic stands still and nobody is at the
+   * chat. Returns whether it does.
+   */
+  noteEngineOut(sessionId: string, engine: string): boolean {
+    const epic = this.epicForManager(sessionId);
+    const manager = epic ? this.managerFor(epic) : null;
+    if (!epic || manager?.id !== sessionId) return false;
+    this.deps.broadcast({
+      type: EPIC_MANAGER_ENGINE_OUT_EVENT,
+      sessionId,
+      ownerUserId: manager.owner_user_id ?? null,
+      projectId: this.projectIdForEpic(epic),
+      epicId: epic.id,
+      epicName: epic.name,
+      engine: engineLabel(engine),
+      at: this.now(),
+    });
+    return true;
   }
 
   /** The project may start automatic work again: deliver what its managers missed. */
