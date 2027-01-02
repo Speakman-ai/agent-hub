@@ -31,6 +31,7 @@ import {
 import {
   BILLING_ITEM_IDS,
   checkKindOf,
+  observedBillingFaults,
   readBillingCheck,
   type BillingCheckKind,
   type BillingItemId,
@@ -53,6 +54,21 @@ export const BILLING_CHECK_PATH = '/api/billing/check';
 export const BILLING_CHECK_EVENT = 'agent_hub.billing_check';
 /** What a subscription carries so that the webhook knows whose it is. */
 export const ACCOUNT_METADATA = 'account_id';
+
+/** Subscription fields the app stores or uses to associate the record with its account. */
+export const SUBSCRIPTION_STORED_FIELDS = {
+  account: `metadata.${ACCOUNT_METADATA}`,
+  customer: 'customer',
+  subscription: 'id',
+  status: 'status',
+  price: 'items.data.0.price.id',
+  product: 'items.data.0.price.product',
+  periodStart: 'items.data.0.current_period_start',
+  periodEnd: 'items.data.0.current_period_end',
+  cancelAt: 'cancel_at',
+  cancelAtPeriodEnd: 'cancel_at_period_end',
+  endedAt: 'ended_at',
+} as const;
 
 export interface BillingItem {
   id: BillingItemId;
@@ -130,6 +146,11 @@ export const BILLING_BASELINE: readonly BillingItem[] = [
       '- It answers 2xx quickly, and 500 when Stripe or the database could not be reached, because then Stripe sends the event again for up to three days.',
       `- Only where \`mode\` is \`sandbox\` and Stripe answers 404 \`resource_missing\` for the subscription, it stores the object of the event, whose signature was verified. That is how the test event of Agent Hub works. In production such an event changes nothing.`,
       `- Stored per account: the Stripe customer, the subscription, its status, its price and product, and when it ends. The account is \`metadata.${ACCOUNT_METADATA}\` of the subscription. One that names no account is logged by its id and answered with 200. For a plan billed \`once\`, \`checkout.session.completed\` with \`payment_status\` \`paid\` or \`no_payment_required\` stores the purchase by the id of the session, with its account, price and product, for the paywall to read. The event does not hold the price: the app reads the session from Stripe with \`expand[]=line_items\`. While it is still \`unpaid\`, the app reads the session again when the user opens the page of their plan.`,
+      `- Subscription fields for that record: ${Object.values(SUBSCRIPTION_STORED_FIELDS)
+        .map((path) => `\`${path}\``)
+        .join(
+          ', ',
+        )}. The \`0\` names the first subscription item. Billing periods belong to the item in the configured Stripe API version.`,
       '- The migration only adds the table. The version before keeps working with it, as the rule for migrations asks.',
       '- No card data is stored, and keys, signatures and whole events are never logged.',
       '- Agent Hub checks in pull request and QA environments: an event with a wrong signature changes nothing, and a correctly signed test event `customer.subscription.created` turns an account to paid within a few seconds.',
@@ -244,6 +265,16 @@ const WHERE: Record<BillingCheckKind, string> = {
   sandbox: 'in a test environment',
 };
 
+const READY_EVIDENCE: Partial<Record<BillingItemId, string>> = {
+  pricing_page: 'read a public HTML pricing page listing every catalog plan',
+  stripe_checkout:
+    'received a hosted sandbox checkout address from the app. This does not check the refusal log line or a completed payment',
+  stripe_webhook:
+    'saw the wrong signature refused with 400 and no paid access, then a signed subscription event accepted and paid access unlock',
+  paywall:
+    'saw a new account locked, still locked after the wrong signature, and unlocked after the signed subscription event',
+};
+
 /** Every item, from the last checks and the tickets. Of a self-running project only. */
 export function billingStanding(db: Database.Database, key: ProjectKey): BillingStanding[] {
   const wanted = billingWanted(key);
@@ -257,16 +288,25 @@ export function billingStanding(db: Database.Database, key: ProjectKey): Billing
     const kind = checkKindOf(id);
     const check = kind && readBillingCheck(db, key.projectId, kind);
     const unknown = check?.unknown[id];
-    const faults = check?.faults.filter((f) => f.item === id) ?? [];
+    const faults = check ? observedBillingFaults(check).filter((f) => f.item === id) : [];
     if (faults.length > 0) {
       const state = faults.some((f) => f.state === 'failing' && !f.notClaimed)
         ? 'failing'
         : 'missing';
       const also = unknown ? [`The last check could not look at all of it: ${unknown.reason}`] : [];
-      return as(state, [...faults.map((f) => f.text), ...also].join(' '), true);
+      return as(state, [...new Set(faults.map((f) => f.text)), ...also].join(' '), true);
     }
     if (kind && check && !unknown) {
-      return as('ready', `The last check ${WHERE[kind]} (${check.version}) found it.`);
+      return as('ready', `The last check ${WHERE[kind]} (${check.version}) ${READY_EVIDENCE[id]}.`);
+    }
+    const unresolved = check?.faults.some((f) => f.item === id) ?? false;
+    if (unknown && (doneAt !== null || unresolved)) {
+      const looks = unknown.deploys ?? 0;
+      return as(
+        'unknown',
+        `The last check could not tell: ${unknown.reason}${looks >= UNDECIDED_LOOKS ? ` That was so the last ${looks} times, so somebody has to look at it by hand.` : ''}`,
+        unresolved,
+      );
     }
     if (doneAt === null) {
       return open
@@ -277,13 +317,6 @@ export function billingStanding(db: Database.Database, key: ProjectKey): Billing
       return as(
         'unknown',
         'Its ticket is done. Agent Hub cannot see whether it works, because the portal opens only for somebody who has paid. Try it once by hand.',
-      );
-    }
-    if (unknown) {
-      const looks = unknown.deploys ?? 0;
-      return as(
-        'unknown',
-        `The last check could not tell: ${unknown.reason}${looks >= UNDECIDED_LOOKS ? ` That was so the last ${looks} times, so somebody has to look at it by hand.` : ''}`,
       );
     }
     return as(
@@ -320,8 +353,9 @@ export function billingCheckStanding(
   if (!check) return { state: 'unknown', reason: `It has not run yet. ${WHEN[kind]}` };
   const ran = `Last run ${new Date(check.checkedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${check.version}:`;
   const open = Object.values(check.unknown).flatMap((u) => (u ? [u.reason] : []));
-  if (check.faults.length > 0) {
-    const texts = check.faults.map((f) => f.text).join(' ');
+  const faults = observedBillingFaults(check);
+  if (faults.length > 0) {
+    const texts = [...new Set(faults.map((f) => f.text))].join(' ');
     return { state: 'missing', reason: `${ran} not passed. ${texts}` };
   }
   if (open.length > 0) {

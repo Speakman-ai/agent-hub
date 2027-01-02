@@ -1,3 +1,5 @@
+import { appPlans } from '../billing/plan-catalog.js';
+import type { AppPlans } from '../../shared/utils/billingPlans.js';
 import '../test/setup.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { billingCheckStanding, billingStanding } from '../billing/billing-baseline.js';
@@ -20,6 +22,7 @@ import {
   billingAnswer,
   previewBillingChecks,
   seedBilling,
+  storedBillingSubscriptions,
   type SeedBilling,
 } from './billing-baseline.js';
 import { seedLaunchRun } from './launch-runs.js';
@@ -101,3 +104,33 @@ it('has a pricing page that leaves out one plan, and one that has them all', asy
   expect(page(BILLING_PROJECTS.complete)).toContain(PLAN_LEFT_OUT);
   expect(billingAnswer('https://other.apps.example.com/pricing')).toBeNull();
 });
+
+it('generates the three approved readiness cases through the checker and sandbox fallback', async () => {
+  vi.useRealTimers();
+  const never = await seeded('never_unlocks');
+  const readError = await seeded('read_error');
+  const fallback = await seeded('product_fallback');
+  await previewBillingChecks(() => {}).tick();
+  for (const project of [never, readError]) {
+    const standing = billingStanding(getDb(), keyOf(project));
+    expect(standing.find((s) => s.id === 'paywall')!.state).toBe('failing');
+    expect(standing.find((s) => s.id === 'stripe_webhook')!.state).toBe('failing');
+    expect(cards(project)).toHaveLength(1);
+    expect(cards(project)[0]!.description).toContain('setup:paywall');
+    expect(cards(project)[0]!.description).toContain('setup:stripe_webhook');
+    expect(cards(project)[0]!.description).toContain('Paid access stayed locked');
+  }
+  expect(storedBillingSubscriptions(never.id)).toEqual([]);
+  expect(storedBillingSubscriptions(readError.id)).toHaveLength(1);
+  const stored = storedBillingSubscriptions(fallback.id);
+  expect(stored).toHaveLength(1);
+  const catalog = JSON.parse(appPlans(keyOf(fallback), 'sandbox')) as AppPlans;
+  const selected = catalog.plans.find((p) => p.billing === 'month')!;
+  expect(stored[0]).toMatchObject({ price: selected.priceId, product: selected.productId });
+  expect(stored[0]!.price).not.toBe(stored[0]!.product);
+  expect(billingCheckStanding(getDb(), keyOf(fallback), 'sandbox').state).toBe('ready');
+  for (const id of ['stripe_checkout', 'stripe_webhook', 'paywall']) {
+    expect(billingStanding(getDb(), keyOf(fallback)).find((s) => s.id === id)!.state).toBe('ready');
+  }
+  expect(cards(fallback)).toEqual([]);
+}, 60_000);

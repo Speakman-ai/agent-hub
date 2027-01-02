@@ -38,7 +38,6 @@ import {
 import { STRIPE_WEBHOOK_PATH } from '../../shared/utils/billingConnection.js';
 import type { AppPlan } from '../../shared/utils/billingPlans.js';
 import {
-  ACCOUNT_METADATA,
   BILLING_CHECK_EVENT,
   BILLING_CHECK_PATH,
   PLAN_ATTRIBUTE,
@@ -51,6 +50,7 @@ import {
   type SandboxCheckCode,
   type SandboxResult,
 } from './billing-check-store.js';
+import { isSubscriptionTestPlan, sandboxEvent, sandboxSubscription } from './billing-test-event.js';
 
 /** One page with the redirects that are followed. */
 export const PRICING_MAX_REQUESTS = 4;
@@ -215,8 +215,8 @@ export async function checkSandboxBilling(
   target: {
     /** What the environment verifies events with. */
     secret: string;
-    /** A subscription price of the sandbox. */
-    priceId: string;
+    /** The first subscription plan with a price in the current sandbox account. */
+    plan: AppPlan | null;
     built: boolean;
   },
   deps: {
@@ -227,7 +227,7 @@ export async function checkSandboxBilling(
     now?: () => number;
   },
 ): Promise<SandboxResult> {
-  const { secret, priceId, built } = target;
+  const { secret, plan, built } = target;
   const now = deps.now ?? Date.now;
   const result = Object.fromEntries(
     Object.keys(BILLING_CHECKS.sandbox).map((code) => [
@@ -238,6 +238,21 @@ export async function checkSandboxBilling(
   const decide = (verdict: SiteVerdict, ...codes: SandboxCheckCode[]): void => {
     for (const code of codes) result[code] = unlessBuilt(built, verdict);
   };
+  if (!isSubscriptionTestPlan(plan)) {
+    decide(
+      undecided(
+        'the current sandbox catalog has no complete subscription plan with a price and product, so no test event can be constructed.',
+      ),
+      ...(Object.keys(result) as SandboxCheckCode[]),
+    );
+    return result;
+  }
+  decide(
+    undecided(
+      'paid access has not been seen to unlock; either the webhook storage or the paywall read may be responsible.',
+    ),
+    'paywall-not-seen-open',
+  );
   const post = async (
     path: string,
     event: object,
@@ -254,10 +269,8 @@ export async function checkSandboxBilling(
       return { none: noAnswer(`${path} did not answer.`) };
     }
   };
-  const eventOf = (type: string, object: object) => ({
-    ...{ id: `evt_agenthub${randomBytes(8).toString('hex')}`, object: 'event', type },
-    ...{ created: Math.floor(now() / 1000), livemode: false, data: { object } },
-  });
+  const eventOf = (type: string, object: object) =>
+    sandboxEvent(type, object, Math.floor(now() / 1000));
   const ask = async (object: object) => {
     const answer = await post(BILLING_CHECK_PATH, eventOf(BILLING_CHECK_EVENT, object));
     // Half an answer does not parse, which says nothing of the whole one.
@@ -358,25 +371,7 @@ export async function checkSandboxBilling(
     );
     return null;
   };
-  const id = randomBytes(8).toString('hex');
-  const seconds = Math.floor(now() / 1000);
-  const period = { current_period_start: seconds, current_period_end: seconds + 30 * 86_400 };
-  const subscription = {
-    ...{ id: `sub_agenthub${id}`, object: 'subscription', customer: `cus_agenthub${id}` },
-    ...{ status: 'active', livemode: false, currency: 'usd', created: seconds },
-    ...{ start_date: seconds, cancel_at: null, cancel_at_period_end: false, canceled_at: null },
-    ...{ ended_at: null, trial_end: null, ...period },
-    metadata: { [ACCOUNT_METADATA]: accountId },
-    items: {
-      object: 'list',
-      data: [
-        {
-          ...{ id: `si_agenthub${id}`, object: 'subscription_item', quantity: 1, ...period },
-          price: { id: priceId, object: 'price' },
-        },
-      ],
-    },
-  };
+  const subscription = sandboxSubscription(plan, accountId, Math.floor(now() / 1000));
   const event = () => eventOf('customer.subscription.created', subscription);
 
   const forged = await post(
@@ -401,7 +396,11 @@ export async function checkSandboxBilling(
   decide(
     opened
       ? failing('An event with a wrong signature turned an account to paid, so anybody can.')
-      : OK,
+      : forged.status !== 400
+        ? failing(
+            `The webhook answered ${forged.status} to an event with a wrong signature instead of refusing it with 400. Paid access stayed locked, which alone does not demonstrate signature verification.`,
+          )
+        : OK,
     'webhook-unverified',
   );
   if (opened) return result;
@@ -414,16 +413,13 @@ export async function checkSandboxBilling(
   if (signed.status >= 300) {
     decide(
       failing(
-        `The webhook answered ${signed.status} to a correctly signed test subscription event, so the account did not turn to paid.`,
+        `The webhook answered ${signed.status} to a correctly signed test subscription event, so paid access was not demonstrated. The webhook storage and the paywall read both need checking.`,
       ),
       'event-does-not-unlock',
+      'paywall-not-seen-open',
     );
     return result;
   }
-  decide(
-    undecided('no account was seen to turn to paid, so it is not known whether it ever opens.'),
-    'paywall-not-seen-open',
-  );
   // It may answer first and store afterwards.
   for (let i = 0; i < STATUS_TRIES; i++) {
     if (i > 0) await pause(deps.pauseMs ?? STATUS_PAUSE_MS);
@@ -436,9 +432,10 @@ export async function checkSandboxBilling(
   }
   decide(
     failing(
-      'A signed test subscription event did not turn the account to paid. The webhook, the stored subscription status or the function that reads it is at fault.',
+      'A signed test subscription event did not turn the account to paid. Paid access stayed locked. The check cannot distinguish a webhook storage failure from a paywall read failure; neither behavior was demonstrated.',
     ),
     'event-does-not-unlock',
+    'paywall-not-seen-open',
   );
   return result;
 }

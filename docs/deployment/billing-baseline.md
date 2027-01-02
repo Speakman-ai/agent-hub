@@ -2,13 +2,13 @@
 
 What the Hub makes sure the app of a self-running project has once a person connected a [Stripe account](stripe-connection.md). A project created without the option has none of this. The items are ordinary tickets in the app's own repository and go through Finalize and QA like any other.
 
-| Item                                       | Id                | Seen by                                                                          |
-| ------------------------------------------ | ----------------- | -------------------------------------------------------------------------------- |
-| Pricing page from the plan catalog         | `pricing_page`    | the live check: `/pricing` answers without sign-in and has every plan            |
-| Stripe's hosted Checkout                   | `stripe_checkout` | the sandbox check: a checkout starts and leads to `checkout.stripe.com`          |
-| Customer portal for cancel and plan change | `customer_portal` | no check, see below                                                              |
-| Webhook that keeps who has paid            | `stripe_webhook`  | the sandbox check: a wrong signature changes nothing, a signed test event counts |
-| Paywall that reads the stored status       | `paywall`         | the sandbox check: a new account is not paid, and is once the event arrived      |
+| Item                                       | Id                | Seen by                                                                                          |
+| ------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------ |
+| Pricing page from the plan catalog         | `pricing_page`    | the live check: `/pricing` answers without sign-in and has every plan                            |
+| Stripe's hosted Checkout                   | `stripe_checkout` | the sandbox check: a checkout starts and leads to `checkout.stripe.com`                          |
+| Customer portal for cancel and plan change | `customer_portal` | no check, see below                                                                              |
+| Webhook that keeps who has paid            | `stripe_webhook`  | the sandbox check: a wrong signature gets 400 and changes nothing; a signed event unlocks access |
+| Paywall that reads the stored status       | `paywall`         | the sandbox check: a new account is not paid, and is once the event arrived                      |
 
 `server/billing/billing-baseline.ts` is the list, with what each ticket has to say.
 
@@ -32,23 +32,42 @@ The format, a function that writes it and the expression that matches a whole li
 
 ## The two checks
 
-The job `billing-site-checks` runs both. They are built like the [outreach check](outreach-baseline.md#what-counts-as-decided) and share its code: each thing ends as fine, wrong or undecided, and undecided changes nothing. What was seen while another version took over is thrown away.
+The job `billing-site-checks` runs both. They are built like the [outreach check](outreach-baseline.md#what-counts-as-decided) and share its code: each thing ends as fine, wrong or undecided, and an undecided result changes no repair card. What was seen while another version took over is thrown away.
 
 **The live site**, once after a production deploy that proved healthy. At most 4 GET requests for `/pricing`, as a visitor who is not signed in. It holds the live keys, so the check starts no checkout and posts nothing. The plans are those the running version was given in `BILLING_PLANS`. Where the page marks plans with `data-plan`, the marks count, else the names.
 
 **A test environment**, once in the newest pull request or QA environment that is up. The Hub runs it itself. It is no case of the QA agent, because the event has to be signed, and no agent gets the signing secret.
 
 1. `POST /api/billing/check`, signed like a webhook, makes a new account and starts a checkout for it. The app has this route in test environments only. The address has to be Stripe's.
-2. An event with a wrong signature goes to `/api/stripe/webhook`. The account must not be paid afterwards, whatever the app answered.
-3. A correctly signed `customer.subscription.created` for that account goes there. Within ten seconds the route has to say that the account is paid. Until that was seen, the paywall is Unknown too, because the function that reads the status may be at fault as well.
+2. An event with a wrong signature goes to `/api/stripe/webhook`. The app must answer 400 and the account must not be paid afterwards. Both are required: returning success while doing nothing does not demonstrate signature verification.
+3. A correctly signed `customer.subscription.created` for that account goes there. Within ten seconds the route has to say that the account is paid. Until that was seen, the paywall cannot be Ready. If the signed event is accepted but access stays locked for all six status reads, both the webhook and paywall fail with the observation, without guessing whether storage or reading is responsible. A refused signed event also leaves both unproven and files the joint repair. A timeout, 5xx or unreadable status leaves the unobserved behavior Unknown.
 
 Events are signed with the webhook secret stored for the sandbox. When there is none, which is the usual case, the Hub derives one from the sandbox's app key and gives it to the test environments as `STRIPE_WEBHOOK_SECRET`. It goes nowhere else. All that is made at Stripe is one open Checkout Session per environment in the sandbox, which expires. The Hub itself calls no Stripe for it.
 
-An environment that was started before the sandbox's keys or the plans last changed is not asked, since it has the old ones. Nor is one without a subscription plan that has a price in the sandbox.
+An environment that was started before the sandbox's keys or the plans last changed is not asked, since it has the old ones. With no complete subscription plan in the current sandbox catalog, the check records Unknown with the reason and sends nothing. Missing price or product data is not an app failure and does not close an earlier repair card.
+
+### Evidence required for Ready
+
+- **Pricing page:** a successful public HTML response, no sign-in gate, and all catalog plans found by their marks or names. It does not verify displayed amounts or exercise the buy buttons.
+- **Checkout:** the check route reports a started checkout with an HTTPS address on `checkout.stripe.com`, and no live session id. It does not complete a payment. Its setup reason names this narrower evidence.
+- **Webhook:** the endpoint exists, a wrong signature is refused with 400 without unlocking access, and the signed event is accepted and followed by paid access. Merely accepting a signed event is insufficient.
+- **Paywall:** the new account is locked, remains locked after the wrong signature, and is observed unlocked after the signed event. Stored subscription data alone does not prove the paywall reads it correctly.
+- **Customer portal:** no automated positive evidence is available; the row remains Unknown after its ticket is done.
+- **Refusal marker:** there is no separate readiness row or automatic probe of the app's output. A passing checkout does not prove this line is printed. The checkout and portal tickets require a mocked refusal test in the app; step 10 below checks the real log. The checkout readiness reason states this limitation.
+
+Every check starts undecided and only an observed result can replace it. A timeout or missing sandbox catalog does not open or close a card. A joint unlock fault stays open through an undecided check and is cleared only after the signed event actually unlocks access. Setup standings describe the latest check: retained faults from earlier runs keep the repair card open but do not make an undecided item or run failing. A fault observed in the current run still counts even when another part of that item is undecided. Stored faults record whether the last check observed them; older records without that detail leave undecided items Unknown until checked again.
+
+### The sandbox subscription snapshot
+
+`server/billing/billing-test-event.ts` builds a `customer.subscription.created` event with the configured `STRIPE_VERSION`, event id, creation time, request metadata and sandbox mode. The subscription contains its id, customer, account metadata, active status, cancellation and trial fields, and the subscription item with its current period and price. The price contains the **current sandbox account's** catalog price id, product id, amount, currency and monthly or yearly interval. Period ends follow the calendar, clamped to its last day. Billing periods are on the item, as in Stripe versions since Basil, not on the subscription. No live catalog ids are substituted.
+
+The subscription fields named by the baseline are listed in `SUBSCRIPTION_STORED_FIELDS`. A regression test checks that each is present in the generated snapshot, so the rule text and fixture cannot silently drift. The preview's compliant webhook stores both price and product and refuses mismatches. Its three projects are `qa-billing-never-unlocks`, `qa-billing-paywall-read-error` and `qa-billing-product-fallback`; their standings and cards are produced by running the real check against stand-ins.
+
+The existing prescribed fallback is a sandbox-only `GET /v1/subscriptions/<id>` response of **404 with `resource_missing`**, after signature verification. Only then may the handler store the event object. The generated subscription and customer do not exist at Stripe, so this exercises a fallback that real active subscriptions ordinarily do not take. It proves storage and access using a signed snapshot, not successful retrieval from Stripe. A compliant handler needs no extra check-id or prefix special case beyond that existing fallback. Production still reads Stripe and never uses the synthetic fallback.
 
 ### What they do not prove
 
-- **That a real payment works.** The test event names a subscription Stripe does not have. In a test environment the app takes such an event as it is; in production it reads the subscription from Stripe. That difference is not tested.
+- **That a real payment works.** The test event names a subscription Stripe does not have. In a test environment the app reads Stripe first and falls back to the signed snapshot only on 404 `resource_missing`; in production it never uses this fallback. That difference is not tested.
 - **Managed Payments.** It runs in a sandbox when it is turned on there. When it is not, test environments get `STRIPE_MANAGED_PAYMENTS=off` and use ordinary Checkout. Then nothing shows that production takes the same request with it. Whether it was used in a live checkout is seen by the daily check of the connection.
 - **That the live webhook endpoint exists** and its signing secret is right. Stripe sends no events to test environments.
 - **One-time purchases.** The check starts a subscription. That a plan billed `once` opens its features without one is a rule of the paywall ticket, which also asks for tests of it.
@@ -86,6 +105,12 @@ Nobody has done this yet. The tests use stand-ins, and no test calls Stripe. It 
 It passes when steps 3 to 9, 11 and 12 hold.
 
 ## Sources
+
+Snapshot shape and event types rechecked 2027-01-02:
+
+- [Event object](https://docs.stripe.com/api/events/object) and [event types](https://docs.stripe.com/api/events/types): versioned snapshot at `data.object`, including for subscription events.
+- [Subscription object](https://docs.stripe.com/api/subscriptions/object) and [Price object](https://docs.stripe.com/api/prices/object): item price/product, billing period, customer, status and mode fields.
+- [Basil period change](https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-subscription-current-period-start-and-end): current periods moved from the subscription to each item.
 
 Read 2027-01-01:
 

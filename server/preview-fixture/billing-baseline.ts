@@ -14,6 +14,7 @@
  * runs it for these only.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { readBillingCheck } from '../billing/billing-check-store.js';
 import { BILLING_BASELINE } from '../billing/billing-baseline.js';
 import { createBillingSiteChecks, type TestEnvironment } from '../billing/billing-site-watch.js';
 import type { SandboxAnswer } from '../billing/billing-site-check.js';
@@ -23,7 +24,7 @@ import { reconcilePlans } from '../billing/plan-reconcile.js';
 import { changePlans } from '../billing/price-change.js';
 import { getStripeConnection, saveStripeConnection } from '../billing/stripe-connection-store.js';
 import { sandboxWebhookSecret } from '../billing/stripe-app-env.js';
-import { currentDbHandle } from '../db.js';
+import { currentDbHandle, getDb } from '../db.js';
 import { launchItemMark } from '../launch-plan-items.js';
 import { getActiveOrgId } from '../orgs.js';
 import { findProject } from '../project-model.js';
@@ -43,6 +44,12 @@ export const BILLING_PROJECTS = {
   missing_plan: 'self-running-billing-missing-plan',
   no_unlock: 'self-running-billing-no-unlock',
   complete: 'self-running-billing-complete',
+  never_unlocks: 'qa-billing-never-unlocks',
+  read_error: 'qa-billing-paywall-read-error',
+  product_fallback: 'qa-billing-product-fallback',
+  signature_accepted: 'qa-billing-signature-accepted',
+  signed_event_refused: 'qa-billing-signed-event-refused',
+  no_subscription_plan: 'qa-billing-no-subscription-plan',
 } as const;
 export type SeedBilling = keyof typeof BILLING_PROJECTS;
 
@@ -52,6 +59,12 @@ const MODES: Record<SeedBilling, readonly StripeMode[]> = {
   missing_plan: ['live'],
   no_unlock: ['sandbox'],
   complete: STRIPE_MODES,
+  never_unlocks: ['sandbox'],
+  read_error: ['sandbox'],
+  product_fallback: ['sandbox'],
+  signature_accepted: ['sandbox'],
+  signed_event_refused: ['sandbox'],
+  no_subscription_plan: ['sandbox'],
 };
 const LIMITS = { lowest: 5, highest: 60, step: 10, everyDays: 30 };
 const paid = (name: string, price: number): PlanInput => ({
@@ -76,6 +89,8 @@ export async function seedBilling(
 ): Promise<void> {
   const key = { orgId: getActiveOrgId(), projectId: project.id };
   const userId = project.autonomy!.ownerUserId;
+  const keepRemovedPlans =
+    kind === 'no_subscription_plan' && !!readBillingCheck(getDb(), project.id, 'sandbox')?.cardId;
   const account = `billing${kind.replace(/_(.)/g, (_, letter: string) => letter.toUpperCase())}`;
   for (const mode of MODES[kind]) {
     if (getStripeConnection(key, mode)) continue;
@@ -88,7 +103,7 @@ export async function seedBilling(
     });
   }
   const known = listPlans(key).map((p) => p.values.name);
-  for (const plan of PLANS.filter((p) => !known.includes(p.name!))) {
+  for (const plan of PLANS.filter((p) => !keepRemovedPlans && !known.includes(p.name!))) {
     const result = await changePlans({
       ...{ project, actor: { kind: 'person', name: 'Owner', userId } },
       command: { action: 'save', plan },
@@ -97,8 +112,18 @@ export async function seedBilling(
   }
   await reconcilePlans(project, key);
   if (kind === 'launch') return;
-  if (kind !== 'no_unlock') letOwnerDeploy(project.id);
+  if (kind === 'missing_plan' || kind === 'complete') letOwnerDeploy(project.id);
   if (kind !== 'missing_plan') await seedTickets(project.id, send);
+  if (kind === 'no_subscription_plan') await seedRemovedSubscriptionPlans(project);
+  if (kind === 'signature_accepted') {
+    await seedSignatureCheck(project, 'QA sandbox accepting a wrong signature without storing it');
+  }
+  if (kind === 'signed_event_refused') {
+    await seedSignatureCheck(
+      project,
+      'QA sandbox refusing the correctly signed subscription event',
+    );
+  }
 }
 
 /** The tickets that brought every item, merged. */
@@ -147,9 +172,13 @@ export function billingAnswer(url: string): SiteAnswer | null {
 const ENVIRONMENT_MS = 60_000;
 const ENVIRONMENTS = 3;
 const firstAsked = new Map<string, number>();
+const preparedEnvironments = new Map<string, TestEnvironment>();
 
 /** One after another, as pull requests come. */
 function standInEnvironments(projectId: string, now = Date.now()): TestEnvironment[] {
+  const prepared = preparedEnvironments.get(projectId);
+  if (prepared) return [prepared];
+  if (projectId === BILLING_PROJECTS.no_subscription_plan) return [];
   if (!MODES_WITH_ENVIRONMENT.includes(projectId)) return [];
   const since = firstAsked.get(projectId) ?? now;
   firstAsked.set(projectId, since);
@@ -166,9 +195,31 @@ function standInEnvironments(projectId: string, now = Date.now()): TestEnvironme
 const MODES_WITH_ENVIRONMENT: readonly string[] = [
   BILLING_PROJECTS.no_unlock,
   BILLING_PROJECTS.complete,
+  BILLING_PROJECTS.never_unlocks,
+  BILLING_PROJECTS.read_error,
+  BILLING_PROJECTS.product_fallback,
+  BILLING_PROJECTS.signature_accepted,
 ];
 
 const accounts = new Map<string, boolean>();
+interface StoredSubscription {
+  subscription: string;
+  customer: string;
+  status: string;
+  price: string;
+  product: string;
+  periodEnd: number;
+}
+const subscriptions = new Map<string, StoredSubscription>();
+
+/** The rows actually stored by the sandbox fallback, for fixture assertions. */
+export const storedBillingSubscriptions = (projectId: string): StoredSubscription[] =>
+  [...subscriptions].filter(([key]) => key.startsWith(`${projectId}:`)).map(([, row]) => row);
+
+/** The synthetic subscription has no corresponding object in the sandbox stand-in. */
+function retrieveSubscription(): never {
+  throw Object.assign(new Error('No such subscription'), { status: 404, code: 'resource_missing' });
+}
 
 /** The app in those environments, as the baseline asks for it. */
 export async function standInApp(
@@ -178,26 +229,92 @@ export async function standInApp(
 ): Promise<SandboxAnswer> {
   const { hostname, pathname } = new URL(url);
   const projectId = hostname.replace(/\.invalid$/, '');
-  const secret = sandboxWebhookSecret({ orgId: getActiveOrgId(), projectId });
+  const key = { orgId: getActiveOrgId(), projectId };
+  const secret = sandboxWebhookSecret(key);
+  const catalog = JSON.parse(appPlans(key, 'sandbox')) as AppPlans;
   const [, t, v1 = ''] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(signature) ?? [];
   const own = createHmac('sha256', secret ?? '')
     .update(`${t}.${body}`)
     .digest('hex');
   const json = (value: object, status = 200) => ({ status, body: JSON.stringify(value) });
   if (!secret || v1.length !== own.length || !timingSafeEqual(Buffer.from(v1), Buffer.from(own))) {
+    if (projectId === BILLING_PROJECTS.signature_accepted && pathname === STRIPE_WEBHOOK_PATH) {
+      return json({ received: true });
+    }
     return json({ error: 'signature' }, 400);
   }
   const { data } = JSON.parse(body) as {
-    data: { object: { step?: string; accountId?: string; metadata?: { account_id?: string } } };
+    data: {
+      object: {
+        step?: string;
+        accountId?: string;
+        metadata?: { account_id?: string };
+        id?: string;
+        customer?: string;
+        status?: string;
+        livemode?: boolean;
+        items?: {
+          data?: Array<{ current_period_end?: number; price?: { id?: string; product?: string } }>;
+        };
+      };
+    };
   };
   if (pathname === STRIPE_WEBHOOK_PATH) {
-    const accountId = data.object.metadata?.account_id ?? '';
-    if (projectId !== BILLING_PROJECTS.no_unlock) accounts.set(accountId, true);
+    if (projectId === BILLING_PROJECTS.signed_event_refused) {
+      return json({ error: 'subscription event refused' }, 400);
+    }
+    let subscription: typeof data.object;
+    try {
+      subscription = retrieveSubscription();
+    } catch (err) {
+      const error = err as { status?: number; code?: string };
+      if (catalog.mode !== 'sandbox' || error.status !== 404 || error.code !== 'resource_missing') {
+        return json({ error: 'subscription could not be read' }, 500);
+      }
+      subscription = data.object;
+    }
+    const accountId = subscription.metadata?.account_id;
+    const item = subscription.items?.data?.[0];
+    const plan = catalog.plans.find(
+      (p) => (p.billing === 'month' || p.billing === 'year') && p.priceId,
+    );
+    if (
+      !accountId ||
+      !subscription.id ||
+      !subscription.customer ||
+      !subscription.status ||
+      subscription.livemode !== false ||
+      !item?.current_period_end ||
+      !plan?.priceId ||
+      !plan.productId ||
+      item.price?.id !== plan.priceId ||
+      item.price?.product !== plan.productId
+    ) {
+      return json({ error: 'subscription fields do not match the sandbox plan' }, 400);
+    }
+    if (
+      projectId !== BILLING_PROJECTS.no_unlock &&
+      projectId !== BILLING_PROJECTS.never_unlocks &&
+      projectId !== BILLING_PROJECTS.no_subscription_plan
+    ) {
+      subscriptions.set(`${projectId}:${accountId}`, {
+        subscription: subscription.id,
+        customer: subscription.customer,
+        status: subscription.status,
+        price: item.price.id,
+        product: item.price.product,
+        periodEnd: item.current_period_end,
+      });
+      accounts.set(accountId, subscription.status === 'active');
+    }
     return json({ received: true });
   }
   if (data.object.step === 'status') {
     const { accountId = '' } = data.object;
-    return json({ accountId, paid: accounts.get(accountId) === true });
+    return json({
+      accountId,
+      paid: projectId !== BILLING_PROJECTS.read_error && accounts.get(accountId) === true,
+    });
   }
   const accountId = `stand-in-${accounts.size + 1}`;
   accounts.set(accountId, false);
@@ -210,10 +327,89 @@ export const previewBillingChecks = (broadcast: BroadcastFn): { tick: () => Prom
     ...{ broadcast, pauseMs: 100, environments: standInEnvironments, post: standInApp },
     orgs: () => [{ orgId: getActiveOrgId(), handle: currentDbHandle(), error: null }],
     projectsIn: () =>
-      (['missing_plan', 'no_unlock', 'complete'] as const).flatMap(
-        (kind) => findProject(BILLING_PROJECTS[kind]) ?? [],
-      ),
+      (
+        [
+          'missing_plan',
+          'no_unlock',
+          'complete',
+          'never_unlocks',
+          'read_error',
+          'product_fallback',
+          'signature_accepted',
+          'signed_event_refused',
+          'no_subscription_plan',
+        ] as const
+      ).flatMap((kind) => findProject(BILLING_PROJECTS[kind]) ?? []),
   });
+
+/** Pin a fresh environment after all keys, plans and completed tickets have been seeded. */
+async function seedSignatureCheck(project: Project, version: string): Promise<void> {
+  const db = getDb();
+  const madeAt = Date.now() + 1;
+  preparedEnvironments.set(project.id, {
+    id: `stand-in:${project.id}:${madeAt}`,
+    madeAt,
+    version,
+    url: `http://${project.id}.invalid`,
+  });
+  await previewBillingChecks(() => {}).tick();
+  if (!readBillingCheck(db, project.id, 'sandbox')?.cardId) {
+    throw new Error(`[preview-fixture] ${project.id}: the signature check did not file its card`);
+  }
+}
+
+/** A decided fault followed by an undecided check, through the same stores and job as the app. */
+async function seedRemovedSubscriptionPlans(project: Project): Promise<void> {
+  const orgId = getActiveOrgId();
+  const handle = currentDbHandle();
+  const db = getDb();
+  const key = { orgId, projectId: project.id };
+  const environmentAt = (madeAt: number): TestEnvironment => ({
+    id: `stand-in:${project.id}:${madeAt}`,
+    madeAt,
+    version: 'QA sandbox after the catalog change',
+    url: `http://${project.id}.invalid`,
+  });
+  let environment = environmentAt(Date.now() + 1);
+  const checks = createBillingSiteChecks({
+    broadcast: () => {},
+    pauseMs: 100,
+    orgs: () => [{ orgId, handle, error: null }],
+    projectsIn: () => [project],
+    environments: () => [environment],
+    post: standInApp,
+  });
+  if (!readBillingCheck(db, project.id, 'sandbox')?.cardId) {
+    environment.version = 'QA sandbox before removing subscription plans';
+    await checks.tick();
+    if (!readBillingCheck(db, project.id, 'sandbox')?.cardId) {
+      throw new Error(`[preview-fixture] ${project.id}: the failed check did not file its card`);
+    }
+  }
+  for (const plan of listPlans(key).filter((p) => p.values.billing !== 'free')) {
+    const result = await changePlans({
+      project,
+      orgId,
+      actor: { kind: 'person', name: 'Owner', userId: project.autonomy!.ownerUserId },
+      command: { action: 'archive', planId: plan.id },
+    });
+    if (!result.ok) throw new Error(`[preview-fixture] ${project.id}: ${result.message}`);
+  }
+  if (listPlans(key).some((p) => p.values.billing !== 'free')) {
+    throw new Error(`[preview-fixture] ${project.id}: the paid plans were not archived`);
+  }
+  environment = environmentAt(Date.now() + 1);
+  await checks.tick();
+  const checked = readBillingCheck(db, project.id, 'sandbox');
+  if (
+    checked?.deploymentId !== environment.id ||
+    !checked.unknown.stripe_checkout ||
+    !checked.cardId
+  ) {
+    throw new Error(`[preview-fixture] ${project.id}: the undecided check did not retain its card`);
+  }
+  preparedEnvironments.set(project.id, environment);
+}
 
 /** At every start of the preview. */
 export function startBillingChecks(broadcast: BroadcastFn): void {

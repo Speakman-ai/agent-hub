@@ -37,7 +37,8 @@ import {
   readyTestEnvironments,
   type TestEnvironment,
 } from '../billing/billing-site-watch.js';
-import { appPlans } from '../billing/plan-catalog.js';
+import { getRef, listPlans, patchRef } from '../billing/plan-catalog-store.js';
+import { accountOf, appPlans } from '../billing/plan-catalog.js';
 import { reconcilePlans } from '../billing/plan-reconcile.js';
 import { changePlans } from '../billing/price-change.js';
 import { sandboxWebhookSecret, withTestStripe } from '../billing/stripe-app-env.js';
@@ -144,7 +145,9 @@ describe('the check of the pricing page', () => {
     ],
   ])('names %s, and only that', async (_what, answer, code, text) => {
     const { faults } = await look(answer);
-    expect(faults.map((f) => f.code)).toEqual([code]);
+    expect(faults.map((f) => f.code)).toEqual(
+      code === 'event-does-not-unlock' ? [code, 'paywall-not-seen-open'] : [code],
+    );
     expect(faults[0]!.text).toMatch(text);
     expect(faults[0]!.notClaimed).toBeUndefined();
   });
@@ -174,9 +177,24 @@ describe('the check of the pricing page', () => {
   });
 });
 
+const TEST_PLAN = {
+  key: 'pro',
+  name: 'Pro',
+  billing: 'month' as const,
+  amount: 2000,
+  currency: 'usd' as const,
+  trialDays: 0,
+  priceId: 'price_1',
+  productId: 'prod_1',
+};
+
 /** An app in a test environment that does all the baseline asks for, or all but one thing. */
 function shopApp(secret: string, over: Record<string, unknown> = {}) {
   const paid = new Map<string, boolean>();
+  const events: Array<{
+    type: string;
+    data: { object: { items: { data: Array<{ price: unknown }> } } };
+  }> = [];
   const asked: Array<{ path: string; type: string }> = [];
   const json = (value: unknown, status = 200): SandboxAnswer => ({
     status,
@@ -185,6 +203,7 @@ function shopApp(secret: string, over: Record<string, unknown> = {}) {
   const post = async (url: string, body: string, signature: string): Promise<SandboxAnswer> => {
     const path = url.startsWith('http') ? new URL(url).pathname : url;
     const event = JSON.parse(body);
+    events.push(event);
     asked.push({ path, type: event.type });
     const broken = over[path];
     if (broken instanceof Error) throw broken;
@@ -192,14 +211,21 @@ function shopApp(secret: string, over: Record<string, unknown> = {}) {
     const [, t, v1] = /^t=(\d+),v1=(.+)$/.exec(signature)!;
     const own = createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
     const object = event.data.object;
+    if (v1 !== own && path === STRIPE_WEBHOOK_PATH && over.ignoresSignature) return json({});
     if (v1 !== own && !(path === STRIPE_WEBHOOK_PATH && over.trusting)) return json({}, 400);
     if (path === STRIPE_WEBHOOK_PATH) {
+      if (over.storesProduct && object.items.data[0].price.product !== 'prod_1') {
+        return json({ error: 'missing product' }, 400);
+      }
       if (!over.forgets) paid.set(object.metadata.account_id, object.status === 'active');
       if (v1 !== own && over.trusting === 'refuses') return json({}, 400);
       return json({ received: true });
     }
     if (object.step === 'status') {
-      return json({ accountId: object.accountId, paid: paid.get(object.accountId) });
+      return json({
+        accountId: object.accountId,
+        paid: over.readsWrong ? false : paid.get(object.accountId),
+      });
     }
     const accountId = `a${paid.size + 1}`;
     paid.set(accountId, over.open === true);
@@ -209,14 +235,14 @@ function shopApp(secret: string, over: Record<string, unknown> = {}) {
       ...(over.started as object),
     });
   };
-  return { asked, post };
+  return { asked, post, paid, events };
 }
 
 describe('the check in a test environment', () => {
   const look = async (over: Record<string, unknown> = {}, built = true) => {
     const app = shopApp('whsec_test', over);
     const result = await checkSandboxBilling(
-      { secret: 'whsec_test', priceId: 'price_1', built },
+      { secret: 'whsec_test', plan: TEST_PLAN, built },
       { post: app.post, isGone: () => false, pauseMs: 0 },
     );
     return { ...app, result, faults: faultsSeen(BILLING_CHECKS.sandbox, result) };
@@ -228,6 +254,11 @@ describe('the check in a test environment', () => {
     expect(new Set(asked.map((a) => a.path))).toEqual(
       new Set([BILLING_CHECK_PATH, STRIPE_WEBHOOK_PATH]),
     );
+  });
+
+  it('accepts the fallback when the handler stores the price and product', async () => {
+    const { result } = await look({ storesProduct: true });
+    expect(Object.values(result)).toEqual(Object.keys(result).map(() => ({ is: 'ok' })));
   });
 
   const gone = { status: 404, body: 'Not found' };
@@ -261,6 +292,12 @@ describe('the check in a test environment', () => {
     ['a free account that is paid', { open: true }, 'paywall-open', /before anybody paid/],
     ['no account', started({ accountId: null }), 'paywall-silent', /does not say/],
     ['no webhook', { [STRIPE_WEBHOOK_PATH]: gone }, 'webhook-missing', /no webhook at/],
+    [
+      'a webhook that ignores bad signatures',
+      { ignoresSignature: true },
+      'webhook-unverified',
+      /wrong signature/,
+    ],
     ['a webhook that trusts anybody', { trusting: true }, 'webhook-unverified', /wrong signature/],
     [
       'a webhook that stores what it then refuses',
@@ -282,7 +319,9 @@ describe('the check in a test environment', () => {
     ],
   ])('names %s, and only that', async (_what, over, code, text) => {
     const { faults } = await look(over);
-    expect(faults.map((f) => f.code)).toEqual([code]);
+    expect(faults.map((f) => f.code)).toEqual(
+      code === 'event-does-not-unlock' ? [code, 'paywall-not-seen-open'] : [code],
+    );
     expect(faults[0]!.text).toMatch(text);
   });
 
@@ -295,7 +334,10 @@ describe('the check in a test environment', () => {
 
   it('files nothing while the app is not finished', async () => {
     const { faults } = await look({ forgets: true }, false);
-    expect(faults).toMatchObject([{ code: 'event-does-not-unlock', notClaimed: true }]);
+    expect(faults).toMatchObject([
+      { code: 'event-does-not-unlock', notClaimed: true },
+      { code: 'paywall-not-seen-open', notClaimed: true },
+    ]);
   });
 
   it.each<[string, Record<string, unknown>]>([
@@ -309,6 +351,20 @@ describe('the check in a test environment', () => {
     expect(faults).toEqual([]);
     expect(open(result)).not.toEqual([]);
   });
+
+  it.each([null, { ...TEST_PLAN, productId: null }, { ...TEST_PLAN, priceId: null }])(
+    'makes no request and decides no fault without a usable sandbox plan: %j',
+    async (plan) => {
+      const post = vi.fn();
+      const result = await checkSandboxBilling(
+        { secret: 'whsec_test', plan, built: true },
+        { post, isGone: () => false },
+      );
+      expect(post).not.toHaveBeenCalled();
+      expect(Object.values(result).every((v) => v.is === 'undecided')).toBe(true);
+      expect(faultsSeen(BILLING_CHECKS.sandbox, result)).toEqual([]);
+    },
+  );
 
   it('signs as Stripe does, and posts to the environment without following redirects', async () => {
     const fetched = vi.fn().mockResolvedValue(new Response('{"paid":true}', { status: 200 }));
@@ -347,7 +403,7 @@ describe('an answer too long to read', () => {
   it.each(['checkout', 'status'])('decides no fault at the step %s', async (step) => {
     const shop = shopApp('whsec_test');
     const result = await checkSandboxBilling(
-      { secret: 'whsec_test', priceId: 'price_1', built: true },
+      { secret: 'whsec_test', plan: TEST_PLAN, built: true },
       {
         post: async (path, body, signature) => {
           const answer = await shop.post(path, body, signature);
@@ -680,7 +736,8 @@ describe('after a production deploy', () => {
     pricing = html('', { status: 503 });
     await deployAndLook();
     expect(columnOf(cards()[0]!)).toBe('To Do');
-    expect(standing('pricing_page').state).toBe('failing');
+    expect(standing('pricing_page').state).toBe('unknown');
+    expect(billingCheckStanding(getDb(), key(), 'live').state).toBe('unknown');
   });
 
   it('throws away what it saw when another version took over meanwhile', async () => {
@@ -717,26 +774,31 @@ describe('in a test environment', () => {
     expect(calls).toEqual([]);
   });
 
-  it('files one card that names the step, however many environments fail', async () => {
-    await connect('live', 'sandbox');
-    await built();
-    app = shopApp(sandboxWebhookSecret(key())!, { forgets: true });
-    await startEnvironment();
-    await startEnvironment();
-    const [card, ...more] = cards();
-    expect(more).toEqual([]);
-    expect(card!.description).toContain('did not turn the account to paid');
-    expect(card!.description).toContain('setup:stripe_webhook');
-    expect(card!.description).not.toMatch(/setup:stripe_checkout|refused to start/);
-    expect(standing('stripe_webhook').state).toBe('failing');
-    expect(standing('stripe_checkout').state).toBe('ready');
-    // It was never seen to open, so nobody can say that it works.
-    expect(standing('paywall').state).toBe('unknown');
-    expect(columnOf(card!)).toBe('To Do');
-    app = shopApp(sandboxWebhookSecret(key())!);
-    await startEnvironment();
-    expect(columnOf(cards()[0]!)).toBe('Done');
-  });
+  it.each([{ forgets: true }, { readsWrong: true }])(
+    'names both items when paid access stays locked: %j',
+    async (broken) => {
+      await connect('live', 'sandbox');
+      await built();
+      app = shopApp(sandboxWebhookSecret(key())!, broken);
+      await startEnvironment();
+      await startEnvironment();
+      if ('readsWrong' in broken) expect([...app.paid.values()]).toContain(true);
+      const [card, ...more] = cards();
+      expect(more).toEqual([]);
+      expect(card!.description).toContain('did not turn the account to paid');
+      expect(card!.description).toContain('setup:stripe_webhook');
+      expect(card!.description).toContain('setup:paywall');
+      expect(card!.description).not.toMatch(/setup:stripe_checkout|refused to start/);
+      expect(standing('stripe_webhook').state).toBe('failing');
+      expect(standing('stripe_checkout').state).toBe('ready');
+      // It was never seen to open, so nobody can say that it works.
+      expect(standing('paywall').state).toBe('failing');
+      expect(columnOf(card!)).toBe('To Do');
+      app = shopApp(sandboxWebhookSecret(key())!);
+      await startEnvironment();
+      expect(columnOf(cards()[0]!)).toBe('Done');
+    },
+  );
 
   it('files none while the tickets are not all merged', async () => {
     await connect('sandbox');
@@ -745,6 +807,112 @@ describe('in a test environment', () => {
     await startEnvironment();
     expect(cards()).toEqual([]);
     expect(standing('stripe_webhook').state).toBe('missing');
+  });
+
+  it('leaves an existing repair card open when the catalog cannot construct an event', async () => {
+    await connect('sandbox');
+    await built();
+    app = shopApp(sandboxWebhookSecret(key())!, { forgets: true });
+    await startEnvironment();
+    const card = cards()[0]!;
+    const plan = listPlans(key()).find((p) => p.values.billing === 'month')!;
+    const ref = getRef(plan.id, 'sandbox', accountOf(key(), 'sandbox')!);
+    patchRef(plan.id, 'sandbox', accountOf(key(), 'sandbox')!, { productId: null });
+    app = shopApp(sandboxWebhookSecret(key())!);
+    await startEnvironment();
+    expect(app.asked).toEqual([]);
+    const check = readBillingCheck(getDb(), project.id, 'sandbox')!;
+    expect(check.unknown.paywall?.reason).toContain('no complete subscription plan');
+    expect(check.faults.map((f) => f.item)).toEqual(['stripe_webhook', 'paywall']);
+    expect(cards()).toHaveLength(1);
+    expect(columnOf(card)).toBe('To Do');
+    expect(cards()[0]!.id).toBe(card.id);
+    for (const id of ['stripe_checkout', 'stripe_webhook', 'paywall'] as const) {
+      expect(standing(id)).toMatchObject({
+        state: 'unknown',
+        reason: expect.stringContaining('no complete subscription plan'),
+      });
+      expect(standing(id).reason).not.toContain('did not turn the account to paid');
+    }
+    expect(billingCheckStanding(getDb(), key(), 'sandbox')).toMatchObject({
+      state: 'unknown',
+      reason: expect.stringContaining('no complete subscription plan'),
+    });
+    expect(billingCheckStanding(getDb(), key(), 'sandbox').reason).not.toContain(
+      'did not turn the account to paid',
+    );
+    const rows = await readSetupStatus(deps() as SetupStatusDeps, project, { fresh: true });
+    for (const id of ['stripe_checkout', 'stripe_webhook', 'paywall', 'billing_sandbox_check']) {
+      expect(rows!.find((row) => row.id === id)).toMatchObject({
+        state: 'unknown',
+        reason: expect.stringContaining('no complete subscription plan'),
+      });
+    }
+    // Older stored checks have no distinction between current and retained faults.
+    getDb()
+      .prepare('UPDATE billing_site_checks SET faults = ? WHERE project_id = ? AND kind = ?')
+      .run(
+        JSON.stringify(check.faults.map(({ observed: _, ...fault }) => fault)),
+        project.id,
+        'sandbox',
+      );
+    expect(standing('paywall').state).toBe('unknown');
+    expect(billingCheckStanding(getDb(), key(), 'sandbox').state).toBe('unknown');
+    await startEnvironment();
+    expect(cards()).toHaveLength(1);
+    expect(columnOf(cards()[0]!)).toBe('To Do');
+    // A later decided pass, not an unknown result, closes the same repair.
+    patchRef(plan.id, 'sandbox', accountOf(key(), 'sandbox')!, ref);
+    await startEnvironment();
+    expect(billingCheckStanding(getDb(), key(), 'sandbox').state).toBe('ready');
+    expect(standing('paywall').state).toBe('ready');
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]!.id).toBe(card.id);
+    expect(columnOf(cards()[0]!)).toBe('Done');
+  });
+
+  it('keeps an observed signature fault failing when unlock is undecided in the same run', async () => {
+    await connect('sandbox');
+    await built();
+    app = shopApp(sandboxWebhookSecret(key())!, { forgets: true });
+    await startEnvironment();
+    app = shopApp(sandboxWebhookSecret(key())!, { trusting: true });
+    await startEnvironment();
+    expect(standing('stripe_webhook')).toMatchObject({
+      state: 'failing',
+      reason: expect.stringContaining('wrong signature turned an account to paid'),
+    });
+    expect(standing('paywall').state).toBe('unknown');
+    expect(billingCheckStanding(getDb(), key(), 'sandbox')).toMatchObject({
+      state: 'missing',
+      reason: expect.stringContaining('wrong signature turned an account to paid'),
+    });
+    expect(billingCheckStanding(getDb(), key(), 'sandbox').reason).not.toContain(
+      'did not turn the account to paid',
+    );
+    expect(cards()).toHaveLength(1);
+    expect(columnOf(cards()[0]!)).toBe('To Do');
+  });
+
+  it('uses only the product and price of the current sandbox account', async () => {
+    await connect('live', 'sandbox');
+    await built();
+    const plan = listPlans(key()).find((p) => p.values.billing === 'month')!;
+    patchRef(plan.id, 'sandbox', accountOf(key(), 'sandbox')!, {
+      productId: 'prod_current_sandbox',
+    });
+    await startEnvironment();
+    const catalog = JSON.parse(appPlans(key(), 'sandbox'));
+    const expected = catalog.plans.find((p: { billing: string }) => p.billing === 'month');
+    expect(
+      app.events.find((e) => e.type === 'customer.subscription.created')?.data.object.items.data[0]
+        .price,
+    ).toMatchObject({ id: expected.priceId, product: expected.productId });
+    const live = JSON.parse(appPlans(key(), 'live')).plans.find(
+      (p: { billing: string }) => p.billing === 'month',
+    );
+    expect(expected.priceId).not.toBe(live.priceId);
+    expect(expected.productId).not.toBe(live.productId);
   });
 
   it('asks none that is older than the keys or the last one tried, or that went away', async () => {

@@ -103,7 +103,11 @@ export function recordBillingCheck(
       });
       saveBillingCheck(db, project.id, kind, {
         ...{ cardId: card.cardId, cardFaults: card.cardFaults, cardBody: card.cardBody },
-        ...{ deploymentId: id, version, versionAt, checkedAt: now, faults },
+        ...{ deploymentId: id, version, versionAt, checkedAt: now },
+        faults: faults.map((fault) => ({
+          ...fault,
+          observed: result[fault.code]?.is === 'fault',
+        })),
         unknown: undecidedNow(checks, before, result, id),
       });
       return {
@@ -207,11 +211,9 @@ export async function postToEnvironment(
 }
 
 /** What a checkout can be started for in the sandbox: a subscription with a price there. */
-function sandboxPrice(key: ProjectKey): string | null {
+function sandboxPlan(key: ProjectKey): AppPlan | null {
   const { plans } = JSON.parse(appPlans(key, 'sandbox')) as AppPlans;
-  return (
-    plans.find((p) => (p.billing === 'month' || p.billing === 'year') && p.priceId)?.priceId ?? null
-  );
+  return plans.find((p) => (p.billing === 'month' || p.billing === 'year') && p.priceId) ?? null;
 }
 
 /** An environment keeps what it was started with, so an older one says nothing of now. */
@@ -269,7 +271,7 @@ export function createBillingSiteChecks(deps: BillingChecksDeps): { tick: () => 
     label: 'billing sandbox',
     serving: (project, orgId) => {
       const key = { orgId, projectId: project.id };
-      if (!sandboxWebhookSecret(key) || !sandboxPrice(key)) return null;
+      if (!sandboxWebhookSecret(key)) return null;
       const env = newest(project.id);
       if (!env || !hasCurrentSettings(key, env)) return null;
       const last = readBillingCheck(getDb(), project.id, 'sandbox');
@@ -280,9 +282,9 @@ export function createBillingSiteChecks(deps: BillingChecksDeps): { tick: () => 
     async look({ project, orgId, id, same }) {
       const key = { orgId, projectId: project.id };
       const secret = sandboxWebhookSecret(key);
-      const priceId = sandboxPrice(key);
+      const plan = sandboxPlan(key);
       const env = newest(project.id);
-      if (!secret || !priceId || env?.id !== id) return null;
+      if (!secret || env?.id !== id) return null;
       // Unfinished work is judged by nobody: all three have to be merged.
       const merged = builtBy(getDb(), project.id, env.madeAt);
       const items = new Set<BillingItemId>(Object.values(BILLING_CHECKS.sandbox));
@@ -290,7 +292,7 @@ export function createBillingSiteChecks(deps: BillingChecksDeps): { tick: () => 
       const post: SandboxPost = (path, body, signature) =>
         send.get(new URL(path, env.url).href, body, signature);
       const result = await checkSandboxBilling(
-        { secret, priceId, built: [...items].every((item) => merged.has(item)) },
+        { secret, plan, built: [...items].every((item) => merged.has(item)) },
         { post, isGone: (err) => err instanceof SiteVersionChanged, pauseMs: deps.pauseMs },
       );
       return {

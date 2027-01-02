@@ -3661,12 +3661,18 @@ features:
     steps:
       - Open /#/launch:self-running-launch-billing and follow the link to the epic to see the billing tickets
       - Open /#/project-settings%3Aself-running-billing-complete%3Asetup to see the results of both checks
+      - Open /#/project-settings%3Aqa-billing-never-unlocks%3Asetup or /#/project-settings%3Aqa-billing-paywall-read-error%3Asetup, then open the billing repair card from the project board
+      - Open /#/project-settings%3Aqa-billing-product-fallback%3Asetup to see a check that stores the catalog price and product through the sandbox fallback
+      - Open /#/project-settings%3Aqa-billing-no-subscription-plan%3Asetup, then open its board to inspect the retained repair card
       - Run a production deploy on Deployments of a project named here, wait up to half a minute, then open its board and its Setup tab
     proof:
       - 'The epic of "Self-running (launch, plan with billing)" (self-running-launch-billing) has a phase "Getting paid" with five tickets. "Stripe''s hosted Checkout" has the line AGENT_HUB_STRIPE_REFUSED with its places for status, type and code'
       - 'The epic of "Self-running (launch, plan to approve)" (self-running-launch-approval), which has no Stripe account, has no billing ticket, and its description says "Billing is left out" and why'
       - '"Self-running (billing, a plan missing on the site)" (self-running-billing-missing-plan) sells Starter, Pro and Team, and its pricing page leaves out Team. A production deploy files one card "Billing check of the live site: the pricing page" that names Team. A second deploy adds none'
       - '"Self-running (billing, paid but not unlocked)" (self-running-billing-no-unlock) has a sandbox alone. Its checks run by themselves: three environments follow each other in the first three minutes after the boot, each fails, and there is one card "Billing check in a test environment: ..." that says a signed test subscription event did not turn the account to paid'
+      - 'qa-billing-never-unlocks and qa-billing-paywall-read-error both report the webhook and paywall failing, with one repair card naming setup:stripe_webhook and setup:paywall and saying paid access stayed locked. The second app stores the subscription correctly but reads it incorrectly'
+      - 'qa-billing-product-fallback reports checkout, webhook, paywall and the sandbox billing check ready, with no repair card. Its webhook requires and stores the distinct sandbox catalog price and product after the prescribed resource_missing fallback'
+      - 'qa-billing-no-subscription-plan reports checkout, webhook, paywall and the sandbox billing check Unknown because the current catalog cannot construct a subscription event. Its earlier repair card stays open, with no second card'
       - '"Self-running (billing, everything there)" (self-running-billing-complete) has no card. Its Setup tab says that the check in a test environment passed, and after a production deploy that the one of the live site did. Only the customer portal is Unknown, since no check can open it'
       - '"Self-running (next epic, Stripe account to connect)" (self-running-next-billing) has the epic "First version" with one open ticket and no account. Connect it in Payments with the keys rk_live_hub_ok_later and rk_live_app_ok_later, then move the ticket to Done. Within four minutes the next epic has the five billing tickets in the phase Repairs, with the rules in their text'
       - 'Harbor Ledger has no Launch page, no Setup tab, no Payments tab and no such tickets or cards'

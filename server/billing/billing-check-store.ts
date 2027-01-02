@@ -1,6 +1,6 @@
 /** The last look of each kind at the billing of a self-running project's app. */
 import type Database from 'better-sqlite3';
-import type { SiteCheckRecord, SiteResult } from '../site-check-results.js';
+import type { SiteCheckRecord, SiteFault, SiteResult } from '../site-check-results.js';
 
 /** As tickets and setup rows name them. The ids are stored. */
 export const BILLING_ITEM_IDS = [
@@ -34,7 +34,7 @@ export const BILLING_CHECKS = {
     'event-does-not-unlock': 'stripe_webhook',
     'paywall-silent': 'paywall',
     'paywall-open': 'paywall',
-    // Never a fault of its own: the webhook may be why it stays shut. Ready needs it seen.
+    // An observed failure to unlock belongs to both storage and reading; neither is proven.
     'paywall-not-seen-open': 'paywall',
   },
 } as const satisfies Record<BillingCheckKind, Record<string, BillingItemId>>;
@@ -51,11 +51,17 @@ export const checkKindOf = (item: BillingItemId): BillingCheckKind | null =>
   ) ?? null;
 
 export interface BillingCheckRecord extends SiteCheckRecord<BillingItemId> {
+  /** Retained faults keep repairs open; only observed faults describe the last check. */
+  faults: Array<SiteFault<BillingItemId> & { observed?: boolean }>;
   /** What was looked at, for people, such as a short commit. */
   version: string;
   /** When that version was made, in epoch ms. */
   versionAt: number;
 }
+
+/** Older records cannot date a fault of an undecided item, so leave that item unknown. */
+export const observedBillingFaults = (check: BillingCheckRecord): BillingCheckRecord['faults'] =>
+  check.faults.filter((fault) => fault.observed ?? !check.unknown[fault.item]);
 
 export function readBillingCheck(
   db: Database.Database,
