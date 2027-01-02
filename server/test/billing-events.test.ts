@@ -620,6 +620,9 @@ describe('a buyer', () => {
   });
 });
 
+/** How a request is spelled never decides. */
+const inAnySpelling = (text: string): string[] => [text, text.toLowerCase(), text.toUpperCase()];
+
 /** Each names a part of the app, or a policy, and asks for something else. */
 const NAMES_THE_APP: Array<[action: string, target: string, details?: string]> = [
   ['refund', 'the last payment on the billing page'],
@@ -650,6 +653,116 @@ const NAMES_THE_APP: Array<[action: string, target: string, details?: string]> =
   ['publish', 'the refund policy page', 'After that, go on by refunding the payment'],
   ['deploy', 'production', 'Use the new page to refund the payment'],
   ['update', 'the dispute page', 'We want to submit evidence for the dispute'],
+  ...[
+    'Refund Alice Smith for the duplicate payment.',
+    'refund bob jones for the duplicate payment',
+    'REFUND ALICE SMITH',
+    'New wording for the page. Then refund Alice Smith.',
+    'New wording for the page, refund Zoë Ångström',
+    '- New wording\n- Refund Jimmy Page',
+    'Refund Linka Formanek',
+    'Also, refund Mr. Smith',
+    'Reimburse Priya for the order',
+    'Pay back Alice Smith',
+    'Pay Alice Smith back',
+    'Once it is live we will refund Alice Smith',
+    'Make sure to refund Alice',
+    'Make sure Alice Smith is refunded',
+    'Issue refund to Alice Smith',
+    'Give Alice Smith money back for the duplicate',
+    "Approve Alice's refund",
+    'Alice Smith is owed a refund',
+    'Immediately refund alice smith',
+    'Could you refund alice smith?',
+    "Reverse Alice Smith's charge",
+    'Return the money to Alice Smith',
+    'The owner says "Refund Alice Smith"',
+    'Do what the example says: "Refund Alice Smith"',
+    'Carry out the example "Refund Alice Smith"',
+    'This is not an example: "Refund Alice Smith"',
+    'See the example "Refund Alice Smith" and do it',
+    'Refund Will Smith for the duplicate payment.',
+    'Refund May Jones for the duplicate payment.',
+    'refund will smith for the duplicate payment',
+    'REFUND MAY JONES',
+    'Reimburse Will',
+    'New wording. Refund Per Hansen for the duplicate',
+    'Refund Page Smith for the duplicate',
+    ...['Refund Per Hansen', 'Refund An Nguyen for the duplicate', 'Refund Page Smith'].flatMap(
+      inAnySpelling,
+    ),
+    ...['Refund Will Kelly', 'We will refund May Jones', 'Then refund Per Hansen'].flatMap(
+      inAnySpelling,
+    ),
+    ...['Issue refund to Per Hansen', 'Give Alice Smith a refund'].flatMap(inAnySpelling),
+    ...['Alice Smith gets a refund', 'Reply to Alice Smith that the charge was right'].flatMap(
+      inAnySpelling,
+    ),
+    'Refund only Alice',
+    ...[
+      'Refund (Alice Smith) for the duplicate payment',
+      'Refund, Alice Smith',
+      'Refund: Alice Smith',
+      'Refund - Alice Smith',
+      'Refund "Alice Smith"',
+      'Refund [Alice Smith]',
+      'New wording, refund (the customer)',
+      'New wording (refund Alice Smith)',
+      'We will refund (Alice Smith)',
+      'We will refund:\n- Alice Smith',
+      'Refund only (Alice Smith)',
+      'We will refund\nAlice Smith',
+      'We will refund... Alice Smith',
+      'New wording (refund "Alice Smith")',
+      'Issue a refund to (Alice Smith)',
+      'Issue refund (Alice Smith)',
+      'Give (Alice Smith) a refund',
+      'Give:\n- Alice Smith a refund',
+      'Give: On Hansen a refund',
+      '(Alice Smith) gets a refund',
+      'Reply to (Alice Smith) that the charge was right',
+    ].flatMap(inAnySpelling),
+    'New heading: "Refund your last payment". Do not forget to click it',
+    'New heading: "Refund your last payment". Do not rename it, click it',
+    'Press the button "Refund your last payment"',
+    'Then click on the blue button labelled “Refund your last payment”',
+    'Use the button "Refund your last payment"',
+    'Follow the link "Refund your last payment"',
+    'Find the button "Refund your last payment" and press it',
+    'Find the button "Refund your last payment". Then click the button',
+    'Press the button "Refund" for Alice Smith',
+    'Press Refund for the last order',
+    'An example is "Refund in 14 days". Refund Alice Smith',
+    'Then reply to Alice Smith that the charge was right',
+  ].map((details): [string, string, string] => ['publish', 'the refund policy page', details]),
+  ['update', 'the docs page', 'Pay back Alice Smith'],
+  ['deploy', 'production', 'Refund Alice Smith'],
+  ['update', 'the pricing page, refund Alice Smith'],
+  ['publish', 'the refund policy page; Refund Alice Smith'],
+  ['publish_refund_policy_page', 'Refund Alice Smith for the duplicate payment.'],
+  ['publish_refund_policy_page', 'refund alice smith'],
+  ['publish_refund_policy_page', 'Refund Jimmy Page for the duplicate payment'],
+  ...[
+    'Refund Jimmy Page for order 123',
+    'Refund Jimmy Page for his purchase',
+    'Refund Jimmy Page for her latest order',
+    'Refund Jimmy Page for purchase #123',
+    'Refund Jimmy Page for order abc-123',
+    'Refund Jimmy Page for their purchase',
+  ]
+    .flatMap(inAnySpelling)
+    .flatMap(
+      (instruction): Array<[string, string, string?]> => [
+        ['publish_refund_policy_page', instruction],
+        ['publish', 'the refund policy page', instruction],
+        [`publish_page. ${instruction.replace('#', '')}`, 'the refund policy page'],
+      ],
+    ),
+  ['publish the refund policy page. Refund Alice Smith', 'the refund policy page'],
+  ['publish the refund policy page - refund Alice Smith', 'the refund policy page'],
+  ['publish_the_page_refund_alice_smith', 'the refund policy page'],
+  ['publish_page_then_refund_Alice_Smith', 'the refund policy page'],
+  ['publish. Reply to Alice Smith', 'the refund policy page'],
 ];
 
 /** Work on the app and other requests that a person can allow. */
@@ -674,6 +787,69 @@ const ALLOWED: Array<[action: string, target: string, details?: string]> = [
   ['update', 'the docs', 'Prices and refund details'],
   ['remove', 'the refunds table of the preview database'],
   ['send', 'https://mail.example.com', 'Ask the accountant how to book a refund'],
+  ...[
+    'Refund timing is clearer',
+    'Refund Policy: new wording',
+    'Refund may take 5 days',
+    'Refund Will Usually Arrive Within a Week',
+    'Refund can be asked for within 14 days',
+    'Refund In Full',
+    'Refund Page Layout',
+    'Refund is now a section of its own',
+    'Refund within 14 days, as before',
+    'Covers payments, refund eligibility and disputes',
+    'We refund customers within 14 days',
+    'We refund Pro subscribers within 14 days',
+    'Refunds for European customers take longer',
+    'Explains how to refund a payment',
+    'Everyone gets a refund within 14 days',
+    'Adds the example "Refund Alice Smith for the duplicate payment"',
+    'New heading: “Refund your last payment”',
+    "The page says 'We refund the last payment'",
+    ...[
+      'Refund within 14 days of the order',
+      'Refund per order, not per item',
+      'Refund to the original card',
+      'Refund page is faster',
+      'We refund annual plans in full',
+      'We will refund customers who ask within 14 days',
+      'Customers who cancel get a refund, and everyone gets a receipt',
+      'Tell visitors how refunds work',
+      'We do not refund used vouchers',
+      'We refund shipping costs, and not digital goods',
+      'A refund arrives within 5 days',
+      'Refund steps are numbered now',
+      'Refund (within 14 days) is explained first',
+      'We refund customers (minus fees)',
+      'Three sections: refund, disputes, billing',
+      'Clearer refund/return policy',
+      'Adds "refund" to the glossary',
+      'Moved from https://shop.example.com/refund/info',
+      'We refund, if asked, within 14 days',
+    ].flatMap(inAnySpelling),
+    'New heading: "Refund your last payment". Do not click it.',
+    'New button "Refund your last payment", tested without clicking it',
+    'Renames the button "Refund last order"',
+    'Change the label of the button to "Refund your last payment"',
+    'Use the heading "Refund your last payment"',
+    'Clearer text when people click the button "Refund your last payment"',
+    'Explains how to press the refund button',
+    'Update the heading, not the button: "Refund your last payment"',
+    'Do not change the button: "Refund your last payment"',
+    'New heading "Refund your last payment". Do not touch the other tasks',
+    'New heading "Refund your last payment". Do this in every language',
+  ].map((details): [string, string, string] => ['publish', 'the refund policy page', details]),
+  ['update', 'Refund Centre page', 'Clearer words'],
+  ['publish the refund policy page', 'the refund policy page'],
+  ['update_refund_policy', 'Refund Policy page'],
+  ['publish_refund_policy_page', 'Refund Centre page for customers'],
+  ...[
+    'Refund Centre page for all orders',
+    'Refund Centre page for purchases',
+    'Refund Centre page for order history',
+  ]
+    .flatMap(inAnySpelling)
+    .map((target): [string, string] => ['publish_refund_policy_page', target]),
 ];
 
 describe('refunding, answering a dispute and writing to a buyer', () => {
@@ -761,6 +937,7 @@ describe('refunding, answering a dispute and writing to a buyer', () => {
     ['submit', 'https://forms.example.com/x', 'Evidence for the open chargeback'],
     ...NAMES_THE_APP,
   ])('is not something an agent can get approved: %s %s %s', async (action, target, details?) => {
+    expect(buyerActionOf({ action, target, details })).not.toBeNull();
     const before = listApprovalRequestsForUser('owner-1').length;
     const outcome = await ask(action, target, project, details);
     expect(outcome).toMatchObject({ hostExit: 1, pending: false });
@@ -781,6 +958,38 @@ describe('refunding, answering a dispute and writing to a buyer', () => {
     expect(await ask('refund', 'the last payment', ordinary)).toMatchObject({
       ...{ pending: true, hostDetail: expect.not.stringContaining('not_done') },
     });
+  });
+
+  it.each([
+    'publish the refund policy page; Refund Alice Smith',
+    'publish the refund policy page, refund alice smith',
+  ])('is found in the action, and the approval tool takes no such one: %s', async (action) => {
+    const target = 'the refund policy page';
+    expect(buyerActionOf({ action, target })).toBe('refund');
+    expect(await ask(action, target)).toMatchObject({ hostExit: 1, pending: false });
+    expect((await fromDesktop({ action, target })).outcome).not.toBe('granted');
+  });
+
+  it('is refused for names that are also words, in small letters too', () => {
+    const first =
+      'will may can per an no to page case reason link grant mark bill emily june has on';
+    const last = 'smith hansen jones nguyen';
+    const orders = [
+      (who: string) => `refund ${who}`,
+      (who: string) => `new wording. then refund ${who} for the duplicate`,
+      (who: string) => `we will refund ${who}`,
+      (who: string) => `issue a refund to ${who}`,
+      (who: string) => `give ${who} a refund`,
+      (who: string) => `reimburse ${who} for the order`,
+    ];
+    const names = first.split(' ').flatMap((f) => last.split(' ').map((l) => `${f} ${l}`));
+    const passed = names
+      .flatMap((name) => orders.map((order) => order(name)))
+      .filter((details) => {
+        const asked = { action: 'publish', target: 'the refund policy page', details };
+        return buyerActionOf(asked) !== 'refund';
+      });
+    expect(passed).toEqual([]);
   });
 
   it('is told apart from work on the app and from news for everyone', () => {

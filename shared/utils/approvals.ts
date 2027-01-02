@@ -195,6 +195,15 @@ export function sortPendingApprovals(list: readonly ApprovalWire[]): ApprovalWir
   return list.filter((a) => a.status === 'pending').sort((a, b) => a.requestedAt - b.requestedAt);
 }
 
+/**
+ * What Settings, Approvals lists as waiting. Only self-running projects have a list of
+ * actions that always wait for a person, and nobody may be in the session that asked. Any
+ * other request holds up a turn and is answered in its session.
+ */
+export function approvalsForSettings(list: readonly ApprovalWire[]): ApprovalWire[] {
+  return list.filter((a) => !!a.alwaysAskKind);
+}
+
 /** "expires in 3h", "expires in 12m", "expires in under a minute". */
 export function formatApprovalExpiry(expiresAt: number, now: number = Date.now()): string {
   const ms = expiresAt - now;

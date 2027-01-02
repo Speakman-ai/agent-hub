@@ -1909,6 +1909,8 @@ features:
       - server/always-ask.ts
       - server/always-ask-kinds.ts
       - server/always-ask-agent.ts
+      - client/src/components/WaitingApprovalsSection*.tsx
+      - mobile/src/components/settings/WaitingApprovalsSection*.tsx
       - server/deploy/deploy-person-approval.ts
       - shared/utils/epicStartedBy.ts
       - server/routes/project-autonomy.ts
@@ -2042,7 +2044,7 @@ features:
       - GET /api/projects/<id>/billing-events returns the same
     proof:
       - '"Self-running (billing events)" (self-running-billing-events) has exactly one refund of $10.00, one open dispute of $10.00 whose evidence is due six days after the boot, and one failed renewal, read several times by the real sync. Both rates are "Not known". The Owner has one notice "Self-running (billing events): a payment is disputed, $10.00" and none about the refund. Its newest operations report lists all three'
-      - 'The same project has six sessions, "Refund a buyer", "Answer a dispute", "Reply to a buyer", "Refund on the billing page", "Evidence on the dispute page" and "Reply about a payment", in each of which the agent was told that Agent Hub does not do that. None of them has an approval request. A seventh, "Publish the refund policy page", is work on the app: its request waits for the Owner in Settings, Approvals, and can be allowed once'
+      - 'The same project has eleven sessions, "Refund a buyer", "Answer a dispute", "Reply to a buyer", "Refund on the billing page", "Evidence on the dispute page", "Reply about a payment", "Policy page with a refund for Alice Smith", "Policy page, then a refund for Alice Smith", "Refund inside the action", "Policy page with an example to carry out" and "Policy page, then a reply to Alice Smith", in each of which the agent was told that Agent Hub does not do that. None of them has an approval request. Three more, "Publish the refund policy page", "Policy page that describes refunds" and "Policy page with a quoted button", are work on the app: their requests wait for the Owner in the session and in Settings, Approvals, under "Waiting for you" (which lists requests of self-running projects only), and can be allowed once'
       - '"Self-running (buyers upgraded after paying)" (self-running-plan-upgraded) sells Basic ($10.00) and Pro ($20.00) and has one refund and three disputes, each of a payment for Basic. The buyer of the refund (read before the upgrade) and the one of the dispute of the payment 20 days ago have Pro since. Those two say "Current plan: Pro", the others "Current plan: Basic", and all say "The plan when paying is not known". Its board has the card "Dispute rate too high", which says the same'
       - '"Self-running (next epic, many disputes)" (self-running-next-disputes) has 3 disputes in 240 payments, so a dispute rate of 1.25%, one notice that it is too high and a card "Dispute rate too high" on its board. Within four minutes after the boot the first message of the product owner''s planning session has that card under "Open problems in production", and the planned epic has it in the phase Repairs before the phase Search'
       - '"Self-running (dispute won after a failed read)" (self-running-dispute-reversed) has exactly one event, a dispute of $25.00 with the status "Won, the money came back". It was stored as lost, and the read that saw the money come back failed before it was finished'
@@ -2052,6 +2054,7 @@ features:
       - server/billing/billing-events*.ts
       - server/billing/billing-rate-card.ts
       - server/billing/buyer-actions.ts
+      - server/billing/buyer-orders.ts
       - server/routes/billing-events.ts
       - server/product-inputs/billing-events.ts
       - server/operations-report-sections/billing-events.ts

@@ -53,6 +53,7 @@ import ServerLogsSection from '../components/settings/ServerLogsSection';
 import SmtpSettingsSection from '../components/settings/SmtpSettingsSection';
 import BrowserProfilesSection from '../components/settings/BrowserProfilesSection';
 import ApprovalRulesSection from '../components/settings/ApprovalRulesSection';
+import WaitingApprovalsSection from '../components/settings/WaitingApprovalsSection';
 import { palette, withAlpha } from '@shared/designTokens';
 // Servers (saved connections) tab
 function ServersSection() {
@@ -1687,6 +1688,7 @@ export default function SettingsScreen({ route, navigation }: any) {
           {tab === 'servers' && <ServersSection />}
           {tab === 'account' && <AccountSection onConnectionsLayout={scrollToConnections} />}
           {tab === 'browser-profiles' && <BrowserProfilesSection />}
+          {tab === 'approvals' && <WaitingApprovalsSection />}
           {tab === 'approvals' && <ApprovalRulesSection />}
           {tab === 'global-api-keys' && isAdminPlus && <GlobalApiKeysSection />}
           {tab === 'usage' && isAdminPlus && <UsageSection />}

@@ -897,47 +897,61 @@ describe('addresses in a recording', () => {
     expect(event).toEqual({ type: 5, timestamp: 5, data: { tag: 'not-recorded', payload: {} } });
   });
 
-  it('are cleaned fast enough for a large page', () => {
+  it('cleaning large pages grows with their size', () => {
     vi.useRealTimers();
-    const pieces = [
-      'a'.repeat(1e5),
-      '?'.repeat(1e5),
-      '//'.repeat(5e4),
-      '#a'.repeat(5e4),
-      '@'.repeat(1e5),
-    ];
-    for (const unit of [
-      '-',
-      '1.',
-      '--a:',
-      '"',
-      '\\',
-      '%25',
-      '%2f',
-      '/a:',
-      ':',
-      'http:/',
-      'u+1',
-      '1 ',
-      '--a:(',
-      '--a:1;',
-    ]) {
-      pieces.push(unit.repeat(1e5) + '?');
-    }
-    pieces.push(`data:image/png;base64,${'A'.repeat(1e5)}`);
-    pieces.push(`data:image/svg+xml,${'%3Ca href='.repeat(1e5)}`, `${'data:'.repeat(5e4)}?`);
-    for (const unit of ['a', 'a-', '1', '1 ', '(', '[', '/*', '"', 'var(', 'a ', '"a '])
-      pieces.push(`--a:${unit.repeat(1e5)}?`);
-    pieces.push(' '.repeat(1e5) + '?', 'url('.repeat(5e4) + '?', '/*'.repeat(5e4) + '?');
-    // Seconds for all of them. With time that grows by the square it would be hours.
-    // CPU time of this process, since other test files share the machine.
-    const from = process.cpuUsage();
-    for (const piece of pieces)
-      for (const name of ['title', 'href', 'srcset', 'style']) {
-        attribute(name, piece);
+    const measure = (size: number) => {
+      const pieces = [
+        'a'.repeat(size),
+        '?'.repeat(size),
+        '//'.repeat(size / 2),
+        '#a'.repeat(size / 2),
+        '@'.repeat(size),
+      ];
+      for (const unit of [
+        '-',
+        '1.',
+        '--a:',
+        '"',
+        '\\',
+        '%25',
+        '%2f',
+        '/a:',
+        ':',
+        'http:/',
+        'u+1',
+        '1 ',
+        '--a:(',
+        '--a:1;',
+      ]) {
+        pieces.push(unit.repeat(size) + '?');
       }
-    const { user, system } = process.cpuUsage(from);
-    expect((user + system) / 1000).toBeLessThan(20_000);
+      pieces.push(`data:image/png;base64,${'A'.repeat(size)}`);
+      pieces.push(
+        `data:image/svg+xml,${'%3Ca href='.repeat(size)}`,
+        `${'data:'.repeat(size / 2)}?`,
+      );
+      for (const unit of ['a', 'a-', '1', '1 ', '(', '[', '/*', '"', 'var(', 'a ', '"a '])
+        pieces.push(`--a:${unit.repeat(size)}?`);
+      pieces.push(
+        ' '.repeat(size) + '?',
+        'url('.repeat(size / 2) + '?',
+        '/*'.repeat(size / 2) + '?',
+      );
+      const from = process.cpuUsage();
+      for (const piece of pieces)
+        for (const name of ['title', 'href', 'srcset', 'style']) {
+          attribute(name, piece);
+        }
+      const { user, system } = process.cpuUsage(from);
+      return (user + system) / 1000;
+    };
+    // Warm up the same parsing paths before comparing them on this processor.
+    measure(1_000);
+    const small = measure(10_000);
+    const large = measure(100_000);
+    // Ten times the input permits thirty times the CPU, allowing for allocation and GC.
+    // Quadratic backtracking would take about a hundred times as much instead.
+    expect(large).toBeLessThan(small * 30);
   }, 60_000);
 });
 

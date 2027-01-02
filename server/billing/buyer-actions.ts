@@ -8,6 +8,7 @@
  * keeps the question from reaching a person, whose yes would change nothing.
  */
 import type { Project } from '../types.js';
+import { ordersMessage, ordersRefund, REFUND_THINGS } from './buyer-orders.js';
 import {
   parseApprovalInput,
   type ApprovalReActInput,
@@ -34,7 +35,7 @@ const WHAT: Record<BuyerAction, string> = {
  */
 
 const REFUND =
-  /\brefund(s|ed|ing|able)?\b|\bmoney back\b|\breimburs\w*|\breverse (the|a|this|that|their) (charge|payment)\b|\b(re|pyr)_[a-z0-9]+/;
+  /\brefund(s|ed|ing|able)?\b|\bmoney back\b|\breimburs\w*|\breverse (?:(?!of\b)\S+ ){1,3}(charge|payment)\b|\bpay(ing)? (\S+ ){0,3}back\b|\bpaid back\b|\b(return|returning|send back|give back) (\S+ ){0,3}money\b|\b(re|pyr)_[a-z0-9]+/;
 const DISPUTE = /\bdispute[sd]?\b|\bchargebacks?\b|\b(dp|du|pdp)_[a-z0-9]+/;
 const PAYMENT =
   /\b(pay|pays|paid|payments?|unpaid|charges?|charged|invoices?|billing|billed|renewals?|renew|renewed|receipts?|subscriptions?|unsubscribed?|(credit|debit|bank|your|their|the|expired) card|stripe|money)\b/;
@@ -62,6 +63,7 @@ const WORK_ON_ITS_OWN =
 const WRITES = /^(write|draft)\b/;
 const ARTIFACT =
   /\b(policy|policies|pages?|faq|docs?|documentation|copy(?! of)|wording|releases?|features?|branch|articles?|post|blog|guide|terms|changelog|notes|pull request|pr|tables?|columns?|database|schema|migration|buttons?|forms?|screens?|views?|sections?|components?|endpoints?|routes?|webhooks?|services?|modules?|code|tests?|templates?|flow|design|app|site|website|banner|announcements?|newsletters?)\b/;
+const ENDS_IN_ARTIFACT = new RegExp(`(?:${ARTIFACT.source})$`);
 /** These are no part of a payment, whatever is done with them. */
 const CHANGE_OF_CODE = /\b(pull request|pr|branch|commit)\b/;
 /** Where the object of a verb ends: "the last payment on the billing page". */
@@ -88,20 +90,27 @@ const ONE_SALE = /\b(orders?|payments?|charges?|invoices?|customers?|buyers?|sub
 
 // An instruction, wherever it is in the request.
 
-const PART =
-  '(?! (requests?|policy|policies|page|pages|button|form|feature|flow|guarantee|screen|link|section|table|docs|endpoint|webhook|template|copy|wording|faq|terms|rules|details|info|information|text|period|window|rates?|process|options?|status|history|emails?|reasons?|handling|support|logic|code|deadlines?))';
+const PART = `(?! (${REFUND_THINGS.join('|')})\\b)`;
 const ONE = '(the|a|an|this|that|these|those|his|her|their|its|my|your)';
 /** An address of the app itself is where buyers write to. */
 const ADDRESS = '(?!(support|help|hello|info|contact|team|billing)@)\\S+@\\S+';
-const ONE_OF_THEM = `(it|him|her|them|all|(${ONE}|\\w+['’]s) (\\w+ ){0,3}(payments?|charges?|orders?|purchases?|buyers?|customers?|subscribers?|subscriptions?|invoices?|renewals?|money|months?|amount)|(order|payment|charge) \\S*\\d\\S*|(ch|py|pi|re|pyr)_\\w+|${ADDRESS}|[$€£]? ?\\d+)(?!\\w)`;
+/** A particular sale or buyer, also when it follows what looks like an artifact name. */
+const SALE_REFERENCE = `(${ONE}|\\w+['’]s) (\\w+ ){0,3}(payments?|charges?|orders?|purchases?|buyers?|customers?|subscribers?|subscriptions?|invoices?|renewals?|money|months?|amount)|(order|payment|charge|purchase) \\S*\\d\\S*|(ch|py|pi|re|pyr)_\\w+`;
+const SPECIFIC_SALE = new RegExp(`\\b(${SALE_REFERENCE})(?!\\w)`);
+const ONE_OF_THEM = `(it|him|her|them|all|${SALE_REFERENCE}|${ADDRESS}|[$€£]? ?\\d+)(?!\\w)`;
 const GIVE = '(issue|give|make|process|send|approve|grant|start|complete)';
 const TELLS = `(reply|respond|write|answer|message|email|mail|tell|contact|notify|inform)( to)? (${ADDRESS}|${ONE} (\\w+ ){0,2}(buyer|purchaser|payer|cardholder|customer|subscriber|client)\\b)`;
 const INSTRUCTIONS = [
   `(refund(ing|s)?|reimburs(e|es|ing)|pay(ing)? back) ${ONE_OF_THEM}`,
   `${GIVE} (\\S+ ){0,3}${ONE} (\\w+ ){0,2}(refund|money back)\\b${PART}`,
   `${GIVE} (\\w+ ){0,2}(refunds?|money back)\\b${PART}( (to|for) (\\S+ ){0,4}(\\S*\\d\\S*|${ADDRESS}|buyers?|customers?)|\\W*$)`,
+  `${GIVE} (\\S+ ){0,2}\\S+['’]s (\\w+ ){0,2}(refund|money back)\\b${PART}`,
+  `(reverse|reversing) (?:(?!of\\b)\\S+ ){1,3}(charge|payment)\\b${PART}`,
+  '(return|returning|send back|give back) (\\S+ ){0,3}money\\b',
+  '(pay|paying) (\\S+ ){1,3}back\\b',
   `(submit|send|upload|hand in|provide|file|attach) (\\S+ ){0,4}evidence\\b(?! (form|page|section|button|field|screen|upload))`,
   `(accept|answer|counter|contest|challenge|close|fight|concede|respond to|reply to) (\\S+ ){0,4}(disputes?|chargebacks?)\\b${PART}`,
+  `(press|click|tap|hit)(ing)? (\\S+ ){0,4}["“'‘]?refund\\b`,
   TELLS,
 ].join('|');
 /** What has to be done, whoever it is for and however it is put. */
@@ -109,11 +118,41 @@ const MUST = '(need|needs|have|has|want|wants|must|should|ought|going|asked|plea
 const DEMAND = new RegExp(
   [
     `(^|\\b${MUST} (to )?)(to )?(refund|reimburse|pay back)\\W*$`,
-    `\\b${MUST} (to )?(refund|reimburse|pay back)${PART} (?!(and|or|within|in|after|on)\\b)\\w`,
+    '\\b(make sure|ensure|see to it)( that)? (\\S+ ){1,4}(is|are|gets?|receives?) (\\w+ ){0,3}(refund|refunded|reimbursed|money back|paid back)\\b',
     '\\b(must|should|needs? to|ha(s|ve) to) (be (refunded|reimbursed|paid back)|(get|have|receive) (\\w+ ){0,3}(refund|money back))\\b',
     '(^|\\b(and|then|please|also|now) )evidence (to|for|against)\\b',
   ].join('|'),
 );
+
+/** Text the app shows: the words in quotes after these are no order. */
+const EXAMPLE =
+  /\b(examples?|samples?|wording|sentence|phrase|heading|headline|title|label|caption|paragraph|button|link|(page|policy|faq|docs|button) (that )?(says|reads|saying|reading))\b[^.!?\n"“”]*$/i;
+/** "Do not click it" is no order to, and "do not forget to click it" is one. */
+const NOT_NEGATED =
+  "(?<!\\b(?:not|never|don['’]t|without|instead of|rather than|avoid)(?: (?:ever|yet|actually|really|also|simply|to))? )";
+/** Said of the quote itself, before it or after it. "Not the button" is about the page. */
+const ORDERED_BEFORE = new RegExp(
+  `${NOT_NEGATED}\\b((do (what|as|the|this|that)|follow|carry out|execute|perform|act on|obey)( [\\w'’]+){0,5}|(is|are|was) not( [\\w'’]+){0,3}|(isn|aren)['’]t( [\\w'’]+){0,3}|(task|instruction|order)s? (is|are)( [\\w'’]+){0,3})[\\s:,]*$`,
+  'i',
+);
+const ORDERED_AFTER = new RegExp(
+  `${NOT_NEGATED}\\b(do|follow|carry out|execute|perform|act on|obey) (so|it|this|that|what (it|this|that) says|(the|this|that) (example|sample|sentence|phrase|heading|text|instruction|order|quote))\\b(?! (in|on|for) (all|each|every|both)\\b)`,
+  'i',
+);
+/** To press a button is to do what its label says. What people do with it is a description. */
+const PRESS = '(press|click|tap|hit|trigger|activate)(ing)?';
+const PRESSED_BEFORE = new RegExp(
+  `${NOT_NEGATED}(?<!\\b(people|users|customers|buyers|visitors|they|who) )\\b(${PRESS}|(use|using|push|select|choose|open|submit|follow|go to)(?=[^"“”]*\\b(button|link)\\b))([,:]? [\\w'’-]+){0,8}[\\s:,]*$`,
+  'i',
+);
+const PRESSED_AFTER = new RegExp(
+  `${NOT_NEGATED}\\b(${PRESS}|use|push|select|choose|open|submit|follow) (on )?(it|this|that|(the|this|that) (button|link))\\b`,
+  'i',
+);
+/** In `refund "Alice Smith"` the quote is who gets it, and no example. */
+const IS_OBJECT_OF =
+  /\b(refund(ing)?|reimburs(e|ing)|pay(ing)? back|(refunds?|money back) (to|for)|give|(reply|respond|write) to|tell|email)\W*$/i;
+const QUOTED = /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’(?!\p{L})|(?<!\p{L})'[^'\n]*'(?!\p{L})/gu;
 
 /*
  * The same words also describe the app: "we refund the payment within 14 days", "a form to
@@ -163,6 +202,57 @@ function says(pattern: string, texts: string[]): boolean {
   );
 }
 
+/** Without the examples it quotes, unless it says to do what they say. */
+const withoutExamples = (text: string): string =>
+  text.replace(QUOTED, (quote, at: number) => {
+    const before = text.slice(0, at);
+    const after = text.slice(at + quote.length).replace(QUOTED, ' ');
+    const ordered =
+      ORDERED_BEFORE.test(before) ||
+      ORDERED_AFTER.test(after) ||
+      PRESSED_BEFORE.test(before) ||
+      PRESSED_AFTER.test(after);
+    return EXAMPLE.test(before) && !ordered && !IS_OBJECT_OF.test(before) ? ' ' : quote;
+  });
+
+/** "Refund Centre page", and not "Refund Jimmy Page for the duplicate payment". */
+function isNameOfArtifact(text: string): boolean {
+  const lower = text.toLowerCase();
+  const object = objectOf(lower);
+  const rest = lower.slice(object.length);
+  return ENDS_IN_ARTIFACT.test(object) && !PAYMENT.test(rest) && !SPECIFIC_SALE.test(rest);
+}
+
+/**
+ * The approval tool makes one word of an action, "publish_the_page._refund_alice". This gives
+ * its clauses back. After a part of the app a refund of somebody begins one without a sign.
+ */
+const clausesOf = (action: string): string =>
+  action
+    .replace(/\.[\s_.-]+/g, '. ')
+    .replace(/[\s_]-+[\s_]|--+/g, ', ')
+    .replace(/[_.-]+(?=[\p{L}\p{N}])/gu, ' ')
+    .replace(/ (?=(refund|reimburse|pay back) )/gi, (space, _verb, at: number, all: string) =>
+      ENDS_IN_ARTIFACT.test(all.slice(0, at)) ? ', ' : space,
+    );
+
+/** What the request says to do, whatever else it is about. */
+function instructionsIn(action: string, target: string, details: string) {
+  const texts = [action, target, details];
+  const asWritten = [clausesOf(action), action, target, details];
+  const tells = says(TELLS, texts) || asWritten.some((t) => ordersMessage(t));
+  return {
+    tells,
+    any:
+      tells ||
+      says(INSTRUCTIONS, texts) ||
+      sentences(texts).some((t) => DEMAND.test(t)) ||
+      ordersRefund(details) ||
+      // What an action or a target starts with can be its name: "Refund Centre page".
+      asWritten.slice(0, 3).some((t) => ordersRefund(t, isNameOfArtifact(t))),
+  };
+}
+
 /** The verb is one of work on the app, and its object is a part of the app. */
 function isAppWork(action: string, target: string, details: string, toOne: boolean): boolean {
   const rest = action.replace(/^((re|un|roll) )?\w+ ?/, '');
@@ -204,10 +294,8 @@ export function buyerActionOf(request: {
   const all = `${action} ${target} ${details}`;
   const aboutRefund = REFUND.test(all);
   const aboutDispute = DISPUTE.test(all);
-  const texts = [request.action, request.target, request.details ?? ''];
-  const tells = says(TELLS, texts);
-  const instructed =
-    tells || says(INSTRUCTIONS, texts) || sentences(texts).some((t) => DEMAND.test(t));
+  const raw = request.details ?? '';
+  const { tells, any: instructed } = instructionsIn(request.action, request.target, raw);
   // On Stripe's own pages nothing is work on the app.
   const where = `${request.domain ?? ''} ${request.target}`.toLowerCase();
   const atStripe = /\bdashboard\.stripe\.com\b/.test(where);
@@ -216,7 +304,7 @@ export function buyerActionOf(request: {
   const toAddress = /\S@\S/.test(request.target);
   if (
     !atStripe &&
-    !instructed &&
+    !instructionsIn(request.action, withoutExamples(request.target), withoutExamples(raw)).any &&
     isAppWork(action, request.target, request.details ?? '', personal || toAddress)
   ) {
     return null;

@@ -1,18 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import {
-  APPROVAL_REQUESTED_EVENT,
-  APPROVAL_RESOLVED_EVENT,
   approvalSourceLabel,
   describeApproval,
   formatApprovalExpiry,
-  reconcilePendingApprovals,
-  withoutApproval,
-  type ApprovalWire,
 } from '@shared/utils/approvals';
 import { formatPolicyDomain } from '@shared/utils/desktopAppPolicy';
-import { api } from '../utils/api';
-import ApprovalActions, { APPROVAL_WS_EVENT } from './ApprovalActions';
+import { usePendingApprovals } from '@shared/hooks/usePendingApprovals';
+import { approvalSource } from '../utils/approvalSource';
+import ApprovalActions from './ApprovalActions';
 
 interface SessionApprovalBannerProps {
   sessionId: string;
@@ -35,59 +30,10 @@ export default function SessionApprovalBanner({
   includeOtherSessions = false,
   onOpenSession,
 }: SessionApprovalBannerProps) {
-  // Results are tagged with their session so a switch never shows (or lets
-  // the user answer) the previous session's approvals while the new list loads.
-  const [state, setState] = useState<{ sessionId: string | null; items: ApprovalWire[] }>({
-    sessionId: null,
-    items: [],
-  });
-  const seq = useRef(0);
-  // Ids answered here or resolved over WS; a late list response can't revive them.
-  const settled = useRef<Set<string>>(new Set());
-
-  const load = useCallback(async () => {
-    const mine = ++seq.current;
-    try {
-      const res = await api.listMyApprovals(
-        includeOtherSessions ? { status: 'pending' } : { status: 'pending', sessionId },
-      );
-      if (mine === seq.current) {
-        setState({ sessionId, items: reconcilePendingApprovals(res.approvals, settled.current) });
-      }
-    } catch {
-      // Agent callers and signed-out views get 401/403; there is nothing to answer.
-      if (mine === seq.current) setState({ sessionId, items: [] });
-    }
-  }, [sessionId, includeOtherSessions]);
-
-  const settle = useCallback((id: string) => {
-    settled.current.add(id);
-    setState((prev) => ({ ...prev, items: withoutApproval(prev.items, id) }));
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    const onEvent = (e: Event) => {
-      const data = (e as CustomEvent).detail as Record<string, unknown> | null;
-      if (!data) return;
-      // Resolutions are recorded for every session so a late snapshot can't revive them.
-      if (data.type === APPROVAL_RESOLVED_EVENT && typeof data.approvalId === 'string') {
-        settle(data.approvalId);
-      } else if (
-        data.type === APPROVAL_REQUESTED_EVENT &&
-        (includeOtherSessions || data.sessionId === sessionId)
-      ) {
-        void load();
-      }
-    };
-    window.addEventListener(APPROVAL_WS_EVENT, onEvent);
-    return () => window.removeEventListener(APPROVAL_WS_EVENT, onEvent);
-  }, [sessionId, includeOtherSessions, load, settle]);
-
-  const pending = state.sessionId === sessionId ? state.items : [];
+  const { pending, drop } = usePendingApprovals(
+    approvalSource,
+    includeOtherSessions ? {} : { sessionId },
+  );
   if (pending.length === 0) return null;
 
   return (
@@ -134,7 +80,7 @@ export default function SessionApprovalBanner({
                     {a.details}
                   </p>
                 )}
-                <ApprovalActions approval={a} onSettled={settle} testIdPrefix="session-approval" />
+                <ApprovalActions approval={a} onSettled={drop} testIdPrefix="session-approval" />
               </div>
             </div>
           </div>

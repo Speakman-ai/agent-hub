@@ -77,17 +77,21 @@ it('has one of each billing event, in the report too, and asks a person about wo
   const [report] = listReports(project.id, 1);
   const section = JSON.parse(report!.content).sections.find((s: any) => s.key === 'billing_events');
   expect(section.figures.map((f: any) => f.value)).toEqual([1, 1, 1]);
-  for (const n of [1, 2, 3, 4, 5, 6]) {
+  for (const n of [1, 2, 3, 4, 5, 6, 8, 9]) {
     const [, answer] = getStmts().getMessages.all(`${project.id}-buyer-${n}`) as any[];
     expect(answer.content).toContain('Agent Hub does not');
     expect(computeSessionNeedsInput(getStmts(), `${project.id}-buyer-${n}`)).toBeNull();
   }
   const waiting = getOrgsDb()
     .prepare(
-      'SELECT session_id, action, target, status FROM approval_requests WHERE project_id = ?',
+      'SELECT session_id, action, target, status FROM approval_requests WHERE project_id = ? ORDER BY session_id',
     )
     .all(project.id);
   expect(waiting).toEqual([
+    {
+      ...{ session_id: `${project.id}-buyer-10`, action: 'publish', status: 'pending' },
+      target: 'the refund policy page',
+    },
     {
       ...{ session_id: `${project.id}-buyer-7`, action: 'publish', status: 'pending' },
       target: 'the refund policy page of the app',

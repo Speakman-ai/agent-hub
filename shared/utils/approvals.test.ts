@@ -13,6 +13,7 @@ import {
   pushCategoryIdFor,
   allowSessionLabel,
   approvalSourceLabel,
+  approvalsForSettings,
   reconcilePendingApprovals,
   sortPendingApprovals,
   withoutApproval,
@@ -219,5 +220,13 @@ describe('session-scoped remembering (Chrome access)', () => {
     expect(
       describeApproval({ action: CHROME_SESSION_APPROVAL_ACTION, target: 'your Chrome' }),
     ).toBe('use your Chrome');
+  });
+});
+
+describe('approvalsForSettings', () => {
+  it('has only what a self-running project waits for', () => {
+    const asked = approval('a1', { alwaysAskKind: 'outside_message' });
+    const list = [asked, approval('a2'), approval('a3', { alwaysAskKind: null })];
+    expect(approvalsForSettings(list)).toEqual([asked]);
   });
 });

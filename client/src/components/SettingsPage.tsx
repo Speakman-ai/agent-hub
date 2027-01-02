@@ -37,6 +37,7 @@ import NotificationPreferencesSection from './NotificationPreferencesSection';
 import AppearanceSettings from './AppearanceSettings';
 import BrowserProfilesSection from './BrowserProfilesSection';
 import ApprovalRulesSection from './ApprovalRulesSection';
+import WaitingApprovalsSection from './WaitingApprovalsSection';
 import RemoteHubsSection from './RemoteHubsSection';
 import NetworkAccessSection from './NetworkAccessSection';
 import AiProvidersSection from './AiProvidersSection';
@@ -4959,6 +4960,7 @@ export default function SettingsPage({
                   {tab === 'account' && <AccountSection focusSection={section} />}
                   {tab === 'notifications' && <NotificationPreferencesSection />}
                   {tab === 'browser-profiles' && <BrowserProfilesSection />}
+                  {tab === 'approvals' && <WaitingApprovalsSection />}
                   {tab === 'approvals' && <ApprovalRulesSection />}
                   {tab === 'remote-hubs' &&
                     electronShell &&

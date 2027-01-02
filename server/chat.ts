@@ -4032,7 +4032,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
       }
 
       let finalizeLockOwned = false;
-      if (session && sessionUsesWorktree(session) && !msg._multiAgentInternal) {
+      if (session && !msg._multiAgentInternal) {
         // Both rewrite the worktree under the session; a turn must start on the result.
         const blockingOwner = getSessionWorktreeLockOwner(sessionId);
         if (
@@ -4051,6 +4051,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
         }
         finalizeLockOwned =
           msg._finalizeInternal === true && getSessionWorktreeLockOwner(sessionId) === 'finalize';
+        // Preparing a turn yields before its process is registered. Every session needs
+        // this reservation, including one that works directly in the project folder.
         if (!finalizeLockOwned && !activeProcesses.has(sessionId)) {
           turnStartLockHeld = tryAcquireSessionWorktreeLock(sessionId, 'turn-start');
         }
@@ -4058,10 +4060,7 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
 
       const existingTask = stmts.getActiveTask.get(sessionId) as ActiveTaskRow | undefined;
       const worktreeTurnStartBlocked =
-        sessionUsesWorktree(session!) &&
-        !msg._multiAgentInternal &&
-        !finalizeLockOwned &&
-        !turnStartLockHeld;
+        !msg._multiAgentInternal && !finalizeLockOwned && !turnStartLockHeld;
       // The previous turn's tail (auto-commit, installs, sibling rebase) is
       // still working in the checkout: a turn from outside waits in the queue,
       // and the tail drains it when it ends. Turns the tail or Finalize start

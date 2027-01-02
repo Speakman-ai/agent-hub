@@ -160,7 +160,13 @@ import {
   seedRevenueHistory,
   type SeedRevenueHistory,
 } from './revenue-history.js';
-import { REVENUE_PROJECTS, keepReadingRevenue, seedRevenue, type SeedRevenue } from './revenue.js';
+import {
+  REVENUE_PROJECTS,
+  keepReadingRevenue,
+  seedQuotedButtonRequest,
+  seedRevenue,
+  type SeedRevenue,
+} from './revenue.js';
 import { seedOrdinaryRefusal, seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
 import { seedTicketReleases } from './ticket-releases.js';
 import {
@@ -2300,6 +2306,7 @@ export async function seedSelfRunningProjects(opts: {
     }
     // Before the product owner, which reads it.
     if (seed.revenue) await seedRevenue(findProject(id)!, seed.revenue, broadcast);
+    if (seed.revenue === 'events') await seedQuotedButtonRequest(findProject(id)!, broadcast);
     if (seed.revenueHistory) {
       await seedRevenueHistory(findProject(id)!, seed.revenueHistory, Date.now(), broadcast);
     }

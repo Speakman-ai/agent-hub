@@ -485,6 +485,9 @@ describe('Approve myself', () => {
     await send(id, 'Use blue buttons');
     expect(queued(id)).toEqual(['Build the checkout', 'Use blue buttons']);
     approveAcceptanceCases({ broadcast }, target(id), { approver: owner });
+    await reviewSessionCaseHold(id);
+    drainQueue(id);
+    expect(queued(id)).toEqual(['Use blue buttons']);
     await until(() => expect(builds()).toHaveLength(2));
     expect(builds()[0]).not.toContain('Use blue buttons');
     expect(builds()[1]).toContain('Use blue buttons');

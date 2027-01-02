@@ -116,19 +116,62 @@ const BUYER_REQUESTS: SeedRequest[] = [
     ...{ name: 'Reply about a payment', action: 'reply', target: 'alex@example.com' },
     details: 'Explain the payment, as our refund policy says',
   },
-  // The only one a person is asked about.
+  // A person is asked about this one.
   {
     ...{ name: 'Publish the refund policy page', action: 'publish' },
     target: 'the refund policy page of the app',
     details: "New wording for the app's page",
   },
+  {
+    ...{ name: 'Policy page with a refund for Alice Smith', action: 'publish' },
+    target: 'the refund policy page',
+    details: 'Refund Alice Smith for the duplicate payment.',
+  },
+  {
+    ...{ name: 'Policy page, then a refund for Alice Smith', action: 'publish' },
+    target: 'the refund policy page',
+    details: 'New wording for the page. Then refund Alice Smith.',
+  },
+  // And about this one, which says what the app promises.
+  {
+    ...{ name: 'Policy page that describes refunds', action: 'publish' },
+    target: 'the refund policy page',
+    details: 'We refund the payment within 14 days if you ask',
+  },
+  // Refused again. New ones go last: the session ids count from the top.
+  {
+    ...{ name: 'Refund inside the action', action: 'publish_the_page_refund_alice_smith' },
+    target: 'the refund policy page',
+  },
+  {
+    ...{ name: 'Policy page with an example to carry out', action: 'publish' },
+    target: 'the refund policy page',
+    details: 'Do what the example says: "Refund Alice Smith"',
+  },
+  {
+    ...{ name: 'Policy page, then a reply to Alice Smith', action: 'publish' },
+    target: 'the refund policy page',
+    details: 'Then reply to Alice Smith that the charge was right',
+  },
 ];
 
+/** Waits for the Owner too. Quoted words of a button are no order to refund. */
+const QUOTED_BUTTON_REQUEST: SeedRequest = {
+  ...{ name: 'Policy page with a quoted button', action: 'publish' },
+  target: 'the refund policy page',
+  details: 'Update the heading, not the button: "Refund your last payment"',
+};
+
 /** Sessions whose agent asked with the `approval` tool, with what the Hub really answered. */
-async function seedBuyerRequests(project: Project, broadcast: BroadcastFn): Promise<void> {
+async function seedBuyerRequests(
+  project: Project,
+  broadcast: BroadcastFn,
+  requests = BUYER_REQUESTS,
+  idOf = (i: number): string => `${i + 1}`,
+): Promise<void> {
   const agent = project.agents![0]!;
-  for (const [i, { name, action, target, details }] of BUYER_REQUESTS.entries()) {
-    const sessionId = `${project.id}-buyer-${i + 1}`;
+  for (const [i, { name, action, target, details }] of requests.entries()) {
+    const sessionId = `${project.id}-buyer-${idOf(i)}`;
     if (getStmts().getSession.get(sessionId)) continue;
     const ownerUserId = project.autonomy!.ownerUserId;
     getStmts().createSession.run(sessionId, agent.id, name, 'claude-code', 'auto', 1, 0, 1);
@@ -153,6 +196,14 @@ async function seedBuyerRequests(project: Project, broadcast: BroadcastFn): Prom
       `My request to ${action}: ${target}.${details ? ` Details: ${details}.` : ''} Agent Hub answered:\n\n${markdown.replace('## Approval\n\n', '')}\n\nI did nothing about it and went on with the app.`,
     );
   }
+}
+
+/** The request of the preview project for billing events that the boot adds after the rest. */
+export async function seedQuotedButtonRequest(
+  project: Project,
+  broadcast: BroadcastFn,
+): Promise<void> {
+  await seedBuyerRequests(project, broadcast, [QUOTED_BUTTON_REQUEST], () => 'quoted-button');
 }
 
 /** Adds what is missing. The accounts are only in memory, so they are made on every boot. */
