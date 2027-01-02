@@ -54,6 +54,19 @@ function tally(values: string[]): string {
     .join(', ');
 }
 
+/** What a planner can know of the plans, and that it is not what the buyers paid for. */
+function planLines(events: BillingEvent[]): string[] {
+  const line = (label: string, of: (e: BillingEvent) => string[]) => {
+    const plans = events.map(of).filter((names) => names.length > 0);
+    return plans.length ? [`- ${label}: ${tally(plans.map((names) => names.join(' and ')))}`] : [];
+  };
+  return [
+    ...line('Current plans, when this card was filed', (e) => e.currentPlans),
+    ...line('Plans of subscriptions that ended', (e) => e.endedPlans),
+    '- The plans the buyers had when they paid are not known',
+  ];
+}
+
 function cardText(key: RevenueKey, rate: BillingRate, shared: boolean, now: number): string {
   const { from, to } = rateWindow(key, now);
   const ids = new Set(countedIn(rate.kind, key, now).map((r) => r.id));
@@ -83,7 +96,7 @@ function cardText(key: RevenueKey, rate: BillingRate, shared: boolean, now: numb
       : []),
     ...section('What is known', [
       `- Reasons: ${tally(counted.map((e) => e.reason?.replace(/_/g, ' ') ?? 'without a reason'))}`,
-      `- Plans the buyers had: ${tally(counted.map((e) => (e.plans.length ? e.plans.join(' and ') : 'none or not known')))}`,
+      ...planLines(counted),
     ]),
     ...section(
       'One by one',
@@ -98,7 +111,7 @@ function cardText(key: RevenueKey, rate: BillingRate, shared: boolean, now: numb
     '',
     '### Acceptance criteria',
     '',
-    '- [ ] The likely cause in the app is named, from the reasons, plans and dates above',
+    '- [ ] The likely cause in the app is named, from the reasons and dates above',
     '- [ ] It is repaired, and a test fails without the change',
   ].join('\n');
 }

@@ -67,8 +67,12 @@ const Body = z.object({
           description: 'Until when evidence can be added to a dispute.',
         }),
         paidAt: z.string().nullable(),
-        plans: z.array(z.string()).openapi({
-          description: 'Plans the buyer had then. Empty when they had none or it is not known.',
+        currentPlans: z.array(z.string()).openapi({
+          description:
+            'What the subscriptions it can be about are on now, as last read. Not what the buyer had when paying, which is not known.',
+        }),
+        endedPlans: z.array(z.string()).openapi({
+          description: 'The same of subscriptions that ended: what they were on last.',
         }),
         link: z.string().openapi({ description: 'Its page in the Stripe Dashboard.' }),
       }),

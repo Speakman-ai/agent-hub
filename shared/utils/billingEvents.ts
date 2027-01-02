@@ -25,8 +25,13 @@ export interface BillingEvent {
   dueBy: string | null;
   /** ISO time of the payment it is about. Null when Stripe did not say. */
   paidAt: string | null;
-  /** Plans the buyer had then. Empty when they had none, or it is not known. */
-  plans: string[];
+  /**
+   * What the subscriptions it can be about are on now, as last read. Nothing stored says
+   * what they were on when the buyer paid, so these must never be shown as that.
+   */
+  currentPlans: string[];
+  /** The same of subscriptions that ended: what they were on last. */
+  endedPlans: string[];
   /** Where a person looks at it in the Stripe Dashboard. */
   link: string;
 }
@@ -102,6 +107,15 @@ export const BILLING_EVENTS_COPY = {
     "When a buyer's question needs your answer, Stripe sends it to your support email address and shows it in the Stripe Dashboard. Agent Hub cannot read these escalations and does not track them. Answer within 48 hours, or Stripe may refund the buyer without you.",
 } as const;
 
+/** "Current plan: Pro" and "Plan of the ended subscription: Basic", those there are. */
+export const billingEventPlans = (e: Pick<BillingEvent, 'currentPlans' | 'endedPlans'>): string[] =>
+  [
+    { label: 'Current plan', plans: e.currentPlans },
+    { label: 'Plan of the ended subscription', plans: e.endedPlans },
+  ]
+    .filter(({ plans }) => plans.length > 0)
+    .map(({ label, plans }) => `${label}: ${plans.join(', ')}`);
+
 const words = (code: string): string => code.replace(/_/g, ' ');
 
 const EVENT_NAMES: Record<BillingEventKind, string> = {
@@ -158,12 +172,16 @@ export const utcText = (iso: string): string => `${iso.slice(0, 10)} ${iso.slice
 
 /** What is known about it, one part per line, in the order both clients show. */
 export function billingEventLines(e: BillingEvent): string[] {
+  const plans = billingEventPlans(e);
   return [
     `${utcText(e.at)}. ${billingEventStatus(e)}.`,
     ...(e.dueBy ? [`Evidence is due by ${utcText(e.dueBy)}.`] : []),
     ...(e.reason ? [`Reason: ${words(e.reason)}.`] : []),
     ...(e.paidAt ? [`Paid on ${e.paidAt.slice(0, 10)}.`] : []),
-    ...(e.plans.length > 0 ? [`Plan: ${e.plans.join(', ')}.`] : []),
+    ...plans.map((plan) => `${plan}.`),
+    ...(plans.length > 0 && e.kind !== 'failed_renewal'
+      ? ['The plan when paying is not known.']
+      : []),
   ];
 }
 

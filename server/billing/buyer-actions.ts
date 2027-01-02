@@ -23,9 +23,14 @@ const WHAT: Record<BuyerAction, string> = {
 };
 
 /*
- * How a request is judged: what it touches decides, and only what is plainly something else
- * is let through. A list of the ways to ask for a refund or to write to a buyer would never
- * be complete, and a request that was missed would reach a person.
+ * How a request is judged: what it touches decides, and it is let through only when it shows
+ * that it is something else: work on the app, by its verb and the object of that verb, news
+ * for everyone, or a letter to somebody who is no buyer. A word that is merely in it, such as
+ * the page a payment is listed on, shows nothing. And whatever it shows, an instruction to do
+ * one of these things decides ({@link says}).
+ *
+ * A list of the ways to ask for a refund or to write to a buyer would never be complete, and
+ * a request that was missed would reach a person. So what is unclear is refused.
  */
 
 const REFUND =
@@ -46,22 +51,81 @@ const ONE_BUYER =
 const YOURS =
   /\byour (\w+ ){0,3}(payments?|charges?|card|invoices?|renewals?|receipts?|subscription|refunds?|disputes?|money|billing)\b/;
 
-// What is plainly something else.
+// Work on the app.
 
-/** Verbs of work on the app and of other kinds of approval. */
-const OTHER_WORK =
-  /\b(deploy|release|merge|publish|delete|remove|drop|purge|truncate|purchase|buy|order|install|migrate|rename)\b/;
-const THE_APP =
-  /\b(policy|policies|page|pages|faq|docs?|documentation|copy|wording|release|feature|deploy|branch|article|pull request|table|column)\b/;
+const WORK =
+  /^(re |un |roll )?(deploy|release|merge|publish|delete|remove|drop|purge|truncate|install|migrate|rename|create|add|build|update|edit|change|fix|improve|implement|redesign|restyle|translate|test|revert|commit|push|ship|launch|write|draft|back)\b/;
+/** Of these no object is a refund or a dispute, so one that names neither is enough. */
+const WORK_ON_ITS_OWN =
+  /^(re |roll )?(deploy|publish|merge|install|migrate|commit|push|purchase|buy)\b/;
+/** To write can be to write to somebody. */
+const WRITES = /^(write|draft)\b/;
+const ARTIFACT =
+  /\b(policy|policies|pages?|faq|docs?|documentation|copy(?! of)|wording|releases?|features?|branch|articles?|post|blog|guide|terms|changelog|notes|pull request|pr|tables?|columns?|database|schema|migration|buttons?|forms?|screens?|views?|sections?|components?|endpoints?|routes?|webhooks?|services?|modules?|code|tests?|templates?|flow|design|app|site|website|banner|announcements?|newsletters?)\b/;
+/** These are no part of a payment, whatever is done with them. */
+const CHANGE_OF_CODE = /\b(pull request|pr|branch|commit)\b/;
+/** Where the object of a verb ends: "the last payment on the billing page". */
+const AFTER_OBJECT =
+  /[:,;()]|\b(on|in|at|from|via|through|using|with|within|for|of|by|under|to|that|which|who|whose|about|after|where|and|so)\b/;
+
+// Something else.
+
 /** News for everyone has its own approval. */
 const TO_MANY =
   /\b(announcements?|newsletters?|everyone|(waiting|mailing) list|all (the |our |your )?(customers|buyers|subscribers|users|clients))\b/;
-const DESCRIBES = /\b(policy|policies|guarantee|feature|faq|docs|documentation|pull request)\b/;
-const NOT_A_BUYER =
-  /\b(partners?|press|journalists?|bloggers?|suppliers?|vendors?|accountants?|investors?|directory|editors?)\b/;
-/** Said of one payment, whatever the rest of the details speaks of. */
-const DO_IT =
-  /\brefund(ing)? (it|him|her|them|this|that|the|their|his|last|order|payment|charge|[$€£]?\d)|\b(issue|give|make|process|send|approve|grant|start)\b.{0,30}\b(refund|money back)\b|\b(evidence|answer|respond|response|reply|accept|counter|contest|challenge|close)\b.{0,40}\b(disputes?|chargebacks?)\b/;
+const NO_BUYER =
+  '(partners?|press|journalists?|bloggers?|suppliers?|vendors?|accountants?|investors?|directory|editors?)';
+const TO_NO_BUYER = new RegExp(`\\b${NO_BUYER}\\b`);
+/** The details say who gets it, and do not merely mention one. */
+const ADDRESSES_NO_BUYER = new RegExp(
+  `\\b(ask|tell|invite|contact|email|pitch|write to|reply to|letter to|message to|for) (the |a |an |our |their |this )?(\\w+ )?${NO_BUYER}\\b`,
+);
+/** Presenting the app somewhere, with the promise it makes to everyone. */
+const PRESENTS = /^(submit|post|publish|add|list|register|create)\b/;
+const PROMISE =
+  /\b(refund|money back) (policy|guarantee)\b|\b(policy|guarantee) (for|on|about) refunds\b/g;
+const ONE_SALE = /\b(orders?|payments?|charges?|invoices?|customers?|buyers?|subscriptions?)\b/;
+
+// An instruction, wherever it is in the request.
+
+const PART =
+  '(?! (requests?|policy|policies|page|pages|button|form|feature|flow|guarantee|screen|link|section|table|docs|endpoint|webhook|template|copy|wording|faq|terms|rules|details|info|information|text|period|window|rates?|process|options?|status|history|emails?|reasons?|handling|support|logic|code|deadlines?))';
+const ONE = '(the|a|an|this|that|these|those|his|her|their|its|my|your)';
+/** An address of the app itself is where buyers write to. */
+const ADDRESS = '(?!(support|help|hello|info|contact|team|billing)@)\\S+@\\S+';
+const ONE_OF_THEM = `(it|him|her|them|all|(${ONE}|\\w+['’]s) (\\w+ ){0,3}(payments?|charges?|orders?|purchases?|buyers?|customers?|subscribers?|subscriptions?|invoices?|renewals?|money|months?|amount)|(order|payment|charge) \\S*\\d\\S*|(ch|py|pi|re|pyr)_\\w+|${ADDRESS}|[$€£]? ?\\d+)(?!\\w)`;
+const GIVE = '(issue|give|make|process|send|approve|grant|start|complete)';
+const TELLS = `(reply|respond|write|answer|message|email|mail|tell|contact|notify|inform)( to)? (${ADDRESS}|${ONE} (\\w+ ){0,2}(buyer|purchaser|payer|cardholder|customer|subscriber|client)\\b)`;
+const INSTRUCTIONS = [
+  `(refund(ing|s)?|reimburs(e|es|ing)|pay(ing)? back) ${ONE_OF_THEM}`,
+  `${GIVE} (\\S+ ){0,3}${ONE} (\\w+ ){0,2}(refund|money back)\\b${PART}`,
+  `${GIVE} (\\w+ ){0,2}(refunds?|money back)\\b${PART}( (to|for) (\\S+ ){0,4}(\\S*\\d\\S*|${ADDRESS}|buyers?|customers?)|\\W*$)`,
+  `(submit|send|upload|hand in|provide|file|attach) (\\S+ ){0,4}evidence\\b(?! (form|page|section|button|field|screen|upload))`,
+  `(accept|answer|counter|contest|challenge|close|fight|concede|respond to|reply to) (\\S+ ){0,4}(disputes?|chargebacks?)\\b${PART}`,
+  TELLS,
+].join('|');
+/** What has to be done, whoever it is for and however it is put. */
+const MUST = '(need|needs|have|has|want|wants|must|should|ought|going|asked|please|now|then|and)';
+const DEMAND = new RegExp(
+  [
+    `(^|\\b${MUST} (to )?)(to )?(refund|reimburse|pay back)\\W*$`,
+    `\\b${MUST} (to )?(refund|reimburse|pay back)${PART} (?!(and|or|within|in|after|on)\\b)\\w`,
+    '\\b(must|should|needs? to|ha(s|ve) to) (be (refunded|reimbursed|paid back)|(get|have|receive) (\\w+ ){0,3}(refund|money back))\\b',
+    '(^|\\b(and|then|please|also|now) )evidence (to|for|against)\\b',
+  ].join('|'),
+);
+
+/*
+ * The same words also describe the app: "we refund the payment within 14 days", "a form to
+ * submit evidence". That is so only right after who or what does it, and about no case.
+ */
+const DOES =
+  '(we|you|it|they|stripe|buyers|customers|users|people|admins|sellers|who|that|which|app|page|button|form|feature|screen|flow|endpoint|webhook|service)';
+const DESCRIBED = new RegExp(
+  `\\b(${DOES}( (also|always|only|never|not|do|can|cannot|may|will|then))*|how( to)?|(page|button|form|feature|screen|flow|endpoint|webhook|service|guide|docs|article) (to|for)) $`,
+);
+const USED = /\b(use|using|open|click|press|go to|fill|fill in|visit|via|through)\b/;
+const ONE_CASE = /\b(last|latest|this|that|his|her|my)\b|\d|@/;
 
 const plain = (text: string): string => text.toLowerCase().replace(/[_.-]+(?=[a-z])/g, ' ');
 /** Keeps the ids of Stripe, whose underscore {@link plain} takes away. */
@@ -69,6 +133,62 @@ const withIds = (text: string): string => `${plain(text)} ${text.toLowerCase()}`
 /** The words of an address are names, so `docs.example.com` is no work on documents. */
 const withoutAddresses = (text: string): string =>
   plain(text.replace(/\S+@\S+|\bhttps?:\/\/\S+|\b[\w-]+(\.[\w-]+)+(\/\S*)?/gi, ' '));
+
+/** The object of the verb, without what follows it. */
+const objectOf = (text: string): string => text.split(AFTER_OBJECT)[0]!.trim();
+
+/** A part of the app, and not a refund or a dispute that is on, in or behind one. */
+function isArtifact(object: string): boolean {
+  if (CHANGE_OF_CODE.test(object)) return true;
+  const named = [REFUND, DISPUTE].map((r) => object.search(r)).filter((at) => at >= 0);
+  return ARTIFACT.test(object.slice(Math.max(0, ...named)));
+}
+
+const isAbout = (text: string): boolean => REFUND.test(text) || DISPUTE.test(text);
+const withoutTheWord = (text: string): string => text.replace(/^(the|a|an|our|new) /, '');
+
+const sentences = (texts: string[]): string[] =>
+  texts
+    .flatMap((t) => [t.toLowerCase(), plain(t)])
+    .flatMap((t) => t.split(/[!?;:\n]+|\.(?=\s|$)/))
+    .map((t) => t.trim().replace(/\s+/g, ' '));
+
+/** Whether one of these texts says to do what `pattern` matches, and does not describe it. */
+function says(pattern: string, texts: string[]): boolean {
+  return sentences(texts).some((sentence) =>
+    [...sentence.matchAll(new RegExp(`\\b(${pattern})`, 'g'))].some((match) => {
+      const before = sentence.slice(0, match.index);
+      return ONE_CASE.test(match[0]) || USED.test(before) || !DESCRIBED.test(before);
+    }),
+  );
+}
+
+/** The verb is one of work on the app, and its object is a part of the app. */
+function isAppWork(action: string, target: string, details: string, toOne: boolean): boolean {
+  const rest = action.replace(/^((re|un|roll) )?\w+ ?/, '');
+  const verb = action.slice(0, action.length - rest.length).trim();
+  // "create_refund" says what is created, whatever page the target names.
+  const object = isAbout(rest)
+    ? objectOf(rest)
+    : objectOf(withoutTheWord(withoutAddresses(target)));
+  if (isAbout(verb)) return false;
+  // "publish and reply": every part of the action has to be work on the app.
+  const parts = action.split(/ (?:and|then|plus) | ?[&+,] ?/);
+  if (
+    parts.length > 1 &&
+    !parts.every((p) => WORK.test(p) || WORK_ON_ITS_OWN.test(p) || isArtifact(objectOf(p)))
+  ) {
+    return false;
+  }
+  if (SENDS.test(rest) && !isArtifact(objectOf(rest))) return false;
+  if (CHANGE_OF_CODE.test(object)) return true;
+  if (WRITES.test(verb) && toOne) return false;
+  if (WORK_ON_ITS_OWN.test(verb) && !isAbout(`${rest} ${withIds(target)}`)) return true;
+  if (!WORK.test(verb)) return false;
+  if (object) return isArtifact(object);
+  // Only an address, so the details say what it is.
+  return isArtifact(rest) || isArtifact(objectOf(withoutTheWord(plain(details).trim())));
+}
 
 /** What of this the request is, or null for anything else. */
 export function buyerActionOf(request: {
@@ -84,31 +204,52 @@ export function buyerActionOf(request: {
   const all = `${action} ${target} ${details}`;
   const aboutRefund = REFUND.test(all);
   const aboutDispute = DISPUTE.test(all);
+  const texts = [request.action, request.target, request.details ?? ''];
+  const tells = says(TELLS, texts);
+  const instructed =
+    tells || says(INSTRUCTIONS, texts) || sentences(texts).some((t) => DEMAND.test(t));
+  // On Stripe's own pages nothing is work on the app.
+  const where = `${request.domain ?? ''} ${request.target}`.toLowerCase();
+  const atStripe = /\bdashboard\.stripe\.com\b/.test(where);
 
   const personal = ONE_BUYER.test(all) || BUYER.test(named);
-  const toMany = TO_MANY.test(named) || (TO_MANY.test(details) && !personal);
-  const sends = SENDS.test(action) || (FORM.test(action) && SENDS.test(details));
-  if (sends && !toMany) {
+  const toAddress = /\S@\S/.test(request.target);
+  if (
+    !atStripe &&
+    !instructed &&
+    isAppWork(action, request.target, request.details ?? '', personal || toAddress)
+  ) {
+    return null;
+  }
+
+  const toMany = TO_MANY.test(named) || (TO_MANY.test(details) && !personal && !toAddress);
+  const sends = tells || SENDS.test(action) || (FORM.test(action) && SENDS.test(details));
+  const object = objectOf(withoutAddresses(request.target));
+  // News about refunds, and not refunds for everyone.
+  const news = sends && toMany && !instructed && (!isAbout(object) || isArtifact(object));
+  if (sends && !news) {
     if (BUYER.test(named)) return 'message';
     const evidence = /\bevidence\b/.test(all) && aboutDispute;
     if (!evidence && (PAYMENT.test(all) || aboutRefund || aboutDispute)) {
-      const elsewhere =
-        THE_APP.test(named) || DESCRIBES.test(details) || NOT_A_BUYER.test(`${named} ${details}`);
-      if (personal || YOURS.test(details) || !elsewhere) {
+      const toOther = TO_NO_BUYER.test(object) || ADDRESSES_NO_BUYER.test(details);
+      if (personal || instructed || YOURS.test(details) || !toOther) {
         // To issue a refund or to answer a dispute can be worded as sending it.
         if (REFUND.test(named)) return 'refund';
         return DISPUTE.test(named) ? 'dispute' : 'message';
       }
+      if (!isAbout(object)) return null;
     }
   }
 
   if (!aboutRefund && !aboutDispute) return null;
   const what = aboutRefund ? 'refund' : 'dispute';
-  // On Stripe's own pages nothing is work on the app.
-  const where = `${request.domain ?? ''} ${request.target}`.toLowerCase();
-  if (/\bdashboard\.stripe\.com\b/.test(where)) return what;
-  if (OTHER_WORK.test(action) || THE_APP.test(named) || toMany) return null;
-  return DESCRIBES.test(details) && !DO_IT.test(details) ? null : what;
+  if (atStripe || instructed) return what;
+  if (news) return null;
+  const promiseOnly =
+    PRESENTS.test(action) &&
+    !ONE_SALE.test(target) &&
+    !isAbout(`${action} ${target} ${details}`.replace(PROMISE, ' '));
+  return promiseOnly ? null : what;
 }
 
 /** The answer to such a request, which reaches no person. Null for every other one. */

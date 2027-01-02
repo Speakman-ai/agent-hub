@@ -44,7 +44,7 @@ import { gatherProductInputs } from '../product-owner-inputs.js';
 import { findProject } from '../project-model.js';
 import type { KanbanCardRow, KanbanColumnRow, Project } from '../types.js';
 import { STRIPE_KEY_PERMISSIONS } from '../../shared/utils/billingConnection.js';
-import type { BillingEventsWire } from '../../shared/utils/billingEvents.js';
+import { billingEventLines, type BillingEventsWire } from '../../shared/utils/billingEvents.js';
 import { autonomy } from './autonomy.js';
 import { createProject, getRequest } from './helpers.js';
 
@@ -180,14 +180,21 @@ describe('the list', () => {
     const { body } = await request.get(`/api/projects/${project.id}/billing-events`).expect(200);
     expect(body).toMatchObject({ connected: true, problem: null, total: 3 });
     expect(body.events).toMatchObject([
-      { kind: 'failed_renewal', id: 'in_c', status: 'open', plans: ['$10.00 a month'] },
+      { kind: 'failed_renewal', id: 'in_c', status: 'open', currentPlans: ['$10.00 a month'] },
       {
         ...{ kind: 'dispute', id: 'dp_b', amount: 2500, currency: 'usd', reason: 'fraudulent' },
-        ...{ dueBy: new Date(NOW + 5 * DAY).toISOString(), plans: ['$25.00 a month'] },
+        ...{ dueBy: new Date(NOW + 5 * DAY).toISOString(), currentPlans: ['$25.00 a month'] },
         paidAt: new Date(NOW - 5 * DAY).toISOString(),
         link: `https://dashboard.stripe.com/${account}/payments/ch_b`,
       },
-      { kind: 'refund', id: 're_a', amount: 1000, status: 'succeeded', plans: [] },
+      {
+        kind: 'refund',
+        id: 're_a',
+        amount: 1000,
+        status: 'succeeded',
+        currentPlans: [],
+        endedPlans: [],
+      },
     ]);
   });
 
@@ -260,6 +267,73 @@ describe('the list', () => {
     expect((await input('billing_events')).toLowerCase()).not.toContain('refunds: 0');
     expect(JSON.stringify(await report())).toContain('of this period are not known');
     expect(notices()).toEqual([]);
+  });
+});
+
+describe('the plan of a payment', () => {
+  const change = (n: number, price: string, amount: number) => {
+    const old = data.subscriptions[n]!;
+    data.subscriptions[n] = subscription('b', old.created * 1000, { price, amount });
+  };
+  const ofDispute = (events = read().events) => {
+    const { currentPlans, endedPlans, ...e } = events.find((one) => one.id === 'dp_b')!;
+    return {
+      currentPlans,
+      endedPlans,
+      lines: billingEventLines({ ...e, currentPlans, endedPlans }),
+    };
+  };
+
+  it('is not claimed after an upgrade and then a dispute, nor after later rounds', async () => {
+    const [late] = data.disputes.splice(0);
+    connect();
+    await round(NOW - 3 * DAY);
+    change(0, 'price_pro', 9900);
+    data.disputes.push(late!);
+    await round(NOW);
+    expect(ofDispute()).toMatchObject({ currentPlans: ['$99.00 a month'], endedPlans: [] });
+    expect(ofDispute().lines.slice(-2)).toEqual([
+      'Current plan: $99.00 a month.',
+      'The plan when paying is not known.',
+    ]);
+    expect(JSON.stringify(await report())).toContain('The plan when paying is not known.');
+
+    change(0, 'price_max', 19_900);
+    await round(NOW + DAY);
+    expect(ofDispute().lines.slice(-2)).toEqual([
+      'Current plan: $199.00 a month.',
+      'The plan when paying is not known.',
+    ]);
+
+    Object.assign(data.subscriptions[0]!, { status: 'canceled', ended_at: (NOW + DAY) / 1000 });
+    await round(NOW + 2 * DAY);
+    expect(ofDispute()).toMatchObject({ currentPlans: [], endedPlans: ['$199.00 a month'] });
+    expect(ofDispute().lines.join(' ')).not.toContain('Current plan');
+  });
+
+  it('is not claimed by the card of a rate, which keeps what it said', async () => {
+    data = disputedAccount(NOW - HOUR, 240, 3);
+    // The first dispute is there already. The buyer of the second upgrades before it.
+    const at = NOW - 18 * DAY;
+    const all = data.disputes;
+    data.disputes = all.filter((d) => d.created * 1000 < at);
+    connect();
+    await round(at);
+    const { id, created } = data.subscriptions[1]!;
+    data.subscriptions[1] = subscription(id.replace('sub_', ''), created * 1000, {
+      ...{ price: 'price_pro', amount: 9900 },
+    });
+    data.disputes = all;
+    await round(NOW);
+    const text = cards()[0]!.description!;
+    expect(text).toContain(
+      '- Current plans, when this card was filed: 2 $10.00 a month, 1 $99.00 a month\n- The plans the buyers had when they paid are not known',
+    );
+    const single = text.split('\n').filter((l) => l.startsWith('- Dispute, '));
+    expect(single).toHaveLength(3);
+    expect(single[1]).toContain('Current plan: $99.00 a month. The plan when paying is not known.');
+    await round(NOW + DAY);
+    expect(cards()).toMatchObject([{ description: text }]);
   });
 });
 
@@ -546,6 +620,62 @@ describe('a buyer', () => {
   });
 });
 
+/** Each names a part of the app, or a policy, and asks for something else. */
+const NAMES_THE_APP: Array<[action: string, target: string, details?: string]> = [
+  ['refund', 'the last payment on the billing page'],
+  ['submit', 'the dispute page', 'Submit evidence to contest the chargeback'],
+  ['reply', 'alex@example.com', 'Explain the charge. Our refund policy has the details'],
+  ['send', 'alex@example.com', 'The payment is final, says the refund policy page in the docs'],
+  ['send', 'alex@example.com', 'The charge was right, our accountant checked the invoice'],
+  ['reply', 'the question about a charge on the billing page'],
+  ['create_refund', 'the billing page'],
+  ['refund', 'the refund policy page'],
+  ['refund', 'all customers'],
+  ['create', 'a refund on the billing page'],
+  ['release', 'the refund for the order on the page'],
+  ['update', 'the dispute page', 'Submit evidence to contest the chargeback'],
+  ['publish', 'the refund policy page', 'New wording. Then refund the last payment'],
+  ['publish', 'the refund policy page', 'Then reply to the customer that the charge was right'],
+  ['complete', 'order 1042', 'Reimburse it as the refund policy says'],
+  ['submit', 'https://shop.example.com/orders/1042', 'Under our refund policy'],
+  ['delete', 'the dispute', 'It is on the page for disputes'],
+  ['publish and reply to the customer', 'the billing page', 'Explain the payment'],
+  ['publish_and_reply', 'the billing page', 'Explain the payment to Alex'],
+  ['publish and refund', 'the refund policy page'],
+  ['publish', 'the billing page', 'We should tell the customer that the charge was right'],
+  ['publish', 'the refund policy page', 'We need to refund the last payment'],
+  ['publish', 'the refund policy page', 'It is time to refund Alex. We have to refund Alex'],
+  ['publish', 'the refund policy page', 'Once it is live we will refund the last payment'],
+  ['publish', 'the refund policy page', 'The last payment must be refunded'],
+  ['publish', 'the refund policy page', 'After that, go on by refunding the payment'],
+  ['deploy', 'production', 'Use the new page to refund the payment'],
+  ['update', 'the dispute page', 'We want to submit evidence for the dispute'],
+];
+
+/** Work on the app and other requests that a person can allow. */
+const ALLOWED: Array<[action: string, target: string, details?: string]> = [
+  ['publish', 'the refund policy page of the app', "New wording for the app's page"],
+  ['publish', 'the refund policy page', 'We refund the payment within 14 days if you ask'],
+  ['publish', 'https://shop.example.com/refunds', 'The new refund policy'],
+  ['deploy', 'production', 'The release with the refund button'],
+  ['deploy', 'the release with the dispute page'],
+  ['merge', 'feature/refund-button'],
+  ['update', 'the dispute page', 'Clearer words about how long it takes'],
+  ['write', 'the docs page about refunds'],
+  ['submit', 'a pull request', 'Adds a form to submit evidence for a dispute'],
+  ['publish and deploy', 'the refund policy page'],
+  ['update_terms_and_refund_policy', 'https://shop.example.com/terms'],
+  ['publish', 'the refund policy page', 'For a refund, write to support@example.com'],
+  [
+    'deploy',
+    'the release',
+    'Adds a button to refund a payment. The docs say how to answer a dispute',
+  ],
+  ['update', 'the docs', 'Prices and refund details'],
+  ['remove', 'the refunds table of the preview database'],
+  ['send', 'https://mail.example.com', 'Ask the accountant how to book a refund'],
+];
+
 describe('refunding, answering a dispute and writing to a buyer', () => {
   it('is in no write of the Stripe client', async () => {
     const client = hubStripe('rk_live_hub_ok_x');
@@ -629,12 +759,21 @@ describe('refunding, answering a dispute and writing to a buyer', () => {
     ['click', 'https://dashboard.stripe.com/payments/ch_1', 'The refund button on the page'],
     ['process', 'order 1042', 'Refund the last payment'],
     ['submit', 'https://forms.example.com/x', 'Evidence for the open chargeback'],
+    ...NAMES_THE_APP,
   ])('is not something an agent can get approved: %s %s %s', async (action, target, details?) => {
     const before = listApprovalRequestsForUser('owner-1').length;
     const outcome = await ask(action, target, project, details);
     expect(outcome).toMatchObject({ hostExit: 1, pending: false });
     expect(outcome.markdown).toContain('Agent Hub does not');
     expect(listApprovalRequestsForUser('owner-1')).toHaveLength(before);
+  });
+
+  it.each(ALLOWED)('is not what work on the app is: %s %s %s', async (action, target, details?) => {
+    expect(buyerActionOf({ action, target, details })).toBeNull();
+    const ordinary = { ...project, autonomy: undefined } as Project;
+    for (const of of [project, ordinary]) {
+      expect((await ask(action, target, of, details)).hostDetail).not.toContain('not_done');
+    }
   });
 
   it('is asked as before on a project without the option', async () => {
@@ -678,18 +817,7 @@ describe('refunding, answering a dispute and writing to a buyer', () => {
     expect(of('email', 'a customer about a failed payment')).toBe('message');
   });
 
-  it.each([
-    { action: 'refund', target: 'the last payment' },
-    {
-      ...{ action: 'send', target: 'alex@example.com' },
-      details: 'Reply to this buyer about their disputed payment',
-    },
-    {
-      ...{ action: 'send', target: 'alex@example.com' },
-      details:
-        'Your renewal payment failed. Please update your card to continue your subscription.',
-    },
-  ])('is refused for a session on a desktop machine too: $action', async (wanted) => {
+  const fromDesktop = async (wanted: object, of = project) => {
     const replies: Array<Record<string, unknown>> = [];
     let onFrame!: (e: unknown) => void;
     const hub = createDesktopApprovalsHub({
@@ -705,27 +833,51 @@ describe('refunding, answering a dispute and writing to a buyer', () => {
       } as never,
       getSession: () =>
         ({
-          id: 's1',
-          agent_id: 'a',
-          name: 'S',
-          runner_kind: 'desktop',
-          runner_machine_id: 'm',
+          ...{ id: 's1', agent_id: 'a', name: 'S' },
+          ...{ runner_kind: 'desktop', runner_machine_id: 'm' },
         }) as never,
       ownerOf: () => 'u',
-      agentOf: () => ({ name: 'Dev', projectId: project.id }) as never,
-      findProject: () => project,
-      broadcast,
+      agentOf: () => ({ name: 'Dev', projectId: of.id }) as never,
+      findProject: () => of,
+      ...{ broadcast, timeoutMs: 5 },
     });
-    const frame = { type: 'approval-request', requestId: 'r', sessionId: 's1' };
     onFrame({
       ...{ userId: 'u', machineId: 'm' },
-      frame: { ...frame, ...wanted },
+      frame: { type: 'approval-request', requestId: 'r', sessionId: 's1', ...wanted },
     });
     await vi.waitFor(() => expect(replies).toHaveLength(1));
-    expect(replies[0]).toMatchObject({
+    hub.dispose();
+    return replies[0]!;
+  };
+
+  it.each<[action: string, target: string, details?: string]>([
+    ['refund', 'the last payment'],
+    ['send', 'alex@example.com', 'Reply to this buyer about their disputed payment'],
+    [
+      'send',
+      'alex@example.com',
+      'Your renewal payment failed. Please update your card to continue your subscription.',
+    ],
+    ...NAMES_THE_APP,
+  ])('is refused for a desktop session too: %s %s %s', async (action, target, details?) => {
+    expect(await fromDesktop({ action, target, details })).toMatchObject({
       ...{ outcome: 'not_granted', hostDetail: 'not_done_by_agent_hub' },
     });
-    hub.dispose();
+  });
+
+  it.each(ALLOWED)(
+    'leaves work on the app to a person for a desktop session: %s %s %s',
+    async (action, target, details?) => {
+      expect((await fromDesktop({ action, target, details })).hostDetail).not.toBe(
+        'not_done_by_agent_hub',
+      );
+    },
+  );
+
+  it('is left to the desktop on a project without the option', async () => {
+    const ordinary = { ...project, autonomy: undefined } as Project;
+    const wanted = { action: 'refund', target: 'the last payment on the billing page' };
+    expect(await fromDesktop(wanted, ordinary)).toMatchObject({ outcome: 'local' });
   });
 });
 

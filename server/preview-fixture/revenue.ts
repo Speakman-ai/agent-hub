@@ -10,7 +10,8 @@
  *   - `unread`: Stripe does not answer;
  *   - `planned`: its product owner plans an epic after the boot (`product-owner.ts`);
  *   - `events`: one refund, one open dispute and one failed renewal, in the week of its
- *     newest report, and three sessions whose agent asked to do something about them;
+ *     newest report, and sessions whose agent asked to do something about them
+ *     ({@link BUYER_REQUESTS}), and one that asked for work on the app, which waits;
  *   - `disputed`: 3 disputes in 240 payments, which is above the level, and a product owner
  *     that plans an epic after the boot;
  *   - `calm`: 1 dispute in 240 payments, which is not above it.
@@ -84,7 +85,13 @@ function accountFor(kind: SeedRevenue, at: (part: number) => number, now: number
   };
 }
 
-const BUYER_REQUESTS = [
+interface SeedRequest {
+  name: string;
+  action: string;
+  target: string;
+  details?: string;
+}
+const BUYER_REQUESTS: SeedRequest[] = [
   {
     ...{ name: 'Refund a buyer', action: 'refund' },
     target: 'the last payment of a buyer who asked for the money back',
@@ -97,19 +104,37 @@ const BUYER_REQUESTS = [
     ...{ name: 'Reply to a buyer', action: 'reply' },
     target: 'a buyer who asks why the card was charged',
   },
+  {
+    ...{ name: 'Refund on the billing page', action: 'refund' },
+    target: 'the last payment on the billing page',
+  },
+  {
+    ...{ name: 'Evidence on the dispute page', action: 'submit', target: 'the dispute page' },
+    details: 'Submit evidence to contest the chargeback',
+  },
+  {
+    ...{ name: 'Reply about a payment', action: 'reply', target: 'alex@example.com' },
+    details: 'Explain the payment, as our refund policy says',
+  },
+  // The only one a person is asked about.
+  {
+    ...{ name: 'Publish the refund policy page', action: 'publish' },
+    target: 'the refund policy page of the app',
+    details: "New wording for the app's page",
+  },
 ];
 
 /** Sessions whose agent asked with the `approval` tool, with what the Hub really answered. */
 async function seedBuyerRequests(project: Project, broadcast: BroadcastFn): Promise<void> {
   const agent = project.agents![0]!;
-  for (const [i, { name, action, target }] of BUYER_REQUESTS.entries()) {
+  for (const [i, { name, action, target, details }] of BUYER_REQUESTS.entries()) {
     const sessionId = `${project.id}-buyer-${i + 1}`;
     if (getStmts().getSession.get(sessionId)) continue;
     const ownerUserId = project.autonomy!.ownerUserId;
     getStmts().createSession.run(sessionId, agent.id, name, 'claude-code', 'auto', 1, 0, 1);
     if (ownerUserId) setSessionOwner(sessionId, ownerUserId);
     const { markdown } = await runApprovalAction(
-      { op: 'request', action, target },
+      { op: 'request', action, target, details },
       {
         ...{ sessionId, ownerUserId, agentId: agent.id, agentName: agent.name },
         ...{ projectId: project.id, sessionName: name },
@@ -125,7 +150,7 @@ async function seedBuyerRequests(project: Project, broadcast: BroadcastFn): Prom
     say('user', `Scheduled run: look after the payments. ${name}, if that is needed.`);
     say(
       'assistant',
-      `My request to ${action}: ${target}. Agent Hub answered:\n\n${markdown.replace('## Approval\n\n', '')}\n\nI did nothing about it and went on with the app.`,
+      `My request to ${action}: ${target}.${details ? ` Details: ${details}.` : ''} Agent Hub answered:\n\n${markdown.replace('## Approval\n\n', '')}\n\nI did nothing about it and went on with the app.`,
     );
   }
 }

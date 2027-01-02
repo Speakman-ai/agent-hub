@@ -6,6 +6,7 @@ import { listReports } from '../operations-report-store.js';
 import { findProject } from '../project-model.js';
 import { readBillingEvents } from '../billing/billing-events.js';
 import { getDb, getStmts } from '../db.js';
+import { getOrgsDb } from '../orgs.js';
 import { computeSessionNeedsInput } from '../session-needs-input.js';
 import { autonomy } from '../test/autonomy.js';
 import { createAgent, createProject, getRequest } from '../test/helpers.js';
@@ -66,7 +67,7 @@ it('has a report with income and cost of its week', async () => {
   expect(JSON.stringify(section.lists)).toContain('Monthly recurring revenue: $40.00');
 });
 
-it('has one of each billing event, in the report too, and requests no person is asked about', async () => {
+it('has one of each billing event, in the report too, and asks a person about work on the app only', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-01-20T10:00:00Z') });
   const project = await seeded('events');
   const { events, rates } = readBillingEvents(project)!;
@@ -76,11 +77,22 @@ it('has one of each billing event, in the report too, and requests no person is 
   const [report] = listReports(project.id, 1);
   const section = JSON.parse(report!.content).sections.find((s: any) => s.key === 'billing_events');
   expect(section.figures.map((f: any) => f.value)).toEqual([1, 1, 1]);
-  for (const n of [1, 2, 3]) {
+  for (const n of [1, 2, 3, 4, 5, 6]) {
     const [, answer] = getStmts().getMessages.all(`${project.id}-buyer-${n}`) as any[];
     expect(answer.content).toContain('Agent Hub does not');
     expect(computeSessionNeedsInput(getStmts(), `${project.id}-buyer-${n}`)).toBeNull();
   }
+  const waiting = getOrgsDb()
+    .prepare(
+      'SELECT session_id, action, target, status FROM approval_requests WHERE project_id = ?',
+    )
+    .all(project.id);
+  expect(waiting).toEqual([
+    {
+      ...{ session_id: `${project.id}-buyer-7`, action: 'publish', status: 'pending' },
+      target: 'the refund policy page of the app',
+    },
+  ]);
 });
 
 it('has one project above the dispute level with a card, and one below it', async () => {

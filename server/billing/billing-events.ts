@@ -57,7 +57,13 @@ export function liveAccount(owner: ProjectKey): RevenueKey | null {
   return account && { ...owner, accountId: account.accountId };
 }
 
-/** Names the plans of subscriptions, asking for each price once. */
+type Plans = Pick<BillingEvent, 'currentPlans' | 'endedPlans'>;
+
+/**
+ * Names the plans of subscriptions, asking for each price once. A subscription is stored as
+ * it was last read and Stripe changes its items in place, so its plan is never that of an
+ * earlier payment.
+ */
 function planNames(key: RevenueKey, currencyOf: SubscriptionRow[]) {
   const known = new Map<string, string>();
   const nameOf = (item: SubscriptionItem, currency: string): string => {
@@ -74,28 +80,27 @@ function planNames(key: RevenueKey, currencyOf: SubscriptionRow[]) {
       known.set(item.priceId, name);
       return name;
     });
-  const byId = new Map(currencyOf.map((s) => [s.id, s]));
+  const plansOf = (some: SubscriptionRow[]): Plans => {
+    const names = (ended: boolean) => [
+      ...new Set(some.filter((s) => (s.endedAt !== null) === ended).flatMap(ofSubscription)),
+    ];
+    return { currentPlans: names(false), endedPlans: names(true) };
+  };
   return {
-    ofSubscription: (id: string): string[] => {
-      const s = byId.get(id);
-      return s ? [...new Set(ofSubscription(s))] : [];
-    },
+    ofSubscription: (id: string): Plans => plansOf(currencyOf.filter((s) => s.id === id)),
     /**
-     * What the buyer was subscribed to when they paid. Stripe does not say on a payment what
-     * it was for, so this is about the buyer and not about the payment.
+     * Of the subscriptions the buyer had when they paid. Stripe does not say on a payment
+     * what it was for, so this is about the buyer and not about the payment.
      */
-    ofBuyer: ({ customerId, paidAt }: RefundRow): string[] =>
-      customerId === null || paidAt === null
-        ? []
-        : [
-            ...new Set(
-              currencyOf
-                .filter((s) => s.customerId === customerId)
-                // The first payment can be made a moment before the subscription is.
-                .filter((s) => s.createdAt <= paidAt + DAY_MS && (s.endedAt ?? paidAt) >= paidAt)
-                .flatMap(ofSubscription),
-            ),
-          ],
+    ofBuyer: ({ customerId, paidAt }: RefundRow): Plans =>
+      plansOf(
+        customerId === null || paidAt === null
+          ? []
+          : currencyOf
+              .filter((s) => s.customerId === customerId)
+              // The first payment can be made a moment before the subscription is.
+              .filter((s) => s.createdAt <= paidAt + DAY_MS && (s.endedAt ?? paidAt) >= paidAt),
+      ),
   };
 }
 
@@ -118,7 +123,7 @@ export function billingEvents(
     if (e.kind === 'failed_renewal') {
       return {
         ...{ ...base, amount: null, currency: null, status: e.r.state, reason: null },
-        ...{ dueBy: null, paidAt: null, plans: plans.ofSubscription(e.r.subscriptionId) },
+        ...{ dueBy: null, paidAt: null, ...plans.ofSubscription(e.r.subscriptionId) },
         link: dashboardLink(key.accountId, 'subscriptions', e.r.subscriptionId),
       };
     }
@@ -128,7 +133,7 @@ export function billingEvents(
       ...{ ...base, amount, currency, status, reason },
       dueBy: dueBy === null ? null : iso(dueBy),
       paidAt: paidAt === null ? null : iso(paidAt),
-      plans: plans.ofBuyer(e.r),
+      ...plans.ofBuyer(e.r),
       link: chargeId
         ? dashboardLink(key.accountId, 'payments', chargeId)
         : dashboardLink(key.accountId, e.kind === 'dispute' ? 'disputes' : 'payments'),

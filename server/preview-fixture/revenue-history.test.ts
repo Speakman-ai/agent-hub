@@ -5,6 +5,7 @@ import { getDb } from '../db.js';
 import { judgeShippedEpics } from '../product-owner-results.js';
 import { listProductRuns } from '../product-owner-store.js';
 import { findProject } from '../project-model.js';
+import { billingEventLines } from '../../shared/utils/billingEvents.js';
 import { autonomy } from '../test/autonomy.js';
 import { createAgent, createProject, getRequest } from '../test/helpers.js';
 import { PRICING_EPIC, seedProductOwner } from './product-owner.js';
@@ -37,7 +38,7 @@ async function seeded(kind: SeedRevenueHistory) {
   // The second time is another boot.
   for (let n = 0; n < 2; n++) {
     await seedRevenueHistory(project, kind);
-    if (kind === 'reversed') continue;
+    if (kind === 'reversed' || kind === 'upgraded') continue;
     await seedProductOwner({
       ...{ project, kind, agentId: String(agent.id) },
       send: async (method, url, json, headers = {}) => {
@@ -56,6 +57,26 @@ async function seeded(kind: SeedRevenueHistory) {
 it('has one dispute, which is won', async () => {
   const read = readBillingEvents(await seeded('reversed'))!;
   expect(read).toMatchObject({ problem: null, events: [{ kind: 'dispute', status: 'won' }] });
+});
+
+it('names Pro nowhere as the plan of a payment for Basic', async () => {
+  const project = await seeded('upgraded');
+  const { events } = readBillingEvents(project)!;
+  expect(events.map((e) => [e.kind, e.currentPlans])).toEqual([
+    ['dispute', ['Basic']],
+    ['dispute', ['Pro']],
+    ['refund', ['Pro']],
+    ['dispute', ['Basic']],
+  ]);
+  const card = getDb()
+    .prepare("SELECT title, description FROM kanban_cards WHERE source_type = 'payment_rate'")
+    .all() as Array<{ title: string; description: string }>;
+  expect(card).toHaveLength(1);
+  expect(card[0]!.title).toMatch(/^Dispute rate too high/);
+  expect(card[0]!.description).toContain('when this card was filed: 2 Basic, 1 Pro');
+  for (const text of [...events.map((e) => billingEventLines(e).join(' ')), card[0]!.description]) {
+    expect(text).toMatch(/when (paying|they paid) (is|are) not known/);
+  }
 });
 
 it.each<[SeedRevenueHistory, object]>([

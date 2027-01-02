@@ -1893,6 +1893,16 @@ const PROJECTS: Array<{
     revenueHistory: 'reversed',
   },
   {
+    id: REVENUE_HISTORY_PROJECTS.upgraded,
+    name: 'Self-running (buyers upgraded after paying)',
+    color: '#16A34A',
+    icon: '🪜',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    revenueHistory: 'upgraded',
+  },
+  {
     id: REVENUE_HISTORY_PROJECTS.switched,
     name: 'Self-running (next epic, Stripe account changed)',
     color: '#16A34A',
@@ -2290,7 +2300,9 @@ export async function seedSelfRunningProjects(opts: {
     }
     // Before the product owner, which reads it.
     if (seed.revenue) await seedRevenue(findProject(id)!, seed.revenue, broadcast);
-    if (seed.revenueHistory) await seedRevenueHistory(findProject(id)!, seed.revenueHistory);
+    if (seed.revenueHistory) {
+      await seedRevenueHistory(findProject(id)!, seed.revenueHistory, Date.now(), broadcast);
+    }
     if (seed.productOwner) {
       await seedProductOwner({
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },

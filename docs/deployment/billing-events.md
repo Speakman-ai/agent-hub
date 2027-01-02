@@ -9,7 +9,7 @@ With Managed Payments, Stripe sells to the buyer. Read 2027-01-01, links below.
 - **Refunds.** Stripe approves eligible requests without asking the seller, by default, and can refund within 60 days of the payment. The seller can also refund.
 - **Disputes.** Stripe decides whether to counter one, hands in evidence and does not ask the seller for more. The seller can add evidence or answer in the Dashboard. The seller pays the disputed amount and the fee for receiving a dispute; Stripe pays the fee for countering one it answers.
 - **Questions of buyers.** Stripe answers those about payments. It can pass one on to the seller. Without an answer within 48 hours it may refund without approval.
-- **Agents** do none of these, and nor does the Hub. Its Stripe client reads, and writes products and prices only. Neither key holds the permission to refund or to answer a dispute (what the Hub can and cannot check of that is in [stripe-connection.md](stripe-connection.md)). An agent that asks with the `approval` tool is told that the Hub does not do it, and no person is asked (`server/billing/buyer-actions.ts`). It is told so for everything that touches a refund or a dispute and for every message about a payment, unless the request is plainly something else: work on the app, news for everyone, or a letter to a partner. So a request it cannot place is refused, not passed on.
+- **Agents** do none of these, and nor does the Hub. Its Stripe client reads, and writes products and prices only. Neither key holds the permission to refund or to answer a dispute (what the Hub can and cannot check of that is in [stripe-connection.md](stripe-connection.md)). An agent that asks with the `approval` tool is told that the Hub does not do it, and no person is asked (`server/billing/buyer-actions.ts`). It is told so for everything that touches a refund or a dispute and for every message about a payment, unless the request shows that it is something else: a verb of app work whose object is a part of the app ("publish" and "the refund policy page"), news for everyone, or a letter to a partner. A word like page or policy somewhere else in the request shows nothing, and an instruction to do one of these things in the details decides over all of it. So a request it cannot place is refused, not passed on.
 
 ## Escalations cannot be read
 
@@ -23,7 +23,7 @@ Each refund, dispute and failed renewal is one event, by Stripe's id, read from 
 
 - **Dispute**: amount, reason code, status and `evidence_details.due_by`. An inquiry is named as one.
 - **Failed renewal**: one per invoice that was not paid, seen by the status `past_due`. Stripe tries a card up to eight times in two weeks by default, and those tries are one event. It ends as `recovered` or `ended`. Once a subscription is `unpaid`, Stripe goes on making invoices and tries none of them, so these are no failures. The amount is on the invoice, which the Hub key may not read.
-- **Plans** are those the buyer was subscribed to when they paid. Stripe does not say on a payment what it was for, so for a buyer who also bought something else it is a hint. For that, refunds and disputes are read with their payment (`expand`), which costs no request of its own.
+- **Plans** are those the buyer's subscriptions are on now, or were on last when they ended, and are labelled so. Only subscriptions that ran when the buyer paid are looked at. **What the buyer had when paying is not known, and is never claimed**: Stripe changes the items of a subscription in place, the Hub keeps them as last read, and the invoice that would say it is not readable with the Hub key. So after an upgrade from Basic to Pro, an event about a Basic payment says "Current plan: Pro" and "The plan when paying is not known". Stripe does not say on a payment what it was for either, so for a buyer who also bought something else it is a hint. For that, refunds and disputes are read with their payment (`expand`), which costs no request of its own.
 
 ## Who is told
 
@@ -50,7 +50,7 @@ An Admin sets the levels on the Costs and revenue page. Agents cannot.
 
 ### Above a level
 
-The owner is told once per crossing, and one card is filed (`source_type` `payment_rate`). It is a production signal, so a plan of the product owner has to hold it before features. It has the count, reasons, plans, each case with its dates, and the production deploys and price changes of the 90 days.
+The owner is told once per crossing, and one card is filed (`source_type` `payment_rate`). It is a production signal, so a plan of the product owner has to hold it before features. It has the count, reasons, the plans at that moment, each case with its dates, and the production deploys and price changes of the 90 days.
 
 It is closed by itself when a round reads a rate that is not above the level. Work that has begun is left to its own merge and gets a comment. A card that was done or cancelled while the rate stayed high is not filed again: old disputes stay in the window for weeks after a repair. The product owner still reads the rate. The next crossing files a new one. A crossing belongs to one Stripe account: new keys of it change nothing, and another account that is above the level is a crossing of its own, with its own notice and card.
 
