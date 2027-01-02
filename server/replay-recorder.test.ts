@@ -930,12 +930,14 @@ describe('addresses in a recording', () => {
       pieces.push(`--a:${unit.repeat(1e5)}?`);
     pieces.push(' '.repeat(1e5) + '?', 'url('.repeat(5e4) + '?', '/*'.repeat(5e4) + '?');
     // Seconds for all of them. With time that grows by the square it would be hours.
-    const from = performance.now();
+    // CPU time of this process, since other test files share the machine.
+    const from = process.cpuUsage();
     for (const piece of pieces)
       for (const name of ['title', 'href', 'srcset', 'style']) {
         attribute(name, piece);
       }
-    expect(performance.now() - from).toBeLessThan(20_000);
+    const { user, system } = process.cpuUsage(from);
+    expect((user + system) / 1000).toBeLessThan(20_000);
   }, 60_000);
 });
 

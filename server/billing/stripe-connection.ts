@@ -260,7 +260,7 @@ export function disconnectStripe(
   now = Date.now(),
 ): StripeResult {
   return getOrgsDb().transaction((): StripeResult => {
-    if (!deleteStripeConnection(key, mode)) return NOT_CONNECTED;
+    if (!deleteStripeConnection(key, mode, now)) return NOT_CONNECTED;
     answeredByDoing(key, mode, ['disconnect'], userId, now);
     return { ok: true };
   })();

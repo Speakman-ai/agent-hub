@@ -81826,6 +81826,23 @@ paths:
                   sharedAccount:
                     type: boolean
                     description: Another project uses the account too, and the figures are of both.
+                  otherAccounts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        accountId:
+                          type: string
+                        connectedAt:
+                          type: string
+                        disconnectedAt:
+                          type: string
+                          nullable: true
+                      required:
+                        - accountId
+                        - connectedAt
+                        - disconnectedAt
+                    description: When another Stripe account was connected during the period. All figures are of the account that is connected now, and none has anything of these in it.
                   readUntil:
                     type: string
                     nullable: true
@@ -82055,6 +82072,7 @@ paths:
                   - to
                   - connected
                   - sharedAccount
+                  - otherAccounts
                   - readUntil
                   - problem
                   - money

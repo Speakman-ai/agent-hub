@@ -54,6 +54,8 @@ The owner is told once per crossing, and one card is filed (`source_type` `payme
 
 It is closed by itself when a round reads a rate that is not above the level. Work that has begun is left to its own merge and gets a comment. A card that was done or cancelled while the rate stayed high is not filed again: old disputes stay in the window for weeks after a repair. The product owner still reads the rate. The next crossing files a new one. A crossing belongs to one Stripe account: new keys of it change nothing, and another account that is above the level is a crossing of its own, with its own notice and card.
 
+Its disputes are stored under its own id and count for no other account.
+
 The 90 days end where the last complete round began. A round that fails halfway has stored payments and not their disputes, so what it stored does not count until a later one is complete.
 
 When Stripe was not read, there were too few payments, or the ledger has an entry of an unknown kind, nothing is raised and nothing closed.

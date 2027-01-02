@@ -37,12 +37,15 @@ export const REVENUE_SCHEMA = `
     ledger_until   INTEGER NOT NULL,
     -- When the last round that read everything began. Null before the first one.
     read_until     INTEGER,
-    -- When this account took the place of another one, or was connected first.
+    -- Unused. Which account was connected when is in stripe_account_history.
     since          INTEGER NOT NULL,
     currencies     TEXT NOT NULL DEFAULT '[]',
     failures       INTEGER NOT NULL DEFAULT 0,
     problem        TEXT,
     next_at        INTEGER NOT NULL,
+    -- Refunds and disputes are as the ledger has them up to here (revenue-sync.ts). Null
+    -- when that is not known, and then all of them are read again.
+    records_until  INTEGER,
     PRIMARY KEY (org_id, project_id, account_id)
   );
   CREATE TABLE IF NOT EXISTS revenue_ledger (${KEY},

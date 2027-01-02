@@ -8,6 +8,7 @@ import {
   majorUnits,
   moneyLines,
   moneyText,
+  otherAccountsText,
   readUntilText,
   recurringText,
   subscriptionLines,
@@ -33,6 +34,7 @@ registerReportSection({
     const read = projectRevenue(project, days, { orgId, now });
     if (!read?.connected) return null;
     const { money, subscriptions, problem, differenceUsd } = read;
+    const otherAccounts = otherAccountsText(read);
     if (!money) {
       return {
         notes: [`The income of this period is not known. ${problem}`],
@@ -90,6 +92,7 @@ registerReportSection({
         list(REVENUE_COPY.subscriptions, subscriptionLines(read)),
       ],
       notes: [
+        ...(otherAccounts ? [otherAccounts] : []),
         ...(ended ? [] : [`${readUntilText(read)} Later payments are not in this report.`]),
         ...(read.differenceProblem ? [read.differenceProblem] : []),
         ...(read.subscriptionsProblem ? [read.subscriptionsProblem] : []),

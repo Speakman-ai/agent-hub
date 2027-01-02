@@ -34,6 +34,7 @@ import {
 import { fileRateCard, settleRateCard } from './billing-rate-card.js';
 import { SETTLED, type DisputeRow } from './revenue-objects.js';
 import { billingRecords, getRevenueSync, type RevenueKey } from './revenue-store.js';
+import { accountStretch } from './stripe-account-history.js';
 import {
   addStripeNotice,
   getStripeConnection,
@@ -79,7 +80,7 @@ function disputeNotice(project: Project, d: DisputeRow, account: StripeConnectio
 }
 
 function reviewDisputes(project: Project, key: RevenueKey, account: StripeConnection, now: number) {
-  const { since } = getRevenueSync(key)!;
+  const since = accountStretch(key, 'live')?.since ?? account.connectedAt;
   const shared = othersWithAccount(key, 'live', key.accountId).length > 0;
   // Two projects of one owner can share the account. They are told of a dispute once.
   const reader = project.autonomy?.ownerUserId ?? `${key.orgId}:${key.projectId}`;

@@ -13,14 +13,17 @@ import {
 } from '../billing/stripe-client.js';
 import { forgetStripe } from '../billing/stripe-connection.js';
 import { insertPlan, setCurrentPrice } from '../billing/plan-catalog-store.js';
-import { saveStripeConnection } from '../billing/stripe-connection-store.js';
+import {
+  deleteStripeConnection,
+  saveStripeConnection,
+} from '../billing/stripe-connection-store.js';
 import { projectRevenue } from '../billing/revenue-figures.js';
 import { REVENUE_TABLES } from '../billing/revenue-schema.js';
-import { billingRecords, forgetRevenue } from '../billing/revenue-store.js';
+import { billingRecords, forgetRevenue, ledgerSources } from '../billing/revenue-store.js';
 import { createRevenueSync } from '../billing/revenue-sync.js';
 import config from '../config.js';
 import { currentDbHandle, getDb } from '../db.js';
-import { goalMeasureSource } from '../goal-measure-registry.js';
+import { goalMeasureSource, type GoalMeasureResult } from '../goal-measure-registry.js';
 import { createMembership } from '../memberships-store.js';
 import { buildReport } from '../operations-report-content.js';
 import { getActiveOrgId, getOrgsDb } from '../orgs.js';
@@ -38,9 +41,9 @@ import {
 } from '../preview-fixture/stripe-stand-in-data.js';
 import { gatherProductInputs } from '../product-owner-inputs.js';
 import { judgeShippedEpics } from '../product-owner-results.js';
-import { getProductRun, insertProductRun } from '../product-owner-store.js';
+import { getProductRun, insertProductRun, stampProductEpicStart } from '../product-owner-store.js';
 import { recordGoalMeasures } from '../project-goals.js';
-import { goalReadingsBetween } from '../project-goals-store.js';
+import { goalReadingsBetween, recordGoalGap, recordGoalValue } from '../project-goals-store.js';
 import { addProjectMember } from '../project-members-store.js';
 import { findProject } from '../project-model.js';
 import type { Project } from '../types.js';
@@ -49,7 +52,6 @@ import {
   compareLines,
   moneyText,
   planTitle,
-  subscriptionLines,
   subscriptionNotes,
   type ProjectRevenueWire,
 } from '../../shared/utils/projectRevenue.js';
@@ -116,11 +118,15 @@ const spend = (usd: number, time: number, id = project.id) =>
        VALUES (?, ?, 's', 'a', 'claude-code', ?, ?)`,
     )
     .run(randomUUID(), id, usd, new Date(time).toISOString().slice(0, 19).replace('T', ' '));
-const measure = (source: string) =>
+const measured = (source: string) =>
   goalMeasureSource(source)!.read({
     ...{ project, org: currentDbHandle(), orgId: getActiveOrgId(), now: Date.now() },
     measure: { id: 'm', name: 'M', source, unit: null },
-  });
+  }) as GoalMeasureResult;
+const measure = (source: string) => {
+  const { basis: _of, ...figure } = measured(source);
+  return figure;
+};
 const report = async (from: string, to: string, of = project) =>
   (
     await buildReport({
@@ -580,6 +586,114 @@ describe('what was not read', () => {
   });
 });
 
+describe('a round that fails after it stored payments', () => {
+  const T0 = on('2026-11-28');
+  /** Long after the entries below, so the overlap of two rounds does not hold them. */
+  const FAILED = on('2026-12-15');
+  const taken = { type: 'adjustment', category: 'dispute', fee: 1500 };
+  /** Everything that is stored of the account and does not say when it was read. */
+  const stored = () => ({
+    ledger: getOrgsDb()
+      .prepare('SELECT * FROM revenue_ledger WHERE project_id = ? ORDER BY id')
+      .all(project.id),
+    records: billingRecords(accountKey()),
+    money: revenue('2026-11-01', '2026-12-28').money,
+    plans: revenue().plans,
+  });
+
+  beforeEach(async () => {
+    data = emptyAccount();
+    data.balance_transactions = [
+      ...['x', 'y', 'z'].map((id) => entry(id, on('2026-11-05'), 2500)),
+      entry('lost', on('2026-11-10'), -2500, { ...taken, source: 'dp_x' }),
+      entry('back', on('2026-11-11'), -2500, { type: 'refund', source: 're_y' }),
+    ];
+    data.disputes = [dispute('x', on('2026-11-10'), 2500, { status: 'lost' })];
+    data.refunds = [refund('y', on('2026-11-11'), 2500)];
+    data.subscriptions = [subscription('z', on('2026-11-05'))];
+    vi.setSystemTime(on('2026-11-01'));
+    connect();
+    await round(T0);
+    // What was over changes after all, and the payments say so.
+    data.balance_transactions.push(
+      entry('won', on('2026-12-01'), 2500, { ...taken, fee: 0, source: 'dp_x' }),
+      entry('failed', on('2026-12-02'), 2500, { type: 'refund_failure', source: 're_y' }),
+    );
+    data.disputes[0]!.status = 'won';
+    data.refunds[0]!.status = 'failed';
+    data.subscriptions[0]!.status = 'past_due';
+  });
+
+  it.each<[string, (r: StripeRequest) => boolean]>([
+    ['the list of refunds', (r) => r.path === '/v1/refunds'],
+    ['one refund', (r) => r.path === '/v1/refunds/re_y'],
+    ['the list of disputes', (r) => r.path === '/v1/disputes'],
+    ['one dispute', (r) => r.path === '/v1/disputes/dp_x'],
+    ['the subscriptions', (r) => r.path === '/v1/subscriptions'],
+  ])('at %s ends as if it had read everything at once', async (_, fails) => {
+    instead = (r) => (fails(r) ? down(r) : null);
+    await round(FAILED);
+    await round(FAILED + 7 * HOUR);
+    expect(stored().ledger).toHaveLength(7);
+    expect(billingRecords(accountKey()).disputes).toMatchObject([{ status: 'lost' }]);
+    instead = () => null;
+    // `round` is a Hub that was started anew, so nothing is left in memory.
+    await round(NOW);
+    const after = stored();
+    expect(after.records).toMatchObject({
+      disputes: [{ id: 'dp_x', status: 'won' }],
+      refunds: [{ id: 're_y', status: 'failed' }],
+      failedRenewals: [{ state: 'open' }],
+    });
+    forgetRevenue(key());
+    await round(NOW);
+    expect(stored()).toEqual(after);
+  });
+
+  it('while it stores the records, as when the Hub is killed there', async () => {
+    const db = getOrgsDb();
+    db.exec(`CREATE TEMP TRIGGER no_records BEFORE INSERT ON revenue_snapshots
+             BEGIN SELECT RAISE(ABORT, 'disk'); END`);
+    try {
+      await round(FAILED);
+    } finally {
+      db.exec('DROP TRIGGER no_records');
+    }
+    expect(billingRecords(accountKey()).disputes).toMatchObject([{ status: 'lost' }]);
+    await round(NOW);
+    expect(billingRecords(accountKey()).disputes).toMatchObject([{ status: 'won' }]);
+  });
+
+  it('does not count a window as read that was not stored', async () => {
+    const db = getOrgsDb();
+    db.exec(`CREATE TEMP TRIGGER no_mark BEFORE INSERT ON revenue_sync WHEN NEW.failures = 0
+             BEGIN SELECT RAISE(ABORT, 'disk'); END`);
+    try {
+      await round(FAILED);
+    } finally {
+      db.exec('DROP TRIGGER no_mark');
+    }
+    await round(NOW);
+    expect(stored().ledger).toHaveLength(7);
+    expect(billingRecords(accountKey()).disputes).toMatchObject([{ status: 'won' }]);
+  });
+
+  it('is made good once for what an earlier version of the Hub left behind', async () => {
+    await round(NOW - DAY);
+    getOrgsDb()
+      .prepare("UPDATE revenue_disputes SET status = 'lost' WHERE project_id = ?")
+      .run(project.id);
+    await round(NOW - HOUR);
+    expect(billingRecords(accountKey()).disputes).toMatchObject([{ status: 'lost' }]);
+    getOrgsDb().prepare('UPDATE revenue_sync SET records_until = NULL').run();
+    await round(NOW);
+    expect(billingRecords(accountKey()).disputes).toMatchObject([{ status: 'won' }]);
+    asked = [];
+    await round(NOW + HOUR);
+    expect(asked.map((r) => r.path)).not.toContain('/v1/disputes/dp_x');
+  });
+});
+
 describe('currencies', () => {
   it('shows no difference between euros and dollars, and measures goals in euros', async () => {
     data = shopAccount(at, 'eur');
@@ -655,55 +769,195 @@ describe('who shows it', () => {
     expect(measure('paying_customers')).toEqual({ value: 4 });
   });
 
-  describe('an epic that is judged by recurring revenue', () => {
-    const started = (time: number) =>
-      insertProductRun({
-        ...{ project_id: project.id, trigger: 'epic_completed', state: 'started', epic_id: 'e' },
-        case_json: JSON.stringify({ direction: 'up' }),
-        measure_json: JSON.stringify({
-          ...{ id: 'mrr', name: 'MRR', source: 'monthly_recurring_revenue', unit: null },
-        }),
-        ...{ measure_before: 10, measure_before_at: time, epic_started_at: time },
-        ...{ epic_shipped_at: NOW - 8 * DAY, created_at: time },
-      });
-    /** The measures are read each hour, also before the new account was. */
-    const baseline = (id: string) => {
-      measure('monthly_recurring_revenue');
-      return getProductRun(id)!.measure_before;
-    };
+  describe('an epic that is judged by revenue', () => {
+    const SOURCE = 'revenue';
     const connectAt = (time: number, name: string) => {
       vi.setSystemTime(time);
       connect(name);
     };
-
-    it('keeps its baseline when new keys of the same account are entered', async () => {
-      connectAt(NOW - 20 * DAY, 'aaa');
-      await round();
-      const { id } = started(NOW - 15 * DAY);
-      connectAt(NOW - 5 * DAY, 'aaa');
-      expect(baseline(id)).toBe(10);
-      await round();
-      expect(baseline(id)).toBe(10);
-    });
-
-    it('has no baseline from another account, also after going back to an earlier one', async () => {
-      connectAt(NOW - 30 * DAY, 'aaa');
-      await round();
-      const ofFirst = started(NOW - 25 * DAY);
-      connectAt(NOW - 20 * DAY, 'bbb');
-      expect(baseline(ofFirst.id)).toBeNull();
-      await round();
-      const ofSecond = started(NOW - 15 * DAY);
-      expect(baseline(ofSecond.id)).toBe(10);
-      connectAt(NOW - 10 * DAY, 'aaa');
-      expect(baseline(ofSecond.id)).toBeNull();
-      await round();
-      const ofThird = started(NOW - 9 * DAY);
-      await round(NOW);
-      expect(baseline(ofThird.id)).toBe(10);
+    const disconnectAt = (time: number) => deleteStripeConnection(key(), 'live', time);
+    /** As the hourly job does. */
+    const record = (time: number) => {
+      vi.setSystemTime(time);
+      const read = measured(SOURCE);
+      const { basis = null } = read;
+      const of = [getDb(), project.id, SOURCE] as const;
+      if ('value' in read) recordGoalValue(...of, read.value, new Date(time), null, basis);
+      else recordGoalGap(...of, read.unreadable, new Date(time), { basis });
+      return read;
+    };
+    const startEpic = (time: number) => {
+      const epicId = randomUUID();
+      const { id } = insertProductRun({
+        ...{ project_id: project.id, trigger: 'epic_completed', state: 'waiting', epic_id: epicId },
+        case_json: JSON.stringify({ direction: 'up' }),
+        measure_json: JSON.stringify({ id: 'r', name: 'Revenue', source: SOURCE, unit: null }),
+        created_at: time,
+      });
+      stampProductEpicStart(epicId, time);
+      getDb()
+        .prepare(
+          "UPDATE product_owner_runs SET state = 'started', epic_shipped_at = ? WHERE id = ?",
+        )
+        .run(time + DAY, id);
+      return id;
+    };
+    const judge = (id: string) => {
       judgeShippedEpics(project, 7, NOW);
-      expect(JSON.parse(getProductRun(ofSecond.id)!.result_json!).result).toBe('unknown');
+      return JSON.parse(getProductRun(id)!.result_json!);
+    };
+    const START = NOW - 15 * DAY;
+    const earned = (...amounts: Array<[time: number, amount: number]>) => {
+      data = emptyAccount();
+      data.balance_transactions = amounts.map(([t, n], i) => entry(`v${i}`, t, n));
+    };
+    /** One payment before the start and one after the epic shipped. */
+    const grows = () => earned([START - DAY, 1000], [START + 3 * DAY, 3000]);
+    const moved = { result: 'moved', before: 10, after: 40 };
+    const ofAnother = {
+      ...{ result: 'unknown', before: null, after: null },
+      reason: expect.stringContaining('Another Stripe account was connected in between'),
+    };
+    beforeEach(grows);
+
+    it('is not when two known accounts were switched between two rounds', async () => {
+      const B = START - 2 * HOUR;
+      connectAt(B, 'bbb');
+      await round();
+      connectAt(B + 10 * MINUTE, 'aaa');
+      await round();
+      // Back to B, whose figures are still fresh, and to A again. No round in between.
+      connectAt(B + 20 * MINUTE, 'bbb');
+      expect(record(B + 30 * MINUTE)).toMatchObject({ value: 10 });
+      const id = startEpic(START);
+      connectAt(START + 10 * MINUTE, 'aaa');
+      await round(START + 5 * DAY);
+      expect(record(START + 5 * DAY)).toMatchObject({ value: 40 });
+      expect(judge(id)).toMatchObject(ofAnother);
     });
+
+    it('is not when it went to another account and back, though both values are of one', async () => {
+      connectAt(START - DAY, 'aaa');
+      await round(START);
+      record(START);
+      const id = startEpic(START + MINUTE);
+      connectAt(START + HOUR, 'bbb');
+      connectAt(START + 2 * HOUR, 'aaa');
+      await round(START + 5 * DAY);
+      record(START + 5 * DAY);
+      expect(judge(id)).toMatchObject(ofAnother);
+    });
+
+    it.each(['are replaced', 'are removed and entered again'])(
+      'is when the keys of the same account %s',
+      async (how) => {
+        connectAt(START - DAY, 'aaa');
+        await round(START);
+        record(START);
+        const id = startEpic(START + MINUTE);
+        if (how === 'are removed and entered again') disconnectAt(START + HOUR);
+        connectAt(START + 2 * HOUR, 'aaa');
+        await round(START + 5 * DAY);
+        record(START + 5 * DAY);
+        expect(judge(id)).toMatchObject(moved);
+      },
+    );
+
+    it('is when the other account came after its time was over', async () => {
+      connectAt(START - DAY, 'aaa');
+      await round(START);
+      record(START);
+      const id = startEpic(START + MINUTE);
+      await round(START + 5 * DAY);
+      record(START + 5 * DAY);
+      connectAt(NOW - HOUR, 'bbb');
+      await round(NOW);
+      record(NOW);
+      expect(judge(id)).toMatchObject(moved);
+    });
+
+    it('is not by a value from before the accounts were kept', async () => {
+      recordGoalValue(getDb(), project.id, SOURCE, 10, new Date(START));
+      const id = startEpic(START + MINUTE);
+      connectAt(START + HOUR, 'aaa');
+      await round(START + 5 * DAY);
+      record(START + 5 * DAY);
+      expect(judge(id)).toMatchObject({
+        result: 'unknown',
+        reason: expect.stringContaining('not recorded which Stripe account'),
+      });
+    });
+
+    it('is not when neither value says which account it is of', async () => {
+      const legacy = (value: number, time: number) =>
+        recordGoalValue(getDb(), project.id, SOURCE, value, new Date(time));
+      connectAt(START - DAY, 'aaa');
+      legacy(10, START);
+      const id = startEpic(START + MINUTE);
+      legacy(40, START + 5 * DAY);
+      expect(getProductRun(id)).toMatchObject({ measure_before: 10, measure_before_basis: null });
+      expect(judge(id)).toMatchObject({
+        ...{ result: 'unknown', before: null, after: null },
+        reason: expect.stringContaining('not recorded which Stripe account'),
+      });
+    });
+
+    it('has each day of its history with the account it is of, also one that was not read', async () => {
+      connectAt(START - DAY, 'aaa');
+      await round(START);
+      record(START);
+      connectAt(START + 7 * DAY, 'bbb');
+      const gap = record(START + 7 * DAY);
+      expect(gap).toHaveProperty('unreadable');
+      const [old, now] = goalReadingsBetween(getDb(), project.id, SOURCE, '', '9999');
+      expect([old!.value, now!.value]).toEqual([10, null]);
+      expect(old!.basis).toContain('aaa');
+      expect(now!.basis).toContain('bbb');
+    });
+  });
+
+  it('tells which other account the project had in the period, and adds nothing of it', async () => {
+    vi.setSystemTime(on('2026-12-02'));
+    connect('first');
+    const before = account;
+    await round();
+    vi.setSystemTime(on('2026-12-10'));
+    data = emptyAccount();
+    connect('second');
+    await round(NOW);
+    const otherAccounts = [
+      {
+        ...{ accountId: before, connectedAt: '2026-12-02T12:00:00.000Z' },
+        disconnectedAt: '2026-12-10T12:00:00.000Z',
+      },
+    ];
+    const { body } = await request.get(`/api/projects/${project.id}/revenue`).expect(200);
+    expect(body).toMatchObject({ money: [{ revenue: 0, netIncome: 0 }], otherAccounts });
+    expect(revenue('2026-12-11', '2026-12-28').otherAccounts).toEqual([]);
+    const words = `${before} from 2026-12-02 12:00 UTC to 2026-12-10 12:00 UTC`;
+    expect((await input()).text).toContain(words);
+    expect(JSON.stringify(await report('2026-12-08', '2026-12-15'))).toContain(words);
+    // What was read from the first one is still there.
+    const first = { ...key(), accountId: before };
+    expect(ledgerSources(first, 0).length).toBeGreaterThan(0);
+  });
+
+  it('has the same figures after another account was connected and removed again', async () => {
+    vi.setSystemTime(NOW - 2 * HOUR);
+    connect('shop');
+    await round(NOW - HOUR);
+    const { otherAccounts: _none, ...before } = revenue();
+    vi.setSystemTime(NOW - 10 * MINUTE);
+    connect('other');
+    vi.setSystemTime(NOW - 9 * MINUTE);
+    connect('shop');
+    expect(revenue()).toMatchObject(before);
+    await round(NOW);
+    expect(revenue()).toMatchObject({
+      ...{ ...before, readUntil: expect.any(String) },
+      subscriptions: { ...before.subscriptions, at: expect.any(String) },
+    });
+    expect(billingRecords(accountKey())).toMatchObject({ refunds: [{}], disputes: [{}] });
   });
 
   it('is nowhere without a Stripe account, where only the cost is known', async () => {

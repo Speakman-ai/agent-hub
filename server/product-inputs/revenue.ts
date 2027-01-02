@@ -5,6 +5,7 @@ import {
   REVENUE_COPY,
   compareLines,
   moneyLines,
+  otherAccountsText,
   planCountText,
   planTitle,
   readUntilText,
@@ -27,7 +28,9 @@ registerProductInput<ProjectRevenueWire | null>({
     if (!read?.connected) return '';
     const { money, subscriptions, plans } = read;
     if (!money) return `The income of this month is not known. ${read.problem} It is not zero.`;
+    const otherAccounts = otherAccountsText(read);
     const notes = [
+      ...(otherAccounts ? [otherAccounts] : []),
       ...(read.differenceProblem ? [read.differenceProblem] : []),
       ...(subscriptions ? subscriptionNotes(subscriptions) : []),
       ...(read.sharedAccount ? [REVENUE_COPY.shared] : []),

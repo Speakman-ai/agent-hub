@@ -99,10 +99,11 @@ async function readGoals(project: Project): Promise<ProjectGoalsReading> {
     const value = read && round(read.value);
     if (source && !source.entered) {
       const series = [org.db, project.id, measureKey(measure)] as const;
-      if (value !== null) recordGoalValue(...series, value, new Date(now));
+      const { basis = null } = result;
+      if (value !== null) recordGoalValue(...series, value, new Date(now), null, basis);
       else if ('unreadable' in result) {
         // A failure says nothing about the figure, so what was read earlier that day stays.
-        recordGoalGap(...series, result.unreadable, new Date(now), { keepValue: failed });
+        recordGoalGap(...series, result.unreadable, new Date(now), { keepValue: failed, basis });
       }
     }
     return {

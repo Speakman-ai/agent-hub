@@ -47,8 +47,8 @@ export interface RevenueSync {
   readFrom: number;
   ledgerUntil: number;
   readUntil: number | null;
-  /** See {@link accountSince}. */
-  since: number;
+  /** See the invariant in `revenue-sync.ts`. */
+  recordsUntil: number | null;
   /** Of the balance, as Stripe lists them. */
   currencies: string[];
   failures: number;
@@ -64,7 +64,7 @@ export function getRevenueSync(key: RevenueKey): RevenueSync | null {
   if (!r) return null;
   return {
     ...{ connectionId: r.connection_id, readFrom: r.read_from, ledgerUntil: r.ledger_until },
-    ...{ readUntil: r.read_until, since: r.since },
+    ...{ readUntil: r.read_until, recordsUntil: r.records_until },
     currencies: JSON.parse(r.currencies),
     ...{ failures: r.failures, problem: r.problem, nextAt: r.next_at },
   };
@@ -75,28 +75,11 @@ export const saveRevenueSync = (key: RevenueKey, sync: RevenueSync): void =>
     .prepare(
       `INSERT OR REPLACE INTO revenue_sync
          (${SAME}, connection_id, read_from, ledger_until, read_until, since,
-          currencies, failures, problem, next_at)
-       VALUES (${VALUES}, @connectionId, @readFrom, @ledgerUntil, @readUntil, @since,
-          @currencies, @failures, @problem, @nextAt)`,
+          currencies, failures, problem, next_at, records_until)
+       VALUES (${VALUES}, @connectionId, @readFrom, @ledgerUntil, @readUntil, 0,
+          @currencies, @failures, @problem, @nextAt, @recordsUntil)`,
     )
     .run({ ...sync, ...idsOf(key), currencies: JSON.stringify(sync.currencies) });
-
-/**
- * Since when this account is the one of the project, without another in between. Entering
- * new keys of the same account changes nothing, and going back to an earlier account begins
- * anew at `connectedAt`. What was measured before is of another account.
- */
-export function accountSince(key: RevenueKey, connectedAt: number): number {
-  const other = getOrgsDb()
-    .prepare(
-      `SELECT MAX(since) FROM revenue_sync WHERE org_id = @orgId AND project_id = @projectId
-          AND account_id <> @accountId`,
-    )
-    .pluck()
-    .get(idsOf(key)) as number | null;
-  const own = getRevenueSync(key)?.since;
-  return own !== undefined && (other === null || own > other) ? own : connectedAt;
-}
 
 // The ledger
 
@@ -140,6 +123,16 @@ export const ledgerCurrencies = (key: RevenueKey): string[] =>
     )
     .pluck()
     .all(idsOf(key)) as string[];
+
+/** Ids of what the entries booked from `from` on are about, such as a refund or a dispute. */
+export const ledgerSources = (key: RevenueKey, from: number): string[] =>
+  getOrgsDb()
+    .prepare(
+      `SELECT DISTINCT source_id FROM revenue_ledger
+        WHERE ${WHERE} AND created_at >= @from AND source_id IS NOT NULL`,
+    )
+    .pluck()
+    .all({ ...idsOf(key), from }) as string[];
 
 // Subscriptions
 

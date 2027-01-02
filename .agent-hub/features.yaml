@@ -1955,6 +1955,10 @@ features:
       - '"Self-running (revenue in euros)" (self-running-revenue-euro) shows 136.10 EUR beside $30.25, no difference and why'
       - '"Self-running (revenue, Stripe does not answer)" (self-running-revenue-unread) shows its cost of $12.00, net income "Not readable" and "Stripe could not be reached.", and its goals read "Not readable"'
       - '"Self-running (reports)" (self-running-reports) has costs, three reports and no Stripe account: its page is headed Costs and has no word about income, and its newest report has no Revenue section'
+      - 'In "Self-running (revenue)", Settings, Project Configuration, Payments, press Replace keys and enter rk_live_hub_ok_switchother and rk_live_app_ok_switchother, then again with rk_live_hub_ok_revenueshop and rk_live_app_ok_revenueshop: Costs and revenue has the same figures and billing events as before, and a line that names the other account and its times'
+      - '"Self-running (next epic, Stripe account changed)" (self-running-next-account-switched): in Project settings, Autonomy, Product owner, the result of "Show the price on the first page" says that whether its measure moved is not known, because another Stripe account was connected in between. Revenue was $50.00 in the account before and is $40.00 in this one. It is there within four minutes after the boot'
+      - '"Self-running (next epic, Stripe keys replaced)" (self-running-next-keys-replaced): the same epic has "its measure Revenue moved", 10 before and 40 after. Only the keys of its account were replaced'
+      - '"Self-running (next epic, Stripe account not recorded)" (self-running-next-account-unrecorded): the result of the epic "Show the price on the first page" says that whether its measure moved is not known, because it is not recorded which Stripe account one of the values is from. Revenue was 10 before and is 40 after, both stored without an account, as before an upgrade. It is there within four minutes after the boot'
       - 'The ordinary project Harbor Ledger has no Costs and revenue entry, and GET /api/projects/harbor-ledger/revenue returns 404'
     paths:
       - server/billing/revenue-*.ts
@@ -1962,7 +1966,9 @@ features:
       - server/goal-measures/revenue.ts
       - server/product-inputs/revenue.ts
       - server/operations-report-sections/revenue.ts
+      - server/billing/stripe-account-history.ts
       - server/preview-fixture/revenue.ts
+      - server/preview-fixture/revenue-history.ts
       - server/preview-fixture/stripe-stand-in-data.ts
       - shared/utils/projectRevenue.ts
       - shared/hooks/useProjectRevenue.ts
@@ -1997,6 +2003,7 @@ features:
       - '"Self-running (billing events)" (self-running-billing-events) has exactly one refund of $10.00, one open dispute of $10.00 whose evidence is due six days after the boot, and one failed renewal, read several times by the real sync. Both rates are "Not known". The Owner has one notice "Self-running (billing events): a payment is disputed, $10.00" and none about the refund. Its newest operations report lists all three'
       - 'The same project has three sessions, "Refund a buyer", "Answer a dispute" and "Reply to a buyer", in each of which the agent was told that Agent Hub does not do that. None of them has an approval request'
       - '"Self-running (next epic, many disputes)" (self-running-next-disputes) has 3 disputes in 240 payments, so a dispute rate of 1.25%, one notice that it is too high and a card "Dispute rate too high" on its board. Within four minutes after the boot the first message of the product owner''s planning session has that card under "Open problems in production", and the planned epic has it in the phase Repairs before the phase Search'
+      - '"Self-running (dispute won after a failed read)" (self-running-dispute-reversed) has exactly one event, a dispute of $25.00 with the status "Won, the money came back". It was stored as lost, and the read that saw the money come back failed before it was finished'
       - '"Self-running (few disputes)" (self-running-few-disputes) has 1 dispute in 240 payments, 0.42%, a notice about the dispute and none about the rate'
       - 'The ordinary project Harbor Ledger has no Costs and revenue entry and no Payments tab, and GET /api/projects/harbor-ledger/billing-events returns 404'
     paths:

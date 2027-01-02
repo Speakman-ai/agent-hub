@@ -32,7 +32,10 @@ import { RUNNER_QUEUE_SCHEMA } from './finalize/runner-queue-schema.js';
 import { PRODUCTION_DOMAINS_SCHEMA } from './preview/production-domains-schema.js';
 import { PLAN_CATALOG_SCHEMA } from './billing/plan-catalog-schema.js';
 import { REVENUE_SCHEMA } from './billing/revenue-schema.js';
-import { STRIPE_CONNECTION_SCHEMA } from './billing/stripe-connection-schema.js';
+import {
+  STRIPE_ACCOUNT_HISTORY_BACKFILL,
+  STRIPE_CONNECTION_SCHEMA,
+} from './billing/stripe-connection-schema.js';
 import { PRODUCTION_ENVIRONMENT_SCHEMA } from './preview/production-environment-schema.js';
 import { PRODUCTION_HISTORY_SCHEMA } from './preview/production-history-schema.js';
 import { PRODUCTION_EMAIL_SCHEMA } from './preview/production-email-schema.js';
@@ -387,6 +390,7 @@ export function initOrgsDb(): void {
   } catch {
     /* column already present */
   }
+  orgsDb.exec(STRIPE_ACCOUNT_HISTORY_BACKFILL);
   orgsDb.exec(PLAN_CATALOG_SCHEMA);
   try {
     orgsDb.exec('ALTER TABLE billing_plan_changes ADD COLUMN asked_about TEXT');
@@ -394,6 +398,11 @@ export function initOrgsDb(): void {
     /* column already present */
   }
   orgsDb.exec(REVENUE_SCHEMA);
+  try {
+    orgsDb.exec('ALTER TABLE revenue_sync ADD COLUMN records_until INTEGER');
+  } catch {
+    /* column already present */
+  }
   for (const table of ['revenue_refunds', 'revenue_disputes']) {
     for (const column of ['customer_id TEXT', 'paid_at INTEGER']) {
       try {

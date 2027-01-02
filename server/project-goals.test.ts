@@ -35,6 +35,7 @@ import {
   setCurrentInstanceId,
 } from './preview/production-environment-store.js';
 import { getActiveOrgId } from './orgs.js';
+import { gatherProductInputs } from './product-owner-inputs.js';
 import {
   goalMeasureAt,
   goalMeasureHistory,
@@ -373,6 +374,34 @@ describe('the history of a measure', () => {
     }
     const history = goalMeasureHistory(project, measure('support_tickets'), '2000', '3000');
     expect(history.map((r) => r.value)).toEqual([8, null]);
+  });
+
+  it('leaves out of a plan what is of another Stripe account', async () => {
+    const project = await make();
+    const source = goalMeasureSource('support_tickets')!;
+    const original = source.read;
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000);
+    const write = (value: number, ago: number, basis: string | null) =>
+      recordGoalValue(getDb(), project.id, 'support_tickets', value, day(ago), null, basis);
+    write(701, 21, null);
+    write(702, 14, 'acct_a:1');
+    for (let ago = 7; ago > 0; ago--) write(703, ago, 'acct_b:2');
+    const planned = async () =>
+      (await gatherProductInputs({ project, now: Date.now(), deps: {} as never })).find(
+        (i) => i.key === 'goals',
+      )!.text;
+    try {
+      source.read = () => ({ value: 704, basis: 'acct_b:2' });
+      const text = await planned();
+      for (const shown of ['703', '704', 'Earlier values are left out']) {
+        expect(text).toContain(shown);
+      }
+      for (const other of ['701', '702']) expect(text).not.toContain(other);
+      source.read = () => ({ unreadable: 'Stripe was not read yet.', basis: 'acct_a:3' });
+      expect(await planned()).not.toMatch(/70[1-4]/);
+    } finally {
+      source.read = original;
+    }
   });
 
   it('is written by the job, but not for a project with the option off', async () => {

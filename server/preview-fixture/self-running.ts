@@ -155,6 +155,11 @@ import {
   startSecurityStandIns,
   type SeedSecurity,
 } from './security.js';
+import {
+  REVENUE_HISTORY_PROJECTS,
+  seedRevenueHistory,
+  type SeedRevenueHistory,
+} from './revenue-history.js';
 import { REVENUE_PROJECTS, keepReadingRevenue, seedRevenue, type SeedRevenue } from './revenue.js';
 import { seedOrdinaryRefusal, seedStripe, startStripeStandIn, type SeedStripe } from './stripe.js';
 import { seedTicketReleases } from './ticket-releases.js';
@@ -370,6 +375,8 @@ const PROJECTS: Array<{
   deploysFreely?: true;
   /** What its Stripe account earned. */
   revenue?: SeedRevenue;
+  /** A Stripe account with a past (`revenue-history.ts`). */
+  revenueHistory?: SeedRevenueHistory;
   /** What its app has of the billing baseline. */
   billing?: SeedBilling;
   /** What its Payments settings show. */
@@ -1821,6 +1828,52 @@ const PROJECTS: Array<{
     epics: [],
     revenue: 'calm',
   },
+  {
+    id: REVENUE_HISTORY_PROJECTS.reversed,
+    name: 'Self-running (dispute won after a failed read)',
+    color: '#16A34A',
+    icon: '🪃',
+    level: 'supervised',
+    members: [BULK_USERS.admin.id, BULK_USERS.user.id],
+    epics: [],
+    revenueHistory: 'reversed',
+  },
+  {
+    id: REVENUE_HISTORY_PROJECTS.switched,
+    name: 'Self-running (next epic, Stripe account changed)',
+    color: '#16A34A',
+    icon: '🔀',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'revenue',
+    revenueHistory: 'switched',
+    productOwner: 'switched',
+  },
+  {
+    id: REVENUE_HISTORY_PROJECTS.rekeyed,
+    name: 'Self-running (next epic, Stripe keys replaced)',
+    color: '#16A34A',
+    icon: '🗝️',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'revenue',
+    revenueHistory: 'rekeyed',
+    productOwner: 'rekeyed',
+  },
+  {
+    id: REVENUE_HISTORY_PROJECTS.unrecorded,
+    name: 'Self-running (next epic, Stripe account not recorded)',
+    color: '#16A34A',
+    icon: '❔',
+    level: 'supervised',
+    epics: [],
+    hosted: true,
+    goals: 'revenue',
+    revenueHistory: 'unrecorded',
+    productOwner: 'unrecorded',
+  },
   // Their addresses belong to projects of the second organization (`seedTakenAddresses`).
   {
     id: 'self-running-address-taken',
@@ -2183,6 +2236,7 @@ export async function seedSelfRunningProjects(opts: {
     }
     // Before the product owner, which reads it.
     if (seed.revenue) await seedRevenue(findProject(id)!, seed.revenue, broadcast);
+    if (seed.revenueHistory) await seedRevenueHistory(findProject(id)!, seed.revenueHistory);
     if (seed.productOwner) {
       await seedProductOwner({
         ...{ send, project: findProject(id)!, kind: seed.productOwner, agentId },

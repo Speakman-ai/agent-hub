@@ -4,6 +4,7 @@ import {
   REVENUE_COPY,
   compareLines,
   moneyLines,
+  otherAccountsText,
   planCountText,
   planTitle,
   readUntilText,
@@ -60,6 +61,7 @@ function Row({
 export default function ProjectRevenueSections({ read }: { read: ProjectRevenueWire }) {
   if (!read.connected) return null;
   const { money, days, subscriptions, plans } = read;
+  const otherAccounts = otherAccountsText(read);
   return (
     <>
       <Section title={REVENUE_COPY.compare} testID="revenue-compare">
@@ -79,6 +81,11 @@ export default function ProjectRevenueSections({ read }: { read: ProjectRevenueW
         {read.sharedAccount ? (
           <Text style={styles.warn} testID="revenue-shared">
             {REVENUE_COPY.shared}
+          </Text>
+        ) : null}
+        {otherAccounts ? (
+          <Text style={styles.warn} testID="revenue-other-accounts">
+            {otherAccounts}
           </Text>
         ) : null}
       </Section>

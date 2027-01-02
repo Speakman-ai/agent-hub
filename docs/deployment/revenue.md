@@ -76,12 +76,24 @@ The job `revenue-sync` looks every ten minutes for accounts that are due, which 
 - Balance transactions are read oldest first, 30 days at a time. Each window is stored whole and then marked, so a round that is cut short goes on there. Each round begins two days before the last one ended.
 - The first round reads 400 days back. Periods that begin before are unknown.
 - Refunds and disputes are read again while they can change, and when the ledger has news of them.
+- **No news is lost when a round fails.** Every refund and dispute is stored as it was after the last ledger entry about it from before `records_until`, and only a round that stored all of them moves that mark. What has to be read again is worked out from the stored entries since the mark, so a round that failed after it stored payments, or a Hub that was stopped there, leaves nothing behind.
+- An account that was read before this mark was kept has none. Its next round reads all refunds and disputes of the 400 days again, once and by itself, which corrects a dispute that is still shown as lost after the money came back.
 - What the running subscriptions came to is stored per day, because Stripe does not say it for a day that is over. Reading again cannot bring those back, nor an earlier trial of a subscription that got another one.
 - A request without an answer, a 429 or a 5xx is tried three more times with growing pauses. A round that fails is tried again after 10 minutes, then later and later, up to 6 hours. New keys are tried at once.
 
 Stripe allows at least 10,000 reads a month for an account, and 500 for each payment above that. A round of a small account is five reads, so an hour is as often as is safe together with the daily check of the keys.
 
-**Unknown is not zero.** A period is shown when Stripe was read up to its end, or up to now, give or take three hours. Otherwise every figure and measure is unreadable with the reason, and a goal gets a gap for that day. Zero means that Stripe was read and there was nothing. When another Stripe account is connected, an epic whose baseline is from before that is not judged by it. That also holds when the project goes back to an account it had earlier. New keys of the same account change nothing.
+**Unknown is not zero.** A period is shown when Stripe was read up to its end, or up to now, give or take three hours. Otherwise every figure and measure is unreadable with the reason, and a goal gets a gap for that day. Zero means that Stripe was read and there was nothing.
+
+## When the Stripe account changes
+
+`stripe_account_history` has which account a project had when, for live and sandbox apart. It is written in the transaction that connects, replaces or disconnects an account (`server/billing/stripe-account-history.ts`), whether or not Stripe is read in between. Nothing else says whether two figures are of one business.
+
+- **Figures are of the account that is connected now**, for the whole period, also of days before it was connected here: they are Stripe's own dates. Nothing of another account is added. When another one was connected during the period, the page, the report and the product owner's input name it with its times.
+- **What an earlier account earned stays** under its own id. Going back to it shows its figures again at once, and what happened meanwhile is read from Stripe with the next round.
+- **A goal value has its account with it** (`basis` of a measure), and so has the value an epic started with. They compare only when both are from the same account without another one in between. Otherwise the result of the epic is "not known", with that reason, also after going to another account and back. The history of a measure that the product owner reads leaves out values of other accounts.
+- **New keys of the same account change nothing**, and nor does disconnecting it and connecting it again.
+- **Connections from before the history was kept** begin in it when their present keys were entered. Values stored before have no account, so an epic that was running then ends as "not known".
 
 ## Personal data
 

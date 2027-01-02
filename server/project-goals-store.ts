@@ -29,6 +29,11 @@ export interface GoalReading {
   readAt: string;
   /** User id. Null for a value the Hub read. */
   enteredBy: string | null;
+  /**
+   * What it is of (`GoalMeasureResult.basis`). Null for most sources, and where it was not
+   * kept yet. Readings with another basis do not compare.
+   */
+  basis: string | null;
 }
 
 /** The series a measure's values are in. */
@@ -38,10 +43,10 @@ export const measureKey = (measure: Pick<GoalMeasure, 'id' | 'source'>): string 
     : measure.source;
 
 const READINGS = `
-  SELECT day, value, NULL AS unreadable, read_at AS readAt, entered_by AS enteredBy
+  SELECT day, value, NULL AS unreadable, read_at AS readAt, entered_by AS enteredBy, basis
     FROM goal_measure_values WHERE project_id = @projectId AND measure_key = @key
   UNION ALL
-  SELECT day, NULL, reason, read_at, NULL
+  SELECT day, NULL, reason, read_at, NULL, basis
     FROM goal_measure_gaps WHERE project_id = @projectId AND measure_key = @key`;
 const TABLES = ['goal_measure_values', 'goal_measure_gaps'] as const;
 
@@ -68,16 +73,18 @@ export function recordGoalValue(
   value: number,
   at: Date,
   enteredBy: string | null = null,
+  basis: string | null = null,
 ): void {
   const readAt = at.toISOString();
   const day = readAt.slice(0, 10);
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO goal_measure_values (project_id, measure_key, day, value, read_at, entered_by)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO goal_measure_values (project_id, measure_key, day, value, read_at, entered_by, basis)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(project_id, measure_key, day) DO UPDATE SET
-         value = excluded.value, read_at = excluded.read_at, entered_by = excluded.entered_by`,
-    ).run(projectId, key, day, value, readAt, enteredBy);
+         value = excluded.value, read_at = excluded.read_at, entered_by = excluded.entered_by,
+         basis = excluded.basis`,
+    ).run(projectId, key, day, value, readAt, enteredBy, basis);
     dropDay(db, 'goal_measure_gaps', projectId, key, day);
     dropOld(db, projectId, key, at);
   })();
@@ -93,7 +100,7 @@ export function recordGoalGap(
   key: string,
   reason: string,
   at: Date,
-  { keepValue = false } = {},
+  { keepValue = false, basis = null }: { keepValue?: boolean; basis?: string | null } = {},
 ): void {
   const readAt = at.toISOString();
   const day = readAt.slice(0, 10);
@@ -106,11 +113,11 @@ export function recordGoalGap(
     if (hasValue && keepValue) return;
     dropDay(db, 'goal_measure_values', projectId, key, day);
     db.prepare(
-      `INSERT INTO goal_measure_gaps (project_id, measure_key, day, reason, read_at)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO goal_measure_gaps (project_id, measure_key, day, reason, read_at, basis)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(project_id, measure_key, day) DO UPDATE SET
-         reason = excluded.reason, read_at = excluded.read_at`,
-    ).run(projectId, key, day, reason, readAt);
+         reason = excluded.reason, read_at = excluded.read_at, basis = excluded.basis`,
+    ).run(projectId, key, day, reason, readAt, basis);
     dropOld(db, projectId, key, at);
   })();
 }

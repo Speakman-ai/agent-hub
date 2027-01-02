@@ -13,6 +13,7 @@ import {
   type StripeMode,
   type StripeRefused,
 } from '../../shared/utils/billingConnection.js';
+import { recordStripeAccount } from './stripe-account-history.js';
 import type { KeyProblem } from './stripe-key-check.js';
 
 type Row = Record<string, any>;
@@ -193,9 +194,8 @@ export interface NewStripeConnection extends ProjectKey {
 /** Keys that were just found to work take the place of the ones before. */
 export function saveStripeConnection(c: NewStripeConnection): void {
   changed(c, c.mode);
-  getOrgsDb()
-    .prepare(
-      `INSERT OR REPLACE INTO stripe_connections
+  const save = getOrgsDb().prepare(
+    `INSERT OR REPLACE INTO stripe_connections
          (org_id, project_id, mode, id, account_id, account_from, hub_key, app_key,
           hub_key_last4, app_key_last4, webhook_secret, managed_expected, managed_state,
           managed_from, managed_at, state, check_result, checked_at, next_check_at,
@@ -204,8 +204,9 @@ export function saveStripeConnection(c: NewStripeConnection): void {
           @hubLast4, @appLast4, @webhook, @expected, @managedState,
           @managedFrom, @managedAt, 'working', 'working', @now, @nextCheckAt,
           @connectedBy, @now)`,
-    )
-    .run({
+  );
+  getOrgsDb().transaction(() => {
+    save.run({
       ...{ orgId: c.orgId, projectId: c.projectId, mode: c.mode, id: randomUUID() },
       ...{ accountId: c.accountId, accountFrom: c.accountFrom },
       ...{ hub: encryptSecret(c.hubKey), app: encryptSecret(c.appKey) },
@@ -215,6 +216,8 @@ export function saveStripeConnection(c: NewStripeConnection): void {
       ...{ managedState: c.managedState, managedFrom: c.managedFrom, managedAt: c.managedAt },
       ...{ now: c.now, nextCheckAt: c.nextCheckAt, connectedBy: c.connectedBy },
     });
+    recordStripeAccount(c, c.mode, c.accountId, c.now);
+  })();
 }
 
 /** False when the project has no such connection. */
@@ -267,13 +270,20 @@ export const saveStripeCheck = (id: string, c: CheckedFields): boolean =>
       writesConfirmed: JSON.stringify(c.writesConfirmed),
     }).changes === 1;
 
-export function deleteStripeConnection(key: ProjectKey, mode: StripeMode): boolean {
+export function deleteStripeConnection(
+  key: ProjectKey,
+  mode: StripeMode,
+  now = Date.now(),
+): boolean {
   changed(key, mode);
-  return (
-    getOrgsDb()
-      .prepare('DELETE FROM stripe_connections WHERE org_id = ? AND project_id = ? AND mode = ?')
-      .run(key.orgId, key.projectId, mode).changes === 1
-  );
+  return getOrgsDb().transaction(() => {
+    recordStripeAccount(key, mode, null, now);
+    return (
+      getOrgsDb()
+        .prepare('DELETE FROM stripe_connections WHERE org_id = ? AND project_id = ? AND mode = ?')
+        .run(key.orgId, key.projectId, mode).changes === 1
+    );
+  })();
 }
 
 export const saveConfirmedWrites = (id: string, permissions: readonly string[]): void =>
@@ -322,7 +332,10 @@ export function purgeStripe(key: ProjectKey): void {
   for (const mode of STRIPE_MODES) changed(key, mode);
   const db = getOrgsDb();
   db.transaction(() => {
-    for (const table of ['connections', 'connection_requests', 'connection_notices', 'app_keys']) {
+    for (const table of [
+      ...['connections', 'connection_requests', 'connection_notices'],
+      ...['app_keys', 'account_history'],
+    ]) {
       db.prepare(`DELETE FROM stripe_${table} WHERE org_id = ? AND project_id = ?`).run(
         key.orgId,
         key.projectId,

@@ -82,6 +82,7 @@ export function stampProductEpicStart(epicId: string, now = Date.now()): void {
   patchProductRun(run.id, {
     ...{ epic_started_at: now, measure_before: value },
     measure_before_at: before && value !== null ? Date.parse(before.readAt) : null,
+    measure_before_basis: value === null ? null : before!.basis,
   });
 }
 

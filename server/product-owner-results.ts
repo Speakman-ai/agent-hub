@@ -9,7 +9,7 @@ import { goalMeasureAt } from './project-goals.js';
 import type { ProductRunRow } from './product-owner-schema.js';
 import { listProductRuns, patchProductRun } from './product-owner-store.js';
 import type { KanbanEpicRow, Project } from './types.js';
-import { goalMeasureSource } from './goal-measure-registry.js';
+import { goalMeasureSource, sameBasis } from './goal-measure-registry.js';
 import type { GoalMeasure } from '../shared/utils/projectGoals.js';
 import type { EpicReview, ProductCase } from '../shared/utils/productOwner.js';
 
@@ -51,6 +51,17 @@ function review(project: Project, run: ProductRunRow, dueAt: number, now: number
     return unknown(
       `The measure could not be read after it shipped. ${last.unreadable ?? ''}`.trim(),
     );
+  }
+  if (!sameBasis(measure.source, last.basis, run.measure_before_basis)) {
+    // Only the income of the app has a basis: the Stripe account it was read from.
+    return {
+      ...unknown(
+        run.measure_before_basis && last.basis
+          ? 'Another Stripe account was connected in between, so the values before and after do not compare.'
+          : 'It is not recorded which Stripe account one of the values is from, so the two do not compare.',
+      ),
+      before: null,
+    };
   }
   const change = last.value - base.before;
   const moved = direction === 'up' ? change > 0 : change < 0;

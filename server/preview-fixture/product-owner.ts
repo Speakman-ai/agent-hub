@@ -12,6 +12,10 @@
  *     and whose measure stayed the same;
  *   - `unmeasured`: like `unmoved`, with an epic that was measured by sign-ups. The week of
  *     its baseline has visits whose sign-ups nobody measured (`visitor-sources.ts`);
+ *   - `switched`, `rekeyed`: like `unmoved`, with an epic that was measured by revenue and
+ *     a Stripe account that was changed meanwhile (`revenue-history.ts`);
+ *   - `unrecorded`: the same without a change, and nothing says which account the values
+ *     are from;
  *   - `security`: like `waits`, with two open high security findings;
  *   - `backlog`: like `waits`, with tickets in the backlog and nothing from production;
  *   - `busy`: self-running, with the epic the product owner started still running beside
@@ -28,13 +32,14 @@ import {
   listProductRuns,
   noteCompletedEpic,
 } from '../product-owner-store.js';
-import { recordGoalValue } from '../project-goals-store.js';
+import { latestGoalReading, recordGoalValue } from '../project-goals-store.js';
 import { serializeSourceMeta } from '../source-provenance.js';
 import { createSupportTicket } from '../support-tickets-store.js';
 import { getProjectDataDir, saveProjects } from '../project-model.js';
 import type { KanbanEpicRow, Project } from '../types.js';
 import type { ProductCase } from '../../shared/utils/productOwner.js';
 import { PATH_FINDING, REDIRECT_FINDING, seedScans } from './security.js';
+import { EPIC_STARTED_AGO } from './revenue-history.js';
 import { AGENT_HUB_SESSION_ID_HEADER } from '../kanban-caller-session.js';
 
 export type SeedProductOwner =
@@ -43,6 +48,9 @@ export type SeedProductOwner =
   | 'signals'
   | 'unmoved'
   | 'unmeasured'
+  | 'switched'
+  | 'rekeyed'
+  | 'unrecorded'
   | 'backlog'
   | 'busy'
   | 'security';
@@ -54,6 +62,8 @@ const MEASURE = {
 };
 /** Of `unmeasured`, whose goals are measured by visits and sign-ups. */
 const SIGN_UPS = { id: 'sign_ups', name: 'Sign-ups', source: 'sign_ups', unit: null };
+const REVENUE = { id: 'revenue', name: 'Revenue', source: 'revenue', unit: null };
+export const PRICING_EPIC = 'Show the price on the first page';
 export const INVITE_EPIC = 'Invite another trader';
 export const SHIPPED_EPIC = 'Remind traders in the evening';
 export const RUNNING_EPIC = 'Print the list of stops';
@@ -138,6 +148,7 @@ export async function seedProductOwner(args: {
     shippedAt: number | null,
     measure: { id: string; name: string } = MEASURE,
     before = 14,
+    basis: string | null = null,
   ) => {
     const planned = { ...CASE, measureId: measure.id, measureName: measure.name };
     const row = getStmts().getKanbanEpic.get(epicId) as KanbanEpicRow;
@@ -149,7 +160,7 @@ export async function seedProductOwner(args: {
       ...{ id: randomUUID(), project_id: id, trigger: 'epic_completed', state: 'started' },
       ...{ epic_id: epicId, case_json: JSON.stringify(planned) },
       ...{ measure_json: JSON.stringify(measure), measure_before: before },
-      measure_before_at: startedAt - MINUTE,
+      ...{ measure_before_at: startedAt - MINUTE, measure_before_basis: basis },
       ...{ epic_started_at: startedAt, epic_shipped_at: shippedAt },
       ...{ created_at: startedAt - MINUTE, ended_at: startedAt },
     });
@@ -176,6 +187,28 @@ export async function seedProductOwner(args: {
     const run = ownRun(shipped.epicId, startedAt, now - 12 * DAY, SIGN_UPS, 0);
     claimCompletedEpics(id, run.id);
     signUps(2, now - 6 * DAY);
+    return noteCompletedEpic(id, shipped.epicId, now - 12 * DAY);
+  }
+  if (kind === 'switched' || kind === 'rekeyed' || kind === 'unrecorded') {
+    await complete(FIRST_EPIC, now - 16 * DAY);
+    const shipped = await epic(
+      PRICING_EPIC,
+      'Put the price on the first page',
+      'Done',
+      'Traders see what it costs before they sign up.',
+    );
+    const startedAt = now - EPIC_STARTED_AGO;
+    const before = latestGoalReading(
+      getDb(),
+      id,
+      REVENUE.source,
+      new Date(startedAt).toISOString(),
+    )!;
+    const run = ownRun(
+      ...([shipped.epicId, startedAt, now - 12 * DAY, REVENUE] as const),
+      ...([before.value!, before.basis] as const),
+    );
+    claimCompletedEpics(id, run.id);
     return noteCompletedEpic(id, shipped.epicId, now - 12 * DAY);
   }
   value(14, now - 20 * DAY);

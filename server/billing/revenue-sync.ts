@@ -9,6 +9,13 @@
  * there. Each round begins two days before the last one ended. Rows have Stripe's ids, so
  * what is read twice is counted once.
  *
+ * Refunds and disputes are read after the ledger, which says what became of old ones too.
+ * The invariant: every refund and dispute is stored as it was after the last ledger entry
+ * about it from before `records_until`. Only a round that stored all of them moves that
+ * mark, together with them. What is still to be read is worked out from the stored entries
+ * after the mark, never from what this round has seen, so an entry stored by a round that
+ * then failed, or by a Hub that was stopped, is not lost.
+ *
  * A round that fails changes no figure. It is noted, and tried again later and later;
  * `revenue-figures.ts` then stops showing figures that are too old.
  */
@@ -39,10 +46,10 @@ import {
   subscriptionRow,
 } from './revenue-objects.js';
 import {
-  accountSince,
   forgetRevenueOfOtherOrgs,
   getRevenueSync,
   inRevenueTransaction,
+  ledgerSources,
   noteFailedRenewals,
   saveDisputes,
   saveLedger,
@@ -170,32 +177,35 @@ export function createRevenueSync(deps: RevenueSyncDeps = {}) {
     if (!Array.isArray(balance?.available)) throw new UnexpectedAnswer('the balance');
     const currencies = [...new Set(balance.available.map((b: any) => String(b.currency)))];
 
-    const moved = new Set<string>();
     let from = Math.max(sync.readFrom, sync.ledgerUntil - OVERLAP_MS);
     while (from < startedAt) {
       const to = Math.min(from + WINDOW_MS, startedAt);
       const rows = await listAll(stripe, 'balance_transactions', since(from, to), ledgerRow);
       stillThere();
-      for (const { sourceId } of rows) if (sourceId) moved.add(sourceId);
+      const ledgerUntil = Math.max(sync.ledgerUntil, to);
       inRevenueTransaction(() => {
         saveLedger(key, rows);
-        sync.ledgerUntil = Math.max(sync.ledgerUntil, to);
-        saveRevenueSync(key, sync);
+        saveRevenueSync(key, { ...sync, ledgerUntil });
       });
+      // Once it is stored: a round that fails writes this down again.
+      sync.ledgerUntil = ledgerUntil;
       from = to;
     }
 
-    const newSince = since(Math.max(sync.readFrom, (sync.readUntil ?? sync.readFrom) - OVERLAP_MS));
+    const openSince = Math.max(sync.readFrom, (sync.recordsUntil ?? sync.readFrom) - OVERLAP_MS);
     /** The new ones, those that can still change, and those the ledger has news of. */
     async function records<T extends { id: string }>(
       what: 'refunds' | 'disputes',
       rowOf: (o: Record<string, any>) => T,
       isOne: (id: string) => boolean,
     ): Promise<T[]> {
-      const params = { ...newSince, expand: ['data.charge'] };
+      const params = { ...since(openSince), expand: ['data.charge'] };
       const rows = await listAll<T>(stripe, what, params, rowOf);
       const have = new Set(rows.map((r) => r.id));
-      const again = [...unsettledRecords(key, what, SETTLED[what]), ...[...moved].filter(isOne)];
+      const again = [
+        ...unsettledRecords(key, what, SETTLED[what]),
+        ...ledgerSources(key, openSince).filter(isOne),
+      ];
       for (const id of new Set(again)) {
         if (have.has(id)) continue;
         try {
@@ -220,7 +230,14 @@ export function createRevenueSync(deps: RevenueSyncDeps = {}) {
       noteFailedRenewals(key, subscriptions, startedAt);
       saveSnapshot(key, startedAt, subscriptionSnapshot(subscriptions));
       saveRevenueSync(key, {
-        ...{ ...sync, currencies, readUntil: startedAt, failures: 0, problem: null },
+        ...{
+          ...sync,
+          currencies,
+          readUntil: startedAt,
+          recordsUntil: startedAt,
+          failures: 0,
+          problem: null,
+        },
         nextAt: now() + EVERY_MS,
       });
     });
@@ -237,11 +254,10 @@ export function createRevenueSync(deps: RevenueSyncDeps = {}) {
     const readFrom = midnight(now()) - REVENUE_HISTORY_DAYS * DAY;
     const sync: RevenueSync = {
       ...(known ?? {
-        ...{ readFrom, ledgerUntil: readFrom, readUntil: null },
+        ...{ readFrom, ledgerUntil: readFrom, readUntil: null, recordsUntil: null },
         ...{ currencies: [], failures: 0, problem: null, nextAt: 0 },
       }),
       connectionId: c.id,
-      since: accountSince(key, c.connectedAt),
     };
     try {
       const access = stripeFor(project, 'live');

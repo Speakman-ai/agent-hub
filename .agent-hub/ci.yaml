@@ -367,6 +367,7 @@ jobs:
           visit-counter/visit-counter.test.ts
           test/outreach-baseline.test.ts test/billing-connection.test.ts test/billing-plans.test.ts
           test/revenue.test.ts test/billing-baseline.test.ts test/billing-events.test.ts test/stripe-refusals.test.ts
+          billing/stripe-account-history.test.ts
 
   # ── Docker images of the release (finalize-only) ───────────────────
   # Really builds, without pushing, the smaller images a workflow builds when this

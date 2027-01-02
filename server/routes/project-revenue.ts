@@ -50,6 +50,18 @@ const RevenueResponse = z.object({
   sharedAccount: z.boolean().openapi({
     description: 'Another project uses the account too, and the figures are of both.',
   }),
+  otherAccounts: z
+    .array(
+      z.object({
+        accountId: z.string(),
+        connectedAt: z.string(),
+        disconnectedAt: z.string().nullable(),
+      }),
+    )
+    .openapi({
+      description:
+        'When another Stripe account was connected during the period. All figures are of the account that is connected now, and none has anything of these in it.',
+    }),
   readUntil: z.string().nullable().openapi({ description: 'Up to when Stripe was read.' }),
   problem: z.string().nullable().openapi({
     description: 'Why the figures of this period are not known. They are null then, never zero.',

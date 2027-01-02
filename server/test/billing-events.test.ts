@@ -58,12 +58,14 @@ let account: string;
 let data: StandInData;
 let asked: StripeRequest[];
 let silent = false;
+/** A path that gets no answer. */
+let unanswered: string | null = null;
 const broadcast = vi.fn();
 const logged: string[] = [];
 
 const stripe: StripeTransport = async (r) => {
   asked.push(r);
-  if (silent) throw new Error('connect ETIMEDOUT');
+  if (silent || r.path === unanswered) throw new Error('connect ETIMEDOUT');
   const body = structuredClone(answerFrom(data, r.path, r.params));
   return body
     ? { status: 200, body }
@@ -154,7 +156,7 @@ let restore: () => void;
 beforeEach(async () => {
   restore = setStripeTransport(stripe);
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
-  [asked, silent] = [[], false];
+  [asked, silent, unanswered] = [[], false, null];
   broadcast.mockClear();
   const { id } = await createProject({ name: 'Shop' });
   project = findProject(id as string)!;
@@ -201,6 +203,32 @@ describe('the list', () => {
       ['dp_b', 'won'],
       ['re_a', 'succeeded'],
     ]);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('changes the event of an old dispute that was won while rounds failed, and tells nobody', async () => {
+    data.balance_transactions.push(
+      entry('b-taken', NOW - 2 * DAY, -2500, { type: 'adjustment', source: 'dp_b' }),
+    );
+    connect();
+    await round();
+    data.disputes[0]!.status = 'lost';
+    await round(NOW + DAY);
+    const rates = read().rates.map((r) => r.count);
+    data.disputes[0]!.status = 'won';
+    data.balance_transactions.push(
+      entry('b-back', NOW + 10 * DAY, 2500, { type: 'adjustment', source: 'dp_b' }),
+    );
+    unanswered = '/v1/subscriptions';
+    await round(NOW + 15 * DAY);
+    expect(read().events.find((e) => e.id === 'dp_b')!.status).toBe('lost');
+    unanswered = null;
+    await round(NOW + 20 * DAY);
+    expect(read().events.filter((e) => e.kind === 'dispute')).toMatchObject([
+      { id: 'dp_b', status: 'won' },
+    ]);
+    // A dispute counts whatever became of it, as card networks count.
+    expect(read().rates.map((r) => r.count)).toEqual(rates);
     expect(notices()).toHaveLength(1);
   });
 
@@ -360,6 +388,8 @@ describe('a rate', () => {
     connect();
     await round(NOW + 4 * HOUR);
     expect(cards().map((c) => c.column_name)).toEqual(['Done', 'Done']);
+    // The disputes of the one before are stored and count for that one only.
+    expect(read()).toMatchObject({ total: 0, rates: [{ percent: 0, count: 0 }, {}] });
   });
 
   it('leaves a card alone that is being worked on, and takes it again', async () => {

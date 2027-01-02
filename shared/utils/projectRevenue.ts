@@ -75,6 +75,17 @@ export interface ProjectRevenueWire {
   connected: boolean;
   /** Another project uses the same account, so the figures are of both. */
   sharedAccount: boolean;
+  /**
+   * When another Stripe account was connected during this period, oldest first. What it
+   * earned is stored under its own id and is in no figure here.
+   */
+  otherAccounts: Array<{
+    accountId: string;
+    /** ISO times. */
+    connectedAt: string;
+    /** Null while nothing says that it ended. */
+    disconnectedAt: string | null;
+  }>;
   /** ISO time up to which Stripe was read, or null before it was. */
   readUntil: string | null;
   /** Why the figures of this period are not known. They are null then, not zero. */
@@ -164,6 +175,16 @@ export const revenuePeriodText = ({ from, to }: Pick<ProjectRevenueWire, 'from' 
 
 export const readUntilText = ({ readUntil }: ProjectRevenueWire): string =>
   readUntil ? `Stripe was read until ${timeText(readUntil)}.` : 'Stripe was not read yet.';
+
+/** Which other Stripe accounts the project had in the period, or null without one. */
+export function otherAccountsText({ otherAccounts }: ProjectRevenueWire): string | null {
+  if (otherAccounts.length === 0) return null;
+  const times = otherAccounts.map(
+    (a) =>
+      `${a.accountId} from ${timeText(a.connectedAt)}${a.disconnectedAt ? ` to ${timeText(a.disconnectedAt)}` : ''}`,
+  );
+  return `All of this is about the Stripe account that is connected now. In this period another one was connected: ${times.join(', ')}. What was read from it is kept apart and is in none of these figures.`;
+}
 
 /** Cost, net income and the difference, for the same days. */
 export function compareLines(read: ProjectRevenueWire): RevenueLine[] {

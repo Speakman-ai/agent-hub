@@ -12,6 +12,9 @@
  *
  * `stripe_app_keys` has a hash of the app key each production instance was started with,
  * since a running app keeps the one it has when a person enters another.
+ *
+ * `stripe_account_history` says which account was connected when
+ * (`stripe-account-history.ts`). Ids are never used again, also not for a later project.
  */
 export const STRIPE_CONNECTION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS stripe_connections (
@@ -75,4 +78,35 @@ export const STRIPE_CONNECTION_SCHEMA = `
     key_hash    TEXT NOT NULL,
     given_at    INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS stripe_account_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id          TEXT NOT NULL,
+    project_id      TEXT NOT NULL,
+    mode            TEXT NOT NULL CHECK(mode IN ('live','sandbox')),
+    account_id      TEXT NOT NULL,
+    connected_at    INTEGER NOT NULL,
+    disconnected_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_stripe_account_history_project
+    ON stripe_account_history(org_id, project_id, mode, id);
+`;
+
+/**
+ * Begins the history of connections it does not know: those from before it was kept, or
+ * made while an earlier version of the Hub ran. They begin when their present keys were
+ * entered, since nothing says which account the keys before were of.
+ */
+export const STRIPE_ACCOUNT_HISTORY_BACKFILL = `
+  UPDATE stripe_account_history AS h
+     SET disconnected_at = COALESCE(
+           (SELECT c.connected_at FROM stripe_connections c WHERE c.org_id = h.org_id
+               AND c.project_id = h.project_id AND c.mode = h.mode), unixepoch() * 1000)
+   WHERE h.disconnected_at IS NULL AND NOT EXISTS (
+         SELECT 1 FROM stripe_connections c WHERE c.org_id = h.org_id
+            AND c.project_id = h.project_id AND c.mode = h.mode AND c.account_id = h.account_id);
+  INSERT INTO stripe_account_history (org_id, project_id, mode, account_id, connected_at)
+  SELECT c.org_id, c.project_id, c.mode, c.account_id, c.connected_at FROM stripe_connections c
+   WHERE NOT EXISTS (
+         SELECT 1 FROM stripe_account_history h WHERE h.org_id = c.org_id
+            AND h.project_id = c.project_id AND h.mode = c.mode AND h.disconnected_at IS NULL);
 `;

@@ -18,6 +18,7 @@ import type {
   RevenueSubscriptions,
 } from '../../shared/utils/projectRevenue.js';
 import { planOfPrice } from './plan-catalog.js';
+import { otherAccountPeriods } from './stripe-account-history.js';
 import { getStripeConnection, othersWithAccount } from './stripe-connection-store.js';
 import {
   getRevenueSync,
@@ -153,6 +154,7 @@ export function projectRevenue(
   const costUsd = Math.round(cost.totalUsd * 100) / 100;
   const base: ProjectRevenueWire = {
     ...{ projectId: project.id, from, to, connected: false, sharedAccount: false },
+    otherAccounts: [],
     ...{ readUntil: null, problem: null, money: null, days: null },
     ...{ subscriptions: null, subscriptionsProblem: null, changes: null, plans: [] },
     ...{ costUsd, costEstimatedUsd: Math.round(cost.estimatedUsd * 100) / 100 },
@@ -168,6 +170,11 @@ export function projectRevenue(
   const connected = {
     ...{ ...base, connected: true },
     sharedAccount: othersWithAccount(owner, 'live', account.accountId).length > 0,
+    otherAccounts: otherAccountPeriods(key, 'live', start, end).map((p) => ({
+      accountId: p.accountId,
+      connectedAt: new Date(p.connectedAt).toISOString(),
+      disconnectedAt: p.disconnectedAt === null ? null : new Date(p.disconnectedAt).toISOString(),
+    })),
     readUntil: sync?.readUntil ? new Date(sync.readUntil).toISOString() : null,
   };
   if (problem || !sync) return { ...connected, problem, ...differenceOf(null, costUsd) };

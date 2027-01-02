@@ -4,6 +4,12 @@ import type { ProjectRevenueWire } from '../utils/projectRevenue.js';
 export const REVENUE: ProjectRevenueWire = {
   ...{ projectId: 'p1', from: '2026-12-01', to: '2026-12-02', connected: true },
   ...{ sharedAccount: true, readUntil: '2026-12-02T11:30:00.000Z', problem: null },
+  otherAccounts: [
+    {
+      ...{ accountId: 'acct_before', connectedAt: '2026-11-20T09:00:00.000Z' },
+      disconnectedAt: '2026-12-01T10:00:00.000Z',
+    },
+  ],
   money: [
     {
       ...{ currency: 'usd', payments: 6, revenue: 18_500, tax: 1300, refunds: 1000 },
@@ -58,6 +64,7 @@ export const REVENUE_SECTIONS: Record<string, string[]> = {
     'Profit (estimate)',
     '$14.50 of the cost is an estimate',
     'Another project uses the same Stripe account.',
+    'another one was connected: acct_before from 2026-11-20 09:00 UTC to 2026-12-01 10:00 UTC.',
   ],
   'revenue-income-usd': ['without the sales tax and VAT that Stripe withheld to pay on ($13.00)'],
   'revenue-subscriptions': [

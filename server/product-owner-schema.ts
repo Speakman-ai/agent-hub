@@ -45,6 +45,8 @@ export interface ProductRunRow {
   measure_before: number | null;
   /** When that was read, which can be the day before. Null in rows from before it was kept. */
   measure_before_at: number | null;
+  /** What it is of (`GoalMeasureResult.basis`). */
+  measure_before_basis: string | null;
   epic_started_at: number | null;
   epic_shipped_at: number | null;
   /** JSON (`EpicReview`) of this run's own epic. */
@@ -78,6 +80,7 @@ export const PRODUCT_OWNER_SCHEMA = `
     active_ms       INTEGER NOT NULL DEFAULT 0,
     measure_before  REAL,
     measure_before_at INTEGER,
+    measure_before_basis TEXT,
     epic_started_at INTEGER,
     epic_shipped_at INTEGER,
     result_json     TEXT,

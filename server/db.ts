@@ -3726,6 +3726,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       value REAL NOT NULL,
       read_at TEXT NOT NULL,
       entered_by TEXT,
+      basis TEXT,
       PRIMARY KEY (project_id, measure_key, day)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS goal_measure_gaps (
@@ -3734,6 +3735,7 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
       day TEXT NOT NULL,
       reason TEXT NOT NULL,
       read_at TEXT NOT NULL,
+      basis TEXT,
       PRIMARY KEY (project_id, measure_key, day)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS project_goal_edits (
@@ -5173,6 +5175,17 @@ function createSchema(db: Database.Database, dataDir: string): SchemaDrift[] {
     db.exec('ALTER TABLE product_owner_runs ADD COLUMN measure_before_at INTEGER');
   } catch (_e) {
     /* column already present */
+  }
+  for (const [table, column] of [
+    ['product_owner_runs', 'measure_before_basis'],
+    ['goal_measure_values', 'basis'],
+    ['goal_measure_gaps', 'basis'],
+  ]) {
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    } catch (_e) {
+      /* column already present */
+    }
   }
   db.exec(OUTREACH_SITE_SCHEMA);
   db.exec(BILLING_CHECK_SCHEMA);

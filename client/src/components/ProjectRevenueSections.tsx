@@ -2,6 +2,7 @@ import {
   REVENUE_COPY,
   compareLines,
   moneyLines,
+  otherAccountsText,
   planCountText,
   planTitle,
   readUntilText,
@@ -39,6 +40,7 @@ export function RevenueProblem({ onRetry }: { onRetry: () => void }) {
 export function ProjectRevenueSections({ read }: { read: ProjectRevenueWire }) {
   if (!read.connected) return null;
   const { money, days, subscriptions, plans } = read;
+  const otherAccounts = otherAccountsText(read);
   return (
     <>
       <Section title={REVENUE_COPY.compare} testId="revenue-compare">
@@ -56,6 +58,11 @@ export function ProjectRevenueSections({ read }: { read: ProjectRevenueWire }) {
         {read.sharedAccount && (
           <p className="text-xs text-amber-300" data-testid="revenue-shared">
             {REVENUE_COPY.shared}
+          </p>
+        )}
+        {otherAccounts && (
+          <p className="text-xs text-amber-300" data-testid="revenue-other-accounts">
+            {otherAccounts}
           </p>
         )}
       </Section>

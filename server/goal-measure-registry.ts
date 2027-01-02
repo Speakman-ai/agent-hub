@@ -24,7 +24,7 @@ export interface GoalMeasureContext {
   now: number;
 }
 
-export type GoalMeasureResult =
+export type GoalMeasureResult = (
   | {
       value: number;
       /** ISO time a person entered it. Left out, it was read just now. */
@@ -32,7 +32,14 @@ export type GoalMeasureResult =
       enteredBy?: string | null;
     }
   /** One sentence for people. */
-  | { unreadable: string };
+  | { unreadable: string }
+) & {
+  /**
+   * What the figure is of, where that can change while the source stays the same, such as
+   * the Stripe account of the project. Figures compare only when this is equal.
+   */
+  basis?: string;
+};
 
 export interface GoalMeasureSource {
   /** snake_case and stable: goals files name it. */
@@ -46,6 +53,8 @@ export interface GoalMeasureSource {
   order: number;
   /** A person enters its numbers, which are stored under the measure's id. */
   entered?: true;
+  /** Its figures have a `basis`. One without it is of nobody knows what. */
+  hasBasis?: true;
   read: (ctx: GoalMeasureContext) => GoalMeasureResult | Promise<GoalMeasureResult>;
 }
 
@@ -67,6 +76,10 @@ export function registerGoalMeasureSource(source: GoalMeasureSource): () => void
 
 export const goalMeasureSource = (key: string): GoalMeasureSource | null =>
   sources.get(key) ?? null;
+
+/** Whether two figures of a source are known to be of the same thing, so that they compare. */
+export const sameBasis = (key: string, a: string | null, b: string | null): boolean =>
+  a === b && (a !== null || !goalMeasureSource(key)?.hasBasis);
 
 export function goalMeasureSources(): GoalMeasureSource[] {
   return [...sources.values()].sort((a, b) => a.order - b.order);
