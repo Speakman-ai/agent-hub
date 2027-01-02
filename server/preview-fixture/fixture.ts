@@ -95,6 +95,16 @@ export const DISPUTED_SAMPLES: readonly DisputedSample[] = [
   },
 ];
 
+/** Sessions of qa-review-findings.ts, with a QA fix request and the resulting follow-up. */
+export const QA_REVIEW_SAMPLES = [
+  { key: 'open', name: 'QA fix leaves the late finding open' },
+  { key: 'fixed', name: 'QA fix also fixes the late finding' },
+  { key: 'deferred', name: 'QA fix leaves another card its work' },
+  { key: 'data', name: 'Missing QA data leaves product findings alone' },
+  { key: 'repeat', name: 'Second QA fix omits the fixed finding' },
+  { key: 'none', name: 'QA fix without review findings' },
+] as const;
+
 export type FirstJobsSample =
   | 'failed'
   | 'failedWithFindings'
@@ -669,6 +679,18 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
         { role: 'assistant', content: 'Export files are named by date now.', minutesAgo: 400 },
       ],
     },
+    ...QA_REVIEW_SAMPLES.map(({ key, name }) => ({
+      key: `qa-review-${key}`,
+      agent: 'dev',
+      name,
+      messages: [
+        {
+          role: 'user' as const,
+          content: 'Keep archived cards out of the board totals.',
+          minutesAgo: 30,
+        },
+      ],
+    })),
     // Their runs are made by first-jobs.ts on every boot.
     ...FIRST_JOBS_SAMPLES.map(({ key, name }, i) => ({
       key: `first-jobs-${key}`,

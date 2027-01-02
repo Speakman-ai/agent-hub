@@ -2008,6 +2008,8 @@ function truncateBody(body: string): string {
   return `${head}\n\n[…${removed} chars truncated]`;
 }
 
+export type ReviewNote = Pick<ReviewerThreadRow, 'file_path' | 'line_start' | 'line_end' | 'body'>;
+
 /**
  * Render reviewer threads as the verbatim block included in the fix-
  * dispatch message body (per design doc §7). The
@@ -2017,7 +2019,7 @@ function truncateBody(body: string): string {
  * Exposed as a pure function so the dispatch path and unit tests share
  * the same formatting.
  */
-export function formatThreadsForDispatchBody(threads: ReviewerThreadRow[]): string {
+export function formatThreadsForDispatchBody(threads: readonly ReviewNote[]): string {
   if (threads.length === 0) return '';
   const lines: string[] = ['Reviewer notes:'];
   for (const t of threads) {

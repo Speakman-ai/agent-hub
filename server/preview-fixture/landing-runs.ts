@@ -32,6 +32,7 @@ import {
   seedFixtureScheduledCheckOnPull,
 } from './scheduled-checks.js';
 import { seedFixtureDisputedRuns } from './disputed-review.js';
+import { seedFixtureQaReviewFindings } from './qa-review-findings.js';
 import { seedFixtureFirstJobs } from './first-jobs.js';
 import { seedFixtureRefusedReview } from './refused-review.js';
 import { insertFixturePlan } from './qa-rows.js';
@@ -319,6 +320,7 @@ export async function seedFixtureLandingRuns(opts: {
   await seedFixtureDiskFull(projectId);
   await seedFixtureDiskWait(projectId);
   await seedFixtureFirstJobs(projectId);
+  await seedFixtureQaReviewFindings(projectId);
   await seedFixtureScheduledCheck(projectId);
   seedFixtureRunningScheduledCheck(projectId);
   await seedFixtureScheduledCheckOnPull({ request, projectId });

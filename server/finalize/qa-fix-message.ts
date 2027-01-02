@@ -16,6 +16,7 @@ import type {
 import { lacksFinalizeQaLogin } from '../../shared/utils/finalizeQa.js';
 import { qaCaseScreenLabel } from '../../shared/utils/qaScreenSize.js';
 import { describeTestDataSource, type QaTestDataSource } from './qa-test-data.js';
+import { formatThreadsForDispatchBody, type ReviewNote } from './reviewer-dispatch.js';
 
 export interface QaFixFindings {
   report: FinalizeQaReport;
@@ -136,7 +137,27 @@ const QUOTED_NOTE =
 const RERUN =
   'Commit on this branch and end your turn. Finalize then rebases and runs review, CI and QA again on the new commit.';
 
-function bootFailureBody(f: QaFixFindings, header: (what: string) => string): string {
+/** Whether the message names nothing to fix but missing test data. */
+export function asksOnlyForTestData(f: QaFixFindings): boolean {
+  return !f.report.boot && !f.report.cases.some((c) => c.result === 'failed');
+}
+
+/** What the review left open, in the words every fix request uses. Empty without findings. */
+function openFindingLines(findings: readonly ReviewNote[]): string[] {
+  if (findings.length === 0) return [];
+  return [
+    'Apart from QA, the review approved this commit but left findings open. Fix them in the same commit; one still open when the run passes becomes a follow-up card:',
+    '',
+    formatThreadsForDispatchBody(findings),
+    '',
+  ];
+}
+
+function bootFailureBody(
+  f: QaFixFindings,
+  header: (what: string) => string,
+  openFindings: readonly ReviewNote[],
+): string {
   const boot = f.report.boot!;
   const log = (lines: readonly string[]) => quote(lines.map((l) => clip(l, LOG_LINE_CHARS)));
   return [
@@ -156,6 +177,7 @@ function bootFailureBody(f: QaFixFindings, header: (what: string) => string): st
     '',
     `Find out why the app or its migrations and seed do not come up from an empty checkout, and fix that. ${RERUN}`,
     '',
+    ...openFindingLines(openFindings),
     'If nothing in this branch can fix it (a project setting, for example), say what is wrong and end your turn without a commit. `finalize.sh qa` prints this again.',
   ].join('\n');
 }
@@ -185,12 +207,15 @@ export function composeQaTestDataBody(request: QaTestDataRequest): string {
   ].join('\n');
 }
 
-export function composeQaFixBody(f: QaFixFindings): string {
+export function composeQaFixBody(
+  f: QaFixFindings,
+  openFindings: readonly ReviewNote[] = [],
+): string {
   const { report } = f;
   const sha = report.testedHeadSha?.slice(0, 12) ?? 'unknown';
   const header = (what: string) =>
     `Finalize Code Changes: phase=qa, ${what} at commit ${sha} (QA fix round ${f.fixRound} of ${f.maxFixRounds}).`;
-  if (report.boot) return bootFailureBody(f, header);
+  if (report.boot) return bootFailureBody(f, header, openFindings);
 
   const by = (...results: FinalizeQaCaseReport['result'][]) =>
     report.cases.filter((c) => results.includes(c.result));
@@ -302,6 +327,7 @@ export function composeQaFixBody(f: QaFixFindings): string {
       ? [`Not reached before QA ended: ${count(untested.length, 'case')}.`]
       : []),
     ...(passed.length > 0 ? [`Passed: ${count(passed.length, 'case')}.`] : []),
+    ...(asksOnlyForTestData(f) ? [] : openFindingLines(openFindings)),
     'Run `finalize.sh qa` to print the results again and save the screenshots to a local folder. Open the files it lists to see what QA saw.',
     '',
     `${RERUN} The ${failing.length === 0 ? 'cases without data' : both ? 'cases above' : 'cases that failed'} run first.`,

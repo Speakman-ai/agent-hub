@@ -106,6 +106,9 @@ import {
   type FinalizeQaSeams,
 } from './qa-phase.js';
 import { prepareFinalizeQaPlan } from './qa-plan-source.js';
+import { listQaFixOpenFindings } from './qa-fix-open-findings.js';
+import { recordReviewRound } from './review-history.js';
+import { lateFindingNote, deferredFindingNote } from './late-finding-note.js';
 import { runChain } from './late-finding-follow-up.js';
 import { createFinalizeRunSignal } from './run-abort-registry.js';
 import { runStuckRunReaper } from './stuck-run-reaper.js';
@@ -890,6 +893,78 @@ describe('a failed round goes back to the session', () => {
 
     // The findings go back to the session, not to the board.
     expect(cards()).toBe(before);
+    await expectNothingLeft();
+  });
+
+  it('passes open late findings through both QA turns, removing the one fixed in the first', async () => {
+    const db = getDb();
+    const stmts = getStmts();
+    const late = {
+      file_path: 'server/cards.ts',
+      line_start: 12,
+      line_end: 12,
+      body: `**[5/10]** Archived cards still count toward the limit.${lateFindingNote(1)}`,
+    };
+    let reviewed = false;
+    qaAgent = rounds(['pass', 'fail'], ['pass', 'fail'], ['pass', 'pass']);
+    fixTurns(commit);
+    const read = vi.fn((args: Parameters<typeof listQaFixOpenFindings>[1]) =>
+      listQaFixOpenFindings(
+        {
+          db,
+          stmts,
+          runGit: async () => ({
+            stdout:
+              head === HEAD
+                ? ''
+                : 'diff --git a/server/cards.ts b/server/cards.ts\n--- a/server/cards.ts\n+++ b/server/cards.ts\n@@ -12 +12 @@\n-fixed\n+broken\n',
+            stderr: '',
+          }),
+        },
+        args,
+      ),
+    );
+    await finalize({
+      deps: {
+        listQaFixOpenFindings: read,
+        runReviewerDispatch: vi.fn(async (_deps, opts) => {
+          if (!reviewed) {
+            recordReviewRound(stmts, {
+              runId: opts.runId,
+              projectId: project.id,
+              cardId: card.id,
+              sessionId,
+              loopRound: 1,
+              headSha: HEAD,
+              verdict: 'approved',
+              findings: [
+                late,
+                {
+                  ...late,
+                  body: `Other work.${deferredFindingNote({ title: 'Other card', path: '/other' })}`,
+                },
+              ],
+            });
+            reviewed = true;
+          }
+          return {
+            kind: 'success' as const,
+            verdict: 'approved' as const,
+            threadCount: 1,
+            activeSecondsBilled: 0,
+          };
+        }),
+      },
+    });
+    expect(sent()).toHaveLength(2);
+    const [first, second] = sent().map((opts) => composeDispatchBody(opts.trigger));
+    expect(first).toContain(late.body);
+    expect(first).not.toContain('Other work.');
+    expect(second).toContain('Move a card');
+    expect(second).not.toMatch(/Archived cards still|Reviewer notes|Not blocking/);
+    expect(read.mock.calls.map(([args]) => args.headSha)).toEqual([HEAD, expect.any(String)]);
+    expect(read.mock.calls[1]![0].headSha).not.toBe(HEAD);
+    expect(outcome()).toMatchObject({ status: 'passed', fixRounds: 2 });
     await expectNothingLeft();
   });
 

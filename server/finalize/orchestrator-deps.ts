@@ -23,6 +23,7 @@ import { collectReviewerSelectionContext } from './reviewer-selection-context.js
 import { listSettledDisputes } from './dispute-ruling.js';
 import { loadPendingFindingFeedback, recordFindingFeedbackOutcomes } from './finding-feedback.js';
 import { fileLateFindingFollowUps } from './late-finding-follow-up.js';
+import { listQaFixOpenFindings } from './qa-fix-open-findings.js';
 import { recordFailedTests } from './failed-tests-store.js';
 import { recordLogFailures } from './log-failures-store.js';
 import { runningEpicManagerForWorker } from '../epic-worker-manager.js';
@@ -156,6 +157,8 @@ export function buildOrchestratorDeps(
         { db: getDb(), stmts: routeDeps.stmts, broadcast: routeDeps.broadcast },
         args,
       ),
+    listQaFixOpenFindings: (args) =>
+      listQaFixOpenFindings({ db: getDb(), stmts: routeDeps.stmts }, args),
     epicManagerHandlesDispute: (sessionId) =>
       runningEpicManagerForWorker(routeDeps.stmts, sessionId) !== null,
     beginQa: (ctx) => beginFinalizeQa(routeDeps, ctx),

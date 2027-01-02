@@ -5,6 +5,9 @@ import type {
   FinalizeQaReport,
 } from './qa-fix-findings.js';
 import { composeQaFixBody, type QaFixFindings } from './qa-fix-message.js';
+import { composeDispatchBody } from './fix-dispatch.js';
+import { lateFindingNote } from './late-finding-note.js';
+import { formatThreadsForDispatchBody } from './reviewer-dispatch.js';
 import { qaTestDataSource } from './qa-test-data.js';
 
 const qaCase = (
@@ -203,5 +206,72 @@ describe('missing test data', () => {
     const text = body(many, from());
     expect(text.length).toBeLessThan(40_000);
     expect(text).toContain('Data is also missing for');
+  });
+});
+
+describe('review findings in QA requests', () => {
+  const finding = {
+    file_path: 'server/cards.ts',
+    line_start: 12,
+    line_end: 14,
+    body: `**[5/10]** Archived cards still count toward the limit.${lateFindingNote(1)}`,
+  };
+  const qa = (result: FinalizeQaCaseReport['result'] = 'failed'): QaFixFindings => ({
+    report: {
+      outcome: null,
+      qaRunId: 'q',
+      testedHeadSha: 'head',
+      boot: null,
+      cases: [
+        qaCase({ result, reasonCode: result === 'not_verified' ? 'missing_test_data' : null }),
+      ],
+    },
+    fixRound: 1,
+    maxFixRounds: 3,
+    testData: {
+      projectId: 'proj',
+      source: { kind: 'seed_command', command: 'npm run seed', cwd: '.', agentMaySet: false },
+    },
+  });
+
+  it('uses the CI formatter verbatim alongside the failed case', () => {
+    const text = composeDispatchBody({ qa: qa(), openFindings: [finding] });
+    expect(text).toContain(formatThreadsForDispatchBody([finding]));
+    expect(text).toContain('Not blocking: raised late');
+    expect(text).toContain('Steps:\n> 1. Open /board');
+    expect(text).toContain('Expected:\n> The card is listed.');
+    expect(text).toContain('actual:\n> Nothing happens.');
+  });
+
+  it('leaves no empty review section when no findings are open', () => {
+    const text = composeDispatchBody({ qa: qa(), openFindings: [] });
+    expect(text).toContain('1 of 1 QA case failed');
+    expect(text).not.toMatch(/Reviewer notes|left findings open|Not blocking/);
+  });
+
+  it('never widens a seed-only request into product fixes, even if supplied findings', () => {
+    for (const trigger of [
+      { qa: qa('not_verified') },
+      {
+        testData: {
+          headSha: 'head',
+          projectId: 'proj',
+          source: qaTestDataSource({ preview: null, devServer: null, localInstall: false }),
+          cases: [
+            {
+              number: 1,
+              title: 'Overdue cards',
+              steps: 'Open overdue cards.',
+              missingData: 'An overdue card.',
+            },
+          ],
+        },
+      },
+    ]) {
+      const text = composeDispatchBody({ ...trigger, openFindings: [finding] });
+      expect(text).toContain('test data is missing');
+      expect(text).toContain('not product code');
+      expect(text).not.toMatch(/Archived cards still|Reviewer notes|Not blocking/);
+    }
   });
 });

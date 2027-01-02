@@ -63,7 +63,7 @@ import {
   type QaFixFindings,
   type QaTestDataRequest,
 } from './qa-fix-message.js';
-import { formatThreadsForDispatchBody } from './reviewer-dispatch.js';
+import { formatThreadsForDispatchBody, type ReviewNote } from './reviewer-dispatch.js';
 import {
   looksLikeRunnerTeardownForHint,
   RUNNER_TEARDOWN_DISPATCH_HINT,
@@ -236,6 +236,11 @@ export interface FixDispatchTrigger {
    * need data the seed lacks. The run stays in its checks phase.
    */
   testData?: QaTestDataRequest | null;
+  /**
+   * Set with `qa`: what the review left open. Apart from
+   * `reviewerThreads`, which mean that the review itself asked for this turn.
+   */
+  openFindings?: readonly ReviewNote[];
 }
 
 /**
@@ -811,7 +816,7 @@ export function composeCiConfigInvalidBody(
 
 export function composeDispatchBody(trigger: FixDispatchTrigger): string {
   if (trigger.ciConfigInvalid) return composeCiConfigInvalidBody(trigger.ciConfigInvalid);
-  if (trigger.qa) return composeQaFixBody(trigger.qa);
+  if (trigger.qa) return composeQaFixBody(trigger.qa, trigger.openFindings);
   if (trigger.testData) return composeQaTestDataBody(trigger.testData);
   // The full failure set takes precedence when the round had ≥2 reds across
   // parallel jobs; otherwise fall back to the single primary failure so the

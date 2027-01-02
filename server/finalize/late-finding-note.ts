@@ -46,6 +46,11 @@ export function isDeferredFinding(body: string): boolean {
   return textBeforeNote(body, [DEFERRED_FINDING_NOTE_MARKER]) !== null;
 }
 
+/** A person shipped with it, and its follow-up card was filed then. */
+export function isAcceptedFinding(body: string): boolean {
+  return textBeforeNote(body, [ACCEPTED_FINDING_NOTE_MARKER]) !== null;
+}
+
 /** The reviewer's own words, whatever notes follow them. */
 export function findingTextWithoutNotes(body: string): string {
   let text = body;

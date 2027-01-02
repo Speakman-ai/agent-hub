@@ -125,22 +125,76 @@ export async function selectOpenLateFindings(args: {
   /** Edits since a commit, numbered as of it; null when git cannot say. */
   editsSince: (sha: string) => Promise<ReadonlyMap<string, LineEdits> | null>;
 }): Promise<LocatedFinding[]> {
+  if (
+    !args.findings.some((f) => waivedFindingText(f.body) !== null && !isDeferredFinding(f.body))
+  ) {
+    return [];
+  }
   const finalRound = args.rounds[args.rounds.length - 1]?.id;
+  const edited = async (finding: LocatedFinding): Promise<boolean> => {
+    if (!finding.head_sha) return false;
+    const edits = await args.editsSince(finding.head_sha);
+    return edits !== null && editsFindingLines(finding, edits);
+  };
+  // A QA fix can follow the last review without another review pass. Even a
+  // finding in that pass may now be fixed, so only unchanged findings uphold
+  // earlier ones. Silence alone still never settles a finding.
+  const stillOpenInFinalRound: LocatedFinding[] = [];
+  for (const finding of args.findings) {
+    if (finding.round_id === finalRound && !(await edited(finding))) {
+      stillOpenInFinalRound.push(finding);
+    }
+  }
   const open: LocatedFinding[] = [];
   for (const finding of args.findings) {
-    // A deferred finding already has its card.
     if (waivedFindingText(finding.body) === null || isDeferredFinding(finding.body)) continue;
     if (open.some((f) => isDuplicate(f, finding))) continue;
-    const stillRaised = args.findings.some(
-      (f) => f.round_id === finalRound && soundsAlike(finding, f),
-    );
-    if (!stillRaised && finding.head_sha) {
-      const edits = await args.editsSince(finding.head_sha);
-      if (edits && editsFindingLines(finding, edits)) continue;
-    }
+    const stillRaised = stillOpenInFinalRound.some((f) => soundsAlike(finding, f));
+    if (!stillRaised && (await edited(finding))) continue;
     open.push(finding);
   }
   return open;
+}
+
+/** Every finding of a run and the runs it retried, oldest first. */
+function loadFindings(stmts: Stmts, reviewRunId: string) {
+  const chain = runChain(stmts, reviewRunId);
+  const rounds = chain.flatMap(
+    (id) => stmts.listFinalizeReviewRoundsForRun.all(id) as FinalizeReviewRoundRow[],
+  );
+  const headShas = new Map(rounds.map((r) => [r.id, r.head_sha ?? null]));
+  const findings = chain
+    .flatMap((id) => stmts.listFinalizeReviewFindingsForRun.all(id) as Finding[])
+    .map((f): LocatedFinding => ({ ...f, head_sha: headShas.get(f.round_id) ?? null }));
+  return { rounds, findings };
+}
+
+/**
+ * The waived findings of a run still open at `headSha`. Both the follow-up card
+ * and the fix requests read them here, so what a fix turn settled gets no card.
+ */
+export async function listOpenLateFindings(
+  deps: Pick<FileLateFindingFollowUpsDeps, 'db' | 'stmts' | 'runGit'>,
+  args: Pick<FileLateFindingFollowUpsArgs, 'reviewRunId' | 'worktreePath' | 'headSha' | 'env'>,
+): Promise<LocatedFinding[]> {
+  const { rounds, findings } = loadFindings(deps.stmts, args.reviewRunId);
+  const diffs = new Map<string, ReturnType<typeof collectLineEditsSince>>();
+  const editsSince = (sha: string): ReturnType<typeof collectLineEditsSince> => {
+    let diff = diffs.get(sha);
+    if (!diff) {
+      diff = collectLineEditsSince({
+        cwd: args.worktreePath,
+        env: args.env,
+        reviewedSha: sha,
+        headSha: args.headSha,
+        runGit: deps.runGit ?? defaultRunGit,
+      });
+      diffs.set(sha, diff);
+    }
+    return diff;
+  };
+  const open = await selectOpenLateFindings({ rounds, findings, editsSince });
+  return open.filter((f) => !isWithdrawn(deps.db, f));
 }
 
 /** The reviewer withdrew this very finding after a reply on it. */
@@ -280,43 +334,13 @@ export async function fileLateFindingFollowUps(
   args: FileLateFindingFollowUpsArgs,
 ): Promise<FinalizeFollowUpCard[]> {
   const { db, stmts } = deps;
-  const chain = runChain(stmts, args.reviewRunId);
-  const rounds = chain.flatMap(
-    (id) => stmts.listFinalizeReviewRoundsForRun.all(id) as FinalizeReviewRoundRow[],
-  );
-  const headShas = new Map(rounds.map((r) => [r.id, r.head_sha ?? null]));
-  const findings = chain
-    .flatMap((id) => stmts.listFinalizeReviewFindingsForRun.all(id) as Finding[])
-    .map((f): LocatedFinding => ({ ...f, head_sha: headShas.get(f.round_id) ?? null }));
   const accepted =
     args.acceptedRound === undefined
       ? []
-      : blockingFindings(findings, args.acceptedRound).filter((f) => f.run_id === args.reviewRunId);
-  if (accepted.length === 0 && !findings.some((f) => waivedFindingText(f.body) !== null)) return [];
-
-  const diffs = new Map<string, ReturnType<typeof collectLineEditsSince>>();
-  const editsSince = (sha: string): ReturnType<typeof collectLineEditsSince> => {
-    let diff = diffs.get(sha);
-    if (!diff) {
-      diff = collectLineEditsSince({
-        cwd: args.worktreePath,
-        env: args.env,
-        reviewedSha: sha,
-        headSha: args.headSha,
-        runGit: deps.runGit ?? defaultRunGit,
-      });
-      diffs.set(sha, diff);
-    }
-    return diff;
-  };
-  const open = [
-    ...accepted,
-    ...(await selectOpenLateFindings({
-      rounds,
-      findings,
-      editsSince,
-    })),
-  ].filter((f) => !isWithdrawn(db, f));
+      : blockingFindings(loadFindings(stmts, args.reviewRunId).findings, args.acceptedRound).filter(
+          (f) => f.run_id === args.reviewRunId && !isWithdrawn(db, f),
+        );
+  const open = [...accepted, ...(await listOpenLateFindings(deps, args))];
   if (open.length === 0) return [];
 
   const result = db.transaction((): { cards: FinalizeFollowUpCard[]; changed: boolean } => {

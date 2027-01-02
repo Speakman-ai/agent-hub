@@ -98,6 +98,7 @@ import { isDeferredFinding } from './late-finding-note.js';
 import type {
   ReviewerDispatchOutcome,
   ReviewerLocalDiffInputs,
+  ReviewNote,
   RunReviewerOnLocalDiff,
 } from './reviewer-dispatch.js';
 import { emitFinalizeChecksRoundTimeline, type StepRunResult } from './step-runner.js';
@@ -153,7 +154,8 @@ import {
 import { qaOutcomeForRun } from './qa-outcome.js';
 import { QA_DISPUTED_REASON } from './qa-dispute.js';
 import type { FinalizeQaFollowUp } from '../../shared/utils/finalizeQaProgress.js';
-import type { QaFixFindings } from './qa-fix-message.js';
+import { asksOnlyForTestData, type QaFixFindings } from './qa-fix-message.js';
+import type { QaFixOpenFindingsArgs } from './qa-fix-open-findings.js';
 import { NOOP_CARD_LIFECYCLE } from './card-lifecycle.js';
 import { isInterruptedFinalizeRun } from './terminal-statuses.js';
 import type { CardLifecycle } from './card-lifecycle.js';
@@ -752,6 +754,8 @@ export interface OrchestratorDeps {
   fileLateFindingFollowUps?: (
     args: FileLateFindingFollowUpsArgs,
   ) => Promise<FinalizeFollowUpCard[]>;
+  /** The open review findings a QA fix turn is told about; none without it. */
+  listQaFixOpenFindings?: (args: QaFixOpenFindingsArgs) => Promise<ReviewNote[]>;
   /**
    * The QA stage (`qa-phase.ts`), or null when the project has it off. Called
    * once, before the run first awaits. Tests that omit it run without QA.
@@ -1608,6 +1612,30 @@ export async function runFinalize(
       return result;
     };
 
+    /** Never throws: without the findings the request still says what QA needs. */
+    const openFindingsForQaFix = async (
+      headSha: string,
+      testDataOnly: boolean,
+    ): Promise<Pick<FixDispatchTrigger, 'openFindings'>> => {
+      try {
+        const openFindings = await deps.listQaFixOpenFindings?.({
+          reviewRunId: reviewRunIdFor(deps, sessionId, mode, runId),
+          worktreePath,
+          headSha,
+          env: spawnEnv,
+          testDataOnly,
+        });
+        return openFindings?.length ? { openFindings } : {};
+      } catch (err) {
+        log(
+          `[finalize-orchestrator] reading open findings failed for run=${runId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return {};
+      }
+    };
+
     /**
      * Ask the session for the test data the QA cases lack while the checks of
      * the same commit run. `settle` stops asking and waits for a turn that is
@@ -1780,7 +1808,10 @@ export async function runFinalize(
       qaFixRounds += 1;
       trace('qa_fix', { round: loopCount, decision: 'dispatch', fixRound: qaFixRounds });
       let message: Parameters<typeof sendFixTurn>[0] = {
-        trigger: buildFixTrigger(deps, runId, null, null, log, undefined, plan.findings),
+        trigger: {
+          ...buildFixTrigger(deps, runId, null, null, log, undefined, plan.findings),
+          ...(await openFindingsForQaFix(validatedHead, asksOnlyForTestData(plan.findings))),
+        },
       };
       let disputes = 0;
       for (;;) {

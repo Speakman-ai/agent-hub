@@ -9,7 +9,13 @@ import {
   type FileLateFindingFollowUpsArgs,
 } from './late-finding-follow-up.js';
 import { recordReviewRound, type ReviewHistoryFindingInput } from './review-history.js';
-import { lateFindingNote, waivedFindingText } from './late-finding-note.js';
+import {
+  acceptedFindingNote,
+  deferredFindingNote,
+  lateFindingNote,
+  waivedFindingText,
+} from './late-finding-note.js';
+import { listQaFixOpenFindings } from './qa-fix-open-findings.js';
 import { emitFinalizeRunSummary } from './run-summary.js';
 
 const FINDING = {
@@ -504,5 +510,56 @@ describe('waivedFindingText', () => {
       waivedFindingText('**[5/10]** The text "_Not blocking: raised late" is parsed loosely.'),
     ).toBeNull();
     expect(waivedFindingText(`${WAIVED.body}\n\nMore prose.`)).toBeNull();
+  });
+});
+
+describe('open findings sent with a QA fix', () => {
+  it.each([false, true])(
+    'rechecks the current head before each request (fixed=%s)',
+    async (fixed) => {
+      const w = world();
+      const runId = w.run();
+      w.round(runId, 1, 'approved', [WAIVED]);
+      const read = (diff: string) =>
+        listQaFixOpenFindings(
+          { db: w.db, stmts: w.stmts, runGit: async () => ({ stdout: diff, stderr: '' }) },
+          { reviewRunId: runId, worktreePath: '/tmp/wt', headSha: 'after-qa', testDataOnly: false },
+        );
+      expect(await read('')).toMatchObject([WAIVED]);
+      const diff = diffAt(FINDING.file_path, fixed ? 275 : 900);
+      expect(await read(diff)).toHaveLength(fixed ? 0 : 1);
+      expect(await w.file(runId, diff)).toHaveLength(fixed ? 0 : 1);
+      expect(w.filed()).toHaveLength(fixed ? 0 : 1);
+    },
+  );
+
+  it('settles repeats in earlier rounds when QA fixes the final occurrence', async () => {
+    const w = world();
+    const runId = w.run();
+    w.round(runId, 1, 'changes_requested', [WAIVED, BLOCKER]);
+    w.round(runId, 2, 'approved', [WAIVED]);
+    expect(await w.file(runId, diffAt(FINDING.file_path, 275))).toEqual([]);
+  });
+
+  it('leaves deferred, accepted and ordinary findings out, including on retries', async () => {
+    const w = world();
+    const prior = w.run();
+    w.round(prior, 1, 'approved', [WAIVED]);
+    const runId = w.run(prior);
+    w.round(runId, 1, 'approved', [
+      {
+        ...BLOCKER,
+        body: `Owned elsewhere.${deferredFindingNote({ title: 'Other work', path: '/card/other' })}`,
+      },
+      { ...BLOCKER, body: `Accepted elsewhere.${acceptedFindingNote()}` },
+      BLOCKER,
+    ]);
+    const read = (testDataOnly: boolean) =>
+      listQaFixOpenFindings(
+        { db: w.db, stmts: w.stmts, runGit: async () => ({ stdout: '', stderr: '' }) },
+        { reviewRunId: runId, worktreePath: '/tmp/wt', headSha: 'after-qa', testDataOnly },
+      );
+    expect(await read(false)).toMatchObject([WAIVED]);
+    expect(await read(true)).toEqual([]);
   });
 });
