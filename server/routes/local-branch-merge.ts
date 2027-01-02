@@ -12,7 +12,7 @@
  * goes Done and the epic's next phase can start.
  */
 import { Router, Request, Response } from 'express';
-import type { FinalizeRunRow, KanbanCardRow, RouteDeps } from '../types.js';
+import type { FinalizeRunRow, KanbanCardRow, RouteDeps, SessionRow } from '../types.js';
 import type { AuthenticatedRequest } from '../auth.js';
 import { requireRole } from '../roles.js';
 import { isPersonStart } from '../person-caller.js';
@@ -53,6 +53,7 @@ export default function createLocalBranchMergeRoutes(deps: RouteDeps): Router {
 
       let prUrl: string | null = null;
       let title: string | null = null;
+      let sessionId: string | null = null;
       if (cardId) {
         const card = stmts.getKanbanCard.get(cardId) as KanbanCardRow | undefined;
         const boardId = getOrCreateBoard(stmts, project.id).board.id;
@@ -61,17 +62,24 @@ export default function createLocalBranchMergeRoutes(deps: RouteDeps): Router {
         }
         prUrl = card.pr_url;
         title = card.title;
+        sessionId = card.session_id;
       } else if (runId) {
         const run = stmts.getFinalizeRun.get(runId) as FinalizeRunRow | undefined;
         if (!run || run.project_id !== project.id) {
           return res.status(404).json({ error: 'Finalize run not found' });
         }
         prUrl = run.pr_url;
+        sessionId = run.session_id;
         if (run.card_id) {
           const card = stmts.getKanbanCard.get(run.card_id) as KanbanCardRow | undefined;
           title = card?.title ?? null;
         }
       }
+
+      const session = sessionId
+        ? (stmts.getSession.get(sessionId) as SessionRow | undefined)
+        : undefined;
+      const ownerUserId = session?.owner_user_id ?? null;
 
       const ref = parseLocalShipUrl(prUrl);
       if (!ref || !prUrl) {
@@ -98,6 +106,7 @@ export default function createLocalBranchMergeRoutes(deps: RouteDeps): Router {
         shipUrl: prUrl,
         title,
         actor,
+        ownerUserId,
         fastForwardCheckout: true,
         ...(!isPersonStart(req) && {
           landCheck: (land) => goalsRefuseAutomatedMerge(db, stmts, project, land),

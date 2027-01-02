@@ -5,7 +5,7 @@
  * the base-branch-moved mirror hook.
  */
 import '../test/setup.js';
-import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { execSync, type ChildProcess } from 'child_process';
 import diagnosticsChannel from 'diagnostics_channel';
 import { mkdirSync, renameSync, writeFileSync } from 'fs';
@@ -13,6 +13,19 @@ import path from 'path';
 import os from 'os';
 import { v4 as uuidv4 } from 'uuid';
 import type { BroadcastFn, KanbanCardRow, Project, Stmts } from '../types.js';
+
+const { resolveUserGithubToken, fetchUserInfo } = vi.hoisted(() => ({
+  resolveUserGithubToken: vi.fn<(userId: string) => Promise<string | null>>(async () => null),
+  fetchUserInfo: vi.fn(),
+}));
+vi.mock('../skill-credentials-github.js', async (original) => ({
+  ...(await original<object>()),
+  resolveUserGithubToken,
+}));
+vi.mock('../github-oauth.js', async (original) => ({
+  ...(await original<object>()),
+  fetchUserInfo,
+}));
 
 let stmts: Stmts;
 let createNativePrService: typeof import('./service.js').createNativePrService;
@@ -460,6 +473,68 @@ describe('NativePrService', () => {
       actor: 'u-tester',
     });
     expect(result.ok).toBe(true);
+  });
+
+  describe('commitAsOwner', () => {
+    const ALICE = TEST_PR_AUTHOR;
+
+    /** Alice's PR, whose newest commit is Bob's; both use GitHub noreply addresses. */
+    async function mergeAlicesPr(enabled: boolean): Promise<string> {
+      const projectId = `npr-${uuidv4().slice(0, 8)}`;
+      const project = { ...makeProject(projectId), commitAsOwner: { enabled } } as Project;
+      const branch = 'agent-hub/dev/session-author12';
+      const { work, bare } = await seedHostedRepoWithBranch(projectId, branch);
+      git(work, `checkout ${branch}`);
+      const by = (who: string) => `--author="${who}"`;
+      git(work, `commit --amend --no-edit ${by('alice-gh <1+alice-gh@users.noreply.github.com>')}`);
+      git(
+        work,
+        `commit --allow-empty -m later ${by('bob-gh <2+bob-gh@users.noreply.github.com>')}`,
+      );
+      git(work, `push --force origin ${branch}`);
+      const service = createNativePrService({ stmts, broadcast: () => {} });
+      service.createOrGetOpenPr({
+        project,
+        headBranch: branch,
+        baseBranch: 'main',
+        headSha: git(work, 'rev-parse HEAD'),
+        title: 'Author of the merge',
+        body: '',
+        author: ALICE,
+      });
+      const outcome = await service.merge({
+        project,
+        number: 1,
+        mergeMethod: 'squash',
+        actor: 'u1',
+      });
+      expect(outcome).toMatchObject({ ok: true });
+      return git(bare, 'log -1 --format="%an <%ae>" main');
+    }
+
+    beforeEach(() => {
+      resolveUserGithubToken.mockImplementation(async (userId) =>
+        userId === ALICE ? 'alice-token' : null,
+      );
+      fetchUserInfo.mockResolvedValue({ id: 1, login: 'alice-gh' });
+    });
+    afterEach(() => {
+      resolveUserGithubToken.mockReset().mockResolvedValue(null);
+      fetchUserInfo.mockReset();
+    });
+
+    it('authors the merge as the PR author, not as a later contributor', async () => {
+      expect(await mergeAlicesPr(true)).toBe('alice-gh <1+alice-gh@users.noreply.github.com>');
+    });
+
+    it('falls back to Agent Hub when the PR author disconnected GitHub after committing', async () => {
+      resolveUserGithubToken.mockResolvedValue(null);
+      expect(await mergeAlicesPr(true)).toBe('Agent Hub <agent-hub@localhost>');
+    });
+
+    it('stays Agent Hub with the setting off', async () => {
+      expect(await mergeAlicesPr(false)).toBe('Agent Hub <agent-hub@localhost>');
+    });
   });
 
   it('merge conflict → 409 with mergeable:false; PR stays open', async () => {

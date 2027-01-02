@@ -12,6 +12,7 @@
 
 import type { BroadcastFn, Project, PullRequestRow, Stmts } from '../types.js';
 import { BANNED_TOKENS_PATH } from '../banned-tokens.js';
+import { resolveMergeAuthor } from '../commit-identity.js';
 import { bareRepoPath, hostedRepoExists, isAgentHubHosted } from './host.js';
 import { buildNativePrUrl } from './url.js';
 import { matchEpicForPrBranches, type EpicBranchRef, type LinkedEpic } from './epic-branch-link.js';
@@ -1203,6 +1204,7 @@ export function createNativePrService(deps: NativePrServiceDeps): NativePrServic
       // Pinned to the sha the gate judged, not the row's head_sha, which
       // can lag the branch. Without protection there is nothing to pin.
       expectedHeadSha: gate.headSha,
+      author: await resolveMergeAuthor(project, row.author),
       // GitHub's "automatically delete head branches" — on unless the
       // project opted out in Git hosting settings.
       deleteHeadBranch,

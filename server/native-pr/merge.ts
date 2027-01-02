@@ -13,6 +13,7 @@
  * cleanup path. Tests use fixture bare repos.
  */
 
+import type { CommitIdentity } from '../commit-identity.js';
 import { execGit } from '../git-exec.js';
 import { actorForTrailer, prBodyForCommit } from '../commit-message-redaction.js';
 import { checkCommitMessage } from './commit-message-check.js';
@@ -39,6 +40,11 @@ export interface MergeArgs {
   actor: string;
   /** Expected head sha (refuse if the branch moved past the PR record). */
   expectedHeadSha?: string | null;
+  /**
+   * Author of the merge commit (`resolveMergeAuthor`). Without one it is Agent
+   * Hub, which stays the committer either way.
+   */
+  author?: CommitIdentity | null;
   /** Delete the head branch after merging (default true, GitHub-style). */
   deleteHeadBranch?: boolean;
   /**
@@ -93,13 +99,18 @@ async function commitTree(
   treeOid: string,
   parents: string[],
   message: string,
+  author: CommitIdentity | null | undefined,
 ): Promise<string> {
   const args = ['-C', repoPath, 'commit-tree', treeOid];
   for (const parent of parents) args.push('-p', parent);
   args.push('-m', message);
   const { stdout } = await execGit(args, {
     timeout: 60_000,
-    env: { ...process.env, ...COMMITTER_ENV },
+    env: {
+      ...process.env,
+      ...COMMITTER_ENV,
+      ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email } : {}),
+    },
   });
   return stdout.trim();
 }
@@ -158,7 +169,7 @@ async function tryMergeOnce(args: MergeArgs): Promise<MergeResult> {
   }
   const checked = await checkCommitMessage(repoPath, tree.treeOid, rawMessage);
   if (!checked.ok) return { ok: false, reason: 'refused', detail: checked.detail };
-  const mergedSha = await commitTree(repoPath, tree.treeOid, parents, checked.message);
+  const mergedSha = await commitTree(repoPath, tree.treeOid, parents, checked.message, args.author);
 
   const unfit = (await args.checkLand?.({ repoPath, baseSha, headSha })) ?? null;
   if (unfit) return { ok: false, reason: 'refused', detail: unfit };

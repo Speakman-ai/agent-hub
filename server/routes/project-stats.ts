@@ -469,7 +469,7 @@ const PipelineStatsResponseSchema = z.object({
       .openapi({ description: 'First-parent commits on the default branch in the window.' }),
     agent: z.number().int().openapi({
       description:
-        'The message has a Co-Authored-By trailer naming an AI engine, a `Generated with [Claude|Cursor|Codex|Gemini` footer or an `agent-hub/<agent>/session-<id>` branch name, or the commit merged a Hub PR from such a session branch. The author email is ignored: native merges are always authored `agent-hub@localhost`.',
+        'The message has a Co-Authored-By trailer naming an AI engine, a `Generated with [Claude|Cursor|Codex|Gemini` footer or an `agent-hub/<agent>/session-<id>` branch name, or the commit merged a Hub PR from such a session branch. The author email is ignored: native merges are authored `agent-hub@localhost` or as the GitHub account of the owner, for human and agent changes alike.',
     }),
     unmarked: z.number().int().openapi({
       description:

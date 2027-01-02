@@ -9,6 +9,7 @@ import {
   clearCommitIdentityCache,
   githubNoreplyEmail,
   identityFromGithubProfile,
+  resolveMergeAuthor,
   resolveOwnerCommitIdentity,
   type CommitIdentityDeps,
 } from './commit-identity.js';
@@ -65,6 +66,33 @@ describe('resolveOwnerCommitIdentity', () => {
     await resolveOwnerCommitIdentity('u1', deps);
     await resolveOwnerCommitIdentity('u1', deps);
     expect(deps.fetchProfile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resolveMergeAuthor', () => {
+  const on = { commitAsOwner: { enabled: true } };
+  beforeEach(() => clearCommitIdentityCache());
+
+  it('asks about the owner, and not at all with the toggle off or no owner', async () => {
+    const deps = makeDeps();
+    expect(await resolveMergeAuthor({}, 'u1', deps)).toBeNull();
+    expect(await resolveMergeAuthor(on, null, deps)).toBeNull();
+    expect(deps.resolveToken).not.toHaveBeenCalled();
+    expect(await resolveMergeAuthor(on, 'u1', deps)).toMatchObject({ name: 'speakmanra' });
+    expect(deps.resolveToken).toHaveBeenCalledWith('u1');
+  });
+
+  it('forgets an identity it knew once the owner disconnects', async () => {
+    await resolveMergeAuthor(on, 'u1', makeDeps());
+    const disconnected = makeDeps({ resolveToken: async () => null });
+    expect(await resolveMergeAuthor(on, 'u1', disconnected)).toBeNull();
+  });
+
+  it('gives up on a GitHub that does not answer', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = makeDeps({ fetchProfile: () => new Promise(() => {}) });
+    expect(await resolveMergeAuthor(on, 'u1', deps, 5)).toBeNull();
+    warn.mockRestore();
   });
 });
 

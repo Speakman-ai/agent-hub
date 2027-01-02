@@ -98,6 +98,8 @@ export async function autoMergeReadyPr(args: {
   githubHeadCheck?: () => ((headSha: string) => Promise<string | null>) | null;
   /** Commit title for a local merge (no PR carries one). */
   title?: string | null;
+  /** Local merges: owner of the session that wrote the branch. */
+  ownerUserId?: string | null;
 }): Promise<AutoMergeReadyPrResult> {
   const { prUrl, project, nativePr, runGh } = args;
   const method = args.method ?? '--squash';
@@ -111,6 +113,7 @@ export async function autoMergeReadyPr(args: {
       title: args.title,
       method: method === '--merge' ? 'merge' : 'squash',
       actor: AUTO_MERGE_ACTOR,
+      ownerUserId: args.ownerUserId,
       landGuard: args.landGuard,
       landCheck: args.landCheck,
     });

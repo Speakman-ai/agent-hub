@@ -1011,7 +1011,7 @@ export const ProjectUpdateRequestSchema = z
     }),
     commitAsOwner: z.object({ enabled: z.boolean().optional() }).nullable().optional().openapi({
       description:
-        "When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.",
+        "When enabled, session commits and the Hub's merge commits of them are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.",
     }),
     reflector: z
       .object({

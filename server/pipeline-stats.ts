@@ -37,9 +37,9 @@ export function isAgentSessionBranch(branch: string): boolean {
 /**
  * Classify one default-branch commit from its own author and message.
  *
- * The author email is not an agent signal: the native merge service and the
- * session fallback identity both write `agent-hub@localhost`, for human and
- * agent changes alike. Squash merges drop the source commits' trailers, so
+ * The author email is not an agent signal: native merges are authored
+ * `agent-hub@localhost` or as the owner's GitHub account, for
+ * human and agent changes alike. Squash merges drop the source commits' trailers, so
  * `computePipelineStats` also credits commits that merged a PR from an agent
  * session branch.
  */

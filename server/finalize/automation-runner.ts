@@ -124,11 +124,12 @@ async function autoMergeFinalizedPr(
   prUrl: string,
   project: Project,
   override: boolean | undefined,
-  cwd: string,
+  session: Pick<SessionRow, 'worktree_path' | 'owner_user_id'>,
   title?: string | null,
 ): Promise<AutoMergeAttempt> {
   if (!routeDeps) return { kind: 'skipped' };
   const deps = routeDeps;
+  const cwd = session.worktree_path ?? process.cwd();
   if (!resolveShouldAutoMerge(override, project.githubWorkflow)) return { kind: 'skipped' };
   // Resolve the GitHub token lazily — only when the dispatcher actually
   // runs `gh` (the github.com branch). Native Hub PRs merge in-process and
@@ -163,6 +164,7 @@ async function autoMergeFinalizedPr(
               goalsRefuseGithubHead(org.db, deps.stmts, goalsProject(), prUrl, headSha, runGh)
           : null,
       title,
+      ownerUserId: session.owner_user_id,
       runGh,
     });
     console.log(`[finalize-automation] ${outcome.note}`);
@@ -275,13 +277,7 @@ export async function maybeAutoMergeAfterChecks(args: {
   console.log(
     `[finalize-automation] checks passed for ${prUrl} — re-attempting deferred auto-merge`,
   );
-  const merge = await autoMergeFinalizedPr(
-    currentDbHandle(),
-    prUrl,
-    args.project,
-    true,
-    session.worktree_path ?? process.cwd(),
-  );
+  const merge = await autoMergeFinalizedPr(currentDbHandle(), prUrl, args.project, true, session);
   if (merge.kind === 'blocked') {
     const noted = noteRetryRefusal([session.id, intent.originSessionId], prUrl, {
       kind: 'blocked',
@@ -463,13 +459,7 @@ async function recoverOneDroppedMerge(
     return { kind: 'skipped', reason: "the pushing session's last turn ended in an error" };
   }
 
-  const merge = await autoMergeFinalizedPr(
-    org,
-    prUrl,
-    project,
-    true,
-    session.worktree_path ?? process.cwd(),
-  );
+  const merge = await autoMergeFinalizedPr(org, prUrl, project, true, session);
   switch (merge.kind) {
     case 'merged':
       return { kind: 'merged' };
@@ -1296,14 +1286,7 @@ async function mergePushedPr(args: {
   }
   // Awaited, not fire-and-forget: the merge must complete inside the lock
   // hold. `autoMergeFinalizedPr` swallows its own failures.
-  const merge = await autoMergeFinalizedPr(
-    args.org,
-    prUrl,
-    project,
-    true,
-    session.worktree_path!,
-    session.name,
-  );
+  const merge = await autoMergeFinalizedPr(args.org, prUrl, project, true, session, session.name);
   if (merge.kind === 'checks_pending') notify({ kind: 'checks_pending' });
   else if (merge.kind === 'blocked') {
     notify({ kind: 'blocked', detail: merge.detail });

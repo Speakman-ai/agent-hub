@@ -58,6 +58,28 @@ describe('native-pr merge engine', () => {
     return sha;
   }
 
+  it.each([
+    [{ name: 'octo', email: '42+octo@users.noreply.github.com' }, 'octo'],
+    [null, 'Agent Hub'],
+  ])('authors the merge as %j and keeps Agent Hub as the committer', async (author, name) => {
+    makeBranch('feat-author', 'f.txt', 'F\n');
+    const result = await mergePullRequest({
+      repoPath: bare,
+      baseBranch: 'main',
+      headBranch: 'feat-author',
+      prNumber: 7,
+      prTitle: 'Change',
+      prBody: '',
+      method: 'squash',
+      actor: 'u1',
+      author,
+    });
+    expect(result.ok).toBe(true);
+    expect(git(bare, 'log -1 --format="%an|%cn <%ce>" main')).toBe(
+      `${name}|Agent Hub <agent-hub@localhost>`,
+    );
+  });
+
   it('squash merge: single parent, message carries PR number, head branch deleted', async () => {
     const headSha = makeBranch('feat-a', 'a.txt', 'A\n');
     const baseBefore = git(bare, 'rev-parse refs/heads/main');

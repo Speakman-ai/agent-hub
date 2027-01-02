@@ -83547,7 +83547,7 @@ paths:
                         description: First-parent commits on the default branch in the window.
                       agent:
                         type: integer
-                        description: "The message has a Co-Authored-By trailer naming an AI engine, a `Generated with [Claude|Cursor|Codex|Gemini` footer or an `agent-hub/<agent>/session-<id>` branch name, or the commit merged a Hub PR from such a session branch. The author email is ignored: native merges are always authored `agent-hub@localhost`."
+                        description: "The message has a Co-Authored-By trailer naming an AI engine, a `Generated with [Claude|Cursor|Codex|Gemini` footer or an `agent-hub/<agent>/session-<id>` branch name, or the commit merged a Hub PR from such a session branch. The author email is ignored: native merges are authored `agent-hub@localhost` or as the GitHub account of the owner, for human and agent changes alike."
                       unmarked:
                         type: integer
                         description: "No agent marker. An upper bound on hand-written work: some engines commit without a trailer."
@@ -85742,7 +85742,7 @@ paths:
                   properties:
                     enabled:
                       type: boolean
-                  description: When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
+                  description: When enabled, session commits and the Hub's merge commits of them are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
                 reflector:
                   type: object
                   nullable: true
@@ -86596,7 +86596,7 @@ paths:
                   properties:
                     enabled:
                       type: boolean
-                  description: When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
+                  description: When enabled, session commits and the Hub's merge commits of them are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
                 reflector:
                   type: object
                   nullable: true
@@ -86961,7 +86961,7 @@ paths:
                   properties:
                     enabled:
                       type: boolean
-                  description: When enabled, session commits are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
+                  description: When enabled, session commits and the Hub's merge commits of them are authored as the session owner's connected GitHub account (GitHub username and ID-based noreply email). Sessions whose owner has no GitHub connection keep the Agent Hub identity. Default off; `null` clears it.
                 reflector:
                   type: object
                   nullable: true

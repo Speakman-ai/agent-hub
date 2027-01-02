@@ -58,8 +58,9 @@ export default function CommitIdentitySection({ project, showToast, onProjectsCh
       <div className="flex-1 min-w-0">
         <span className="text-sm text-gray-200">Commit as my GitHub account</span>
         <p className="text-xs text-gray-500">
-          Author session commits as the session owner&apos;s connected GitHub account (username and
-          GitHub noreply email) instead of Agent Hub. Off by default.
+          Author session commits, and the commits the Hub merges them as, as the session
+          owner&apos;s connected GitHub account (username and GitHub noreply email) instead of Agent
+          Hub. Off by default.
         </p>
         {enabled && hint && (
           <p

@@ -11,7 +11,8 @@
  * without exposing a private email.
  *
  * The identity is written to the worktree's local git config, so it applies to
- * the agent's own commits and to Finalize's commit step alike. The values we
+ * the agent's own commits and to Finalize's commit step alike. The Hub's own
+ * merge commits take their author from `resolveMergeAuthor`. The values we
  * wrote are recorded alongside, so turning the toggle off (or disconnecting
  * GitHub) restores the project identity only for keys still holding what we
  * wrote, never clobbering an identity a human set afterwards.
@@ -101,6 +102,36 @@ export async function resolveOwnerCommitIdentity(
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`[commit-identity] Could not resolve GitHub identity for user ${userId}: ${msg}`);
     return null;
+  }
+}
+
+const MERGE_AUTHOR_TIMEOUT_MS = 5_000;
+
+/**
+ * Author for a commit the Hub merges for `ownerUserId`, or null for the Agent
+ * Hub identity: the toggle is off, or the owner has no usable GitHub connection
+ * now. Looked up at merge time and never read from the branch, whose commits
+ * can be another person's or older than a disconnect. Never throws, and a slow
+ * GitHub costs the merge its author, not its landing.
+ */
+export async function resolveMergeAuthor(
+  project: Pick<Project, 'commitAsOwner'> | null | undefined,
+  ownerUserId: string | null | undefined,
+  deps: CommitIdentityDeps = defaultDeps,
+  timeoutMs: number = MERGE_AUTHOR_TIMEOUT_MS,
+): Promise<CommitIdentity | null> {
+  if (!isCommitAsOwnerEnabled(project) || !ownerUserId) return null;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      console.warn(`[commit-identity] GitHub identity lookup for user ${ownerUserId} timed out`);
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([resolveOwnerCommitIdentity(ownerUserId, deps), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

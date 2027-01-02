@@ -243,9 +243,10 @@ export default function ProjectSettingsScreen({ route, navigation }: any) {
           <View style={styles.toggleTextCol}>
             <Text style={styles.toggleTitle}>Commit as my GitHub account</Text>
             <Text style={styles.toggleDesc}>
-              Author session commits as the session owner&apos;s connected GitHub account (GitHub
-              username and noreply email) instead of Agent Hub. Sessions whose owner has not
-              connected GitHub keep the Agent Hub identity. Off by default.
+              Author session commits, and the commits the Hub merges them as, as the session
+              owner&apos;s connected GitHub account (GitHub username and noreply email) instead of
+              Agent Hub. Sessions whose owner has not connected GitHub keep the Agent Hub identity.
+              Off by default.
             </Text>
           </View>
           <Switch

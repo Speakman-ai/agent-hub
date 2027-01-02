@@ -10,10 +10,24 @@ import path from 'path';
 import type supertest from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
+import { getDb } from '../db.js';
 import { findProject } from '../project-model.js';
 import { autonomy } from '../test/autonomy.js';
 import { getRequest } from '../test/helpers.js';
 import { PROJECT_GOALS_FILE } from '../../shared/utils/projectGoals.js';
+
+const { resolveUserGithubToken, fetchUserInfo } = vi.hoisted(() => ({
+  resolveUserGithubToken: vi.fn<(userId: string) => Promise<string | null>>(async () => null),
+  fetchUserInfo: vi.fn(),
+}));
+vi.mock('../skill-credentials-github.js', async (original) => ({
+  ...(await original<object>()),
+  resolveUserGithubToken,
+}));
+vi.mock('../github-oauth.js', async (original) => ({
+  ...(await original<object>()),
+  fetchUserInfo,
+}));
 
 const GIT_ENV = {
   ...process.env,
@@ -107,6 +121,27 @@ describe('POST /api/projects/:projectId/finalize/local-merge', () => {
     const columns = (board.body.columns ?? []) as Array<{ id: string; name: string }>;
     const card = cards.find((c) => c.id === cardId);
     expect(columns.find((c) => c.id === card?.column_id)?.name).toMatch(/done/i);
+  });
+
+  it("authors the merge as the card's session owner when the project commits as the owner", async () => {
+    resolveUserGithubToken.mockResolvedValue('tok');
+    fetchUserInfo.mockResolvedValue({ id: 1, login: 'alice-gh' });
+    const { projectId, cardId } = await projectWithCard(SHIP_URL);
+    findProject(projectId)!.commitAsOwner = { enabled: true };
+    const sessionId = uuidv4();
+    const db = getDb();
+    db.prepare('INSERT INTO sessions (id, agent_id, name, owner_user_id) VALUES (?, ?, ?, ?)').run(
+      sessionId,
+      'dev',
+      'Worker',
+      'alice',
+    );
+    db.prepare('UPDATE kanban_cards SET session_id = ? WHERE id = ?').run(sessionId, cardId);
+    vi.stubEnv('AGENT_HUB_MODE', 'local');
+
+    await merge(projectId, { cardId }).expect(200);
+    expect(resolveUserGithubToken).toHaveBeenLastCalledWith('alice', expect.anything());
+    expect(git(folder, 'log', '-1', '--format=%an', 'epic/target')).toBe('alice-gh');
   });
 
   it("lands an agent's change of a supervised project's goals only when a person merges", async () => {

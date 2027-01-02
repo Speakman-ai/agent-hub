@@ -12,6 +12,19 @@ import {
   shipsToLocalRepo,
 } from './local-repo-ship.js';
 
+const { resolveUserGithubToken, fetchUserInfo } = vi.hoisted(() => ({
+  resolveUserGithubToken: vi.fn<(userId: string) => Promise<string | null>>(async () => null),
+  fetchUserInfo: vi.fn(),
+}));
+vi.mock('../skill-credentials-github.js', async (original) => ({
+  ...(await original<object>()),
+  resolveUserGithubToken,
+}));
+vi.mock('../github-oauth.js', async (original) => ({
+  ...(await original<object>()),
+  fetchUserInfo,
+}));
+
 const GIT_ENV = {
   ...process.env,
   GIT_AUTHOR_NAME: 't',
@@ -135,6 +148,26 @@ describe('merge into the folder repo', () => {
     expect(git(folder, 'status', '--porcelain')).toBe('');
     // The merged worker branch is cleaned up, like a merged PR's head.
     expect(git(folder, 'branch', '--list', WORKER)).toBe('');
+  });
+
+  it.each([
+    ['tok', 'alice-gh'],
+    [null, 'Agent Hub'],
+  ])('commitAsOwner with owner token %s: authored by %s', async (token, author) => {
+    resolveUserGithubToken.mockResolvedValue(token);
+    fetchUserInfo.mockResolvedValue({ id: 1, login: 'alice-gh' });
+    const bob = 'bob-gh <2+bob-gh@users.noreply.github.com>';
+    git(wt, 'commit', '-q', '--amend', '--no-edit', `--author=${bob}`);
+    const { prUrl } = await ship();
+    const result = await mergeIntoLocalRepo({
+      project: { ...project, commitAsOwner: { enabled: true } } as Project,
+      shipUrl: prUrl,
+      actor: 'test',
+      ownerUserId: 'alice',
+    });
+    expect(result).toMatchObject({ merged: true });
+    expect(resolveUserGithubToken).toHaveBeenLastCalledWith('alice', expect.anything());
+    expect(git(folder, 'log', '-1', '--format=%an', 'epic/target')).toBe(author);
   });
 
   it('refuses a target that is checked out, changing nothing', async () => {

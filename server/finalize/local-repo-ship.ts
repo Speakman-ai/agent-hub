@@ -33,6 +33,7 @@ import path from 'path';
 import { execGit } from '../git-exec.js';
 import type { Project } from '../types.js';
 import { isLocalOnlyProject } from '../project-mode.js';
+import { resolveMergeAuthor } from '../commit-identity.js';
 import { mergePullRequest, type LandCheck } from '../native-pr/merge.js';
 import { localShipUrl, parseLocalShipUrl } from '../../shared/utils/localShipRef.js';
 
@@ -423,6 +424,8 @@ export async function mergeIntoLocalRepo(args: {
   title?: string | null;
   method?: 'squash' | 'merge';
   actor: string;
+  /** Owner of the session that wrote the branch, for `Project.commitAsOwner`. */
+  ownerUserId?: string | null;
   /** Re-checked right before the base moves; a reason refuses the merge. */
   landGuard?: (land: { headSha: string }) => string | null;
   /** Asked before `landGuard` about the commits about to be merged. */
@@ -454,6 +457,7 @@ export async function mergeIntoLocalRepo(args: {
     prBody: '',
     method: args.method ?? 'squash',
     actor: args.actor,
+    author: await resolveMergeAuthor(args.project, args.ownerUserId),
     checkLand: args.landCheck,
     ...(args.landGuard ? { beforeLand: args.landGuard } : {}),
     // Cleaned up below, only once the base is confirmed to hold the merge.

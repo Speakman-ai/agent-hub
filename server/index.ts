@@ -170,6 +170,7 @@ import { seedFixtureQaLogins } from './preview-fixture/qa-logins.js';
 import { seedFixtureQaVideos } from './preview-fixture/qa-videos.js';
 import { seedFixtureForwardCards } from './preview-fixture/forward-cards.js';
 import { seedFixtureDiskAlerts } from './preview-fixture/disk-full.js';
+import { seedFixtureGithubAuthor } from './preview-fixture/github-author.js';
 import { seedFixtureLandingRuns } from './preview-fixture/landing-runs.js';
 import { seedFixtureRestartResumes } from './preview-fixture/restart-resumes.js';
 import { seedFixtureRepository } from './preview-fixture/repository.js';
@@ -5230,6 +5231,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
           });
           if (previewBulkEnabled()) {
             await seedBulkAccounts({ ownerRequest: request, firstProjectId: seeded.projectId });
+            await seedFixtureGithubAuthor({ request, projectId: seeded.projectId });
             await seedSelfRunningProjects({ request, dataDir: config.dataDir, broadcast });
           }
           await seedFixtureDiskAlerts();

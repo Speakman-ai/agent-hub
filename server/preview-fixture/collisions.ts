@@ -44,6 +44,8 @@ export async function commit(
   from: string | null,
   message: string,
   files: Record<string, string>,
+  /** `Name <email>`; left out, the committer wrote it. */
+  author?: string,
 ): Promise<string> {
   const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}`;
   const stamp = `${Math.floor(Date.now() / 1000)} +0000`;
@@ -52,6 +54,7 @@ export async function commit(
     ['fast-import', '--quiet'],
     [
       `commit ${ref}`,
+      ...(author ? [`author ${author} ${stamp}`] : []),
       `committer Agent Hub Dev <dev@agent-hub.invalid> ${stamp}`,
       data(message),
       ...(from ? [`from ${from}`] : []),
@@ -132,13 +135,50 @@ export async function fixtureMainBeforeItMoved(opts: {
   return (await git(repo, ['for-each-ref', '--format=%(objectname)', SEEDED_REF])) || null;
 }
 
+/** Opens a pull request whose head a Finalize run has passed, and returns its number. */
+export async function openPassedPull(opts: {
+  request: HubRequest;
+  projectId: string;
+  headBranch: string;
+  headSha: string;
+  title: string;
+  body: string;
+  runId: string;
+  endedAt: number;
+}): Promise<number> {
+  const { request, projectId, headBranch, headSha, title, body, runId, endedAt } = opts;
+  const stmts = getStmts();
+  const startedAt = endedAt - 120_000;
+  // Before the pull request opens: a validated head needs no CI of its own.
+  stmts.insertFinalizeRun.run(
+    ...[runId, '', null, projectId, headBranch, headSha, runId, 'running', 'tasks'],
+    ...['agent_block', null, 'preview-fixture', 'Agent Hub Dev', 'dev@agent-hub.invalid'],
+    ...[null, startedAt, 'full'],
+  );
+  stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
+  stmts.upsertFinalizeRunJob.run(runId, 'checks', '', 'passed', 0, startedAt, endedAt, null);
+  stmts.upsertFinalizeRunStep.run(
+    ...[runId, 1, 'checks / Test', 'passed', 0, startedAt, endedAt, 'checks', ''],
+  );
+  stmts.markFinalizeRunReadyToPush.run(headSha, runId);
+  const pull = await request('POST', `/api/projects/${encodeURIComponent(projectId)}/pulls`, {
+    json: { headBranch, baseBranch: 'main', title, body },
+  });
+  if (pull.status !== 201) {
+    throw new Error(`Preview fixture: opening "${title}": ${JSON.stringify(pull.body)}`);
+  }
+  const { prUrl, number } = pull.body as { prUrl: string; number: number };
+  writeFinalizeRunPrUrl({ stmts }, { runId, prUrl });
+  stmts.markFinalizeRunPushed.run(runId);
+  return number;
+}
+
 /** Open pull requests whose checks passed before main moved. Needs the hosted repo. */
 export async function seedFixtureMovedPastPulls(opts: {
   request: HubRequest;
   projectId: string;
 }): Promise<boolean> {
   const { request, projectId } = opts;
-  const stmts = getStmts();
   const base = `/api/projects/${encodeURIComponent(projectId)}`;
   const host = await request('GET', `${base}/git-host`);
   if (!(host.body as { enabled?: boolean }).enabled) return false;
@@ -154,29 +194,12 @@ export async function seedFixtureMovedPastPulls(opts: {
   await commit(repo, main, shared, 'Extend the docs and estimate cards', MAIN_MOVES);
 
   for (const [i, { headBranch, title, body }] of PULLS.entries()) {
-    const runId = `preview-fixture-${projectId}-passed-${i + 1}`;
-    const endedAt = Date.now() - (30 - i) * 60_000;
-    const startedAt = endedAt - 120_000;
-    // Before the pull request opens: a validated head needs no CI of its own.
-    stmts.insertFinalizeRun.run(
-      ...[runId, '', null, projectId, headBranch, heads[i], runId, 'running', 'tasks'],
-      ...['agent_block', null, 'preview-fixture', 'Agent Hub Dev', 'dev@agent-hub.invalid'],
-      ...[null, startedAt, 'full'],
-    );
-    stmts.updateFinalizeRunReviewerVerdict.run('approved', runId);
-    stmts.upsertFinalizeRunJob.run(runId, 'checks', '', 'passed', 0, startedAt, endedAt, null);
-    stmts.upsertFinalizeRunStep.run(
-      ...[runId, 1, 'checks / Test', 'passed', 0, startedAt, endedAt, 'checks', ''],
-    );
-    stmts.markFinalizeRunReadyToPush.run(heads[i], runId);
-    const pull = await request('POST', `${base}/pulls`, {
-      json: { headBranch, baseBranch: 'main', title, body },
+    await openPassedPull({
+      ...{ request, projectId, headBranch, title, body },
+      runId: `preview-fixture-${projectId}-passed-${i + 1}`,
+      headSha: heads[i]!,
+      endedAt: Date.now() - (30 - i) * 60_000,
     });
-    if (pull.status !== 201) {
-      throw new Error(`Preview fixture: opening "${title}": ${JSON.stringify(pull.body)}`);
-    }
-    writeFinalizeRunPrUrl({ stmts }, { runId, prUrl: (pull.body as { prUrl: string }).prUrl });
-    stmts.markFinalizeRunPushed.run(runId);
   }
   await git(repo, ['update-ref', SEEDED_REF, shared]);
   return true;
