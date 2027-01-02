@@ -1,3 +1,8 @@
+import {
+  browserDialogNoticeText,
+  parseBrowserDialogNotice,
+  type BrowserDialogNotice,
+} from '@shared/utils/browserDialogs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, PointerEvent, WheelEvent } from 'react';
 import { Circle, Globe, KeyRound, Loader2, RotateCw, Square, X } from 'lucide-react';
@@ -79,6 +84,7 @@ export default function SessionBrowserPane({
   const lastMoveAtRef = useRef(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [dialog, setDialog] = useState<BrowserDialogNotice | null>(null);
   const [status, setStatus] = useState<BrowserPaneStatus>('connecting');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -200,6 +206,7 @@ export default function SessionBrowserPane({
         }
         if (!msg || typeof msg.type !== 'string') return;
         if (msg.type === 'state') {
+          setDialog(parseBrowserDialogNotice(msg.dialog));
           reconnectAttemptRef.current = 0;
           const s = msg.status as 'waiting' | 'live' | 'closed';
           setStatus(s);
@@ -275,6 +282,7 @@ export default function SessionBrowserPane({
 
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
+        setDialog(null);
         socketRef.current = null;
         attachedRef.current = false;
         if (intentionalCloseRef.current) return;
@@ -535,6 +543,15 @@ export default function SessionBrowserPane({
         </form>
       ) : null}
 
+      {dialog ? (
+        <div
+          role="status"
+          data-testid="session-browser-dialog"
+          className="border-b border-amber-700 bg-amber-950 px-3 py-2 text-sm text-amber-100"
+        >
+          {browserDialogNoticeText(dialog)}
+        </div>
+      ) : null}
       {loginRequest ? (
         <div
           className="px-3 py-2 border-b border-amber-800/60 bg-amber-950/50 space-y-1.5"

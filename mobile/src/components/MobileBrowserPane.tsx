@@ -1,3 +1,8 @@
+import {
+  browserDialogNoticeText,
+  parseBrowserDialogNotice,
+  type BrowserDialogNotice,
+} from '@shared/utils/browserDialogs';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Image,
@@ -71,6 +76,7 @@ export default function MobileBrowserPane({
   const attachedRef = useRef(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [dialog, setDialog] = useState<BrowserDialogNotice | null>(null);
   const [status, setStatus] = useState<BrowserPaneStatus>('connecting');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -172,6 +178,7 @@ export default function MobileBrowserPane({
         }
         if (!msg || typeof msg.type !== 'string') return;
         if (msg.type === 'state') {
+          setDialog(parseBrowserDialogNotice(msg.dialog));
           reconnectAttemptRef.current = 0;
           setStatus(msg.status);
           setViewport(msg.viewport ?? null);
@@ -230,6 +237,7 @@ export default function MobileBrowserPane({
 
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
+        setDialog(null);
         socketRef.current = null;
         attachedRef.current = false;
         if (!intentionalCloseRef.current) scheduleReconnect();
@@ -395,6 +403,11 @@ export default function MobileBrowserPane({
           >
             <Text style={styles.goText}>Go</Text>
           </TouchableOpacity>
+        </View>
+      ) : null}
+      {dialog ? (
+        <View accessibilityRole="alert" testID="mobile-browser-dialog" style={styles.loginBanner}>
+          <Text style={styles.loginText}>{browserDialogNoticeText(dialog)}</Text>
         </View>
       ) : null}
       {loginRequest ? (

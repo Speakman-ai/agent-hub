@@ -876,3 +876,18 @@ describe('parseReActBlock features action', () => {
     });
   });
 });
+
+describe('browser and preview native dialog arguments', () => {
+  it.each(['browser', 'preview'])('preserves %s dialog choice and prompt text', (tool) => {
+    const parsed = parseReActBlock(
+      `<agenthub:react>${JSON.stringify({ actions: [{ tool, op: 'click', target: '#prompt', dialog: 'accept', dialogText: '' }] })}</agenthub:react>`,
+    );
+    expect(parsed).toMatchObject({ actions: [{ dialog: 'accept', dialogText: '' }] });
+  });
+  it.each(['browser', 'preview'])('rejects a malformed %s dialog choice', (tool) => {
+    const parsed = parseReActBlock(
+      `<agenthub:react>${JSON.stringify({ actions: [{ tool, op: 'click', target: '#prompt', dialog: true }] })}</agenthub:react>`,
+    );
+    expect(parsed).toMatchObject({ error: 'malformed' });
+  });
+});

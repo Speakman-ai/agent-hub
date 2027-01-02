@@ -1,3 +1,6 @@
+import { seedFixtureBrowserDialogs } from './browser-dialogs.js';
+import { BROWSER_DIALOG_SESSIONS } from './browser-dialog-page.js';
+import { resolvePreviewReactRuntime } from '../preview/preview-react.js';
 import type supertest from 'supertest';
 import { getRequest } from '../test/helpers.js';
 import { getDb } from '../db.js';
@@ -107,4 +110,29 @@ describe('preview fixture', () => {
     const boardAfter = await request.get(`/api/projects/${projectId}/board`).expect(200);
     expect(boardAfter.body.cards).toHaveLength(PREVIEW_FIXTURE.cards.length);
   });
+});
+
+it('makes the native dialog samples ready without provisioning a session worktree', async () => {
+  await seedPreviewFixture({ request: hubRequest(), cwd: '/tmp' });
+  const close = await seedFixtureBrowserDialogs('agent-hub');
+  try {
+    const rows = BROWSER_DIALOG_SESSIONS.map(
+      (name) =>
+        getDb()
+          .prepare('SELECT id, use_worktree FROM sessions WHERE agent_id = ? AND name = ?')
+          .get(fixtureAgentId('agent-hub', 'dev'), name) as {
+          id: string;
+          use_worktree: number;
+        },
+    );
+    expect(rows.map((row) => row.use_worktree)).toEqual([0, 0]);
+    const runtime = resolvePreviewReactRuntime(rows[0].id, []);
+    expect(runtime?.getActiveBySessionId(rows[0].id)?.status).toBe('ready');
+    const origin = runtime!.serverReachableUrlForPort(0);
+    const response = await fetch(origin);
+    expect(await response.text()).toContain("window.confirm('Run the guarded action?')");
+    expect(runtime?.getActiveBySessionId(rows[1].id)).toBeNull();
+  } finally {
+    await close();
+  }
 });

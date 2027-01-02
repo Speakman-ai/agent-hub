@@ -25,6 +25,7 @@
  *   id; there is no way to address another session's preview.
  */
 
+import { withBrowserDialogs, type BrowserDialogOptions } from '../browser-dialogs.js';
 import type { BrowserSessionOptions } from '../browser.js';
 import {
   closeBrowserSession,
@@ -170,7 +171,7 @@ export const PREVIEW_LOGS_MARKDOWN_MAX_BYTES = 48_000;
 // Inputs / deps
 
 /** Fields parsed from `<agenthub:react>` preview actions (see chat.ts). */
-export interface PreviewReActActionInput {
+export interface PreviewReActActionInput extends BrowserDialogOptions {
   op: string;
   /** navigate / start — path within the preview app; must start with `/`. */
   route?: string;
@@ -278,11 +279,23 @@ export interface PreviewReActDeps {
  * outcome. Nulls (unwired runtimes) are skipped; all-null collapses to
  * `null`, which the step reports as "runtime unavailable".
  */
+const additionalRuntimes = new Set<PreviewRuntimeForReact>();
+
+/** Attach an in-process sample app to its own session, without a dev-server process. */
+export function registerPreviewReactRuntime(runtime: PreviewRuntimeForReact): () => void {
+  additionalRuntimes.add(runtime);
+  return () => {
+    additionalRuntimes.delete(runtime);
+  };
+}
+
 export function resolvePreviewReactRuntime(
   chatSessionId: string,
   runtimes: ReadonlyArray<PreviewRuntimeForReact | null | undefined>,
 ): PreviewRuntimeForReact | null {
-  const live = runtimes.filter((r): r is PreviewRuntimeForReact => r != null);
+  const live = [...runtimes, ...additionalRuntimes].filter(
+    (r): r is PreviewRuntimeForReact => r != null,
+  );
   if (live.length === 0) return null;
   return live.find((rt) => rt.getActiveBySessionId(chatSessionId) != null) ?? live[0];
 }
@@ -845,303 +858,311 @@ async function runPreviewReActStepInner(
     origin,
   );
 
-  // Apps read the device once, while loading, so the open document has to go
-  // after a change. Leaving it first matters for `navigate` too: a route that
-  // differs only in its hash would keep it. Other steps open it again below.
-  let resumeRoute = '/';
-  if (step.screenChanged && isOnOrigin(currentPageUrl(host), origin)) {
-    resumeRoute = currentPageUrl(host)!.slice(origin.length) || '/';
-    await getActivePage(host).goto('about:blank');
-  }
+  return withBrowserDialogs(host, input, async () => {
+    // Apps read the device once, while loading, so the open document has to go
+    // after a change. Leaving it first matters for `navigate` too: a route that
+    // differs only in its hash would keep it. Other steps open it again below.
+    let resumeRoute = '/';
+    if (step.screenChanged && isOnOrigin(currentPageUrl(host), origin)) {
+      resumeRoute = currentPageUrl(host)!.slice(origin.length) || '/';
+      await getActivePage(host).goto('about:blank');
+    }
 
-  /** Navigate within the pinned session. With the persistent guard active we
-   *  drive `page.goto` directly — `browserNavigate`'s per-goto interception
-   *  would race the guard on the same requestIds and its `Fetch.disable`
-   *  would silently kill it. Without the guard (CDP unavailable) we keep
-   *  `browserNavigate` so its per-goto interception + URL policy still
-   *  apply. Callers wrap the result in `guardEscape` either way. */
-  const navigateOnPin = async (url: string): Promise<BrowserToolResult> => {
-    if (!requestGuardInstalled) {
-      return browserNavigate(host, url, opTimeoutMs, policy);
-    }
-    try {
-      const page = getActivePage(host);
-      await page.goto(url, { waitUntil: 'load', timeout: opTimeoutMs });
-      return { ok: true, op: 'navigate', data: { url: page.url() } };
-    } catch (e) {
-      return { ok: false, op: 'navigate', error: e instanceof Error ? e.message : String(e) };
-    }
-  };
-
-  /** Post-op origin pin, applied to EVERY browser-backed op. The page can
-   *  leave the pinned preview origin through any of: click/type in-page
-   *  transitions, explicit/auto `navigate` via server-side redirects
-   *  (`browserNavigate` only re-checks the general URL policy after
-   *  redirects, which public origins pass), or a client-side redirect the
-   *  app schedules between the pre-op origin check and an observe op like
-   *  `screenshot`/`read_page`/`extract` (TOCTOU). ANY off-origin landing —
-   *  public web included, not just policy-blocked private/loopback targets —
-   *  is an escape: recover back to the preview root and report failure. The
-   *  replacement result intentionally carries no `data`/`imageBase64`, so
-   *  content captured from a foreign page is never returned to the agent. */
-  const guardEscape = async (r: BrowserToolResult): Promise<BrowserToolResult> => {
-    if (!r.ok) return r;
-    const landed = currentPageUrl(host);
-    if (!landed || isOnOrigin(landed, origin)) return r;
-    await navigateOnPin(`${origin}/`).catch(() => undefined);
-    let landedOrigin: string;
-    try {
-      landedOrigin = new URL(landed).origin;
-    } catch {
-      landedOrigin = landed.slice(0, 120);
-    }
-    return {
-      ok: false,
-      op: r.op,
-      error:
-        `Action navigated off the preview origin (to ${landedOrigin}); the preview drive ` +
-        'browser is pinned to the preview app, so the navigation was reverted to the preview root. ' +
-        PREVIEW_OFF_ORIGIN_HINT,
+    /** Navigate within the pinned session. With the persistent guard active we
+     *  drive `page.goto` directly — `browserNavigate`'s per-goto interception
+     *  would race the guard on the same requestIds and its `Fetch.disable`
+     *  would silently kill it. Without the guard (CDP unavailable) we keep
+     *  `browserNavigate` so its per-goto interception + URL policy still
+     *  apply. Callers wrap the result in `guardEscape` either way. */
+    const navigateOnPin = async (url: string): Promise<BrowserToolResult> => {
+      if (!requestGuardInstalled) {
+        return browserNavigate(host, url, opTimeoutMs, policy);
+      }
+      try {
+        const page = getActivePage(host);
+        await page.goto(url, { waitUntil: 'load', timeout: opTimeoutMs });
+        return { ok: true, op: 'navigate', data: { url: page.url() } };
+      } catch (e) {
+        return { ok: false, op: 'navigate', error: e instanceof Error ? e.message : String(e) };
+      }
     };
-  };
 
-  if (op === 'navigate') {
-    const route = (input.route ?? '').trim();
-    if (!route.startsWith('/')) {
-      return outcome(
-        `## Preview tool error\n\`navigate\` requires a \`route\` starting with \`/\` (a path within the preview app — full URLs are not accepted). ${PREVIEW_OFF_ORIGIN_HINT}`,
-        1,
-        'bad_route',
-        'Invalid preview route',
-      );
-    }
-    // With the request guard active, an off-origin redirect hop is failed at
-    // request time (the goto errors); guardEscape backstops the landed URL
-    // either way.
-    // The agent chose a page: the human's current one is not followed again
-    // until the human moves.
-    ackPreviewFollow(chatSessionId, peekPreviewRouteToFollow(chatSessionId, ownerSessionId));
-    const r = await guardEscape(await navigateOnPin(origin + route));
-    return outcome(
-      fmtResult(r, 'Preview: navigate', { host, origin }),
-      r.ok ? 0 : 1,
-      r.ok ? `navigate:${route.slice(0, 120)}` : (r.error ?? 'navigate_failed'),
-      r.ok ? `Preview opened ${route.slice(0, 120)}` : 'Preview navigation failed',
-      r.ok ? { targetSummary: route.slice(0, 220) } : { errorLine: r.error },
-    );
-  }
-
-  // All remaining ops act on the current page — make sure we're on the
-  // preview first (fresh browser sessions sit on about:blank). Same
-  // origin-pin applies: a preview root that redirects off-origin is an error,
-  // not a page the op may run against. An observe op first follows the human
-  // to the page they moved to in the preview pane, so "this page" is the page
-  // the agent sees.
-  const follow = PREVIEW_FOLLOW_OPS.has(op)
-    ? peekPreviewRouteToFollow(chatSessionId, ownerSessionId)
-    : null;
-  const followRoute = follow?.route ?? null;
-  const onOrigin = isOnOrigin(currentPageUrl(host), origin);
-  if (!onOrigin || (followRoute && !isOnRoute(currentPageUrl(host), origin, followRoute))) {
-    const nav = await guardEscape(await navigateOnPin(`${origin}${followRoute ?? resumeRoute}`));
-    if (!nav.ok) {
-      // Not acknowledged, so the next observe op retries the follow.
-      return outcome(
-        `## Preview tool error\nCould not open the preview app before running \`${op}\`: ${nav.error ?? 'navigation failed'}`,
-        1,
-        'auto_navigate_failed',
-        'Preview unreachable',
-        { errorLine: nav.error },
-      );
-    }
-  }
-  // The browser is on the human's page now (or already was).
-  ackPreviewFollow(chatSessionId, follow);
-
-  switch (op) {
-    case 'click': {
-      const r = await guardEscape(await browserClick(host, input.target ?? '', input.button));
-      return outcome(
-        fmtResult(r, 'Preview: click', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'click' : (r.error ?? 'click_failed'),
-        r.ok
-          ? `Preview ${clickVerb(input.button).toLowerCase()} completed`
-          : `Preview ${clickVerb(input.button).toLowerCase()} failed`,
-        { targetSummary: input.target?.slice(0, 220), ...(r.ok ? {} : { errorLine: r.error }) },
-      );
-    }
-    case 'type': {
-      const r = await guardEscape(await browserType(host, input.target ?? '', input.text ?? ''));
-      return outcome(
-        fmtResult(r, 'Preview: type', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'type' : (r.error ?? 'type_failed'),
-        r.ok ? 'Typed into preview field' : 'Preview type failed',
-        { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
-      );
-    }
-    case 'press': {
-      const r = await guardEscape(await browserPress(host, input.key ?? '', input.target));
-      return outcome(
-        fmtResult(r, 'Preview: press', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'press' : (r.error ?? 'press_failed'),
-        r.ok ? `Preview pressed ${(r.data as { key: string }).key}` : 'Preview key press failed',
-        { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
-      );
-    }
-    case 'select': {
-      const r = await guardEscape(await browserSelect(host, input.target ?? '', input.text));
-      return outcome(
-        fmtResult(r, 'Preview: select', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'select' : (r.error ?? 'select_failed'),
-        r.ok ? 'Preview option selected' : 'Preview select failed',
-        { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
-      );
-    }
-    case 'scroll': {
-      const r = await guardEscape(await browserScroll(host, input.direction ?? ''));
-      return outcome(
-        fmtResult(r, 'Preview: scroll', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? `scroll:${input.direction ?? ''}` : (r.error ?? 'scroll_failed'),
-        r.ok ? `Preview scrolled ${(input.direction ?? '').trim()}` : 'Preview scroll failed',
-        r.ok ? {} : { errorLine: r.error },
-      );
-    }
-    case 'wait': {
-      const r = await guardEscape(await browserWaitFixed(host, input.condition ?? '', opTimeoutMs));
-      return outcome(
-        fmtResult(r, 'Preview: wait', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'wait' : (r.error ?? 'wait_failed'),
-        r.ok ? 'Preview wait finished' : 'Preview wait timed out',
-        r.ok ? {} : { errorLine: r.error },
-      );
-    }
-    case 'read_page': {
-      // guardEscape AFTER the read: a client-side redirect between the pre-op
-      // origin check and the read (TOCTOU) means the captured text may belong
-      // to the foreign page — the escape result drops it.
-      const r = await guardEscape(await browserReadPage(host));
-      return outcome(
-        fmtResult(r, 'Preview: read_page', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'read_page' : (r.error ?? 'read_page_failed'),
-        r.ok ? 'Read preview page text' : 'Preview read_page failed',
-        r.ok ? {} : { errorLine: r.error },
-      );
-    }
-    case 'extract': {
-      const r = await guardEscape(await browserExtract(host, input.instruction, input.schema));
-      return outcome(
-        fmtResult(r, 'Preview: extract', { host, origin }),
-        r.ok ? 0 : 1,
-        r.ok ? 'extract' : (r.error ?? 'extract_failed'),
-        r.ok ? 'Extracted preview page data' : 'Preview extract failed',
-        r.ok ? {} : { errorLine: r.error },
-      );
-    }
-    case 'screenshot': {
-      // Same TOCTOU note as read_page — an off-origin landing voids the
-      // capture; guardEscape's replacement result carries no imageBase64.
-      const r = await guardEscape(await browserScreenshot(host));
-      const { imageBase64, ...rest } = r;
-      const mime = (r.data as { mime?: string } | undefined)?.mime ?? 'image/jpeg';
-      const captured = r.ok && imageBase64 ? imageBase64 : undefined;
-      // Every successful capture is persisted. The WS cap below is a transport
-      // limit for the live thumbnail only — it must never gate what reaches
-      // disk, or a large screenshot would be silently discarded again.
-      const saved = captured
-        ? saveBrowserScreenshot({
-            sessionId: chatSessionId,
-            dataDir: resolveScreenshotDataDir(),
-            imageBase64: captured,
-            mime,
-            label: 'preview',
-          })
-        : null;
-      const lean = {
-        ...rest,
-        data: r.ok ? { ...(r.data as object | undefined), savedPath: saved?.absPath } : r.data,
-        imageBase64: captured ? (saved ? '<saved to file>' : '<capture not persisted>') : undefined,
+    /** Post-op origin pin, applied to EVERY browser-backed op. The page can
+     *  leave the pinned preview origin through any of: click/type in-page
+     *  transitions, explicit/auto `navigate` via server-side redirects
+     *  (`browserNavigate` only re-checks the general URL policy after
+     *  redirects, which public origins pass), or a client-side redirect the
+     *  app schedules between the pre-op origin check and an observe op like
+     *  `screenshot`/`read_page`/`extract` (TOCTOU). ANY off-origin landing —
+     *  public web included, not just policy-blocked private/loopback targets —
+     *  is an escape: recover back to the preview root and report failure. The
+     *  replacement result intentionally carries no `data`/`imageBase64`, so
+     *  content captured from a foreign page is never returned to the agent. */
+    const guardEscape = async (r: BrowserToolResult): Promise<BrowserToolResult> => {
+      if (!r.ok) return r;
+      const landed = currentPageUrl(host);
+      if (!landed || isOnOrigin(landed, origin)) return r;
+      await navigateOnPin(`${origin}/`).catch(() => undefined);
+      let landedOrigin: string;
+      try {
+        landedOrigin = new URL(landed).origin;
+      } catch {
+        landedOrigin = landed.slice(0, 120);
+      }
+      return {
+        ok: false,
+        op: r.op,
+        error:
+          `Action navigated off the preview origin (to ${landedOrigin}); the preview drive ` +
+          'browser is pinned to the preview app, so the navigation was reverted to the preview root. ' +
+          PREVIEW_OFF_ORIGIN_HINT,
       };
-      const lines = [
-        '## Preview: screenshot',
-        '',
-        '```json',
-        JSON.stringify(lean, null, 2),
-        '```',
-        ...surfaceObservationLines('preview', currentPageUrl(host), origin),
-      ];
-      let screenshotWsUrl: string | undefined;
-      if (captured) {
-        lines.push(...screenshotObservationLines(saved, mime));
-        try {
-          lines.push(...pageSnapshotObservationLines(await capturePageSnapshot(host)));
-        } catch {
-          // Snapshot is advisory — never fail a successful capture.
-        }
-        const dataUrl = `data:${mime};base64,${captured}`;
-        if (dataUrl.length <= BROWSER_ACTIVITY_SCREENSHOT_WS_MAX_CHARS) {
-          screenshotWsUrl = dataUrl;
-        }
+    };
+
+    if (op === 'navigate') {
+      const route = (input.route ?? '').trim();
+      if (!route.startsWith('/')) {
+        return outcome(
+          `## Preview tool error\n\`navigate\` requires a \`route\` starting with \`/\` (a path within the preview app — full URLs are not accepted). ${PREVIEW_OFF_ORIGIN_HINT}`,
+          1,
+          'bad_route',
+          'Invalid preview route',
+        );
       }
+      // With the request guard active, an off-origin redirect hop is failed at
+      // request time (the goto errors); guardEscape backstops the landed URL
+      // either way.
+      // The agent chose a page: the human's current one is not followed again
+      // until the human moves.
+      ackPreviewFollow(chatSessionId, peekPreviewRouteToFollow(chatSessionId, ownerSessionId));
+      const r = await guardEscape(await navigateOnPin(origin + route));
       return outcome(
-        lines.join('\n'),
+        fmtResult(r, 'Preview: navigate', { host, origin }),
         r.ok ? 0 : 1,
-        r.ok ? 'screenshot' : (r.error ?? 'screenshot_failed'),
-        r.ok ? 'Preview screenshot captured' : 'Preview screenshot failed',
-        r.ok
-          ? { screenshotWsUrl, screenshotCaptured: Boolean(imageBase64) }
-          : { errorLine: r.error },
+        r.ok ? `navigate:${route.slice(0, 120)}` : (r.error ?? 'navigate_failed'),
+        r.ok ? `Preview opened ${route.slice(0, 120)}` : 'Preview navigation failed',
+        r.ok ? { targetSummary: route.slice(0, 220) } : { errorLine: r.error },
       );
     }
-    case 'verify': {
-      // Capture what the preview shows right now; that image is the evidence.
-      const r = await guardEscape(await browserScreenshot(host));
-      const mime = (r.data as { mime?: string } | undefined)?.mime ?? 'image/jpeg';
-      const screenshot =
-        r.ok && r.imageBase64
-          ? { body: Buffer.from(r.imageBase64, 'base64'), contentType: mime }
+
+    // All remaining ops act on the current page — make sure we're on the
+    // preview first (fresh browser sessions sit on about:blank). Same
+    // origin-pin applies: a preview root that redirects off-origin is an error,
+    // not a page the op may run against. An observe op first follows the human
+    // to the page they moved to in the preview pane, so "this page" is the page
+    // the agent sees.
+    const follow = PREVIEW_FOLLOW_OPS.has(op)
+      ? peekPreviewRouteToFollow(chatSessionId, ownerSessionId)
+      : null;
+    const followRoute = follow?.route ?? null;
+    const onOrigin = isOnOrigin(currentPageUrl(host), origin);
+    if (!onOrigin || (followRoute && !isOnRoute(currentPageUrl(host), origin, followRoute))) {
+      const nav = await guardEscape(await navigateOnPin(`${origin}${followRoute ?? resumeRoute}`));
+      if (!nav.ok) {
+        // Not acknowledged, so the next observe op retries the follow.
+        return outcome(
+          `## Preview tool error\nCould not open the preview app before running \`${op}\`: ${nav.error ?? 'navigation failed'}`,
+          1,
+          'auto_navigate_failed',
+          'Preview unreachable',
+          { errorLine: nav.error },
+        );
+      }
+    }
+    // The browser is on the human's page now (or already was).
+    ackPreviewFollow(chatSessionId, follow);
+
+    switch (op) {
+      case 'click': {
+        const r = await guardEscape(await browserClick(host, input.target ?? '', input.button));
+        return outcome(
+          fmtResult(r, 'Preview: click', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'click' : (r.error ?? 'click_failed'),
+          r.ok
+            ? `Preview ${clickVerb(input.button).toLowerCase()} completed`
+            : `Preview ${clickVerb(input.button).toLowerCase()} failed`,
+          { targetSummary: input.target?.slice(0, 220), ...(r.ok ? {} : { errorLine: r.error }) },
+        );
+      }
+      case 'type': {
+        const r = await guardEscape(await browserType(host, input.target ?? '', input.text ?? ''));
+        return outcome(
+          fmtResult(r, 'Preview: type', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'type' : (r.error ?? 'type_failed'),
+          r.ok ? 'Typed into preview field' : 'Preview type failed',
+          { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
+        );
+      }
+      case 'press': {
+        const r = await guardEscape(await browserPress(host, input.key ?? '', input.target));
+        return outcome(
+          fmtResult(r, 'Preview: press', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'press' : (r.error ?? 'press_failed'),
+          r.ok ? `Preview pressed ${(r.data as { key: string }).key}` : 'Preview key press failed',
+          { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
+        );
+      }
+      case 'select': {
+        const r = await guardEscape(await browserSelect(host, input.target ?? '', input.text));
+        return outcome(
+          fmtResult(r, 'Preview: select', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'select' : (r.error ?? 'select_failed'),
+          r.ok ? 'Preview option selected' : 'Preview select failed',
+          { targetSummary: input.target?.slice(0, 160), ...(r.ok ? {} : { errorLine: r.error }) },
+        );
+      }
+      case 'scroll': {
+        const r = await guardEscape(await browserScroll(host, input.direction ?? ''));
+        return outcome(
+          fmtResult(r, 'Preview: scroll', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? `scroll:${input.direction ?? ''}` : (r.error ?? 'scroll_failed'),
+          r.ok ? `Preview scrolled ${(input.direction ?? '').trim()}` : 'Preview scroll failed',
+          r.ok ? {} : { errorLine: r.error },
+        );
+      }
+      case 'wait': {
+        const r = await guardEscape(
+          await browserWaitFixed(host, input.condition ?? '', opTimeoutMs),
+        );
+        return outcome(
+          fmtResult(r, 'Preview: wait', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'wait' : (r.error ?? 'wait_failed'),
+          r.ok ? 'Preview wait finished' : 'Preview wait timed out',
+          r.ok ? {} : { errorLine: r.error },
+        );
+      }
+      case 'read_page': {
+        // guardEscape AFTER the read: a client-side redirect between the pre-op
+        // origin check and the read (TOCTOU) means the captured text may belong
+        // to the foreign page — the escape result drops it.
+        const r = await guardEscape(await browserReadPage(host));
+        return outcome(
+          fmtResult(r, 'Preview: read_page', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'read_page' : (r.error ?? 'read_page_failed'),
+          r.ok ? 'Read preview page text' : 'Preview read_page failed',
+          r.ok ? {} : { errorLine: r.error },
+        );
+      }
+      case 'extract': {
+        const r = await guardEscape(await browserExtract(host, input.instruction, input.schema));
+        return outcome(
+          fmtResult(r, 'Preview: extract', { host, origin }),
+          r.ok ? 0 : 1,
+          r.ok ? 'extract' : (r.error ?? 'extract_failed'),
+          r.ok ? 'Extracted preview page data' : 'Preview extract failed',
+          r.ok ? {} : { errorLine: r.error },
+        );
+      }
+      case 'screenshot': {
+        // Same TOCTOU note as read_page — an off-origin landing voids the
+        // capture; guardEscape's replacement result carries no imageBase64.
+        const r = await guardEscape(await browserScreenshot(host));
+        const { imageBase64, ...rest } = r;
+        const mime = (r.data as { mime?: string } | undefined)?.mime ?? 'image/jpeg';
+        const captured = r.ok && imageBase64 ? imageBase64 : undefined;
+        // Every successful capture is persisted. The WS cap below is a transport
+        // limit for the live thumbnail only — it must never gate what reaches
+        // disk, or a large screenshot would be silently discarded again.
+        const saved = captured
+          ? saveBrowserScreenshot({
+              sessionId: chatSessionId,
+              dataDir: resolveScreenshotDataDir(),
+              imageBase64: captured,
+              mime,
+              label: 'preview',
+            })
           : null;
-      if (!screenshot) {
+        const lean = {
+          ...rest,
+          data: r.ok ? { ...(r.data as object | undefined), savedPath: saved?.absPath } : r.data,
+          imageBase64: captured
+            ? saved
+              ? '<saved to file>'
+              : '<capture not persisted>'
+            : undefined,
+        };
+        const lines = [
+          '## Preview: screenshot',
+          '',
+          '```json',
+          JSON.stringify(lean, null, 2),
+          '```',
+          ...surfaceObservationLines('preview', currentPageUrl(host), origin),
+        ];
+        let screenshotWsUrl: string | undefined;
+        if (captured) {
+          lines.push(...screenshotObservationLines(saved, mime));
+          try {
+            lines.push(...pageSnapshotObservationLines(await capturePageSnapshot(host)));
+          } catch {
+            // Snapshot is advisory — never fail a successful capture.
+          }
+          const dataUrl = `data:${mime};base64,${captured}`;
+          if (dataUrl.length <= BROWSER_ACTIVITY_SCREENSHOT_WS_MAX_CHARS) {
+            screenshotWsUrl = dataUrl;
+          }
+        }
         return outcome(
-          `## Preview: verify\nCould not capture the preview, so nothing was recorded: ${r.error ?? 'screenshot failed'}`,
-          1,
-          r.error ?? 'verify_screenshot_failed',
-          'Verification screenshot failed',
-          { errorLine: r.error },
+          lines.join('\n'),
+          r.ok ? 0 : 1,
+          r.ok ? 'screenshot' : (r.error ?? 'screenshot_failed'),
+          r.ok ? 'Preview screenshot captured' : 'Preview screenshot failed',
+          r.ok
+            ? { screenshotWsUrl, screenshotCaptured: Boolean(imageBase64) }
+            : { errorLine: r.error },
         );
       }
-      const parsed = parseVerifyAction(input);
-      if (!parsed.ok) {
-        return outcome(
-          `## Preview tool error\n${parsed.error}`,
-          1,
-          'bad_verify',
-          'Invalid verify action',
+      case 'verify': {
+        // Capture what the preview shows right now; that image is the evidence.
+        const r = await guardEscape(await browserScreenshot(host));
+        const mime = (r.data as { mime?: string } | undefined)?.mime ?? 'image/jpeg';
+        const screenshot =
+          r.ok && r.imageBase64
+            ? { body: Buffer.from(r.imageBase64, 'base64'), contentType: mime }
+            : null;
+        if (!screenshot) {
+          return outcome(
+            `## Preview: verify\nCould not capture the preview, so nothing was recorded: ${r.error ?? 'screenshot failed'}`,
+            1,
+            r.error ?? 'verify_screenshot_failed',
+            'Verification screenshot failed',
+            { errorLine: r.error },
+          );
+        }
+        const parsed = parseVerifyAction(input);
+        if (!parsed.ok) {
+          return outcome(
+            `## Preview tool error\n${parsed.error}`,
+            1,
+            'bad_verify',
+            'Invalid verify action',
+          );
+        }
+        return recordVerifyOutcome(
+          deps.verification!,
+          parsed.feature,
+          parsed.result,
+          input.note,
+          screenshot,
+          surfaceObservationLines('preview', currentPageUrl(host), origin),
         );
       }
-      return recordVerifyOutcome(
-        deps.verification!,
-        parsed.feature,
-        parsed.result,
-        input.note,
-        screenshot,
-        surfaceObservationLines('preview', currentPageUrl(host), origin),
-      );
+      default: {
+        const _exhaustive: never = op;
+        return outcome(
+          `## Preview tool error\nUnhandled op "${String(_exhaustive)}"`,
+          1,
+          'unhandled_op',
+          'Unhandled preview action',
+        );
+      }
     }
-    default: {
-      const _exhaustive: never = op;
-      return outcome(
-        `## Preview tool error\nUnhandled op "${String(_exhaustive)}"`,
-        1,
-        'unhandled_op',
-        'Unhandled preview action',
-      );
-    }
-  }
+  });
 }

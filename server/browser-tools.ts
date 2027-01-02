@@ -8,6 +8,7 @@
  * there is no nested LLM.
  */
 
+import { withBrowserDialogs, type BrowserDialogOptions } from './browser-dialogs.js';
 import {
   validateBrowserNavigationUrl,
   isLocalTargetRefusal,
@@ -117,7 +118,7 @@ export interface BrowserToolResult {
 }
 
 /** Fields parsed from `<agenthub:react>` browser actions (see chat.ts). */
-export interface BrowserReActActionInput {
+export interface BrowserReActActionInput extends BrowserDialogOptions {
   /** Parsed from JSON — validated in {@link runBrowserReActStep}. */
   op: string;
   url?: string;
@@ -554,15 +555,24 @@ async function resolveCdpSession(host: unknown, page: HubPage): Promise<CdpSessi
  *
  * When the context already has the launch-time {@link installContextFetchGuard}
  * Fetch owner, we install the policy into it (no second Fetch client). Only when
- * there is no launch guard (ad blocking disabled, or a test fake) do we open a
+ * there is no launch guard (its Fetch.enable failed, or a test fake) do we open a
  * short-lived CDP session for the duration of the navigation. Best-effort: if
  * neither is available, only post-navigation URL checks apply.
  */
+const publicDocumentGuards = new WeakMap<
+  object,
+  { installed: boolean; check: (url: string) => boolean }
+>();
+
 async function withDocumentNavigationUrlPolicy(
   host: unknown,
   run: () => Promise<void>,
   policy?: BrowserNavigationPolicyOpts,
 ): Promise<void> {
+  if (host && typeof host === 'object' && publicDocumentGuards.get(host)?.installed) {
+    await run();
+    return;
+  }
   const launchGuard = getContextFetchGuard(contextObjectOf(host));
   if (launchGuard?.installed) {
     const restore = launchGuard.setDocumentPolicy(
@@ -651,7 +661,7 @@ export interface PersistentDocumentGuardHandle {
  * owner is available.
  *
  * When the context has the launch-time {@link installContextFetchGuard} Fetch
- * owner (ad blocking on — the default), the origin pin is installed into that
+ * owner (the normal case), the origin pin is installed into that
  * single session's document-policy slot, so there is never a second Fetch
  * client. Only without a launch guard does this open its own persistent CDP
  * session; in that mode do not also run {@link withDocumentNavigationUrlPolicy}
@@ -2418,24 +2428,61 @@ export async function runBrowserReActStep(
 
   incrementBrowserToolOpEntered(chatSessionId);
   let outcome: BrowserReActStepOutcome;
+  const documentPolicy = policyOpts ?? browserNavigationPolicyFromConfig();
   try {
-    try {
-      outcome = await runOp();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      outcome = {
-        markdown: `## Browser tool error\n${msg}`,
-        hostExit: 1,
-        hostDetail: 'threw',
-        ui: { summary: 'Browser threw an error', errorLine: msg },
-      };
-    }
-    // Catches what the request-time deny cannot: bfcache history moves, and
-    // contexts where the Fetch guard is not installed.
     if (op !== 'close') {
-      const landed = await leaveBlockedPage();
-      if (landed) outcome = blockedPageOutcome(landed);
+      const check = (url: string) =>
+        validateBrowserNavigationUrl(url, documentPolicy).ok && !blockedBy?.(url);
+      let guard = publicDocumentGuards.get(host);
+      if (!guard) {
+        guard = { installed: false, check };
+        publicDocumentGuards.set(host, guard);
+        const state = guard;
+        const installed = await installPersistentDocumentNavigationGuard(host, (url) =>
+          state.check(url),
+        );
+        guard.installed = installed.installed;
+      } else guard.check = check;
     }
+    outcome = await withBrowserDialogs(host, input, async () => {
+      let outcome: BrowserReActStepOutcome;
+      try {
+        outcome = await runOp();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        outcome = {
+          markdown: `## Browser tool error\n${msg}`,
+          hostExit: 1,
+          hostDetail: 'threw',
+          ui: { summary: 'Browser threw an error', errorLine: msg },
+        };
+      }
+      // Catches what the request-time deny cannot: bfcache history moves, and
+      // contexts where the Fetch guard is not installed.
+      if (op !== 'close') {
+        const landed = await leaveBlockedPage();
+        if (landed) outcome = blockedPageOutcome(landed);
+        const url = currentPageUrlOf(host);
+        // A navigation that failed by itself keeps its own error.
+        const failedLoad = outcome.hostExit !== 0 && url?.startsWith('chrome-error:');
+        const allowed =
+          url && url !== 'about:blank' && !failedLoad
+            ? validateBrowserNavigationUrl(url, documentPolicy)
+            : null;
+        if (allowed && !allowed.ok) {
+          await getActivePage(host)
+            .goto('about:blank')
+            .catch(() => {});
+          outcome = {
+            markdown: `## Browser: ${op} refused\nThe action reached a blocked address. Its result was discarded. ${allowed.error}`,
+            hostExit: 2,
+            hostDetail: 'blocked_navigation',
+            ui: { summary: 'Blocked address', errorLine: allowed.error },
+          };
+        }
+      }
+      return outcome;
+    });
   } finally {
     notifyBrowserToolOpEnded(chatSessionId);
   }

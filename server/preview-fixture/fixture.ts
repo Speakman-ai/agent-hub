@@ -10,6 +10,7 @@
  * Times are minutes before the seed runs, so the fixture never looks stale.
  */
 
+import { BROWSER_DIALOG_SESSIONS } from './browser-dialog-page.js';
 export interface FixtureAgent {
   /** Appended to the project id: `<projectId>-<key>`. */
   key: string;
@@ -419,6 +420,18 @@ export const PREVIEW_FIXTURE: PreviewFixture = {
     },
   ],
   sessions: [
+    ...BROWSER_DIALOG_SESSIONS.map((name, i) => ({
+      key: `native-dialog-${i}`,
+      agent: 'dev',
+      name,
+      messages: [
+        {
+          role: 'assistant' as const,
+          content: 'Send a dialog sample command to drive the sample page.',
+          minutesAgo: 1,
+        },
+      ],
+    })),
     {
       key: 'board-fix',
       agent: 'dev',

@@ -1,3 +1,4 @@
+import { seedFixtureBrowserDialogs } from './preview-fixture/browser-dialogs.js';
 import './second-hub-boot.js';
 import { installLogCapture, setLogBroadcast } from './server-log.js';
 installLogCapture(); // Must be first — captures all subsequent console output
@@ -5213,6 +5214,7 @@ if (!process.env.AGENT_HUB_TEST_MODE) {
         }).then(async (request) => {
           const cwd = path.resolve(__dirname, '..');
           const seeded = await seedPreviewFixture({ request, cwd });
+          await seedFixtureBrowserDialogs(seeded.projectId);
           await seedFixtureRepository({ request, projectId: seeded.projectId, cwd });
           await seedFixtureLandingRuns({ request, projectId: seeded.projectId, broadcast });
           seedFixtureAgentWorkspaces({ dataDir: config.dataDir, projectId: seeded.projectId });

@@ -430,3 +430,22 @@ describe('SessionBrowserPane', () => {
     });
   });
 });
+
+it('shows the open native dialog and clears the notice when answered', () => {
+  const { socket } = mountAndOpen();
+  const state = {
+    type: 'state',
+    status: 'live',
+    surface: 'preview',
+    url: 'http://localhost/sample',
+    viewport: { width: 1280, height: 720 },
+  };
+  act(() =>
+    socket.receive({ ...state, dialog: { type: 'confirm', message: 'Run the guarded action?' } }),
+  );
+  expect(screen.getByTestId('session-browser-dialog')).toHaveTextContent(
+    'Page has a confirm dialog open: Run the guarded action?',
+  );
+  act(() => socket.receive({ ...state, dialog: null }));
+  expect(screen.queryByTestId('session-browser-dialog')).toBeNull();
+});

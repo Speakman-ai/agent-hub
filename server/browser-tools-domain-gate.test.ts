@@ -126,10 +126,12 @@ describe('runBrowserReActStep domain gate', () => {
     await runBrowserReActStep('g-noorigin', CLICK, {}, undefined, {}, gate);
     expect(gate).toHaveBeenLastCalledWith(expect.objectContaining({ pageOrigin: null }));
 
-    const newCDPSession = vi.fn();
+    const send = vi.fn(async (_method: string) => ({}));
+    const newCDPSession = vi.fn(async () => ({ send, on: vi.fn(), off: vi.fn() }));
     register('g-http', { current: 'https://shop.com/' }, { newCDPSession });
     await runBrowserReActStep('g-http', CLICK, {}, undefined, {}, gate);
-    expect(newCDPSession).not.toHaveBeenCalled();
+    // The document guard may open a session; the origin probe must not run on it.
+    expect(send.mock.calls.map(([method]) => method)).not.toContain('Page.getFrameTree');
     expect(gate).toHaveBeenLastCalledWith(expect.objectContaining({ pageOrigin: undefined }));
   });
 

@@ -41,6 +41,8 @@ for a in "$@"; do
   prev="$a"
   prompt="$a"
 done
+node "$(dirname "$0")/fake-browser-dialogs.mjs" "$prompt" && exit 0
+
 refused=$(
   { printf '%s\n' "$prompt"; [ -f "$system" ] && cat "$system"; } |
     sed -n '/^## Session forward card refused/,/^Fix the cause/p'

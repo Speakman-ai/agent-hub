@@ -29,6 +29,8 @@
  *     agent `navigate` (public-web egress rules, or the preview origin pin).
  */
 
+import { currentBrowserDialog, subscribeBrowserDialogs } from './browser-dialogs.js';
+import type { BrowserDialogNotice } from '../shared/utils/browserDialogs.js';
 import {
   browserToolOpsInFlight,
   DEFAULT_TIMEOUT_MS,
@@ -65,6 +67,7 @@ export type ScreencastStatus = 'waiting' | 'live' | 'closed';
 export type ScreencastSurface = BrowserScreencastSurface;
 
 export interface ScreencastState {
+  dialog?: BrowserDialogNotice | null;
   status: ScreencastStatus;
   /** Current page URL when live, else null. */
   url: string | null;
@@ -249,6 +252,7 @@ class ScreencastFeed {
   private status: ScreencastStatus = 'waiting';
   private holdActive = false;
   private starting: Promise<void> | null = null;
+  private unsubscribeDialogs: (() => void) | null = null;
   private unsubscribeLifecycle: (() => void) | null = null;
   private unsubscribePageChanged: (() => void) | null = null;
   private params = {
@@ -258,6 +262,9 @@ class ScreencastFeed {
   };
 
   constructor(readonly browserSessionId: string) {
+    this.unsubscribeDialogs = subscribeBrowserDialogs((id) => {
+      if (id === this.browserSessionId) this.broadcastState();
+    });
     this.unsubscribeLifecycle = subscribeBrowserSessionLifecycle((ev) => {
       if (ev.id !== this.browserSessionId) return;
       if (ev.type === 'registered') void this.start();
@@ -286,6 +293,7 @@ class ScreencastFeed {
     const live = this.status === 'live';
     return {
       status: this.status,
+      dialog: live ? currentBrowserDialog(this.browserSessionId) : null,
       url: live ? safeUrl(page) : null,
       viewport: live ? viewportOf(page) : null,
       surface: live ? browserScreencastSurfaceOf(this.browserSessionId) : null,
@@ -523,6 +531,8 @@ class ScreencastFeed {
 
   async dispose(): Promise<void> {
     feeds.delete(this.browserSessionId);
+    this.unsubscribeDialogs?.();
+    this.unsubscribeDialogs = null;
     this.unsubscribeLifecycle?.();
     this.unsubscribeLifecycle = null;
     this.unsubscribePageChanged?.();

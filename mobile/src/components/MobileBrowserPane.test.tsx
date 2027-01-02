@@ -306,3 +306,18 @@ describe('MobileBrowserPane', () => {
     });
   });
 });
+
+it('shows the native dialog until it is answered', async () => {
+  const { renderer, socket } = await mount();
+  const state = { type: 'state', status: 'live', surface: 'preview' };
+  act(() =>
+    socket.receive({ ...state, dialog: { type: 'confirm', message: 'Run the guarded action?' } }),
+  );
+  expect(
+    JSON.stringify(
+      renderer.root.findByProps({ testID: 'mobile-browser-dialog' }).props.children.props.children,
+    ),
+  ).toContain('Page has a confirm dialog open: Run the guarded action?');
+  act(() => socket.receive({ ...state, dialog: null }));
+  expect(renderer.root.findAllByProps({ testID: 'mobile-browser-dialog' })).toHaveLength(0);
+});

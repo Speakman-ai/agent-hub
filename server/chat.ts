@@ -1,3 +1,8 @@
+import {
+  parseBrowserDialogOptions,
+  BROWSER_DIALOG_ARGUMENTS,
+  type BrowserDialogOptions,
+} from './browser-dialogs.js';
 import { projectHasGithubRemote } from './github-remote-check.js';
 import {
   decorateHubForwardEvent,
@@ -1164,7 +1169,7 @@ type ReActTool =
   | 'rule'
   | 'outreach';
 
-interface ReActAction {
+interface ReActAction extends BrowserDialogOptions {
   tool: ReActTool;
   /** outreach: what the outreach agent hands in; see server/outreach-drafting.ts */
   input?: unknown;
@@ -1575,11 +1580,11 @@ ${skillsList.join('\n')}`;
       ? '{"actions":[{"tool":"wiki","query":"..."},{"tool":"skill","name":"kanban"},{"tool":"web","query":"..."},{"tool":"browser","op":"navigate","url":"https://example.com"}]}'
       : '{"actions":[{"tool":"wiki","query":"..."},{"tool":"skill","name":"kanban"},{"tool":"web","query":"..."}]}';
     const browserToolLines = browserToolsOn
-      ? `- \`browser\` — host Chromium via Playwright (field: \`op\` + operands). Ops: \`navigate\` (\`url\`), \`click\` / \`type\` (\`target\` — CSS/XPath preferred; natural-language labels use Playwright getByText; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\`: a key or chord such as \`Escape\` or \`Control+A\`; optional \`target\` to focus first), \`select\` (\`target\` + \`value\`: picks the option of a native \`<select>\` by value or visible label; for a custom dropdown, click it then click the option), \`extract\` (page text snapshot — you parse it; optional \`instruction\`), \`screenshot\`, \`scroll\` (\`direction\`: up|down|top|bottom), \`back\`, \`forward\`, \`wait\` (\`condition\`: load|domcontentloaded|networkidle|selector or \`selector:…\`), \`read_page\` (page text plus \`fields\`: visible form controls with a \`selector\`, label, value and dropdown options), \`close\`, \`request_login\` (\`domain\`, optional \`url\` of the sign-in page and \`reason\`: if the browser is on a blank page it opens \`url\` or the site root first, and refuses when that page does not load; hands the page to the human to sign in or clear a CAPTCHA and pauses the turn until they click Done or Cancel; you may also sign in yourself by typing credentials the user gave you). Batch a known sequence of steps (several \`type\` / \`select\` / \`click\`) into one block; the host runs them in order and skips the rest of the batch after the first failed browser step. The human's site policy can block a site or pause a \`click\` / \`type\` / \`press\` / \`select\` until they approve it; a refused op says so, and you must not work around it. \`screenshot\` writes the image to a file and returns its absolute path — open that path with your file-reading tool if you can view images; the observation also includes visible page text. Requires Playwright Chromium on the server.
-- **Browser egress note (operators / models):** URL policy that blocks private, loopback, metadata-style, and similar targets applies to explicit \`navigate\` (redirect targets during that \`goto\` when CDP Fetch works, plus a committed-URL check), and to the URL after \`back\`/\`forward\`. It is **not** a blanket guarantee on every page transition — e.g. \`click\`-driven link navigations and client-side redirects are not funneled through that path. Hostname/string checks also do not defeat DNS rebinding. Plan network egress and isolation accordingly.${inspectLine('browser')}`
+      ? `- \`browser\` — host Chromium via Playwright (field: \`op\` + operands). Ops: \`navigate\` (\`url\`), \`click\` / \`type\` (\`target\` — CSS/XPath preferred; natural-language labels use Playwright getByText; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\`: a key or chord such as \`Escape\` or \`Control+A\`; optional \`target\` to focus first), \`select\` (\`target\` + \`value\`: picks the option of a native \`<select>\` by value or visible label; for a custom dropdown, click it then click the option), \`extract\` (page text snapshot — you parse it; optional \`instruction\`), \`screenshot\`, \`scroll\` (\`direction\`: up|down|top|bottom), \`back\`, \`forward\`, \`wait\` (\`condition\`: load|domcontentloaded|networkidle|selector or \`selector:…\`), \`read_page\` (page text plus \`fields\`: visible form controls with a \`selector\`, label, value and dropdown options), \`close\`, \`request_login\` (\`domain\`, optional \`url\` of the sign-in page and \`reason\`: if the browser is on a blank page it opens \`url\` or the site root first, and refuses when that page does not load; hands the page to the human to sign in or clear a CAPTCHA and pauses the turn until they click Done or Cancel; you may also sign in yourself by typing credentials the user gave you). Batch a known sequence of steps (several \`type\` / \`select\` / \`click\`) into one block; the host runs them in order and skips the rest of the batch after the first failed browser step. The human's site policy can block a site or pause a \`click\` / \`type\` / \`press\` / \`select\` until they approve it; a refused op says so, and you must not work around it. \`screenshot\` writes the image to a file and returns its absolute path — open that path with your file-reading tool if you can view images; the observation also includes visible page text. ${BROWSER_DIALOG_ARGUMENTS} Requires Playwright Chromium on the server.
+- **Browser egress note (operators / models):** Document URL policy blocks private, loopback, metadata-style and similar targets during navigation and click-driven transitions when CDP Fetch works, with a committed-URL check after each action. It does not cover every subresource or defeat DNS rebinding. Plan network egress and isolation accordingly.${inspectLine('browser')}`
       : `- **Browser tools** are turned off for this agent (project default or \`browserToolsEnabled: false\`). Omit browser entries from the ReAct \`actions\` array — the host will reject them. Preview screenshot/navigate (below) still work when a dev server is configured.`;
     const previewToolLines = previewEnabledForPrompt
-      ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\` such as \`Escape\` or \`Shift+F10\`, optional \`target\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
+      ? `\n- \`preview\` — observe, start, and drive **this session's dev preview** (field: \`op\` + operands). Lifecycle: \`start\` (optional \`route\`, \`reason\`) boots the same stack as the toolbar **Start preview** (first boot can take several minutes — poll \`state\`/\`logs\` until ready). Observe: \`state\`, \`logs\` (optional \`tail\`, default 200). Drive (host Chromium pinned to the preview origin — available on every engine, including when the generic \`browser\` tool is off): \`screenshot\`, \`navigate\` (\`route\` — a path like \`/settings\`, never a full URL), \`click\` / \`type\` (\`target\`; \`type\` also needs \`text\`; \`click\` takes \`"button":"right"\` to open a context menu), \`press\` (\`key\` such as \`Escape\` or \`Shift+F10\`, optional \`target\`), \`select\` (\`target\` + \`value\` — native dropdown option by value or label), \`scroll\`, \`wait\`, \`read_page\`, \`extract\`, \`close\`. \`screenshot\` returns a saved image path plus visible page text. ${BROWSER_DIALOG_ARGUMENTS} You cannot stop the preview — ask the human to use **Stop preview**.${inspectLine('preview')}`
       : '';
     const terminalToolLines = !terminalToolOn
       ? ''
@@ -2404,6 +2409,8 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       continue;
     }
     if (a.tool === 'browser') {
+      const dialogOptions = parseBrowserDialogOptions(a);
+      if (typeof dialogOptions === 'string') return { error: 'malformed', detail: dialogOptions };
       const pointer = resolveReActPointerOperands('browser', a);
       if ('error' in pointer) return { error: 'malformed', detail: pointer.error };
       const { op, button, key } = pointer;
@@ -2466,6 +2473,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       }
       actions.push({
         tool: 'browser',
+        ...dialogOptions,
         domain,
         reason,
         op,
@@ -2482,6 +2490,8 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       continue;
     }
     if (a.tool === 'preview') {
+      const dialogOptions = parseBrowserDialogOptions(a);
+      if (typeof dialogOptions === 'string') return { error: 'malformed', detail: dialogOptions };
       const pointer = resolveReActPointerOperands('preview', a);
       if ('error' in pointer) return { error: 'malformed', detail: pointer.error };
       const { op, button, key } = pointer;
@@ -2557,6 +2567,7 @@ export function parseReActBlock(raw: string): ParsedReAct | ParsedReActMalformed
       }
       actions.push({
         tool: 'preview',
+        ...dialogOptions,
         ...(op === 'verify' ? { feature, result, note: note || undefined } : {}),
         op,
         route,
@@ -9058,6 +9069,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   url: action.url,
                   target: action.target,
                   button: action.button,
+                  dialog: action.dialog,
+                  dialogText: action.dialogText,
                   key: action.key,
                   text: action.text,
                   instruction: action.instruction,
@@ -9088,6 +9101,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                         url: browserInput.url,
                         target: browserInput.target,
                         button: browserInput.button,
+                        dialog: browserInput.dialog,
+                        dialogText: browserInput.dialogText,
                         key: browserInput.key,
                         text: actionText,
                         instruction: browserInput.instruction,
@@ -9205,6 +9220,8 @@ export default function createChatHandler(deps: ChatHandlerDeps): ChatHandlerRes
                   tail: action.tail,
                   target: action.target,
                   button: action.button,
+                  dialog: action.dialog,
+                  dialogText: action.dialogText,
                   key: action.key,
                   text: actionText,
                   instruction: action.instruction,

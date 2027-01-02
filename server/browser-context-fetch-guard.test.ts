@@ -179,3 +179,27 @@ describe('installContextFetchGuard', () => {
     });
   });
 });
+
+it('serves sample responses only after document policy and standing denies allow them', async () => {
+  const { session, send, handlers } = makeCdpSession();
+  const guard = await installContextFetchGuard({}, session, { blockAdsTrackers: false });
+  const respond = vi.fn(() => ({ body: '<h1>Sample</h1>', contentType: 'text/html' }));
+  const remove = guard.addResponse!(respond);
+  guard.setDocumentPolicy((url) => url.startsWith('https://example.com/'));
+  guard.addDocumentDeny((url) => url.endsWith('/blocked'));
+  const request = (requestId: string, url: string) =>
+    handlers.get('Fetch.requestPaused')!({ requestId, resourceType: 'Document', request: { url } });
+  request('private', 'http://127.0.0.1/');
+  request('blocked', 'https://example.com/blocked');
+  expect(respond).not.toHaveBeenCalled();
+  request('sample', 'https://example.com/sample');
+  expect(send).toHaveBeenCalledWith('Fetch.fulfillRequest', {
+    requestId: 'sample',
+    responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+    body: Buffer.from('<h1>Sample</h1>').toString('base64'),
+  });
+  remove();
+  request('ordinary', 'https://example.com/');
+  expect(send).toHaveBeenCalledWith('Fetch.continueRequest', { requestId: 'ordinary' });
+});

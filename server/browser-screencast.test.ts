@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { withBrowserDialogs } from './browser-dialogs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __registerBrowserSessionForTests,
@@ -629,4 +631,41 @@ describe('demo recording of human input', () => {
       browserDemoRecorder.resetForTests();
     }
   });
+});
+
+it('streams an open dialog to existing and late viewers, then clears both', async () => {
+  const f = makeFakeSession('chat-dialog');
+  const context = Object.assign(new EventEmitter(), f.context);
+  f.session.context = context;
+  __registerBrowserSessionForTests(f.session);
+  const first = makeViewer('first');
+  attachBrowserScreencastViewer('chat-dialog', first.viewer);
+  await vi.waitFor(() => expect(first.states.at(-1)?.status).toBe('live'));
+  vi.useFakeTimers();
+  try {
+    let finish!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const step = withBrowserDialogs(f.session, {}, async () => {
+      context.emit('dialog', {
+        type: () => 'confirm',
+        message: () => 'Proceed?',
+        page: () => f.page,
+        dismiss: async () => finish(),
+      });
+      await answered;
+      return { markdown: 'Clicked' };
+    });
+    expect(first.states.at(-1)?.dialog).toEqual({ type: 'confirm', message: 'Proceed?' });
+    const late = makeViewer('late');
+    attachBrowserScreencastViewer('chat-dialog', late.viewer);
+    expect(late.states.at(-1)?.dialog).toEqual(first.states.at(-1)?.dialog);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await step;
+    expect(first.states.at(-1)?.dialog).toBeNull();
+    expect(late.states.at(-1)?.dialog).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

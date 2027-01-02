@@ -23,6 +23,7 @@
  *     `import './browser.js'` stays cheap at module-load time.
  */
 
+import { installBrowserDialogs, disposeBrowserDialogs } from './browser-dialogs.js';
 import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
 import {
@@ -593,6 +594,7 @@ type PlaywrightBrowser = {
     viewport?: { width: number; height: number };
     storageState?: unknown;
   }) => Promise<PlaywrightContext>;
+  newBrowserCDPSession?: () => Promise<CdpSessionLike>;
   close: () => Promise<void>;
 };
 
@@ -690,6 +692,7 @@ async function launchWithHooks(opts: BrowserSessionOptions): Promise<BrowserSess
  * launch took the id over must not unregister, untime or un-count that one.
  */
 function releaseRegistration(id: string, session: BrowserSession): void {
+  disposeBrowserDialogs(session);
   if (sessions.get(id) !== session) return;
   clearBrowserIdleTimer(id);
   activeBrowserToolOpsBySessionId.delete(id);
@@ -801,15 +804,19 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
       page.setDefaultNavigationTimeout?.(timeoutMs);
       // Before the launch hooks, so the video starts at this size.
       if (opts.screen) await applyBrowserScreen({ page, context }, opts.screen);
-      // The single CDP Fetch owner for this context: ad/tracker blocking plus
-      // the mutable main-frame document URL policy that navigate-time and
-      // preview-origin-pin callers install into it. Installed only when ad
-      // blocking is on — otherwise navigate-time callers open a short-lived CDP
-      // session per goto, so there is still never a second Fetch client.
-      if (browserBlockAdsTrackersFromConfig() && typeof context.newCDPSession === 'function') {
+      // The single CDP Fetch owner for this browser: ad/tracker blocking plus
+      // the mutable document URL policy that navigate-time and
+      // preview-origin-pin callers install into it. It is attached to the
+      // browser, not the page: a page's session never sees the first request of
+      // a popup that page opens, so the popup could reach a blocked address.
+      if (browser.newBrowserCDPSession || context.newCDPSession) {
         try {
-          const cdp = await context.newCDPSession(page);
-          await installContextFetchGuard(context, cdp, { blockAdsTrackers: true });
+          const cdp = browser.newBrowserCDPSession
+            ? await browser.newBrowserCDPSession()
+            : await context.newCDPSession!(page);
+          await installContextFetchGuard(context, cdp, {
+            blockAdsTrackers: browserBlockAdsTrackersFromConfig(),
+          });
         } catch (guardErr) {
           console.warn(
             `[browser] Context Fetch guard (ad-block + document policy) failed: ${String(guardErr)}`,
@@ -885,6 +892,7 @@ async function performLaunchBrowserSession(opts: BrowserSessionOptions): Promise
         egressProxy?.close();
       },
     };
+    installBrowserDialogs(session);
     sessions.set(id, session);
     scheduleBrowserIdleClose(id);
     emitBrowserSessionLifecycle({ type: 'registered', id, session });
@@ -956,6 +964,7 @@ async function performCustomLaunch(
         }
       },
     };
+    installBrowserDialogs(session);
     sessions.set(id, session);
     scheduleBrowserIdleClose(id);
     emitBrowserSessionLifecycle({ type: 'registered', id, session });
@@ -985,6 +994,7 @@ export async function closeBrowserSession(id: string): Promise<boolean> {
   if (!session) return false;
   clearBrowserIdleTimer(id);
   lastActivityAtBySessionId.delete(id);
+  disposeBrowserDialogs(session);
   await session.close();
   return true;
 }
@@ -1008,6 +1018,7 @@ export async function closeAllBrowserSessions(): Promise<void> {
   idleHoldsBySessionId.clear();
   await Promise.allSettled(
     snapshot.map(async (s) => {
+      disposeBrowserDialogs(s);
       try {
         await s.close();
       } catch (err) {
@@ -1025,6 +1036,7 @@ export async function closeAllBrowserSessions(): Promise<void> {
  * use {@link closeAllBrowserSessions}.
  */
 export function __resetBrowserRegistryForTests(): void {
+  for (const session of sessions.values()) disposeBrowserDialogs(session);
   sessions.clear();
   launchInFlight.clear();
   pendingBrowserConstruction = 0;
@@ -1040,6 +1052,8 @@ export function __resetBrowserRegistryForTests(): void {
  * {@link __registerBrowserSessionForTests}).
  */
 export function __unregisterBrowserSessionForTests(id: string): void {
+  const session = sessions.get(id);
+  if (session) disposeBrowserDialogs(session);
   clearBrowserIdleTimer(id);
   activeBrowserToolOpsBySessionId.delete(id);
   if (sessions.delete(id)) emitBrowserSessionLifecycle({ type: 'closed', id });
@@ -1051,6 +1065,7 @@ export function __unregisterBrowserSessionForTests(id: string): void {
  * closeBrowserSession without spinning up real Chromium.
  */
 export function __registerBrowserSessionForTests(session: BrowserSession): void {
+  installBrowserDialogs(session);
   sessions.set(session.id, session);
   emitBrowserSessionLifecycle({ type: 'registered', id: session.id, session });
 }

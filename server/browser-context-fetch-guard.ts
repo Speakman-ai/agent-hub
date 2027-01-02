@@ -1,5 +1,7 @@
 /**
- * The SINGLE CDP Fetch owner per browser context.
+ * The SINGLE CDP Fetch owner per browser. Each Hub browser has one context, and the
+ * launch attaches this to the browser target so popups are covered from their
+ * first request.
  *
  * There must be exactly one Fetch interceptor per Chromium context. Playwright's
  * own `context.route('**\/*')` is a Fetch client, and a second raw CDP
@@ -71,6 +73,8 @@ export interface ContextFetchGuard {
    * slip past them. Returns a remove fn.
    */
   addDocumentDeny(deny: DocumentUrlPolicy): () => void;
+  /** Supply sample responses after the real document policies have allowed the request. */
+  addResponse?(respond: (url: string) => { body: string; contentType: string } | null): () => void;
   /** Detach the sole Fetch client from the context. */
   uninstall(): Promise<void>;
 }
@@ -103,6 +107,7 @@ export async function installContextFetchGuard(
 ): Promise<ContextFetchGuard> {
   let docPolicy: DocumentUrlPolicy | null = null;
   const denies = new Set<DocumentUrlPolicy>();
+  const responses = new Set<(url: string) => { body: string; contentType: string } | null>();
 
   const fail = (requestId: string) => {
     void session
@@ -145,6 +150,25 @@ export async function installContextFetchGuard(
         }
       }
     }
+    for (const respond of responses) {
+      let response;
+      try {
+        response = respond(url);
+      } catch {
+        fail(requestId);
+        return;
+      }
+      if (!response) continue;
+      void session
+        .send('Fetch.fulfillRequest', {
+          requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: 'Content-Type', value: response.contentType }],
+          body: Buffer.from(response.body).toString('base64'),
+        })
+        .catch(() => fail(requestId));
+      return;
+    }
     cont(requestId);
   };
 
@@ -179,6 +203,12 @@ export async function installContextFetchGuard(
       denies.add(deny);
       return () => {
         denies.delete(deny);
+      };
+    },
+    addResponse(respond) {
+      responses.add(respond);
+      return () => {
+        responses.delete(respond);
       };
     },
     uninstall: async () => {

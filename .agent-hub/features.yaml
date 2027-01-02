@@ -1116,11 +1116,19 @@ features:
     description: Live view of the Chromium an agent drives; the human can click and type in it. Playwright scripts the agent writes connect to the session's script browser (script-browser.sh prints its address) and show here too, with no URL bar. For a session that runs on a desktop machine, the machine streams its script browser to the Hub's pane.
     route: /#/chat
     steps:
+      - 'In the preview project, open the session "Native dialogs in preview", then Session actions > Agent browser'
+      - 'Send "dialog sample accept", "dialog sample dismiss", "dialog sample unanswered", "dialog sample prompt", "dialog sample alert" or "dialog sample leave". Each starts from the sample page. The prompt uses exactly "Text supplied by the agent"'
+      - 'After "dialog sample unanswered", send "dialog sample ordinary" to check the next click works without resetting the page. During the ten-second wait, capture the open-dialog notice in the pane'
+      - 'Open "Native dialogs with site approval" and send "dialog sample blocked". Deny the click approval once, then send it again and allow once. The public sample is served locally at an intercepted example.com URL; the target 127.0.0.1:1 is blocked by the real browser URL policy'
       - Ask the agent in a session to open a web page
       - Open "Session actions", then "Agent browser"
       - Ask the agent to right-click something in the running preview, then press Escape
       - Ask the agent to reproduce a UI bug with a Playwright script
     proof:
+      - Native confirms, prompts, alerts and beforeunload dialogs are reported with their text and answer in the agent reply
+      - Accept runs the guarded action; dismiss and unanswered leave it unchanged; prompt text appears exactly
+      - The pane shows the open dialog's type and message during the wait, then removes the notice
+      - The ordinary click changes the page and its observation mentions no dialog; denied clicks do nothing and accepted dialogs cannot open blocked addresses
       - The "Agent browser" pane streams the page the agent is on
       - The badge shows web, preview or script for the surface being driven
       - The app's own context menu opens on the right-click and closes on Escape
@@ -1128,6 +1136,10 @@ features:
     paths:
       - client/src/components/SessionBrowserPane.tsx
       - server/browser*.ts
+      - server/preview-fixture/browser-dialog*
+      - server/preview-fixture/fake-browser-dialogs.mjs
+      - shared/utils/browserDialogs.ts
+      - mobile/src/components/MobileBrowserPane.tsx
       - server/script-browser.ts
       - server/routes/script-browser.ts
 
