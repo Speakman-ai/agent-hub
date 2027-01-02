@@ -1,4 +1,4 @@
--- Schema of release 2.31.353. Written by the release workflow; do not edit.
+-- Schema of release 2.31.354. Written by the release workflow; do not edit.
 CREATE TABLE hub_database_file (
     key         TEXT PRIMARY KEY CHECK(key = 'file'),
     file        TEXT NOT NULL,
@@ -80,6 +80,20 @@ CREATE TABLE active_tasks (
       status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','error','cancelled')),
       started_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+CREATE TABLE restart_resumes (
+      session_id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL,
+      content TEXT NOT NULL,
+      work TEXT NOT NULL,
+      notice_message_id TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('waiting','started','owed','stopped','gave_up')),
+      interrupted_at INTEGER NOT NULL,
+      run_id TEXT,
+      run_card_id TEXT,
+      run_project_id TEXT,
+      run_head_sha TEXT,
+      FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
     );
 CREATE TABLE slack_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -504,7 +518,7 @@ CREATE TABLE kanban_cards (
       -- with user_todos so a card can be traced back to the Gmail message /
       -- Calendar event / todo it was captured from. NULL for cards created
       -- without a tracked origin. source_meta is a JSON deep-link blob.
-      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal')),
+      source_type TEXT CHECK(source_type IS NULL OR source_type IN ('manual','email','calendar','todo','log_issue','chat','hub_chat','finalize_review','deploy_health','signal','security_finding','outreach_check','billing_check','scheduled_check','payment_rate')),
       source_id TEXT,
       source_meta TEXT,
       -- 'auto' when the title was derived from the session name and may still
@@ -1375,7 +1389,7 @@ CREATE TABLE pull_requests (
       agent_review_session_id TEXT,
       revert_sha TEXT,
       reverted_at INTEGER,
-      reverted_by TEXT, auto_merge INTEGER NOT NULL DEFAULT 0, auto_merge_at INTEGER, auto_merge_attempted_at INTEGER,
+      reverted_by TEXT, auto_merge INTEGER NOT NULL DEFAULT 0, auto_merge_at INTEGER, auto_merge_attempted_at INTEGER, merged_head_sha TEXT,
       UNIQUE(project_id, number)
     );
 CREATE TABLE pull_request_reviews (
@@ -1592,6 +1606,14 @@ CREATE TABLE goal_measure_values (
       value REAL NOT NULL,
       read_at TEXT NOT NULL,
       entered_by TEXT,
+      PRIMARY KEY (project_id, measure_key, day)
+    ) WITHOUT ROWID;
+CREATE TABLE goal_measure_gaps (
+      project_id TEXT NOT NULL,
+      measure_key TEXT NOT NULL,
+      day TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      read_at TEXT NOT NULL,
       PRIMARY KEY (project_id, measure_key, day)
     ) WITHOUT ROWID;
 CREATE TABLE project_goal_edits (
@@ -2334,6 +2356,264 @@ CREATE TABLE setup_records (
     accepted_at      INTEGER,
     ended_at         INTEGER,
     PRIMARY KEY (project_id, kind)
+  );
+CREATE TABLE product_owner_runs (
+    id              TEXT PRIMARY KEY,
+    project_id      TEXT NOT NULL,
+    trigger         TEXT NOT NULL CHECK (trigger IN ('epic_completed','schedule')),
+    state           TEXT NOT NULL CHECK (state IN
+                    ('planning','starting','waiting','started','nothing_to_do','denied','failed')),
+    session_id      TEXT,
+    epic_id         TEXT,
+    approval_id     TEXT,
+    case_json       TEXT,
+    measure_json    TEXT,
+    nothing_reason  TEXT,
+    left_out_json   TEXT NOT NULL DEFAULT '[]',
+    required_json   TEXT NOT NULL DEFAULT '{}',
+    reviews_json    TEXT NOT NULL DEFAULT '[]',
+    ended_json      TEXT,
+    problem         TEXT,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    retry_at        INTEGER NOT NULL DEFAULT 0,
+    active_ms       INTEGER NOT NULL DEFAULT 0,
+    measure_before  REAL,
+    measure_before_at INTEGER,
+    epic_started_at INTEGER,
+    epic_shipped_at INTEGER,
+    result_json     TEXT,
+    notice          TEXT,
+    created_at      INTEGER NOT NULL,
+    ended_at        INTEGER
+  );
+CREATE TABLE product_owner_epics (
+    epic_id      TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL,
+    completed_at INTEGER NOT NULL,
+    run_id       TEXT
+  );
+CREATE TABLE product_owner_projects (
+    project_id TEXT PRIMARY KEY,
+    since      INTEGER NOT NULL
+  );
+CREATE TABLE outreach_site_checks (
+    project_id    TEXT PRIMARY KEY,
+    deployment_id TEXT NOT NULL,
+    checked_at    INTEGER NOT NULL,
+    faults        TEXT NOT NULL CHECK (json_valid(faults)),
+    unknown       TEXT NOT NULL CHECK (json_valid(unknown)),
+    card_id       TEXT,
+    card_faults   TEXT,
+    card_body     TEXT
+  );
+CREATE TABLE billing_site_checks (
+    project_id    TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('live', 'sandbox')),
+    deployment_id TEXT NOT NULL,
+    version       TEXT NOT NULL,
+    version_at    INTEGER NOT NULL,
+    checked_at    INTEGER NOT NULL,
+    faults        TEXT NOT NULL CHECK (json_valid(faults)),
+    unknown       TEXT NOT NULL CHECK (json_valid(unknown)),
+    card_id       TEXT,
+    card_faults   TEXT,
+    card_body     TEXT,
+    PRIMARY KEY (project_id, kind)
+  );
+CREATE TABLE billing_disputes_noted (
+    project_id  TEXT NOT NULL,
+    dispute_id  TEXT NOT NULL,
+    PRIMARY KEY (project_id, dispute_id)
+  );
+CREATE TABLE billing_rate_signals (
+    project_id  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    -- Whose payments it is about. It says nothing about an account that took its place.
+    account_id  TEXT NOT NULL,
+    since       INTEGER NOT NULL,
+    -- The one card of this crossing. A person who closes it does not get another.
+    card_id     TEXT,
+    PRIMARY KEY (project_id, kind)
+  );
+CREATE TABLE billing_rate_levels (
+    project_id  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    percent     REAL NOT NULL,
+    PRIMARY KEY (project_id, kind)
+  );
+CREATE TABLE outreach_runs (
+    id             TEXT PRIMARY KEY,
+    project_id     TEXT NOT NULL,
+    trigger        TEXT NOT NULL CHECK (trigger IN ('epic_completed','schedule')),
+    state          TEXT NOT NULL CHECK (state IN ('drafting','done','nothing','failed')),
+    session_id     TEXT,
+    nothing_reason TEXT,
+    problem        TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    retry_at       INTEGER NOT NULL DEFAULT 0,
+    active_ms      INTEGER NOT NULL DEFAULT 0,
+    ended_json     TEXT,
+    notice         TEXT,
+    created_at     INTEGER NOT NULL,
+    ended_at       INTEGER
+  );
+CREATE TABLE outreach_epics (
+    epic_id      TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL,
+    completed_at INTEGER NOT NULL,
+    run_id       TEXT
+  );
+CREATE TABLE outreach_projects (
+    project_id TEXT PRIMARY KEY,
+    since      INTEGER NOT NULL
+  );
+CREATE TABLE outreach_drafts (
+    id              TEXT PRIMARY KEY,
+    project_id      TEXT NOT NULL,
+    run_id          TEXT,
+    kind            TEXT NOT NULL CHECK (kind IN
+                    ('community_post','message','directory','announcement')),
+    state           TEXT NOT NULL CHECK (state IN ('drafted','approved','sent_by_person','sent_by_hub','unconfirmed','declined')),
+    revision        INTEGER NOT NULL DEFAULT 1,
+    target_json     TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    subject         TEXT NOT NULL DEFAULT '',
+    body            TEXT NOT NULL,
+    rules_json      TEXT,
+    form_json       TEXT,
+    campaign        TEXT NOT NULL,
+    detail          TEXT,
+    person_only     INTEGER NOT NULL DEFAULT 0,
+    approved_by     TEXT,
+    approved_for    TEXT,
+    approved_account TEXT,
+    approved_from   TEXT,
+    lapse_json      TEXT,
+    approval_id     TEXT,
+    asked_for       TEXT,
+    asked_account   TEXT,
+    sending_at      INTEGER,
+    tried_at        INTEGER,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    retry_at        INTEGER NOT NULL DEFAULT 0,
+    sent_at         INTEGER,
+    sent_from       TEXT,
+    sent_url        TEXT,
+    message_id      TEXT,
+    thread_id       TEXT,
+    announcement_id TEXT,
+    result          TEXT,
+    replied_at      INTEGER,
+    replies_read_at INTEGER,
+    created_at      INTEGER NOT NULL,
+    decided_at      INTEGER
+  );
+CREATE TABLE outreach_contacts (
+    project_id   TEXT NOT NULL,
+    address_key  TEXT NOT NULL,
+    name_key     TEXT NOT NULL,
+    draft_id     TEXT,
+    messaged_at  INTEGER,
+    opted_out_at INTEGER,
+    PRIMARY KEY (project_id, address_key)
+  );
+CREATE TABLE outreach_refusals (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    run_id     TEXT,
+    what       TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    at         INTEGER NOT NULL
+  );
+CREATE TABLE outreach_pages (
+    card_id    TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    run_id     TEXT,
+    created_at INTEGER NOT NULL
+  );
+CREATE TABLE operations_report_settings (
+    project_id TEXT PRIMARY KEY,
+    every      TEXT NOT NULL CHECK (every IN ('day','week','month')),
+    weekday    INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+    hour       INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
+    covered_to INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
+  );
+CREATE TABLE operations_reports (
+    id             TEXT PRIMARY KEY,
+    project_id     TEXT NOT NULL,
+    period_start   INTEGER NOT NULL,
+    period_end     INTEGER NOT NULL,
+    created_at     INTEGER NOT NULL,
+    headline       TEXT NOT NULL,
+    content        TEXT NOT NULL CHECK (json_valid(content)),
+    facts          TEXT NOT NULL CHECK (json_valid(facts)),
+    summary        TEXT,
+    summary_state  TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (summary_state IN ('pending','writing','written','held','failed')),
+    settled_users  TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(settled_users)),
+    told_at        INTEGER,
+    email_state    TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (email_state IN ('pending','sending','sent','not_configured',
+                                          'no_address','failed','unknown','skipped')),
+    email_tries    INTEGER NOT NULL DEFAULT 0,
+    email_retry_at INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (project_id, period_end)
+  );
+CREATE TABLE security_check_state (
+    project_id    TEXT PRIMARY KEY,
+    scanned_at    INTEGER NOT NULL,
+    deployment_id TEXT
+  );
+CREATE TABLE security_finding_work (
+    project_id   TEXT NOT NULL,
+    finding_id   TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('dependency', 'scan')),
+    category     TEXT NOT NULL,
+    severity     TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('open', 'fixed', 'dismissed')),
+    opened_at    INTEGER NOT NULL,
+    closed_at    INTEGER,
+    last_seen_at INTEGER NOT NULL,
+    agent_fixes  INTEGER NOT NULL DEFAULT 1,
+    card_id      TEXT,
+    fix_state    TEXT CHECK (fix_state IS NULL OR fix_state IN
+                   ('waiting', 'asked', 'running', 'merged', 'next_epic', 'person')),
+    fix_note     TEXT,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    session_id   TEXT,
+    idle_ms      INTEGER NOT NULL DEFAULT 0,
+    retry_at     INTEGER NOT NULL DEFAULT 0,
+    merged_at    INTEGER,
+    approval_id  TEXT,
+    approved     INTEGER NOT NULL DEFAULT 0,
+    fix_standing TEXT,
+    fix_live     INTEGER,
+    notice       TEXT,
+    PRIMARY KEY (project_id, finding_id)
+  );
+CREATE TABLE evidence_events (
+    id         TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    at         INTEGER NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('scan', 'finding', 'autonomy')),
+    source_key TEXT NOT NULL,
+    data       TEXT NOT NULL CHECK (json_valid(data)),
+    UNIQUE (project_id, source_key)
+  );
+CREATE TABLE evidence_settings (
+    project_id     TEXT PRIMARY KEY,
+    retention_days INTEGER,
+    since          INTEGER
+  );
+CREATE TABLE automatic_work_stops (
+    id         TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    detail     TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at   INTEGER
   );
 CREATE TABLE launch_runs (
     project_id         TEXT PRIMARY KEY,
@@ -3747,6 +4027,27 @@ CREATE UNIQUE INDEX idx_qa_readiness_checks_running
 CREATE INDEX idx_qa_readiness_checks_project
     ON qa_readiness_checks(project_id, created_at DESC);
 CREATE INDEX setup_records_session ON setup_records(session_id);
+CREATE INDEX product_owner_runs_project
+    ON product_owner_runs(project_id, created_at);
+CREATE UNIQUE INDEX product_owner_runs_open
+    ON product_owner_runs(project_id) WHERE state IN ('planning','starting','waiting');
+CREATE INDEX product_owner_runs_session ON product_owner_runs(session_id);
+CREATE INDEX outreach_runs_project ON outreach_runs(project_id, created_at);
+CREATE UNIQUE INDEX outreach_runs_open
+    ON outreach_runs(project_id) WHERE state = 'drafting';
+CREATE INDEX outreach_runs_session ON outreach_runs(session_id);
+CREATE INDEX outreach_drafts_project ON outreach_drafts(project_id, created_at);
+CREATE INDEX outreach_refusals_project ON outreach_refusals(project_id, at);
+CREATE INDEX idx_security_finding_work_card
+    ON security_finding_work(card_id) WHERE card_id IS NOT NULL;
+CREATE INDEX idx_evidence_events_project ON evidence_events(project_id, at);
+CREATE TRIGGER evidence_events_never_change
+    BEFORE UPDATE ON evidence_events
+    BEGIN SELECT RAISE(ABORT, 'evidence is never changed'); END;
+CREATE UNIQUE INDEX idx_automatic_work_stops_open
+    ON automatic_work_stops(project_id, reason) WHERE ended_at IS NULL;
+CREATE INDEX idx_automatic_work_stops_project
+    ON automatic_work_stops(project_id, started_at);
 CREATE INDEX launch_run_steps_session ON launch_run_steps(session_id);
 CREATE INDEX idx_qa_run_videos_live
     ON qa_run_videos(created_at) WHERE expired_at IS NULL;
